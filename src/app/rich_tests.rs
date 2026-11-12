@@ -1053,3 +1053,71 @@ fn rich_app_soft_break_row_has_two_lines_and_the_caret_follows_bytes() {
     assert_eq!(c.key, k);
     assert!(c.byte > "first line ".len(), "{c:?}");
 }
+
+// ---- gate 3: the settle updates only what changed ----
+
+#[test]
+fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
+    let src =
+        "# Title\n\nalpha beta\ngamma\n\n- one\n- two é\n\n```\ncode\n```\n\nlast words here\n";
+    let mut h = H::new(src);
+    let check = |app: &App, what: &str| {
+        assert_eq!(
+            app.source_words,
+            app.source.split_whitespace().count(),
+            "{what}: words"
+        );
+        assert_eq!(
+            app.source_chars,
+            app.source.chars().count(),
+            "{what}: chars"
+        );
+        let table = crate::ipc::lines::build_byte_to_line(&app.source);
+        let (_, offsets) = crate::parser::parse(&app.source);
+        let full: Vec<u32> = offsets
+            .iter()
+            .map(|&o| table.line_for_byte(o as usize))
+            .collect();
+        assert_eq!(app.block_lines, full, "{what}: block lines");
+    };
+    // Join two words, split one, add a line, type CJK, delete across marks.
+    caret_at(&h, "alpha", 5);
+    h.key(named(key::Named::Delete, key::Code::Delete));
+    h.app.rich_settle();
+    check(&h.app, "join");
+    caret_at(&h, "alphabeta", 2);
+    h.type_text(" ");
+    h.app.rich_settle();
+    check(&h.app, "split");
+    caret_at(&h, "two", 3);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("新的字");
+    h.app.rich_settle();
+    check(&h.app, "new item");
+    caret_at(&h, "Title", 0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.app.rich_settle();
+    check(&h.app, "split heading");
+    caret_at(&h, "last words", 15);
+    for _ in 0..6 {
+        h.key(named(key::Named::Backspace, key::Code::Backspace));
+    }
+    h.app.rich_settle();
+    check(&h.app, "backspace");
+}
+
+#[test]
+fn rich_app_reader_window_catches_up_when_the_surface_hides() {
+    let mut h = H::new("One.\n\nTwo.\n");
+    caret_at(&h, "One", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("Mid.");
+    h.app.rich_settle();
+    assert!(
+        h.app.rich.virt_stale,
+        "the surface is shown: no rebuild yet"
+    );
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(!h.app.rich.virt_stale);
+    assert_eq!(h.app.virt_window.display.len(), h.app.ast.len());
+}

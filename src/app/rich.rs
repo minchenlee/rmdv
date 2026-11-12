@@ -53,6 +53,9 @@ pub(crate) struct Rich {
     /// A parse ran during Zen and the document skipped it: the document
     /// takes the source once Zen has ended, however it ended.
     zen_stale: bool,
+    /// The reader's virtual window lags `ast`: the surface was shown when
+    /// it changed. Rebuilt once the reader shows again.
+    pub(super) virt_stale: bool,
     /// Bumped per disk read for the conflict bar and per write of ours: a
     /// read from before a write would offer text the file no longer has.
     disk_reads: u64,
@@ -64,6 +67,7 @@ impl Default for Rich {
             enabled: flag_on(),
             doc: None,
             zen_stale: false,
+            virt_stale: false,
             disk_reads: 0,
         }
     }
@@ -105,6 +109,11 @@ pub(crate) struct RichDoc {
     /// The file changed on disk while the document had unsaved edits: the
     /// disk text, until "Keep mine" or "Load the version on disk" (D9).
     pub disk: Option<String>,
+    /// Line starts of `App::source` as of the last parse or settle; a
+    /// settle updates only the part that changed.
+    lines: crate::ipc::lines::ByteToLine,
+    /// Length of the source `lines` describes; another length: rebuild.
+    lines_len: usize,
 }
 
 fn block_id(epoch: u64, node: NodeId, k: usize) -> BlockId {
@@ -466,6 +475,8 @@ impl App {
                 style_key,
                 hl_key: None,
                 disk: None,
+                lines: Default::default(),
+                lines_len: usize::MAX,
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
@@ -514,6 +525,8 @@ impl App {
             .collect();
         self.outline_sections =
             crate::ipc::sections::list_sections_from_ast(&self.ast, &abs, &table);
+        rd.lines = table;
+        rd.lines_len = self.source.len();
         let n = rd.view.row_count();
         if fresh_rows || n == 0 {
             let want = rd.visible(&self.ast, &self.folded);
@@ -873,9 +886,23 @@ impl App {
             return;
         };
         rd.unsettled = false;
-        self.source = rd.doc.markdown();
-        self.source_words = self.source.split_whitespace().count();
-        self.source_chars = self.source.chars().count();
+        // Counts and line starts change only where the text did (gate 3:
+        // a key settles in under a millisecond in a 9,468-line file).
+        let new = rd.doc.markdown();
+        let old = std::mem::replace(&mut self.source, new);
+        let (start, old_end, new_end) = changed_span(&old, &self.source);
+        let (was, now) = (&old[start..old_end], &self.source[start..new_end]);
+        self.source_words = (self.source_words + now.split_whitespace().count())
+            .saturating_sub(was.split_whitespace().count());
+        self.source_chars =
+            (self.source_chars + now.chars().count()).saturating_sub(was.chars().count());
+        if rd.lines_len == old.len() {
+            rd.lines.splice(start, old_end, now);
+        } else {
+            rd.lines = crate::ipc::lines::build_byte_to_line(&self.source);
+        }
+        rd.lines_len = self.source.len();
+        drop(old);
         let node_offsets = rd.doc.offsets();
         let mut abs: Vec<u32> = Vec::with_capacity(self.ast.len());
         let mut k = 0;
@@ -886,18 +913,23 @@ impl App {
                 k += 1;
             }
         }
-        let table = crate::ipc::lines::build_byte_to_line(&self.source);
+        let table = &rd.lines;
         self.block_lines = abs
             .iter()
             .map(|&b| table.line_for_byte(b as usize))
             .collect();
         self.outline_sections =
-            crate::ipc::sections::list_sections_from_ast(&self.ast, &abs, &table);
+            crate::ipc::sections::list_sections_from_ast(&self.ast, &abs, table);
         self.dirty = self.source != self.saved_source;
         rd.hl_key = None;
         self.invalidate_mindmap_layout();
         self.rebuild_matches();
-        self.rebuild_virt_here();
+        // The surface draws the document; the reader's window waits.
+        if self.rich_shown() {
+            self.rich.virt_stale = true;
+        } else {
+            self.rebuild_virt_here();
+        }
     }
 
     /// Settles now when an edit is still pending (save, Zen, a link).
@@ -940,6 +972,10 @@ impl App {
     /// caret leaving with the surface.
     pub(super) fn rich_after_update(&mut self) {
         self.rich_sync_after_zen();
+        if self.rich.virt_stale && !self.rich_shown() {
+            self.rich.virt_stale = false;
+            self.rebuild_virt_here();
+        }
         if self.rich.doc.is_none() {
             return;
         }
@@ -1027,6 +1063,48 @@ impl App {
         }
         self.update_outline_spy(true)
     }
+}
+
+/// The bytes where `old` and `new` differ, widened to whitespace (or the
+/// ends) so word counts over the span add up: (start, end in `old`, end in
+/// `new`). Text outside the span is the same in both.
+fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let n = a.len().min(b.len());
+    let mut p = 0;
+    while p + 64 <= n && a[p..p + 64] == b[p..p + 64] {
+        p += 64;
+    }
+    while p < n && a[p] == b[p] {
+        p += 1;
+    }
+    let room = n - p;
+    let mut s = 0;
+    while s + 64 <= room && a[a.len() - s - 64..a.len() - s] == b[b.len() - s - 64..b.len() - s] {
+        s += 64;
+    }
+    while s < room && a[a.len() - s - 1] == b[b.len() - s - 1] {
+        s += 1;
+    }
+    // Back to a character boundary, then to just after whitespace.
+    while !(old.is_char_boundary(p) && new.is_char_boundary(p)) {
+        p -= 1;
+    }
+    let start = old[..p]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let (mut oe, mut ne) = (old.len() - s, new.len() - s);
+    while !(old.is_char_boundary(oe) && new.is_char_boundary(ne)) {
+        oe += 1;
+        ne += 1;
+    }
+    let more = old[oe..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(old.len() - oe, |(i, _)| i);
+    (start, oe + more, ne + more)
 }
 
 /// Edits of text with a caret or a text-to-text range (the document's
