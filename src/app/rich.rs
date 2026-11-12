@@ -50,6 +50,9 @@ pub(crate) struct Rich {
     /// The flag. When false, `doc` is always `None`.
     pub enabled: bool,
     pub doc: Option<RichDoc>,
+    /// A parse ran during Zen and the document skipped it: the document
+    /// takes the source once Zen has ended, however it ended.
+    zen_stale: bool,
 }
 
 impl Default for Rich {
@@ -57,6 +60,7 @@ impl Default for Rich {
         Self {
             enabled: flag_on(),
             doc: None,
+            zen_stale: false,
         }
     }
 }
@@ -378,12 +382,11 @@ impl App {
         })
     }
 
-    /// A caret or block selection exists and no field or overlay has the
-    /// keys: the surface owns the keyboard.
+    /// A caret or block selection exists and no layer has the keys: the
+    /// surface owns the keyboard.
     pub(super) fn rich_editing(&self) -> bool {
         self.rich_shown()
-            && !self.search_open
-            && self.overlay == Overlay::None
+            && !self.key_context_base().layer_owns_keys()
             && self.rich.doc.as_ref().is_some_and(|rd| rd.view.editing())
     }
 
@@ -414,8 +417,10 @@ impl App {
         }
         // Zen edits the source; the document takes it when Zen ends.
         if self.editor.is_some() {
+            self.rich.zen_stale = true;
             return;
         }
+        self.rich.zen_stale = false;
         let Some(path) = self.file.clone().filter(|_| {
             !is_tex_path(self.file.as_deref())
                 && !is_pdf_path(self.file.as_deref())
@@ -600,7 +605,7 @@ impl App {
                     .rich
                     .doc
                     .as_ref()
-                    .is_some_and(|rd| rd.generation == *generation)
+                    .is_some_and(|rd| rd.unsettled && rd.generation == *generation)
                 {
                     self.rich_settle();
                 }
@@ -658,7 +663,9 @@ impl App {
     /// An external change while the document has unsaved edits: read the
     /// file and offer the bar (D9) instead of ignoring it.
     pub(super) fn rich_external_change(&mut self, path: &Path) -> Option<Task<Message>> {
-        if !self.rich_shown() && self.rich.doc.is_none() {
+        // Zen, or another view: the bar is not on screen, so the usual
+        // path tells the user.
+        if !self.rich_shown() {
             return None;
         }
         let rd = self.rich.doc.as_ref()?;
@@ -878,10 +885,17 @@ impl App {
         }
     }
 
-    /// After a successful write of `saved`.
-    pub(super) fn rich_saved(&mut self, saved: &str) {
+    /// After any successful write: the disk text the bar held is stale.
+    pub(super) fn rich_wrote(&mut self) {
         if let Some(rd) = self.rich.doc.as_mut() {
-            if rd.doc.markdown() == saved {
+            rd.disk = None;
+        }
+    }
+
+    /// After a successful write of `saved_source`.
+    pub(super) fn rich_saved(&mut self) {
+        if let Some(rd) = self.rich.doc.as_mut() {
+            if rd.doc.markdown() == self.saved_source {
                 rd.doc.mark_saved();
             }
             // Edits made while the write ran are still unsaved.
@@ -891,14 +905,23 @@ impl App {
         }
     }
 
+    /// The one sync point for every way out of Zen (Esc, ⌘M, IPC, a
+    /// mind-map jump): the document takes the source Zen edited.
+    pub(super) fn rich_sync_after_zen(&mut self) {
+        if self.rich.zen_stale && self.editor.is_none() {
+            self.reparse_source();
+        }
+    }
+
     /// Runs after every update: folds, style, search highlights, and the
     /// caret leaving with the surface.
     pub(super) fn rich_after_update(&mut self) {
+        self.rich_sync_after_zen();
         if self.rich.doc.is_none() {
             return;
         }
         let shown = self.rich_shown();
-        let keys_taken = self.search_open || self.overlay != Overlay::None;
+        let keys_taken = self.key_context_base().layer_owns_keys();
         let style = self.rich_style();
         let style_key = format!("{style:?}");
         let current = if self.search_pending {
@@ -915,7 +938,7 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return;
         };
-        // Not shown, or a field or overlay took the keys: the caret goes,
+        // Not shown, or a layer took the keys: the caret goes,
         // so no key is stranded on the surface (spec 6.1).
         if !shown || keys_taken {
             if rd.view.editing() {
@@ -1242,7 +1265,24 @@ fn derive_block(
 ) -> (Vec<(BlockId, Block)>, Vec<usize>) {
     let g = rd.groups[b];
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
-    let (mut parsed, offsets) = parser::parse(&text);
+    // The block alone cannot see the document's link reference
+    // definitions, which live in node gaps: parse them after it and keep
+    // only the block's own entries.
+    let defs: Vec<&str> = rd
+        .doc
+        .nodes()
+        .iter()
+        .map(|n| n.gap())
+        .filter(|gap| !gap.trim().is_empty())
+        .collect();
+    let (mut parsed, mut offsets) = if defs.is_empty() {
+        parser::parse(&text)
+    } else {
+        parser::parse(&format!("{text}\n\n{}", defs.concat()))
+    };
+    let own = offsets.partition_point(|&o| (o as usize) < text.len());
+    parsed.truncate(own);
+    offsets.truncate(own);
     for (_, block) in parsed.iter_mut() {
         if let Block::CodeBlock {
             lang: Some(l),
@@ -1303,6 +1343,11 @@ fn rich_highlights(
 impl App {
     /// An app with the flag on and `source` open as `/tmp/rich-test.md`,
     /// in the reading state.
+    /// The edit generation, for tests of stale settle timers.
+    pub(crate) fn rich_generation(&self) -> u64 {
+        self.rich.doc.as_ref().map_or(0, |rd| rd.generation)
+    }
+
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
         app.rich.enabled = true;

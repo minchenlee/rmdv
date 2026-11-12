@@ -1182,9 +1182,7 @@ impl App {
         }
         self.editor = None;
         // The WYSIWYG document skipped the Zen reparses; take the text now.
-        if self.rich.enabled {
-            self.reparse_source();
-        }
+        self.rich_sync_after_zen();
         self.editor_text = None;
         self.edit_history.clear();
         self.edit_redo.clear();
@@ -3384,6 +3382,17 @@ impl App {
     /// What the keyboard handler needs to know about the app: which
     /// surface owns the keys. [`key_message`] maps a key on it.
     fn key_context(&self) -> KeyContext {
+        let base = self.key_context_base();
+        let full_mindmap = base.full_mindmap;
+        KeyContext {
+            rich_editing: !full_mindmap && self.rich_editing(),
+            rich_reading: !full_mindmap && self.rich_reading(),
+            ..base
+        }
+    }
+
+    /// [`Self::key_context`] without the WYSIWYG fields, which depend on it.
+    fn key_context_base(&self) -> KeyContext {
         let full_mindmap = self.full_mindmap.is_some();
         let focused = self.search_open && !full_mindmap;
         let overlay_open = self.overlay != Overlay::None;
@@ -3417,8 +3426,8 @@ impl App {
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
             slots_popover: self.quick_slots_pinned && self.quick_slots_rail_allowed(),
-            rich_editing: !full_mindmap && self.rich_editing(),
-            rich_reading: !full_mindmap && self.rich_reading(),
+            rich_editing: false,
+            rich_reading: false,
         }
     }
 

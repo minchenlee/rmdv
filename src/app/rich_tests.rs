@@ -758,3 +758,193 @@ fn rich_app_paste_splits_lines_into_paragraphs() {
     assert_eq!(rd(&h.app).view.row_count(), 3);
     assert_eq!(h.app.ast.len(), 3);
 }
+
+// ---- WP3 review (wp3-review.md) ----
+
+fn caret_at(h: &H, needle: &str, byte: usize) {
+    let key = row_with(&h.app, needle);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte }));
+}
+
+#[test]
+fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
+    // Every way out of Zen syncs the document: here ⌘M, twice.
+    let mut h = H::new("# T\n\nOne.\n\nTwo.\n\nThree.\n");
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Raw);
+    h.app.editor = Some(iced::widget::text_editor::Content::with_text(
+        "# T\n\nOne!\n",
+    ));
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Rendered);
+    let _ = h.shot("10-zen-mindmap-back");
+    assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOne!\n");
+    assert_eq!(h.app.ast.len(), 2);
+    assert_eq!(rd(&h.app).view.row_count(), 2);
+    caret_at(&h, "One!", 4);
+    h.type_text("?");
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "# T\n\nOne!?\n");
+}
+
+#[test]
+fn rich_app_review_1_ipc_mindmap_from_zen_keeps_the_zen_edits() {
+    let mut h = H::new("# T\n\nOne.\n\nTwo.\n");
+    let _ = h.app.update(Message::ToggleViewMode);
+    h.app.editor = Some(iced::widget::text_editor::Content::with_text(
+        "# T\n\nOnly.\n",
+    ));
+    let _ = h.app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 1,
+            cmd: crate::ipc::Cmd::Mode {
+                mode: crate::ipc::Mode::Mindmap,
+                focus: crate::ipc::FocusBehavior::Suppress,
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(None)),
+    ));
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Rendered);
+    let _ = h.shot("11-zen-mindmap-zen-back");
+    assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOnly.\n");
+    assert_eq!(h.app.ast.len(), 2);
+}
+
+#[test]
+fn rich_app_review_2_modal_layers_take_the_caret() {
+    // A context menu.
+    let mut h = H::new("Some text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    let _ = h
+        .app
+        .update(Message::ReaderContextMenu(ReaderHit::default()));
+    assert!(h.app.context_menu.is_some());
+    assert!(!h.app.rich_editing());
+    assert_eq!(rd(&h.app).view.caret(), None, "no key reaches the surface");
+
+    // The close confirmation (⌘Q with unsaved edits).
+    let mut h = H::new("Some text.\n");
+    caret_at(&h, "Some text", 0);
+    h.type_text("A");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::QuitRequested);
+    assert!(h.app.close_confirm.is_some());
+    assert_eq!(rd(&h.app).view.caret(), None);
+    let before = rd(&h.app).doc.markdown();
+    let ui = h.raw(
+        Point::ORIGIN,
+        vec![named(key::Named::Enter, key::Code::Enter)],
+    );
+    assert!(
+        !ui.iter().any(|m| matches!(m, Message::Rich(_))),
+        "Enter belongs to the dialog: {ui:?}"
+    );
+    assert_eq!(rd(&h.app).doc.markdown(), before);
+}
+
+#[test]
+fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    let _ = h
+        .app
+        .update(Message::RichDiskLoaded(Ok((path, "Other.\n".to_string()))));
+    assert!(rd(&h.app).disk.is_some());
+    let _ = h.app.update(Message::SaveFile);
+    let saved = h.app.source.clone();
+    let _ = h.app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: saved,
+    });
+    assert!(
+        rd(&h.app).disk.is_none(),
+        "the write replaced the disk text"
+    );
+    let _ = h.app.update(Message::RichLoadDisk);
+    assert_eq!(h.app.source, "MOne.\n");
+}
+
+#[test]
+fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(h.app.dirty);
+    let seq = h.app.toast_seq;
+    let _ = h.app.update(Message::FileChanged(path));
+    assert_ne!(
+        h.app.toast_seq, seq,
+        "the Zen user is told, as with the flag off"
+    );
+}
+
+#[test]
+fn rich_app_review_5_a_stale_settle_timer_does_nothing() {
+    let mut h = H::new("beta one\n\nbeta two\n");
+    caret_at(&h, "one", 0);
+    h.type_text("X");
+    let generation = h.app.rich_generation();
+    let _ = h.app.update(Message::SaveFile); // settles now
+    h.app.query = "beta".into();
+    h.app.rebuild_matches();
+    h.app.match_idx = 1;
+    let _ = h.app.update(Message::RichSettle(generation));
+    assert_eq!(h.app.match_idx, 1, "the old timer must not settle again");
+}
+
+#[test]
+fn rich_app_review_6_edit_during_a_watcher_read_offers_the_bar() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    let _ = h.app.update(Message::FileChanged(path.clone()));
+    let request = h
+        .app
+        .pending_watcher_reload
+        .clone()
+        .expect("a watcher read is pending");
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "Disk.\n".into())),
+    });
+    assert_eq!(rd(&h.app).disk.as_deref(), Some("Disk.\n"));
+}
+
+#[test]
+fn rich_app_review_8_reference_links_resolve_after_an_edit() {
+    // Enter in the paragraph re-derives its neighbour, the table, alone:
+    // its `[x]` must still find the definition at the end of the file.
+    let mut h = H::new("para\n\n| a |\n|---|\n| [x] |\n\n[x]: https://example.com\n");
+    let table = |app: &App| {
+        app.ast
+            .iter()
+            .find(|(_, b)| matches!(b, Block::Table { .. }))
+            .map(|(_, b)| format!("{b:?}"))
+            .expect("a table")
+    };
+    assert!(
+        table(&h.app).contains("https://example.com"),
+        "{}",
+        table(&h.app)
+    );
+    caret_at(&h, "para", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).view.row_count(), 3);
+    assert!(
+        table(&h.app).contains("https://example.com"),
+        "after an edit: {}",
+        table(&h.app)
+    );
+}
