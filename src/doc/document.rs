@@ -493,71 +493,84 @@ impl Document {
     }
 
     /// Two lists that meet at the edge of or inside a transaction would
-    /// be read as one list: one of them takes another marker. That is the
-    /// one whose items are all in `nodes`; when neither is, the range
-    /// grows to cover the list before.
+    /// be read as one list: one of them takes another marker. That is a
+    /// list of text items (an opaque one cannot change), the one after
+    /// first, whose items are all in `nodes`; when none is, the range
+    /// grows to cover it.
     fn split_lists(&self, nodes: &mut Vec<Node>, range: &mut Range<usize>) {
         let key_of = |n: &Node| n.path.first().map(Container::key);
-        for _ in 0..8 {
+        'again: for _ in 0..8 {
             let r = range.clone();
-            let outside = |key: u64| {
-                self.nodes[..r.start]
-                    .iter()
-                    .chain(&self.nodes[r.end..])
-                    .any(|n| key_of(n) == Some(key))
-            };
-            // Written nodes in order.
-            let mut seq: Vec<Node> = Vec::new();
-            seq.extend(self.nodes[..r.start].iter().rfind(|n| !is_void(n)).cloned());
-            seq.extend(nodes.iter().filter(|n| !is_void(n)).cloned());
-            seq.extend(self.nodes[r.end..].iter().find(|n| !is_void(n)).cloned());
-            let clash = (1..seq.len()).find(|&j| {
-                seq[j - 1].gap.trim().is_empty() && self.format.lists_join(&seq[j - 1], &seq[j])
-            });
-            let Some(j) = clash else {
-                return;
-            };
-            let (kx, ky) = (key_of(&seq[j - 1]).unwrap(), key_of(&seq[j]).unwrap());
-            let key = if !outside(ky) {
-                ky
-            } else if !outside(kx) {
-                kx
-            } else {
-                // Take the whole list before into the transaction.
-                let lo = self
-                    .nodes
-                    .iter()
-                    .position(|n| key_of(n) == Some(kx))
-                    .unwrap();
-                let hi = 1 + self
-                    .nodes
-                    .iter()
-                    .rposition(|n| key_of(n) == Some(kx))
-                    .unwrap();
-                if lo < r.start {
-                    nodes.splice(0..0, self.nodes[lo..r.start].iter().cloned());
-                    range.start = lo;
-                }
-                if hi > r.end {
-                    nodes.extend(self.nodes[r.end..hi].iter().cloned());
-                    range.end = hi;
-                }
-                continue;
-            };
-            let first = seq.iter().position(|n| key_of(n) == Some(key)).unwrap();
-            let last = seq.iter().rposition(|n| key_of(n) == Some(key)).unwrap();
-            let mut avoid: Vec<&Node> = Vec::new();
-            if first > 0 {
-                avoid.push(&seq[first - 1]);
-            }
-            if let Some(n) = seq.get(last + 1) {
-                avoid.push(n);
-            }
-            for n in nodes.iter_mut() {
-                if key_of(n) == Some(key) {
-                    self.format.relabel(n, &avoid);
+            let n_in = nodes.len();
+            let all: Vec<&Node> = self.nodes[..r.start]
+                .iter()
+                .chain(nodes.iter())
+                .chain(&self.nodes[r.end..])
+                .collect();
+            // Written leaves, with whether text sits in the gap after them
+            // (their own or that of the empty paragraphs that follow).
+            let mut written: Vec<(usize, bool)> = Vec::new();
+            for (v, n) in all.iter().enumerate() {
+                let text = !n.gap.trim().is_empty();
+                if is_void(n) {
+                    if let Some(last) = written.last_mut() {
+                        last.1 |= text;
+                    }
+                } else {
+                    written.push((v, text));
                 }
             }
+            let inside = |v: usize| v >= r.start && v < r.start + n_in;
+            for j in 1..written.len() {
+                let ((p, text), (q, _)) = (written[j - 1], written[j]);
+                let touches = q >= r.start && p < r.start + n_in;
+                if !touches || text || !self.format.lists_join(all[p], all[q]) {
+                    continue;
+                }
+                let members = |v: usize| -> Vec<usize> {
+                    let key = key_of(all[v]);
+                    (0..all.len()).filter(|&u| key_of(all[u]) == key).collect()
+                };
+                let candidates: Vec<usize> =
+                    [q, p].into_iter().filter(|&v| all[v].is_item()).collect();
+                if let Some(&v) = candidates
+                    .iter()
+                    .find(|&&v| members(v).into_iter().all(inside))
+                {
+                    let m = members(v);
+                    let (first, last) = (m[0], *m.last().unwrap());
+                    let at = written.iter().position(|w| w.0 == first).unwrap();
+                    let till = written.iter().position(|w| w.0 == last).unwrap();
+                    let mut avoid: Vec<Node> = Vec::new();
+                    if at > 0 {
+                        avoid.push(all[written[at - 1].0].clone());
+                    }
+                    if let Some(w) = written.get(till + 1) {
+                        avoid.push(all[w.0].clone());
+                    }
+                    let avoid: Vec<&Node> = avoid.iter().collect();
+                    for u in m {
+                        self.format.relabel(&mut nodes[u - r.start], &avoid);
+                    }
+                    continue 'again;
+                }
+                if let Some(&v) = candidates.first() {
+                    // Take the whole list into the transaction.
+                    let key = key_of(all[v]);
+                    let lo = self.nodes.iter().position(|n| key_of(n) == key).unwrap();
+                    let hi = 1 + self.nodes.iter().rposition(|n| key_of(n) == key).unwrap();
+                    if lo < r.start {
+                        nodes.splice(0..0, self.nodes[lo..r.start].iter().cloned());
+                        range.start = lo;
+                    }
+                    if hi > r.end {
+                        nodes.extend(self.nodes[r.end..hi].iter().cloned());
+                        range.end = hi;
+                    }
+                    continue 'again;
+                }
+            }
+            return;
         }
     }
 

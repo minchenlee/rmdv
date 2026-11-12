@@ -101,10 +101,14 @@ pub(super) fn continues(a: &Node) -> bool {
     !matches!(a.role(), Some(Role::Heading(_)))
 }
 
-/// The bullet character of a top-level bullet item, as it is written.
+/// The bullet character of a top-level bullet list leaf, as it is
+/// written: an item, or an opaque list (its marker is in `opener`).
 fn bullet_of(n: &Node) -> Option<char> {
-    match n.path.first() {
-        Some(Container::List { ordered: false, .. }) if n.path.len() == 2 && n.is_item() => {
+    match (&n.kind, n.path.first()) {
+        (Kind::Opaque, None) => n.syntax.opener.chars().next(),
+        (Kind::Text { .. }, Some(Container::List { ordered: false, .. }))
+            if n.path.len() == 2 && n.is_item() =>
+        {
             let o = if n.dirty {
                 item_opener(n)
             } else {
@@ -118,18 +122,34 @@ fn bullet_of(n: &Node) -> Option<char> {
 
 /// Two bullet lists with one marker character join across blank lines.
 pub(super) fn lists_join(a: &Node, b: &Node) -> bool {
-    let key = |n: &Node| n.path.first().map(Container::key);
-    key(a) != key(b) && bullet_of(a).is_some() && bullet_of(a) == bullet_of(b)
+    let same = match (a.path.first(), b.path.first()) {
+        (Some(x), Some(y)) => x.key() == y.key(),
+        _ => a.id == b.id,
+    };
+    !same && bullet_of(a).is_some() && bullet_of(a) == bullet_of(b)
 }
 
+/// A clean item changes only the marker byte of its source and stays
+/// clean, so nothing else of the author's text is rewritten (gate 2).
 pub(super) fn relabel(item: &mut Node, avoid: &[&Node]) {
+    if !item.is_item() {
+        return;
+    }
     let used: Vec<char> = avoid.iter().filter_map(|n| bullet_of(n)).collect();
     let Some(c) = ['-', '*', '+'].into_iter().find(|c| !used.contains(c)) else {
         return;
     };
-    let opener = item_opener(item);
-    item.syntax.opener = format!("{c}{}", &opener[1..]);
-    item.dirty = true;
+    if item.dirty {
+        let opener = item_opener(item);
+        item.syntax.opener = format!("{c}{}", &opener[1..]);
+    } else if item.raw.starts_with(['-', '*', '+'])
+        && item.syntax.opener.starts_with(['-', '*', '+'])
+    {
+        item.raw.replace_range(0..1, c.encode_utf8(&mut [0; 4]));
+        item.syntax
+            .opener
+            .replace_range(0..1, c.encode_utf8(&mut [0; 4]));
+    }
 }
 
 /// The list marker a rewritten item uses: its own, else `- `.

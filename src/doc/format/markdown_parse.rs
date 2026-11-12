@@ -107,7 +107,16 @@ pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
             },
             Tag::List(None) => match bullet_list(body, inner, ids) {
                 Some(items) => seeds.extend(items),
-                None => seeds.push(Seed::opaque(range.clone())),
+                None => {
+                    // The writer must see the marker of a list it cannot
+                    // edit, so a new list next to it does not join it.
+                    let mut seed = Seed::opaque(range.clone());
+                    let marker = body[range.clone()].trim_start().chars().next();
+                    if let Some(c @ ('-' | '*' | '+')) = marker {
+                        seed.syntax.opener = c.to_string();
+                    }
+                    seeds.push(seed)
+                }
             },
             _ => seeds.push(Seed::opaque(range.clone())),
         }

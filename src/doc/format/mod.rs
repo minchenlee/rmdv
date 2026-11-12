@@ -70,6 +70,7 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     fn lists_join(&self, a: &Node, b: &Node) -> bool;
 
     /// Gives `item` a list marker that does not join the lists of `avoid`.
+    /// A clean item stays clean: only its marker changes in `raw`.
     fn relabel(&self, item: &mut Node, avoid: &[&Node]);
 
     fn input_rules(&self) -> &[InputRule];
