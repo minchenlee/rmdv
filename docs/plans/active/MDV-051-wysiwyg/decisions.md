@@ -37,3 +37,5 @@
 | 2026-11-13 | 隨機編輯檢查的範圍 | `rich_doc_random_edits_reparse_to_model`：7 檔×40 輪×12 步、固定 seed；跳過 F5 類（mark 邊緣在字中、標點旁、交叉 span），約 9% 步 | F5 排 M2；其他都要一致 | M2 修好 F5 後拿掉跳過 |
 | 2026-11-13 | 標點邊緣的強調 flanking（F5） | 改在 M1 修（取代 11-12 那一行）：delimiter run 不能 flank 時，外側字母或空白寫成 `&#N;`；外層 `*` span 開著時，字中的 opener／closer 也一樣 | M1 gate 2 的 reparse 檢查在真 fixture 碰到 4 個（如 `## AppImage (no install)`）；reference 不改顯示的文字 | 改成調整 mark 範圍（會改使用者的格式） |
 | 2026-11-13 | 隨機編輯檢查還跳過什麼 | 只剩 2 種：交叉 span；粗體和斜體在字中同一個邊緣一關一開（`*` run 相接）。正常量跳過 18／11,447 步；10 倍量 5 個 seed 跳過 0.1–0.2% | 兩種都要動 delimiter 演算法本身，排 M2（票 rmdv-wysiwyg-m2-flank） | M2 修好後拿掉跳過 |
+| 2026-11-13 | gate 4 的容差 | 每份 demo 文件：不同的像素 ≤ 1.0%，而且 ink rows（一邊有墨跡、另一邊沒有的像素列）≤ 24（少於一行）。17 份實測最差 0.938%、19 列 | 剩下的差異都在行內（smart punctuation、CJK 斜體、表格 1 px）；版面位移（如軟換行）是幾百列，會被 ink rows 抓到 | 改 `PARITY_PIXELS`／`PARITY_INK_ROWS` |
+| 2026-11-13 | gate 4：CJK 斜體（閱讀畫面正體、surface FAKE_ITALIC，單段 890 px；拉丁 2178 px） | M1 列為已知差異，surface 照 11-12 那一行維持 FAKE_ITALIC | 在容差內；改不改是產品決定，交 lead | CJK 字改畫正體，跟閱讀畫面一樣 |

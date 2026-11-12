@@ -431,13 +431,21 @@ struct Diff {
     rows: usize,
     /// First pixel row with such a pixel: where the layouts part.
     first: Option<usize>,
+    /// Pixel rows with ink (text, rules) in one shot and none in the other:
+    /// a vertical shift. Glyph changes inside a line leave this at 0.
+    ink_rows: usize,
     image: Vec<u8>,
 }
 
 fn diff(a: &[u8], b: &[u8]) -> Diff {
     let w = SHOT.width as usize;
     let mut image = a.to_vec();
-    let (mut pixels, mut rows, mut first) = (0, 0, None);
+    let (mut pixels, mut rows, mut first, mut ink_rows) = (0, 0, None, 0);
+    let bg = [a[0], a[1], a[2]];
+    let ink = |row: &[u8]| {
+        // Right of the sidebar and left of the scroll bar.
+        (200..w - 24).any(|x| (0..3).any(|c| row[x * 4 + c].abs_diff(bg[c]) > 64))
+    };
     for (y, (ra, rb)) in a.chunks(w * 4).zip(b.chunks(w * 4)).enumerate() {
         let mut row_hit = false;
         for x in 0..w {
@@ -457,6 +465,7 @@ fn diff(a: &[u8], b: &[u8]) -> Diff {
             }
         }
         rows += row_hit as usize;
+        ink_rows += (y >= 40 && ink(ra) != ink(rb)) as usize;
         if row_hit && first.is_none() {
             first = Some(y);
         }
@@ -465,6 +474,7 @@ fn diff(a: &[u8], b: &[u8]) -> Diff {
         pixels,
         rows,
         first,
+        ink_rows,
         image,
     }
 }
@@ -515,6 +525,9 @@ fn parity(h: &mut Shots, name: &str, src: &str) -> Diff {
 
 /// Share of the shot's pixels that may differ (see decisions.md, gate 4).
 const PARITY_PIXELS: f64 = 1.0;
+/// Ink rows that may differ: less than one line of body text. A layout
+/// shift (a soft break, a block gap) moves hundreds of rows.
+const PARITY_INK_ROWS: usize = 24;
 
 #[test]
 fn rich_gate4_reader_parity_on_demo_documents() {
@@ -522,7 +535,7 @@ fn rich_gate4_reader_parity_on_demo_documents() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo");
     let total = SHOT.width as f64 * SHOT.height as f64;
     let mut report = Vec::new();
-    let mut worst = 0.0f64;
+    let (mut worst, mut worst_ink) = (0.0f64, 0usize);
     for path in fixtures().into_iter().filter(|p| p.starts_with(&root)) {
         let src = std::fs::read_to_string(&path).unwrap();
         let name = path
@@ -534,15 +547,21 @@ fn rich_gate4_reader_parity_on_demo_documents() {
         let d = parity(&mut h, &name, &src);
         let share = d.pixels as f64 / total * 100.0;
         worst = worst.max(share);
+        worst_ink = worst_ink.max(d.ink_rows);
         report.push(format!(
-            "{name}: {} px ({share:.3}%), {} pixel rows, first at y={:?}",
-            d.pixels, d.rows, d.first
+            "{name}: {} px ({share:.3}%), {} pixel rows, {} ink rows, first at y={:?}",
+            d.pixels, d.rows, d.ink_rows, d.first
         ));
     }
     eprintln!("rich_gate4:\n{}", report.join("\n"));
     assert!(
         worst <= PARITY_PIXELS,
         "worst {worst:.3}% > {PARITY_PIXELS}%:\n{}",
+        report.join("\n")
+    );
+    assert!(
+        worst_ink <= PARITY_INK_ROWS,
+        "worst {worst_ink} ink rows > {PARITY_INK_ROWS}:\n{}",
         report.join("\n")
     );
 }
