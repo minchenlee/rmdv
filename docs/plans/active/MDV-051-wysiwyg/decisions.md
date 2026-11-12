@@ -21,3 +21,10 @@
 | 2026-11-12 | 空檔案 | 補 1 個 clean、raw 為空的段落 | caret 要有地方放；不改存檔內容 | 改成不補，由 surface 處理空狀態 |
 | 2026-11-12 | 在節點開頭按 Enter | 上方插入空節點，原節點保持 clean；heading 尾端 Enter 得到段落 | 只改動到的行（gate 2） | 改成拆開原節點 |
 | 2026-11-12 | 開檔時要不要逐節點驗證 | 不做「寫回再解析」驗證 | 開檔成本會變 2 倍；round trip 測試已涵蓋 demo/ 和 tests/ | 加一個 debug 驗證開關 |
+| 2026-11-12 | 斜體怎麼畫 | surface 一律用 FAKE_ITALIC，CJK 也是（照 spec）；閱讀畫面目前是正體 | 照規格；差別留給 WP4 的平等關卡判定 | 改成跟閱讀畫面一樣 |
+| 2026-11-12 | 沒有 caret 時按 Enter | 不放 caret，留給 WP3 | caret 的初始位置是 app 層的決定 | WP3 決定 |
+| 2026-11-12 | 模組清單 | 多一個 `src/edit/view.rs`（View、layout、hit-test） | surface.rs 會太大 | 併回 surface.rs |
+| 2026-11-12 | edit 測試的依賴 | 只有 `src/edit/tests.rs` import `app::Message` 和 `ImageCache`；edit 本體不 import app 或 doc | 嵌入列要用真的 reader 元件測 | 換成測試用的假元件 |
+| 2026-11-12 | 共用 render.rs 的函式 | `for_text_runs`、`is_cjk_fallback_char` 改成 `pub(crate)`，不複製 | 字型 fallback 只維護一份 | 複製到 edit/ |
+| 2026-11-12 | 標題的摺疊箭頭 | 留給 WP3 | 摺疊狀態在 app | WP3 決定 |
+| 2026-11-12 | §12 嵌入風險 | 可行，不用 KeyedBody 退路 | `rich_edit_embed_state_survives_the_sliding_band` 等 3 個測試證明子元件狀態撐過滑動 | 改用 §12 的退路 |
