@@ -63,9 +63,30 @@ fn flatten(inlines: &[Inline], st: &InlineStyle, out: &mut Vec<(String, InlineSt
                     ..st.clone()
                 },
             )),
-            Inline::Emph(c) => flatten(c, &InlineStyle { italic: true, ..st.clone() }, out),
-            Inline::Strong(c) => flatten(c, &InlineStyle { bold: true, ..st.clone() }, out),
-            Inline::Strike(c) => flatten(c, &InlineStyle { strike: true, ..st.clone() }, out),
+            Inline::Emph(c) => flatten(
+                c,
+                &InlineStyle {
+                    italic: true,
+                    ..st.clone()
+                },
+                out,
+            ),
+            Inline::Strong(c) => flatten(
+                c,
+                &InlineStyle {
+                    bold: true,
+                    ..st.clone()
+                },
+                out,
+            ),
+            Inline::Strike(c) => flatten(
+                c,
+                &InlineStyle {
+                    strike: true,
+                    ..st.clone()
+                },
+                out,
+            ),
             Inline::Link { url, children } => flatten(
                 children,
                 &InlineStyle {
@@ -102,9 +123,11 @@ fn doc(source: &str) -> Doc {
     };
     for (id, block) in blocks {
         match &block {
-            Block::Heading { level, inlines, .. } => {
-                rows.push(RowSpec::rich(key(), TextRole::Heading(*level), runs(inlines)))
-            }
+            Block::Heading { level, inlines, .. } => rows.push(RowSpec::rich(
+                key(),
+                TextRole::Heading(*level),
+                runs(inlines),
+            )),
             Block::Paragraph(inlines) => {
                 rows.push(RowSpec::rich(key(), TextRole::Paragraph, runs(inlines)))
             }
@@ -115,7 +138,9 @@ fn doc(source: &str) -> Doc {
             {
                 for (n, it) in items.iter().enumerate() {
                     for (k, b) in it.blocks.iter().enumerate() {
-                        let Block::Paragraph(inlines) = b else { continue };
+                        let Block::Paragraph(inlines) = b else {
+                            continue;
+                        };
                         let marker = (k == 0).then(|| match (it.task, ordered) {
                             (Some(c), _) => Marker::Task(c),
                             (None, true) => Marker::Number(n as u64 + 1),
@@ -135,7 +160,9 @@ fn doc(source: &str) -> Doc {
             }
             Block::Blockquote(inner) if inner.iter().all(|b| matches!(b, Block::Paragraph(_))) => {
                 for (k, b) in inner.iter().enumerate() {
-                    let Block::Paragraph(inlines) = b else { continue };
+                    let Block::Paragraph(inlines) = b else {
+                        continue;
+                    };
                     let lead = if k == 0 { Lead::Block } else { Lead::Inner };
                     rows.push(
                         RowSpec::rich(key(), TextRole::Paragraph, runs(inlines))
@@ -281,7 +308,13 @@ impl Harness {
     fn send(&mut self, at: Point, events: Vec<Event>) -> Vec<Action> {
         let mut msgs = Vec::new();
         self.with_ui(|ui, renderer, clip| {
-            let _ = ui.update(&events, mouse::Cursor::Available(at), renderer, clip, &mut msgs);
+            let _ = ui.update(
+                &events,
+                mouse::Cursor::Available(at),
+                renderer,
+                clip,
+                &mut msgs,
+            );
         });
         let mut actions = Vec::new();
         for m in msgs {
@@ -312,7 +345,11 @@ impl Harness {
                             caret += s.len();
                         }
                         Edit::Backspace if caret > 0 => {
-                            let prev = text[..caret].char_indices().last().map(|(b, _)| b).unwrap_or(0);
+                            let prev = text[..caret]
+                                .char_indices()
+                                .last()
+                                .map(|(b, _)| b)
+                                .unwrap_or(0);
                             text.replace_range(prev..caret, "");
                             caret = prev;
                         }
@@ -325,7 +362,10 @@ impl Harness {
                     };
                 }
                 self.m.view.replace(pos.key, spec);
-                self.m.view.set_caret(Some(TextPos { key: pos.key, byte: caret }));
+                self.m.view.set_caret(Some(TextPos {
+                    key: pos.key,
+                    byte: caret,
+                }));
             }
         }
         self.requests.push(req);
@@ -396,12 +436,14 @@ impl Harness {
             ui.draw(
                 renderer,
                 &iced::Theme::Light,
-                &iced::advanced::renderer::Style {
-                    text_color: PAL.fg,
-                },
+                &iced::advanced::renderer::Style { text_color: PAL.fg },
                 mouse::Cursor::Unavailable,
             );
-            renderer.screenshot(Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, PAL.bg)
+            renderer.screenshot(
+                Size::new(SIZE.width as u32, SIZE.height as u32),
+                1.0,
+                PAL.bg,
+            )
         })
     }
 
@@ -458,8 +500,14 @@ static EMPTY_FOLDED: std::sync::LazyLock<HashSet<BlockId>> = std::sync::LazyLock
 fn save(name: &str, rgba: &[u8]) {
     if let Some(dir) = std::env::var_os("RICH_EDIT_SHOTS") {
         let path = std::path::PathBuf::from(dir).join(name);
-        image::save_buffer(&path, rgba, SIZE.width as u32, SIZE.height as u32, image::ColorType::Rgba8)
-            .expect("save screenshot");
+        image::save_buffer(
+            &path,
+            rgba,
+            SIZE.width as u32,
+            SIZE.height as u32,
+            image::ColorType::Rgba8,
+        )
+        .expect("save screenshot");
         eprintln!("screenshot: {}", path.display());
     }
 }
@@ -468,8 +516,14 @@ fn save(name: &str, rgba: &[u8]) {
 fn ink(rgba: &[u8], r: Rectangle) -> usize {
     let bg = PAL.bg.into_rgba8();
     let w = SIZE.width as usize;
-    let (x0, x1) = (r.x.max(0.0) as usize, (r.x + r.width).min(SIZE.width) as usize);
-    let (y0, y1) = (r.y.max(0.0) as usize, (r.y + r.height).min(SIZE.height) as usize);
+    let (x0, x1) = (
+        r.x.max(0.0) as usize,
+        (r.x + r.width).min(SIZE.width) as usize,
+    );
+    let (y0, y1) = (
+        r.y.max(0.0) as usize,
+        (r.y + r.height).min(SIZE.height) as usize,
+    );
     (y0..y1)
         .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
         .filter(|&i| rgba[i..i + 3] != bg[..3])
@@ -478,8 +532,14 @@ fn ink(rgba: &[u8], r: Rectangle) -> usize {
 
 fn changed(a: &[u8], b: &[u8], r: Rectangle) -> usize {
     let w = SIZE.width as usize;
-    let (x0, x1) = (r.x.max(0.0) as usize, (r.x + r.width).min(SIZE.width) as usize);
-    let (y0, y1) = (r.y.max(0.0) as usize, (r.y + r.height).min(SIZE.height) as usize);
+    let (x0, x1) = (
+        r.x.max(0.0) as usize,
+        (r.x + r.width).min(SIZE.width) as usize,
+    );
+    let (y0, y1) = (
+        r.y.max(0.0) as usize,
+        (r.y + r.height).min(SIZE.height) as usize,
+    );
     (y0..y1)
         .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
         .filter(|&i| a[i..i + 3] != b[i..i + 3])
@@ -531,11 +591,16 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
     let mut src = String::from("Intro paragraph.\n\n| a | b | c | d | e | f | g | h |\n| - | - | - | - | - | - | - | - |\n");
     src.push_str(&format!(
         "| {} |\n\n",
-        (0..8).map(|i| format!("a very long cell number {i} that is wide")).collect::<Vec<_>>().join(" | ")
+        (0..8)
+            .map(|i| format!("a very long cell number {i} that is wide"))
+            .collect::<Vec<_>>()
+            .join(" | ")
     ));
     src.push_str("```\nselectable code line one\nsecond line\n```\n\n");
     for i in 0..60 {
-        src.push_str(&format!("Paragraph {i} of filler text that keeps the document long.\n\n"));
+        src.push_str(&format!(
+            "Paragraph {i} of filler text that keeps the document long.\n\n"
+        ));
         if i % 7 == 3 {
             src.push_str(&format!("```\nfiller code {i}\n```\n\n"));
         }
@@ -548,15 +613,26 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
     h.wheel(over_table, -120.0, 0.0);
     let after = h.scroll_offsets();
     let moved = |v: &[Vector]| v.iter().map(|t| t.x.abs()).fold(0.0f32, f32::max);
-    assert!(moved(&before) < 0.5 && moved(&after) > 10.0, "table did not scroll: {before:?} → {after:?}");
+    assert!(
+        moved(&before) < 0.5 && moved(&after) > 10.0,
+        "table did not scroll: {before:?} → {after:?}"
+    );
     let offset = moved(&after);
 
     // Text selection inside a code block (iced_selection state): select
     // while the block is on screen; it must survive the slide below.
-    let code = h.first_embed(|b| matches!(b, Block::CodeBlock { code, .. } if code.starts_with("selectable")));
+    let code = h.first_embed(
+        |b| matches!(b, Block::CodeBlock { code, .. } if code.starts_with("selectable")),
+    );
     let c = h.row_rect(code);
-    assert!(c.y > 0.0 && c.y + c.height < SIZE.height, "code block off screen: {c:?}");
-    h.drag(Point::new(c.x + 13.0, c.y + 18.0), Point::new(c.x + 120.0, c.y + 18.0));
+    assert!(
+        c.y > 0.0 && c.y + c.height < SIZE.height,
+        "code block off screen: {c:?}"
+    );
+    h.drag(
+        Point::new(c.x + 13.0, c.y + 18.0),
+        Point::new(c.x + 120.0, c.y + 18.0),
+    );
     let band0 = h.m.view.band();
 
     // Scroll the surface in small steps; the table and the code block stay
@@ -577,7 +653,10 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
     );
     h.cmd("c", key::Code::KeyC);
     let copied = h.clipboard.0.clone().unwrap_or_default();
-    assert!(copied.contains("selectable"), "code selection lost: {copied:?}");
+    assert!(
+        copied.contains("selectable"),
+        "code selection lost: {copied:?}"
+    );
 }
 
 #[test]
@@ -601,7 +680,10 @@ fn rich_edit_band_rows_rebuild_and_leave() {
         r.y > 0.0 && r.y + r.height < SIZE.height
     });
     let k = k.expect("an embed fully on screen");
-    assert!(ink(&shot, h.row_rect(k)) > 100, "embed after the jump is blank");
+    assert!(
+        ink(&shot, h.row_rect(k)) > 100,
+        "embed after the jump is blank"
+    );
 }
 
 // ---- pointer, selection, caret ----------------------------------------
@@ -654,12 +736,16 @@ fn rich_edit_double_and_triple_click_select_word_and_row() {
     h.click(p);
     assert_eq!(h.m.view.selection_text().as_deref(), Some("bravo"));
     h.click(p);
-    assert_eq!(h.m.view.selection_text().as_deref(), Some("alpha bravo charlie"));
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("alpha bravo charlie")
+    );
 }
 
 #[test]
 fn rich_edit_drag_selects_across_rows_and_embeds() {
-    let mut h = Harness::new("one two three\n\n```\nembedded code\n```\n\nfour five six\n\nseven\n");
+    let mut h =
+        Harness::new("one two three\n\n```\nembedded code\n```\n\nfour five six\n\nseven\n");
     let (k0, k2) = (h.key(0), h.key(2));
     let embed = h.key(1);
     let r0 = h.row_rect(k0);
@@ -690,11 +776,20 @@ fn rich_edit_drag_selects_across_rows_and_embeds() {
     // The embed between the ends is tinted, the text rows highlighted.
     let e = h.row_rect(embed);
     assert!(changed(&before, &during, e) > 1000, "embed not tinted");
-    assert!(changed(&before, &during, r0) > 200, "first row not highlighted");
-    assert!(changed(&before, &during, r2) > 100, "last row not highlighted");
+    assert!(
+        changed(&before, &during, r0) > 200,
+        "first row not highlighted"
+    );
+    assert!(
+        changed(&before, &during, r2) > 100,
+        "last row not highlighted"
+    );
     // ⌘C copies plain text.
     h.cmd("c", key::Code::KeyC);
-    assert_eq!(h.clipboard.0.as_deref(), Some("two three\nembedded code\nfour"));
+    assert_eq!(
+        h.clipboard.0.as_deref(),
+        Some("two three\nembedded code\nfour")
+    );
 }
 
 #[test]
@@ -735,8 +830,17 @@ fn rich_edit_click_on_an_embed_selects_the_block() {
         })
     );
     // An arrow key leaves the block to the next text row.
-    h.m.view.apply(Action::Move { motion: Motion::Down, select: false });
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: h.key(2), byte: 0 }));
+    h.m.view.apply(Action::Move {
+        motion: Motion::Down,
+        select: false,
+    });
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: h.key(2),
+            byte: 0
+        })
+    );
 }
 
 #[test]
@@ -762,15 +866,36 @@ fn rich_edit_link_click_opens_and_task_click_toggles() {
 fn rich_edit_arrow_keys_cross_rows_and_skip_embeds() {
     let h = Harness::new("first row\n\n```\ncode\n```\n\nsecond row\n");
     let (k0, k2) = (h.key(0), h.key(2));
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: "first row".len() }));
-    h.m.view.apply(Action::Move { motion: Motion::Right, select: false });
+    h.m.view.set_caret(Some(TextPos {
+        key: k0,
+        byte: "first row".len(),
+    }));
+    h.m.view.apply(Action::Move {
+        motion: Motion::Right,
+        select: false,
+    });
     assert_eq!(h.m.view.caret(), Some(TextPos { key: k2, byte: 0 }));
-    h.m.view.apply(Action::Move { motion: Motion::Left, select: false });
+    h.m.view.apply(Action::Move {
+        motion: Motion::Left,
+        select: false,
+    });
     assert_eq!(h.m.view.caret(), Some(TextPos { key: k0, byte: 9 }));
-    h.m.view.apply(Action::Move { motion: Motion::Down, select: false });
+    h.m.view.apply(Action::Move {
+        motion: Motion::Down,
+        select: false,
+    });
     assert_eq!(h.m.view.caret().unwrap().key, k2);
-    h.m.view.apply(Action::Move { motion: Motion::Up, select: true });
-    assert_eq!(h.m.view.selection_text().as_deref().map(|s| s.contains("code")), Some(true));
+    h.m.view.apply(Action::Move {
+        motion: Motion::Up,
+        select: true,
+    });
+    assert_eq!(
+        h.m.view
+            .selection_text()
+            .as_deref()
+            .map(|s| s.contains("code")),
+        Some(true)
+    );
 }
 
 // ---- keyboard and input method ----------------------------------------
@@ -797,9 +922,15 @@ fn rich_edit_cmd_shortcuts_use_the_physical_key_under_a_cjk_layout() {
         press("ㄈ", key::Code::KeyZ, Modifiers::COMMAND | Modifiers::SHIFT),
         input::KeyOutcome::Action(Action::Edit(Edit::Redo))
     );
-    assert_eq!(press("ㄏ", key::Code::KeyC, Modifiers::COMMAND), input::KeyOutcome::Copy);
+    assert_eq!(
+        press("ㄏ", key::Code::KeyC, Modifiers::COMMAND),
+        input::KeyOutcome::Copy
+    );
     // ⌘S is the app's.
-    assert_eq!(press("ㄋ", key::Code::KeyS, Modifiers::COMMAND), input::KeyOutcome::Ignore);
+    assert_eq!(
+        press("ㄋ", key::Code::KeyS, Modifiers::COMMAND),
+        input::KeyOutcome::Ignore
+    );
 }
 
 #[test]
@@ -817,7 +948,10 @@ fn rich_edit_keys_do_nothing_without_a_caret() {
             repeat: false,
         })],
     );
-    assert!(typed.is_empty(), "the reading state must not type: {typed:?}");
+    assert!(
+        typed.is_empty(),
+        "the reading state must not type: {typed:?}"
+    );
 }
 
 #[test]
@@ -827,11 +961,20 @@ fn rich_edit_ime_commit_inserts_and_preedit_hides_the_caret() {
     let k = h.key(0);
     let r = h.row_rect(k);
     h.click(Point::new(r.x + r.width - 2.0, r.y + 4.0));
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: "中文".len() }));
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: k,
+            byte: "中文".len()
+        })
+    );
     let t0 = Instant::now();
     h.redraw(t0);
     let caret = h.m.view.caret_rect().unwrap();
-    let caret = Rectangle::new(Point::new(caret.x - 1.0, caret.y), Size::new(4.0, caret.height));
+    let caret = Rectangle::new(
+        Point::new(caret.x - 1.0, caret.y),
+        Size::new(4.0, caret.height),
+    );
     let with_caret = h.shot();
     let acts = h.send(
         Point::ORIGIN,
@@ -843,10 +986,19 @@ fn rich_edit_ime_commit_inserts_and_preedit_hides_the_caret() {
         changed(&with_caret, &composing, caret) > 10,
         "the surface's caret must hide while a preedit exists"
     );
-    let acts = h.send(Point::ORIGIN, vec![Event::InputMethod(Ime::Commit("輸入".into()))]);
+    let acts = h.send(
+        Point::ORIGIN,
+        vec![Event::InputMethod(Ime::Commit("輸入".into()))],
+    );
     assert_eq!(acts, vec![Action::Edit(Edit::Insert("輸入".into()))]);
     assert_eq!(h.m.view.spec(0).unwrap().text_str(), "中文輸入");
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: "中文輸入".len() }));
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: k,
+            byte: "中文輸入".len()
+        })
+    );
     let after = h.shot();
     save("rich-edit-ime.png", &after);
 }
@@ -869,12 +1021,18 @@ fn rich_edit_caret_blinks() {
     let on2 = h.shot();
     assert_eq!(changed(&on, &on2, area), 0, "caret did not blink back on");
     // Any caret move restarts the blink visible.
-    h.m.view.apply(Action::Move { motion: Motion::Right, select: false });
+    h.m.view.apply(Action::Move {
+        motion: Motion::Right,
+        select: false,
+    });
     h.redraw(t0 + surface::BLINK * 3 + Duration::from_millis(10));
     let c2 = h.m.view.caret_rect().unwrap();
     let moved = h.shot();
     let area2 = Rectangle::new(Point::new(c2.x - 1.0, c2.y), Size::new(4.0, c2.height));
-    assert!(changed(&off, &moved, area2) > 10, "caret is hidden right after a move");
+    assert!(
+        changed(&off, &moved, area2) > 10,
+        "caret is hidden right after a move"
+    );
 }
 
 // ---- virtualization ----------------------------------------------------
@@ -914,7 +1072,10 @@ fn rich_edit_scroll_compensates_heights_that_change_above_the_viewport() {
         expected += 37.0;
         let _ = h.shot();
         let y = h.row_rect(mid).y;
-        assert!((y - expected).abs() < 0.5, "row jumped: expected {expected}, got {y}");
+        assert!(
+            (y - expected).abs() < 0.5,
+            "row jumped: expected {expected}, got {y}"
+        );
     }
     // An embed above the viewport that is re-measured taller (its child
     // changed) moves the scroll, not the screen.
@@ -932,7 +1093,10 @@ fn rich_edit_scroll_compensates_heights_that_change_above_the_viewport() {
     };
     assert!(grew);
     h.m.view.set_size(SIZE);
-    assert!((h.row_rect(mid).y - y1).abs() < 0.5, "screen jumped after a height change above");
+    assert!(
+        (h.row_rect(mid).y - y1).abs() < 0.5,
+        "screen jumped after a height change above"
+    );
 }
 
 #[test]
@@ -946,7 +1110,11 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
     let view = View::new(rows, style()).with_column(crate::theme::READING_MAX_PX, reader_padding());
     view.set_size(SIZE);
     let open = t.elapsed().as_secs_f64() * 1e3;
-    assert!(view.shaped_count() < 80, "shaped {} rows at open", view.shaped_count());
+    assert!(
+        view.shaped_count() < 80,
+        "shaped {} rows at open",
+        view.shaped_count()
+    );
 
     // Caret in the middle; type 300 characters, each the owner's edit of
     // one row plus the surface's relayout.
@@ -959,7 +1127,11 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
     for _ in 0..300 {
         let t = Instant::now();
         let req = view.apply(Action::Edit(Edit::Insert("x".into())));
-        let Some(Request::Edit { target: Target::Caret(pos), .. }) = req else {
+        let Some(Request::Edit {
+            target: Target::Caret(pos),
+            ..
+        }) = req
+        else {
             panic!("no edit request")
         };
         let i = view.index_of(pos.key).unwrap();
@@ -969,7 +1141,10 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
             runs[0].0 += 1;
         }
         view.splice(i..i + 1, vec![spec]);
-        view.set_caret(Some(TextPos { key: pos.key, byte: pos.byte + 1 }));
+        view.set_caret(Some(TextPos {
+            key: pos.key,
+            byte: pos.byte + 1,
+        }));
         times.push(t.elapsed().as_secs_f64() * 1e3);
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -978,7 +1153,10 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
     let mut moves = Vec::new();
     for _ in 0..200 {
         let t = Instant::now();
-        view.apply(Action::Move { motion: Motion::Down, select: false });
+        view.apply(Action::Move {
+            motion: Motion::Down,
+            select: false,
+        });
         moves.push(t.elapsed().as_secs_f64() * 1e3);
     }
     moves.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -998,9 +1176,16 @@ fn rich_edit_only_the_band_is_shaped_and_estimates_cover_the_rest() {
     view.set_size(SIZE);
     let shaped = view.shaped_count();
     assert!(shaped > 5 && shaped < 80, "shaped {shaped}");
-    assert!(view.total_height() > 50_000.0, "total {}", view.total_height());
+    assert!(
+        view.total_height() > 50_000.0,
+        "total {}",
+        view.total_height()
+    );
     view.apply(Action::ScrollTo(30_000.0));
-    assert!(view.shaped_count() < shaped * 3, "scrolling shaped too much");
+    assert!(
+        view.shaped_count() < shaped * 3,
+        "scrolling shaped too much"
+    );
 }
 
 // ---- parity with the reader --------------------------------------------
@@ -1050,7 +1235,11 @@ fn rich_edit_reader_side_by_side_screenshots() {
         &iced::advanced::renderer::Style { text_color: PAL.fg },
         mouse::Cursor::Unavailable,
     );
-    let reader = renderer.screenshot(Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, PAL.bg);
+    let reader = renderer.screenshot(
+        Size::new(SIZE.width as u32, SIZE.height as u32),
+        1.0,
+        PAL.bg,
+    );
     save("rich-edit-reader.png", &reader);
     // Same first heading and paragraph band: the surface's text is not
     // blank where the reader has text.
@@ -1097,7 +1286,10 @@ impl Harness {
     }
 
     fn mv(&self, motion: Motion) {
-        self.m.view.apply(Action::Move { motion, select: false });
+        self.m.view.apply(Action::Move {
+            motion,
+            select: false,
+        });
     }
 }
 
@@ -1122,26 +1314,55 @@ fn rich_edit_soft_wrap_boundary_keeps_the_caret_affinity() {
 
     // A click past the end of line 1: the caret is at the end of line 1.
     h.click(Point::new(r.x + r.width - 1.0, r.y + l1_top + 4.0));
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: l1_end }));
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: k,
+            byte: l1_end
+        })
+    );
     let c = h.m.view.caret_rect().unwrap();
-    assert!((c.y - (r.y + l1_top)).abs() < 0.5, "caret drawn on line 2: {c:?}, line 1 top {}", r.y + l1_top);
+    assert!(
+        (c.y - (r.y + l1_top)).abs() < 0.5,
+        "caret drawn on line 2: {c:?}, line 1 top {}",
+        r.y + l1_top
+    );
     // End there stays at the end of line 1.
     h.mv(Motion::LineEnd);
     assert_eq!(h.m.view.caret().unwrap().byte, l1_end);
     let c = h.m.view.caret_rect().unwrap();
-    assert!((c.y - (r.y + l1_top)).abs() < 0.5, "End moved the caret off line 1: {c:?}");
+    assert!(
+        (c.y - (r.y + l1_top)).abs() < 0.5,
+        "End moved the caret off line 1: {c:?}"
+    );
 
     // A click at the start of line 2: the caret is at the start of line 2.
     std::thread::sleep(Duration::from_millis(600));
     h.click(Point::new(r.x + 1.0, r.y + l2_top + 4.0));
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: l2_start }));
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: k,
+            byte: l2_start
+        })
+    );
     let c = h.m.view.caret_rect().unwrap();
-    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "caret not on line 2: {c:?}");
+    assert!(
+        (c.y - (r.y + l2_top)).abs() < 0.5,
+        "caret not on line 2: {c:?}"
+    );
     // Home stays on line 2; End goes to the end of line 2.
     h.mv(Motion::LineStart);
-    assert_eq!(h.m.view.caret().unwrap().byte, l2_start, "Home jumped to line 1");
+    assert_eq!(
+        h.m.view.caret().unwrap().byte,
+        l2_start,
+        "Home jumped to line 1"
+    );
     let c = h.m.view.caret_rect().unwrap();
-    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "Home left line 2: {c:?}");
+    assert!(
+        (c.y - (r.y + l2_top)).abs() < 0.5,
+        "Home left line 2: {c:?}"
+    );
     h.mv(Motion::LineEnd);
     assert_eq!(h.m.view.caret().unwrap().byte, l2_end, "End is stuck");
     let c = h.m.view.caret_rect().unwrap();
@@ -1156,11 +1377,18 @@ fn rich_edit_reading_state_click_on_an_embed_does_not_enter_editing() {
     let _ = h.shot();
     let r = h.row_rect(h.key(1));
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
-    assert!(!h.m.view.editing(), "a click on an embed entered the editing state");
+    assert!(
+        !h.m.view.editing(),
+        "a click on an embed entered the editing state"
+    );
     assert_eq!(h.m.view.target(), None);
     h.named_key(key::Named::Space, key::Code::Space, Some(" "));
     h.named_key(key::Named::Backspace, key::Code::Backspace, None);
-    assert!(h.requests.is_empty(), "a key changed the document: {:?}", h.requests);
+    assert!(
+        h.requests.is_empty(),
+        "a key changed the document: {:?}",
+        h.requests
+    );
 }
 
 /// Review #3: a word or row drag can shrink back, and keeps its first
@@ -1186,9 +1414,16 @@ fn rich_edit_word_and_row_drag_shrink_back_to_the_first_unit() {
     h.mouse(charlie, M::ButtonPressed(Button::Left));
     assert_eq!(h.m.view.selection_text().as_deref(), Some("charlie"));
     h.mouse(alpha, M::CursorMoved { position: alpha });
-    assert_eq!(h.m.view.selection_text().as_deref(), Some("alpha bravo charlie"));
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("alpha bravo charlie")
+    );
     h.mouse(delta, M::CursorMoved { position: delta });
-    assert_eq!(h.m.view.selection_text().as_deref(), Some("charlie delta"), "word drag did not shrink back");
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("charlie delta"),
+        "word drag did not shrink back"
+    );
     h.mouse(delta, M::ButtonReleased(Button::Left));
 
     // Row drag: triple click on row 2, drag to row 1, then to row 3.
@@ -1211,7 +1446,11 @@ fn rich_edit_word_and_row_drag_shrink_back_to_the_first_unit() {
         Some("alpha bravo charlie delta\nsecond row")
     );
     h.mouse(row3, M::CursorMoved { position: row3 });
-    assert_eq!(h.m.view.selection_text().as_deref(), Some("second row\nthird row"), "row drag did not shrink back");
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("second row\nthird row"),
+        "row drag did not shrink back"
+    );
 }
 
 /// Review #5: a link opens only for a press on one of its glyphs.
@@ -1222,7 +1461,10 @@ fn rich_edit_link_hit_uses_the_glyph_under_the_pointer() {
     let _ = h.shot();
     let k = h.key(0);
     let (start, end) = (4, 4 + "the docs".len());
-    h.m.view.set_caret(Some(TextPos { key: k, byte: start }));
+    h.m.view.set_caret(Some(TextPos {
+        key: k,
+        byte: start,
+    }));
     let s = h.m.view.caret_rect().unwrap();
     h.m.view.set_caret(Some(TextPos { key: k, byte: end }));
     let e = h.m.view.caret_rect().unwrap();
@@ -1230,7 +1472,11 @@ fn rich_edit_link_hit_uses_the_glyph_under_the_pointer() {
     let y = s.y + s.height / 2.0;
     // The right half of the space before the link: no link.
     h.click(Point::new(s.x - 1.0, y));
-    assert!(h.requests.is_empty(), "the space before the link opened it: {:?}", h.requests);
+    assert!(
+        h.requests.is_empty(),
+        "the space before the link opened it: {:?}",
+        h.requests
+    );
     assert!(h.m.view.editing());
     h.m.view.apply(Action::Escape);
     std::thread::sleep(Duration::from_millis(600));
@@ -1254,7 +1500,10 @@ fn rich_edit_vertical_moves_keep_the_screen_column_across_indents() {
     h.mv(Motion::Down);
     assert_eq!(h.m.view.caret().unwrap().key, k1);
     let x1 = h.m.view.caret_rect().unwrap().x;
-    assert!((x1 - x0).abs() < 6.0, "column moved by the indent: {x0} → {x1}");
+    assert!(
+        (x1 - x0).abs() < 6.0,
+        "column moved by the indent: {x0} → {x1}"
+    );
     h.mv(Motion::Down);
     let x2 = h.m.view.caret_rect().unwrap().x;
     assert!((x2 - x0).abs() < 0.5, "sticky column lost: {x0} → {x2}");
@@ -1273,7 +1522,10 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
     let n = h.m.view.row_count();
     let (rule, after, last) = (h.key(n - 3), h.key(n - 2), h.key(n - 1));
     // Enter the editing state, then select the first rule as a block.
-    h.m.view.set_caret(Some(TextPos { key: after, byte: 0 }));
+    h.m.view.set_caret(Some(TextPos {
+        key: after,
+        byte: 0,
+    }));
     let _ = h.shot();
     let r = h.row_rect(rule);
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
@@ -1281,20 +1533,38 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
     // Scroll away; Down reveals the caret on the next text row.
     h.m.view.apply(Action::ScrollTo(0.0));
     h.mv(Motion::Down);
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: after, byte: 0 }));
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: after,
+            byte: 0
+        })
+    );
     let c = h.m.view.caret_rect().unwrap();
-    assert!(c.y >= 0.0 && c.y + c.height <= SIZE.height, "caret not revealed: {c:?}");
+    assert!(
+        c.y >= 0.0 && c.y + c.height <= SIZE.height,
+        "caret not revealed: {c:?}"
+    );
     // Shift+Up from the block selects across it.
     let _ = h.shot();
     let r = h.row_rect(rule);
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
-    h.m.view.apply(Action::Move { motion: Motion::Up, select: true });
+    h.m.view.apply(Action::Move {
+        motion: Motion::Up,
+        select: true,
+    });
     let p39 = h.key(n - 4);
     assert_eq!(
         h.m.view.target(),
         Some(Target::Range {
-            start: TextPos { key: p39, byte: "Paragraph 39.".len() },
-            end: TextPos { key: after, byte: 0 },
+            start: TextPos {
+                key: p39,
+                byte: "Paragraph 39.".len()
+            },
+            end: TextPos {
+                key: after,
+                byte: 0
+            },
         }),
         "Shift+Up from a block does not select across it"
     );
@@ -1302,11 +1572,18 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
     h.m.view.scroll_to_row(last);
     let _ = h.shot();
     let r = h.row_rect(last);
-    assert!(r.y > 0.0 && r.y + r.height < SIZE.height, "last rule off screen: {r:?}");
+    assert!(
+        r.y > 0.0 && r.y + r.height < SIZE.height,
+        "last rule off screen: {r:?}"
+    );
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
     assert_eq!(h.m.view.target(), Some(Target::Block(last)));
     h.mv(Motion::Down);
-    assert_eq!(h.m.view.target(), Some(Target::Block(last)), "Down from the last block cleared it");
+    assert_eq!(
+        h.m.view.target(),
+        Some(Target::Block(last)),
+        "Down from the last block cleared it"
+    );
 }
 
 /// Review #8: Page keys move the caret a whole page, even where the view
@@ -1318,10 +1595,17 @@ fn rich_edit_page_keys_move_the_caret_a_page() {
         src.push_str(&format!("Paragraph {i}.\n\n"));
     }
     let h = Harness::new(&src);
-    h.m.view.set_caret(Some(TextPos { key: h.key(5), byte: 0 }));
+    h.m.view.set_caret(Some(TextPos {
+        key: h.key(5),
+        byte: 0,
+    }));
     assert_eq!(h.m.view.scroll(), 0.0);
     h.mv(Motion::PageUp);
-    assert_eq!(h.m.view.caret().unwrap().key, h.key(0), "PageUp at the top did not move the caret");
+    assert_eq!(
+        h.m.view.caret().unwrap().key,
+        h.key(0),
+        "PageUp at the top did not move the caret"
+    );
     h.mv(Motion::PageDown);
     let one = h.m.view.caret().unwrap().key;
     let i1 = h.m.view.index_of(one).unwrap();
@@ -1336,7 +1620,11 @@ fn rich_edit_page_keys_move_the_caret_a_page() {
 fn rich_edit_splice_with_a_new_key_drops_the_old_key() {
     let h = Harness::new("one\n\ntwo\n\nthree\n");
     let old = h.key(1);
-    let new = RowSpec::rich(9_999, TextRole::Paragraph, vec![("TWO".to_string(), InlineStyle::default())]);
+    let new = RowSpec::rich(
+        9_999,
+        TextRole::Paragraph,
+        vec![("TWO".to_string(), InlineStyle::default())],
+    );
     h.m.view.splice(1..2, vec![new]);
     assert_eq!(h.m.view.index_of(9_999), Some(1));
     assert_eq!(h.m.view.index_of(old), None, "the old key still resolves");

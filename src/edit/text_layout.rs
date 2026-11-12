@@ -283,10 +283,7 @@ fn push_runs<'a>(
 /// Span regions per metadata index, as `iced_graphics` `span_bounds` does.
 fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> Vec<Deco> {
     let mut out = Vec::new();
-    if !span_decos
-        .iter()
-        .any(|d| d.code || d.underline || d.strike)
-    {
+    if !span_decos.iter().any(|d| d.code || d.underline || d.strike) {
         return out;
     }
     for run in buffer.layout_runs() {

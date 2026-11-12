@@ -156,7 +156,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             let node = child
                 .as_widget_mut()
                 .layout(child_tree, renderer, &child_limits);
-            changed |= self.view.0.borrow_mut().measure_embed(i, node.size().height);
+            changed |= self
+                .view
+                .0
+                .borrow_mut()
+                .measure_embed(i, node.size().height);
             nodes.push(Some((i, node)));
         }
         if changed {
@@ -287,7 +291,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     mouse::click::Kind::Triple => 3,
                 };
                 state.last_click = Some(click);
-                publish(shell, Action::Press { at: local(p), clicks });
+                publish(
+                    shell,
+                    Action::Press {
+                        at: local(p),
+                        clicks,
+                    },
+                );
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -323,7 +333,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 shell.capture_event();
             }
             Event::Keyboard(keyboard::Event::KeyPressed { .. }) if state.focused && editing => {
-                let Event::Keyboard(key_event) = event else { return };
+                let Event::Keyboard(key_event) = event else {
+                    return;
+                };
                 match input::from_event(key_event) {
                     KeyOutcome::Action(action) => {
                         publish(shell, action);
@@ -382,7 +394,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 if state.focused && editing {
                     let start = state.blink_start.unwrap_or(*now);
-                    let phases = now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
+                    let phases =
+                        now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
                     state.blink_on = phases % 2 == 0;
                     let next = start + BLINK * (phases as u32 + 1);
                     shell.request_redraw_at(next);
@@ -441,7 +454,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             }
         };
         let view = inner.scroll..inner.scroll + bounds.height;
-        let first = inner.rows.partition_point(|r| r.top + r.height < view.start);
+        let first = inner
+            .rows
+            .partition_point(|r| r.top + r.height < view.start);
         let selection = inner.selection();
         let mut embeds_tinted = Vec::new();
         renderer.with_layer(clip, |renderer| {
@@ -460,12 +475,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             && row.spec.lead != super::rows::Lead::Block
                             && inner.rows[i - 1].spec.levels.get(..=depth)
                                 == row.spec.levels.get(..=depth);
-                        let up = if shared_prev { row.gap } else { text_layout::QUOTE_PAD_Y };
+                        let up = if shared_prev {
+                            row.gap
+                        } else {
+                            text_layout::QUOTE_PAD_Y
+                        };
                         let shared_next = inner.rows.get(i + 1).is_some_and(|n| {
                             n.spec.lead != super::rows::Lead::Block
                                 && n.spec.levels.get(..=depth) == row.spec.levels.get(..=depth)
                         });
-                        let down = if shared_next { 0.0 } else { text_layout::QUOTE_PAD_Y };
+                        let down = if shared_next {
+                            0.0
+                        } else {
+                            text_layout::QUOTE_PAD_Y
+                        };
                         quad(
                             renderer,
                             Rectangle::new(
@@ -482,17 +505,26 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 let RowContent::Text { .. } = &row.spec.content else {
                     if inner.embed_selected(i) {
-                        embeds_tinted.push(Rectangle::new(at, Size::new(inner.row_width(i), row.height)));
+                        embeds_tinted.push(Rectangle::new(
+                            at,
+                            Size::new(inner.row_width(i), row.height),
+                        ));
                     }
                     continue;
                 };
-                let Some(shaped) = row.shaped.as_ref() else { continue };
+                let Some(shaped) = row.shaped.as_ref() else {
+                    continue;
+                };
                 if let Some(marker) = row.spec.marker() {
                     draw_marker(renderer, marker, at, shaped.line_height, &st, clip);
                 }
                 // Search highlights, then chips, then the selection.
                 for (range, current) in inner.highlights(row.spec.key) {
-                    let color = if *current { st.match_current_bg } else { st.match_bg };
+                    let color = if *current {
+                        st.match_current_bg
+                    } else {
+                        st.match_bg
+                    };
                     for r in run_rects(&shaped.buffer, range.start, range.end) {
                         quad(renderer, r + Vector::new(at.x, at.y), 0.0, color);
                     }
@@ -509,7 +541,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 if let Some((a, b)) = selection.filter(|(a, b)| a.row <= i && i <= b.row) {
                     let from = if i == a.row { a.byte } else { 0 };
-                    let to = if i == b.row { b.byte } else { row.spec.text_str().len() };
+                    let to = if i == b.row {
+                        b.byte
+                    } else {
+                        row.spec.text_str().len()
+                    };
                     let rects = run_rects(&shaped.buffer, from, to);
                     let empty = rects.is_empty();
                     for r in rects {
@@ -532,8 +568,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     clip_bounds: clip,
                 });
                 for d in &shaped.decos {
-                    let (Deco::Underline(r) | Deco::Strike(r)) = d else { continue };
-                    let color = if matches!(d, Deco::Underline(_)) { st.accent } else { st.fg };
+                    let (Deco::Underline(r) | Deco::Strike(r)) = d else {
+                        continue;
+                    };
+                    let color = if matches!(d, Deco::Underline(_)) {
+                        st.accent
+                    } else {
+                        st.fg
+                    };
                     quad(renderer, *r + Vector::new(at.x, at.y), 0.0, color);
                 }
             }
@@ -547,9 +589,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         {
             if child_layout.bounds().intersects(&clip) {
                 renderer.with_layer(clip, |renderer| {
-                    child
-                        .as_widget()
-                        .draw(state, renderer, theme, style, child_layout, cursor, &clip);
+                    child.as_widget().draw(
+                        state,
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        &clip,
+                    );
                 });
             }
         }
@@ -597,9 +645,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             .zip(layout.children())
         {
             if child_layout.bounds().contains(p) {
-                return child
-                    .as_widget()
-                    .mouse_interaction(state, child_layout, cursor, viewport, renderer);
+                return child.as_widget().mouse_interaction(
+                    state,
+                    child_layout,
+                    cursor,
+                    viewport,
+                    renderer,
+                );
             }
         }
         mouse::Interaction::Text
@@ -682,7 +734,11 @@ fn draw_marker(
                     },
                     ..renderer::Quad::default()
                 },
-                if checked { st.accent } else { Color::TRANSPARENT },
+                if checked {
+                    st.accent
+                } else {
+                    Color::TRANSPARENT
+                },
             );
             if checked {
                 renderer.fill_text(

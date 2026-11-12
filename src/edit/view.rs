@@ -39,7 +39,10 @@ pub struct TextPos {
 pub enum Target {
     Caret(TextPos),
     /// `start` is before `end` in document order.
-    Range { start: TextPos, end: TextPos },
+    Range {
+        start: TextPos,
+        end: TextPos,
+    },
     /// An embedded row selected as a whole.
     Block(RowKey),
 }
@@ -97,12 +100,18 @@ pub enum Motion {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// A press of the left button; `clicks` is 1, 2 or 3.
-    Press { at: Point, clicks: u8 },
+    Press {
+        at: Point,
+        clicks: u8,
+    },
     Drag(Point),
     Scroll(f32),
     /// Scroll so the top of the viewport is at `y` (the scroll bar).
     ScrollTo(f32),
-    Move { motion: Motion, select: bool },
+    Move {
+        motion: Motion,
+        select: bool,
+    },
     SelectAll,
     /// Esc: leave the editing state.
     Escape,
@@ -455,7 +464,12 @@ impl Inner {
         let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
         let buffer = Arc::make_mut(&mut shaped.buffer);
         buffer
-            .cursor_motion(fs, ct::Cursor::new_with_affinity(0, pos.byte, aff), None, motion)
+            .cursor_motion(
+                fs,
+                ct::Cursor::new_with_affinity(0, pos.byte, aff),
+                None,
+                motion,
+            )
             .map(|(c, _)| (c.index, c.affinity))
             .unwrap_or((pos.byte, aff))
     }
@@ -487,19 +501,38 @@ impl Inner {
         // of the one below.
         if local.y < self.rows[i].height / 2.0 {
             if let Some(p) = self.prev_text(i) {
-                return Some((Pos { row: p, byte: self.len(p) }, ct::Affinity::Before));
+                return Some((
+                    Pos {
+                        row: p,
+                        byte: self.len(p),
+                    },
+                    ct::Affinity::Before,
+                ));
             }
         }
         self.next_text(i)
             .map(|n| (Pos { row: n, byte: 0 }, ct::Affinity::After))
             .or_else(|| {
-                self.prev_text(i)
-                    .map(|p| (Pos { row: p, byte: self.len(p) }, ct::Affinity::Before))
+                self.prev_text(i).map(|p| {
+                    (
+                        Pos {
+                            row: p,
+                            byte: self.len(p),
+                        },
+                        ct::Affinity::Before,
+                    )
+                })
             })
     }
 
     /// Row `i`'s position under widget x `x`, at row-local y `y`.
-    fn hit_at_x(&mut self, fs: &mut ct::FontSystem, i: usize, x: f32, y: f32) -> (Pos, ct::Affinity) {
+    fn hit_at_x(
+        &mut self,
+        fs: &mut ct::FontSystem,
+        i: usize,
+        x: f32,
+        y: f32,
+    ) -> (Pos, ct::Affinity) {
         let (byte, aff) = self.hit(fs, i, x - self.row_x(i), y);
         (Pos { row: i, byte }, aff)
     }
@@ -507,7 +540,10 @@ impl Inner {
     fn moved(&mut self, fs: &mut ct::FontSystem, from: Pos, motion: Motion) -> (Pos, ct::Affinity) {
         let Pos { row: i, byte: at } = from;
         let from_aff = self.caret_aff;
-        let vertical = matches!(motion, Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown);
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown
+        );
         if !vertical {
             self.want_x = None;
         }
@@ -531,7 +567,13 @@ impl Inner {
                 } else if let Some(n) = self.next_text(i) {
                     self.hit_at_x(fs, n, x, 1.0)
                 } else {
-                    (Pos { row: i, byte: self.len(i) }, ct::Affinity::Before)
+                    (
+                        Pos {
+                            row: i,
+                            byte: self.len(i),
+                        },
+                        ct::Affinity::Before,
+                    )
                 }
             }
             Motion::PageUp | Motion::PageDown => {
@@ -552,11 +594,23 @@ impl Inner {
             }
             Motion::DocStart => {
                 let first = (0..self.rows.len()).find(|&j| self.is_text(j)).unwrap_or(i);
-                (Pos { row: first, byte: 0 }, ct::Affinity::After)
+                (
+                    Pos {
+                        row: first,
+                        byte: 0,
+                    },
+                    ct::Affinity::After,
+                )
             }
             Motion::DocEnd => {
                 let last = self.prev_text(self.rows.len()).unwrap_or(i);
-                (Pos { row: last, byte: self.len(last) }, ct::Affinity::Before)
+                (
+                    Pos {
+                        row: last,
+                        byte: self.len(last),
+                    },
+                    ct::Affinity::Before,
+                )
             }
             _ => {
                 let ct_motion = match motion {
@@ -572,7 +626,13 @@ impl Inner {
                 let fwd = matches!(motion, Motion::Right | Motion::WordRight);
                 if to == at && back && at == 0 {
                     match self.prev_text(i) {
-                        Some(p) => (Pos { row: p, byte: self.len(p) }, ct::Affinity::Before),
+                        Some(p) => (
+                            Pos {
+                                row: p,
+                                byte: self.len(p),
+                            },
+                            ct::Affinity::Before,
+                        ),
                         None => (from, from_aff),
                     }
                 } else if to == at && fwd && at == self.len(i) {
@@ -622,12 +682,37 @@ impl Inner {
             self.motion_in(fs, pos, B, ct::Motion::PreviousWord).0
         } else {
             let next = self.motion_in(fs, pos, B, ct::Motion::Next).0;
-            self.motion_in(fs, Pos { row: pos.row, byte: next }, B, ct::Motion::PreviousWord).0
+            self.motion_in(
+                fs,
+                Pos {
+                    row: pos.row,
+                    byte: next,
+                },
+                B,
+                ct::Motion::PreviousWord,
+            )
+            .0
         };
-        let to = self.motion_in(fs, Pos { row: pos.row, byte: from }, B, ct::Motion::NextWord).0;
+        let to = self
+            .motion_in(
+                fs,
+                Pos {
+                    row: pos.row,
+                    byte: from,
+                },
+                B,
+                ct::Motion::NextWord,
+            )
+            .0;
         (
-            Pos { row: pos.row, byte: from },
-            Pos { row: pos.row, byte: to.max(pos.byte.min(len)) },
+            Pos {
+                row: pos.row,
+                byte: from,
+            },
+            Pos {
+                row: pos.row,
+                byte: to.max(pos.byte.min(len)),
+            },
         )
     }
 
@@ -655,12 +740,13 @@ impl Inner {
         if !matches!(row.spec.marker(), Some(super::rows::Marker::Task(_))) {
             return false;
         }
-        let lh = row.shaped.as_ref().map(|s| s.line_height).unwrap_or(row.height);
+        let lh = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or(row.height);
         let x0 = -text_layout::ITEM_INDENT;
-        local.x >= x0
-            && local.x < x0 + text_layout::ITEM_MARKER_W
-            && local.y >= 0.0
-            && local.y < lh
+        local.x >= x0 && local.x < x0 + text_layout::ITEM_MARKER_W && local.y >= 0.0 && local.y < lh
     }
 
     fn set_caret_pos(&mut self, pos: Option<Pos>, anchor: Option<Pos>) {
@@ -679,8 +765,10 @@ impl Inner {
     fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
         if !matches!(
             action,
-            Action::Move { motion: Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown, .. }
-                | Action::Scroll(_)
+            Action::Move {
+                motion: Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown,
+                ..
+            } | Action::Scroll(_)
                 | Action::ScrollTo(_)
         ) {
             self.want_x = None;
@@ -708,7 +796,11 @@ impl Inner {
             Action::Move { motion, select } => {
                 match (self.caret, self.block) {
                     (Some(from), _) => {
-                        let anchor = if select { self.anchor.or(Some(from)) } else { None };
+                        let anchor = if select {
+                            self.anchor.or(Some(from))
+                        } else {
+                            None
+                        };
                         // Left/Right over a selection collapse it to its edge.
                         let (to, aff) = match (self.selection(), select, motion) {
                             (Some((a, _)), false, Motion::Left) => (a, ct::Affinity::After),
@@ -725,14 +817,25 @@ impl Inner {
                         // on that side the block stays selected.
                         let back = matches!(
                             motion,
-                            Motion::Up | Motion::Left | Motion::WordLeft | Motion::LineStart
-                                | Motion::DocStart | Motion::PageUp
+                            Motion::Up
+                                | Motion::Left
+                                | Motion::WordLeft
+                                | Motion::LineStart
+                                | Motion::DocStart
+                                | Motion::PageUp
                         );
-                        let prev = self.prev_text(b).map(|p| Pos { row: p, byte: self.len(p) });
+                        let prev = self.prev_text(b).map(|p| Pos {
+                            row: p,
+                            byte: self.len(p),
+                        });
                         let next = self.next_text(b).map(|n| Pos { row: n, byte: 0 });
                         let (to, other) = if back { (prev, next) } else { (next, prev) };
                         if let Some(to) = to {
-                            let aff = if back { ct::Affinity::Before } else { ct::Affinity::After };
+                            let aff = if back {
+                                ct::Affinity::Before
+                            } else {
+                                ct::Affinity::After
+                            };
                             self.set_caret_aff(to, aff, if select { other } else { None });
                         }
                     }
@@ -745,7 +848,10 @@ impl Inner {
                 let last = self.prev_text(self.rows.len());
                 if let (Some(f), Some(l)) = (first, last) {
                     self.set_caret_pos(
-                        Some(Pos { row: l, byte: self.len(l) }),
+                        Some(Pos {
+                            row: l,
+                            byte: self.len(l),
+                        }),
                         Some(Pos { row: f, byte: 0 }),
                     );
                 }
@@ -799,8 +905,14 @@ impl Inner {
             _ => {
                 self.granularity = Granularity::Row;
                 let (a, b) = (
-                    Pos { row: pos.row, byte: 0 },
-                    Pos { row: pos.row, byte: self.len(pos.row) },
+                    Pos {
+                        row: pos.row,
+                        byte: 0,
+                    },
+                    Pos {
+                        row: pos.row,
+                        byte: self.len(pos.row),
+                    },
                 );
                 self.origin = Some((a, b));
                 self.set_caret_pos(Some(b), Some(a));
@@ -810,12 +922,16 @@ impl Inner {
     }
 
     fn drag(&mut self, fs: &mut ct::FontSystem, at: Point) {
-        let Some((pos, aff)) = self.point(fs, at) else { return };
+        let Some((pos, aff)) = self.point(fs, at) else {
+            return;
+        };
         let Some(caret) = self.caret else { return };
         let anchor = self.anchor.unwrap_or(caret);
         // The unit the press selected: the drag grows from it either way
         // and can shrink back to it.
-        let (sa, sb) = self.origin.unwrap_or((anchor.min(caret), anchor.max(caret)));
+        let (sa, sb) = self
+            .origin
+            .unwrap_or((anchor.min(caret), anchor.max(caret)));
         let (anchor, head) = match self.granularity {
             Granularity::Char => {
                 self.set_caret_aff(pos, aff, Some(anchor));
@@ -831,9 +947,21 @@ impl Inner {
             }
             Granularity::Row => {
                 if pos.row < sa.row {
-                    (sb, Pos { row: pos.row, byte: 0 })
+                    (
+                        sb,
+                        Pos {
+                            row: pos.row,
+                            byte: 0,
+                        },
+                    )
                 } else {
-                    (sa, Pos { row: pos.row, byte: self.len(pos.row) })
+                    (
+                        sa,
+                        Pos {
+                            row: pos.row,
+                            byte: self.len(pos.row),
+                        },
+                    )
                 }
             }
         };
@@ -943,7 +1071,10 @@ impl Inner {
             if p.row < start {
                 Some(p)
             } else if p.row >= start + removed {
-                Some(Pos { row: p.row + added - removed, ..p })
+                Some(Pos {
+                    row: p.row + added - removed,
+                    ..p
+                })
             } else {
                 None
             }
@@ -1058,9 +1189,8 @@ impl View {
     /// Selects from `anchor` to `head`.
     pub fn set_selection(&self, anchor: TextPos, head: TextPos) {
         let mut inner = self.0.borrow_mut();
-        let pos = |inner: &Inner, p: TextPos| {
-            inner.find(p.key).map(|row| Pos { row, byte: p.byte })
-        };
+        let pos =
+            |inner: &Inner, p: TextPos| inner.find(p.key).map(|row| Pos { row, byte: p.byte });
         let (a, h) = (pos(&inner, anchor), pos(&inner, head));
         if h.is_some() {
             inner.set_caret_pos(h, a);
@@ -1101,7 +1231,11 @@ impl View {
         let mut inner = self.0.borrow_mut();
         inner.highlights.clear();
         for (key, range, current) in hl {
-            inner.highlights.entry(key).or_default().push((range, current));
+            inner
+                .highlights
+                .entry(key)
+                .or_default()
+                .push((range, current));
         }
     }
 
@@ -1141,7 +1275,12 @@ impl View {
 
     /// Number of shaped rows (tests check that only the band is shaped).
     pub fn shaped_count(&self) -> usize {
-        self.0.borrow().rows.iter().filter(|r| r.shaped.is_some()).count()
+        self.0
+            .borrow()
+            .rows
+            .iter()
+            .filter(|r| r.shaped.is_some())
+            .count()
     }
 
     /// Scrolls so row `key` is at the top of the viewport.
@@ -1170,10 +1309,18 @@ fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f3
             let rtl = g.level.is_rtl();
             let x = match aff {
                 ct::Affinity::After if g.start == byte => {
-                    if rtl { g.x + g.w } else { g.x }
+                    if rtl {
+                        g.x + g.w
+                    } else {
+                        g.x
+                    }
                 }
                 ct::Affinity::Before if g.end == byte => {
-                    if rtl { g.x } else { g.x + g.w }
+                    if rtl {
+                        g.x
+                    } else {
+                        g.x + g.w
+                    }
                 }
                 _ => continue,
             };

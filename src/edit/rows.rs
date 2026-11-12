@@ -42,7 +42,9 @@ pub enum Marker {
 pub enum Level {
     Quote,
     /// A list item. `marker` is `Some` only on the item's first leaf.
-    Item { marker: Option<Marker> },
+    Item {
+        marker: Option<Marker>,
+    },
 }
 
 /// What separates a row from the row above it. The reader uses three gaps:

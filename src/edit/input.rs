@@ -25,7 +25,12 @@ pub fn key_outcome(
     let cmd = modifiers.command();
     let alt = modifiers.alt();
     let shift = modifiers.shift();
-    let motion = |m| A(Action::Move { motion: m, select: shift });
+    let motion = |m| {
+        A(Action::Move {
+            motion: m,
+            select: shift,
+        })
+    };
     match key {
         Key::Named(named) => match named {
             Named::ArrowLeft if cmd => motion(Motion::LineStart),
@@ -79,7 +84,12 @@ pub fn from_event(event: &keyboard::Event) -> KeyOutcome {
             modifiers,
             text,
             ..
-        } => key_outcome(key, key.to_latin(*physical_key), *modifiers, text.as_deref()),
+        } => key_outcome(
+            key,
+            key.to_latin(*physical_key),
+            *modifiers,
+            text.as_deref(),
+        ),
         _ => KeyOutcome::Ignore,
     }
 }
