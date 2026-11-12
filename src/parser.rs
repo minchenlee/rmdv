@@ -1027,7 +1027,7 @@ impl ParseState {
     }
 }
 
-fn strip_frontmatter(src: &str) -> &str {
+pub(crate) fn strip_frontmatter(src: &str) -> &str {
     let trimmed = src.trim_start_matches('\u{feff}');
     if !trimmed.starts_with("---") {
         return src;

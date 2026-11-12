@@ -15,6 +15,7 @@ impl App {
         let outline_was_shown = self.outline_shown();
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
+        self.rich_after_update();
         // A menu closes when what is under it changes: an overlay, a view,
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
@@ -154,6 +155,9 @@ impl App {
             return Task::batch(tasks);
         }
         if let Some(task) = self.context_menu_message(&msg) {
+            return task;
+        }
+        if let Some(task) = self.rich_dispatch(&msg) {
             return task;
         }
         match msg {
@@ -2620,6 +2624,8 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // WYSIWYG edits still in the debounce belong in this write.
+                self.rich_settle_now();
                 // A write can race a refresh read even when the visible text
                 // is unchanged. Advance ownership before dispatching it so a
                 // pre-save read cannot be accepted after this save settles.
@@ -2669,6 +2675,8 @@ impl App {
                         .map(|ed| ed.text())
                         .unwrap_or_else(|| self.source.clone());
                     self.dirty = current != self.saved_source;
+                    let saved = self.saved_source.clone();
+                    self.rich_saved(&saved);
                 }
                 let close = if close_waits {
                     self.close_after_save_settled()
@@ -3043,6 +3051,10 @@ impl App {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
                 if self.dirty {
+                    // WYSIWYG: offer the conflict bar instead (D9).
+                    if let Some(task) = self.rich_external_change(&p) {
+                        return task;
+                    }
                     return self.show_toast("External change ignored (unsaved edits)".into());
                 }
                 let p = canonicalize_existing_path(p);
@@ -4336,7 +4348,13 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Noop => Task::none(),
+            Message::Noop
+            | Message::Rich(_)
+            | Message::RichSettle(_)
+            | Message::RichEnter
+            | Message::RichKeepMine
+            | Message::RichLoadDisk
+            | Message::RichDiskLoaded(_) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)
