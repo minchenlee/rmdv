@@ -97,6 +97,41 @@ pub(super) fn separator(a: &Node, b: &Node) -> &'static str {
     }
 }
 
+pub(super) fn continues(a: &Node) -> bool {
+    !matches!(a.role(), Some(Role::Heading(_)))
+}
+
+/// The bullet character of a top-level bullet item, as it is written.
+fn bullet_of(n: &Node) -> Option<char> {
+    match n.path.first() {
+        Some(Container::List { ordered: false, .. }) if n.path.len() == 2 && n.is_item() => {
+            let o = if n.dirty {
+                item_opener(n)
+            } else {
+                n.syntax.opener.clone()
+            };
+            o.chars().next()
+        }
+        _ => None,
+    }
+}
+
+/// Two bullet lists with one marker character join across blank lines.
+pub(super) fn lists_join(a: &Node, b: &Node) -> bool {
+    let key = |n: &Node| n.path.first().map(Container::key);
+    key(a) != key(b) && bullet_of(a).is_some() && bullet_of(a) == bullet_of(b)
+}
+
+pub(super) fn relabel(item: &mut Node, avoid: &[&Node]) {
+    let used: Vec<char> = avoid.iter().filter_map(|n| bullet_of(n)).collect();
+    let Some(c) = ['-', '*', '+'].into_iter().find(|c| !used.contains(c)) else {
+        return;
+    };
+    let opener = item_opener(item);
+    item.syntax.opener = format!("{c}{}", &opener[1..]);
+    item.dirty = true;
+}
+
 /// The list marker a rewritten item uses: its own, else `- `.
 fn item_opener(node: &Node) -> String {
     let o = &node.syntax.opener;
@@ -396,8 +431,19 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
     let mut out = String::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut line_start = true;
-    for (range, m) in segments(rich) {
-        let want = wanted(&m);
+    let segs = segments(rich);
+    for (s, (range, m)) in segs.iter().enumerate() {
+        let (range, m) = (range.clone(), m);
+        let mut want = wanted(m);
+        // A span that lasts longer opens outside, so it is not closed and
+        // opened again where a shorter one ends.
+        let extent = |tag: &Open| {
+            segs[s..]
+                .iter()
+                .take_while(|(_, m)| wanted(m).contains(tag))
+                .count()
+        };
+        want.sort_by_key(|t| std::cmp::Reverse(extent(t)));
         let keep = stack
             .iter()
             .position(|t| !want.contains(t))
@@ -408,8 +454,17 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
         for tag in want {
             if !stack.contains(&tag) {
                 // `!` right before `[` would make the link an image.
-                if matches!(tag, Open::Link(_)) && out.ends_with('!') && !out.ends_with("\\!") {
-                    out.insert(out.len() - 1, '\\');
+                // The `!` is escaped already when an odd run of
+                // backslashes comes before it.
+                if matches!(tag, Open::Link(_)) && out.ends_with('!') {
+                    let slashes = out[..out.len() - 1]
+                        .bytes()
+                        .rev()
+                        .take_while(|&b| b == b'\\')
+                        .count();
+                    if slashes % 2 == 0 {
+                        out.insert(out.len() - 1, '\\');
+                    }
                 }
                 out.push_str(open_str(&tag));
                 stack.push(tag);

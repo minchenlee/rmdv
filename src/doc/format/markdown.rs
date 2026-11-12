@@ -21,6 +21,18 @@ impl Format for Markdown {
         super::markdown_write::separator(a, b)
     }
 
+    fn continues(&self, a: &Node) -> bool {
+        super::markdown_write::continues(a)
+    }
+
+    fn lists_join(&self, a: &Node, b: &Node) -> bool {
+        super::markdown_write::lists_join(a, b)
+    }
+
+    fn relabel(&self, item: &mut Node, avoid: &[&Node]) {
+        super::markdown_write::relabel(item, avoid)
+    }
+
     fn input_rules(&self) -> &[InputRule] {
         super::markdown_write::INPUT_RULES
     }

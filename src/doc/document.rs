@@ -378,7 +378,8 @@ impl Document {
         if !a.gap.trim().is_empty() {
             let lead = a.gap.len() - a.gap.trim_start().len();
             let have = ends + a.gap[..lead].matches('\n').count();
-            for _ in have..2 {
+            let need = if self.format.continues(a) { 2 } else { 1 };
+            for _ in have..need {
                 a.gap.insert_str(0, eol);
             }
             return;
@@ -405,16 +406,23 @@ impl Document {
         }
     }
 
-    /// `a` and `b` were neighbours before, with the same shape and gap:
-    /// the gap is the author's and stays as it is (gate 2).
+    /// `a` and `b` were neighbours before (empty paragraphs between them
+    /// write nothing), with the same shape and gap: the gap is the
+    /// author's and stays as it is (gate 2). Shape includes emptiness: an
+    /// empty list item cannot interrupt a paragraph.
     fn untouched_pair(&self, a: &Node, b: &Node) -> bool {
+        let empty = |x: &Node| x.rich().is_some_and(Rich::is_empty);
         let shape = |x: &Node, y: &Node| {
-            x.path == y.path && x.role() == y.role() && is_void(x) == is_void(y)
+            x.path == y.path
+                && x.role() == y.role()
+                && is_void(x) == is_void(y)
+                && empty(x) == empty(y)
         };
         let Some(i) = self.index_of(a.id) else {
             return false;
         };
-        let (old_a, Some(old_b)) = (&self.nodes[i], self.nodes.get(i + 1)) else {
+        let old_a = &self.nodes[i];
+        let Some(old_b) = self.nodes[i + 1..].iter().find(|n| !is_void(n)) else {
             return false;
         };
         old_b.id == b.id && old_a.gap == a.gap && shape(old_a, a) && shape(old_b, b)
@@ -441,15 +449,19 @@ impl Document {
         let tail = &self.nodes[range.end.min(self.nodes.len())..];
         let mut start = range.start;
         let mut skip = 0;
-        if start > 0 && !is_void(&self.nodes[start - 1]) {
-            let mut prev = self.nodes[start - 1].clone();
+        // The node written right before: empty paragraphs between it and
+        // the range write nothing.
+        let written_prev = self.nodes[..start].iter().rposition(|n| !is_void(n));
+        if let Some(p) = written_prev {
+            let mut prev = self.nodes[p].clone();
             if let Some(b) = nodes.iter().chain(tail).find(|n| !is_void(n)).cloned() {
                 let before = prev.gap.clone();
                 self.fix_pair(&mut prev, &b);
                 if prev.gap != before {
-                    nodes.insert(0, prev);
-                    start -= 1;
-                    skip = 1;
+                    let between = self.nodes[p + 1..start].to_vec();
+                    skip = 1 + between.len();
+                    nodes.splice(0..0, std::iter::once(prev).chain(between));
+                    start = p;
                 }
             }
         }
@@ -469,12 +481,83 @@ impl Document {
                 self.fix_pair(&mut nodes[k], &b);
             }
         }
+        let mut range = start..range.end;
+        self.split_lists(&mut nodes, &mut range);
         Transaction {
-            range: start..range.end,
+            range,
             nodes,
             before: self.selection,
             after,
             kind,
+        }
+    }
+
+    /// Two lists that meet at the edge of or inside a transaction would
+    /// be read as one list: one of them takes another marker. That is the
+    /// one whose items are all in `nodes`; when neither is, the range
+    /// grows to cover the list before.
+    fn split_lists(&self, nodes: &mut Vec<Node>, range: &mut Range<usize>) {
+        let key_of = |n: &Node| n.path.first().map(Container::key);
+        for _ in 0..8 {
+            let r = range.clone();
+            let outside = |key: u64| {
+                self.nodes[..r.start]
+                    .iter()
+                    .chain(&self.nodes[r.end..])
+                    .any(|n| key_of(n) == Some(key))
+            };
+            // Written nodes in order.
+            let mut seq: Vec<Node> = Vec::new();
+            seq.extend(self.nodes[..r.start].iter().rfind(|n| !is_void(n)).cloned());
+            seq.extend(nodes.iter().filter(|n| !is_void(n)).cloned());
+            seq.extend(self.nodes[r.end..].iter().find(|n| !is_void(n)).cloned());
+            let clash = (1..seq.len()).find(|&j| {
+                seq[j - 1].gap.trim().is_empty() && self.format.lists_join(&seq[j - 1], &seq[j])
+            });
+            let Some(j) = clash else {
+                return;
+            };
+            let (kx, ky) = (key_of(&seq[j - 1]).unwrap(), key_of(&seq[j]).unwrap());
+            let key = if !outside(ky) {
+                ky
+            } else if !outside(kx) {
+                kx
+            } else {
+                // Take the whole list before into the transaction.
+                let lo = self
+                    .nodes
+                    .iter()
+                    .position(|n| key_of(n) == Some(kx))
+                    .unwrap();
+                let hi = 1 + self
+                    .nodes
+                    .iter()
+                    .rposition(|n| key_of(n) == Some(kx))
+                    .unwrap();
+                if lo < r.start {
+                    nodes.splice(0..0, self.nodes[lo..r.start].iter().cloned());
+                    range.start = lo;
+                }
+                if hi > r.end {
+                    nodes.extend(self.nodes[r.end..hi].iter().cloned());
+                    range.end = hi;
+                }
+                continue;
+            };
+            let first = seq.iter().position(|n| key_of(n) == Some(key)).unwrap();
+            let last = seq.iter().rposition(|n| key_of(n) == Some(key)).unwrap();
+            let mut avoid: Vec<&Node> = Vec::new();
+            if first > 0 {
+                avoid.push(&seq[first - 1]);
+            }
+            if let Some(n) = seq.get(last + 1) {
+                avoid.push(n);
+            }
+            for n in nodes.iter_mut() {
+                if key_of(n) == Some(key) {
+                    self.format.relabel(n, &avoid);
+                }
+            }
         }
     }
 
@@ -597,10 +680,17 @@ impl Document {
             Some(BlockChange::Bullet) => {
                 *role = Role::Paragraph;
                 if !node.is_item() {
-                    // Join the list right before, else start one.
+                    // Join the list right before, else the one right after,
+                    // else start one. Text in a gap (a definition) ends a
+                    // list, so no join crosses it.
                     let sibling = prev
-                        .filter(|n| n.is_item())
-                        .or_else(|| self.nodes.get(i + 1).filter(|n| n.is_item()).cloned());
+                        .filter(|n| n.is_item() && n.gap.trim().is_empty())
+                        .or_else(|| {
+                            self.nodes
+                                .get(i + 1)
+                                .filter(|n| n.is_item() && node.gap.trim().is_empty())
+                                .cloned()
+                        });
                     match sibling {
                         Some(s) if s.path.len() == 2 => {
                             node.path = vec![

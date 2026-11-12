@@ -1010,7 +1010,7 @@ fn rich_doc_review_3_edge_soft_break_not_written() {
 }
 
 const ADJACENT: &str =
-    "# Title\nText right after\n## Sub\n- item\n- item2\n\npara\n***\nafter rule\n";
+    "# Title\nText right after\n## Sub\n- item\n- item2\n\npara\n***\nafter rule\nlead\n- next\n";
 
 #[test]
 fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
@@ -1127,4 +1127,312 @@ fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
         assert_eq!(d.nodes()[0].role(), Some(Role::Heading(level)));
         assert_model_matches_file(&d);
     }
+}
+
+// ---- WP1 recheck (reports/rmdv-wysiwyg/wp1-recheck.md).
+
+#[test]
+fn rich_doc_recheck_f1_gap_skips_empty_paragraph() {
+    // Leave the list after `a`, then Backspace at the start of `b`.
+    let mut d = doc("- a\n- b\n");
+    caret_end(&mut d, 0);
+    d.split();
+    d.split();
+    assert_model_matches_file(&d);
+    let b = *text_ids(&d).last().unwrap();
+    caret(&mut d, b, 0);
+    d.join_backward();
+    assert_model_matches_file(&d);
+    // Enter after a paragraph, then Backspace at the start of the item.
+    let mut d = doc("para\n- item\n");
+    caret_end(&mut d, 0);
+    d.split();
+    let item = *text_ids(&d).last().unwrap();
+    caret(&mut d, item, 0);
+    d.join_backward();
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_recheck_f2_empty_item_after_paragraph() {
+    for src in ["para\n- item\n", "para\n* item\n"] {
+        let mut d = doc(src);
+        let id = d.nodes()[1].id();
+        select(&mut d, (id, 0), (id, 4));
+        d.delete(None);
+        assert_model_matches_file(&d);
+        // And typing into it again.
+        type_str(&mut d, "x");
+        assert_model_matches_file(&d);
+    }
+}
+
+#[test]
+fn rich_doc_recheck_f3_new_list_next_to_a_list() {
+    let mut d = doc("p1\n\np2\n\n- y\n");
+    let ids = text_ids(&d);
+    select(&mut d, (ids[0], 0), (ids[1], 2));
+    d.set_block(Some(BlockChange::Bullet));
+    assert_model_matches_file(&d);
+    // The list after stays as it was.
+    assert!(d.markdown().ends_with("\n\n- y\n"), "{}", d.markdown());
+    // A new list before an existing one, the other way round.
+    let mut d = doc("- y\n\np1\n");
+    let ids = text_ids(&d);
+    select(&mut d, (ids[1], 0), (ids[1], 2));
+    d.set_block(Some(BlockChange::Bullet));
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_recheck_f4_escaped_backslash_before_bang_and_link() {
+    for text in ["C:\\!", "a\\\\!", "x!"] {
+        let mut rich = Rich::plain(text);
+        rich.push(
+            "doc",
+            &Marks {
+                link: Some(Arc::from("u")),
+                ..Marks::default()
+            },
+        );
+        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+        let (back, count, written) = reparse(&node);
+        assert_eq!(count, 1, "{written:?}");
+        assert_eq!(back, rich, "{written:?}");
+    }
+}
+
+#[test]
+fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
+    let mut d = doc("# H\n[r]: x\npara\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.set_block(Some(BlockChange::Heading(2)));
+    assert_eq!(d.markdown(), "## H\n[r]: x\npara\n");
+    assert_model_matches_file(&d);
+}
+
+/// A mark edge inside a word, or next to a letter where delimiters meet
+/// punctuation or other delimiters, or crossing spans: the known flanking limit (recheck F5,
+/// planned for M2), which this check skips.
+fn has_known_flanking_limit(d: &Document) -> bool {
+    d.nodes().iter().filter_map(Node::rich).any(|r| {
+        crossing_spans(r) || {
+            let text = r.text();
+            let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
+            runs.windows(2).any(|w| {
+                let (l, rm) = (&w[0], &w[1]);
+                // Delimiters of another mark or a link at the same edge are
+                // punctuation too.
+                let changed = [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike]
+                    .iter()
+                    .filter(|&&k| l.1.get(k) != rm.1.get(k))
+                    .count();
+                let other = l.1.link != rm.1.link || l.1.code != rm.1.code;
+                let a = text[..l.0.end].chars().next_back();
+                let b = text[rm.0.start..].chars().next();
+                let punct =
+                    |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+                let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+                let punct_edge = (punct(a) && word(b)) || (word(a) && punct(b));
+                let stacked = (changed > 1 || other) && (word(a) || word(b));
+                let intraword = word(a) && word(b);
+                changed > 0 && (punct_edge || stacked || intraword)
+            })
+        }
+    })
+}
+
+/// Two mark spans overlap without one holding the other: Markdown only
+/// nests, so one is closed and opened again inside the other.
+fn crossing_spans(r: &Rich) -> bool {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for k in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+        let mut open: Option<std::ops::Range<usize>> = None;
+        for (range, m) in r.runs() {
+            match (&mut open, m.get(k)) {
+                (Some(o), true) => o.end = range.end,
+                (None, true) => open = Some(range),
+                (Some(_), false) => spans.push(open.take().unwrap()),
+                (None, false) => {}
+            }
+        }
+        spans.extend(open);
+    }
+    spans.iter().any(|a| {
+        spans
+            .iter()
+            .any(|b| a.start < b.start && b.start < a.end && a.end < b.end)
+    })
+}
+
+/// Random edit sequences: after each step a fresh parse of the written
+/// file has the model's block shape, text and list tightness.
+#[test]
+fn rich_doc_random_edits_reparse_to_model() {
+    const STARTS: &[&str] = &[
+        "",
+        "para\n",
+        "# Title\nText\n- a\n- b\n\npara two\n",
+        "- one\n- two\n- three\n",
+        "p1\n\np2\n\n- y\n- z\n",
+        "Setext\n===\n\n> quoted\n\n* star\n* list\n\n[r]: http://x\n\nend\n",
+        "1. first\n2. second\n\ntext *em* and **b**\n",
+    ];
+    const CHARS: &[&str] = &["a", "b", " ", "x", "*", "-", "#", "1", "!", "_"];
+    const BLOCKS: &[Option<BlockChange>] = &[
+        None,
+        Some(BlockChange::Bullet),
+        Some(BlockChange::Heading(1)),
+        Some(BlockChange::Heading(2)),
+    ];
+    const MARKS: &[MarkKind] = &[MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for start in STARTS {
+        for round in 0..40 {
+            let mut d = doc(start);
+            let mut log = Vec::new();
+            for _ in 0..12 {
+                let ids = text_ids(&d);
+                if ids.is_empty() {
+                    break;
+                }
+                let id = rng.pick(&ids);
+                let len = d.node(id).unwrap().rich().unwrap().len();
+                let text = d.node(id).unwrap().rich().unwrap().text().to_string();
+                let at = |rng: &mut Rng| {
+                    let mut b = (rng.next() % (len as u64 + 1)) as usize;
+                    while !text.is_char_boundary(b) {
+                        b -= 1;
+                    }
+                    b
+                };
+                let byte = at(&mut rng);
+                let op = rng.next() % 8;
+                match op {
+                    0 | 1 => {
+                        let c = rng.pick(CHARS);
+                        caret(&mut d, id, byte);
+                        d.insert_text(c);
+                        log.push(format!("type {c:?} at {id:?}:{byte}"));
+                    }
+                    2 => {
+                        caret(&mut d, id, byte);
+                        if byte == 0 {
+                            d.join_backward();
+                            log.push(format!("backspace at {id:?}:0"));
+                        } else {
+                            let mut to = byte - 1;
+                            while !text.is_char_boundary(to) {
+                                to -= 1;
+                            }
+                            d.delete(Some(Pos { node: id, byte: to }));
+                            log.push(format!("delete {id:?}:{to}..{byte}"));
+                        }
+                    }
+                    3 => {
+                        caret(&mut d, id, byte);
+                        d.split();
+                        log.push(format!("enter at {id:?}:{byte}"));
+                    }
+                    4 => {
+                        let other = rng.pick(&ids);
+                        let ob = d.node(other).unwrap().rich().unwrap().len();
+                        select(&mut d, (id, byte), (other, ob));
+                        d.delete(None);
+                        log.push(format!("delete {id:?}:{byte}..{other:?}:{ob}"));
+                    }
+                    5 => {
+                        let other = rng.pick(&ids);
+                        select(&mut d, (id, byte), (other, 0));
+                        let to = rng.pick(BLOCKS);
+                        d.set_block(to);
+                        log.push(format!("set_block {to:?} {id:?}..{other:?}"));
+                    }
+                    6 => {
+                        // Word edges: a mark inside a word is the known
+                        // flanking limit, skipped below.
+                        let edges: Vec<usize> = (0..=len)
+                            .filter(|&i| {
+                                text.is_char_boundary(i)
+                                    && (i == 0
+                                        || i == len
+                                        || text[..i].ends_with(' ')
+                                        || text[i..].starts_with(' '))
+                            })
+                            .collect();
+                        let (byte, b2) = (rng.pick(&edges), rng.pick(&edges));
+                        select(&mut d, (id, byte.min(b2)), (id, byte.max(b2)));
+                        let m = rng.pick(MARKS);
+                        d.toggle_mark(m);
+                        log.push(format!("toggle {m:?} {id:?}:{byte}..{b2}"));
+                    }
+                    _ => {
+                        caret(&mut d, id, len);
+                        d.join_forward();
+                        log.push(format!("join_forward at {id:?}"));
+                    }
+                }
+                if has_known_flanking_limit(&d) {
+                    continue;
+                }
+                let out = d.markdown();
+                let back = doc(&out);
+                let tight = |d: &Document| -> Vec<bool> {
+                    d.nodes()
+                        .iter()
+                        .filter_map(|n| match n.path().first() {
+                            Some(Container::List { tight, .. }) => Some(*tight),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                assert!(
+                    shape(&back) == shape(&d) && tight(&back) == tight(&d),
+                    "start {start:?} round {round}\nsteps:\n{}\nfile:\n{out}\nmodel: {:?}\nfile:  {:?}",
+                    log.join("\n"),
+                    shape(&d),
+                    shape(&back),
+                );
+            }
+        }
+    }
+}
+
+// Found by the random check.
+
+#[test]
+fn rich_doc_random_found_bullet_does_not_join_across_a_definition() {
+    let mut d = doc("- a\n\n[r]: http://x\n\np\n");
+    let id = *text_ids(&d).last().unwrap();
+    caret(&mut d, id, 0);
+    d.set_block(Some(BlockChange::Bullet));
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_random_found_longer_span_opens_outside() {
+    let mut rich = Rich::plain("");
+    let strike = Marks {
+        strike: true,
+        ..Marks::default()
+    };
+    let both = Marks {
+        italic: true,
+        ..strike.clone()
+    };
+    rich.push("x", &both);
+    rich.push(" y", &strike);
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(back, rich, "{written:?}");
+}
+
+#[test]
+fn rich_doc_random_found_lists_meeting_after_a_merge_stay_apart() {
+    let mut d = doc("* a\n* a2\n\n- b\n\n* c\n");
+    caret_end(&mut d, 1);
+    d.join_forward();
+    assert_model_matches_file(&d);
 }

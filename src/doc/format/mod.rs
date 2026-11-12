@@ -61,5 +61,16 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// are not joined on the next parse.
     fn separator(&self, a: &Node, b: &Node) -> &'static str;
 
+    /// A line right after `a` can join it (paragraph text, a lazy item
+    /// line). A heading ends at its line, so text in its gap is safe.
+    fn continues(&self, a: &Node) -> bool;
+
+    /// `a` and `b` are items of two lists that a parse would read as one,
+    /// whatever gap is between them.
+    fn lists_join(&self, a: &Node, b: &Node) -> bool;
+
+    /// Gives `item` a list marker that does not join the lists of `avoid`.
+    fn relabel(&self, item: &mut Node, avoid: &[&Node]);
+
     fn input_rules(&self) -> &[InputRule];
 }
