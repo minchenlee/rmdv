@@ -4414,6 +4414,8 @@ fn reveal_target(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
 mod rich_tests;
