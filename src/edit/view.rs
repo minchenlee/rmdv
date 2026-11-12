@@ -803,8 +803,12 @@ impl Inner {
                         };
                         // Left/Right over a selection collapse it to its edge.
                         let (to, aff) = match (self.selection(), select, motion) {
-                            (Some((a, _)), false, Motion::Left) => (a, ct::Affinity::After),
-                            (Some((_, b)), false, Motion::Right) => (b, ct::Affinity::Before),
+                            (Some((a, _)), false, Motion::Left) => {
+                                (self.text_edge(a, true), ct::Affinity::After)
+                            }
+                            (Some((_, b)), false, Motion::Right) => {
+                                (self.text_edge(b, false), ct::Affinity::Before)
+                            }
                             _ => self.moved(fs, from, motion),
                         };
                         let keep_x = self.want_x;
@@ -836,7 +840,11 @@ impl Inner {
                             } else {
                                 ct::Affinity::After
                             };
-                            self.set_caret_aff(to, aff, if select { other } else { None });
+                            // With no text on the other side, the selection
+                            // starts at the block itself, so it stays in it.
+                            let block_edge = Pos { row: b, byte: 0 };
+                            let anchor = select.then(|| other.unwrap_or(block_edge));
+                            self.set_caret_aff(to, aff, anchor);
                         }
                     }
                     (None, None) => {}
@@ -1017,14 +1025,46 @@ impl Inner {
         if self.block == Some(i) {
             return true;
         }
+        // An end of the selection is an embedded row only when the
+        // selection grew out of a block selection; that row is selected.
         self.selection()
-            .is_some_and(|(a, b)| a.row < i && i < b.row)
+            .is_some_and(|(a, b)| a.row <= i && i <= b.row)
+    }
+
+    /// `byte` clamped to row `row`'s text and moved back to a character
+    /// boundary.
+    fn clamp_byte(&self, row: usize, byte: usize) -> usize {
+        let text = self.rows[row].spec.text_str();
+        text.floor_char_boundary(byte.min(text.len()))
+    }
+
+    /// `p` if it is in a text row, else the nearest text position in
+    /// direction `forward` (the selection never collapses onto an embed).
+    fn text_edge(&self, p: Pos, forward: bool) -> Pos {
+        if self.is_text(p.row) {
+            return p;
+        }
+        let next = self.next_text(p.row).map(|n| Pos { row: n, byte: 0 });
+        let prev = self.prev_text(p.row).map(|q| Pos {
+            row: q,
+            byte: self.len(q),
+        });
+        let found = if forward {
+            next.or(prev)
+        } else {
+            prev.or(next)
+        };
+        found.unwrap_or(p)
     }
 
     fn splice(&mut self, range: Range<usize>, specs: Vec<RowSpec>) {
         let added = specs.len();
         let removed = range.len();
         let start = range.start;
+        let old_keys: Vec<RowKey> = self.rows[range.clone()]
+            .iter()
+            .map(|r| r.spec.key)
+            .collect();
         // Keep the shaping of a replaced row whose spec did not change (a
         // re-sent row), and the measured height of a re-sent embed.
         let mut old: HashMap<RowKey, Row> = self
@@ -1067,6 +1107,9 @@ impl Inner {
             }
         }
         let n = self.rows.len();
+        // A position in a replaced row follows the row's key when the key
+        // is still there (a re-sent or edited row); otherwise it is dropped.
+        let rows = &self.rows;
         let fix = |p: Pos| -> Option<Pos> {
             if p.row < start {
                 Some(p)
@@ -1076,7 +1119,10 @@ impl Inner {
                     ..p
                 })
             } else {
-                None
+                let key = old_keys[p.row - start];
+                (start..start + added)
+                    .find(|&j| rows[j].spec.key == key)
+                    .map(|row| Pos { row, ..p })
             }
         };
         self.caret = self.caret.and_then(fix).filter(|p| p.row < n);
@@ -1086,9 +1132,23 @@ impl Inner {
             .and_then(|b| fix(Pos { row: b, byte: 0 }))
             .map(|p| p.row)
             .filter(|&b| b < n);
-        for p in [&mut self.caret, &mut self.anchor].into_iter().flatten() {
-            p.byte = p.byte.min(self.rows[p.row].spec.text_str().len());
-        }
+        // A drag's unit moves with its rows; it is dropped when its rows
+        // were replaced.
+        self.origin = self.origin.and_then(|(a, b)| {
+            let (a, b) = (fix(a)?, fix(b)?);
+            (a.row < n && b.row < n).then_some((a, b))
+        });
+        let clamp = |inner: &Self, p: Option<Pos>| {
+            p.map(|p| Pos {
+                byte: inner.clamp_byte(p.row, p.byte),
+                ..p
+            })
+        };
+        self.caret = clamp(self, self.caret);
+        self.anchor = clamp(self, self.anchor);
+        self.origin = self
+            .origin
+            .map(|(a, b)| (clamp(self, Some(a)).unwrap(), clamp(self, Some(b)).unwrap()));
     }
 }
 
@@ -1176,10 +1236,16 @@ impl View {
             let row = inner.find(p.key)?;
             Some(Pos {
                 row,
-                byte: p.byte.min(inner.rows[row].spec.text_str().len()),
+                byte: inner.clamp_byte(row, p.byte),
             })
         });
+        // The caret put back where it was (an edit after it, a re-sent row)
+        // keeps its side of a soft-wrap boundary.
+        let aff = (p.is_some() && p == inner.caret).then_some(inner.caret_aff);
         inner.set_caret_pos(p, None);
+        if let Some(aff) = aff {
+            inner.caret_aff = aff;
+        }
         let mut fs = font_system().write().expect("font system");
         if inner.reveal_caret(fs.raw()) {
             inner.layout_pass(fs.raw());
@@ -1189,11 +1255,19 @@ impl View {
     /// Selects from `anchor` to `head`.
     pub fn set_selection(&self, anchor: TextPos, head: TextPos) {
         let mut inner = self.0.borrow_mut();
-        let pos =
-            |inner: &Inner, p: TextPos| inner.find(p.key).map(|row| Pos { row, byte: p.byte });
+        let pos = |inner: &Inner, p: TextPos| {
+            inner.find(p.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, p.byte),
+            })
+        };
         let (a, h) = (pos(&inner, anchor), pos(&inner, head));
         if h.is_some() {
+            let aff = (h == inner.caret).then_some(inner.caret_aff);
             inner.set_caret_pos(h, a);
+            if let Some(aff) = aff {
+                inner.caret_aff = aff;
+            }
         }
     }
 

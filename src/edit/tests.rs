@@ -1629,3 +1629,168 @@ fn rich_edit_splice_with_a_new_key_drops_the_old_key() {
     assert_eq!(h.m.view.index_of(9_999), Some(1));
     assert_eq!(h.m.view.index_of(old), None, "the old key still resolves");
 }
+
+// ---- WP2 recheck fixes --------------------------------------------------
+
+/// Recheck #1: a splice during a row drag (the owner merged the dragged
+/// row into the one above) leaves no stale drag origin behind.
+#[test]
+fn rich_edit_splice_during_a_row_drag_leaves_no_stale_origin() {
+    let mut h = Harness::new("first row\n\nsecond row\n\nlast row\n");
+    let _ = h.shot();
+    let (k0, k1) = (h.key(0), h.key(1));
+    let last = h.row_rect(h.key(2));
+    let p = Point::new(last.x + 10.0, last.y + 4.0);
+    use mouse::{Button, Event as M};
+    h.mouse(p, M::CursorMoved { position: p });
+    for _ in 0..2 {
+        h.mouse(p, M::ButtonPressed(Button::Left));
+        h.mouse(p, M::ButtonReleased(Button::Left));
+    }
+    h.mouse(p, M::ButtonPressed(Button::Left));
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("last row"));
+    // The owner deletes the row's text and merges it into the row above,
+    // with the button still down.
+    let merged = h.m.view.spec(1).unwrap();
+    h.m.view.splice(1..3, vec![merged]);
+    h.m.view.set_caret(Some(TextPos {
+        key: k1,
+        byte: "second row".len(),
+    }));
+    let first = h.row_rect(k0);
+    let up = Point::new(first.x + 10.0, first.y + 4.0);
+    h.mouse(up, M::CursorMoved { position: up });
+    let text = h.m.view.selection_text();
+    h.cmd("c", key::Code::KeyC);
+    assert_eq!(text.as_deref(), Some("first row\nsecond row"));
+}
+
+/// Recheck #1: a word drag's origin is re-mapped by a splice above it and
+/// never lands inside a multi-byte character.
+#[test]
+fn rich_edit_splice_during_a_word_drag_remaps_the_origin() {
+    let mut h = Harness::new("above\n\n中文 字詞 選取\n");
+    let _ = h.shot();
+    let k = h.key(1);
+    h.m.view.set_caret(Some(TextPos {
+        key: k,
+        byte: "中文 ".len() + 3,
+    }));
+    let c = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    let p = Point::new(c.x + 2.0, c.y + c.height / 2.0);
+    use mouse::{Button, Event as M};
+    h.mouse(p, M::CursorMoved { position: p });
+    h.mouse(p, M::ButtonPressed(Button::Left));
+    h.mouse(p, M::ButtonReleased(Button::Left));
+    h.mouse(p, M::ButtonPressed(Button::Left));
+    // Each CJK character is its own word: the press selected "詞".
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("詞"));
+    // The owner removes the row above; the dragged row moves to index 0
+    // and "中" (3 bytes) becomes "X", so the old word bytes fall inside
+    // characters.
+    let mut spec = h.m.view.spec(1).unwrap();
+    if let RowContent::Text { text, runs, .. } = &mut spec.content {
+        text.replace_range(0.."中".len(), "X");
+        *runs = vec![(text.len(), InlineStyle::default())];
+    }
+    h.m.view.splice(0..2, vec![spec]);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    let r = h.row_rect(k);
+    let end = Point::new(r.x + r.width - 2.0, r.y + 4.0);
+    h.mouse(end, M::CursorMoved { position: end });
+    let inner = h.m.view.0.borrow();
+    let len = inner.rows[0].spec.text_str().len();
+    for p in [inner.caret, inner.anchor].into_iter().flatten() {
+        assert!(
+            p.row < inner.rows.len() && p.byte <= len,
+            "stale position {p:?}"
+        );
+        assert!(
+            inner.rows[0].spec.text_str().is_char_boundary(p.byte),
+            "inside a character: {p:?}"
+        );
+    }
+}
+
+/// Recheck #2: the owner re-placing the caret where it was keeps its side
+/// of a soft-wrap boundary.
+#[test]
+fn rich_edit_set_caret_at_the_same_place_keeps_the_affinity() {
+    // No punctuation: a deleted character must not pull a "，" back onto
+    // line 1 (it may not start a line), which would move the boundary.
+    let mut h = Harness::new(&format!("{}\n", "中文段落的軟換行測試".repeat(20)));
+    let _ = h.shot();
+    let k = h.key(0);
+    let lines = h.lines(k);
+    let (b, l2_top) = (lines[1].0, lines[1].2);
+    let r = h.row_rect(k);
+    h.click(Point::new(r.x + 1.0, r.y + l2_top + 4.0));
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: b }));
+    // Forward Delete: the owner removes the character after the caret,
+    // re-sends the row and puts the caret back at the same byte.
+    let mut spec = h.m.view.spec(0).unwrap();
+    if let RowContent::Text { text, runs, .. } = &mut spec.content {
+        let next = text[b..].chars().next().unwrap().len_utf8();
+        text.replace_range(b..b + next, "");
+        *runs = vec![(text.len(), InlineStyle::default())];
+    }
+    h.m.view.replace(k, spec);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: b }));
+    assert_eq!(h.lines(k)[1].0, b, "the edit moved the wrap boundary");
+    let c = h.m.view.caret_rect().unwrap();
+    assert!(
+        (c.y - (r.y + l2_top)).abs() < 0.5,
+        "caret moved to line 1: {c:?}"
+    );
+    h.mv(Motion::LineEnd);
+    let c = h.m.view.caret_rect().unwrap();
+    assert!(
+        (c.y - (r.y + l2_top)).abs() < 0.5,
+        "End stayed on line 1: {c:?}"
+    );
+}
+
+/// Recheck #3: Shift+Down from a block-selected first row keeps that row in
+/// the selection.
+#[test]
+fn rich_edit_shift_down_from_a_first_row_block_keeps_the_block() {
+    let mut h = Harness::new("---\n\nafter the rule\n");
+    let (rule, after) = (h.key(0), h.key(1));
+    h.m.view.set_caret(Some(TextPos {
+        key: after,
+        byte: 0,
+    }));
+    let _ = h.shot();
+    let r = h.row_rect(rule);
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
+    h.m.view.apply(Action::Move {
+        motion: Motion::Down,
+        select: true,
+    });
+    assert_eq!(
+        h.m.view.target(),
+        Some(Target::Range {
+            start: TextPos { key: rule, byte: 0 },
+            end: TextPos {
+                key: after,
+                byte: 0
+            },
+        }),
+        "the block left the selection"
+    );
+    assert!(
+        h.m.view.0.borrow().embed_selected(0),
+        "the rule is not tinted"
+    );
+    // Left collapses to a text row, never onto the embed.
+    h.mv(Motion::Left);
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: after,
+            byte: 0
+        })
+    );
+}
