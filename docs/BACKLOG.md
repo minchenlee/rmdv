@@ -22,6 +22,7 @@ a design for the owner, not code. Sources:
 
 | ID | Priority | State | Outcome | Acceptance | Plan | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
+| MDV-051 | P1 | in_progress | WYSIWYG editing: edit Markdown in the reader with no edit mode (document-model editor; Markdown stays the file format; untouched blocks are written back byte for byte). Users get it at M5. Absorbs MDV-033. | Roadmap milestones M0–M5; round-trip, keystroke and owner-trial gates per milestone. | [`roadmap`](plans/active/MDV-051-wysiwyg/roadmap.md) | Owner answers to the pre-decided questions. |
 | MDV-048 | P1 | done | Smooth pointer support: every flow works with the mouse or trackpad (no dead ends, context menus, consistent gestures, visible controls), keyboard shortcuts unchanged. | Owner accepted the P8c trial and approved the merge (2026-10-26); PRs #70–#79 and #81 merged, `main` at `8d8b9eb`. Not released. | [`MDV-048`](plans/completed/MDV-048-pointer-support.md) | — |
 | MDV-049 | P1 | submitted | Mermaid diagrams look like Mermaid.js: replace mermaid-rs-renderer with Merman (dagre, no ELK, no bundled icon packs). External PR #82. | Spike: SSIM 0.860 vs Mermaid.js 12.2 (0.897 vs dagre) against 0.771 today; rebased PR passes CI and a trial build; owner visual check. | — | Rebase onto `8d8b9eb`. |
 | MDV-050 | P2 | submitted | Reading-width slider in the reader chrome. External PR #84. | Rebased PR passes CI; owner trial. | — | Rebase onto `8d8b9eb`. |
