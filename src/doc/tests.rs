@@ -888,3 +888,243 @@ fn rich_doc_has_no_iced_import() {
         }
     }
 }
+
+// ---- WP1 review (reports/rmdv-wysiwyg/wp1-review.md), one test per item.
+
+/// The block shape of a document: per leaf (item?, role, text), with
+/// empty non-item paragraphs left out (they write nothing), plus the
+/// sizes of the top-level blocks.
+fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
+    let keep = |n: &Node| {
+        !(n.role() == Some(Role::Paragraph) && !n.is_item() && n.rich().is_some_and(Rich::is_empty))
+    };
+    let leaves = d
+        .nodes()
+        .iter()
+        .filter(|n| keep(n))
+        .map(|n| {
+            (
+                n.is_item(),
+                n.role(),
+                n.rich().map(|r| r.text().to_string()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    // Group the kept leaves by their outermost container, as
+    // `top_level_blocks` does, with the empty paragraphs taken out.
+    let mut blocks: Vec<usize> = Vec::new();
+    let mut last: Option<u64> = None;
+    for n in d.nodes().iter().filter(|n| keep(n)) {
+        let key = n.path().first().map(Container::key);
+        match (blocks.last_mut(), key) {
+            (Some(c), Some(k)) if last == Some(k) => *c += 1,
+            _ => blocks.push(1),
+        }
+        last = key;
+    }
+    (leaves, blocks)
+}
+
+/// The model and a fresh parse of its text have the same shape.
+fn assert_model_matches_file(d: &Document) {
+    let out = d.markdown();
+    let back = doc(&out);
+    assert_eq!(shape(&back), shape(d), "file:\n{out}");
+    let tight = |d: &Document| -> Vec<bool> {
+        d.nodes()
+            .iter()
+            .filter_map(|n| match n.path().first() {
+                Some(Container::List { tight, .. }) => Some(*tight),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(tight(&back), tight(d), "tightness, file:\n{out}");
+}
+
+#[test]
+fn rich_doc_review_1_underscore_span_keeps_one_delimiter() {
+    for src in [
+        "_see `x`_ end\n",
+        "_Note: **important**_ end\n",
+        "_see [docs](u)_ end\n",
+        "__bold `c` here__ end\n",
+    ] {
+        let mut d = doc(src);
+        caret_end(&mut d, 0);
+        d.insert_text("!");
+        assert_eq!(d.markdown(), src.replace(" end\n", " end!\n"), "{src:?}");
+    }
+}
+
+#[test]
+fn rich_doc_review_2_mark_edge_spaces_outside_delimiters() {
+    for mark in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+        let mut d = doc("");
+        let id = d.nodes()[0].id();
+        caret(&mut d, id, 0);
+        d.toggle_mark(mark);
+        type_str(&mut d, "bold ");
+        d.toggle_mark(mark);
+        type_str(&mut d, "plain");
+        let out = d.markdown();
+        let back = doc(&out);
+        let rich = back.nodes()[0].rich().unwrap();
+        assert_eq!(rich.text(), "bold plain", "{mark:?}: {out:?}");
+        let runs: Vec<(String, bool)> = rich
+            .runs()
+            .map(|(r, m)| (rich.text()[r].to_string(), m.get(mark)))
+            .collect();
+        assert_eq!(runs[0], ("bold".to_string(), true), "{mark:?}: {out:?}");
+        assert!(runs.iter().skip(1).all(|r| !r.1), "{mark:?}: {out:?}");
+    }
+}
+
+#[test]
+fn rich_doc_review_3_edge_soft_break_not_written() {
+    let src = "- foo\n  bar\n- baz\n";
+    // Delete `bar`: the text ends with the break's space.
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    select(&mut d, (id, 4), (id, 7));
+    d.delete(None);
+    assert_model_matches_file(&d);
+    // Enter before `bar`: the head ends with the break's space.
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 4);
+    d.split();
+    assert_model_matches_file(&d);
+    // Enter on the break itself: the tail starts with it.
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 3);
+    d.split();
+    assert_model_matches_file(&d);
+    // A setext heading must not lose its last line.
+    let mut d = doc("Line one\nline two\n===\n");
+    let id = d.nodes()[0].id();
+    select(&mut d, (id, 9), (id, 17));
+    d.delete(None);
+    assert_model_matches_file(&d);
+}
+
+const ADJACENT: &str =
+    "# Title\nText right after\n## Sub\n- item\n- item2\n\npara\n***\nafter rule\n";
+
+#[test]
+fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
+    let mut d = doc("# Title\nText\n");
+    caret_end(&mut d, 0);
+    d.insert_text("X");
+    assert_eq!(d.markdown(), "# TitleX\nText\n");
+    // Every text edit in a document of blocks without blank lines stays
+    // inside the edited node's lines.
+    let src = ADJACENT;
+    let base = doc(src);
+    for i in 0..base.nodes().len() {
+        if !base.nodes()[i].is_text() {
+            continue;
+        }
+        let mut d = doc(src);
+        caret_end(&mut d, i);
+        d.insert_text("!");
+        let out = d.markdown();
+        let lines = node_lines(&base, src, i);
+        let changed = changed_lines(src, &out);
+        assert!(
+            changed.start >= lines.start && changed.end <= lines.end,
+            "node {i}: changed {changed:?}, node {lines:?}\n{out}"
+        );
+        assert_model_matches_file(&d);
+    }
+}
+
+#[test]
+fn rich_doc_review_5_leaving_a_tight_list_in_the_middle() {
+    let mut d = doc("- a\n- b\n");
+    caret_end(&mut d, 0);
+    d.split();
+    d.split();
+    assert_model_matches_file(&d);
+    type_str(&mut d, "x");
+    assert_model_matches_file(&d);
+    assert_eq!(d.markdown(), "- a\n\nx\n\n- b\n");
+}
+
+#[test]
+fn rich_doc_review_6_set_block_on_many_paragraphs_makes_one_list() {
+    let mut d = doc("p1\n\np2\n\np3\n");
+    let ids = text_ids(&d);
+    select(&mut d, (ids[0], 0), (ids[2], 2));
+    d.set_block(Some(BlockChange::Bullet));
+    d.set_selection(None);
+    assert_eq!(d.markdown(), "- p1\n- p2\n- p3\n");
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_review_7_gap_content_survives_edits() {
+    let def = "[r]: http://x";
+    // Merge across a gap that holds a definition.
+    let src = "para one\n\n[r]: http://x\n\npara two\n";
+    let mut d = doc(src);
+    caret_end(&mut d, 0);
+    d.join_forward();
+    assert!(d.markdown().contains(def), "{}", d.markdown());
+    assert_model_matches_file(&d);
+    // Delete across it.
+    let mut d = doc(src);
+    let ids = text_ids(&d);
+    select(&mut d, (ids[0], 4), (ids[1], 4));
+    d.delete(None);
+    assert!(d.markdown().contains(def), "{}", d.markdown());
+    assert_model_matches_file(&d);
+    // A heading becomes a paragraph: the definition must not join it.
+    let mut d = doc("# H\n[r]: http://x\npara\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.join_backward();
+    assert!(d.markdown().contains(def), "{}", d.markdown());
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_review_8_ids_kept_for_edited_nodes_after_save_and_reload() {
+    let mut d = doc(LOCALITY);
+    let ids = text_ids(&d);
+    caret(&mut d, ids[1], 0);
+    d.insert_text("Edited ");
+    let saved = d.markdown();
+    d.mark_saved();
+    d.reload(&saved);
+    assert_eq!(text_ids(&d), ids);
+}
+
+#[test]
+fn rich_doc_review_9_bang_before_link_is_not_an_image() {
+    let mut rich = Rich::plain("Hello!");
+    rich.push(
+        "doc",
+        &Marks {
+            link: Some(Arc::from("u")),
+            ..Marks::default()
+        },
+    );
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(back, rich, "{written:?}");
+}
+
+#[test]
+fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
+    for (src, level) in [("Title\n===\n\npara\n", 1), ("Title\n---\n\npara\n", 2)] {
+        let mut d = doc(src);
+        let id = d.nodes()[0].id();
+        select(&mut d, (id, 0), (id, 5));
+        d.delete(None);
+        assert_eq!(d.nodes()[0].role(), Some(Role::Heading(level)));
+        assert_model_matches_file(&d);
+    }
+}

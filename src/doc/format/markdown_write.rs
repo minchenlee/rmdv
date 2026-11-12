@@ -150,7 +150,7 @@ pub(super) fn write_node(node: &Node) -> String {
     };
     let mut out = String::new();
     match role {
-        Role::Heading(level) if node.syntax.setext && level <= 2 && !item => {
+        Role::Heading(level) if node.syntax.setext && level <= 2 && !item && !rich.is_empty() => {
             let line_break = format!("{eol}{cont}");
             out.push_str(&first);
             out.push_str(&inline(rich, Some(&line_break), Context::Block));
@@ -291,34 +291,112 @@ fn write_url(url: &str, out: &mut String) {
     }
 }
 
-/// Underscore delimiters do not open or close inside a word; switch to
-/// stars there so the run still parses as emphasis.
-fn fix_underscores(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
+/// The runs as they are written: each bold, italic or strike span uses one
+/// delimiter for its whole length (the author's, else `*` where `_` could
+/// not open or close), and whitespace at the edges of a span moves outside
+/// it, where delimiters could not open or close.
+fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
     let text = rich.text();
-    let runs: Vec<_> = rich.runs().map(|(r, m)| (r, m.clone())).collect();
+    let runs: Vec<(std::ops::Range<usize>, Marks)> =
+        rich.runs().map(|(r, m)| (r, m.clone())).collect();
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
-    runs.into_iter()
-        .map(|(r, mut m)| {
-            let before = word(text[..r.start].chars().next_back());
-            let after = word(text[r.end..].chars().next());
-            if before || after {
-                m.delim = Delim::Star;
-                m.strong_delim = Delim::Star;
+    // (kind, span, delimiter)
+    let mut spans: Vec<(MarkKind, std::ops::Range<usize>, Delim)> = Vec::new();
+    for kind in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+        let mut k = 0;
+        while k < runs.len() {
+            if !runs[k].1.get(kind) {
+                k += 1;
+                continue;
             }
-            (r, m)
-        })
-        .collect()
+            let first = &runs[k].1;
+            let delim = match kind {
+                MarkKind::Bold => first.strong_delim,
+                _ => first.delim,
+            };
+            let start = runs[k].0.start;
+            while k < runs.len() && runs[k].1.get(kind) {
+                k += 1;
+            }
+            let end = runs[k - 1].0.end;
+            let body = &text[start..end];
+            let lead = body.len() - body.trim_start().len();
+            let trail = body.len() - body.trim_end().len();
+            let (a, b) = (start + lead, end - trail);
+            if a >= b {
+                continue;
+            }
+            let outside = word(text[..a].chars().next_back()) || word(text[b..].chars().next());
+            let delim = if outside { Delim::Star } else { delim };
+            spans.push((kind, a..b, delim));
+        }
+    }
+    let mut cuts: Vec<usize> = runs.iter().map(|r| r.0.start).collect();
+    cuts.extend(spans.iter().flat_map(|s| [s.1.start, s.1.end]));
+    cuts.push(text.len());
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<(std::ops::Range<usize>, Marks)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b {
+            continue;
+        }
+        let base = &runs
+            .iter()
+            .find(|r| r.0.start <= a && a < r.0.end)
+            .unwrap()
+            .1;
+        let mut m = Marks {
+            code: base.code,
+            link: base.link.clone(),
+            ..Marks::default()
+        };
+        for (kind, span, delim) in &spans {
+            if span.start <= a && a < span.end {
+                m.set(*kind, true);
+                match kind {
+                    MarkKind::Bold => m.strong_delim = *delim,
+                    MarkKind::Italic => m.delim = *delim,
+                    _ => {}
+                }
+            }
+        }
+        match out.last_mut() {
+            Some((r, last)) if *last == m => r.end = b,
+            _ => out.push((a..b, m)),
+        }
+    }
+    out
+}
+
+/// Breaks that can be written as line ends: not at the edges of the text
+/// (an empty first or last line would end the block) and not right after
+/// another written break (an empty line would end the paragraph).
+fn written_breaks(rich: &Rich) -> Vec<usize> {
+    let len = rich.len();
+    let mut out: Vec<usize> = Vec::new();
+    for &b in rich.breaks() {
+        if b == 0 || b + 1 >= len {
+            continue;
+        }
+        if out.last().is_some_and(|&p| p + 1 == b) {
+            continue;
+        }
+        out.push(b);
+    }
+    out
 }
 
 /// The Markdown of marked text. `line_break` is written at each kept soft
 /// break (with the continuation prefix); `None` writes a space.
 fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
     let text = rich.text();
-    let breaks = rich.breaks();
+    let breaks = &written_breaks(rich)[..];
     let mut out = String::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut line_start = true;
-    for (range, m) in fix_underscores(rich) {
+    for (range, m) in segments(rich) {
         let want = wanted(&m);
         let keep = stack
             .iter()
@@ -329,6 +407,10 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
         }
         for tag in want {
             if !stack.contains(&tag) {
+                // `!` right before `[` would make the link an image.
+                if matches!(tag, Open::Link(_)) && out.ends_with('!') && !out.ends_with("\\!") {
+                    out.insert(out.len() - 1, '\\');
+                }
                 out.push_str(open_str(&tag));
                 stack.push(tag);
                 line_start = false;

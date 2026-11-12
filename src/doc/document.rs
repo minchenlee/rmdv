@@ -61,6 +61,21 @@ fn with_rich(node: &Node, rich: Rich) -> Node {
     n
 }
 
+/// An empty paragraph outside a list: it writes nothing.
+fn is_void(n: &Node) -> bool {
+    !n.is_item() && n.role() == Some(Role::Paragraph) && n.rich().is_some_and(Rich::is_empty)
+}
+
+/// The gaps of `nodes` that hold text (link reference definitions), in
+/// order, so deleting or merging across them keeps that text.
+fn kept_gaps(nodes: &[Node]) -> String {
+    nodes
+        .iter()
+        .filter(|n| !n.gap.trim().is_empty())
+        .map(|n| n.gap.as_str())
+        .collect()
+}
+
 /// Largest char boundary of `s` at or below `at`.
 fn floor_boundary(s: &str, at: usize) -> usize {
     let mut at = at.min(s.len());
@@ -308,7 +323,13 @@ impl Document {
     /// when its node survives.
     pub fn reload(&mut self, source: &str) -> Change {
         let mut parsed = self.format.parse(source, &mut self.ids);
-        match_ids(&self.nodes, &mut parsed.nodes);
+        // A dirty node is matched by the text it writes, not its old raw.
+        let old: Vec<(NodeId, String)> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id, self.written(n).into_owned()))
+            .collect();
+        match_ids(&old, &mut parsed.nodes);
         let new_ids: HashSet<NodeId> = parsed.nodes.iter().map(|n| n.id).collect();
         let removed = self
             .nodes
@@ -348,37 +369,68 @@ impl Document {
         w.is_empty() || w.ends_with('\n')
     }
 
-    /// Makes `a.gap` large enough that `a` and `b` stay apart.
+    /// Makes `a.gap` large enough that `a` and `b` stay apart. Text the
+    /// format keeps in a gap (link reference definitions) is kept, with a
+    /// blank line before it so it cannot join `a`.
     fn fix_gap(&self, a: &mut Node, b: &Node) {
+        let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
+        let ends = self.ends_with_newline(a) as usize;
         if !a.gap.trim().is_empty() {
+            let lead = a.gap.len() - a.gap.trim_start().len();
+            let have = ends + a.gap[..lead].matches('\n').count();
+            for _ in have..2 {
+                a.gap.insert_str(0, eol);
+            }
             return;
         }
         let sep = self.format.separator(a, b);
-        let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
         // Two items of one tight list: a blank line between them can only
         // be one a structural edit added; it would make the list loose.
-        if sep.is_empty() && a.gap.contains('\n') && self.ends_with_newline(a) {
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 {
             a.gap.clear();
             return;
         }
         let need = 1 + sep.matches('\n').count();
-        let have = self.ends_with_newline(a) as usize + a.gap.matches('\n').count();
+        let have = ends + a.gap.matches('\n').count();
         if have < need {
             let mut gap = String::new();
-            if !self.ends_with_newline(a) {
+            if ends == 0 {
                 gap.push_str(eol);
             }
             gap.push_str(sep);
-            if gap.matches('\n').count() + (self.ends_with_newline(a) as usize) < need {
+            if gap.matches('\n').count() + ends < need {
                 gap.push_str(eol);
             }
             a.gap = gap;
         }
     }
 
+    /// `a` and `b` were neighbours before, with the same shape and gap:
+    /// the gap is the author's and stays as it is (gate 2).
+    fn untouched_pair(&self, a: &Node, b: &Node) -> bool {
+        let shape = |x: &Node, y: &Node| {
+            x.path == y.path && x.role() == y.role() && is_void(x) == is_void(y)
+        };
+        let Some(i) = self.index_of(a.id) else {
+            return false;
+        };
+        let (old_a, Some(old_b)) = (&self.nodes[i], self.nodes.get(i + 1)) else {
+            return false;
+        };
+        old_b.id == b.id && old_a.gap == a.gap && shape(old_a, a) && shape(old_b, b)
+    }
+
+    fn fix_pair(&self, a: &mut Node, b: &Node) {
+        if !self.untouched_pair(a, b) {
+            self.fix_gap(a, b);
+        }
+    }
+
     /// A transaction that replaces `range` with `nodes`, repairing the
-    /// gaps between them and their neighbours. The range grows by one to
-    /// the left when the previous node's gap must change.
+    /// gaps between them and their neighbours. An empty paragraph writes
+    /// nothing, so gaps are repaired between the nodes around it. The
+    /// range grows by one to the left when the previous node's gap must
+    /// change.
     fn build(
         &self,
         range: Range<usize>,
@@ -386,25 +438,36 @@ impl Document {
         after: Option<Selection>,
         kind: EditKind,
     ) -> Transaction {
+        let tail = &self.nodes[range.end.min(self.nodes.len())..];
         let mut start = range.start;
-        if start > 0 {
-            if let Some(first) = nodes.first() {
-                let mut prev = self.nodes[start - 1].clone();
+        let mut skip = 0;
+        if start > 0 && !is_void(&self.nodes[start - 1]) {
+            let mut prev = self.nodes[start - 1].clone();
+            if let Some(b) = nodes.iter().chain(tail).find(|n| !is_void(n)).cloned() {
                 let before = prev.gap.clone();
-                self.fix_gap(&mut prev, first);
+                self.fix_pair(&mut prev, &b);
                 if prev.gap != before {
                     nodes.insert(0, prev);
                     start -= 1;
+                    skip = 1;
                 }
             }
         }
-        for k in 0..nodes.len().saturating_sub(1) {
-            let next = nodes[k + 1].clone();
-            self.fix_gap(&mut nodes[k], &next);
-        }
-        if let (Some(last), Some(next)) = (nodes.last_mut(), self.nodes.get(range.end)) {
-            let next = next.clone();
-            self.fix_gap(last, &next);
+        for k in skip..nodes.len() {
+            if is_void(&nodes[k]) {
+                if nodes[k].gap.trim().is_empty() {
+                    nodes[k].gap.clear();
+                }
+                continue;
+            }
+            let next = nodes[k + 1..]
+                .iter()
+                .chain(tail)
+                .find(|n| !is_void(n))
+                .cloned();
+            if let Some(b) = next {
+                self.fix_pair(&mut nodes[k], &b);
+            }
         }
         Transaction {
             range: start..range.end,
@@ -504,7 +567,20 @@ impl Document {
     }
 
     /// Gives `node` (at index `i`, or new next to it) another block shape.
+    /// `prev` is the node before as the transaction leaves it, when that
+    /// differs from `self.nodes[i - 1]` (several nodes reshaped at once).
     fn reshape(&mut self, i: usize, node: &mut Node, to: Option<BlockChange>) {
+        let prev = i.checked_sub(1).map(|k| self.nodes[k].clone());
+        self.reshape_after(prev, i, node, to)
+    }
+
+    fn reshape_after(
+        &mut self,
+        prev: Option<Node>,
+        i: usize,
+        node: &mut Node,
+        to: Option<BlockChange>,
+    ) {
         let Kind::Text { role, .. } = &mut node.kind else {
             return;
         };
@@ -522,11 +598,9 @@ impl Document {
                 *role = Role::Paragraph;
                 if !node.is_item() {
                     // Join the list right before, else start one.
-                    let sibling = i
-                        .checked_sub(1)
-                        .map(|k| &self.nodes[k])
+                    let sibling = prev
                         .filter(|n| n.is_item())
-                        .or_else(|| self.nodes.get(i + 1).filter(|n| n.is_item()));
+                        .or_else(|| self.nodes.get(i + 1).filter(|n| n.is_item()).cloned());
                     match sibling {
                         Some(s) if s.path.len() == 2 => {
                             node.path = vec![
@@ -597,7 +671,7 @@ impl Document {
             let _ = rich.split_off(from);
             rich.append(tail);
             let mut n = with_rich(first, rich);
-            n.gap = last.gap.clone();
+            n.gap = kept_gaps(&self.nodes[ia..ib]) + &last.gap;
             n.syntax.no_eol = last.syntax.no_eol;
             n
         };
@@ -790,7 +864,7 @@ impl Document {
         let mut rich = ra.clone();
         rich.append(rb.clone());
         let mut new = with_rich(a, rich);
-        new.gap = b.gap.clone();
+        new.gap = kept_gaps(std::slice::from_ref(a)) + &b.gap;
         new.syntax.no_eol = b.syntax.no_eol;
         let id = a.id;
         let tx = self.build(
@@ -860,7 +934,11 @@ impl Document {
             let mut node = self.nodes[i].clone();
             if node.is_text() {
                 let before = node.clone();
-                self.reshape(i, &mut node, to);
+                let prev = match nodes.last() {
+                    Some(p) => Some(Node::clone(p)),
+                    None => i.checked_sub(1).map(|k| self.nodes[k].clone()),
+                };
+                self.reshape_after(prev, i, &mut node, to);
                 if node.path == before.path && node.kind == before.kind {
                     node = before;
                 }
