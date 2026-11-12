@@ -704,6 +704,12 @@ fn rich_edit_click_on_an_embed_selects_the_block() {
     // estimate, and the rows below it move up.
     let _ = h.shot();
     let rule = h.key(1);
+    // Enter the editing state first (spec 6.1: in the reading state a
+    // click on an embed selects nothing).
+    let b = h.row_rect(h.key(0));
+    h.click(Point::new(b.x + 2.0, b.y + 4.0));
+    assert!(h.m.view.editing());
+    std::thread::sleep(Duration::from_millis(600));
     let r = h.row_rect(rule);
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
     assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
@@ -1054,4 +1060,284 @@ fn rich_edit_reader_side_by_side_screenshots() {
     let ratio = a as f32 / b as f32;
     eprintln!("rich_edit parity: ink in the top band surface {a} reader {b} ratio {ratio:.3}");
     assert!((0.7..1.4).contains(&ratio), "ink ratio {ratio}");
+}
+
+// ---- WP2 review fixes ---------------------------------------------------
+
+impl Harness {
+    /// The visual lines of text row `key`: (first byte, end byte, line top).
+    fn lines(&self, key: RowKey) -> Vec<(usize, usize, f32)> {
+        let inner = self.m.view.0.borrow();
+        let i = inner.find(key).unwrap();
+        let shaped = inner.rows[i].shaped.as_ref().expect("row is shaped");
+        shaped
+            .buffer
+            .layout_runs()
+            .map(|run| {
+                let start = run.glyphs.first().map_or(0, |g| g.start);
+                let end = run.glyphs.last().map_or(0, |g| g.end);
+                (start, end, run.line_top)
+            })
+            .collect()
+    }
+
+    fn named_key(&mut self, named: key::Named, code: key::Code, text: Option<&str>) {
+        self.send(
+            Point::ORIGIN,
+            vec![Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(named),
+                modified_key: Key::Named(named),
+                physical_key: key::Physical::Code(code),
+                location: keyboard::Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: text.map(Into::into),
+                repeat: false,
+            })],
+        );
+    }
+
+    fn mv(&self, motion: Motion) {
+        self.m.view.apply(Action::Move { motion, select: false });
+    }
+}
+
+/// Chinese wraps between two characters with no space, so the end of one
+/// line and the start of the next are the same byte.
+fn wrapping() -> String {
+    format!("{}\n", "中文段落的軟換行測試，".repeat(16))
+}
+
+/// Review #1: at a soft-wrap boundary the caret keeps its affinity.
+#[test]
+fn rich_edit_soft_wrap_boundary_keeps_the_caret_affinity() {
+    let mut h = Harness::new(&wrapping());
+    let _ = h.shot();
+    let k = h.key(0);
+    let lines = h.lines(k);
+    assert!(lines.len() >= 3, "paragraph does not wrap: {lines:?}");
+    let (_, l1_end, l1_top) = lines[0];
+    let (l2_start, l2_end, l2_top) = lines[1];
+    assert_eq!(l1_end, l2_start, "no shared boundary byte: {lines:?}");
+    let r = h.row_rect(k);
+
+    // A click past the end of line 1: the caret is at the end of line 1.
+    h.click(Point::new(r.x + r.width - 1.0, r.y + l1_top + 4.0));
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: l1_end }));
+    let c = h.m.view.caret_rect().unwrap();
+    assert!((c.y - (r.y + l1_top)).abs() < 0.5, "caret drawn on line 2: {c:?}, line 1 top {}", r.y + l1_top);
+    // End there stays at the end of line 1.
+    h.mv(Motion::LineEnd);
+    assert_eq!(h.m.view.caret().unwrap().byte, l1_end);
+    let c = h.m.view.caret_rect().unwrap();
+    assert!((c.y - (r.y + l1_top)).abs() < 0.5, "End moved the caret off line 1: {c:?}");
+
+    // A click at the start of line 2: the caret is at the start of line 2.
+    std::thread::sleep(Duration::from_millis(600));
+    h.click(Point::new(r.x + 1.0, r.y + l2_top + 4.0));
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: l2_start }));
+    let c = h.m.view.caret_rect().unwrap();
+    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "caret not on line 2: {c:?}");
+    // Home stays on line 2; End goes to the end of line 2.
+    h.mv(Motion::LineStart);
+    assert_eq!(h.m.view.caret().unwrap().byte, l2_start, "Home jumped to line 1");
+    let c = h.m.view.caret_rect().unwrap();
+    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "Home left line 2: {c:?}");
+    h.mv(Motion::LineEnd);
+    assert_eq!(h.m.view.caret().unwrap().byte, l2_end, "End is stuck");
+    let c = h.m.view.caret_rect().unwrap();
+    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "End left line 2: {c:?}");
+}
+
+/// Review #2: in the reading state a click on an embedded row places no
+/// selection, and a key cannot change the document.
+#[test]
+fn rich_edit_reading_state_click_on_an_embed_does_not_enter_editing() {
+    let mut h = Harness::new("before\n\n---\n\nafter\n");
+    let _ = h.shot();
+    let r = h.row_rect(h.key(1));
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    assert!(!h.m.view.editing(), "a click on an embed entered the editing state");
+    assert_eq!(h.m.view.target(), None);
+    h.named_key(key::Named::Space, key::Code::Space, Some(" "));
+    h.named_key(key::Named::Backspace, key::Code::Backspace, None);
+    assert!(h.requests.is_empty(), "a key changed the document: {:?}", h.requests);
+}
+
+/// Review #3: a word or row drag can shrink back, and keeps its first
+/// word or row.
+#[test]
+fn rich_edit_word_and_row_drag_shrink_back_to_the_first_unit() {
+    let mut h = Harness::new("alpha bravo charlie delta\n\nsecond row\n\nthird row\n");
+    let _ = h.shot();
+    let k = h.key(0);
+    let at = |h: &Harness, key, byte| {
+        h.m.view.set_caret(Some(TextPos { key, byte }));
+        let c = h.m.view.caret_rect().unwrap();
+        Point::new(c.x + 2.0, c.y + c.height / 2.0)
+    };
+    let charlie = at(&h, k, 13);
+    let alpha = at(&h, k, 1);
+    let delta = at(&h, k, 21);
+    h.m.view.apply(Action::Escape);
+    use mouse::{Button, Event as M};
+    h.mouse(charlie, M::CursorMoved { position: charlie });
+    h.mouse(charlie, M::ButtonPressed(Button::Left));
+    h.mouse(charlie, M::ButtonReleased(Button::Left));
+    h.mouse(charlie, M::ButtonPressed(Button::Left));
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("charlie"));
+    h.mouse(alpha, M::CursorMoved { position: alpha });
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("alpha bravo charlie"));
+    h.mouse(delta, M::CursorMoved { position: delta });
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("charlie delta"), "word drag did not shrink back");
+    h.mouse(delta, M::ButtonReleased(Button::Left));
+
+    // Row drag: triple click on row 2, drag to row 1, then to row 3.
+    let k1 = h.key(1);
+    let row2 = at(&h, k1, 3);
+    let row1 = at(&h, k, 3);
+    let row3 = at(&h, h.key(2), 3);
+    h.m.view.apply(Action::Escape);
+    std::thread::sleep(Duration::from_millis(5));
+    h.mouse(row2, M::CursorMoved { position: row2 });
+    for _ in 0..2 {
+        h.mouse(row2, M::ButtonPressed(Button::Left));
+        h.mouse(row2, M::ButtonReleased(Button::Left));
+    }
+    h.mouse(row2, M::ButtonPressed(Button::Left));
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("second row"));
+    h.mouse(row1, M::CursorMoved { position: row1 });
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("alpha bravo charlie delta\nsecond row")
+    );
+    h.mouse(row3, M::CursorMoved { position: row3 });
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("second row\nthird row"), "row drag did not shrink back");
+}
+
+/// Review #5: a link opens only for a press on one of its glyphs.
+#[test]
+fn rich_edit_link_hit_uses_the_glyph_under_the_pointer() {
+    let src = "see [the docs](https://example.com/docs) here\n";
+    let mut h = Harness::new(src);
+    let _ = h.shot();
+    let k = h.key(0);
+    let (start, end) = (4, 4 + "the docs".len());
+    h.m.view.set_caret(Some(TextPos { key: k, byte: start }));
+    let s = h.m.view.caret_rect().unwrap();
+    h.m.view.set_caret(Some(TextPos { key: k, byte: end }));
+    let e = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    let y = s.y + s.height / 2.0;
+    // The right half of the space before the link: no link.
+    h.click(Point::new(s.x - 1.0, y));
+    assert!(h.requests.is_empty(), "the space before the link opened it: {:?}", h.requests);
+    assert!(h.m.view.editing());
+    h.m.view.apply(Action::Escape);
+    std::thread::sleep(Duration::from_millis(600));
+    // The right half of the link's last glyph: the link.
+    h.click(Point::new(e.x - 1.0, y));
+    assert_eq!(
+        h.requests.last(),
+        Some(&Request::OpenLink(Arc::from("https://example.com/docs"))),
+        "the last glyph of the link did not open it"
+    );
+}
+
+/// Review #6: Up/Down across rows keep the on-screen column, whatever the
+/// rows' indents.
+#[test]
+fn rich_edit_vertical_moves_keep_the_screen_column_across_indents() {
+    let h = Harness::new("abcdefghijklmnop\n\n- abcdefghijklmnop\n\nabcdefghijklmnop\n");
+    let (k0, k1) = (h.key(0), h.key(1));
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 12 }));
+    let x0 = h.m.view.caret_rect().unwrap().x;
+    h.mv(Motion::Down);
+    assert_eq!(h.m.view.caret().unwrap().key, k1);
+    let x1 = h.m.view.caret_rect().unwrap().x;
+    assert!((x1 - x0).abs() < 6.0, "column moved by the indent: {x0} → {x1}");
+    h.mv(Motion::Down);
+    let x2 = h.m.view.caret_rect().unwrap().x;
+    assert!((x2 - x0).abs() < 0.5, "sticky column lost: {x0} → {x2}");
+}
+
+/// Review #7: arrow keys leaving a block selection reveal the caret, keep
+/// the block when there is no text to go to, and extend with Shift.
+#[test]
+fn rich_edit_arrow_keys_leaving_a_block_selection() {
+    let mut src = String::new();
+    for i in 0..40 {
+        src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    src.push_str("---\n\nafter the rule\n\n---\n");
+    let mut h = Harness::new(&src);
+    let n = h.m.view.row_count();
+    let (rule, after, last) = (h.key(n - 3), h.key(n - 2), h.key(n - 1));
+    // Enter the editing state, then select the first rule as a block.
+    h.m.view.set_caret(Some(TextPos { key: after, byte: 0 }));
+    let _ = h.shot();
+    let r = h.row_rect(rule);
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
+    // Scroll away; Down reveals the caret on the next text row.
+    h.m.view.apply(Action::ScrollTo(0.0));
+    h.mv(Motion::Down);
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: after, byte: 0 }));
+    let c = h.m.view.caret_rect().unwrap();
+    assert!(c.y >= 0.0 && c.y + c.height <= SIZE.height, "caret not revealed: {c:?}");
+    // Shift+Up from the block selects across it.
+    let _ = h.shot();
+    let r = h.row_rect(rule);
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.m.view.apply(Action::Move { motion: Motion::Up, select: true });
+    let p39 = h.key(n - 4);
+    assert_eq!(
+        h.m.view.target(),
+        Some(Target::Range {
+            start: TextPos { key: p39, byte: "Paragraph 39.".len() },
+            end: TextPos { key: after, byte: 0 },
+        }),
+        "Shift+Up from a block does not select across it"
+    );
+    // The last row is an embed: Down from it keeps the block.
+    h.m.view.scroll_to_row(last);
+    let _ = h.shot();
+    let r = h.row_rect(last);
+    assert!(r.y > 0.0 && r.y + r.height < SIZE.height, "last rule off screen: {r:?}");
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    assert_eq!(h.m.view.target(), Some(Target::Block(last)));
+    h.mv(Motion::Down);
+    assert_eq!(h.m.view.target(), Some(Target::Block(last)), "Down from the last block cleared it");
+}
+
+/// Review #8: Page keys move the caret a whole page, even where the view
+/// cannot scroll that far.
+#[test]
+fn rich_edit_page_keys_move_the_caret_a_page() {
+    let mut src = String::new();
+    for i in 0..80 {
+        src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let h = Harness::new(&src);
+    h.m.view.set_caret(Some(TextPos { key: h.key(5), byte: 0 }));
+    assert_eq!(h.m.view.scroll(), 0.0);
+    h.mv(Motion::PageUp);
+    assert_eq!(h.m.view.caret().unwrap().key, h.key(0), "PageUp at the top did not move the caret");
+    h.mv(Motion::PageDown);
+    let one = h.m.view.caret().unwrap().key;
+    let i1 = h.m.view.index_of(one).unwrap();
+    assert!(i1 >= 15, "PageDown moved only to row {i1}");
+    h.mv(Motion::DocEnd);
+    h.mv(Motion::PageDown);
+    assert_eq!(h.m.view.caret().unwrap().key, h.key(79));
+}
+
+/// Review #10: a 1-for-1 splice with a new key drops the old key.
+#[test]
+fn rich_edit_splice_with_a_new_key_drops_the_old_key() {
+    let h = Harness::new("one\n\ntwo\n\nthree\n");
+    let old = h.key(1);
+    let new = RowSpec::rich(9_999, TextRole::Paragraph, vec![("TWO".to_string(), InlineStyle::default())]);
+    h.m.view.splice(1..2, vec![new]);
+    assert_eq!(h.m.view.index_of(9_999), Some(1));
+    assert_eq!(h.m.view.index_of(old), None, "the old key still resolves");
 }
