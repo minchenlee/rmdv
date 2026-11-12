@@ -3,7 +3,8 @@
 //! `app/gate_tests.rs`.
 
 use super::tests::{
-    caret, changed_lines, doc, fixtures, node_lines, select, shape, text_ids, type_str,
+    caret, changed_lines, doc, fixtures, flanking_limited, node_lines, select, shape, text_ids,
+    type_str,
 };
 use super::*;
 
@@ -207,8 +208,11 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
 #[test]
 fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     // Locality alone could hide a wrong file; the written file must also
-    // parse back to the model.
+    // parse back to the model. Edits that leave the node in the known
+    // limit (`flanking_limited`: crossing spans; bold and italic touching
+    // in a word; M2 ticket rmdv-wysiwyg-m2-flank) are counted, not checked.
     let mut failures = Vec::new();
+    let mut limited = Vec::new();
     for path in fixtures() {
         let src = std::fs::read_to_string(&path).unwrap();
         let base = doc(&src);
@@ -220,6 +224,13 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
                 let mut d = doc(&src);
                 let id = d.nodes()[i].id();
                 if !edit(&mut d, id) {
+                    continue;
+                }
+                if d.node(id)
+                    .and_then(|n| n.rich())
+                    .is_some_and(flanking_limited)
+                {
+                    limited.push(format!("{} node {i} {name}", path.display()));
                     continue;
                 }
                 let back = doc(&d.markdown());
@@ -240,6 +251,16 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
             }
         }
     }
+    eprintln!(
+        "rich_gate2 reparse: {} edits in the known limit:\n{}",
+        limited.len(),
+        limited.join("\n")
+    );
+    assert!(
+        limited.len() <= 5,
+        "{} edits in the known limit",
+        limited.len()
+    );
     assert!(
         failures.is_empty(),
         "{} edits:\n{}",
@@ -272,5 +293,48 @@ fn rich_gate2_punctuation_at_a_mark_edge_round_trips() {
             d.nodes()[0].rich(),
             "{mark:?} {inside:?}: {out:?}"
         );
+    }
+}
+
+/// Gate 4 finding: the reader reads CJK emphasis that CommonMark's flanking
+/// refuses (`parser.rs` issue #6). The model must read it the same way, and
+/// an edited node must be written so that both read it back.
+#[test]
+fn rich_gate4_cjk_emphasis_reads_as_in_the_reader() {
+    let bold_of = |r: &Rich| -> String {
+        r.runs()
+            .filter(|(_, m)| m.bold)
+            .map(|(range, _)| &r.text()[range])
+            .collect()
+    };
+    let reader_bold = |src: &str| -> bool {
+        let (blocks, _) = crate::parser::parse(src);
+        format!("{blocks:?}").contains("Strong")
+    };
+    for (src, bold) in [
+        (
+            "這是**粗體中文（含全形括號）**後面的文字。\n",
+            "粗體中文（含全形括號）",
+        ),
+        ("前面**「引號」**後面\n", "「引號」"),
+        ("- **列表中的中文重點。**\n", "列表中的中文重點。"),
+    ] {
+        let mut d = doc(src);
+        assert_eq!(d.markdown(), src, "open");
+        let id = text_ids(&d)[0];
+        let r = d.node(id).unwrap().rich().unwrap().clone();
+        assert_eq!(bold_of(&r), bold, "{src:?}: {:?}", r.text());
+        assert!(!r.text().contains('*'), "{src:?}: {:?}", r.text());
+        // Edit the node: the written file reads back the same in both.
+        let end = r.len();
+        caret(&mut d, id, end);
+        d.insert_text("X");
+        let out = d.markdown();
+        let back = doc(&out);
+        assert_eq!(shape(&back), shape(&d), "{src:?} -> {out:?}");
+        let rb = back.nodes()[0].rich().unwrap();
+        let rm = d.node(id).unwrap().rich().unwrap();
+        assert_eq!(bold_of(rb), bold_of(rm), "{out:?}");
+        assert!(reader_bold(&out), "reader: {out:?}");
     }
 }

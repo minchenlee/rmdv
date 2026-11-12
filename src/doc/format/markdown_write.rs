@@ -592,6 +592,11 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
 /// stops it too. The letter or space next to it is then written as a
 /// numeric character reference: `&` is punctuation, and the reference
 /// parses back to the same character. Runs that touch are one run.
+///
+/// The reader and the model parse after the CJK emphasis rewrite
+/// (`parser::preprocess_cjk_emphasis`): it puts a non-punctuation marker
+/// between a `*` run and CJK punctuation next to it. Such punctuation counts
+/// as a letter here.
 fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
     let ws = |c: Option<char>| c.is_none_or(char::is_whitespace);
     let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
@@ -613,14 +618,20 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
         }
         let mut fix: Option<usize> = None;
         for &(at, len, closes, opens) in &runs {
-            let prev = out[..at].chars().next_back();
-            let next = out[at + len..].chars().next();
+            let star = out.as_bytes()[at] == b'*';
+            let seen = |c: Option<char>| match c {
+                Some(c) if star && crate::parser::is_cjk_punct(c) => Some('a'),
+                c => c,
+            };
+            let real_prev = out[..at].chars().next_back();
+            let prev = seen(real_prev);
+            let next = seen(out[at + len..].chars().next());
             let left = !ws(next) && (!punct(next) || ws(prev) || punct(prev));
             let right = !ws(prev) && (!punct(prev) || ws(next) || punct(next));
             if closes && !right && punct(prev) && word(next) {
                 fix = Some(at + len);
             } else if opens && !left && punct(next) && word(prev) {
-                fix = Some(at - prev.unwrap().len_utf8());
+                fix = Some(at - real_prev.unwrap().len_utf8());
             } else if opens && !left && next == Some(' ') {
                 fix = Some(at + len);
             }

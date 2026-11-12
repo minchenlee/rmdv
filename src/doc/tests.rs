@@ -1219,7 +1219,7 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
 ///   next to a space it cannot flank;
 /// - bold and italic meeting at one edge inside a word, one closing and
 ///   the other opening: their `*` runs touch and parse as one run.
-fn flanking_limited(r: &Rich) -> bool {
+pub(super) fn flanking_limited(r: &Rich) -> bool {
     let text = r.text();
     let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -1270,7 +1270,8 @@ fn rich_doc_random_edits_reparse_to_model() {
         "para\n\n- a\n  - b\n\n`x` [l](u) end\n",
     ];
     const CHARS: &[&str] = &[
-        "a", "b", " ", "x", "*", "-", "#", "1", "!", "_", "[", "]", "(", ")", "`",
+        "a", "b", " ", "x", "*", "-", "#", "1", "!", "_", "[", "]", "(", ")", "`", "中", "。",
+        "（", "）",
     ];
     const BLOCKS: &[Option<BlockChange>] = &[
         None,
