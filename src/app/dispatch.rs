@@ -4363,7 +4363,8 @@ impl App {
             | Message::RichEnter
             | Message::RichKeepMine
             | Message::RichLoadDisk
-            | Message::RichDiskLoaded(_) => Task::none(),
+            | Message::RichDiskLoaded(_)
+            | Message::RichDiskRead(..) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)

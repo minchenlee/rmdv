@@ -393,7 +393,7 @@ impl Inner {
         shaped
             .buffer
             .hit(x, y)
-            .map(|c| (c.index.min(len), c.affinity))
+            .map(|c| (shaped.byte(c.line, c.index).min(len), c.affinity))
             .unwrap_or((0, ct::Affinity::After))
     }
 
@@ -413,8 +413,8 @@ impl Inner {
         let Some(shaped) = row.shaped.as_ref() else {
             return found;
         };
-        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
-        if let Some((x, top, height)) = glyph_edge(&shaped.buffer, pos.byte, aff) {
+        let aff = resolve_aff(shaped, pos.byte, aff);
+        if let Some((x, top, height)) = glyph_edge(shaped, pos.byte, aff) {
             return Rectangle::new(Point::new(x, top), Size::new(1.5, height));
         }
         // A byte inside a cluster, or an empty row.
@@ -422,17 +422,18 @@ impl Inner {
             let rect = |x: f32| {
                 Rectangle::new(Point::new(x, run.line_top), Size::new(1.5, run.line_height))
             };
+            let at = |i: usize| shaped.byte(run.line_i, i);
             if let Some(g) = run
                 .glyphs
                 .iter()
-                .find(|g| g.start <= pos.byte && pos.byte < g.end)
+                .find(|g| at(g.start) <= pos.byte && pos.byte < at(g.end))
             {
                 let x = if g.level.is_rtl() { g.x + g.w } else { g.x };
                 return rect(x);
             }
             match run.glyphs.last() {
-                Some(g) if g.end == pos.byte => found = rect(g.x + g.w),
-                None => found = rect(0.0),
+                Some(g) if at(g.end) == pos.byte => found = rect(g.x + g.w),
+                None if at(0) == pos.byte => found = rect(0.0),
                 _ => {}
             }
         }
@@ -461,16 +462,18 @@ impl Inner {
         let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
             return (pos.byte, aff);
         };
-        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
+        let aff = resolve_aff(shaped, pos.byte, aff);
+        let cursor = shaped.cursor(pos.byte, aff);
+        let starts = shaped.line_starts.clone();
         let buffer = Arc::make_mut(&mut shaped.buffer);
         buffer
-            .cursor_motion(
-                fs,
-                ct::Cursor::new_with_affinity(0, pos.byte, aff),
-                None,
-                motion,
-            )
-            .map(|(c, _)| (c.index, c.affinity))
+            .cursor_motion(fs, cursor, None, motion)
+            .map(|(c, _)| {
+                (
+                    starts.get(c.line).copied().unwrap_or(0) + c.index,
+                    c.affinity,
+                )
+            })
             .unwrap_or((pos.byte, aff))
     }
 
@@ -726,7 +729,7 @@ impl Inner {
             run.glyphs
                 .iter()
                 .find(|g| local.x >= g.x && local.x < g.x + g.w)
-                .map(|g| g.start)
+                .map(|g| shaped.byte(run.line_i, g.start))
         })?;
         shaped
             .links
@@ -1460,19 +1463,20 @@ impl View {
 /// matches it: `After` is the leading edge of the glyph starting at `byte`,
 /// `Before` the trailing edge of the glyph ending there. Returns (x, line
 /// top, line height).
-fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
-    for run in buffer.layout_runs() {
+fn glyph_edge(shaped: &Shaped, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
+    for run in shaped.buffer.layout_runs() {
+        let at = |i: usize| shaped.byte(run.line_i, i);
         for g in run.glyphs {
             let rtl = g.level.is_rtl();
             let x = match aff {
-                ct::Affinity::After if g.start == byte => {
+                ct::Affinity::After if at(g.start) == byte => {
                     if rtl {
                         g.x + g.w
                     } else {
                         g.x
                     }
                 }
-                ct::Affinity::Before if g.end == byte => {
+                ct::Affinity::Before if at(g.end) == byte => {
                     if rtl {
                         g.x
                     } else {
@@ -1489,15 +1493,15 @@ fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f3
 
 /// `aff` when a glyph edge matches it, else the other side when that one
 /// matches (a wrap that dropped a space leaves only one side), else `aff`.
-fn resolve_aff(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> ct::Affinity {
-    if glyph_edge(buffer, byte, aff).is_some() {
+fn resolve_aff(shaped: &Shaped, byte: usize, aff: ct::Affinity) -> ct::Affinity {
+    if glyph_edge(shaped, byte, aff).is_some() {
         return aff;
     }
     let other = match aff {
         ct::Affinity::Before => ct::Affinity::After,
         ct::Affinity::After => ct::Affinity::Before,
     };
-    if glyph_edge(buffer, byte, other).is_some() {
+    if glyph_edge(shaped, byte, other).is_some() {
         other
     } else {
         aff

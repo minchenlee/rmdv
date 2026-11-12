@@ -65,10 +65,8 @@ impl SurfaceStyle {
                 a: pal.selection.a.max(0.25),
                 ..pal.selection
             },
-            scrollbar: Color {
-                a: 0.35,
-                ..pal.muted
-            },
+            // The reader's scroller colour while it shows.
+            scrollbar: pal.scroller_hover,
             typ: *typ,
         }
     }
@@ -166,6 +164,26 @@ pub struct Shaped {
     pub decos: Vec<Deco>,
     /// Byte ranges of link runs.
     pub links: Vec<(Range<usize>, Arc<str>)>,
+    /// The row byte where each buffer line starts: one line, plus one
+    /// per soft break.
+    pub line_starts: Vec<usize>,
+}
+
+impl Shaped {
+    /// The row byte of `index` in buffer line `line`.
+    pub fn byte(&self, line: usize, index: usize) -> usize {
+        self.line_starts.get(line).copied().unwrap_or(0) + index
+    }
+
+    /// The buffer cursor of row byte `byte`. A break's own byte is the end
+    /// of the line it ends.
+    pub fn cursor(&self, byte: usize, aff: ct::Affinity) -> ct::Cursor {
+        let line = self
+            .line_starts
+            .partition_point(|&s| s <= byte)
+            .saturating_sub(1);
+        ct::Cursor::new_with_affinity(line, byte - self.line_starts[line], aff)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -182,9 +200,38 @@ pub fn shape(
     width: f32,
     style: &SurfaceStyle,
 ) -> Option<Shaped> {
-    let RowContent::Text { role, text, runs } = &row.content else {
+    let RowContent::Text {
+        role,
+        text,
+        runs,
+        breaks,
+    } = &row.content
+    else {
         return None;
     };
+    // A soft break is a one-byte space drawn as a line break: the shaped
+    // text has '\n' there, so byte offsets do not move, but each break
+    // starts a buffer line (see `Shaped::cursor`).
+    let broken;
+    let shown: &str = if breaks.is_empty() {
+        text
+    } else {
+        let mut bytes = text.clone().into_bytes();
+        for &b in breaks {
+            if bytes.get(b) == Some(&b' ') {
+                bytes[b] = b'\n';
+            }
+        }
+        broken = String::from_utf8(bytes).expect("a space swapped for a newline");
+        &broken
+    };
+    let mut line_starts = vec![0];
+    line_starts.extend(
+        breaks
+            .iter()
+            .filter(|&&b| text.as_bytes().get(b) == Some(&b' '))
+            .map(|b| b + 1),
+    );
     let m = metrics(*role, text, &style.typ);
     let base = ct::Attrs::new()
         .family(ct::Family::Name("Inter"))
@@ -198,7 +245,7 @@ pub fn shape(
     let mut links = Vec::new();
     let mut at = 0;
     for (len, st) in runs {
-        let part = &text[at..at + len];
+        let part = &shown[at..at + len];
         if let Some(url) = &st.link {
             links.push((at..at + len, url.clone()));
         }
@@ -223,6 +270,7 @@ pub fn shape(
         line_height: m.line_height,
         decos,
         links,
+        line_starts,
     })
 }
 
