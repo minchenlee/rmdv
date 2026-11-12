@@ -35,3 +35,5 @@
 | 2026-11-12 | 從整塊選取用 Shift 延伸、那一側沒文字 | `Target::Range` 的端點可以是嵌入列的 key（byte 0） | 嵌入列要留在選取裡 | WP3 若不好處理，改成端點只落在文字列 |
 | 2026-11-13 | 兩個會被讀成同一個的相鄰 bullet list（F3） | 換 marker，不合併：交易裡的那個 list 換成 `-`→`*`→`+` 中避開前後鄰居的一個；都不完全在交易裡時把前一個拉進交易再換 | 保留模型的結構，寫出後重新解析一致 | 改成合併成同一個 list |
 | 2026-11-13 | 隨機編輯檢查的範圍 | `rich_doc_random_edits_reparse_to_model`：7 檔×40 輪×12 步、固定 seed；跳過 F5 類（mark 邊緣在字中、標點旁、交叉 span），約 9% 步 | F5 排 M2；其他都要一致 | M2 修好 F5 後拿掉跳過 |
+| 2026-11-13 | 標點邊緣的強調 flanking（F5） | 改在 M1 修（取代 11-12 那一行）：delimiter run 不能 flank 時，外側字母或空白寫成 `&#N;`；外層 `*` span 開著時，字中的 opener／closer 也一樣 | M1 gate 2 的 reparse 檢查在真 fixture 碰到 4 個（如 `## AppImage (no install)`）；reference 不改顯示的文字 | 改成調整 mark 範圍（會改使用者的格式） |
+| 2026-11-13 | 隨機編輯檢查還跳過什麼 | 只剩 2 種：交叉 span；粗體和斜體在字中同一個邊緣一關一開（`*` run 相接）。正常量跳過 18／11,447 步；10 倍量 5 個 seed 跳過 0.1–0.2% | 兩種都要動 delimiter 演算法本身，排 M2（票 rmdv-wysiwyg-m2-flank） | M2 修好後拿掉跳過 |
