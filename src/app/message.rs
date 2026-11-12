@@ -624,6 +624,9 @@ pub enum Message {
     /// The file on disk after an external change, read for the WYSIWYG
     /// conflict check.
     RichDiskLoaded(Result<(PathBuf, String), String>),
+    /// [`Message::RichDiskLoaded`] from a read started at disk-read
+    /// generation `.0`; a write of ours since then makes it stale.
+    RichDiskRead(u64, Result<(PathBuf, String), String>),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
     /// IPC request from the listener subscription. The sender is wrapped in

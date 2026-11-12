@@ -948,3 +948,70 @@ fn rich_app_review_8_reference_links_resolve_after_an_edit() {
         table(&h.app)
     );
 }
+
+// ---- WP3 recheck (wp3-recheck.md) ----
+
+#[test]
+fn rich_app_recheck_1_a_caret_ends_a_pending_fold_chord() {
+    let mut h = H::new("# A\n\nSome text.\n");
+    let _ = h.app.update(Message::FoldChordStart);
+    assert!(h.app.fold_chord_pending);
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    assert!(
+        !h.app.fold_chord_pending,
+        "the digit is typing now, not a fold level"
+    );
+}
+
+#[test]
+fn rich_app_recheck_2_an_open_fence_does_not_take_the_definitions() {
+    // Enter in the paragraph re-derives the unclosed fence after it.
+    let mut h = H::new("para\n\n[x]: https://example.com\n\n```\nabc\n");
+    let code = |app: &App| {
+        app.ast
+            .iter()
+            .find_map(|(_, b)| match b {
+                Block::CodeBlock { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .expect("a code block")
+    };
+    assert!(!code(&h.app).contains("[x]"), "{}", code(&h.app));
+    caret_at(&h, "para", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        !code(&h.app).contains("[x]"),
+        "after an edit: {}",
+        code(&h.app)
+    );
+}
+
+#[test]
+fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    // The watcher starts a read of the file another program wrote...
+    let read = h.app.rich_external_change(&path).expect("a read");
+    drop(read);
+    let started = h.app.rich_disk_read();
+    // ...then ⌘S writes ours before the read returns.
+    let _ = h.app.update(Message::SaveFile);
+    let saved = h.app.source.clone();
+    let _ = h.app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: saved,
+    });
+    let _ = h.app.update(Message::RichDiskRead(
+        started,
+        Ok((path, "Other.\n".to_string())),
+    ));
+    assert!(
+        rd(&h.app).disk.is_none(),
+        "the read is older than the write"
+    );
+    assert_eq!(h.app.source, "MOne.\n", "and is not loaded either");
+}

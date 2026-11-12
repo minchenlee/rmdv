@@ -53,6 +53,9 @@ pub(crate) struct Rich {
     /// A parse ran during Zen and the document skipped it: the document
     /// takes the source once Zen has ended, however it ended.
     zen_stale: bool,
+    /// Bumped per disk read for the conflict bar and per write of ours: a
+    /// read from before a write would offer text the file no longer has.
+    disk_reads: u64,
 }
 
 impl Default for Rich {
@@ -61,6 +64,7 @@ impl Default for Rich {
             enabled: flag_on(),
             doc: None,
             zen_stale: false,
+            disk_reads: 0,
         }
     }
 }
@@ -642,6 +646,13 @@ impl App {
                 Some(Task::none())
             }
             Message::RichDiskLoaded(Err(_)) => Some(Task::none()),
+            Message::RichDiskRead(read, result) => {
+                // A write of ours or a newer read came after: stale.
+                if *read != self.rich.disk_reads {
+                    return Some(Task::none());
+                }
+                Some(self.update(Message::RichDiskLoaded(result.clone())))
+            }
             Message::ScrollBy(dy) if self.rich_shown() => {
                 let dy = *dy;
                 Some(self.rich_scroll(|v| v.scroll() + dy))
@@ -673,7 +684,11 @@ impl App {
         if canonical != rd.path {
             return None;
         }
-        Some(Task::perform(load_file(canonical), Message::RichDiskLoaded))
+        self.rich.disk_reads += 1;
+        let read = self.rich.disk_reads;
+        Some(Task::perform(load_file(canonical), move |result| {
+            Message::RichDiskRead(read, result)
+        }))
     }
 
     /// Enter in the reading state: the caret goes to the start of the first
@@ -887,6 +902,7 @@ impl App {
 
     /// After any successful write: the disk text the bar held is stale.
     pub(super) fn rich_wrote(&mut self) {
+        self.rich.disk_reads += 1;
         if let Some(rd) = self.rich.doc.as_mut() {
             rd.disk = None;
         }
@@ -922,6 +938,10 @@ impl App {
         }
         let shown = self.rich_shown();
         let keys_taken = self.key_context_base().layer_owns_keys();
+        // A caret takes the digits: a pending ⌘K fold chord ends.
+        if shown && !keys_taken && self.rich.doc.as_ref().is_some_and(|rd| rd.view.editing()) {
+            self.fold_chord_pending = false;
+        }
         let style = self.rich_style();
         let style_key = format!("{style:?}");
         let current = if self.search_pending {
@@ -1266,7 +1286,8 @@ fn derive_block(
     let g = rd.groups[b];
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
     // The block alone cannot see the document's link reference
-    // definitions, which live in node gaps: parse them after it and keep
+    // definitions, which live in node gaps. Parse them before it, where
+    // no open fence or HTML block of the block can take them, and keep
     // only the block's own entries.
     let defs: Vec<&str> = rd
         .doc
@@ -1275,14 +1296,20 @@ fn derive_block(
         .map(|n| n.gap())
         .filter(|gap| !gap.trim().is_empty())
         .collect();
-    let (mut parsed, mut offsets) = if defs.is_empty() {
+    let (mut parsed, offsets): (Vec<_>, Vec<u32>) = if defs.is_empty() {
         parser::parse(&text)
     } else {
-        parser::parse(&format!("{text}\n\n{}", defs.concat()))
+        let head = format!("{}\n\n", defs.concat().trim());
+        let (parsed, offsets) = parser::parse(&format!("{head}{text}"));
+        let own = offsets.partition_point(|&o| (o as usize) < head.len());
+        (
+            parsed.into_iter().skip(own).collect(),
+            offsets[own..]
+                .iter()
+                .map(|&o| o - head.len() as u32)
+                .collect(),
+        )
     };
-    let own = offsets.partition_point(|&o| (o as usize) < text.len());
-    parsed.truncate(own);
-    offsets.truncate(own);
     for (_, block) in parsed.iter_mut() {
         if let Block::CodeBlock {
             lang: Some(l),
@@ -1341,13 +1368,18 @@ fn rich_highlights(
 
 #[cfg(test)]
 impl App {
-    /// An app with the flag on and `source` open as `/tmp/rich-test.md`,
-    /// in the reading state.
+    /// The disk-read generation, for tests of stale reads.
+    pub(crate) fn rich_disk_read(&self) -> u64 {
+        self.rich.disk_reads
+    }
+
     /// The edit generation, for tests of stale settle timers.
     pub(crate) fn rich_generation(&self) -> u64 {
         self.rich.doc.as_ref().map_or(0, |rd| rd.generation)
     }
 
+    /// An app with the flag on and `source` open as `/tmp/rich-test.md`,
+    /// in the reading state.
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
         app.rich.enabled = true;
