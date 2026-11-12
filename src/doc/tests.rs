@@ -1527,3 +1527,120 @@ fn rich_doc_recheck2_3_definition_in_an_empty_paragraph_gap_splits_lists() {
     assert!(d.markdown().ends_with("\n- p\n"), "{:?}", d.markdown());
     assert_model_matches_file(&d);
 }
+
+// ---- WP3: `Document::replace` (block selections, ranges ending on embeds).
+
+fn paragraph(d: &mut Document, text: &str) -> Node {
+    Node {
+        id: d.new_id(),
+        path: Vec::new(),
+        kind: Kind::Text {
+            role: Role::Paragraph,
+            rich: Rich::plain(text),
+        },
+        raw: String::new(),
+        gap: String::new(),
+        dirty: true,
+        syntax: Syntax::default(),
+    }
+}
+
+fn opaque_index(d: &Document) -> usize {
+    d.nodes()
+        .iter()
+        .position(|n| !n.is_text())
+        .expect("an embed")
+}
+
+#[test]
+fn rich_doc_replace_removes_an_embed() {
+    let mut d = doc("before\n\n---\n\nafter\n");
+    let i = opaque_index(&d);
+    let after = d.nodes()[i + 1].id();
+    let c = d.replace(
+        i..i + 1,
+        Vec::new(),
+        Some(Selection::caret(Pos {
+            node: after,
+            byte: 0,
+        })),
+        EditKind::Delete,
+    );
+    assert_eq!(d.markdown(), "before\n\nafter\n");
+    assert_eq!(c.removed.len(), 1);
+    assert_eq!(d.selection().unwrap().head.node, after);
+    assert_model_matches_file(&d);
+    d.undo();
+    assert_eq!(d.markdown(), "before\n\n---\n\nafter\n");
+}
+
+#[test]
+fn rich_doc_replace_an_embed_with_a_paragraph() {
+    let mut d = doc("before\n\n```\ncode\n```\n\nafter\n");
+    let i = opaque_index(&d);
+    let p = paragraph(&mut d, "typed");
+    let id = p.id();
+    d.replace(
+        i..i + 1,
+        vec![p],
+        Some(Selection::caret(Pos { node: id, byte: 5 })),
+        EditKind::Typing,
+    );
+    assert_eq!(d.markdown(), "before\n\ntyped\n\nafter\n");
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_replace_between_lists_keeps_them_apart() {
+    // Removing the code block between two lists must not merge them into
+    // one list, and the model must equal a parse of what it writes.
+    for src in [
+        "- a\n- b\n\n```\ncode\n```\n\n- c\n",
+        "1. a\n2. b\n\n---\n\n1. c\n",
+        "> q\n\n---\n\n> r\n",
+    ] {
+        let mut d = doc(src);
+        let i = opaque_index(&d);
+        d.replace(i..i + 1, Vec::new(), None, EditKind::Delete);
+        assert_model_matches_file(&d);
+        let tops = d.top_level_blocks().len();
+        assert_eq!(
+            doc(&d.markdown()).top_level_blocks().len(),
+            tops,
+            "{src:?} → {:?}",
+            d.markdown()
+        );
+    }
+}
+
+#[test]
+fn rich_doc_replace_a_range_ending_on_an_embed() {
+    // Text from the middle of "before" to the rule (inclusive): the kept
+    // head of "before" stays, the rule goes.
+    let mut d = doc("before text\n\n---\n\nafter\n");
+    let i = opaque_index(&d);
+    let mut head = d.nodes()[0].clone();
+    if let Kind::Text { rich, .. } = &mut head.kind {
+        let _ = rich.split_off(6);
+    }
+    head.dirty = true;
+    let id = head.id();
+    d.replace(
+        0..i + 1,
+        vec![head],
+        Some(Selection::caret(Pos { node: id, byte: 6 })),
+        EditKind::Delete,
+    );
+    assert_eq!(d.markdown(), "before\n\nafter\n");
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_replace_everything_leaves_one_paragraph() {
+    let mut d = doc("```\ncode\n```\n");
+    let n = d.nodes().len();
+    d.replace(0..n, Vec::new(), None, EditKind::Delete);
+    assert_eq!(d.nodes().len(), 1);
+    assert!(d.nodes()[0].is_text());
+    assert_model_matches_file(&d);
+}
