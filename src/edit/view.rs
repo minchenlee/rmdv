@@ -1371,6 +1371,89 @@ impl View {
         let mut fs = font_system().write().expect("font system");
         inner.caret_rect(fs.raw())
     }
+
+    /// Sets the reading column cap and padding; lays out again when they
+    /// changed (the app's top padding follows the toolbar).
+    pub fn set_column(&self, max_width: f32, padding: Padding) {
+        let mut inner = self.0.borrow_mut();
+        if inner.max_width == max_width && inner.padding == padding {
+            return;
+        }
+        inner.max_width = max_width;
+        inner.padding = padding;
+        for row in &mut inner.rows {
+            row.shaped = None;
+            row.measured = false;
+        }
+        Self::relayout(&mut inner);
+    }
+
+    /// Row keys in order.
+    pub fn keys(&self) -> Vec<RowKey> {
+        self.0.borrow().rows.iter().map(|r| r.spec.key).collect()
+    }
+
+    /// The position one grapheme before (or after) `pos` in its row, as
+    /// the shaper segments the text; `None` at the row's edge.
+    pub fn grapheme_step(&self, pos: TextPos, forward: bool) -> Option<TextPos> {
+        let mut inner = self.0.borrow_mut();
+        let row = inner.find(pos.key)?;
+        if !inner.rows[row].spec.is_text() {
+            return None;
+        }
+        let byte = inner.clamp_byte(row, pos.byte);
+        let len = inner.rows[row].spec.text_str().len();
+        if (forward && byte >= len) || (!forward && byte == 0) {
+            return None;
+        }
+        let motion = if forward {
+            ct::Motion::Next
+        } else {
+            ct::Motion::Previous
+        };
+        let mut fs = font_system().write().expect("font system");
+        let (to, _) = inner.motion_in(fs.raw(), Pos { row, byte }, ct::Affinity::Before, motion);
+        let to = if to == byte {
+            // Unshaped or the shaper did not move: step one char.
+            let text = inner.rows[row].spec.text_str();
+            if forward {
+                text[byte..]
+                    .chars()
+                    .next()
+                    .map_or(byte, |c| byte + c.len_utf8())
+            } else {
+                text[..byte]
+                    .chars()
+                    .next_back()
+                    .map_or(byte, |c| byte - c.len_utf8())
+            }
+        } else {
+            to
+        };
+        (to != byte).then_some(TextPos {
+            key: pos.key,
+            byte: to,
+        })
+    }
+
+    /// The scroll offset, set directly (the app's bare keys, goto).
+    pub fn scroll_to(&self, y: f32) {
+        let mut inner = self.0.borrow_mut();
+        inner.scroll = y.clamp(0.0, inner.max_scroll());
+        Self::relayout(&mut inner);
+    }
+
+    /// The viewport height.
+    pub fn viewport_height(&self) -> f32 {
+        self.0.borrow().size.height
+    }
+
+    /// The first row whose content reaches below document y `y`.
+    pub fn row_at(&self, y: f32) -> Option<RowKey> {
+        let inner = self.0.borrow();
+        let i = inner.rows.partition_point(|r| r.top + r.height < y);
+        inner.rows.get(i).map(|r| r.spec.key)
+    }
 }
 
 /// The caret edge for (`byte`, `aff`) as cosmic-text's `layout_cursor`
