@@ -1794,3 +1794,73 @@ fn rich_edit_shift_down_from_a_first_row_block_keeps_the_block() {
         })
     );
 }
+
+// ---- WP3: review items #4 and #9 of WP2.
+
+#[test]
+fn rich_edit_press_outside_the_surface_ends_editing() {
+    let mut h = Harness::new("text\n");
+    let k = h.key(0);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    let a = h.send(
+        Point::new(-5.0, -5.0),
+        vec![Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))],
+    );
+    assert!(a.contains(&Action::Escape), "{a:?}");
+    assert!(!h.m.view.editing());
+}
+
+#[test]
+fn rich_edit_press_in_an_embed_never_strands_the_caret() {
+    // A child that takes the press ends editing (#4); one that does not
+    // leaves the block selected. Either way no caret is left in a text row
+    // while the pointer is in the embed.
+    let mut h = Harness::new("text\n\n```\ncode line here\n```\n");
+    let _ = h.shot();
+    let (k, code) = (h.key(0), h.key(1));
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    let r = h.row_rect(code);
+    h.click(Point::new(r.x + 30.0, r.y + r.height / 2.0));
+    match h.m.view.target() {
+        None => assert!(!h.m.view.editing()),
+        Some(Target::Block(b)) => assert_eq!(b, code),
+        other => panic!("caret stranded: {other:?}"),
+    }
+}
+
+#[test]
+fn rich_edit_keys_type_after_a_caret_set_without_a_click() {
+    // Enter in the reading state sets the caret from the app, with no press
+    // on the surface: typing must still reach it.
+    let mut h = Harness::new("text\n");
+    let k = h.key(0);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    let a = h.send(
+        Point::ORIGIN,
+        vec![Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character("j".into()),
+            modified_key: Key::Character("j".into()),
+            physical_key: key::Physical::Code(key::Code::KeyJ),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some("j".into()),
+            repeat: false,
+        })],
+    );
+    assert!(a.contains(&Action::Edit(Edit::Insert("j".into()))), "{a:?}");
+}
+
+#[test]
+fn rich_edit_a_press_on_the_scroll_bar_places_no_caret() {
+    let src: String = (0..80).map(|k| format!("row {k}\n\n")).collect();
+    let mut h = Harness::new(&src);
+    let _ = h.shot();
+    let a = h.click(Point::new(SIZE.width - 3.0, SIZE.height * 0.8));
+    assert!(
+        !a.iter().any(|x| matches!(x, Action::Press { .. })),
+        "{a:?}"
+    );
+    assert!(!h.m.view.editing());
+}

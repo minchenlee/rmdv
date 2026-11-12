@@ -1056,4 +1056,37 @@ impl Document {
     pub fn new_id(&mut self) -> NodeId {
         self.ids.node()
     }
+
+    /// Replaces the nodes at `range` with `nodes` as one transaction, with
+    /// the gaps around them repaired (for edits built outside `doc`, such
+    /// as deleting a block selection). A document left without nodes gets
+    /// one empty paragraph.
+    pub fn replace(
+        &mut self,
+        range: Range<usize>,
+        nodes: Vec<Node>,
+        after: Option<Selection>,
+        kind: EditKind,
+    ) -> Change {
+        let end = range.end.min(self.nodes.len());
+        let start = range.start.min(end);
+        let mut nodes = nodes;
+        if nodes.is_empty() && end - start == self.nodes.len() {
+            let id = self.ids.node();
+            nodes.push(Node {
+                id,
+                path: Vec::new(),
+                kind: Kind::Text {
+                    role: Role::Paragraph,
+                    rich: Rich::default(),
+                },
+                raw: String::new(),
+                gap: String::new(),
+                dirty: true,
+                syntax: Syntax::default(),
+            });
+        }
+        let tx = self.build(start..end, nodes, after, kind);
+        self.apply_at(tx, Instant::now())
+    }
 }

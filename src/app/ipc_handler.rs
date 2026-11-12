@@ -276,6 +276,12 @@ pub(super) fn apply_goto(
     // Reveal a fold-hidden target (mirrors search nav) and materialize its
     // window so the precise scroll op queued below can find its widget.
     app.unfold_to_reveal(idx);
+    if app.rich_shown() {
+        // The WYSIWYG surface scrolls by its own row geometry.
+        let _ = app.rich_reveal_entry(idx, true);
+        app.nav_anchor = Some(idx);
+        return crate::ipc::Response::ok(id);
+    }
     app.rebuild_virt_around_block(idx);
     let Some(dpos) = app.virt_window.display_pos(idx) else {
         return Response::err(id, "could not locate block");
@@ -305,6 +311,9 @@ pub(super) fn apply_goto(
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {
+    if app.rich_shown() {
+        return app.block_lines.get(app.rich_top_entry()?).copied();
+    }
     let v = app.body_viewport.as_ref()?;
     let content_h = v.content_bounds().height;
     let view_h = v.bounds().height;

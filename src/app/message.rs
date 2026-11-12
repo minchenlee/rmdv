@@ -611,6 +611,19 @@ pub enum Message {
         result: Result<crate::diagram::RenderOutput, String>,
     },
     Noop,
+    /// An action of the WYSIWYG surface (MDV-051, `RMDV_WYSIWYG=1`).
+    Rich(crate::edit::Action),
+    /// The debounce after a WYSIWYG edit of this generation ended.
+    RichSettle(u64),
+    /// Enter in the WYSIWYG reading state: place a caret.
+    RichEnter,
+    /// The conflict bar: keep the unsaved WYSIWYG edits.
+    RichKeepMine,
+    /// The conflict bar: load the version on disk.
+    RichLoadDisk,
+    /// The file on disk after an external change, read for the WYSIWYG
+    /// conflict check.
+    RichDiskLoaded(Result<(PathBuf, String), String>),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
     /// IPC request from the listener subscription. The sender is wrapped in

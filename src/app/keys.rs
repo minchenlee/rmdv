@@ -581,6 +581,47 @@ pub(super) struct KeyContext {
     pub menu_open: bool,
     pub renaming: bool,
     pub slots_popover: bool,
+    /// The WYSIWYG surface has a caret or a block selection (MDV-051).
+    pub rich_editing: bool,
+    /// The WYSIWYG surface is shown without a caret.
+    pub rich_reading: bool,
+}
+
+/// A key while the WYSIWYG surface edits: the app commands that pass.
+fn rich_editing_key_message(
+    key: &iced::keyboard::Key,
+    modified_key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> Message {
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::Key;
+    let cmd = mods.command() || mods.control();
+    if cmd && mods.shift() {
+        if let Physical::Code(Code::KeyM) = physical {
+            return Message::ToggleFullMindmap;
+        }
+    }
+    if let Some(message) = reader_font_size_shortcut(modified_key, mods) {
+        return message;
+    }
+    let Key::Character(c) = key else {
+        return Message::Noop;
+    };
+    match c.as_str() {
+        "p" if cmd && mods.shift() => Message::OpenCommandPalette,
+        "P" if cmd => Message::OpenCommandPalette,
+        "p" if cmd => Message::OpenFileFinder,
+        "o" if cmd => Message::OpenFolderPicker,
+        "f" | "F" if cmd && mods.shift() => Message::OpenVaultSearch,
+        "f" if cmd => Message::ToggleSearch,
+        "t" if cmd => Message::ToggleTheme,
+        "m" if cmd => Message::ToggleMindmap,
+        "." if cmd && mods.shift() => Message::ToggleHidden,
+        ">" if cmd => Message::ToggleHidden,
+        "s" if cmd => Message::SaveFile,
+        _ => Message::Noop,
+    }
 }
 
 /// The message for one keyboard event on the surface `context` describes.
@@ -607,6 +648,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         menu_open,
         renaming,
         slots_popover,
+        rich_editing,
+        rich_reading,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -688,7 +731,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             physical,
             mods,
             quick_slots_allowed,
-            editing,
+            editing || rich_editing,
             surface_allowed,
         ) {
             return message;
@@ -702,6 +745,11 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     }
     if is_settings_key(&key, mods) && !overlay_open {
         return Message::ToggleSettings;
+    }
+    // The WYSIWYG surface takes its keys itself (typing, Esc, ⌘Z, ⌘B,
+    // ⌘E); only these app commands pass.
+    if rich_editing {
+        return rich_editing_key_message(&key, &modified_key, physical, mods);
     }
     // The Settings page owns the keyboard like the vault page. A
     // few global commands still pass; they change state the page
@@ -958,6 +1006,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         Key::Named(Named::Space) if tree_active => Some(Message::TreeActivate),
         Key::Named(Named::Enter) if outline_active => Some(Message::OutlineActivate),
         Key::Named(Named::Space) if outline_active => Some(Message::OutlineActivate),
+        Key::Named(Named::Enter) if rich_reading && !mindmap => Some(Message::RichEnter),
         Key::Named(Named::ArrowDown) if mods.command() => Some(Message::ScrollToBottom),
         Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
         Key::Named(Named::ArrowDown) => Some(Message::ScrollBy(40.0)),

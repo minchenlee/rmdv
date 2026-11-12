@@ -215,11 +215,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
     ) {
         let bounds = layout.bounds();
         let editing = self.view.editing();
-        let focused = tree.state.downcast_ref::<State>().focused;
         let keyboard_event = matches!(event, Event::Keyboard(_) | Event::InputMethod(_));
+        // A widget before the surface (the find field, an overlay's input)
+        // took the key: it is not the surface's.
+        if keyboard_event && shell.is_event_captured() {
+            return;
+        }
+        let is_press = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)));
         // The children see the event first, except keys while the surface
-        // has a caret (the caret owns typing).
-        let surface_owns_keys = keyboard_event && focused && editing;
+        // has a caret (the caret owns typing), a press on the scroll bar,
+        // and pointer events while the surface drags (a selection or the
+        // thumb). Other pointer events still reach the children, so a
+        // child's own drag that crosses the bar strip goes on.
+        let surface_owns_keys = keyboard_event && editing;
         let on_bar = cursor
             .position_over(bounds)
             .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
@@ -227,7 +235,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             let s = tree.state.downcast_ref::<State>();
             s.dragging || s.bar_grab.is_some()
         };
-        if !surface_owns_keys && !on_bar && !dragging {
+        let surface_owns_pointer =
+            matches!(event, Event::Mouse(_)) && ((on_bar && is_press) || dragging);
+        if !surface_owns_keys && !surface_owns_pointer {
             let clip = bounds.intersection(viewport).unwrap_or(bounds);
             for ((child, state), child_layout) in self
                 .children
@@ -246,11 +256,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     &clip,
                 );
                 if shell.is_event_captured() {
-                    // A child took a press: the surface loses its caret
-                    // focus; the child (code text, table) has it now.
-                    if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+                    // A child took a press: the child (code text, table)
+                    // has the pointer now, and the document goes back to
+                    // the reading state (spec 6.1: editing is exactly a
+                    // caret, and keys must not be stranded).
+                    if is_press {
                         let s = tree.state.downcast_mut::<State>();
                         s.focused = false;
+                        if editing {
+                            shell.publish((self.on_action)(Action::Escape));
+                        }
                     }
                     return;
                 }
@@ -265,7 +280,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(p) = cursor.position_over(bounds) else {
+                    // A press elsewhere in the window ends editing, so no
+                    // caret is left that no key can reach.
                     state.focused = false;
+                    if editing {
+                        publish(shell, Action::Escape);
+                    }
                     return;
                 };
                 state.focused = true;
@@ -332,7 +352,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 publish(shell, dy);
                 shell.capture_event();
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { .. }) if state.focused && editing => {
+            Event::Keyboard(keyboard::Event::KeyPressed { .. }) if editing => {
                 let Event::Keyboard(key_event) = event else {
                     return;
                 };
@@ -365,7 +385,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     KeyOutcome::Ignore => {}
                 }
             }
-            Event::InputMethod(ime) if state.focused && editing => {
+            Event::InputMethod(ime) if editing => {
                 use iced::advanced::input_method::{Event as Ime, Preedit};
                 match ime {
                     Ime::Opened | Ime::Closed => state.preedit = None,
@@ -392,7 +412,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     state.blink_start = Some(*now);
                     state.seen_epoch = epoch;
                 }
-                if state.focused && editing {
+                if self.view.caret().is_some() {
                     let start = state.blink_start.unwrap_or(*now);
                     let phases =
                         now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
@@ -607,7 +627,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             }
             // While composing, the input method's preedit layer draws its
             // own caret.
-            if state.focused && state.preedit.is_none() && state.blink_on {
+            if self.view.caret().is_some() && state.preedit.is_none() && state.blink_on {
                 if let Some(c) = self.view.caret_rect() {
                     quad(
                         renderer,
