@@ -66,7 +66,9 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
                     None
                 }
             }
-            InputRule::Inline { open, close, mark } => inline(rich, &head, caret, open, close, mark),
+            InputRule::Inline { open, close, mark } => {
+                inline(rich, &head, caret, open, close, mark)
+            }
             InputRule::Link => link(rich, &head, caret),
         };
         if fired.is_some() {

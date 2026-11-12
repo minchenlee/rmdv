@@ -7,28 +7,83 @@ use crate::doc::model::{Container, Kind, Node, Role};
 use crate::doc::rich::{Delim, MarkKind, Marks, Rich};
 
 pub(super) const INPUT_RULES: &[InputRule] = &[
-    InputRule::Block { trigger: "# ", to: BlockChange::Heading(1) },
-    InputRule::Block { trigger: "## ", to: BlockChange::Heading(2) },
-    InputRule::Block { trigger: "### ", to: BlockChange::Heading(3) },
-    InputRule::Block { trigger: "#### ", to: BlockChange::Heading(4) },
-    InputRule::Block { trigger: "##### ", to: BlockChange::Heading(5) },
-    InputRule::Block { trigger: "###### ", to: BlockChange::Heading(6) },
-    InputRule::Block { trigger: "- ", to: BlockChange::Bullet },
-    InputRule::Block { trigger: "* ", to: BlockChange::Bullet },
-    InputRule::Block { trigger: "+ ", to: BlockChange::Bullet },
-    InputRule::Inline { open: "**", close: "**", mark: MarkKind::Bold },
-    InputRule::Inline { open: "__", close: "__", mark: MarkKind::Bold },
-    InputRule::Inline { open: "~~", close: "~~", mark: MarkKind::Strike },
-    InputRule::Inline { open: "*", close: "*", mark: MarkKind::Italic },
-    InputRule::Inline { open: "_", close: "_", mark: MarkKind::Italic },
-    InputRule::Inline { open: "`", close: "`", mark: MarkKind::Code },
+    InputRule::Block {
+        trigger: "# ",
+        to: BlockChange::Heading(1),
+    },
+    InputRule::Block {
+        trigger: "## ",
+        to: BlockChange::Heading(2),
+    },
+    InputRule::Block {
+        trigger: "### ",
+        to: BlockChange::Heading(3),
+    },
+    InputRule::Block {
+        trigger: "#### ",
+        to: BlockChange::Heading(4),
+    },
+    InputRule::Block {
+        trigger: "##### ",
+        to: BlockChange::Heading(5),
+    },
+    InputRule::Block {
+        trigger: "###### ",
+        to: BlockChange::Heading(6),
+    },
+    InputRule::Block {
+        trigger: "- ",
+        to: BlockChange::Bullet,
+    },
+    InputRule::Block {
+        trigger: "* ",
+        to: BlockChange::Bullet,
+    },
+    InputRule::Block {
+        trigger: "+ ",
+        to: BlockChange::Bullet,
+    },
+    InputRule::Inline {
+        open: "**",
+        close: "**",
+        mark: MarkKind::Bold,
+    },
+    InputRule::Inline {
+        open: "__",
+        close: "__",
+        mark: MarkKind::Bold,
+    },
+    InputRule::Inline {
+        open: "~~",
+        close: "~~",
+        mark: MarkKind::Strike,
+    },
+    InputRule::Inline {
+        open: "*",
+        close: "*",
+        mark: MarkKind::Italic,
+    },
+    InputRule::Inline {
+        open: "_",
+        close: "_",
+        mark: MarkKind::Italic,
+    },
+    InputRule::Inline {
+        open: "`",
+        close: "`",
+        mark: MarkKind::Code,
+    },
     InputRule::Link,
 ];
 
 pub(super) fn separator(a: &Node, b: &Node) -> &'static str {
     let same_tight_list = match (a.path.first(), b.path.first()) {
         (
-            Some(Container::List { key: x, tight: true, .. }),
+            Some(Container::List {
+                key: x,
+                tight: true,
+                ..
+            }),
             Some(Container::List { key: y, .. }),
         ) => x == y && a.is_item() && b.is_item(),
         _ => false,
@@ -79,7 +134,11 @@ pub(super) fn write_node(node: &Node) -> String {
     };
     let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let item = node.is_item();
-    let quote = node.path.iter().filter(|c| matches!(c, Container::Quote { .. })).count();
+    let quote = node
+        .path
+        .iter()
+        .filter(|c| matches!(c, Container::Quote { .. }))
+        .count();
     let quote_prefix = "> ".repeat(quote);
     let (first, cont) = if item {
         (
@@ -215,7 +274,9 @@ fn write_url(url: &str, out: &mut String) {
     }) && depth == 0;
     let plain = balanced
         && !url.is_empty()
-        && !url.chars().any(|c| c.is_whitespace() || c == '<' || c == '>' || c == '\\');
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c == '<' || c == '>' || c == '\\');
     if plain {
         out.push_str(url);
     } else {
@@ -274,10 +335,24 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
             }
         }
         if m.code {
-            write_code(&text[range.clone()], range.start, breaks, line_break, &mut out);
+            write_code(
+                &text[range.clone()],
+                range.start,
+                breaks,
+                line_break,
+                &mut out,
+            );
             line_start = false;
         } else {
-            escape(text, range, breaks, line_break, ctx, &mut line_start, &mut out);
+            escape(
+                text,
+                range,
+                breaks,
+                line_break,
+                ctx,
+                &mut line_start,
+                &mut out,
+            );
         }
     }
     while let Some(tag) = stack.pop() {

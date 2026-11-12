@@ -1,1 +1,890 @@
-//! `rich_doc` tests: round trip, edit locality, history, identity.
+//! `rich_doc` tests: round trip, edit locality, history, identity, input
+//! rules. Every test name starts with `rich_doc` (spec 10).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::*;
+
+fn md() -> Arc<dyn Format> {
+    Arc::new(Markdown)
+}
+
+fn doc(src: &str) -> Document {
+    Document::parse(src, md())
+}
+
+fn fixtures() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "md") {
+                out.push(p);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&root.join("demo"), &mut out);
+    walk(&root.join("tests"), &mut out);
+    out.sort();
+    out
+}
+
+fn text_ids(d: &Document) -> Vec<NodeId> {
+    d.nodes()
+        .iter()
+        .filter(|n| n.is_text())
+        .map(|n| n.id())
+        .collect()
+}
+
+fn caret(d: &mut Document, id: NodeId, byte: usize) {
+    d.set_selection(Some(Selection::caret(Pos { node: id, byte })));
+}
+
+fn caret_end(d: &mut Document, i: usize) {
+    let n = &d.nodes()[i];
+    let (id, len) = (n.id(), n.rich().unwrap().len());
+    caret(d, id, len);
+}
+
+fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
+    d.set_selection(Some(Selection {
+        anchor: Pos {
+            node: a.0,
+            byte: a.1,
+        },
+        head: Pos {
+            node: b.0,
+            byte: b.1,
+        },
+    }));
+}
+
+/// Types one character at a time, as the surface does.
+fn type_str(d: &mut Document, s: &str) {
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        d.insert_text(c.encode_utf8(&mut buf));
+    }
+}
+
+// ---- Gate 1: round trip.
+
+#[test]
+fn rich_doc_round_trip_fixtures() {
+    let files = fixtures();
+    assert!(files.len() >= 20, "found only {} fixtures", files.len());
+    for path in files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let mut d = doc(&src);
+        assert_eq!(d.markdown(), src, "{}", path.display());
+        assert!(d.nodes().iter().all(|n| !n.dirty()));
+        // Move the caret through every text position.
+        for id in text_ids(&d) {
+            let len = d.node(id).unwrap().rich().unwrap().len();
+            for byte in [0, len / 2, len] {
+                let text = d.node(id).unwrap().rich().unwrap().text();
+                let byte = (0..=byte)
+                    .rev()
+                    .find(|&b| text.is_char_boundary(b))
+                    .unwrap();
+                caret(&mut d, id, byte);
+            }
+        }
+        d.set_selection(None);
+        assert_eq!(d.markdown(), src, "after caret walk: {}", path.display());
+        assert!(!d.is_dirty());
+        // Offsets tile the text.
+        let offsets = d.offsets();
+        assert_eq!(*offsets.last().unwrap(), src.len());
+    }
+}
+
+#[test]
+fn rich_doc_fixtures_have_text_nodes() {
+    // The adapter must not give up on whole files: most leaves of the
+    // fixtures are text.
+    let (mut text, mut all) = (0, 0);
+    for path in fixtures() {
+        let d = doc(&std::fs::read_to_string(&path).unwrap());
+        text += d.nodes().iter().filter(|n| n.is_text()).count();
+        all += d.nodes().len();
+    }
+    assert!(text * 2 > all, "{text} text of {all} leaves");
+}
+
+#[test]
+fn rich_doc_rewrite_keeps_fixture_text() {
+    // Writing a text node from the model (as an edit does) and parsing
+    // the result gives the same text, for every text leaf of the fixtures.
+    let mut failures = Vec::new();
+    for path in fixtures() {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let d = doc(&src);
+        for node in d.nodes().iter().filter(|n| n.is_text()) {
+            let mut dirty = node.clone();
+            dirty.dirty = true;
+            let written = Markdown.write_node(&dirty);
+            let back = doc(&written);
+            let got = back
+                .nodes()
+                .iter()
+                .find(|n| n.is_text())
+                .and_then(|n| n.rich().cloned());
+            let want = node.rich().cloned();
+            let same_text = got.as_ref().map(|r| r.text()) == want.as_ref().map(|r| r.text());
+            if !same_text || back.nodes().len() != 1 {
+                failures.push(format!(
+                    "{}: {:?} -> {:?}",
+                    path.display(),
+                    node.raw(),
+                    written
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn rich_doc_round_trip_edge_cases() {
+    let cases = [
+        "",
+        "\n\n",
+        "no final newline",
+        "# Title\n\nlast line",
+        "---\ntitle: x\n---\n# H\n\nbody\n",
+        "\u{feff}---\ntitle: x\n---\n\nbody\n",
+        "---\nnot: closed\n\nbody\n",
+        "# A\r\n\r\npara one\r\nline two\r\n\r\n- a\r\n- b\r\n",
+        "-\ttab item\n-\tsecond\n\n\tindented code\n",
+        "Setext one\n==========\n\nSetext two\n---\n\nbody\n",
+        "## closed ##\n\n#   spaced\n",
+        "- a\n\n- loose\n\n- items\n",
+        "- a\n  - nested\n- b\n",
+        "1. ordered\n2. list\n",
+        "> quote\n> more\n",
+        "- [ ] task\n- [x] done\n",
+        "```rust\nfn main() {}\n```\n",
+        "| a | b |\n|---|---|\n| 1 | 2 |\n",
+        "para with <span>html</span>\n",
+        "[ref]: http://example.com\n\ntext [x][ref]\n",
+        "line one  \nhard break\n",
+        "trailing spaces   \n\n\n\n",
+        "$$\nx^2\n$$\n",
+        "term &amp; entity\n",
+    ];
+    for src in cases {
+        let d = doc(src);
+        assert_eq!(d.markdown(), src, "{src:?}");
+    }
+}
+
+#[test]
+fn rich_doc_parse_shapes() {
+    let d = doc(
+        "---\nt: 1\n---\n# H\n\npara *it* **b** `c` ~~s~~ [l](u)\n\n- a\n- b\n\nSet\n===\n\n> q\n",
+    );
+    assert!(d.prefix().starts_with("---\nt: 1\n---\n"));
+    let n = d.nodes();
+    assert_eq!(n[0].role(), Some(Role::Heading(1)));
+    assert_eq!(n[1].rich().unwrap().text(), "para it b c s l");
+    assert!(n[2].is_item() && n[3].is_item());
+    assert_eq!(n[2].path()[0], n[3].path()[0]);
+    assert_ne!(n[2].path()[1], n[3].path()[1]);
+    assert_eq!(n[4].role(), Some(Role::Heading(1)));
+    assert!(n[4].syntax().setext);
+    assert!(matches!(n[5].kind(), Kind::Opaque));
+    assert_eq!(d.top_level_blocks(), vec![0..1, 1..2, 2..4, 4..5, 5..6]);
+}
+
+#[test]
+fn rich_doc_frontmatter_offsets_are_absolute() {
+    let src = "---\nt: 1\n---\n# H\n\nbody\n";
+    let d = doc(src);
+    let off = d.offsets();
+    assert_eq!(&src[off[0]..off[0] + 3], "# H");
+    assert_eq!(&src[off[1]..off[1] + 4], "body");
+}
+
+// ---- Gate 2: edit locality.
+
+/// Lines of `a` and `b` that differ, as a range of line numbers of `a`.
+fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
+    let la: Vec<&str> = a.split_inclusive('\n').collect();
+    let lb: Vec<&str> = b.split_inclusive('\n').collect();
+    let head = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
+    let tail = la
+        .iter()
+        .rev()
+        .zip(lb.iter().rev())
+        .take(la.len().min(lb.len()) - head)
+        .take_while(|(x, y)| x == y)
+        .count();
+    head..la.len() - tail
+}
+
+fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
+    let off = d.offsets();
+    let start = src[..off[i]].matches('\n').count();
+    let n = &d.nodes()[i];
+    let end = start + n.raw().trim_end_matches('\n').matches('\n').count() + 1;
+    start..end
+}
+
+const LOCALITY: &str = "---\ntitle: t\n---\n# Title\n\nFirst para with *emph* and\na manual break.\n\n- one\n- two\n- three\n\n```\ncode\n```\n\nSetext\n------\n\n## Closed ##\n\nLast para\n";
+
+#[test]
+fn rich_doc_edit_locality() {
+    type Edit = fn(&mut Document, NodeId);
+    let edits: Vec<(&str, Edit)> = vec![
+        ("type in para", |d, id| {
+            caret(d, id, 5);
+            d.insert_text("X");
+        }),
+        ("delete in para", |d, id| {
+            caret(d, id, 6);
+            d.delete(Some(Pos { node: id, byte: 5 }));
+        }),
+        ("bold a word", |d, id| {
+            select(d, (id, 0), (id, 5));
+            d.toggle_mark(MarkKind::Bold);
+        }),
+        ("type at end", |d, id| {
+            let len = d.node(id).unwrap().rich().unwrap().len();
+            caret(d, id, len);
+            d.insert_text("!");
+        }),
+    ];
+    let src = LOCALITY;
+    let base = doc(src);
+    for (name, edit) in edits {
+        for i in 0..base.nodes().len() {
+            if !base.nodes()[i].is_text() {
+                continue;
+            }
+            let mut d = doc(src);
+            let id = d.nodes()[i].id();
+            edit(&mut d, id);
+            let out = d.markdown();
+            if out == src {
+                continue;
+            }
+            let lines = node_lines(&base, src, i);
+            let changed = changed_lines(src, &out);
+            assert!(
+                changed.start >= lines.start && changed.end <= lines.end,
+                "{name} on node {i}: changed {changed:?}, node {lines:?}\n{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rich_doc_split_and_merge_touch_only_neighbours() {
+    let src = LOCALITY;
+    let mut d = doc(src);
+    let i = d
+        .nodes()
+        .iter()
+        .position(|n| n.raw().starts_with("- two"))
+        .unwrap();
+    caret_end(&mut d, i);
+    d.split();
+    type_str(&mut d, "inserted");
+    let out = d.markdown();
+    assert_eq!(out, src.replace("- two\n", "- two\n- inserted\n"));
+    // Backspace at the start of the new item drops the item, then merges.
+    let new_id = d.nodes()[i + 1].id();
+    caret(&mut d, new_id, 0);
+    d.join_backward();
+    d.join_backward();
+    assert_eq!(d.markdown(), src.replace("- two\n", "- twoinserted\n"));
+}
+
+// ---- D7, D8.
+
+#[test]
+fn rich_doc_manual_line_breaks_kept() {
+    let src = "This paragraph is wrapped\nby hand at a short width\nso that diffs stay small.\n";
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, "This paragraph is wrapped\nby hand".len());
+    d.insert_text(" here");
+    assert_eq!(
+        d.markdown(),
+        "This paragraph is wrapped\nby hand here at a short width\nso that diffs stay small.\n"
+    );
+    // Deleting the space of a break deletes the break.
+    let at = "This paragraph is wrapped".len();
+    caret(&mut d, id, at + 1);
+    d.delete(Some(Pos { node: id, byte: at }));
+    assert_eq!(
+        d.markdown(),
+        "This paragraph is wrappedby hand here at a short width\nso that diffs stay small.\n"
+    );
+    // Breaks in a list item keep the continuation indent.
+    let mut d = doc("- item text\n  continued\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 4);
+    d.insert_text("X");
+    assert_eq!(d.markdown(), "- itemX text\n  continued\n");
+}
+
+#[test]
+fn rich_doc_original_markers_kept() {
+    let cases = [
+        (
+            "_under_ and __strong__ end\n",
+            0,
+            "_under_ and __strong__ end!\n",
+        ),
+        ("* star item\n* second\n", 0, "* star item!\n* second\n"),
+        ("+ plus\n", 0, "+ plus!\n"),
+        ("Setext\n======\n", 0, "Setext!\n======\n"),
+        ("Two\n---\n", 0, "Two!\n---\n"),
+        ("## Closed ##\n", 0, "## Closed! ##\n"),
+        ("###   Wide\n", 0, "###   Wide!\n"),
+        ("~~gone~~ text\n", 0, "~~gone~~ text!\n"),
+        ("a\r\nb\r\n", 0, "a\r\nb!\r\n"),
+        ("last line no eol", 0, "last line no eol!"),
+    ];
+    for (src, i, want) in cases {
+        let mut d = doc(src);
+        caret_end(&mut d, i);
+        d.insert_text("!");
+        assert_eq!(d.markdown(), want, "{src:?}");
+    }
+    // A new item copies its sibling's bullet.
+    let mut d = doc("* a\n* b\n");
+    caret_end(&mut d, 1);
+    d.split();
+    d.insert_text("c");
+    assert_eq!(d.markdown(), "* a\n* b\n* c\n");
+    // New emphasis uses `*`.
+    let mut d = doc("word here\n");
+    let id = d.nodes()[0].id();
+    select(&mut d, (id, 0), (id, 4));
+    d.toggle_mark(MarkKind::Italic);
+    d.set_selection(None);
+    assert_eq!(d.markdown(), "*word* here\n");
+}
+
+// ---- Escapes.
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[(self.next() % xs.len() as u64) as usize]
+    }
+}
+
+fn text_node(rich: Rich, role: Role, path: Vec<Container>, syntax: Syntax) -> Node {
+    Node {
+        id: NodeId(1),
+        path,
+        kind: Kind::Text { role, rich },
+        raw: String::new(),
+        gap: String::new(),
+        dirty: true,
+        syntax,
+    }
+}
+
+fn reparse(node: &Node) -> (Rich, usize, String) {
+    let written = Markdown.write_node(node);
+    let back = doc(&written);
+    let rich = back.nodes()[0].rich().cloned().unwrap_or_default();
+    (rich, back.nodes().len(), written)
+}
+
+const ALPHABET: &[char] = &[
+    'a', 'b', 'Z', '1', '9', ' ', ' ', '\t', '\\', '*', '_', '`', '[', ']', '(', ')', '<', '>',
+    '#', '-', '+', '=', '.', ')', '!', '&', ';', '~', '$', '|', '中', '文', '，', '。', 'é', '"',
+    '\'', ':', '/', '{', '}', '^', '%', '@',
+];
+
+#[test]
+fn rich_doc_escape_property() {
+    let mut rng = Rng(0x9e3779b97f4a7c15);
+    let shapes: Vec<(Role, Vec<Container>, Syntax)> = vec![
+        (Role::Paragraph, vec![], Syntax::default()),
+        (Role::Heading(2), vec![], Syntax::default()),
+        (
+            Role::Paragraph,
+            vec![
+                Container::List {
+                    key: 1,
+                    ordered: false,
+                    tight: true,
+                },
+                Container::Item { key: 2 },
+            ],
+            Syntax {
+                opener: "- ".into(),
+                indent: "  ".into(),
+                ..Syntax::default()
+            },
+        ),
+    ];
+    for round in 0..3000 {
+        let len = 1 + rng.next() % 24;
+        let mut text: String = (0..len).map(|_| rng.pick(ALPHABET)).collect();
+        // The parser trims a node's outer whitespace; the editor never
+        // creates it at the edges of a paragraph.
+        text = text.trim_matches([' ', '\t']).to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let (role, path, syntax) = shapes[round % shapes.len()].clone();
+        let node = text_node(Rich::plain(&text), role, path, syntax);
+        let (back, count, written) = reparse(&node);
+        assert_eq!(back.text(), text, "written as {written:?}");
+        assert_eq!(count, 1, "{text:?} written as {written:?}");
+        assert!(
+            back.runs().all(|(_, m)| *m == Marks::default()),
+            "{text:?} -> {written:?}"
+        );
+    }
+}
+
+#[test]
+fn rich_doc_escape_property_marks_and_breaks() {
+    let mut rng = Rng(0x2545f4914f6cdd1d);
+    let words = [
+        "alpha", "beta", "中文", "x1", "*", "#", "1.", "-", "`", "_a_",
+    ];
+    for _ in 0..2000 {
+        let mut rich = Rich::default();
+        let n = 1 + rng.next() % 8;
+        for k in 0..n {
+            if k > 0 {
+                if rng.next() % 4 == 0 {
+                    rich.push_break(&Marks::default());
+                } else {
+                    rich.push(" ", &Marks::default());
+                }
+            }
+            let mut m = Marks::default();
+            let w = rng.pick(&words);
+            let plain_word = w.chars().all(char::is_alphanumeric);
+            if plain_word {
+                m.bold = rng.next() % 3 == 0;
+                m.italic = rng.next() % 3 == 0;
+                m.strike = rng.next() % 5 == 0;
+                m.code = rng.next() % 6 == 0;
+                if rng.next() % 6 == 0 {
+                    m.link = Some(Arc::from("http://x.y/a_(b)"));
+                }
+            }
+            rich.push(w, &m);
+        }
+        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+        let (back, count, written) = reparse(&node);
+        assert_eq!(count, 1, "{written:?}");
+        assert_eq!(back.text(), rich.text(), "{written:?}");
+        assert_eq!(back.breaks(), rich.breaks(), "{written:?}");
+        let style = |r: &Rich| -> Vec<(std::ops::Range<usize>, Marks)> {
+            let mut v: Vec<(std::ops::Range<usize>, Marks)> = Vec::new();
+            for (range, m) in r.runs() {
+                let mut m = m.clone();
+                m.delim = Delim::Star;
+                m.strong_delim = Delim::Star;
+                match v.last_mut() {
+                    Some((r0, m0)) if *m0 == m => r0.end = range.end,
+                    _ => v.push((range, m)),
+                }
+            }
+            v
+        };
+        assert_eq!(style(&back), style(&rich), "{written:?}");
+    }
+}
+
+// ---- History.
+
+#[test]
+fn rich_doc_undo_returns_to_saved_point() {
+    let src = LOCALITY;
+    let mut d = doc(src);
+    let id = text_ids(&d)[1];
+    caret(&mut d, id, 3);
+    type_str(&mut d, "abc");
+    d.split();
+    type_str(&mut d, "new");
+    select(&mut d, (id, 0), (id, 2));
+    d.toggle_mark(MarkKind::Bold);
+    assert!(d.is_dirty());
+    while d.undo().is_some() {}
+    assert_eq!(d.markdown(), src);
+    assert!(!d.is_dirty());
+    while d.redo().is_some() {}
+    let edited = d.markdown();
+    assert_ne!(edited, src);
+    // Save, edit, undo: clean again at the saved point.
+    d.mark_saved();
+    assert!(!d.is_dirty());
+    caret(&mut d, id, 0);
+    d.insert_text("Z");
+    assert!(d.is_dirty());
+    d.undo();
+    assert!(!d.is_dirty());
+    assert_eq!(d.markdown(), edited);
+    // Undo past the saved point is dirty.
+    d.undo();
+    assert!(d.is_dirty());
+}
+
+#[test]
+fn rich_doc_typing_merges_into_one_entry() {
+    let mut d = doc("hello\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 5);
+    let t0 = Instant::now();
+    for (k, c) in [" ", "w", "o"].iter().enumerate() {
+        d.insert_text_at(c, t0 + Duration::from_millis(100 * k as u64));
+    }
+    assert_eq!(d.history().len(), 1);
+    // A pause of more than a second starts a new entry.
+    d.insert_text_at("r", t0 + Duration::from_millis(1500));
+    assert_eq!(d.history().len(), 2);
+    // A caret move starts a new entry.
+    caret(&mut d, id, 0);
+    d.insert_text_at("<", t0 + Duration::from_millis(1600));
+    assert_eq!(d.history().len(), 3);
+    // A different kind of edit starts a new entry.
+    d.delete(Some(Pos { node: id, byte: 0 }));
+    assert_eq!(d.history().len(), 4);
+    d.undo();
+    d.undo();
+    assert_eq!(d.markdown(), "hello wor\n");
+    d.undo();
+    d.undo();
+    assert_eq!(d.markdown(), "hello\n");
+}
+
+#[test]
+fn rich_doc_history_cap_drops_oldest() {
+    let mut d = doc("x\n");
+    d.history = History::with_cap(4096);
+    let id = d.nodes()[0].id();
+    for k in 0..200 {
+        caret(&mut d, id, 0);
+        d.insert_text(&format!("{k} "));
+    }
+    assert!(
+        d.history().bytes() <= 4096 + 4096,
+        "{}",
+        d.history().bytes()
+    );
+    assert!(d.history().len() < 200);
+    assert!(d.history().len() >= 1);
+    while d.undo().is_some() {}
+    assert!(
+        d.is_dirty(),
+        "the oldest edits are gone, so the saved point is unreachable"
+    );
+}
+
+#[test]
+fn rich_doc_undo_restores_selection() {
+    let mut d = doc("abc\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 1);
+    d.insert_text("X");
+    assert_eq!(d.selection().unwrap().head.byte, 2);
+    d.undo();
+    assert_eq!(d.selection().unwrap().head, Pos { node: id, byte: 1 });
+    d.redo();
+    assert_eq!(d.selection().unwrap().head, Pos { node: id, byte: 2 });
+}
+
+// ---- Identity.
+
+#[test]
+fn rich_doc_ids_stable_across_edits() {
+    let mut d = doc(LOCALITY);
+    let before: Vec<NodeId> = d.nodes().iter().map(|n| n.id()).collect();
+    let i = 2;
+    caret_end(&mut d, i);
+    d.split();
+    type_str(&mut d, "new paragraph");
+    let after: Vec<NodeId> = d.nodes().iter().map(|n| n.id()).collect();
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(&after[..=i], &before[..=i]);
+    assert_eq!(&after[i + 2..], &before[i + 1..]);
+    // Typing changes no id.
+    caret(&mut d, before[0], 0);
+    d.insert_text("x");
+    assert_eq!(d.nodes()[0].id(), before[0]);
+}
+
+#[test]
+fn rich_doc_ids_stable_across_reload() {
+    let src = LOCALITY;
+    let mut d = doc(src);
+    let before: Vec<(NodeId, String)> = d
+        .nodes()
+        .iter()
+        .map(|n| (n.id(), n.raw().to_string()))
+        .collect();
+    let caret_id = before[1].0;
+    caret(&mut d, caret_id, 2);
+    // Another program edits one paragraph and inserts one.
+    let changed = src
+        .replace("Last para\n", "Last para, changed\n")
+        .replace("# Title\n\n", "# Title\n\nInserted on disk.\n\n");
+    let change = d.reload(&changed);
+    assert_eq!(d.markdown(), changed);
+    assert!(!d.is_dirty());
+    assert!(!d.history().can_undo());
+    for (id, raw) in &before {
+        let now = d.nodes().iter().find(|n| &n.raw == raw);
+        match now {
+            Some(n) => assert_eq!(n.id(), *id, "{raw:?} lost its id"),
+            None => assert!(change.removed.contains(id)),
+        }
+    }
+    assert_eq!(
+        d.selection().unwrap().head,
+        Pos {
+            node: caret_id,
+            byte: 2
+        }
+    );
+    // Reloading the same text keeps every id.
+    let ids: Vec<NodeId> = d.nodes().iter().map(|n| n.id()).collect();
+    d.reload(&changed);
+    assert_eq!(ids, d.nodes().iter().map(|n| n.id()).collect::<Vec<_>>());
+}
+
+// ---- Input rules (spec 6.4).
+
+#[test]
+fn rich_doc_input_rules_blocks() {
+    for (typed, role, item) in [
+        ("# ", Some(Role::Heading(1)), false),
+        ("### ", Some(Role::Heading(3)), false),
+        ("＃＃ ", Some(Role::Heading(2)), false),
+        ("＃　", Some(Role::Heading(1)), false),
+        ("- ", Some(Role::Paragraph), true),
+        ("* ", Some(Role::Paragraph), true),
+        ("－ ", Some(Role::Paragraph), true),
+    ] {
+        let mut d = doc("");
+        let id = d.nodes()[0].id();
+        caret(&mut d, id, 0);
+        type_str(&mut d, typed);
+        let n = &d.nodes()[0];
+        assert_eq!(n.role(), role, "{typed:?}");
+        assert_eq!(n.is_item(), item, "{typed:?}");
+        assert_eq!(n.rich().unwrap().text(), "", "{typed:?}");
+        type_str(&mut d, "text");
+        let want = if item { "- text\n" } else { "" };
+        if item {
+            assert_eq!(d.markdown(), want);
+        }
+    }
+    // One undo after a conversion restores the typed characters.
+    let mut d = doc("");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    type_str(&mut d, "## ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(2)));
+    d.undo();
+    assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "## ");
+    // Not inside a paragraph that has text.
+    let mut d = doc("abc\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 3);
+    type_str(&mut d, " # ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
+}
+
+#[test]
+fn rich_doc_input_rules_inline() {
+    let cases: Vec<(&str, &str, fn(&Marks) -> bool)> = vec![
+        ("**bold**", "bold", |m| m.bold),
+        ("＊＊粗體＊＊", "粗體", |m| m.bold),
+        ("*it*", "it", |m| m.italic),
+        ("_it_", "it", |m| m.italic),
+        ("`code`", "code", |m| m.code),
+        ("｀碼｀", "碼", |m| m.code),
+        ("~~gone~~", "gone", |m| m.strike),
+        ("[text](http://u)", "text", |m| {
+            m.link.as_deref() == Some("http://u")
+        }),
+        ("【連結】（http://u）", "連結", |m| {
+            m.link.as_deref() == Some("http://u")
+        }),
+    ];
+    for (typed, text, has) in cases {
+        let mut d = doc("");
+        let id = d.nodes()[0].id();
+        caret(&mut d, id, 0);
+        type_str(&mut d, "a ");
+        type_str(&mut d, typed);
+        let rich = d.nodes()[0].rich().unwrap().clone();
+        assert_eq!(rich.text(), format!("a {text}"), "{typed:?}");
+        let (r, m) = rich.runs().last().unwrap();
+        assert_eq!(&rich.text()[r], text, "{typed:?}");
+        assert!(has(m), "{typed:?}: {m:?}");
+        // Typing after the conversion is plain.
+        d.insert_text("z");
+        let rich = d.nodes()[0].rich().unwrap();
+        assert_eq!(
+            *rich.runs().last().unwrap().1,
+            Marks::default(),
+            "{typed:?}"
+        );
+    }
+    // No conversion inside a word for `_`, or on a spaced body.
+    for typed in ["snake_case_", "a * b *", "** x**"] {
+        let mut d = doc("");
+        let id = d.nodes()[0].id();
+        caret(&mut d, id, 0);
+        type_str(&mut d, typed);
+        assert_eq!(d.nodes()[0].rich().unwrap().text(), typed);
+    }
+    // `**x*` waits for the second star.
+    let mut d = doc("");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    type_str(&mut d, "**x*");
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "**x*");
+    type_str(&mut d, "*");
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "x");
+    d.set_selection(None);
+    assert_eq!(d.markdown(), "**x**\n");
+    // A commit of several characters runs the rules on its last one.
+    let mut d = doc("");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.insert_text("**粗體**");
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "粗體");
+}
+
+// ---- Structure commands.
+
+#[test]
+fn rich_doc_enter_and_backspace() {
+    // Enter in an empty item leaves the list.
+    let mut d = doc("- a\n");
+    caret_end(&mut d, 0);
+    d.split();
+    assert!(d.nodes()[1].is_item());
+    d.split();
+    assert!(!d.nodes()[1].is_item());
+    type_str(&mut d, "after");
+    assert_eq!(d.markdown(), "- a\n\nafter\n");
+    // Backspace at the start of a heading makes it a paragraph.
+    let mut d = doc("# H\n\np\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.join_backward();
+    assert_eq!(d.markdown(), "H\n\np\n");
+    // ... and then merges with the previous text node.
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 0);
+    d.join_backward();
+    assert_eq!(d.markdown(), "Hp\n");
+    // Enter at the end of a heading gives a paragraph.
+    let mut d = doc("# H\n");
+    caret_end(&mut d, 0);
+    d.split();
+    type_str(&mut d, "body");
+    assert_eq!(d.markdown(), "# H\n\nbody\n");
+    // Enter at the start of a node inserts an empty node above, and the
+    // node itself stays clean.
+    let mut d = doc("abc\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.split();
+    assert_eq!(d.nodes().len(), 2);
+    assert!(!d.nodes()[1].dirty());
+    assert_eq!(d.selection().unwrap().head.node, id);
+    // Splitting a node without a final newline keeps the file without one.
+    // The leading space of the tail is kept as a character reference.
+    let mut d = doc("one two");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 3);
+    d.split();
+    assert_eq!(d.markdown(), "one\n\n&#32;two");
+    // Delete at the end joins the next node; an opaque node is not merged.
+    let mut d = doc("a\n\nb\n\n```\nc\n```\n");
+    caret_end(&mut d, 0);
+    d.join_forward();
+    assert_eq!(d.markdown(), "ab\n\n```\nc\n```\n");
+    caret_end(&mut d, 0);
+    assert!(d.join_forward().is_none());
+}
+
+#[test]
+fn rich_doc_delete_across_nodes() {
+    let mut d = doc("first para\n\n```\ncode\n```\n\nlast para\n");
+    let ids = text_ids(&d);
+    select(&mut d, (ids[0], 5), (ids[1], 5));
+    d.delete(None);
+    assert_eq!(d.markdown(), "firstpara\n");
+    d.undo();
+    assert_eq!(d.markdown(), "first para\n\n```\ncode\n```\n\nlast para\n");
+}
+
+#[test]
+fn rich_doc_set_block() {
+    let mut d = doc("- a\n\nplain\n");
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 0);
+    d.set_block(Some(BlockChange::Bullet));
+    assert_eq!(d.nodes()[1].path()[0], d.nodes()[0].path()[0]);
+    d.set_selection(None);
+    // It joins the tight list, so the blank line goes.
+    assert_eq!(d.markdown(), "- a\n- plain\n");
+    caret(&mut d, id, 0);
+    d.set_block(Some(BlockChange::Heading(2)));
+    assert_eq!(d.markdown(), "- a\n\n## plain\n");
+    d.set_block(None);
+    assert_eq!(d.markdown(), "- a\n\nplain\n");
+}
+
+#[test]
+fn rich_doc_selected_text_is_plain() {
+    let mut d = doc("**bold** and *it*\n\n# Head\n");
+    let ids = text_ids(&d);
+    select(&mut d, (ids[0], 0), (ids[1], 4));
+    assert_eq!(d.selected_text().unwrap(), "bold and it\nHead");
+}
+
+#[test]
+fn rich_doc_has_no_iced_import() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/doc");
+    let mut stack = vec![dir];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|f| f != "tests.rs") {
+                let s = std::fs::read_to_string(&p).unwrap();
+                assert!(!s.contains("iced"), "{} mentions iced", p.display());
+            }
+        }
+    }
+}

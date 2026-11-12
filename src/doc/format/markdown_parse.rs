@@ -101,8 +101,7 @@ pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
                 }),
                 None => seeds.push(Seed::opaque(range.clone())),
             },
-            Tag::Heading { level, .. } => match heading(body, range.clone(), *level as u8, inner)
-            {
+            Tag::Heading { level, .. } => match heading(body, range.clone(), *level as u8, inner) {
                 Some(seed) => seeds.push(seed),
                 None => seeds.push(Seed::opaque(range.clone())),
             },
@@ -122,15 +121,13 @@ pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
         let content = raw.trim_end_matches(['\n', ' ', '\t', '\r']).len();
         let newline = raw[content..].find('\n').map_or(0, |n| n + 1);
         seed.range.end = seed.range.start + content + newline;
-        seed.syntax.crlf = body[seed.range.clone()].ends_with("\r\n")
-            || (newline == 0 && body.contains("\r\n"));
+        seed.syntax.crlf =
+            body[seed.range.clone()].ends_with("\r\n") || (newline == 0 && body.contains("\r\n"));
         seed.syntax.no_eol = newline == 0;
     }
     // Ranges must tile the source in order; if not, keep the body as one
     // opaque leaf rather than risk losing bytes.
-    let ordered = seeds
-        .windows(2)
-        .all(|w| w[0].range.end <= w[1].range.start)
+    let ordered = seeds.windows(2).all(|w| w[0].range.end <= w[1].range.start)
         && seeds.iter().all(|s| s.range.start <= s.range.end);
     if !ordered {
         seeds = vec![Seed::opaque(0..body.len())];

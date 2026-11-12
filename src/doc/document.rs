@@ -168,9 +168,8 @@ impl Document {
         let mut out: Vec<Range<usize>> = Vec::new();
         for (i, node) in self.nodes.iter().enumerate() {
             let key = node.path.first().map(Container::key);
-            let joins = key.is_some()
-                && i > 0
-                && self.nodes[i - 1].path.first().map(Container::key) == key;
+            let joins =
+                key.is_some() && i > 0 && self.nodes[i - 1].path.first().map(Container::key) == key;
             match out.last_mut() {
                 Some(r) if joins => r.end = i + 1,
                 _ => out.push(i..i + 1),
@@ -356,6 +355,12 @@ impl Document {
         }
         let sep = self.format.separator(a, b);
         let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
+        // Two items of one tight list: a blank line between them can only
+        // be one a structural edit added; it would make the list loose.
+        if sep.is_empty() && a.gap.contains('\n') && self.ends_with_newline(a) {
+            a.gap.clear();
+            return;
+        }
         let need = 1 + sep.matches('\n').count();
         let have = self.ends_with_newline(a) as usize + a.gap.matches('\n').count();
         if have < need {
@@ -448,7 +453,12 @@ impl Document {
         let caret = at + inserted;
         let id = node.id;
         let new = with_rich(node, rich);
-        let tx = self.build(i..i + 1, vec![new], self.caret_at(id, caret), EditKind::Typing);
+        let tx = self.build(
+            i..i + 1,
+            vec![new],
+            self.caret_at(id, caret),
+            EditKind::Typing,
+        );
         let c = self.apply_at(tx, now);
         change = Some(match change {
             Some(prev) => prev.then(c),
@@ -470,7 +480,10 @@ impl Document {
             self.reshape(i, &mut new, Some(to));
         }
         let pending = if fired.ended.is_some() || fired.link_ended {
-            let mut m = new.rich().map(|r| r.marks_at(fired.caret)).unwrap_or_default();
+            let mut m = new
+                .rich()
+                .map(|r| r.marks_at(fired.caret))
+                .unwrap_or_default();
             if let Some(mark) = fired.ended {
                 m.set(mark, false);
             }
@@ -479,7 +492,12 @@ impl Document {
         } else {
             None
         };
-        let tx = self.build(i..i + 1, vec![new], self.caret_at(id, fired.caret), EditKind::InputRule);
+        let tx = self.build(
+            i..i + 1,
+            vec![new],
+            self.caret_at(id, fired.caret),
+            EditKind::InputRule,
+        );
         let change = self.apply_at(tx, now);
         self.pending = pending;
         Some(change)
@@ -511,7 +529,12 @@ impl Document {
                         .or_else(|| self.nodes.get(i + 1).filter(|n| n.is_item()));
                     match sibling {
                         Some(s) if s.path.len() == 2 => {
-                            node.path = vec![s.path[0].clone(), Container::Item { key: self.ids.key() }];
+                            node.path = vec![
+                                s.path[0].clone(),
+                                Container::Item {
+                                    key: self.ids.key(),
+                                },
+                            ];
                             node.syntax = s.syntax.clone();
                         }
                         _ => {
@@ -521,7 +544,9 @@ impl Document {
                                     ordered: false,
                                     tight: true,
                                 },
-                                Container::Item { key: self.ids.key() },
+                                Container::Item {
+                                    key: self.ids.key(),
+                                },
                             ];
                             node.syntax = Syntax {
                                 opener: "- ".into(),
@@ -577,7 +602,12 @@ impl Document {
             n
         };
         new.dirty = true;
-        let tx = self.build(ia..ib + 1, vec![new], self.caret_at(a.node, from), EditKind::Delete);
+        let tx = self.build(
+            ia..ib + 1,
+            vec![new],
+            self.caret_at(a.node, from),
+            EditKind::Delete,
+        );
         Some(self.apply_at(tx, now))
     }
 
@@ -615,7 +645,12 @@ impl Document {
         let c = if rich.is_empty() && node.is_item() {
             let mut new = node.clone();
             self.reshape(i, &mut new, None);
-            let tx = self.build(i..i + 1, vec![new], self.caret_at(node.id, 0), EditKind::Structure);
+            let tx = self.build(
+                i..i + 1,
+                vec![new],
+                self.caret_at(node.id, 0),
+                EditKind::Structure,
+            );
             self.apply_at(tx, now)
         } else {
             let fresh_path = |doc: &mut Document| -> Vec<Container> {
@@ -633,7 +668,11 @@ impl Document {
                     id,
                     path,
                     kind: Kind::Text {
-                        role: if node.is_item() { role } else { Role::Paragraph },
+                        role: if node.is_item() {
+                            role
+                        } else {
+                            Role::Paragraph
+                        },
                         rich: Rich::default(),
                     },
                     raw: String::new(),
@@ -644,7 +683,12 @@ impl Document {
                         ..node.syntax.clone()
                     },
                 };
-                let tx = self.build(i..i, vec![empty], self.caret_at(node.id, 0), EditKind::Structure);
+                let tx = self.build(
+                    i..i,
+                    vec![empty],
+                    self.caret_at(node.id, 0),
+                    EditKind::Structure,
+                );
                 self.apply_at(tx, now)
             } else {
                 let mut head = node.clone();
@@ -679,7 +723,12 @@ impl Document {
                     dirty: true,
                     syntax,
                 };
-                let tx = self.build(i..i + 1, vec![head, new], self.caret_at(id, 0), EditKind::Structure);
+                let tx = self.build(
+                    i..i + 1,
+                    vec![head, new],
+                    self.caret_at(id, 0),
+                    EditKind::Structure,
+                );
                 self.apply_at(tx, now)
             }
         };
@@ -709,7 +758,12 @@ impl Document {
             } else {
                 self.reshape(i, &mut new, None);
             }
-            let tx = self.build(i..i + 1, vec![new], self.caret_at(node.id, 0), EditKind::Structure);
+            let tx = self.build(
+                i..i + 1,
+                vec![new],
+                self.caret_at(node.id, 0),
+                EditKind::Structure,
+            );
             return Some(self.apply_at(tx, now));
         }
         self.merge(i.checked_sub(1)?, now)
@@ -739,7 +793,12 @@ impl Document {
         new.gap = b.gap.clone();
         new.syntax.no_eol = b.syntax.no_eol;
         let id = a.id;
-        let tx = self.build(i..i + 2, vec![new], self.caret_at(id, at), EditKind::Structure);
+        let tx = self.build(
+            i..i + 2,
+            vec![new],
+            self.caret_at(id, at),
+            EditKind::Structure,
+        );
         Some(self.apply_at(tx, now))
     }
 
@@ -777,7 +836,11 @@ impl Document {
                 Some((_, r)) if !range_of(i, r.len()).is_empty() => {
                     let mut rich = r.clone();
                     rich.apply(range_of(i, r.len()), |m| m.set(mark, !on));
-                    nodes.push(if rich == *r { node.clone() } else { with_rich(node, rich) });
+                    nodes.push(if rich == *r {
+                        node.clone()
+                    } else {
+                        with_rich(node, rich)
+                    });
                 }
                 _ => nodes.push(node.clone()),
             }

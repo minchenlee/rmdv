@@ -36,9 +36,17 @@ impl Ids {
 /// are in the same container when the keys are equal.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum Container {
-    Quote { key: u64 },
-    List { key: u64, ordered: bool, tight: bool },
-    Item { key: u64 },
+    Quote {
+        key: u64,
+    },
+    List {
+        key: u64,
+        ordered: bool,
+        tight: bool,
+    },
+    Item {
+        key: u64,
+    },
 }
 
 impl Container {
@@ -63,7 +71,10 @@ pub enum Role {
 /// tables, images, diagrams and rules get their own variants in M4.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
-    Text { role: Role, rich: Rich },
+    Text {
+        role: Role,
+        rich: Rich,
+    },
     /// Written back from `raw` always; edited only as source (D10).
     Opaque,
 }
@@ -155,7 +166,9 @@ impl Node {
 
     /// True when the leaf is inside a list item.
     pub fn is_item(&self) -> bool {
-        self.path.iter().any(|c| matches!(c, Container::Item { .. }))
+        self.path
+            .iter()
+            .any(|c| matches!(c, Container::Item { .. }))
     }
 
     /// Bytes this node holds; used for the history cap.

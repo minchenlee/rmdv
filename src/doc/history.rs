@@ -172,6 +172,10 @@ impl History {
 
     /// Bytes of node snapshots held.
     pub fn bytes(&self) -> usize {
-        self.done.iter().chain(&self.undone).map(Entry::weight).sum()
+        self.done
+            .iter()
+            .chain(&self.undone)
+            .map(Entry::weight)
+            .sum()
     }
 }

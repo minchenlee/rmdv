@@ -47,8 +47,18 @@ impl Marks {
 
     pub fn set(&mut self, kind: MarkKind, on: bool) {
         match kind {
-            MarkKind::Bold => self.bold = on,
-            MarkKind::Italic => self.italic = on,
+            MarkKind::Bold => {
+                self.bold = on;
+                if !on {
+                    self.strong_delim = Delim::Star;
+                }
+            }
+            MarkKind::Italic => {
+                self.italic = on;
+                if !on {
+                    self.delim = Delim::Star;
+                }
+            }
             MarkKind::Strike => self.strike = on,
             MarkKind::Code => self.code = on,
         }
