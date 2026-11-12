@@ -1,0 +1,304 @@
+//! Text with inline marks and kept soft breaks.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+/// The character that wrote an emphasis run in the source. Kept so a
+/// rewritten node uses the author's choice (D8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Delim {
+    #[default]
+    Star,
+    Underscore,
+}
+
+/// Inline style of a run of text.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Marks {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<Arc<str>>,
+    /// Delimiter of the italic run (`*x*` or `_x_`).
+    pub delim: Delim,
+    /// Delimiter of the bold run (`**x**` or `__x__`).
+    pub strong_delim: Delim,
+}
+
+impl Marks {
+    /// The style only: the delimiters do not change how the text looks.
+    pub fn same_style(&self, other: &Marks) -> bool {
+        self.bold == other.bold
+            && self.italic == other.italic
+            && self.strike == other.strike
+            && self.code == other.code
+            && self.link == other.link
+    }
+
+    pub fn get(&self, kind: MarkKind) -> bool {
+        match kind {
+            MarkKind::Bold => self.bold,
+            MarkKind::Italic => self.italic,
+            MarkKind::Strike => self.strike,
+            MarkKind::Code => self.code,
+        }
+    }
+
+    pub fn set(&mut self, kind: MarkKind, on: bool) {
+        match kind {
+            MarkKind::Bold => {
+                self.bold = on;
+                if !on {
+                    self.strong_delim = Delim::Star;
+                }
+            }
+            MarkKind::Italic => {
+                self.italic = on;
+                if !on {
+                    self.delim = Delim::Star;
+                }
+            }
+            MarkKind::Strike => self.strike = on,
+            MarkKind::Code => self.code = on,
+        }
+    }
+}
+
+/// A mark that can be toggled on a range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum MarkKind {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
+
+/// Text with marks. Run lengths always sum to `text.len()`; no run is empty
+/// and two neighbouring runs never have equal marks.
+///
+/// A soft break of the source is a space in `text`; its byte index is in
+/// `breaks` (sorted, unique). Serialization writes a line break there (D7).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Rich {
+    text: String,
+    runs: Vec<(usize, Marks)>,
+    breaks: Vec<usize>,
+}
+
+impl Rich {
+    /// Plain text with no marks.
+    pub fn plain(text: &str) -> Self {
+        let mut rich = Rich::default();
+        rich.push(text, &Marks::default());
+        rich
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Byte indexes of the kept soft breaks.
+    pub fn breaks(&self) -> &[usize] {
+        &self.breaks
+    }
+
+    /// The runs as byte ranges of `text()`.
+    pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, &Marks)> + '_ {
+        let mut at = 0;
+        self.runs.iter().map(move |(len, m)| {
+            let r = at..at + len;
+            at += len;
+            (r, m)
+        })
+    }
+
+    /// Appends text with the given marks.
+    pub fn push(&mut self, s: &str, marks: &Marks) {
+        if s.is_empty() {
+            return;
+        }
+        self.text.push_str(s);
+        match self.runs.last_mut() {
+            Some((len, m)) if m == marks => *len += s.len(),
+            _ => self.runs.push((s.len(), marks.clone())),
+        }
+    }
+
+    /// Appends a soft break (a space whose index is kept).
+    pub fn push_break(&mut self, marks: &Marks) {
+        self.breaks.push(self.text.len());
+        self.push(" ", marks);
+    }
+
+    /// The marks a character typed at byte `at` gets: those of the
+    /// character before, except that a link does not grow at its end.
+    pub fn marks_at(&self, at: usize) -> Marks {
+        let mut start = 0;
+        let mut found: Option<(Marks, usize)> = None;
+        for (len, m) in &self.runs {
+            let end = start + len;
+            if (at > start && at <= end) || (at == 0 && start == 0) {
+                found = Some((m.clone(), end));
+                break;
+            }
+            start = end;
+        }
+        match found {
+            Some((mut m, end)) => {
+                if at == end && at > 0 {
+                    m.link = None;
+                }
+                m
+            }
+            None => Marks::default(),
+        }
+    }
+
+    /// Makes a run boundary at byte `at`; returns the index of the run
+    /// that starts there.
+    fn boundary(&mut self, at: usize) -> usize {
+        let mut start = 0;
+        for i in 0..self.runs.len() {
+            let len = self.runs[i].0;
+            if at == start {
+                return i;
+            }
+            if at < start + len {
+                let marks = self.runs[i].1.clone();
+                self.runs[i].0 = at - start;
+                self.runs.insert(i + 1, (start + len - at, marks));
+                return i + 1;
+            }
+            start += len;
+        }
+        self.runs.len()
+    }
+
+    fn normalize(&mut self) {
+        self.runs.retain(|r| r.0 > 0);
+        self.runs.dedup_by(|b, a| {
+            if a.1 == b.1 {
+                a.0 += b.0;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Inserts text at byte `at` (a char boundary). Line ends in `s`
+    /// become spaces: a node holds one block of text.
+    pub fn insert(&mut self, at: usize, s: &str, marks: Marks) {
+        if s.is_empty() {
+            return;
+        }
+        let s: String = s
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
+        let i = self.boundary(at);
+        self.runs.insert(i, (s.len(), marks));
+        self.text.insert_str(at, &s);
+        for b in &mut self.breaks {
+            if *b >= at {
+                *b += s.len();
+            }
+        }
+        self.normalize();
+    }
+
+    /// Removes a byte range (char boundaries). Breaks inside it go away.
+    pub fn remove(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let i = self.boundary(range.start);
+        let j = self.boundary(range.end);
+        self.runs.drain(i..j);
+        let n = range.len();
+        self.breaks.retain(|b| !range.contains(b));
+        for b in &mut self.breaks {
+            if *b >= range.end {
+                *b -= n;
+            }
+        }
+        self.text.replace_range(range, "");
+        self.normalize();
+    }
+
+    /// Splits at byte `at`; `self` keeps the head.
+    pub fn split_off(&mut self, at: usize) -> Rich {
+        let i = self.boundary(at);
+        let tail_breaks = self
+            .breaks
+            .iter()
+            .filter(|&&b| b >= at)
+            .map(|b| b - at)
+            .collect();
+        self.breaks.retain(|&b| b < at);
+        let tail = Rich {
+            text: self.text.split_off(at),
+            runs: self.runs.split_off(i),
+            breaks: tail_breaks,
+        };
+        self.normalize();
+        tail
+    }
+
+    pub fn append(&mut self, other: Rich) {
+        let base = self.text.len();
+        self.text.push_str(&other.text);
+        self.runs.extend(other.runs);
+        self.breaks.extend(other.breaks.iter().map(|b| b + base));
+        self.normalize();
+    }
+
+    /// Changes the marks of a byte range.
+    pub fn apply(&mut self, range: Range<usize>, f: impl Fn(&mut Marks)) {
+        if range.is_empty() {
+            return;
+        }
+        let i = self.boundary(range.start);
+        let j = self.boundary(range.end);
+        for run in &mut self.runs[i..j] {
+            f(&mut run.1);
+        }
+        self.normalize();
+    }
+
+    /// True when every run that overlaps `range` satisfies `f`. An empty
+    /// range looks at the marks typed there.
+    pub fn all(&self, range: Range<usize>, f: impl Fn(&Marks) -> bool) -> bool {
+        if range.is_empty() {
+            return f(&self.marks_at(range.start));
+        }
+        let mut start = 0;
+        self.runs.iter().all(|(len, m)| {
+            let hit = start < range.end && start + len > range.start;
+            start += len;
+            !hit || f(m)
+        })
+    }
+
+    /// Checks the invariants; used by debug assertions and tests.
+    pub fn is_valid(&self) -> bool {
+        let sum: usize = self.runs.iter().map(|r| r.0).sum();
+        sum == self.text.len()
+            && self.runs.iter().all(|r| r.0 > 0)
+            && self.runs.windows(2).all(|w| w[0].1 != w[1].1)
+            && self.breaks.windows(2).all(|w| w[0] < w[1])
+            && self
+                .breaks
+                .iter()
+                .all(|&b| self.text.as_bytes().get(b) == Some(&b' '))
+    }
+}

@@ -1,0 +1,192 @@
+//! Running the format's input rules after typing (spec 6.4). The rules
+//! are data from the format; this engine knows no syntax of its own.
+
+use super::format::{BlockChange, InputRule};
+use super::model::{Kind, Node, Role};
+use super::rich::{Delim, MarkKind, Rich};
+
+/// The ASCII character a full-width character stands for, so Markdown
+/// typed with a CJK input method works without switching layouts.
+pub(crate) fn halfwidth(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
+        '\u{3000}' => ' ',
+        '—' => '-',
+        '【' => '[',
+        '】' => ']',
+        c => c,
+    }
+}
+
+/// What a rule did.
+#[derive(Debug)]
+pub(crate) struct Fired {
+    /// The new text of the node.
+    pub(crate) rich: Rich,
+    /// Caret byte after the rule.
+    pub(crate) caret: usize,
+    /// A block rule: the shape the node becomes.
+    pub(crate) block: Option<BlockChange>,
+    /// An inline rule: the mark that typing after the caret must not get.
+    pub(crate) ended: Option<MarkKind>,
+    pub(crate) link_ended: bool,
+}
+
+/// Tries every rule on `node` with the caret at `caret` (just after the
+/// typed character). The first rule that matches wins.
+pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fired> {
+    let Kind::Text { role, rich } = &node.kind else {
+        return None;
+    };
+    let text = rich.text();
+    if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
+        return None;
+    }
+    // (byte index, ASCII form) of every character before the caret.
+    let head: Vec<(usize, char)> = text[..caret]
+        .char_indices()
+        .map(|(j, c)| (j, halfwidth(c)))
+        .collect();
+    for rule in rules {
+        let fired = match *rule {
+            InputRule::Block { trigger, to } => {
+                let plain = *role == Role::Paragraph && !node.is_item();
+                let norm: String = head.iter().map(|h| h.1).collect();
+                if plain && norm == trigger {
+                    let mut rich = rich.clone();
+                    rich.remove(0..caret);
+                    Some(Fired {
+                        rich,
+                        caret: 0,
+                        block: Some(to),
+                        ended: None,
+                        link_ended: false,
+                    })
+                } else {
+                    None
+                }
+            }
+            InputRule::Inline { open, close, mark } => {
+                inline(rich, &head, caret, open, close, mark)
+            }
+            InputRule::Link => link(rich, &head, caret),
+        };
+        if fired.is_some() {
+            return fired;
+        }
+    }
+    None
+}
+
+fn matches_at(head: &[(usize, char)], at: usize, s: &str) -> bool {
+    let n = s.chars().count();
+    at + n <= head.len() && head[at..at + n].iter().map(|h| h.1).eq(s.chars())
+}
+
+fn inline(
+    rich: &Rich,
+    head: &[(usize, char)],
+    caret: usize,
+    open: &str,
+    close: &str,
+    mark: MarkKind,
+) -> Option<Fired> {
+    let (no, nc) = (open.chars().count(), close.chars().count());
+    let len = head.len();
+    let close_at = len.checked_sub(nc)?;
+    if !matches_at(head, close_at, close) {
+        return None;
+    }
+    let delim_char = close.chars().next()?;
+    // `*` closing must not be the first half of a `**`.
+    if close_at > 0 && head[close_at - 1].1 == delim_char {
+        return None;
+    }
+    let body_end = close_at;
+    let open_at = (0..body_end.checked_sub(no + 1)? + 1)
+        .rev()
+        .find(|&o| matches_at(head, o, open))?;
+    let body_start = open_at + no;
+    if body_start >= body_end {
+        return None;
+    }
+    // The opener must stand alone: not part of a longer run of the same
+    // character, not inside a word for `_`.
+    let before = open_at.checked_sub(1).map(|k| head[k].1);
+    if before == Some(delim_char) || head.get(body_start).map(|h| h.1) == Some(delim_char) {
+        return None;
+    }
+    if delim_char == '_' && before.is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    let edge = |k: usize| head[k].1.is_whitespace();
+    if edge(body_start) || edge(body_end - 1) {
+        return None;
+    }
+    let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
+    let (open_b, body_b, end_b) = (byte(open_at), byte(body_start), byte(body_end));
+    let mut rich = rich.clone();
+    if !rich.all(body_b..end_b, |m| !m.code) {
+        return None;
+    }
+    rich.remove(end_b..caret);
+    rich.remove(open_b..body_b);
+    let end = end_b - (body_b - open_b);
+    let underscore = delim_char == '_';
+    rich.apply(open_b..end, |m| {
+        m.set(mark, true);
+        match mark {
+            MarkKind::Bold if underscore => m.strong_delim = Delim::Underscore,
+            MarkKind::Italic if underscore => m.delim = Delim::Underscore,
+            _ => {}
+        }
+    });
+    Some(Fired {
+        rich,
+        caret: end,
+        block: None,
+        ended: Some(mark),
+        link_ended: false,
+    })
+}
+
+/// `[text](url)` with the `)` just typed.
+fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
+    let len = head.len();
+    if head.last()?.1 != ')' {
+        return None;
+    }
+    let mid = (0..len - 1).rev().find(|&k| head[k].1 == '(')?;
+    if mid == 0 || head[mid - 1].1 != ']' || mid + 1 >= len - 1 {
+        return None;
+    }
+    let url: String = text_of(rich, head, mid + 1, len - 1, caret);
+    if url.contains(char::is_whitespace) {
+        return None;
+    }
+    let close_text = mid - 1;
+    let open = (0..close_text).rev().find(|&k| head[k].1 == '[')?;
+    if open + 1 >= close_text {
+        return None;
+    }
+    let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
+    let (open_b, text_b, close_b) = (byte(open), byte(open + 1), byte(close_text));
+    let mut rich = rich.clone();
+    rich.remove(close_b..caret);
+    rich.remove(open_b..text_b);
+    let end = close_b - (text_b - open_b);
+    let url: std::sync::Arc<str> = url.into();
+    rich.apply(open_b..end, |m| m.link = Some(url.clone()));
+    Some(Fired {
+        rich,
+        caret: end,
+        block: None,
+        ended: None,
+        link_ended: true,
+    })
+}
+
+/// ASCII form of the characters `a..b`.
+fn text_of(_rich: &Rich, head: &[(usize, char)], a: usize, b: usize, _caret: usize) -> String {
+    head[a..b].iter().map(|h| h.1).collect()
+}

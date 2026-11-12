@@ -1,0 +1,39 @@
+//! The Markdown format adapter.
+
+use super::{Format, InputRule, Parsed};
+use crate::doc::model::{Ids, Node};
+
+/// CommonMark plus the reader's extensions (tables, strikethrough, task
+/// lists, math), without smart punctuation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Markdown;
+
+impl Format for Markdown {
+    fn parse(&self, source: &str, ids: &mut Ids) -> Parsed {
+        super::markdown_parse::parse(source, ids)
+    }
+
+    fn write_node(&self, node: &Node) -> String {
+        super::markdown_write::write_node(node)
+    }
+
+    fn separator(&self, a: &Node, b: &Node) -> &'static str {
+        super::markdown_write::separator(a, b)
+    }
+
+    fn continues(&self, a: &Node) -> bool {
+        super::markdown_write::continues(a)
+    }
+
+    fn lists_join(&self, a: &Node, b: &Node) -> bool {
+        super::markdown_write::lists_join(a, b)
+    }
+
+    fn relabel(&self, item: &mut Node, avoid: &[&Node]) {
+        super::markdown_write::relabel(item, avoid)
+    }
+
+    fn input_rules(&self) -> &[InputRule] {
+        super::markdown_write::INPUT_RULES
+    }
+}
