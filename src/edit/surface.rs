@@ -1,0 +1,789 @@
+//! The [`Surface`] widget: draws a [`View`]'s text rows itself and embeds
+//! the reader's widgets for the other rows.
+//!
+//! Embedded rows exist as child widgets only while they are in the
+//! viewport band ([`View::band`]). The owner builds them in `view()` and
+//! passes them with [`Surface::embed`]. Child widget state is kept by row
+//! key (see [`super::embed`]), so a child keeps its state while the band
+//! slides, as `KeyedBody` does for the reader.
+
+use super::embed;
+use super::input::{self, KeyOutcome};
+use super::rows::{Level, Marker, RowContent, RowKey};
+use super::text_layout::{self, Deco};
+use super::view::{Action, Edit, View};
+use iced::advanced::graphics::text::{Raw, Renderer as _};
+use iced::advanced::text::Renderer as _;
+use iced::advanced::widget::{tree, Operation, Tree, Widget};
+use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell};
+use iced::{keyboard, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
+use std::time::{Duration, Instant};
+
+/// Half period of the caret blink.
+pub const BLINK: Duration = Duration::from_millis(530);
+/// Width of the scroll bar's hit strip at the right edge.
+const SCROLLBAR_HIT: f32 = 12.0;
+const SCROLLBAR_W: f32 = 6.0;
+const SCROLLBAR_MIN: f32 = 24.0;
+
+pub struct Surface<'a, Message> {
+    view: &'a View,
+    keys: Vec<RowKey>,
+    children: Vec<Element<'a, Message>>,
+    on_action: Box<dyn Fn(Action) -> Message + 'a>,
+}
+
+impl<'a, Message> Surface<'a, Message> {
+    pub fn new(view: &'a View, on_action: impl Fn(Action) -> Message + 'a) -> Self {
+        Self {
+            view,
+            keys: Vec::new(),
+            children: Vec::new(),
+            on_action: Box::new(on_action),
+        }
+    }
+
+    /// The child widget of embedded row `key`. Pass one for every key in
+    /// [`View::band`]; others are ignored by layout.
+    pub fn embed(mut self, key: RowKey, child: impl Into<Element<'a, Message>>) -> Self {
+        self.keys.push(key);
+        self.children.push(child.into());
+        self
+    }
+}
+
+pub(crate) struct State {
+    pub focused: bool,
+    dragging: bool,
+    /// Grab offset inside the scroll bar thumb while it is dragged.
+    bar_grab: Option<f32>,
+    pub preedit: Option<iced::advanced::input_method::Preedit>,
+    last_click: Option<mouse::Click>,
+    pub keys: Vec<RowKey>,
+    blink_start: Option<Instant>,
+    pub blink_on: bool,
+    seen_epoch: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            dragging: false,
+            bar_grab: None,
+            preedit: None,
+            last_click: None,
+            keys: Vec::new(),
+            blink_start: None,
+            blink_on: true,
+            seen_epoch: 0,
+        }
+    }
+}
+
+fn thumb(view: &View, bounds: Rectangle) -> Option<Rectangle> {
+    let inner = view.0.borrow();
+    let h = bounds.height;
+    if inner.total <= h + 0.5 {
+        return None;
+    }
+    let len = (h * h / inner.total).max(SCROLLBAR_MIN).min(h);
+    let y = (inner.scroll / inner.max_scroll()).clamp(0.0, 1.0) * (h - len);
+    Some(Rectangle::new(
+        Point::new(bounds.x + bounds.width - SCROLLBAR_W - 3.0, bounds.y + y),
+        Size::new(SCROLLBAR_W, len),
+    ))
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State {
+            keys: self.keys.clone(),
+            ..State::default()
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.children.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.keys != self.keys {
+            embed::reorder_by_keys(&mut tree.children, &state.keys, &self.keys);
+            state.keys.clone_from(&self.keys);
+        }
+        tree.diff_children(&self.children);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.max();
+        self.view.set_size(size);
+        // Measure the children, then place every row again with the
+        // measured heights (a height change above the viewport moves the
+        // scroll so the screen does not jump).
+        let mut nodes = Vec::with_capacity(self.children.len());
+        let mut changed = false;
+        for ((key, child), child_tree) in self
+            .keys
+            .iter()
+            .zip(&mut self.children)
+            .zip(&mut tree.children)
+        {
+            let Some(i) = self.view.index_of(*key) else {
+                nodes.push(None);
+                continue;
+            };
+            let width = self.view.0.borrow().row_width(i);
+            let child_limits = layout::Limits::with_compression(
+                Size::ZERO,
+                Size::new(width, f32::INFINITY),
+                Size::new(false, true),
+            );
+            let node = child
+                .as_widget_mut()
+                .layout(child_tree, renderer, &child_limits);
+            changed |= self
+                .view
+                .0
+                .borrow_mut()
+                .measure_embed(i, node.size().height);
+            nodes.push(Some((i, node)));
+        }
+        if changed {
+            self.view.set_size(size);
+        }
+        let inner = self.view.0.borrow();
+        let children = nodes
+            .into_iter()
+            .map(|n| match n {
+                Some((i, node)) => {
+                    let row = &inner.rows[i];
+                    node.move_to(Point::new(inner.row_x(i), row.top - inner.scroll))
+                }
+                None => layout::Node::new(Size::ZERO).move_to(Point::new(-1.0e6, -1.0e6)),
+            })
+            .collect();
+        layout::Node::with_children(size, children)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            for ((child, state), layout) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                child
+                    .as_widget_mut()
+                    .operate(state, layout, renderer, operation);
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let editing = self.view.editing();
+        let focused = tree.state.downcast_ref::<State>().focused;
+        let keyboard_event = matches!(event, Event::Keyboard(_) | Event::InputMethod(_));
+        // The children see the event first, except keys while the surface
+        // has a caret (the caret owns typing).
+        let surface_owns_keys = keyboard_event && focused && editing;
+        let on_bar = cursor
+            .position_over(bounds)
+            .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
+        let dragging = {
+            let s = tree.state.downcast_ref::<State>();
+            s.dragging || s.bar_grab.is_some()
+        };
+        if !surface_owns_keys && !on_bar && !dragging {
+            let clip = bounds.intersection(viewport).unwrap_or(bounds);
+            for ((child, state), child_layout) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                child.as_widget_mut().update(
+                    state,
+                    event,
+                    child_layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    &clip,
+                );
+                if shell.is_event_captured() {
+                    // A child took a press: the surface loses its caret
+                    // focus; the child (code text, table) has it now.
+                    if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+                        let s = tree.state.downcast_mut::<State>();
+                        s.focused = false;
+                    }
+                    return;
+                }
+            }
+        }
+
+        let state = tree.state.downcast_mut::<State>();
+        let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
+        let publish = |shell: &mut Shell<'_, Message>, action: Action| {
+            shell.publish((self.on_action)(action));
+        };
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(p) = cursor.position_over(bounds) else {
+                    state.focused = false;
+                    return;
+                };
+                state.focused = true;
+                if on_bar {
+                    if let Some(t) = thumb(self.view, bounds) {
+                        let grab = if t.contains(Point::new(t.center_x(), p.y)) {
+                            p.y - t.y
+                        } else {
+                            t.height / 2.0
+                        };
+                        state.bar_grab = Some(grab);
+                        let y = self.bar_scroll(bounds, p.y - grab, t.height);
+                        publish(shell, Action::ScrollTo(y));
+                    }
+                    shell.capture_event();
+                    return;
+                }
+                state.dragging = true;
+                let click = mouse::Click::new(p, mouse::Button::Left, state.last_click);
+                let clicks = match click.kind() {
+                    mouse::click::Kind::Single => 1,
+                    mouse::click::Kind::Double => 2,
+                    mouse::click::Kind::Triple => 3,
+                };
+                state.last_click = Some(click);
+                publish(
+                    shell,
+                    Action::Press {
+                        at: local(p),
+                        clicks,
+                    },
+                );
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some(grab) = state.bar_grab {
+                    if let Some(t) = thumb(self.view, bounds) {
+                        let y = self.bar_scroll(bounds, position.y - grab, t.height);
+                        publish(shell, Action::ScrollTo(y));
+                    }
+                } else if state.dragging {
+                    publish(shell, Action::Drag(local(*position)));
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.dragging = false;
+                state.bar_grab = None;
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => {
+                        if *y == 0.0 {
+                            return;
+                        }
+                        Action::wheel(*y)
+                    }
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        if *y == 0.0 {
+                            return;
+                        }
+                        Action::Scroll(-*y)
+                    }
+                };
+                publish(shell, dy);
+                shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { .. }) if state.focused && editing => {
+                let Event::Keyboard(key_event) = event else {
+                    return;
+                };
+                match input::from_event(key_event) {
+                    KeyOutcome::Action(action) => {
+                        publish(shell, action);
+                        shell.capture_event();
+                    }
+                    KeyOutcome::Copy => {
+                        if let Some(text) = self.view.selection_text() {
+                            clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
+                        }
+                        shell.capture_event();
+                    }
+                    KeyOutcome::Cut => {
+                        if let Some(text) = self.view.selection_text() {
+                            clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
+                            publish(shell, Action::Edit(Edit::Cut));
+                        }
+                        shell.capture_event();
+                    }
+                    KeyOutcome::Paste => {
+                        if let Some(text) =
+                            clipboard.read(iced::advanced::clipboard::Kind::Standard)
+                        {
+                            publish(shell, Action::Edit(Edit::Paste(text)));
+                        }
+                        shell.capture_event();
+                    }
+                    KeyOutcome::Ignore => {}
+                }
+            }
+            Event::InputMethod(ime) if state.focused && editing => {
+                use iced::advanced::input_method::{Event as Ime, Preedit};
+                match ime {
+                    Ime::Opened | Ime::Closed => state.preedit = None,
+                    Ime::Preedit(content, selection) => {
+                        state.preedit = (!content.is_empty()).then(|| Preedit {
+                            content: content.clone(),
+                            selection: selection.clone(),
+                            text_size: None,
+                        });
+                    }
+                    Ime::Commit(text) => {
+                        state.preedit = None;
+                        if !text.is_empty() {
+                            publish(shell, Action::Edit(Edit::Insert(text.clone())));
+                        }
+                    }
+                }
+                shell.request_redraw();
+                shell.capture_event();
+            }
+            Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                let epoch = self.view.0.borrow().epoch;
+                if state.blink_start.is_none() || epoch != state.seen_epoch {
+                    state.blink_start = Some(*now);
+                    state.seen_epoch = epoch;
+                }
+                if state.focused && editing {
+                    let start = state.blink_start.unwrap_or(*now);
+                    let phases =
+                        now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
+                    state.blink_on = phases % 2 == 0;
+                    let next = start + BLINK * (phases as u32 + 1);
+                    shell.request_redraw_at(next);
+                    if let Some(caret) = self.view.caret_rect() {
+                        use iced::advanced::input_method::{InputMethod, Purpose};
+                        shell.request_input_method(&InputMethod::Enabled {
+                            cursor: Rectangle::new(
+                                Point::new(bounds.x + caret.x, bounds.y + caret.y),
+                                caret.size(),
+                            ),
+                            purpose: Purpose::Normal,
+                            preedit: state.preedit.as_ref().map(|p| p.as_ref()),
+                        });
+                    }
+                } else {
+                    state.blink_on = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let state = tree.state.downcast_ref::<State>();
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let inner = self.view.0.borrow();
+        let st = inner.style;
+        let origin = Vector::new(bounds.x, bounds.y - inner.scroll);
+        let quad = |renderer: &mut iced::Renderer, r: Rectangle, radius: f32, color: Color| {
+            if let Some(b) = r.intersection(&clip) {
+                let _ = b;
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: r,
+                        border: iced::Border {
+                            radius: radius.into(),
+                            ..iced::Border::default()
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    color,
+                );
+            }
+        };
+        let view = inner.scroll..inner.scroll + bounds.height;
+        let first = inner
+            .rows
+            .partition_point(|r| r.top + r.height < view.start);
+        let selection = inner.selection();
+        let mut embeds_tinted = Vec::new();
+        renderer.with_layer(clip, |renderer| {
+            for i in first..inner.rows.len() {
+                let row = &inner.rows[i];
+                if row.top - row.gap > view.end {
+                    break;
+                }
+                let x = inner.row_x(i);
+                let at = Point::new(x, row.top) + origin;
+                // Quote rules: one per quote level, beside the row.
+                let mut level_x = inner.column_x;
+                for (depth, level) in row.spec.levels.iter().enumerate() {
+                    if *level == Level::Quote {
+                        let shared_prev = i > 0
+                            && row.spec.lead != super::rows::Lead::Block
+                            && inner.rows[i - 1].spec.levels.get(..=depth)
+                                == row.spec.levels.get(..=depth);
+                        let up = if shared_prev {
+                            row.gap
+                        } else {
+                            text_layout::QUOTE_PAD_Y
+                        };
+                        let shared_next = inner.rows.get(i + 1).is_some_and(|n| {
+                            n.spec.lead != super::rows::Lead::Block
+                                && n.spec.levels.get(..=depth) == row.spec.levels.get(..=depth)
+                        });
+                        let down = if shared_next {
+                            0.0
+                        } else {
+                            text_layout::QUOTE_PAD_Y
+                        };
+                        quad(
+                            renderer,
+                            Rectangle::new(
+                                Point::new(level_x, row.top - up) + origin,
+                                Size::new(text_layout::QUOTE_RULE, row.height + up + down),
+                            ),
+                            0.0,
+                            st.accent,
+                        );
+                        level_x += text_layout::QUOTE_INDENT;
+                    } else {
+                        level_x += text_layout::ITEM_INDENT;
+                    }
+                }
+                let RowContent::Text { .. } = &row.spec.content else {
+                    if inner.embed_selected(i) {
+                        embeds_tinted.push(Rectangle::new(
+                            at,
+                            Size::new(inner.row_width(i), row.height),
+                        ));
+                    }
+                    continue;
+                };
+                let Some(shaped) = row.shaped.as_ref() else {
+                    continue;
+                };
+                if let Some(marker) = row.spec.marker() {
+                    draw_marker(renderer, marker, at, shaped.line_height, &st, clip);
+                }
+                // Search highlights, then chips, then the selection.
+                for (range, current) in inner.highlights(row.spec.key) {
+                    let color = if *current {
+                        st.match_current_bg
+                    } else {
+                        st.match_bg
+                    };
+                    for r in run_rects(&shaped.buffer, range.start, range.end) {
+                        quad(renderer, r + Vector::new(at.x, at.y), 0.0, color);
+                    }
+                }
+                for d in &shaped.decos {
+                    if let Deco::Chip(r) = d {
+                        quad(
+                            renderer,
+                            *r + Vector::new(at.x, at.y),
+                            crate::theme::radius::XS,
+                            st.chip,
+                        );
+                    }
+                }
+                if let Some((a, b)) = selection.filter(|(a, b)| a.row <= i && i <= b.row) {
+                    let from = if i == a.row { a.byte } else { 0 };
+                    let to = if i == b.row {
+                        b.byte
+                    } else {
+                        row.spec.text_str().len()
+                    };
+                    let rects = run_rects(&shaped.buffer, from, to);
+                    let empty = rects.is_empty();
+                    for r in rects {
+                        quad(renderer, r + Vector::new(at.x, at.y), 0.0, st.selection);
+                    }
+                    // An empty row inside the selection still shows a sliver.
+                    if empty && i < b.row {
+                        quad(
+                            renderer,
+                            Rectangle::new(at, Size::new(4.0, shaped.line_height)),
+                            0.0,
+                            st.selection,
+                        );
+                    }
+                }
+                renderer.fill_raw(Raw {
+                    buffer: std::sync::Arc::downgrade(&shaped.buffer),
+                    position: at,
+                    color: st.fg,
+                    clip_bounds: clip,
+                });
+                for d in &shaped.decos {
+                    let (Deco::Underline(r) | Deco::Strike(r)) = d else {
+                        continue;
+                    };
+                    let color = if matches!(d, Deco::Underline(_)) {
+                        st.accent
+                    } else {
+                        st.fg
+                    };
+                    quad(renderer, *r + Vector::new(at.x, at.y), 0.0, color);
+                }
+            }
+        });
+        drop(inner);
+        for ((child, state), child_layout) in self
+            .children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            if child_layout.bounds().intersects(&clip) {
+                renderer.with_layer(clip, |renderer| {
+                    child.as_widget().draw(
+                        state,
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        &clip,
+                    );
+                });
+            }
+        }
+        renderer.with_layer(clip, |renderer| {
+            for r in embeds_tinted {
+                quad(renderer, r, crate::theme::radius::MD, st.embed_tint);
+            }
+            // While composing, the input method's preedit layer draws its
+            // own caret.
+            if state.focused && state.preedit.is_none() && state.blink_on {
+                if let Some(c) = self.view.caret_rect() {
+                    quad(
+                        renderer,
+                        Rectangle::new(Point::new(bounds.x + c.x, bounds.y + c.y), c.size()),
+                        0.0,
+                        st.fg,
+                    );
+                }
+            }
+            if let Some(t) = thumb(self.view, bounds) {
+                quad(renderer, t, SCROLLBAR_W / 2.0, st.scrollbar);
+            }
+        });
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let Some(p) = cursor.position_over(bounds) else {
+            return mouse::Interaction::default();
+        };
+        if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
+            return mouse::Interaction::default();
+        }
+        for ((child, state), child_layout) in self
+            .children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            if child_layout.bounds().contains(p) {
+                return child.as_widget().mouse_interaction(
+                    state,
+                    child_layout,
+                    cursor,
+                    viewport,
+                    renderer,
+                );
+            }
+        }
+        mouse::Interaction::Text
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<Message> Surface<'_, Message> {
+    /// The scroll offset for a thumb whose top is at widget y `top`.
+    fn bar_scroll(&self, bounds: Rectangle, top: f32, len: f32) -> f32 {
+        let inner = self.view.0.borrow();
+        let track = (bounds.height - len).max(1.0);
+        ((top - bounds.y) / track).clamp(0.0, 1.0) * inner.max_scroll()
+    }
+}
+
+/// Rectangles covering bytes `from..to` of a shaped buffer, one per line.
+pub(crate) fn run_rects(
+    buffer: &iced::advanced::graphics::text::cosmic_text::Buffer,
+    from: usize,
+    to: usize,
+) -> Vec<Rectangle> {
+    use iced::advanced::graphics::text::cosmic_text::Cursor;
+    let mut out = Vec::new();
+    if from >= to {
+        return out;
+    }
+    for run in buffer.layout_runs() {
+        if let Some((x, w)) = run.highlight(Cursor::new(0, from), Cursor::new(0, to)) {
+            if w > 0.0 {
+                out.push(Rectangle::new(
+                    Point::new(x, run.line_top),
+                    Size::new(w, run.line_height),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn draw_marker(
+    renderer: &mut iced::Renderer,
+    marker: Marker,
+    at: Point,
+    line: f32,
+    st: &text_layout::SurfaceStyle,
+    clip: Rectangle,
+) {
+    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
+    use iced::advanced::Renderer as _;
+    let x = at.x - text_layout::ITEM_INDENT;
+    match marker {
+        Marker::Task(checked) => {
+            let b = text_layout::TASK_BOX;
+            let r = Rectangle::new(Point::new(x, at.y + (line - b) / 2.0), Size::new(b, b));
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: r,
+                    border: iced::Border {
+                        color: if checked { st.accent } else { st.muted },
+                        width: 1.5,
+                        radius: crate::theme::radius::XS.into(),
+                    },
+                    ..renderer::Quad::default()
+                },
+                if checked {
+                    st.accent
+                } else {
+                    Color::TRANSPARENT
+                },
+            );
+            if checked {
+                renderer.fill_text(
+                    Text {
+                        content: crate::icon::ic::CHECK.to_string(),
+                        bounds: Size::new(b, b),
+                        size: iced::Pixels(11.0),
+                        line_height: LineHeight::Absolute(iced::Pixels(b)),
+                        font: crate::icon::font(),
+                        align_x: Alignment::Center,
+                        align_y: iced::alignment::Vertical::Center,
+                        shaping: Shaping::Basic,
+                        wrapping: Wrapping::None,
+                    },
+                    r.center(),
+                    st.accent_fg,
+                    clip,
+                );
+            }
+        }
+        _ => {
+            let label = text_layout::marker_label(marker).unwrap_or_default();
+            let size = st.typ.body_size;
+            renderer.fill_text(
+                Text {
+                    content: label,
+                    bounds: Size::new(text_layout::ITEM_MARKER_W, line),
+                    size: iced::Pixels(size),
+                    line_height: LineHeight::Relative(st.typ.line_height),
+                    font: iced::Font::with_name("Inter"),
+                    align_x: Alignment::Default,
+                    align_y: iced::alignment::Vertical::Top,
+                    shaping: Shaping::Advanced,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(x, at.y),
+                st.accent,
+                clip,
+            );
+        }
+    }
+}
+
+impl<'a, Message: 'a> From<Surface<'a, Message>> for Element<'a, Message> {
+    fn from(s: Surface<'a, Message>) -> Self {
+        Element::new(s)
+    }
+}

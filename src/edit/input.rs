@@ -1,0 +1,95 @@
+//! Key presses to [`Action`]s. ⌘ shortcuts match on the Latin letter of the
+//! physical key (`Key::to_latin`), so they work under a CJK layout.
+
+use super::view::{Action, Edit, Mark, Motion};
+use iced::keyboard::{self, key::Named, Key, Modifiers};
+
+/// What a ⌘ shortcut asks the widget for, besides an [`Action`].
+#[derive(Debug, PartialEq)]
+pub enum KeyOutcome {
+    Action(Action),
+    Copy,
+    Cut,
+    Paste,
+    /// Not the surface's key; leave it to the app.
+    Ignore,
+}
+
+pub fn key_outcome(
+    key: &Key,
+    latin: Option<char>,
+    modifiers: Modifiers,
+    text: Option<&str>,
+) -> KeyOutcome {
+    use KeyOutcome::{Action as A, Ignore};
+    let cmd = modifiers.command();
+    let alt = modifiers.alt();
+    let shift = modifiers.shift();
+    let motion = |m| {
+        A(Action::Move {
+            motion: m,
+            select: shift,
+        })
+    };
+    match key {
+        Key::Named(named) => match named {
+            Named::ArrowLeft if cmd => motion(Motion::LineStart),
+            Named::ArrowRight if cmd => motion(Motion::LineEnd),
+            Named::ArrowUp if cmd => motion(Motion::DocStart),
+            Named::ArrowDown if cmd => motion(Motion::DocEnd),
+            Named::ArrowLeft if alt => motion(Motion::WordLeft),
+            Named::ArrowRight if alt => motion(Motion::WordRight),
+            Named::ArrowLeft => motion(Motion::Left),
+            Named::ArrowRight => motion(Motion::Right),
+            Named::ArrowUp => motion(Motion::Up),
+            Named::ArrowDown => motion(Motion::Down),
+            Named::Home => motion(Motion::LineStart),
+            Named::End => motion(Motion::LineEnd),
+            Named::PageUp => motion(Motion::PageUp),
+            Named::PageDown => motion(Motion::PageDown),
+            Named::Enter if !cmd => A(Action::Edit(Edit::Enter)),
+            Named::Backspace => A(Action::Edit(Edit::Backspace)),
+            Named::Delete => A(Action::Edit(Edit::Delete)),
+            Named::Escape => A(Action::Escape),
+            Named::Space if !cmd => A(Action::Edit(Edit::Insert(" ".into()))),
+            _ => Ignore,
+        },
+        _ if cmd => match latin {
+            Some('a') => A(Action::SelectAll),
+            Some('b') => A(Action::Edit(Edit::ToggleMark(Mark::Bold))),
+            Some('i') => A(Action::Edit(Edit::ToggleMark(Mark::Italic))),
+            Some('e') => A(Action::Edit(Edit::ToggleMark(Mark::Code))),
+            Some('x') if shift => A(Action::Edit(Edit::ToggleMark(Mark::Strike))),
+            Some('z') if shift => A(Action::Edit(Edit::Redo)),
+            Some('z') => A(Action::Edit(Edit::Undo)),
+            Some('c') => KeyOutcome::Copy,
+            Some('x') => KeyOutcome::Cut,
+            Some('v') => KeyOutcome::Paste,
+            _ => Ignore,
+        },
+        _ if modifiers.control() => Ignore,
+        _ => match text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+            Some(t) => A(Action::Edit(Edit::Insert(t.to_string()))),
+            None => Ignore,
+        },
+    }
+}
+
+/// Convenience for tests and callers holding a key event.
+pub fn from_event(event: &keyboard::Event) -> KeyOutcome {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            text,
+            ..
+        } => key_outcome(
+            key,
+            key.to_latin(*physical_key),
+            *modifiers,
+            text.as_deref(),
+        ),
+        _ => KeyOutcome::Ignore,
+    }
+}

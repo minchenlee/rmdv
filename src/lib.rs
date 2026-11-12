@@ -7,6 +7,7 @@ pub mod config_migrate;
 pub mod data_mindmap;
 pub mod diagram;
 pub mod doc;
+pub mod edit;
 pub mod fonts;
 pub mod fs_atomic;
 pub mod highlight;

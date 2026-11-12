@@ -1,0 +1,1422 @@
+//! The surface's state: rows, their measured heights, the scroll offset, the
+//! caret and the selection.
+//!
+//! [`View`] is shared between the owner and the [`super::Surface`] widget
+//! (the widget borrows it, like the prototype's `RichDoc`). The widget turns
+//! events into [`Action`]s; the owner passes each one to [`View::apply`].
+//! Actions that only move the caret, select or scroll are done there;
+//! actions that change the document come back as a [`Request`] for the
+//! owner to turn into a transaction, after which the owner calls
+//! [`View::splice`] and [`View::set_caret`].
+
+use super::rows::{RowContent, RowKey, RowSpec};
+use super::text_layout::{self, Shaped, SurfaceStyle};
+use iced::advanced::graphics::text::cosmic_text as ct;
+use iced::advanced::graphics::text::font_system;
+use iced::{Padding, Point, Rectangle, Size};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Rows this far outside the viewport (in viewports) are still shaped and
+/// get their embedded child widget.
+const BAND_MARGIN: f32 = 1.0;
+/// Lines one wheel notch scrolls.
+const WHEEL_LINE: f32 = 48.0;
+/// Space the caret keeps from the viewport edges when it is revealed.
+const REVEAL_MARGIN: f32 = 8.0;
+
+/// A position in a text row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TextPos {
+    pub key: RowKey,
+    pub byte: usize,
+}
+
+/// What an edit applies to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Caret(TextPos),
+    /// `start` is before `end` in document order.
+    Range {
+        start: TextPos,
+        end: TextPos,
+    },
+    /// An embedded row selected as a whole.
+    Block(RowKey),
+}
+
+/// Inline marks the owner toggles over a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Bold,
+    Italic,
+    Code,
+    Strike,
+}
+
+/// An edit the owner turns into a transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Insert(String),
+    Enter,
+    Backspace,
+    Delete,
+    ToggleMark(Mark),
+    Undo,
+    Redo,
+    /// The widget already wrote the plain text to the clipboard.
+    Cut,
+    Paste(String),
+}
+
+/// What [`View::apply`] asks the owner to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Edit { edit: Edit, target: Target },
+    OpenLink(Arc<str>),
+    ToggleTask(RowKey),
+}
+
+/// Caret motions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    PageUp,
+    PageDown,
+}
+
+/// What the widget reports. Points are in widget coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// A press of the left button; `clicks` is 1, 2 or 3.
+    Press {
+        at: Point,
+        clicks: u8,
+    },
+    Drag(Point),
+    Scroll(f32),
+    /// Scroll so the top of the viewport is at `y` (the scroll bar).
+    ScrollTo(f32),
+    Move {
+        motion: Motion,
+        select: bool,
+    },
+    SelectAll,
+    /// Esc: leave the editing state.
+    Escape,
+    Edit(Edit),
+}
+
+impl Action {
+    pub fn wheel(lines: f32) -> Self {
+        Action::Scroll(-lines * WHEEL_LINE)
+    }
+}
+
+/// A caret position by row index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Pos {
+    pub row: usize,
+    pub byte: usize,
+}
+
+pub(crate) struct Row {
+    pub spec: RowSpec,
+    pub shaped: Option<Shaped>,
+    /// Content height (shaped, measured, or estimated).
+    pub height: f32,
+    /// The height came from shaping or from the child widget's layout.
+    pub measured: bool,
+    /// Space above the row's content.
+    pub gap: f32,
+    /// Top of the row's content in document coordinates.
+    pub top: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Granularity {
+    Char,
+    Word,
+    Row,
+}
+
+pub(crate) struct Inner {
+    pub rows: Vec<Row>,
+    index: HashMap<RowKey, usize>,
+    pub style: SurfaceStyle,
+    pub max_width: f32,
+    pub padding: Padding,
+    /// Widget size.
+    pub size: Size,
+    /// Left edge and width of the reading column, in widget coordinates.
+    pub column_x: f32,
+    pub column_w: f32,
+    pub scroll: f32,
+    pub total: f32,
+    pub caret: Option<Pos>,
+    /// Which side of a soft-wrap boundary the caret is drawn on: `Before`
+    /// sticks to the character before it (the end of the upper line),
+    /// `After` to the one after it (the start of the lower line).
+    pub caret_aff: ct::Affinity,
+    pub anchor: Option<Pos>,
+    /// An embedded row selected as a whole.
+    pub block: Option<usize>,
+    /// Sticky column for Up/Down, in widget coordinates (rows have
+    /// different indents).
+    want_x: Option<f32>,
+    granularity: Granularity,
+    /// The word or row a double or triple click selected; a drag extends
+    /// from it and can shrink back to it.
+    origin: Option<(Pos, Pos)>,
+    /// Search highlights per row: byte range, is the current match.
+    highlights: HashMap<RowKey, Vec<(Range<usize>, bool)>>,
+    /// Bumped whenever the caret or the selection changes; the widget
+    /// restarts the caret blink on a change.
+    pub epoch: u64,
+}
+
+fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
+    match &spec.content {
+        RowContent::Text { role, text, .. } => {
+            let m = text_layout::metrics(*role, text, &style.typ);
+            let per_line = (width.max(200.0) / (m.font_size * 0.5)).max(1.0);
+            let lines = (text.chars().count() as f32 / per_line).ceil().max(1.0);
+            lines * m.line_height
+        }
+        RowContent::Embed { plain } => plain.lines().count().max(1) as f32 * 20.0 + 20.0,
+    }
+}
+
+impl Inner {
+    fn new(rows: Vec<RowSpec>, style: SurfaceStyle) -> Self {
+        let mut inner = Self {
+            rows: Vec::new(),
+            index: HashMap::new(),
+            style,
+            max_width: crate::theme::READING_MAX_PX,
+            padding: Padding::ZERO,
+            size: Size::ZERO,
+            column_x: 0.0,
+            column_w: 0.0,
+            scroll: 0.0,
+            total: 0.0,
+            caret: None,
+            caret_aff: ct::Affinity::Before,
+            anchor: None,
+            block: None,
+            want_x: None,
+            granularity: Granularity::Char,
+            origin: None,
+            highlights: HashMap::new(),
+            epoch: 0,
+        };
+        inner.rows = rows.into_iter().map(Self::row).collect();
+        inner.reindex();
+        inner
+    }
+
+    fn row(spec: RowSpec) -> Row {
+        Row {
+            spec,
+            shaped: None,
+            height: 0.0,
+            measured: false,
+            gap: 0.0,
+            top: 0.0,
+        }
+    }
+
+    fn reindex(&mut self) {
+        self.index.clear();
+        for (i, r) in self.rows.iter().enumerate() {
+            self.index.insert(r.spec.key, i);
+        }
+    }
+
+    pub fn find(&self, key: RowKey) -> Option<usize> {
+        self.index.get(&key).copied()
+    }
+
+    /// Content width of row `i`.
+    pub fn row_width(&self, i: usize) -> f32 {
+        let levels = &self.rows[i].spec.levels;
+        (self.column_w - text_layout::indent(levels) - text_layout::inset_right(levels)).max(40.0)
+    }
+
+    pub fn row_x(&self, i: usize) -> f32 {
+        self.column_x + text_layout::indent(&self.rows[i].spec.levels)
+    }
+
+    fn set_size(&mut self, size: Size) {
+        let avail = (size.width - self.padding.left - self.padding.right).max(40.0);
+        let column_w = avail.min(self.max_width);
+        let column_x = self.padding.left + (avail - column_w) / 2.0;
+        if column_w != self.column_w {
+            for row in &mut self.rows {
+                row.shaped = None;
+                row.measured = false;
+                row.height = 0.0;
+            }
+        }
+        self.size = size;
+        self.column_w = column_w;
+        self.column_x = column_x;
+    }
+
+    fn shape(&mut self, fs: &mut ct::FontSystem, i: usize) {
+        if !self.rows[i].spec.is_text() || self.rows[i].shaped.is_some() {
+            return;
+        }
+        let width = self.row_width(i);
+        let shaped = text_layout::shape(fs, &self.rows[i].spec, width, &self.style);
+        let row = &mut self.rows[i];
+        if let Some(s) = shaped {
+            row.height = s.height;
+            row.shaped = Some(s);
+            row.measured = true;
+        }
+    }
+
+    pub fn view_range(&self) -> Range<f32> {
+        let margin = self.size.height * BAND_MARGIN;
+        (self.scroll - margin)..(self.scroll + self.size.height + margin)
+    }
+
+    /// Places every row and shapes the text rows in the band. A row above
+    /// the viewport whose height changes moves the scroll by the same amount,
+    /// so what is on screen does not jump.
+    pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
+        let mut y = self.padding.top;
+        for i in 0..self.rows.len() {
+            let gap = text_layout::gap_above(
+                i.checked_sub(1).map(|p| &self.rows[p].spec),
+                &self.rows[i].spec,
+                &self.style.typ,
+            );
+            y += gap;
+            if self.rows[i].height == 0.0 {
+                self.rows[i].height = estimate(&self.rows[i].spec, self.row_width(i), &self.style);
+            }
+            let before = self.rows[i].height;
+            let band = self.view_range();
+            if self.rows[i].shaped.is_none()
+                && self.rows[i].spec.is_text()
+                && y < band.end
+                && y + before > band.start
+            {
+                self.shape(fs, i);
+                if y + before <= self.scroll {
+                    self.scroll += self.rows[i].height - before;
+                }
+            }
+            let row = &mut self.rows[i];
+            row.gap = gap;
+            row.top = y;
+            y += row.height;
+        }
+        self.total = y + self.padding.bottom;
+        self.clamp_scroll();
+    }
+
+    fn clamp_scroll(&mut self) {
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        (self.total - self.size.height).max(0.0)
+    }
+
+    /// Records the measured height of embedded row `i`. Returns whether it
+    /// changed.
+    pub fn measure_embed(&mut self, i: usize, height: f32) -> bool {
+        let row = &mut self.rows[i];
+        let old = row.height;
+        row.measured = true;
+        if (old - height).abs() < 0.01 {
+            return false;
+        }
+        row.height = height;
+        if row.top + old <= self.scroll {
+            self.scroll += height - old;
+        }
+        true
+    }
+
+    // ---- hit testing -------------------------------------------------
+
+    /// The row under document y: the row whose gap or content holds it.
+    fn row_at(&self, y: f32) -> Option<usize> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let i = self
+            .rows
+            .partition_point(|r| r.top - r.gap <= y)
+            .saturating_sub(1);
+        Some(i)
+    }
+
+    /// Widget point → (row, row-local point).
+    fn locate(&self, p: Point) -> Option<(usize, Point)> {
+        let y = p.y + self.scroll;
+        let i = self.row_at(y)?;
+        let row = &self.rows[i];
+        Some((i, Point::new(p.x - self.row_x(i), y - row.top)))
+    }
+
+    /// The text position under row-local point (x, y), with the side of a
+    /// soft-wrap boundary it is on.
+    fn hit(&mut self, fs: &mut ct::FontSystem, i: usize, x: f32, y: f32) -> (usize, ct::Affinity) {
+        self.shape(fs, i);
+        let row = &self.rows[i];
+        let Some(shaped) = row.shaped.as_ref() else {
+            return (0, ct::Affinity::After);
+        };
+        let len = row.spec.text_str().len();
+        if y < 0.0 {
+            return (0, ct::Affinity::After);
+        }
+        if y >= row.height {
+            return (len, ct::Affinity::Before);
+        }
+        shaped
+            .buffer
+            .hit(x, y)
+            .map(|c| (c.index.min(len), c.affinity))
+            .unwrap_or((0, ct::Affinity::After))
+    }
+
+    /// Caret rectangle relative to row `pos.row`'s content origin. The
+    /// caret is placed as cosmic-text's `layout_cursor` places it: with
+    /// `After` at the left edge of the glyph that starts at the byte, with
+    /// `Before` at the right edge of the glyph that ends there.
+    fn caret_local(&mut self, fs: &mut ct::FontSystem, pos: Pos, aff: ct::Affinity) -> Rectangle {
+        self.shape(fs, pos.row);
+        let row = &self.rows[pos.row];
+        let lh = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or(row.height);
+        let mut found = Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
+        let Some(shaped) = row.shaped.as_ref() else {
+            return found;
+        };
+        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
+        if let Some((x, top, height)) = glyph_edge(&shaped.buffer, pos.byte, aff) {
+            return Rectangle::new(Point::new(x, top), Size::new(1.5, height));
+        }
+        // A byte inside a cluster, or an empty row.
+        for run in shaped.buffer.layout_runs() {
+            let rect = |x: f32| {
+                Rectangle::new(Point::new(x, run.line_top), Size::new(1.5, run.line_height))
+            };
+            if let Some(g) = run
+                .glyphs
+                .iter()
+                .find(|g| g.start <= pos.byte && pos.byte < g.end)
+            {
+                let x = if g.level.is_rtl() { g.x + g.w } else { g.x };
+                return rect(x);
+            }
+            match run.glyphs.last() {
+                Some(g) if g.end == pos.byte => found = rect(g.x + g.w),
+                None => found = rect(0.0),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Caret rectangle in widget coordinates.
+    pub fn caret_rect(&mut self, fs: &mut ct::FontSystem) -> Option<Rectangle> {
+        let pos = self.caret?;
+        let c = self.caret_local(fs, pos, self.caret_aff);
+        let row = &self.rows[pos.row];
+        Some(Rectangle::new(
+            Point::new(self.row_x(pos.row) + c.x, row.top + c.y - self.scroll),
+            c.size(),
+        ))
+    }
+
+    fn motion_in(
+        &mut self,
+        fs: &mut ct::FontSystem,
+        pos: Pos,
+        aff: ct::Affinity,
+        motion: ct::Motion,
+    ) -> (usize, ct::Affinity) {
+        self.shape(fs, pos.row);
+        let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
+            return (pos.byte, aff);
+        };
+        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
+        let buffer = Arc::make_mut(&mut shaped.buffer);
+        buffer
+            .cursor_motion(
+                fs,
+                ct::Cursor::new_with_affinity(0, pos.byte, aff),
+                None,
+                motion,
+            )
+            .map(|(c, _)| (c.index, c.affinity))
+            .unwrap_or((pos.byte, aff))
+    }
+
+    fn is_text(&self, i: usize) -> bool {
+        self.rows[i].spec.is_text()
+    }
+
+    fn prev_text(&self, i: usize) -> Option<usize> {
+        (0..i).rev().find(|&j| self.is_text(j))
+    }
+
+    fn next_text(&self, i: usize) -> Option<usize> {
+        (i + 1..self.rows.len()).find(|&j| self.is_text(j))
+    }
+
+    fn len(&self, i: usize) -> usize {
+        self.rows[i].spec.text_str().len()
+    }
+
+    /// The text position nearest to widget point `p`.
+    fn point(&mut self, fs: &mut ct::FontSystem, p: Point) -> Option<(Pos, ct::Affinity)> {
+        let (i, local) = self.locate(p)?;
+        if self.is_text(i) {
+            let (byte, aff) = self.hit(fs, i, local.x, local.y);
+            return Some((Pos { row: i, byte }, aff));
+        }
+        // On an embedded row: the end of the text row above, else the start
+        // of the one below.
+        if local.y < self.rows[i].height / 2.0 {
+            if let Some(p) = self.prev_text(i) {
+                return Some((
+                    Pos {
+                        row: p,
+                        byte: self.len(p),
+                    },
+                    ct::Affinity::Before,
+                ));
+            }
+        }
+        self.next_text(i)
+            .map(|n| (Pos { row: n, byte: 0 }, ct::Affinity::After))
+            .or_else(|| {
+                self.prev_text(i).map(|p| {
+                    (
+                        Pos {
+                            row: p,
+                            byte: self.len(p),
+                        },
+                        ct::Affinity::Before,
+                    )
+                })
+            })
+    }
+
+    /// Row `i`'s position under widget x `x`, at row-local y `y`.
+    fn hit_at_x(
+        &mut self,
+        fs: &mut ct::FontSystem,
+        i: usize,
+        x: f32,
+        y: f32,
+    ) -> (Pos, ct::Affinity) {
+        let (byte, aff) = self.hit(fs, i, x - self.row_x(i), y);
+        (Pos { row: i, byte }, aff)
+    }
+
+    fn moved(&mut self, fs: &mut ct::FontSystem, from: Pos, motion: Motion) -> (Pos, ct::Affinity) {
+        let Pos { row: i, byte: at } = from;
+        let from_aff = self.caret_aff;
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown
+        );
+        if !vertical {
+            self.want_x = None;
+        }
+        match motion {
+            Motion::Up | Motion::Down => {
+                let c = self.caret_local(fs, from, from_aff);
+                let row_x = self.row_x(i);
+                let x = *self.want_x.get_or_insert(row_x + c.x);
+                if motion == Motion::Up {
+                    if c.y > 0.5 {
+                        self.hit_at_x(fs, i, x, c.y - 1.0)
+                    } else if let Some(p) = self.prev_text(i) {
+                        self.shape(fs, p);
+                        let h = self.rows[p].height;
+                        self.hit_at_x(fs, p, x, h - 1.0)
+                    } else {
+                        (Pos { row: i, byte: 0 }, ct::Affinity::After)
+                    }
+                } else if c.y + c.height < self.rows[i].height - 0.5 {
+                    self.hit_at_x(fs, i, x, c.y + c.height + 1.0)
+                } else if let Some(n) = self.next_text(i) {
+                    self.hit_at_x(fs, n, x, 1.0)
+                } else {
+                    (
+                        Pos {
+                            row: i,
+                            byte: self.len(i),
+                        },
+                        ct::Affinity::Before,
+                    )
+                }
+            }
+            Motion::PageUp | Motion::PageDown => {
+                // The caret moves a whole page in the document; the view
+                // scrolls by as much as it can.
+                let c = self.caret_local(fs, from, from_aff);
+                let row_x = self.row_x(i);
+                let x = *self.want_x.get_or_insert(row_x + c.x);
+                let dy = if motion == Motion::PageUp {
+                    -self.size.height
+                } else {
+                    self.size.height
+                };
+                let doc_y = self.rows[i].top + c.y + c.height / 2.0 + dy;
+                self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll());
+                self.point(fs, Point::new(x, doc_y - self.scroll))
+                    .unwrap_or((from, from_aff))
+            }
+            Motion::DocStart => {
+                let first = (0..self.rows.len()).find(|&j| self.is_text(j)).unwrap_or(i);
+                (
+                    Pos {
+                        row: first,
+                        byte: 0,
+                    },
+                    ct::Affinity::After,
+                )
+            }
+            Motion::DocEnd => {
+                let last = self.prev_text(self.rows.len()).unwrap_or(i);
+                (
+                    Pos {
+                        row: last,
+                        byte: self.len(last),
+                    },
+                    ct::Affinity::Before,
+                )
+            }
+            _ => {
+                let ct_motion = match motion {
+                    Motion::Left => ct::Motion::Previous,
+                    Motion::Right => ct::Motion::Next,
+                    Motion::WordLeft => ct::Motion::PreviousWord,
+                    Motion::WordRight => ct::Motion::NextWord,
+                    Motion::LineStart => ct::Motion::Home,
+                    _ => ct::Motion::End,
+                };
+                let (to, aff) = self.motion_in(fs, from, from_aff, ct_motion);
+                let back = matches!(motion, Motion::Left | Motion::WordLeft);
+                let fwd = matches!(motion, Motion::Right | Motion::WordRight);
+                if to == at && back && at == 0 {
+                    match self.prev_text(i) {
+                        Some(p) => (
+                            Pos {
+                                row: p,
+                                byte: self.len(p),
+                            },
+                            ct::Affinity::Before,
+                        ),
+                        None => (from, from_aff),
+                    }
+                } else if to == at && fwd && at == self.len(i) {
+                    match self.next_text(i) {
+                        Some(n) => (Pos { row: n, byte: 0 }, ct::Affinity::After),
+                        None => (from, from_aff),
+                    }
+                } else {
+                    (Pos { row: i, byte: to }, aff)
+                }
+            }
+        }
+    }
+
+    pub fn selection(&self) -> Option<(Pos, Pos)> {
+        let a = self.anchor?;
+        let c = self.caret?;
+        (a != c).then(|| (a.min(c), a.max(c)))
+    }
+
+    fn text_pos(&self, p: Pos) -> TextPos {
+        TextPos {
+            key: self.rows[p.row].spec.key,
+            byte: p.byte,
+        }
+    }
+
+    pub fn target(&self) -> Option<Target> {
+        if let Some(b) = self.block {
+            return Some(Target::Block(self.rows[b].spec.key));
+        }
+        if let Some((a, b)) = self.selection() {
+            return Some(Target::Range {
+                start: self.text_pos(a),
+                end: self.text_pos(b),
+            });
+        }
+        self.caret.map(|c| Target::Caret(self.text_pos(c)))
+    }
+
+    /// Word around `pos`: the prototype's rule (previous word start, then the
+    /// next word end from there).
+    fn word(&mut self, fs: &mut ct::FontSystem, pos: Pos) -> (Pos, Pos) {
+        const B: ct::Affinity = ct::Affinity::Before;
+        let len = self.len(pos.row);
+        let from = if pos.byte >= len {
+            self.motion_in(fs, pos, B, ct::Motion::PreviousWord).0
+        } else {
+            let next = self.motion_in(fs, pos, B, ct::Motion::Next).0;
+            self.motion_in(
+                fs,
+                Pos {
+                    row: pos.row,
+                    byte: next,
+                },
+                B,
+                ct::Motion::PreviousWord,
+            )
+            .0
+        };
+        let to = self
+            .motion_in(
+                fs,
+                Pos {
+                    row: pos.row,
+                    byte: from,
+                },
+                B,
+                ct::Motion::NextWord,
+            )
+            .0;
+        (
+            Pos {
+                row: pos.row,
+                byte: from,
+            },
+            Pos {
+                row: pos.row,
+                byte: to.max(pos.byte.min(len)),
+            },
+        )
+    }
+
+    /// The link of the glyph under row-local point `local`, if any.
+    fn link_at(&self, i: usize, local: Point) -> Option<Arc<str>> {
+        let shaped = self.rows[i].shaped.as_ref()?;
+        let start = shaped.buffer.layout_runs().find_map(|run| {
+            if local.y < run.line_top || local.y >= run.line_top + run.line_height {
+                return None;
+            }
+            run.glyphs
+                .iter()
+                .find(|g| local.x >= g.x && local.x < g.x + g.w)
+                .map(|g| g.start)
+        })?;
+        shaped
+            .links
+            .iter()
+            .find(|(r, _)| r.start <= start && start < r.end)
+            .map(|(_, url)| url.clone())
+    }
+
+    fn on_task_box(&self, i: usize, local: Point) -> bool {
+        let row = &self.rows[i];
+        if !matches!(row.spec.marker(), Some(super::rows::Marker::Task(_))) {
+            return false;
+        }
+        let lh = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or(row.height);
+        let x0 = -text_layout::ITEM_INDENT;
+        local.x >= x0 && local.x < x0 + text_layout::ITEM_MARKER_W && local.y >= 0.0 && local.y < lh
+    }
+
+    fn set_caret_pos(&mut self, pos: Option<Pos>, anchor: Option<Pos>) {
+        self.caret = pos;
+        self.caret_aff = ct::Affinity::Before;
+        self.anchor = anchor;
+        self.block = None;
+        self.epoch += 1;
+    }
+
+    fn set_caret_aff(&mut self, pos: Pos, aff: ct::Affinity, anchor: Option<Pos>) {
+        self.set_caret_pos(Some(pos), anchor);
+        self.caret_aff = aff;
+    }
+
+    fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
+        if !matches!(
+            action,
+            Action::Move {
+                motion: Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown,
+                ..
+            } | Action::Scroll(_)
+                | Action::ScrollTo(_)
+        ) {
+            self.want_x = None;
+        }
+        let mut follow = true;
+        let out = match action {
+            Action::Press { at, clicks } => {
+                follow = false;
+                self.press(fs, at, clicks)
+            }
+            Action::Drag(at) => {
+                self.drag(fs, at);
+                None
+            }
+            Action::Scroll(dy) => {
+                follow = false;
+                self.scroll += dy;
+                None
+            }
+            Action::ScrollTo(y) => {
+                follow = false;
+                self.scroll = y;
+                None
+            }
+            Action::Move { motion, select } => {
+                match (self.caret, self.block) {
+                    (Some(from), _) => {
+                        let anchor = if select {
+                            self.anchor.or(Some(from))
+                        } else {
+                            None
+                        };
+                        // Left/Right over a selection collapse it to its edge.
+                        let (to, aff) = match (self.selection(), select, motion) {
+                            (Some((a, _)), false, Motion::Left) => {
+                                (self.text_edge(a, true), ct::Affinity::After)
+                            }
+                            (Some((_, b)), false, Motion::Right) => {
+                                (self.text_edge(b, false), ct::Affinity::Before)
+                            }
+                            _ => self.moved(fs, from, motion),
+                        };
+                        let keep_x = self.want_x;
+                        self.set_caret_aff(to, aff, anchor);
+                        self.want_x = keep_x;
+                    }
+                    (None, Some(b)) => {
+                        // Leave a block selection to the neighbouring text;
+                        // with Shift, select across the block. Without text
+                        // on that side the block stays selected.
+                        let back = matches!(
+                            motion,
+                            Motion::Up
+                                | Motion::Left
+                                | Motion::WordLeft
+                                | Motion::LineStart
+                                | Motion::DocStart
+                                | Motion::PageUp
+                        );
+                        let prev = self.prev_text(b).map(|p| Pos {
+                            row: p,
+                            byte: self.len(p),
+                        });
+                        let next = self.next_text(b).map(|n| Pos { row: n, byte: 0 });
+                        let (to, other) = if back { (prev, next) } else { (next, prev) };
+                        if let Some(to) = to {
+                            let aff = if back {
+                                ct::Affinity::Before
+                            } else {
+                                ct::Affinity::After
+                            };
+                            // With no text on the other side, the selection
+                            // starts at the block itself, so it stays in it.
+                            let block_edge = Pos { row: b, byte: 0 };
+                            let anchor = select.then(|| other.unwrap_or(block_edge));
+                            self.set_caret_aff(to, aff, anchor);
+                        }
+                    }
+                    (None, None) => {}
+                }
+                None
+            }
+            Action::SelectAll => {
+                let first = (0..self.rows.len()).find(|&j| self.is_text(j));
+                let last = self.prev_text(self.rows.len());
+                if let (Some(f), Some(l)) = (first, last) {
+                    self.set_caret_pos(
+                        Some(Pos {
+                            row: l,
+                            byte: self.len(l),
+                        }),
+                        Some(Pos { row: f, byte: 0 }),
+                    );
+                }
+                None
+            }
+            Action::Escape => {
+                follow = false;
+                self.set_caret_pos(None, None);
+                None
+            }
+            Action::Edit(edit) => self.target().map(|target| Request::Edit { edit, target }),
+        };
+        self.layout_pass(fs);
+        if follow && self.reveal_caret(fs) {
+            self.layout_pass(fs);
+        }
+        out
+    }
+
+    fn press(&mut self, fs: &mut ct::FontSystem, at: Point, clicks: u8) -> Option<Request> {
+        let (i, local) = self.locate(at)?;
+        self.origin = None;
+        self.granularity = Granularity::Char;
+        if !self.is_text(i) && local.y >= 0.0 {
+            // A press on an embedded row the child did not take selects it,
+            // but only in the editing state: in the reading state there is
+            // no caret, so nothing may become editable (spec 6.1).
+            if self.caret.is_some() || self.block.is_some() {
+                self.set_caret_pos(None, None);
+                self.block = Some(i);
+            }
+            return None;
+        }
+        let (pos, aff) = self.point(fs, at)?;
+        match clicks {
+            1 => {
+                if self.on_task_box(pos.row, local) {
+                    return Some(Request::ToggleTask(self.rows[pos.row].spec.key));
+                }
+                if let Some(url) = self.link_at(pos.row, local) {
+                    return Some(Request::OpenLink(url));
+                }
+                self.set_caret_aff(pos, aff, None);
+            }
+            2 => {
+                self.granularity = Granularity::Word;
+                let (a, b) = self.word(fs, pos);
+                self.origin = Some((a, b));
+                self.set_caret_pos(Some(b), Some(a));
+            }
+            _ => {
+                self.granularity = Granularity::Row;
+                let (a, b) = (
+                    Pos {
+                        row: pos.row,
+                        byte: 0,
+                    },
+                    Pos {
+                        row: pos.row,
+                        byte: self.len(pos.row),
+                    },
+                );
+                self.origin = Some((a, b));
+                self.set_caret_pos(Some(b), Some(a));
+            }
+        }
+        None
+    }
+
+    fn drag(&mut self, fs: &mut ct::FontSystem, at: Point) {
+        let Some((pos, aff)) = self.point(fs, at) else {
+            return;
+        };
+        let Some(caret) = self.caret else { return };
+        let anchor = self.anchor.unwrap_or(caret);
+        // The unit the press selected: the drag grows from it either way
+        // and can shrink back to it.
+        let (sa, sb) = self
+            .origin
+            .unwrap_or((anchor.min(caret), anchor.max(caret)));
+        let (anchor, head) = match self.granularity {
+            Granularity::Char => {
+                self.set_caret_aff(pos, aff, Some(anchor));
+                return;
+            }
+            Granularity::Word => {
+                let (wa, wb) = self.word(fs, pos);
+                if pos < sa {
+                    (sb, wa)
+                } else {
+                    (sa, wb.max(sb))
+                }
+            }
+            Granularity::Row => {
+                if pos.row < sa.row {
+                    (
+                        sb,
+                        Pos {
+                            row: pos.row,
+                            byte: 0,
+                        },
+                    )
+                } else {
+                    (
+                        sa,
+                        Pos {
+                            row: pos.row,
+                            byte: self.len(pos.row),
+                        },
+                    )
+                }
+            }
+        };
+        self.set_caret_pos(Some(head), Some(anchor));
+    }
+
+    /// Scrolls so the caret is in the viewport. Returns whether it scrolled.
+    fn reveal_caret(&mut self, fs: &mut ct::FontSystem) -> bool {
+        let Some(pos) = self.caret else { return false };
+        let c = self.caret_local(fs, pos, self.caret_aff);
+        let top = self.rows[pos.row].top + c.y;
+        let before = self.scroll;
+        if top < self.scroll + REVEAL_MARGIN {
+            self.scroll = (top - REVEAL_MARGIN).max(0.0);
+        } else if top + c.height > self.scroll + self.size.height - REVEAL_MARGIN {
+            self.scroll = top + c.height - self.size.height + REVEAL_MARGIN;
+        }
+        self.clamp_scroll();
+        self.scroll != before
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        if let Some(b) = self.block {
+            return match &self.rows[b].spec.content {
+                RowContent::Embed { plain } => Some(plain.clone()),
+                RowContent::Text { text, .. } => Some(text.clone()),
+            };
+        }
+        let (a, b) = self.selection()?;
+        let mut out = String::new();
+        for i in a.row..=b.row {
+            if i > a.row {
+                out.push('\n');
+            }
+            match &self.rows[i].spec.content {
+                RowContent::Text { text, .. } => {
+                    let from = if i == a.row { a.byte } else { 0 };
+                    let to = if i == b.row { b.byte } else { text.len() };
+                    out.push_str(&text[from.min(text.len())..to.min(text.len())]);
+                }
+                RowContent::Embed { plain } => out.push_str(plain),
+            }
+        }
+        Some(out)
+    }
+
+    pub fn highlights(&self, key: RowKey) -> &[(Range<usize>, bool)] {
+        self.highlights.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Is embedded row `i` inside the text selection (or block-selected)?
+    pub fn embed_selected(&self, i: usize) -> bool {
+        if self.block == Some(i) {
+            return true;
+        }
+        // An end of the selection is an embedded row only when the
+        // selection grew out of a block selection; that row is selected.
+        self.selection()
+            .is_some_and(|(a, b)| a.row <= i && i <= b.row)
+    }
+
+    /// `byte` clamped to row `row`'s text and moved back to a character
+    /// boundary.
+    fn clamp_byte(&self, row: usize, byte: usize) -> usize {
+        let text = self.rows[row].spec.text_str();
+        text.floor_char_boundary(byte.min(text.len()))
+    }
+
+    /// `p` if it is in a text row, else the nearest text position in
+    /// direction `forward` (the selection never collapses onto an embed).
+    fn text_edge(&self, p: Pos, forward: bool) -> Pos {
+        if self.is_text(p.row) {
+            return p;
+        }
+        let next = self.next_text(p.row).map(|n| Pos { row: n, byte: 0 });
+        let prev = self.prev_text(p.row).map(|q| Pos {
+            row: q,
+            byte: self.len(q),
+        });
+        let found = if forward {
+            next.or(prev)
+        } else {
+            prev.or(next)
+        };
+        found.unwrap_or(p)
+    }
+
+    fn splice(&mut self, range: Range<usize>, specs: Vec<RowSpec>) {
+        let added = specs.len();
+        let removed = range.len();
+        let start = range.start;
+        let old_keys: Vec<RowKey> = self.rows[range.clone()]
+            .iter()
+            .map(|r| r.spec.key)
+            .collect();
+        // Keep the shaping of a replaced row whose spec did not change (a
+        // re-sent row), and the measured height of a re-sent embed.
+        let mut old: HashMap<RowKey, Row> = self
+            .rows
+            .splice(range, std::iter::empty())
+            .map(|r| (r.spec.key, r))
+            .collect();
+        let new_rows: Vec<Row> = specs
+            .into_iter()
+            .map(|spec| match old.remove(&spec.key) {
+                Some(mut row) if row.spec == spec => {
+                    row.spec = spec;
+                    row
+                }
+                Some(row) if !spec.is_text() && !row.spec.is_text() => Row {
+                    spec,
+                    shaped: None,
+                    ..row
+                },
+                Some(row) => Row {
+                    // Same key, new text: keep the old height as the
+                    // estimate so rows below do not jump before it is
+                    // shaped again.
+                    height: row.height,
+                    ..Self::row(spec)
+                },
+                None => Self::row(spec),
+            })
+            .collect();
+        let tail: Vec<Row> = self.rows.split_off(start);
+        self.rows.extend(new_rows);
+        self.rows.extend(tail);
+        // Keys that left (a 1-for-1 splice can change the key) must not
+        // resolve any more.
+        if added != removed || !old.is_empty() || self.index.len() != self.rows.len() {
+            self.reindex();
+        } else {
+            for i in start..start + added {
+                self.index.insert(self.rows[i].spec.key, i);
+            }
+        }
+        let n = self.rows.len();
+        // A position in a replaced row follows the row's key when the key
+        // is still there (a re-sent or edited row); otherwise it is dropped.
+        let rows = &self.rows;
+        let fix = |p: Pos| -> Option<Pos> {
+            if p.row < start {
+                Some(p)
+            } else if p.row >= start + removed {
+                Some(Pos {
+                    row: p.row + added - removed,
+                    ..p
+                })
+            } else {
+                let key = old_keys[p.row - start];
+                (start..start + added)
+                    .find(|&j| rows[j].spec.key == key)
+                    .map(|row| Pos { row, ..p })
+            }
+        };
+        self.caret = self.caret.and_then(fix).filter(|p| p.row < n);
+        self.anchor = self.anchor.and_then(fix).filter(|p| p.row < n);
+        self.block = self
+            .block
+            .and_then(|b| fix(Pos { row: b, byte: 0 }))
+            .map(|p| p.row)
+            .filter(|&b| b < n);
+        // A drag's unit moves with its rows; it is dropped when its rows
+        // were replaced.
+        self.origin = self.origin.and_then(|(a, b)| {
+            let (a, b) = (fix(a)?, fix(b)?);
+            (a.row < n && b.row < n).then_some((a, b))
+        });
+        let clamp = |inner: &Self, p: Option<Pos>| {
+            p.map(|p| Pos {
+                byte: inner.clamp_byte(p.row, p.byte),
+                ..p
+            })
+        };
+        self.caret = clamp(self, self.caret);
+        self.anchor = clamp(self, self.anchor);
+        self.origin = self
+            .origin
+            .map(|(a, b)| (clamp(self, Some(a)).unwrap(), clamp(self, Some(b)).unwrap()));
+    }
+}
+
+/// The surface's state. Shared by the owner and the widget.
+pub struct View(pub(crate) RefCell<Inner>);
+
+impl View {
+    pub fn new(rows: Vec<RowSpec>, style: SurfaceStyle) -> Self {
+        Self(RefCell::new(Inner::new(rows, style)))
+    }
+
+    /// Reading column cap and the padding around it, as the reader's
+    /// scrollable uses them.
+    pub fn with_column(self, max_width: f32, padding: Padding) -> Self {
+        {
+            let mut inner = self.0.borrow_mut();
+            inner.max_width = max_width;
+            inner.padding = padding;
+        }
+        self
+    }
+
+    pub fn set_style(&self, style: SurfaceStyle) {
+        let mut inner = self.0.borrow_mut();
+        inner.style = style;
+        for row in &mut inner.rows {
+            row.shaped = None;
+            row.height = 0.0;
+            row.measured = false;
+        }
+        Self::relayout(&mut inner);
+    }
+
+    fn relayout(inner: &mut Inner) {
+        let mut fs = font_system().write().expect("font system");
+        inner.layout_pass(fs.raw());
+    }
+
+    /// Sets the widget size and lays the rows out. The widget calls this
+    /// from `layout`; tests call it directly.
+    pub fn set_size(&self, size: Size) {
+        let mut inner = self.0.borrow_mut();
+        inner.set_size(size);
+        Self::relayout(&mut inner);
+    }
+
+    /// Replaces rows `range` with `specs` (the rows a transaction touched).
+    pub fn splice(&self, range: Range<usize>, specs: Vec<RowSpec>) {
+        let mut inner = self.0.borrow_mut();
+        inner.splice(range, specs);
+        Self::relayout(&mut inner);
+    }
+
+    /// Replaces the row with key `key`.
+    pub fn replace(&self, key: RowKey, spec: RowSpec) {
+        let i = self.0.borrow().find(key);
+        if let Some(i) = i {
+            self.splice(i..i + 1, vec![spec]);
+        }
+    }
+
+    pub fn index_of(&self, key: RowKey) -> Option<usize> {
+        self.0.borrow().find(key)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.0.borrow().rows.len()
+    }
+
+    pub fn spec(&self, i: usize) -> Option<RowSpec> {
+        self.0.borrow().rows.get(i).map(|r| r.spec.clone())
+    }
+
+    /// Applies an action; returns what the owner must do, if anything.
+    pub fn apply(&self, action: Action) -> Option<Request> {
+        let mut inner = self.0.borrow_mut();
+        let mut fs = font_system().write().expect("font system");
+        inner.apply(fs.raw(), action)
+    }
+
+    /// Places the caret (`None` leaves the editing state).
+    pub fn set_caret(&self, pos: Option<TextPos>) {
+        let mut inner = self.0.borrow_mut();
+        let p = pos.and_then(|p| {
+            let row = inner.find(p.key)?;
+            Some(Pos {
+                row,
+                byte: inner.clamp_byte(row, p.byte),
+            })
+        });
+        // The caret put back where it was (an edit after it, a re-sent row)
+        // keeps its side of a soft-wrap boundary.
+        let aff = (p.is_some() && p == inner.caret).then_some(inner.caret_aff);
+        inner.set_caret_pos(p, None);
+        if let Some(aff) = aff {
+            inner.caret_aff = aff;
+        }
+        let mut fs = font_system().write().expect("font system");
+        if inner.reveal_caret(fs.raw()) {
+            inner.layout_pass(fs.raw());
+        }
+    }
+
+    /// Selects from `anchor` to `head`.
+    pub fn set_selection(&self, anchor: TextPos, head: TextPos) {
+        let mut inner = self.0.borrow_mut();
+        let pos = |inner: &Inner, p: TextPos| {
+            inner.find(p.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, p.byte),
+            })
+        };
+        let (a, h) = (pos(&inner, anchor), pos(&inner, head));
+        if h.is_some() {
+            let aff = (h == inner.caret).then_some(inner.caret_aff);
+            inner.set_caret_pos(h, a);
+            if let Some(aff) = aff {
+                inner.caret_aff = aff;
+            }
+        }
+    }
+
+    /// The caret, when the document is in the editing state.
+    pub fn caret(&self) -> Option<TextPos> {
+        let inner = self.0.borrow();
+        inner.caret.map(|c| inner.text_pos(c))
+    }
+
+    /// True while a caret or a block selection exists (spec 6.1:
+    /// `KeyContext.editing`).
+    pub fn editing(&self) -> bool {
+        let inner = self.0.borrow();
+        inner.caret.is_some() || inner.block.is_some()
+    }
+
+    pub fn target(&self) -> Option<Target> {
+        self.0.borrow().target()
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.0.borrow().selection_text()
+    }
+
+    pub fn scroll(&self) -> f32 {
+        self.0.borrow().scroll
+    }
+
+    pub fn total_height(&self) -> f32 {
+        self.0.borrow().total
+    }
+
+    /// Search highlights: `(row, byte range, is current)`.
+    pub fn set_highlights(&self, hl: Vec<(RowKey, Range<usize>, bool)>) {
+        let mut inner = self.0.borrow_mut();
+        inner.highlights.clear();
+        for (key, range, current) in hl {
+            inner
+                .highlights
+                .entry(key)
+                .or_default()
+                .push((range, current));
+        }
+    }
+
+    /// The embedded rows that need a child widget now: the rows inside the
+    /// viewport band, top to bottom.
+    pub fn band(&self) -> Vec<RowKey> {
+        let inner = self.0.borrow();
+        let band = inner.view_range();
+        let first = inner
+            .rows
+            .partition_point(|r| r.top + r.height < band.start);
+        inner.rows[first..]
+            .iter()
+            .take_while(|r| r.top - r.gap < band.end)
+            .filter(|r| !r.spec.is_text())
+            .map(|r| r.spec.key)
+            .collect()
+    }
+
+    /// Top of row `key`'s content in document coordinates, and its height.
+    pub fn row_extent(&self, key: RowKey) -> Option<(f32, f32)> {
+        let inner = self.0.borrow();
+        let i = inner.find(key)?;
+        Some((inner.rows[i].top, inner.rows[i].height))
+    }
+
+    /// Measured heights, for the app's `HeightCache` (spec 4.4).
+    pub fn measured_heights(&self) -> Vec<(RowKey, f32)> {
+        self.0
+            .borrow()
+            .rows
+            .iter()
+            .filter(|r| r.measured)
+            .map(|r| (r.spec.key, r.height))
+            .collect()
+    }
+
+    /// Number of shaped rows (tests check that only the band is shaped).
+    pub fn shaped_count(&self) -> usize {
+        self.0
+            .borrow()
+            .rows
+            .iter()
+            .filter(|r| r.shaped.is_some())
+            .count()
+    }
+
+    /// Scrolls so row `key` is at the top of the viewport.
+    pub fn scroll_to_row(&self, key: RowKey) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(i) = inner.find(key) {
+            inner.scroll = inner.rows[i].top - inner.rows[i].gap;
+            Self::relayout(&mut inner);
+        }
+    }
+
+    pub fn caret_rect(&self) -> Option<Rectangle> {
+        let mut inner = self.0.borrow_mut();
+        let mut fs = font_system().write().expect("font system");
+        inner.caret_rect(fs.raw())
+    }
+}
+
+/// The caret edge for (`byte`, `aff`) as cosmic-text's `layout_cursor`
+/// matches it: `After` is the leading edge of the glyph starting at `byte`,
+/// `Before` the trailing edge of the glyph ending there. Returns (x, line
+/// top, line height).
+fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
+    for run in buffer.layout_runs() {
+        for g in run.glyphs {
+            let rtl = g.level.is_rtl();
+            let x = match aff {
+                ct::Affinity::After if g.start == byte => {
+                    if rtl {
+                        g.x + g.w
+                    } else {
+                        g.x
+                    }
+                }
+                ct::Affinity::Before if g.end == byte => {
+                    if rtl {
+                        g.x
+                    } else {
+                        g.x + g.w
+                    }
+                }
+                _ => continue,
+            };
+            return Some((x, run.line_top, run.line_height));
+        }
+    }
+    None
+}
+
+/// `aff` when a glyph edge matches it, else the other side when that one
+/// matches (a wrap that dropped a space leaves only one side), else `aff`.
+fn resolve_aff(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> ct::Affinity {
+    if glyph_edge(buffer, byte, aff).is_some() {
+        return aff;
+    }
+    let other = match aff {
+        ct::Affinity::Before => ct::Affinity::After,
+        ct::Affinity::After => ct::Affinity::Before,
+    };
+    if glyph_edge(buffer, byte, other).is_some() {
+        other
+    } else {
+        aff
+    }
+}

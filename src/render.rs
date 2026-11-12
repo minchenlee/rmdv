@@ -761,7 +761,7 @@ type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 /// monospace CJK run has no matching monospace face, so both become tofu.
 /// Keep CJK runs on the normal reader family for fallback while preserving
 /// the requested style for Latin and other scripts.
-fn is_cjk_fallback_char(c: char) -> bool {
+pub(crate) fn is_cjk_fallback_char(c: char) -> bool {
     matches!(
         c as u32,
         0x1100..=0x11FF // Hangul Jamo
@@ -790,7 +790,7 @@ fn is_cjk_context_char(c: char) -> bool {
 }
 
 /// Visit contiguous CJK/non-CJK runs without splitting a UTF-8 character.
-fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
+pub(crate) fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
     let chars: Vec<(usize, char)> = text_str.char_indices().collect();
     let mut cjk: Vec<bool> = chars
         .iter()
