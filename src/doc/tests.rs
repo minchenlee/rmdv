@@ -1301,7 +1301,7 @@ fn rich_doc_random_edits_reparse_to_model() {
                     b
                 };
                 let byte = at(&mut rng);
-                let op = rng.next() % 8;
+                let op = rng.next() % 9;
                 match op {
                     0 | 1 => {
                         let c = rng.pick(CHARS);
@@ -1360,10 +1360,42 @@ fn rich_doc_random_edits_reparse_to_model() {
                         d.toggle_mark(m);
                         log.push(format!("toggle {m:?} {id:?}:{byte}..{b2}"));
                     }
-                    _ => {
+                    7 => {
                         caret(&mut d, id, len);
                         d.join_forward();
                         log.push(format!("join_forward at {id:?}"));
+                    }
+                    _ => {
+                        // `replace` as the app uses it (block selection
+                        // delete, typing over a block or a range): a node
+                        // range goes, nothing or one new top-level
+                        // paragraph with the last node's gap comes in.
+                        let n = d.nodes().len();
+                        let a = (rng.next() % n as u64) as usize;
+                        let b = a + (rng.next() % (n - a) as u64) as usize;
+                        let mut nodes = Vec::new();
+                        let with = rng.next() % 3;
+                        if with > 0 {
+                            let text = if with == 1 { "" } else { rng.pick(CHARS) };
+                            let mut p = text_node(
+                                Rich::plain(text),
+                                Role::Paragraph,
+                                Vec::new(),
+                                Syntax::default(),
+                            );
+                            p.id = d.new_id();
+                            p.gap = d.nodes()[b].gap().to_string();
+                            nodes.push(p);
+                        }
+                        let after = nodes.first().map(|p| {
+                            Selection::caret(Pos {
+                                node: p.id,
+                                byte: p.rich().map_or(0, Rich::len),
+                            })
+                        });
+                        let added = nodes.len();
+                        d.replace(a..b + 1, nodes, after, EditKind::Delete);
+                        log.push(format!("replace {a}..={b} with {added} node(s)"));
                     }
                 }
                 let out = d.markdown();
