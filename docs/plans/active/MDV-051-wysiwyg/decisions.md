@@ -36,3 +36,12 @@
 | 2026-11-13 | 兩個會被讀成同一個的相鄰 bullet list（F3） | 換 marker，不合併：交易裡的那個 list 換成 `-`→`*`→`+` 中避開前後鄰居的一個；都不完全在交易裡時把前一個拉進交易再換 | 保留模型的結構，寫出後重新解析一致 | 改成合併成同一個 list |
 | 2026-11-13 | 隨機編輯檢查的範圍 | `rich_doc_random_edits_reparse_to_model`：7 檔×40 輪×12 步、固定 seed；跳過 F5 類（mark 邊緣在字中、標點旁、交叉 span），約 9% 步 | F5 排 M2；其他都要一致 | M2 修好 F5 後拿掉跳過 |
 | 2026-11-13 | 兩個同 marker 的 opaque bullet list，中間段落刪光後被讀成一個 list | 排 M2（opaque 不能換 marker） | 少見；M2 會把清單拆成可編輯的節點，問題自然消失 | WP4 碰到就先修 |
+| 2026-11-13 | 編輯中的快捷鍵 | `rich_editing` 是獨立的 KeyContext 旗標；編輯中 app 只放行 ⌘S ⌘P ⌘⇧P ⌘O ⌘F ⌘⇧F ⌘T ⌘M ⌘⇧M ⌘⇧. ⌘, 和字級；⌘E＝行內 code、⌘B＝粗體由 surface 處理；Zen 從閱讀狀態用 ⌘E 進入 | Zen 的 editing 語意不同；編輯中 ⌘E/⌘B 要給文字格式 | 改放行清單 |
+| 2026-11-13 | 搜尋框或 overlay 開啟時 | 移除 caret，回到閱讀狀態 | 按鍵不會留在 surface 上 | 保留 caret，按鍵路由給 overlay |
+| 2026-11-13 | 視窗拖曳列吃掉 press | caret 保留，照常打字；surface 看得到的界外 press 和子元件吃掉的 press 結束編輯（WP2 #4） | 和原生編輯器一致 | 任何界外 press 都結束編輯 |
+| 2026-11-13 | 標題摺疊箭頭 | M1 surface 不畫；摺疊走既有命令，列照 fold 隱藏 | M1 範圍 | M3 加箭頭 |
+| 2026-11-13 | goto、scroll spy、大綱跳轉的幾何 | 不餵 HeightCache，用 View 幾何；rich 模式的 IPC goto 直接捲 View | 兩套高度來源會不一致 | 餵 HeightCache |
+| 2026-11-13 | Zen 往返 | Zen 期間不更新 Document；離開 Zen 時 reparse，未改的節點保留 id | 只有一個寫入者 | Zen 期間同步 |
+| 2026-11-13 | 外部改檔且 dirty | 讀到的內容和已存檔或目前文字相同時不出 bar（自己的寫入）；否則出 bar（D9）；不 dirty 時照舊 reload | 避免自己存檔觸發 bar | 一律出 bar |
+| 2026-11-13 | 貼上、嵌入列的 Backspace 和打字 | 貼上按行切成段落（Markdown 貼上是 M2）；嵌入列後 Backspace 不動作；在選取的嵌入列上打字＝換成段落 | M1 範圍 | M3 做 Markdown 貼上 |
+| 2026-11-13 | settle 時的搜尋 | rebuild_matches 會重設 match_idx | 簡單 | 保留目前 match |
