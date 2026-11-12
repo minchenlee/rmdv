@@ -7,15 +7,15 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-fn md() -> Arc<dyn Format> {
+pub(super) fn md() -> Arc<dyn Format> {
     Arc::new(Markdown)
 }
 
-fn doc(src: &str) -> Document {
+pub(super) fn doc(src: &str) -> Document {
     Document::parse(src, md())
 }
 
-fn fixtures() -> Vec<PathBuf> {
+pub(super) fn fixtures() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -37,7 +37,7 @@ fn fixtures() -> Vec<PathBuf> {
     out
 }
 
-fn text_ids(d: &Document) -> Vec<NodeId> {
+pub(super) fn text_ids(d: &Document) -> Vec<NodeId> {
     d.nodes()
         .iter()
         .filter(|n| n.is_text())
@@ -45,17 +45,17 @@ fn text_ids(d: &Document) -> Vec<NodeId> {
         .collect()
 }
 
-fn caret(d: &mut Document, id: NodeId, byte: usize) {
+pub(super) fn caret(d: &mut Document, id: NodeId, byte: usize) {
     d.set_selection(Some(Selection::caret(Pos { node: id, byte })));
 }
 
-fn caret_end(d: &mut Document, i: usize) {
+pub(super) fn caret_end(d: &mut Document, i: usize) {
     let n = &d.nodes()[i];
     let (id, len) = (n.id(), n.rich().unwrap().len());
     caret(d, id, len);
 }
 
-fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
+pub(super) fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
     d.set_selection(Some(Selection {
         anchor: Pos {
             node: a.0,
@@ -69,7 +69,7 @@ fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
 }
 
 /// Types one character at a time, as the surface does.
-fn type_str(d: &mut Document, s: &str) {
+pub(super) fn type_str(d: &mut Document, s: &str) {
     let mut buf = [0u8; 4];
     for c in s.chars() {
         d.insert_text(c.encode_utf8(&mut buf));
@@ -218,7 +218,7 @@ fn rich_doc_frontmatter_offsets_are_absolute() {
 // ---- Gate 2: edit locality.
 
 /// Lines of `a` and `b` that differ, as a range of line numbers of `a`.
-fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
+pub(super) fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     let la: Vec<&str> = a.split_inclusive('\n').collect();
     let lb: Vec<&str> = b.split_inclusive('\n').collect();
     let head = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
@@ -232,7 +232,7 @@ fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     head..la.len() - tail
 }
 
-fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
+pub(super) fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
     let off = d.offsets();
     let start = src[..off[i]].matches('\n').count();
     let n = &d.nodes()[i];
@@ -894,7 +894,7 @@ fn rich_doc_has_no_iced_import() {
 /// The block shape of a document: per leaf (item?, role, text), with
 /// empty non-item paragraphs left out (they write nothing), plus the
 /// sizes of the top-level blocks.
-fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
+pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
     let keep = |n: &Node| {
         !(n.role() == Some(Role::Paragraph) && !n.is_item() && n.rich().is_some_and(Rich::is_empty))
     };
@@ -926,7 +926,7 @@ fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
 }
 
 /// The model and a fresh parse of its text have the same shape.
-fn assert_model_matches_file(d: &Document) {
+pub(super) fn assert_model_matches_file(d: &Document) {
     let out = d.markdown();
     let back = doc(&out);
     assert_eq!(shape(&back), shape(d), "file:\n{out}");
@@ -1212,59 +1212,46 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
     assert_model_matches_file(&d);
 }
 
-/// The known flanking limit (recheck F5, planned for M2): a delimiter
-/// with punctuation on its inside and a letter outside. That is a mark
-/// edge between punctuation and a letter; or two delimiters at one edge
-/// (marks closing or opening, a link or code), with a letter outside, so
-/// one has the other as punctuation or the runs join; or two spans that cross, so one
-/// is closed and opened again inside the other. The random check skips
-/// the text of such a leaf, nothing else. `a**b**` is not in it.
-fn flanking_limited(r: &Rich) -> bool {
-    const MARKS: [MarkKind; 3] = [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
+/// What Markdown cannot write, so the random check skips the text of such
+/// a leaf, nothing else:
+/// - two mark spans that cross (neither holds the other): one is closed
+///   and opened again inside the other, and the reopened delimiter can sit
+///   next to a space it cannot flank;
+/// - bold and italic meeting at one edge inside a word, one closing and
+///   the other opening: their `*` runs touch and parse as one run.
+pub(super) fn flanking_limited(r: &Rich) -> bool {
     let text = r.text();
     let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
-    let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let edge = runs.windows(2).any(|w| {
-        let (l, rm) = (&w[0], &w[1]);
-        let closing = MARKS
-            .iter()
-            .filter(|&&k| l.1.get(k) && !rm.1.get(k))
-            .count();
-        let opening = MARKS
-            .iter()
-            .filter(|&&k| !l.1.get(k) && rm.1.get(k))
-            .count();
-        let other = (l.1.link != rm.1.link || l.1.code != rm.1.code) as usize;
-        let a = text[..l.0.end].chars().next_back();
-        let b = text[rm.0.start..].chars().next();
-        let punct_edge = closing + opening > 0 && ((punct(a) && word(b)) || (word(a) && punct(b)));
-        // Delimiters that meet at one edge run together.
-        let stacked = closing + opening > 0
-            && closing + opening + other > 1
-            && ((closing > 0 && word(b)) || (opening > 0 && word(a)));
-        punct_edge || stacked
+    let touching = runs.windows(2).any(|w| {
+        let (l, rm) = (&w[0].1, &w[1].1);
+        let closes = (l.bold && !rm.bold) || (l.italic && !rm.italic);
+        let opens = (!l.bold && rm.bold) || (!l.italic && rm.italic);
+        let a = text[..w[0].0.end].chars().next_back();
+        let b = text[w[1].0.start..].chars().next();
+        closes && opens && word(a) && word(b)
     });
-    edge || {
-        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-        for k in MARKS {
-            let mut open: Option<std::ops::Range<usize>> = None;
-            for (range, m) in r.runs() {
-                match (&mut open, m.get(k)) {
-                    (Some(o), true) => o.end = range.end,
-                    (None, true) => open = Some(range),
-                    (Some(_), false) => spans.push(open.take().unwrap()),
-                    (None, false) => {}
-                }
-            }
-            spans.extend(open);
-        }
-        spans.iter().any(|x| {
-            spans
-                .iter()
-                .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
-        })
+    if touching {
+        return true;
     }
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for k in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+        let mut open: Option<std::ops::Range<usize>> = None;
+        for (range, m) in r.runs() {
+            match (&mut open, m.get(k)) {
+                (Some(o), true) => o.end = range.end,
+                (None, true) => open = Some(range),
+                (Some(_), false) => spans.push(open.take().unwrap()),
+                (None, false) => {}
+            }
+        }
+        spans.extend(open);
+    }
+    spans.iter().any(|x| {
+        spans
+            .iter()
+            .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
+    })
 }
 
 /// Random edit sequences: after each step a fresh parse of the written
@@ -1283,7 +1270,8 @@ fn rich_doc_random_edits_reparse_to_model() {
         "para\n\n- a\n  - b\n\n`x` [l](u) end\n",
     ];
     const CHARS: &[&str] = &[
-        "a", "b", " ", "x", "*", "-", "#", "1", "!", "_", "[", "]", "(", ")", "`",
+        "a", "b", " ", "x", "*", "-", "#", "1", "!", "_", "[", "]", "(", ")", "`", "中", "。",
+        "（", "）",
     ];
     const BLOCKS: &[Option<BlockChange>] = &[
         None,
@@ -1314,7 +1302,7 @@ fn rich_doc_random_edits_reparse_to_model() {
                     b
                 };
                 let byte = at(&mut rng);
-                let op = rng.next() % 8;
+                let op = rng.next() % 9;
                 match op {
                     0 | 1 => {
                         let c = rng.pick(CHARS);
@@ -1373,10 +1361,94 @@ fn rich_doc_random_edits_reparse_to_model() {
                         d.toggle_mark(m);
                         log.push(format!("toggle {m:?} {id:?}:{byte}..{b2}"));
                     }
-                    _ => {
+                    7 => {
                         caret(&mut d, id, len);
                         d.join_forward();
                         log.push(format!("join_forward at {id:?}"));
+                    }
+                    _ => {
+                        // `replace` as the app uses it (block selection
+                        // delete, typing over a block or a range): a node
+                        // range goes, nothing or one new top-level
+                        // paragraph with the last node's gap comes in.
+                        let n = d.nodes().len();
+                        let a = (rng.next() % n as u64) as usize;
+                        let b = a + (rng.next() % (n - a) as u64) as usize;
+                        let mut nodes = Vec::new();
+                        let with = rng.next() % 4;
+                        if with == 3 {
+                            // A range from inside node `a` to inside node
+                            // `b` (`range_with_embeds` in the app): the head
+                            // of `a` and the tail of `b` stay.
+                            let cut = |rng: &mut Rng, r: &Rich| {
+                                let ends: Vec<usize> = r
+                                    .text()
+                                    .char_indices()
+                                    .map(|(i, _)| i)
+                                    .chain([r.len()])
+                                    .collect();
+                                ends[(rng.next() % ends.len() as u64) as usize]
+                            };
+                            let all = d.nodes();
+                            let keep_part = |n: &Node, rich: Rich| {
+                                let mut k = n.clone();
+                                k.kind = Kind::Text {
+                                    role: n.role().unwrap_or(Role::Paragraph),
+                                    rich,
+                                };
+                                k.dirty = true;
+                                k
+                            };
+                            if let Some(r) = all[a].rich() {
+                                let mut head = r.clone();
+                                let at = cut(&mut rng, r);
+                                let _ = head.split_off(at);
+                                nodes.push(keep_part(&all[a], head));
+                            }
+                            if b != a {
+                                if let Some(r) = all[b].rich() {
+                                    let mut r2 = r.clone();
+                                    let at = cut(&mut rng, r);
+                                    let tail = r2.split_off(at);
+                                    nodes.push(keep_part(&all[b], tail));
+                                }
+                            }
+                            let kept_gap: String = all[a..=b]
+                                .iter()
+                                .filter(|n| !n.gap().trim().is_empty())
+                                .map(|n| n.gap().to_string())
+                                .collect();
+                            if let Some(last) = nodes.last_mut() {
+                                if !kept_gap.is_empty() && last.gap.trim().is_empty() {
+                                    last.gap = kept_gap;
+                                } else if last.gap.is_empty() {
+                                    last.gap = all[b].gap().to_string();
+                                }
+                            }
+                        } else if with > 0 {
+                            let text = if with == 1 { "" } else { rng.pick(CHARS) };
+                            let mut p = text_node(
+                                Rich::plain(text),
+                                Role::Paragraph,
+                                Vec::new(),
+                                Syntax::default(),
+                            );
+                            p.id = d.new_id();
+                            p.gap = d.nodes()[b].gap().to_string();
+                            nodes.push(p);
+                        }
+                        let after = nodes.first().map(|p| {
+                            Selection::caret(Pos {
+                                node: p.id,
+                                byte: p.rich().map_or(0, Rich::len),
+                            })
+                        });
+                        let added = nodes.len();
+                        d.replace(a..b + 1, nodes, after, EditKind::Delete);
+                        log.push(format!(
+                            "replace {a}..={b} with {added} node(s){}",
+                            if with == 3 { " (partial)" } else { "" }
+                        ));
                     }
                 }
                 let out = d.markdown();
@@ -1526,4 +1598,236 @@ fn rich_doc_recheck2_3_definition_in_an_empty_paragraph_gap_splits_lists() {
     d.set_block(Some(BlockChange::Bullet));
     assert!(d.markdown().ends_with("\n- p\n"), "{:?}", d.markdown());
     assert_model_matches_file(&d);
+}
+
+// ---- WP3: `Document::replace` (block selections, ranges ending on embeds).
+
+fn paragraph(d: &mut Document, text: &str) -> Node {
+    Node {
+        id: d.new_id(),
+        path: Vec::new(),
+        kind: Kind::Text {
+            role: Role::Paragraph,
+            rich: Rich::plain(text),
+        },
+        raw: String::new(),
+        gap: String::new(),
+        dirty: true,
+        syntax: Syntax::default(),
+    }
+}
+
+fn opaque_index(d: &Document) -> usize {
+    d.nodes()
+        .iter()
+        .position(|n| !n.is_text())
+        .expect("an embed")
+}
+
+#[test]
+fn rich_doc_replace_removes_an_embed() {
+    let mut d = doc("before\n\n---\n\nafter\n");
+    let i = opaque_index(&d);
+    let after = d.nodes()[i + 1].id();
+    let c = d.replace(
+        i..i + 1,
+        Vec::new(),
+        Some(Selection::caret(Pos {
+            node: after,
+            byte: 0,
+        })),
+        EditKind::Delete,
+    );
+    assert_eq!(d.markdown(), "before\n\nafter\n");
+    assert_eq!(c.removed.len(), 1);
+    assert_eq!(d.selection().unwrap().head.node, after);
+    assert_model_matches_file(&d);
+    d.undo();
+    assert_eq!(d.markdown(), "before\n\n---\n\nafter\n");
+}
+
+#[test]
+fn rich_doc_replace_an_embed_with_a_paragraph() {
+    let mut d = doc("before\n\n```\ncode\n```\n\nafter\n");
+    let i = opaque_index(&d);
+    let p = paragraph(&mut d, "typed");
+    let id = p.id();
+    d.replace(
+        i..i + 1,
+        vec![p],
+        Some(Selection::caret(Pos { node: id, byte: 5 })),
+        EditKind::Typing,
+    );
+    assert_eq!(d.markdown(), "before\n\ntyped\n\nafter\n");
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_replace_between_lists_keeps_them_apart() {
+    // Removing the code block between two lists must not merge them into
+    // one list, and the model must equal a parse of what it writes.
+    for src in [
+        "- a\n- b\n\n```\ncode\n```\n\n- c\n",
+        "1. a\n2. b\n\n---\n\n1. c\n",
+        "> q\n\n---\n\n> r\n",
+    ] {
+        let mut d = doc(src);
+        let i = opaque_index(&d);
+        d.replace(i..i + 1, Vec::new(), None, EditKind::Delete);
+        assert_model_matches_file(&d);
+        let tops = d.top_level_blocks().len();
+        assert_eq!(
+            doc(&d.markdown()).top_level_blocks().len(),
+            tops,
+            "{src:?} → {:?}",
+            d.markdown()
+        );
+    }
+}
+
+#[test]
+fn rich_doc_replace_a_range_ending_on_an_embed() {
+    // Text from the middle of "before" to the rule (inclusive): the kept
+    // head of "before" stays, the rule goes.
+    let mut d = doc("before text\n\n---\n\nafter\n");
+    let i = opaque_index(&d);
+    let mut head = d.nodes()[0].clone();
+    if let Kind::Text { rich, .. } = &mut head.kind {
+        let _ = rich.split_off(6);
+    }
+    head.dirty = true;
+    let id = head.id();
+    d.replace(
+        0..i + 1,
+        vec![head],
+        Some(Selection::caret(Pos { node: id, byte: 6 })),
+        EditKind::Delete,
+    );
+    assert_eq!(d.markdown(), "before\n\nafter\n");
+    assert_model_matches_file(&d);
+}
+
+#[test]
+fn rich_doc_replace_everything_leaves_one_paragraph() {
+    let mut d = doc("```\ncode\n```\n");
+    let n = d.nodes().len();
+    d.replace(0..n, Vec::new(), None, EditKind::Delete);
+    assert_eq!(d.nodes().len(), 1);
+    assert!(d.nodes()[0].is_text());
+    assert_model_matches_file(&d);
+}
+
+// ---- WP4 review (reports/rmdv-wysiwyg/wp4-review.md), one test per item.
+
+fn marked(parts: &[(&str, MarkKind)]) -> Rich {
+    let mut rich = Rich::default();
+    for (s, kinds) in parts.iter().map(|(s, k)| (s, *k)) {
+        let mut m = Marks::default();
+        m.set(kinds, true);
+        rich.push(s, &m);
+    }
+    rich
+}
+
+fn plain_or(parts: &[(&str, Option<MarkKind>)]) -> Rich {
+    let mut rich = Rich::default();
+    for (s, k) in parts {
+        let mut m = Marks::default();
+        if let Some(k) = k {
+            m.set(*k, true);
+        }
+        rich.push(s, &m);
+    }
+    rich
+}
+
+/// The written node reads back as the model alone, and also after an HTML
+/// block whose ``` line stops the CJK emphasis rewrite for the rest of the
+/// file.
+fn assert_reads_back_in_both(rich: &Rich) {
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(&back, rich, "alone: {written:?}");
+    let after_html = doc(&format!("<div>\n```\n</div>\n\n{written}"));
+    let last = after_html.nodes().last().unwrap().rich().cloned();
+    assert_eq!(last.as_ref(), Some(rich), "after HTML: {written:?}");
+}
+
+#[test]
+fn rich_doc_wp4_review_1_cjk_bold_survives_where_the_rewrite_skips() {
+    let b = Some(MarkKind::Bold);
+    // An escaped backtick: the rewrite reads it as a code span opener.
+    assert_reads_back_in_both(&plain_or(&[("a`b ", None), ("（x）", b), ("後", None)]));
+    // A URL with a backtick. (A code span across a soft break is written
+    // on one line: the model keeps no break inside code.)
+    let mut bold = Marks::default();
+    bold.set(MarkKind::Bold, true);
+    let mut rich = Rich::default();
+    let link = Marks {
+        link: Some(Arc::from("http://x/`y")),
+        ..Marks::default()
+    };
+    rich.push("l", &link);
+    rich.push(" ", &Marks::default());
+    rich.push("（x）", &bold);
+    rich.push("後", &Marks::default());
+    assert_reads_back_in_both(&rich);
+    // Plain cases on both sides of the run.
+    for parts in [
+        [("前", None), ("（x）", b), ("後", None)],
+        [("（", None), ("(x)", b), ("）", None)],
+        [("(", None), ("（x）", b), (")", None)],
+    ] {
+        assert_reads_back_in_both(&plain_or(&parts));
+    }
+}
+
+#[test]
+fn rich_doc_wp4_review_2_references_only_when_needed() {
+    let both = {
+        let mut m = Marks::default();
+        m.set(MarkKind::Bold, true);
+        m.set(MarkKind::Italic, true);
+        m
+    };
+    for (a, b) in [("a", "b"), ("中", "文")] {
+        let mut rich = marked(&[(a, MarkKind::Bold)]);
+        rich.push(b, &both);
+        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+        let (back, count, written) = reparse(&node);
+        assert_eq!((count, &back), (1, &rich), "{written:?}");
+        assert!(!written.contains("&#"), "{written:?}");
+    }
+}
+
+#[test]
+fn rich_doc_wp4_review_3_flanking_fixes_have_no_limit() {
+    let parts: Vec<(&str, Option<MarkKind>)> = (0..33)
+        .flat_map(|_| [("x", None), ("(a)", Some(MarkKind::Bold)), ("y", None)])
+        .collect();
+    let rich = plain_or(&parts);
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(back, rich, "{written:?}");
+}
+
+#[test]
+fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
+    // `（*em*` inside an open `***`: after the CJK rewrite the `*` before
+    // `em` can close too, and closed the outer run.
+    let mut d = doc("text *em* and **b**\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 5);
+    d.insert_text("（");
+    caret(&mut d, id, 2);
+    d.insert_text(" ");
+    select(&mut d, (id, 3), (id, 18));
+    d.toggle_mark(MarkKind::Bold);
+    select(&mut d, (id, 3), (id, 5));
+    d.toggle_mark(MarkKind::Italic);
+    assert_model_matches_file(&d);
+    let rich = d.node(id).unwrap().rich().unwrap().clone();
+    assert_reads_back_in_both(&rich);
 }

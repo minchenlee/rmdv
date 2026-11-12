@@ -1,0 +1,1477 @@
+//! The WYSIWYG document in the app (MDV-051 M1 WP3, spec §4.2–§4.3, §6–§8).
+//!
+//! Behind `RMDV_WYSIWYG=1`. With the flag off nothing here runs: `Rich`
+//! stays empty and every hook returns at its first line.
+//!
+//! The app owns a [`Document`] and an [`edit::View`] for the open Markdown
+//! file. The surface reports [`edit::Action`]s; this module turns them into
+//! document transactions, then updates only what the change touched: the
+//! rows of the view and the `ast` entries of the touched top-level blocks.
+//! `source`, `block_lines`, the outline, search matches and the mind map
+//! are rebuilt [`SETTLE`] after the last edit, not per key.
+//!
+//! `ast` entries carry block ids made from the node id of the block's first
+//! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
+
+use super::*;
+use crate::doc::{
+    self, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos, Role,
+    Selection,
+};
+use crate::edit::{
+    self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
+    SurfaceStyle, Target, TextPos, TextRole, View,
+};
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Debounce of the derived views after the last edit (spec 4.3).
+pub(crate) const SETTLE: Duration = Duration::from_millis(150);
+/// Space below the top line the scroll spy looks at (as the reader's).
+const SPY_SLACK: f32 = 8.0;
+
+/// The environment flag (spec 9, D2). Tests set [`Rich::enabled`].
+fn flag_on() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var("RMDV_WYSIWYG").as_deref() == Ok("1")
+    }
+}
+
+static EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// WYSIWYG state of the app.
+pub(crate) struct Rich {
+    /// The flag. When false, `doc` is always `None`.
+    pub enabled: bool,
+    pub doc: Option<RichDoc>,
+    /// A parse ran during Zen and the document skipped it: the document
+    /// takes the source once Zen has ended, however it ended.
+    zen_stale: bool,
+    /// The reader's virtual window lags `ast`: the surface was shown when
+    /// it changed. Rebuilt once the reader shows again.
+    pub(super) virt_stale: bool,
+    /// Bumped per disk read for the conflict bar and per write of ours: a
+    /// read from before a write would offer text the file no longer has.
+    disk_reads: u64,
+}
+
+impl Default for Rich {
+    fn default() -> Self {
+        Self {
+            enabled: flag_on(),
+            doc: None,
+            zen_stale: false,
+            virt_stale: false,
+            disk_reads: 0,
+        }
+    }
+}
+
+/// The `ast` entries of one top-level block of the document.
+#[derive(Clone, Copy, Debug)]
+struct Group {
+    first: NodeId,
+    /// Index of the block's first node, and its node count.
+    start: usize,
+    nodes: usize,
+    /// How many `ast` entries the block gave.
+    entries: usize,
+}
+
+pub(crate) struct RichDoc {
+    pub path: PathBuf,
+    pub doc: Document,
+    pub view: View,
+    /// Mixed into block ids so two documents never share one.
+    epoch: u64,
+    /// Parallel to `doc.top_level_blocks()`.
+    groups: Vec<Group>,
+    /// Per `ast` entry: its byte offset from the start of its block.
+    rel: Vec<usize>,
+    /// Embedded row key → its `ast` entries (start, count).
+    embeds: HashMap<RowKey, (usize, usize)>,
+    /// Bumped per edit; a settle of an older edit does nothing.
+    generation: u64,
+    /// The derived views lag the document.
+    unsettled: bool,
+    /// The folds the rows reflect.
+    folded: HashSet<BlockId>,
+    /// Style the view was laid out with (Debug text; Typography has no Eq).
+    style_key: String,
+    /// The search state the highlights reflect.
+    hl_key: Option<(String, usize, usize, bool)>,
+    /// The file changed on disk while the document had unsaved edits: the
+    /// disk text, until "Keep mine" or "Load the version on disk" (D9).
+    pub disk: Option<String>,
+    /// Line starts of `App::source` as of the last parse or settle; a
+    /// settle updates only the part that changed.
+    lines: crate::ipc::lines::ByteToLine,
+    /// Length of the source `lines` describes; another length: rebuild.
+    lines_len: usize,
+}
+
+fn block_id(epoch: u64, node: NodeId, k: usize) -> BlockId {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (0x5749_5359u32, epoch, node.get(), k).hash(&mut h);
+    BlockId(h.finish())
+}
+
+fn written(doc: &Document, node: &doc::Node) -> String {
+    if node.dirty() {
+        doc.format().write_node(node)
+    } else {
+        node.raw().to_string()
+    }
+}
+
+/// The source of nodes `r` without the gap after the last one.
+fn block_text(doc: &Document, r: Range<usize>) -> String {
+    let nodes = &doc.nodes()[r];
+    let mut out = String::new();
+    for (k, n) in nodes.iter().enumerate() {
+        out.push_str(&written(doc, n));
+        if k + 1 < nodes.len() {
+            out.push_str(n.gap());
+        }
+    }
+    out
+}
+
+fn inline_style(m: &doc::Marks) -> InlineStyle {
+    InlineStyle {
+        bold: m.bold,
+        italic: m.italic,
+        strike: m.strike,
+        code: m.code,
+        link: m.link.clone(),
+    }
+}
+
+fn mark_kind(m: edit::Mark) -> MarkKind {
+    match m {
+        edit::Mark::Bold => MarkKind::Bold,
+        edit::Mark::Italic => MarkKind::Italic,
+        edit::Mark::Code => MarkKind::Code,
+        edit::Mark::Strike => MarkKind::Strike,
+    }
+}
+
+fn pos(p: TextPos) -> Pos {
+    Pos {
+        node: NodeId(p.key),
+        byte: p.byte,
+    }
+}
+
+fn text_pos(p: Pos) -> TextPos {
+    TextPos {
+        key: p.node.get(),
+        byte: p.byte,
+    }
+}
+
+fn item_key(n: &doc::Node) -> Option<u64> {
+    n.path().iter().rev().find_map(|c| match c {
+        Container::Item { key } => Some(*key),
+        _ => None,
+    })
+}
+
+impl RichDoc {
+    fn key_of(&self, i: usize) -> RowKey {
+        self.doc.nodes()[i].id().get()
+    }
+
+    /// Block index of node `i`.
+    fn group_of(&self, i: usize) -> usize {
+        self.groups
+            .partition_point(|g| g.start <= i)
+            .saturating_sub(1)
+    }
+
+    fn entry_start(&self, b: usize) -> usize {
+        self.groups[..b].iter().map(|g| g.entries).sum()
+    }
+
+    /// Block index and first `ast` entry of an `ast` index.
+    fn group_of_entry(&self, entry: usize) -> Option<usize> {
+        let mut at = 0;
+        for (b, g) in self.groups.iter().enumerate() {
+            if entry < at + g.entries {
+                return Some(b);
+            }
+            at += g.entries;
+        }
+        None
+    }
+
+    fn rebuild_embeds(&mut self) {
+        self.embeds.clear();
+        let mut at = 0;
+        for g in &self.groups {
+            let n = &self.doc.nodes()[g.start];
+            if !n.is_text() {
+                self.embeds.insert(n.id().get(), (at, g.entries));
+            }
+            at += g.entries;
+        }
+    }
+
+    /// Block indexes hidden by a folded heading, as the reader's
+    /// `virt::display_list` decides it.
+    fn hidden_blocks(&self, ast: &[(BlockId, Block)], folded: &HashSet<BlockId>) -> Vec<bool> {
+        let mut out = vec![false; self.groups.len()];
+        if folded.is_empty() {
+            return out;
+        }
+        let mut at = 0;
+        let mut fold_until: Option<u8> = None;
+        for (b, g) in self.groups.iter().enumerate() {
+            let head = (g.entries > 0).then(|| &ast[at]);
+            at += g.entries;
+            if let Some((id, Block::Heading { level, .. })) = head {
+                let lvl = *level;
+                if let Some(t) = fold_until {
+                    if lvl > t {
+                        out[b] = true;
+                        continue;
+                    }
+                    fold_until = None;
+                }
+                if folded.contains(id) {
+                    fold_until = Some(lvl);
+                }
+                continue;
+            }
+            out[b] = fold_until.is_some();
+        }
+        out
+    }
+
+    /// Visible node indexes.
+    fn visible(&self, ast: &[(BlockId, Block)], folded: &HashSet<BlockId>) -> Vec<usize> {
+        let hidden = self.hidden_blocks(ast, folded);
+        let mut out = Vec::with_capacity(self.doc.nodes().len());
+        for (b, g) in self.groups.iter().enumerate() {
+            if !hidden[b] {
+                out.extend(g.start..g.start + g.nodes);
+            }
+        }
+        out
+    }
+
+    /// The row of node `i`.
+    fn spec(&self, i: usize, ast: &[(BlockId, Block)]) -> RowSpec {
+        let nodes = self.doc.nodes();
+        let n = &nodes[i];
+        let key = n.id().get();
+        let prev = i.checked_sub(1).map(|k| &nodes[k]);
+        let outer = |x: &doc::Node| x.path().first().map(Container::key);
+        let first_of_block = n.path().is_empty() || prev.is_none_or(|p| outer(p) != outer(n));
+        let first_of_item =
+            item_key(n).is_some() && prev.is_none_or(|p| item_key(p) != item_key(n));
+        let lead = if first_of_block {
+            Lead::Block
+        } else if first_of_item {
+            Lead::Item
+        } else {
+            Lead::Inner
+        };
+        let levels: Vec<Level> = n
+            .path()
+            .iter()
+            .filter_map(|c| match c {
+                Container::Quote { .. } => Some(Level::Quote),
+                Container::Item { .. } => Some(Level::Item {
+                    marker: first_of_item.then_some(Marker::Bullet),
+                }),
+                Container::List { .. } => None,
+            })
+            .collect();
+        let content = match n.kind() {
+            Kind::Text { role, rich } => RowContent::Text {
+                role: match role {
+                    Role::Paragraph => TextRole::Paragraph,
+                    Role::Heading(l) => TextRole::Heading(*l),
+                },
+                text: rich.text().to_string(),
+                runs: rich
+                    .runs()
+                    .map(|(r, m)| (r.len(), inline_style(m)))
+                    .collect(),
+                breaks: rich.breaks().to_vec(),
+            },
+            Kind::Opaque => {
+                let plain = match self.embeds.get(&key) {
+                    Some(&(s, c)) if c > 0 => crate::plain_text::document(&ast[s..s + c]),
+                    _ => n.raw().trim_end().to_string(),
+                };
+                RowContent::Embed {
+                    plain: plain.trim_end().to_string(),
+                }
+            }
+        };
+        RowSpec {
+            key,
+            levels,
+            lead,
+            content,
+        }
+    }
+
+    /// Brings the view's rows to the visible nodes. Rows of nodes in
+    /// `touched` (and their neighbours, whose lead may change) are rebuilt
+    /// even when their key is unchanged.
+    fn sync_rows(
+        &mut self,
+        touched: Range<usize>,
+        ast: &[(BlockId, Block)],
+        folded: &HashSet<BlockId>,
+    ) {
+        let want = self.visible(ast, folded);
+        let have = self.view.keys();
+        let lo = touched.start.saturating_sub(1);
+        let hi = touched.end + 1;
+        let fresh = |i: usize| i < lo || i >= hi;
+        let min = want.len().min(have.len());
+        let mut p = 0;
+        while p < min && have[p] == self.key_of(want[p]) && fresh(want[p]) {
+            p += 1;
+        }
+        let mut s = 0;
+        while s < min - p
+            && have[have.len() - 1 - s] == self.key_of(want[want.len() - 1 - s])
+            && fresh(want[want.len() - 1 - s])
+        {
+            s += 1;
+        }
+        let specs: Vec<RowSpec> = want[p..want.len() - s]
+            .iter()
+            .map(|&i| self.spec(i, ast))
+            .collect();
+        if specs.is_empty() && p == have.len() - s {
+            return;
+        }
+        self.view.splice(p..have.len() - s, specs);
+        self.folded = folded.clone();
+    }
+
+    /// The view's caret and selection from the document's.
+    fn show_selection(&self) {
+        match self.doc.selection() {
+            None => self.view.set_caret(None),
+            Some(sel) if sel.is_collapsed() => self.view.set_caret(Some(text_pos(sel.head))),
+            Some(sel) => self
+                .view
+                .set_selection(text_pos(sel.anchor), text_pos(sel.head)),
+        }
+    }
+
+    /// The document's selection from the view's (after a caret move).
+    fn take_selection(&mut self) {
+        let sel = match self.view.target() {
+            Some(Target::Caret(p)) => Some(Selection::caret(pos(p))),
+            Some(Target::Range { start, end }) => Some(Selection {
+                anchor: pos(start),
+                head: pos(end),
+            }),
+            Some(Target::Block(_)) | None => None,
+        };
+        self.doc.set_selection(sel);
+    }
+}
+
+impl App {
+    /// The WYSIWYG surface is what the reader area shows.
+    pub(super) fn rich_shown(&self) -> bool {
+        self.rich.doc.as_ref().is_some_and(|rd| {
+            self.file.as_deref() == Some(rd.path.as_path()) && self.reader_shows_document()
+        })
+    }
+
+    /// A caret or block selection exists and no layer has the keys: the
+    /// surface owns the keyboard.
+    pub(super) fn rich_editing(&self) -> bool {
+        self.rich_shown()
+            && !self.key_context_base().layer_owns_keys()
+            && self.rich.doc.as_ref().is_some_and(|rd| rd.view.editing())
+    }
+
+    pub(super) fn rich_reading(&self) -> bool {
+        self.rich_shown() && self.rich.doc.as_ref().is_some_and(|rd| !rd.view.editing())
+    }
+
+    fn rich_style(&self) -> SurfaceStyle {
+        SurfaceStyle::of(&self.palette, &self.typography)
+    }
+
+    fn rich_column(&self) -> Padding {
+        Padding {
+            top: self.body_top_pad(),
+            right: 32.0,
+            bottom: BODY_BOTTOM_PAD,
+            left: 32.0,
+        }
+    }
+
+    /// Called by `load_ast_from_source` after a whole-document parse of a
+    /// Markdown file, with the parser's block offsets. Makes or reloads the
+    /// document, keys `ast` by node ids, and fixes `block_lines` and the
+    /// outline for frontmatter (spec 4.3).
+    pub(super) fn rich_after_parse(&mut self, offsets: &[u32]) {
+        if !self.rich.enabled {
+            return;
+        }
+        // Zen edits the source; the document takes it when Zen ends.
+        if self.editor.is_some() {
+            self.rich.zen_stale = true;
+            return;
+        }
+        self.rich.zen_stale = false;
+        let Some(path) = self.file.clone().filter(|_| {
+            !is_tex_path(self.file.as_deref())
+                && !is_pdf_path(self.file.as_deref())
+                && !self.is_data_doc
+        }) else {
+            self.rich.doc = None;
+            return;
+        };
+        let style = self.rich_style();
+        let style_key = format!("{style:?}");
+        let same = self.rich.doc.as_ref().is_some_and(|rd| rd.path == path);
+        let mut fresh_rows = true;
+        if same {
+            let rd = self.rich.doc.as_mut().unwrap();
+            if rd.doc.markdown() != self.source {
+                // Watcher reload, Zen exit, "Load the version on disk":
+                // matched nodes keep their ids; the history starts over.
+                rd.doc.reload(&self.source);
+                rd.disk = None;
+            } else {
+                fresh_rows = false;
+            }
+        } else {
+            let doc = Document::parse(&self.source, Arc::new(Markdown));
+            let view = View::new(Vec::new(), style)
+                .with_column(self.reading_max_width(), self.rich_column());
+            self.rich.doc = Some(RichDoc {
+                path,
+                doc,
+                view,
+                epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
+                groups: Vec::new(),
+                rel: Vec::new(),
+                embeds: HashMap::new(),
+                generation: 0,
+                unsettled: false,
+                folded: HashSet::new(),
+                style_key,
+                hl_key: None,
+                disk: None,
+                lines: Default::default(),
+                lines_len: usize::MAX,
+            });
+        }
+        let rd = self.rich.doc.as_mut().unwrap();
+        // Align the reader's parse with the document's blocks by offset.
+        let fm = self.source.len() - parser::strip_frontmatter(&self.source).len();
+        let node_offsets = rd.doc.offsets();
+        let blocks = rd.doc.top_level_blocks();
+        let starts: Vec<usize> = blocks.iter().map(|r| node_offsets[r.start]).collect();
+        let mut counts = vec![0usize; blocks.len()];
+        let mut rel = Vec::with_capacity(offsets.len());
+        let mut abs = Vec::with_capacity(offsets.len());
+        for (k, &o) in offsets.iter().enumerate() {
+            let at = fm + o as usize;
+            let b = starts.partition_point(|&s| s <= at).saturating_sub(1);
+            counts[b] += 1;
+            rel.push(at.saturating_sub(starts[b]));
+            abs.push(at as u32);
+            let _ = k;
+        }
+        let mut k = 0;
+        for (b, r) in blocks.iter().enumerate() {
+            let first = rd.doc.nodes()[r.start].id();
+            for j in 0..counts[b] {
+                self.ast[k].0 = block_id(rd.epoch, first, j);
+                k += 1;
+            }
+        }
+        rd.groups = blocks
+            .iter()
+            .zip(&counts)
+            .map(|(r, &entries)| Group {
+                first: rd.doc.nodes()[r.start].id(),
+                start: r.start,
+                nodes: r.len(),
+                entries,
+            })
+            .collect();
+        rd.rel = rel;
+        rd.rebuild_embeds();
+        rd.unsettled = false;
+        // Lines and outline from absolute offsets: right with frontmatter.
+        let table = crate::ipc::lines::build_byte_to_line(&self.source);
+        self.block_lines = abs
+            .iter()
+            .map(|&b| table.line_for_byte(b as usize))
+            .collect();
+        self.outline_sections =
+            crate::ipc::sections::list_sections_from_ast(&self.ast, &abs, &table);
+        rd.lines = table;
+        rd.lines_len = self.source.len();
+        let n = rd.view.row_count();
+        if fresh_rows || n == 0 {
+            let want = rd.visible(&self.ast, &self.folded);
+            let specs: Vec<RowSpec> = want.iter().map(|&i| rd.spec(i, &self.ast)).collect();
+            rd.view.splice(0..n, specs);
+            rd.folded = self.folded.clone();
+            rd.show_selection();
+        }
+        rd.hl_key = None;
+    }
+
+    /// The reader area while the surface is shown.
+    pub(super) fn rich_body(
+        &self,
+        hl: &Highlight,
+        recently_scrolled: bool,
+    ) -> Option<Element<'_, Message>> {
+        if !self.rich_shown() {
+            return None;
+        }
+        let rd = self.rich.doc.as_ref()?;
+        rd.view
+            .set_column(self.reading_max_width(), self.rich_column());
+        let pal = self.palette;
+        let mut surface = edit::Surface::new(&rd.view, Message::Rich)
+            .scroll_bar_at_rest_hidden(recently_scrolled);
+        for key in rd.view.band() {
+            let Some(&(start, count)) = rd.embeds.get(&key) else {
+                surface = surface.embed(key, Space::new().height(0));
+                continue;
+            };
+            let slice = &self.ast[start..start + count];
+            let local = Highlight {
+                query: hl.query.clone(),
+                current_block: hl
+                    .current_block
+                    .filter(|b| (start..start + count).contains(b))
+                    .map(|b| b - start),
+                current_in_block: hl.current_in_block,
+            };
+            let el = crate::render::render(
+                slice,
+                &pal,
+                &self.typography,
+                &local,
+                None,
+                &self.image_cache,
+                self.file.as_deref(),
+                &self.folded,
+                None,
+                &self.diagram_cache,
+                self.diagram_theme_id,
+                true,
+                (0, 0),
+                recently_scrolled,
+                crate::render::ReadingWidth::Fill,
+                self.copy_flash.map(|(_, key)| key),
+            );
+            surface = surface.embed(key, el);
+        }
+        let surface: Element<'_, Message> = container(surface)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        if rd.disk.is_none() {
+            return Some(surface);
+        }
+        let bar = container(
+            irow![
+                text("This file changed on disk. You have unsaved edits.")
+                    .size(13)
+                    .color(pal.fg),
+                Space::new().width(Length::Fill),
+                primary_button("Keep mine", pal).on_press(Message::RichKeepMine),
+                primary_button("Load the version on disk", pal).on_press(Message::RichLoadDisk),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(Padding::from([8, 16]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.selection.into()),
+            ..Default::default()
+        });
+        Some(iced::widget::column![bar, surface].into())
+    }
+
+    /// Messages the WYSIWYG document handles. `None`: not handled here.
+    pub(super) fn rich_dispatch(&mut self, msg: &Message) -> Option<Task<Message>> {
+        match msg {
+            Message::Rich(action) => Some(self.rich_action(action.clone())),
+            Message::RichSettle(generation) => {
+                if self
+                    .rich
+                    .doc
+                    .as_ref()
+                    .is_some_and(|rd| rd.unsettled && rd.generation == *generation)
+                {
+                    self.rich_settle();
+                }
+                Some(Task::none())
+            }
+            Message::RichEnter => Some(self.rich_enter()),
+            Message::RichKeepMine => {
+                if let Some(rd) = self.rich.doc.as_mut() {
+                    rd.disk = None;
+                }
+                Some(Task::none())
+            }
+            Message::RichLoadDisk => {
+                let text = self.rich.doc.as_mut().and_then(|rd| rd.disk.take())?;
+                let path = self.file.clone()?;
+                self.dirty = false;
+                Some(self.apply_loaded_file(path, text))
+            }
+            Message::RichDiskLoaded(Ok((path, text))) => {
+                let Some(rd) = self.rich.doc.as_mut() else {
+                    return Some(Task::none());
+                };
+                // Our own write, or the text we hold: nothing to decide.
+                if self.file.as_ref() != Some(path)
+                    || *text == self.saved_source
+                    || *text == rd.doc.markdown()
+                {
+                    return Some(Task::none());
+                }
+                if !self.dirty {
+                    return Some(self.apply_loaded_file(path.clone(), text.clone()));
+                }
+                rd.disk = Some(text.clone());
+                Some(Task::none())
+            }
+            Message::RichDiskLoaded(Err(_)) => Some(Task::none()),
+            Message::RichDiskRead(read, result) => {
+                // A write of ours or a newer read came after: stale.
+                if *read != self.rich.disk_reads {
+                    return Some(Task::none());
+                }
+                Some(self.update(Message::RichDiskLoaded(result.clone())))
+            }
+            Message::ScrollBy(dy) if self.rich_shown() => {
+                let dy = *dy;
+                Some(self.rich_scroll(|v| v.scroll() + dy))
+            }
+            Message::ScrollToTop if self.rich_shown() => Some(self.rich_scroll(|_| 0.0)),
+            Message::ScrollToBottom if self.rich_shown() => Some(self.rich_scroll(|_| f32::MAX)),
+            _ => None,
+        }
+    }
+
+    fn rich_scroll(&mut self, to: impl Fn(&View) -> f32) -> Task<Message> {
+        if let Some(rd) = self.rich.doc.as_ref() {
+            let y = to(&rd.view);
+            rd.view.scroll_to(y);
+        }
+        self.last_scroll_at = Some(std::time::Instant::now());
+        self.update_outline_spy(false)
+    }
+
+    /// An external change while the document has unsaved edits: read the
+    /// file and offer the bar (D9) instead of ignoring it.
+    pub(super) fn rich_external_change(&mut self, path: &Path) -> Option<Task<Message>> {
+        // Zen, or another view: the bar is not on screen, so the usual
+        // path tells the user.
+        if !self.rich_shown() {
+            return None;
+        }
+        let rd = self.rich.doc.as_ref()?;
+        let canonical = canonicalize_existing_path(path.to_path_buf());
+        if canonical != rd.path {
+            return None;
+        }
+        self.rich.disk_reads += 1;
+        let read = self.rich.disk_reads;
+        Some(Task::perform(load_file(canonical), move |result| {
+            Message::RichDiskRead(read, result)
+        }))
+    }
+
+    /// Enter in the reading state: the caret goes to the start of the first
+    /// text row on screen (spec 6.1).
+    fn rich_enter(&mut self) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let top = rd.view.scroll();
+        let Some(first) = rd.view.row_at(top) else {
+            return Task::none();
+        };
+        let Some(start) = rd.view.index_of(first) else {
+            return Task::none();
+        };
+        let n = rd.view.row_count();
+        let key = (start..n)
+            .chain(0..start)
+            .filter_map(|i| rd.view.spec(i))
+            .find(|s| s.is_text())
+            .map(|s| s.key);
+        if let Some(key) = key {
+            rd.view.set_caret(Some(TextPos { key, byte: 0 }));
+            rd.take_selection();
+        }
+        Task::none()
+    }
+
+    /// One action from the surface.
+    fn rich_action(&mut self, action: Action) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let scrolls = matches!(
+            action,
+            Action::Scroll(_) | Action::ScrollTo(_) | Action::Move { .. } | Action::Press { .. }
+        );
+        // The scroll bar shows for a while, as the reader's does.
+        if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
+            self.last_scroll_at = Some(std::time::Instant::now());
+        }
+        let req = rd.view.apply(action);
+        let task = match req {
+            None => {
+                rd.take_selection();
+                Task::none()
+            }
+            Some(Request::OpenLink(url)) => {
+                self.rich_settle_now();
+                // A link opens as in the reader (D12); the caret stays out.
+                Task::done(Message::OpenLink(url.to_string()))
+            }
+            Some(Request::ToggleTask(_)) => Task::none(),
+            Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
+        };
+        if scrolls {
+            Task::batch([task, self.update_outline_spy(false)])
+        } else {
+            task
+        }
+    }
+
+    fn rich_edit(&mut self, edit: Edit, target: Target) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let change = match (&edit, &target) {
+            (Edit::Undo, _) => rd.doc.undo(),
+            (Edit::Redo, _) => rd.doc.redo(),
+            (_, Target::Block(key)) => block_edit(rd, *key, &edit),
+            (_, Target::Range { start, end }) => {
+                let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
+                if opaque(start) || opaque(end) {
+                    range_with_embeds(rd, *start, *end, &edit)
+                } else {
+                    rd.doc.set_selection(Some(Selection {
+                        anchor: pos(*start),
+                        head: pos(*end),
+                    }));
+                    text_edit(rd, &edit, None)
+                }
+            }
+            (_, Target::Caret(p)) => {
+                rd.doc.set_selection(Some(Selection::caret(pos(*p))));
+                text_edit(rd, &edit, Some(*p))
+            }
+        };
+        let Some(change) = change else {
+            rd.show_selection();
+            return Task::none();
+        };
+        self.rich_apply_change(change)
+    }
+
+    /// Updates the rows and `ast` entries a change touched, and schedules
+    /// the derived views.
+    fn rich_apply_change(&mut self, change: Change) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let blocks = rd.doc.top_level_blocks();
+        let touched = change.range.clone();
+        let same_shape = blocks.len() == rd.groups.len()
+            && blocks.iter().zip(&rd.groups).all(|(r, g)| {
+                r.start == g.start && r.len() == g.nodes && rd.doc.nodes()[r.start].id() == g.first
+            });
+        if same_shape {
+            let lo = rd.group_of(touched.start.min(rd.doc.nodes().len().saturating_sub(1)));
+            let hi = rd.group_of(touched.end.saturating_sub(1).max(touched.start));
+            let mut counts_changed = false;
+            for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
+                let at = rd.entry_start(b);
+                let old = rd.groups[b].entries;
+                let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
+                counts_changed |= entries.len() != old;
+                rd.groups[b].entries = entries.len();
+                self.ast.splice(at..at + old, entries);
+                rd.rel.splice(at..at + old, rels);
+            }
+            if counts_changed {
+                rd.rebuild_embeds();
+            }
+        } else {
+            // Structure changed: keep the entries of untouched blocks (by
+            // the id of their first node), derive the others.
+            let mut old: HashMap<NodeId, (Vec<(BlockId, Block)>, Vec<usize>)> = HashMap::new();
+            let mut ast = std::mem::take(&mut self.ast).into_iter();
+            let mut rels = std::mem::take(&mut rd.rel).into_iter();
+            for g in &rd.groups {
+                let e: Vec<_> = ast.by_ref().take(g.entries).collect();
+                let r: Vec<_> = rels.by_ref().take(g.entries).collect();
+                old.insert(g.first, (e, r));
+            }
+            let lo = touched.start.saturating_sub(1);
+            let hi = touched.end + 1;
+            rd.groups = blocks
+                .iter()
+                .map(|r| Group {
+                    first: rd.doc.nodes()[r.start].id(),
+                    start: r.start,
+                    nodes: r.len(),
+                    entries: 0,
+                })
+                .collect();
+            let mut new_ast = Vec::with_capacity(self.ast.capacity());
+            let mut new_rel = Vec::new();
+            for (b, r) in blocks.iter().enumerate() {
+                let hit = r.start < hi && r.end > lo;
+                let kept = (!hit).then(|| old.remove(&rd.groups[b].first)).flatten();
+                let (e, rl) = match kept {
+                    Some(x) => x,
+                    None => derive_block(rd, b, &mut self.hl_cache),
+                };
+                rd.groups[b].entries = e.len();
+                new_ast.extend(e);
+                new_rel.extend(rl);
+            }
+            self.ast = new_ast;
+            rd.rel = new_rel;
+            rd.rebuild_embeds();
+        }
+        rd.sync_rows(touched, &self.ast, &self.folded);
+        rd.show_selection();
+        rd.unsettled = true;
+        rd.generation += 1;
+        rd.hl_key = None;
+        let generation = rd.generation;
+        self.dirty = true;
+        self.bump_file_refresh_generation();
+        Task::perform(async { tokio::time::sleep(SETTLE).await }, move |_| {
+            Message::RichSettle(generation)
+        })
+    }
+
+    /// The derived views from the document: `source`, lines, outline,
+    /// search matches, the mind map, the dirty flag (spec 4.3).
+    pub(crate) fn rich_settle(&mut self) {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return;
+        };
+        rd.unsettled = false;
+        // Counts and line starts change only where the text did (gate 3:
+        // a key settles in under a millisecond in a 9,468-line file).
+        let new = rd.doc.markdown();
+        let old = std::mem::replace(&mut self.source, new);
+        let (start, old_end, new_end) = changed_span(&old, &self.source);
+        let (was, now) = (&old[start..old_end], &self.source[start..new_end]);
+        self.source_words = (self.source_words + now.split_whitespace().count())
+            .saturating_sub(was.split_whitespace().count());
+        self.source_chars =
+            (self.source_chars + now.chars().count()).saturating_sub(was.chars().count());
+        if rd.lines_len == old.len() {
+            rd.lines.splice(start, old_end, now);
+        } else {
+            rd.lines = crate::ipc::lines::build_byte_to_line(&self.source);
+        }
+        rd.lines_len = self.source.len();
+        drop(old);
+        let node_offsets = rd.doc.offsets();
+        let mut abs: Vec<u32> = Vec::with_capacity(self.ast.len());
+        let mut k = 0;
+        for g in &rd.groups {
+            let base = node_offsets[g.start];
+            for _ in 0..g.entries {
+                abs.push((base + rd.rel[k]) as u32);
+                k += 1;
+            }
+        }
+        let table = &rd.lines;
+        self.block_lines = abs
+            .iter()
+            .map(|&b| table.line_for_byte(b as usize))
+            .collect();
+        self.outline_sections =
+            crate::ipc::sections::list_sections_from_ast(&self.ast, &abs, table);
+        self.dirty = self.source != self.saved_source;
+        rd.hl_key = None;
+        self.invalidate_mindmap_layout();
+        self.rebuild_matches();
+        // The surface draws the document; the reader's window waits.
+        if self.rich_shown() {
+            self.rich.virt_stale = true;
+        } else {
+            self.rebuild_virt_here();
+        }
+    }
+
+    /// Settles now when an edit is still pending (save, Zen, a link).
+    pub(crate) fn rich_settle_now(&mut self) {
+        if self.rich.doc.as_ref().is_some_and(|rd| rd.unsettled) {
+            self.rich_settle();
+        }
+    }
+
+    /// After any successful write: the disk text the bar held is stale.
+    pub(super) fn rich_wrote(&mut self) {
+        self.rich.disk_reads += 1;
+        if let Some(rd) = self.rich.doc.as_mut() {
+            rd.disk = None;
+        }
+    }
+
+    /// After a successful write of `saved_source`.
+    pub(super) fn rich_saved(&mut self) {
+        if let Some(rd) = self.rich.doc.as_mut() {
+            if rd.doc.markdown() == self.saved_source {
+                rd.doc.mark_saved();
+            }
+            // Edits made while the write ran are still unsaved.
+            if rd.unsettled {
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The one sync point for every way out of Zen (Esc, ⌘M, IPC, a
+    /// mind-map jump): the document takes the source Zen edited.
+    pub(super) fn rich_sync_after_zen(&mut self) {
+        if self.rich.zen_stale && self.editor.is_none() {
+            self.reparse_source();
+        }
+    }
+
+    /// Runs after every update: folds, style, search highlights, and the
+    /// caret leaving with the surface.
+    pub(super) fn rich_after_update(&mut self) {
+        self.rich_sync_after_zen();
+        if self.rich.virt_stale && !self.rich_shown() {
+            self.rich.virt_stale = false;
+            self.rebuild_virt_here();
+        }
+        if self.rich.doc.is_none() {
+            return;
+        }
+        let shown = self.rich_shown();
+        let keys_taken = self.key_context_base().layer_owns_keys();
+        // A caret takes the digits: a pending ⌘K fold chord ends.
+        if shown && !keys_taken && self.rich.doc.as_ref().is_some_and(|rd| rd.view.editing()) {
+            self.fold_chord_pending = false;
+        }
+        let style = self.rich_style();
+        let style_key = format!("{style:?}");
+        let current = if self.search_pending {
+            None
+        } else {
+            self.matches.get(self.match_idx)
+        };
+        let hl_key = Some((
+            self.query.clone(),
+            self.match_idx,
+            self.matches.len(),
+            current.is_some(),
+        ));
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return;
+        };
+        // Not shown, or a layer took the keys: the caret goes,
+        // so no key is stranded on the surface (spec 6.1).
+        if !shown || keys_taken {
+            if rd.view.editing() {
+                rd.view.set_caret(None);
+                rd.doc.set_selection(None);
+            }
+            if !shown {
+                return;
+            }
+        }
+        if rd.style_key != style_key {
+            rd.style_key = style_key;
+            rd.view.set_style(style);
+        }
+        if rd.folded != self.folded {
+            rd.sync_rows(0..0, &self.ast, &self.folded);
+        }
+        if rd.hl_key != hl_key {
+            rd.hl_key = hl_key;
+            rd.view
+                .set_highlights(rich_highlights(rd, &self.ast, &self.query, current));
+        }
+    }
+
+    /// The `ast` index of the block at the top of the surface (scroll spy).
+    pub(super) fn rich_top_entry(&self) -> Option<usize> {
+        let rd = self.rich.doc.as_ref()?;
+        let key = rd.view.row_at(rd.view.scroll() + SPY_SLACK)?;
+        let i = rd.doc.index_of(NodeId(key))?;
+        let mut b = rd.group_of(i);
+        // A block without entries (an empty paragraph): the one before.
+        while rd.groups[b].entries == 0 {
+            b = b.checked_sub(1)?;
+        }
+        Some(rd.entry_start(b))
+    }
+
+    /// Scrolls so `ast` entry `entry` is centred (search, goto) or at the
+    /// top (outline).
+    pub(super) fn rich_reveal_entry(&mut self, entry: usize, center: bool) -> Task<Message> {
+        // A fold opened for the target must be in the rows first.
+        self.rich_after_update();
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let Some(b) = rd.group_of_entry(entry) else {
+            return Task::none();
+        };
+        let key = rd.key_of(rd.groups[b].start);
+        if let Some((top, h)) = rd.view.row_extent(key) {
+            let vh = rd.view.viewport_height();
+            let y = if center {
+                top + h * 0.5 - vh * 0.38
+            } else {
+                rd.view.scroll_to_row(key);
+                rd.view.scroll()
+            };
+            rd.view.scroll_to(y);
+        }
+        self.update_outline_spy(true)
+    }
+}
+
+/// The bytes where `old` and `new` differ, widened to whitespace (or the
+/// ends) so word counts over the span add up: (start, end in `old`, end in
+/// `new`). Text outside the span is the same in both.
+fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let n = a.len().min(b.len());
+    let mut p = 0;
+    while p + 64 <= n && a[p..p + 64] == b[p..p + 64] {
+        p += 64;
+    }
+    while p < n && a[p] == b[p] {
+        p += 1;
+    }
+    let room = n - p;
+    let mut s = 0;
+    while s + 64 <= room && a[a.len() - s - 64..a.len() - s] == b[b.len() - s - 64..b.len() - s] {
+        s += 64;
+    }
+    while s < room && a[a.len() - s - 1] == b[b.len() - s - 1] {
+        s += 1;
+    }
+    // Back to a character boundary, then to just after whitespace.
+    while !(old.is_char_boundary(p) && new.is_char_boundary(p)) {
+        p -= 1;
+    }
+    let start = old[..p]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let (mut oe, mut ne) = (old.len() - s, new.len() - s);
+    while !(old.is_char_boundary(oe) && new.is_char_boundary(ne)) {
+        oe += 1;
+        ne += 1;
+    }
+    let more = old[oe..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(old.len() - oe, |(i, _)| i);
+    (start, oe + more, ne + more)
+}
+
+/// Edits of text with a caret or a text-to-text range (the document's
+/// selection is set).
+fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Change> {
+    match edit {
+        Edit::Insert(s) => rd.doc.insert_text(s),
+        Edit::Paste(s) => paste(rd, s),
+        Edit::Enter => rd.doc.split(),
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            let Some(p) = caret else {
+                return rd.doc.delete(None);
+            };
+            if matches!(edit, Edit::Cut) {
+                return None;
+            }
+            let forward = matches!(edit, Edit::Delete);
+            match rd.view.grapheme_step(p, forward) {
+                Some(to) => rd.doc.delete(Some(pos(to))),
+                None if forward => rd.doc.join_forward(),
+                None => rd.doc.join_backward(),
+            }
+        }
+        Edit::ToggleMark(m) => rd.doc.toggle_mark(mark_kind(*m)),
+        Edit::Undo | Edit::Redo => None,
+    }
+}
+
+/// Plain text pasted line by line: a line end splits the node (M1; a
+/// Markdown paste is M2, spec 6.7).
+fn paste(rd: &mut RichDoc, text: &str) -> Option<Change> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut change: Option<Change> = None;
+    let join = |a: Option<Change>, b: Option<Change>| match (a, b) {
+        (Some(a), Some(b)) => Some(union(a, b)),
+        (a, b) => a.or(b),
+    };
+    for (k, line) in text.split('\n').enumerate() {
+        if k > 0 {
+            let c = rd.doc.split();
+            change = join(change, c);
+        }
+        if !line.is_empty() {
+            let c = rd.doc.insert_text(line);
+            change = join(change, c);
+        }
+    }
+    if change.is_none() && !text.is_empty() {
+        change = rd.doc.delete(None);
+    }
+    change
+}
+
+fn union(a: Change, b: Change) -> Change {
+    let mut removed = a.removed;
+    removed.extend(b.removed);
+    Change {
+        range: a.range.start.min(b.range.start)..a.range.end.max(b.range.end),
+        removed,
+        inserted: b.inserted,
+    }
+}
+
+fn empty_paragraph(rd: &mut RichDoc, text: &str) -> doc::Node {
+    let id = rd.doc.new_id();
+    doc::Node {
+        id,
+        path: Vec::new(),
+        kind: Kind::Text {
+            role: Role::Paragraph,
+            rich: doc::Rich::plain(text),
+        },
+        raw: String::new(),
+        gap: String::new(),
+        dirty: true,
+        syntax: doc::Syntax::default(),
+    }
+}
+
+/// An edit on an embedded row selected as a whole (spec 4.5): Backspace,
+/// Delete and Cut remove it; typing and paste replace it with a paragraph.
+fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
+    let i = rd.doc.index_of(NodeId(key))?;
+    let gap = rd.doc.nodes()[i].gap().to_string();
+    match edit {
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            // The caret goes to the end of the text before, else the start
+            // of the text after.
+            let nodes = rd.doc.nodes();
+            let before = nodes[..i].iter().rev().find(|n| n.is_text()).map(|n| Pos {
+                node: n.id(),
+                byte: n.rich().map_or(0, |r| r.len()),
+            });
+            let after = nodes[i + 1..].iter().find(|n| n.is_text()).map(|n| Pos {
+                node: n.id(),
+                byte: 0,
+            });
+            let caret = if matches!(edit, Edit::Delete) {
+                after.or(before)
+            } else {
+                before.or(after)
+            };
+            let kept: Vec<doc::Node> = if gap.trim().is_empty() {
+                Vec::new()
+            } else {
+                // Text the format keeps in the gap (definitions) stays.
+                let mut p = empty_paragraph(rd, "");
+                p.gap = gap;
+                vec![p]
+            };
+            let c = rd.doc.replace(
+                i..i + 1,
+                kept,
+                caret.map(Selection::caret),
+                EditKind::Delete,
+            );
+            if rd.doc.selection().is_none() {
+                // Nothing else was text: the paragraph `replace` added.
+                if let Some(n) = rd.doc.nodes().iter().find(|n| n.is_text()) {
+                    let id = n.id();
+                    rd.doc
+                        .set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
+                }
+            }
+            Some(c)
+        }
+        Edit::Insert(s) | Edit::Paste(s) => {
+            let first = s.replace("\r\n", "\n");
+            let (line, rest) = first.split_once('\n').unwrap_or((first.as_str(), ""));
+            let mut p = empty_paragraph(rd, line);
+            p.gap = gap;
+            let id = p.id;
+            let caret = Selection::caret(Pos {
+                node: id,
+                byte: line.len(),
+            });
+            let c = rd
+                .doc
+                .replace(i..i + 1, vec![p], Some(caret), EditKind::Typing);
+            if rest.is_empty() {
+                return Some(c);
+            }
+            let more = paste(rd, &format!("\n{rest}"));
+            Some(match more {
+                Some(m) => union(c, m),
+                None => c,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A range with an end on an embedded row (`Target::Range` may end on an
+/// embed, byte 0): the embeds and the selected text go; the text outside
+/// the selection stays in its nodes.
+fn range_with_embeds(
+    rd: &mut RichDoc,
+    start: TextPos,
+    end: TextPos,
+    edit: &Edit,
+) -> Option<Change> {
+    if !matches!(
+        edit,
+        Edit::Backspace | Edit::Delete | Edit::Cut | Edit::Insert(_) | Edit::Paste(_)
+    ) {
+        return None;
+    }
+    let ia = rd.doc.index_of(NodeId(start.key))?;
+    let ib = rd.doc.index_of(NodeId(end.key))?;
+    let (ia, ib, start, end) = if ia <= ib {
+        (ia, ib, start, end)
+    } else {
+        (ib, ia, end, start)
+    };
+    let nodes = rd.doc.nodes();
+    let mut keep: Vec<doc::Node> = Vec::new();
+    let mut caret: Option<Pos> = None;
+    let head = &nodes[ia];
+    if let Some(rich) = head.rich() {
+        let mut rich = rich.clone();
+        let at = start.byte.min(rich.len());
+        let _ = rich.split_off(at);
+        let mut n = head.clone();
+        n.kind = Kind::Text {
+            role: head.role().unwrap_or(Role::Paragraph),
+            rich,
+        };
+        n.dirty = true;
+        caret = Some(Pos {
+            node: n.id,
+            byte: at,
+        });
+        keep.push(n);
+    }
+    let tail = &nodes[ib];
+    if ib != ia {
+        if let Some(rich) = tail.rich() {
+            let mut rich = rich.clone();
+            let at = end.byte.min(rich.len());
+            let rest = rich.split_off(at);
+            let mut n = tail.clone();
+            n.kind = Kind::Text {
+                role: tail.role().unwrap_or(Role::Paragraph),
+                rich: rest,
+            };
+            n.dirty = true;
+            caret = caret.or(Some(Pos {
+                node: n.id,
+                byte: 0,
+            }));
+            keep.push(n);
+        }
+    }
+    // Text kept in the gaps of the removed nodes (definitions).
+    let kept_gap: String = nodes[ia..=ib]
+        .iter()
+        .filter(|n| !n.gap().trim().is_empty())
+        .map(|n| n.gap().to_string())
+        .collect();
+    if let Some(last) = keep.last_mut() {
+        if !kept_gap.is_empty() && last.gap.trim().is_empty() {
+            last.gap = kept_gap;
+        } else if last.gap.is_empty() {
+            last.gap = nodes[ib].gap().to_string();
+        }
+    }
+    let typed = match edit {
+        Edit::Insert(s) | Edit::Paste(s) => Some(s.clone()),
+        _ => None,
+    };
+    if keep.is_empty() {
+        let mut p = empty_paragraph(rd, "");
+        p.gap = rd.doc.nodes()[ib].gap().to_string();
+        caret = Some(Pos {
+            node: p.id,
+            byte: 0,
+        });
+        keep.push(p);
+    }
+    let c = rd.doc.replace(
+        ia..ib + 1,
+        keep,
+        caret.map(Selection::caret),
+        EditKind::Delete,
+    );
+    match typed {
+        Some(s) => {
+            let more = paste(rd, &s);
+            Some(match more {
+                Some(m) => union(c, m),
+                None => c,
+            })
+        }
+        None => Some(c),
+    }
+}
+
+/// `ast` entries and their offsets for block `b`, by a parse of its text.
+fn derive_block(
+    rd: &RichDoc,
+    b: usize,
+    hl: &mut crate::highlight::HlCache,
+) -> (Vec<(BlockId, Block)>, Vec<usize>) {
+    let g = rd.groups[b];
+    let text = block_text(&rd.doc, g.start..g.start + g.nodes);
+    // The block alone cannot see the document's link reference
+    // definitions, which live in node gaps. Parse them before it, where
+    // no open fence or HTML block of the block can take them, and keep
+    // only the block's own entries.
+    let defs: Vec<&str> = rd
+        .doc
+        .nodes()
+        .iter()
+        .map(|n| n.gap())
+        .filter(|gap| !gap.trim().is_empty())
+        .collect();
+    let (mut parsed, offsets): (Vec<_>, Vec<u32>) = if defs.is_empty() {
+        parser::parse(&text)
+    } else {
+        let head = format!("{}\n\n", defs.concat().trim());
+        let (parsed, offsets) = parser::parse(&format!("{head}{text}"));
+        let own = offsets.partition_point(|&o| (o as usize) < head.len());
+        (
+            parsed.into_iter().skip(own).collect(),
+            offsets[own..]
+                .iter()
+                .map(|&o| o - head.len() as u32)
+                .collect(),
+        )
+    };
+    for (_, block) in parsed.iter_mut() {
+        if let Block::CodeBlock {
+            lang: Some(l),
+            code,
+            spans,
+        } = block
+        {
+            if spans.is_empty() {
+                *spans = hl.highlight(l, code);
+            }
+        }
+    }
+    let first = rd.doc.nodes()[g.start].id();
+    let entries = parsed
+        .into_iter()
+        .enumerate()
+        .map(|(k, (_, block))| (block_id(rd.epoch, first, k), block))
+        .collect();
+    (entries, offsets.into_iter().map(|o| o as usize).collect())
+}
+
+/// Search highlights in text rows: every hit of `query`, the current one
+/// marked (spec 8). Embedded rows draw their own through the reader.
+fn rich_highlights(
+    rd: &RichDoc,
+    ast: &[(BlockId, Block)],
+    query: &str,
+    current: Option<crate::search::MatchPos>,
+) -> Vec<(RowKey, Range<usize>, bool)> {
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    let _ = ast;
+    let current_group = current.and_then(|m| rd.group_of_entry(m.block).map(|b| (b, m.in_block)));
+    for (b, g) in rd.groups.iter().enumerate() {
+        let mut nth = 0;
+        for n in &rd.doc.nodes()[g.start..g.start + g.nodes] {
+            let Some(rich) = n.rich() else {
+                continue;
+            };
+            for at in crate::search::find_all(rich.text(), query) {
+                let end = (at + query.len()).min(rich.len());
+                let mut end = end;
+                while !rich.text().is_char_boundary(end) {
+                    end -= 1;
+                }
+                let is_current = current_group == Some((b, nth));
+                out.push((n.id().get(), at..end, is_current));
+                nth += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+impl App {
+    /// The disk-read generation, for tests of stale reads.
+    pub(crate) fn rich_disk_read(&self) -> u64 {
+        self.rich.disk_reads
+    }
+
+    /// The edit generation, for tests of stale settle timers.
+    pub(crate) fn rich_generation(&self) -> u64 {
+        self.rich.doc.as_ref().map_or(0, |rd| rd.generation)
+    }
+
+    /// An app with the flag on and `source` open as `/tmp/rich-test.md`,
+    /// in the reading state.
+    pub(crate) fn rich_for_test(source: &str) -> App {
+        let mut app = App::default();
+        app.rich.enabled = true;
+        let _ = app.update(Message::FileLoaded(Ok((
+            PathBuf::from("/tmp/rich-test.md"),
+            source.to_string(),
+        ))));
+        app
+    }
+}

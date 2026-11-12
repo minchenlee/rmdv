@@ -68,6 +68,9 @@ pub enum RowContent {
         text: String,
         /// Run lengths in bytes; they sum to `text.len()`.
         runs: Vec<(usize, InlineStyle)>,
+        /// Byte indexes of spaces drawn as line breaks: the soft breaks of
+        /// the source, as the reader draws them (sorted).
+        breaks: Vec<usize>,
     },
     /// Drawn by a child widget the owner builds for the rows in
     /// [`super::View::band`]. `plain` is what a copy of the row writes.
@@ -95,7 +98,12 @@ impl RowSpec {
             key,
             levels: Vec::new(),
             lead: Lead::Block,
-            content: RowContent::Text { role, text, runs },
+            content: RowContent::Text {
+                role,
+                text,
+                runs,
+                breaks: Vec::new(),
+            },
         }
     }
 
@@ -118,6 +126,7 @@ impl RowSpec {
                 role,
                 text,
                 runs: out,
+                breaks: Vec::new(),
             },
         }
     }

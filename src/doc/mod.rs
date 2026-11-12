@@ -15,6 +15,8 @@ mod rich;
 mod transaction;
 
 #[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
 mod tests;
 
 pub use document::Document;

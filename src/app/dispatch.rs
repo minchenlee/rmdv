@@ -15,6 +15,7 @@ impl App {
         let outline_was_shown = self.outline_shown();
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
+        self.rich_after_update();
         // A menu closes when what is under it changes: an overlay, a view,
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
@@ -154,6 +155,9 @@ impl App {
             return Task::batch(tasks);
         }
         if let Some(task) = self.context_menu_message(&msg) {
+            return task;
+        }
+        if let Some(task) = self.rich_dispatch(&msg) {
             return task;
         }
         match msg {
@@ -2620,6 +2624,8 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // WYSIWYG edits still in the debounce belong in this write.
+                self.rich_settle_now();
                 // A write can race a refresh read even when the visible text
                 // is unchanged. Advance ownership before dispatching it so a
                 // pre-save read cannot be accepted after this save settles.
@@ -2653,6 +2659,9 @@ impl App {
                 saved_source,
             } => {
                 self.bump_file_refresh_generation();
+                // The file now holds a text of ours: a disk version the bar
+                // offered is gone (D9).
+                self.rich_wrote();
                 // An older write may finish after a newer save was queued. Only
                 // advance the persisted baseline when this is still the source
                 // shown by the app; otherwise the newer write owns the state.
@@ -2669,6 +2678,7 @@ impl App {
                         .map(|ed| ed.text())
                         .unwrap_or_else(|| self.source.clone());
                     self.dirty = current != self.saved_source;
+                    self.rich_saved();
                 }
                 let close = if close_waits {
                     self.close_after_save_settled()
@@ -3043,6 +3053,10 @@ impl App {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
                 if self.dirty {
+                    // WYSIWYG: offer the conflict bar instead (D9).
+                    if let Some(task) = self.rich_external_change(&p) {
+                        return task;
+                    }
                     return self.show_toast("External change ignored (unsaved edits)".into());
                 }
                 let p = canonicalize_existing_path(p);
@@ -3060,7 +3074,14 @@ impl App {
                 }
                 self.pending_watcher_reload = None;
                 if self.dirty {
-                    return self.show_toast("External change ignored (unsaved edits)".into());
+                    // Edits began while the file was read: the WYSIWYG
+                    // conflict bar decides, as for a later change (D9).
+                    return match result {
+                        Ok((path, source)) if path == request.path && self.rich_shown() => {
+                            self.update(Message::RichDiskLoaded(Ok((path, source))))
+                        }
+                        _ => self.show_toast("External change ignored (unsaved edits)".into()),
+                    };
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -4336,7 +4357,14 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Noop => Task::none(),
+            Message::Noop
+            | Message::Rich(_)
+            | Message::RichSettle(_)
+            | Message::RichEnter
+            | Message::RichKeepMine
+            | Message::RichLoadDisk
+            | Message::RichDiskLoaded(_)
+            | Message::RichDiskRead(..) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)

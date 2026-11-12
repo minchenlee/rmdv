@@ -1,0 +1,632 @@
+//! Gates 1–4 of the WYSIWYG spec (section 10) at the app layer. Every
+//! test name starts with `rich_gate`. The model-layer versions of gates 1
+//! and 2 live in `doc/gate_tests.rs`.
+//!
+//! Edits go through `App::update(Message::Rich(..))`, as the surface
+//! reports them. Set `RICH_GATE_SHOTS=<dir>` to write the gate 4
+//! screenshots (flag off, flag on, difference).
+
+use super::*;
+use crate::doc::NodeId;
+use crate::edit::{Action, Edit, Mark, Motion, TextPos};
+use iced::{mouse, Size};
+use iced_runtime::user_interface::{Cache, UserInterface};
+use std::path::Path;
+use std::time::Instant;
+
+fn fixtures() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "md") {
+                out.push(p);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&root.join("demo"), &mut out);
+    walk(&root.join("tests"), &mut out);
+    out.sort();
+    out
+}
+
+fn rd(app: &App) -> &rich::RichDoc {
+    app.rich.doc.as_ref().expect("a WYSIWYG document")
+}
+
+fn act(app: &mut App, action: Action) {
+    let _ = app.update(Message::Rich(action));
+}
+
+fn text_ids(app: &App) -> Vec<NodeId> {
+    rd(app)
+        .doc
+        .nodes()
+        .iter()
+        .filter(|n| n.is_text())
+        .map(|n| n.id())
+        .collect()
+}
+
+fn set_caret(app: &App, id: NodeId, byte: usize) {
+    rd(app).view.set_caret(Some(TextPos {
+        key: id.get(),
+        byte,
+    }));
+}
+
+fn select(app: &App, id: NodeId, a: usize, b: usize) {
+    let key = id.get();
+    rd(app)
+        .view
+        .set_selection(TextPos { key, byte: a }, TextPos { key, byte: b });
+}
+
+fn node_text(app: &App, id: NodeId) -> String {
+    rd(app)
+        .doc
+        .node(id)
+        .and_then(|n| n.rich())
+        .map(|r| r.text().to_string())
+        .unwrap_or_default()
+}
+
+/// Lines `a` and `b` differ in, as a range of `a`'s lines.
+fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
+    let la: Vec<&str> = a.split_inclusive('\n').collect();
+    let lb: Vec<&str> = b.split_inclusive('\n').collect();
+    let head = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
+    let tail = la
+        .iter()
+        .rev()
+        .zip(lb.iter().rev())
+        .take(la.len().min(lb.len()) - head)
+        .take_while(|(x, y)| x == y)
+        .count();
+    head..la.len() - tail
+}
+
+/// Lines of node `i` in `src`.
+fn node_lines(app: &App, src: &str, i: usize) -> std::ops::Range<usize> {
+    let d = &rd(app).doc;
+    let off = d.offsets();
+    let start = src[..off[i]].matches('\n').count();
+    let n = &d.nodes()[i];
+    let end = start + n.raw().trim_end_matches('\n').matches('\n').count() + 1;
+    start..end
+}
+
+// ---- gate 1: round trip ----
+
+/// Opens `src`, walks the caret with Right from the first text position
+/// to the end, selects all, leaves with Escape and saves.
+fn assert_app_round_trip(name: &str, src: &str) {
+    let mut app = App::rich_for_test(src);
+    assert_eq!(rd(&app).doc.markdown(), src, "{name}: open");
+    let ids = text_ids(&app);
+    let Some(&first) = ids.first() else {
+        return;
+    };
+    set_caret(&app, first, 0);
+    // Every grapheme boundary is one Right; the walk ends when the caret
+    // stops.
+    let mut steps = 0usize;
+    let mut last = rd(&app).view.caret();
+    loop {
+        act(
+            &mut app,
+            Action::Move {
+                motion: Motion::Right,
+                select: false,
+            },
+        );
+        let now = rd(&app).view.caret();
+        if now == last {
+            break;
+        }
+        last = now;
+        steps += 1;
+        assert!(steps <= src.len() + ids.len() + 1, "{name}: caret loops");
+    }
+    let end = ids.last().unwrap();
+    assert_eq!(
+        last.map(|p| p.key),
+        Some(end.get()),
+        "{name}: the walk stopped before the last text row"
+    );
+    act(&mut app, Action::SelectAll);
+    act(&mut app, Action::Escape);
+    app.rich_settle_now();
+    assert!(!app.dirty, "{name}: dirty after the caret walk");
+    let _ = app.update(Message::SaveFile);
+    assert_eq!(app.source, src, "{name}: saved bytes");
+    assert_eq!(rd(&app).doc.markdown(), src, "{name}: model bytes");
+}
+
+#[test]
+fn rich_gate1_app_round_trip_fixtures_with_caret_walk() {
+    let files = fixtures();
+    assert!(files.len() >= 20, "found only {} fixtures", files.len());
+    for path in files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_app_round_trip(&path.display().to_string(), &src);
+    }
+}
+
+#[test]
+fn rich_gate1_app_round_trip_extra_cases_with_caret_walk() {
+    for (name, src) in [
+        (
+            "frontmatter",
+            "---\ntitle: t\ntags: [a, b]\n---\n# Title\n\nBody.\n",
+        ),
+        ("no final newline", "# Title\n\nlast line"),
+        (
+            "crlf",
+            "# Title\r\n\r\nPara one\r\nline two\r\n\r\n- a\r\n- b\r\n",
+        ),
+        (
+            "tabs",
+            "-\titem\n-\tother\n\n\tindented code\n\npara\twith tab\n",
+        ),
+        ("setext", "Title\n=====\n\nSub\n---\n\nText\n"),
+        ("nested list", "- a\n  - b\n    - c\n- d\n"),
+        ("loose list", "- a\n\n- b\n\n- c\n"),
+    ] {
+        assert_app_round_trip(name, src);
+    }
+}
+
+// ---- gate 2: edit locality ----
+
+type AppEdit = fn(&mut App, NodeId) -> bool;
+
+/// The table of edits for gate 2, as surface actions. Each returns false
+/// when it does not apply to the node.
+fn edit_table() -> Vec<(&'static str, AppEdit)> {
+    fn mid(app: &App, id: NodeId) -> usize {
+        let t = node_text(app, id);
+        (0..=t.len() / 2)
+            .rev()
+            .find(|&b| t.is_char_boundary(b))
+            .unwrap()
+    }
+    vec![
+        ("type at start", |app, id| {
+            set_caret(app, id, 0);
+            act(app, Action::Edit(Edit::Insert("X".into())));
+            true
+        }),
+        ("type in the middle", |app, id| {
+            let at = mid(app, id);
+            set_caret(app, id, at);
+            act(app, Action::Edit(Edit::Insert("X".into())));
+            true
+        }),
+        ("type at end", |app, id| {
+            let at = node_text(app, id).len();
+            set_caret(app, id, at);
+            act(app, Action::Edit(Edit::Insert("!".into())));
+            true
+        }),
+        ("backspace in the middle", |app, id| {
+            // Keep the node non-empty: emptying it is a structural edit.
+            if node_text(app, id).chars().count() < 2 {
+                return false;
+            }
+            let at = mid(app, id).max(1);
+            let at = if node_text(app, id).is_char_boundary(at) {
+                at
+            } else {
+                return false;
+            };
+            set_caret(app, id, at);
+            act(app, Action::Edit(Edit::Backspace));
+            true
+        }),
+        ("bold the first half", |app, id| {
+            let at = mid(app, id);
+            if at == 0 {
+                return false;
+            }
+            select(app, id, 0, at);
+            act(app, Action::Edit(Edit::ToggleMark(Mark::Bold)));
+            true
+        }),
+        ("italic the whole node", |app, id| {
+            let at = node_text(app, id).len();
+            if at == 0 {
+                return false;
+            }
+            select(app, id, 0, at);
+            act(app, Action::Edit(Edit::ToggleMark(Mark::Italic)));
+            true
+        }),
+    ]
+}
+
+#[test]
+fn rich_gate2_app_edit_locality_on_every_fixture_node() {
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for path in fixtures() {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let base = App::rich_for_test(&src);
+        let n = rd(&base).doc.nodes().len();
+        for (name, edit) in edit_table() {
+            for i in 0..n {
+                if !rd(&base).doc.nodes()[i].is_text() {
+                    continue;
+                }
+                let mut app = App::rich_for_test(&src);
+                let id = rd(&app).doc.nodes()[i].id();
+                if !edit(&mut app, id) {
+                    continue;
+                }
+                app.rich_settle_now();
+                checked += 1;
+                let _ = app.update(Message::SaveFile);
+                let out = app.source.clone();
+                if out == src {
+                    failures.push(format!("{} node {i} {name}: no change", path.display()));
+                    continue;
+                }
+                let lines = node_lines(&base, &src, i);
+                let changed = changed_lines(&src, &out);
+                if changed.start < lines.start || changed.end > lines.end {
+                    failures.push(format!(
+                        "{} node {i} {name}: changed lines {changed:?}, node lines {lines:?}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} edits");
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} edits:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+// ---- gate 3: keystroke cost ----
+
+/// The 9,468-line document of `edit/tests.rs` (`big_doc(4000)`).
+fn big_doc(paragraphs: usize) -> String {
+    let mut s = String::new();
+    for i in 0..paragraphs {
+        if i % 20 == 0 {
+            s.push_str(&format!("## Section {}\n\n", i / 20));
+        }
+        if i % 15 == 7 {
+            s.push_str("```rust\nfn hello() { println!(\"hi\"); }\n```\n\n");
+        }
+        s.push_str(&format!(
+            "Paragraph {i} with **bold** and *italic* and a [link](https://example.com), \
+long enough to wrap onto a second line in the reading column of the window.\n\n"
+        ));
+    }
+    s
+}
+
+fn median(mut v: Vec<f64>) -> (f64, f64) {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (v[v.len() / 2], v[v.len() - 1])
+}
+
+#[test]
+fn rich_gate3_app_keystroke_cost_in_the_9468_line_document() {
+    let src = big_doc(4000);
+    assert_eq!(src.lines().count(), 9468);
+    let t = Instant::now();
+    let mut app = App::rich_for_test(&src);
+    let open = t.elapsed().as_secs_f64() * 1e3;
+    // Lay the surface out once at a window size, as the first frame does.
+    let mut h = Shots::new();
+    let _ = h.shot(&app);
+    let ids = text_ids(&app);
+    let id = ids[ids.len() / 2];
+    set_caret(&app, id, 3);
+    let (mut action, mut settle) = (Vec::new(), Vec::new());
+    for _ in 0..300 {
+        let t = Instant::now();
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        action.push(t.elapsed().as_secs_f64() * 1e3);
+        // The debounced derived views (source, outline, line tables,
+        // search), run after every key: the worst case.
+        let t = Instant::now();
+        app.rich_settle();
+        settle.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    assert!(node_text(&app, id).contains(&"x".repeat(300)));
+    // The part of the settle that writes the whole file.
+    let write: Vec<f64> = (0..50)
+        .map(|_| {
+            let t = Instant::now();
+            std::hint::black_box(rd(&app).doc.markdown());
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    let (wm, _) = median(write);
+    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
+    let (am, ax) = median(action);
+    let (sm, sx) = median(settle);
+    let (bm, bx) = median(both);
+    eprintln!(
+        "rich_gate3: open {open:.1} ms; per key: rich_action median {am:.3} ms (max {ax:.2}), \
+rich_settle median {sm:.3} ms (max {sx:.2}; Document::markdown alone {wm:.3}), \
+both median {bm:.3} ms (max {bx:.2})"
+    );
+    assert!(am < 1.0, "rich_action median {am:.3} ms");
+    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+}
+
+// ---- gate 4: reader parity ----
+
+const SHOT: Size = Size::new(1280.0, 2400.0);
+
+struct Shots {
+    renderer: iced::Renderer,
+}
+
+impl Shots {
+    fn new() -> Self {
+        use iced::advanced::renderer::Headless;
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("headless tiny-skia renderer");
+        Self { renderer }
+    }
+
+    /// Two passes, so that measured heights and lazy content settle.
+    fn shot(&mut self, app: &App) -> Vec<u8> {
+        use iced::advanced::renderer::Headless;
+        let mut cache = Cache::default();
+        for _ in 0..4 {
+            let mut ui = UserInterface::build(app.view(), SHOT, cache, &mut self.renderer);
+            ui.draw(
+                &mut self.renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: app.palette.fg,
+                },
+                mouse::Cursor::Unavailable,
+            );
+            cache = ui.into_cache();
+        }
+        self.renderer.screenshot(
+            Size::new(SHOT.width as u32, SHOT.height as u32),
+            1.0,
+            app.palette.bg,
+        )
+    }
+}
+
+/// The reader with the flag off, `src` open at the test path.
+fn reader_app(src: &str) -> App {
+    let mut app = App::default();
+    assert!(!app.rich.enabled);
+    let _ = app.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-test.md"),
+        src.to_string(),
+    ))));
+    app
+}
+
+struct Diff {
+    /// Pixels whose largest channel difference is above 32.
+    pixels: usize,
+    /// Rows (of pixels) with at least one such pixel.
+    rows: usize,
+    /// First pixel row with such a pixel: where the layouts part.
+    first: Option<usize>,
+    /// Pixel rows with ink (text, rules) in one shot and none in the other:
+    /// a vertical shift. Glyph changes inside a line leave this at 0.
+    ink_rows: usize,
+    image: Vec<u8>,
+}
+
+fn diff(a: &[u8], b: &[u8]) -> Diff {
+    let w = SHOT.width as usize;
+    let mut image = a.to_vec();
+    let (mut pixels, mut rows, mut first, mut ink_rows) = (0, 0, None, 0);
+    let bg = [a[0], a[1], a[2]];
+    let ink = |row: &[u8]| {
+        // Right of the sidebar and left of the scroll bar.
+        (200..w - 24).any(|x| (0..3).any(|c| row[x * 4 + c].abs_diff(bg[c]) > 64))
+    };
+    for (y, (ra, rb)) in a.chunks(w * 4).zip(b.chunks(w * 4)).enumerate() {
+        let mut row_hit = false;
+        for x in 0..w {
+            let pa = &ra[x * 4..x * 4 + 4];
+            let pb = &rb[x * 4..x * 4 + 4];
+            let d = (0..3).map(|c| pa[c].abs_diff(pb[c])).max().unwrap();
+            let o = (y * w + x) * 4;
+            if d > 32 {
+                pixels += 1;
+                row_hit = true;
+                image[o..o + 4].copy_from_slice(&[255, 0, 0, 255]);
+            } else {
+                // Faded flag-off pixels as the background.
+                for c in 0..3 {
+                    image[o + c] = 255 - (255 - pa[c]) / 4;
+                }
+            }
+        }
+        rows += row_hit as usize;
+        ink_rows += (y >= 40 && ink(ra) != ink(rb)) as usize;
+        if row_hit && first.is_none() {
+            first = Some(y);
+        }
+    }
+    Diff {
+        pixels,
+        rows,
+        first,
+        ink_rows,
+        image,
+    }
+}
+
+fn save(name: &str, rgba: &[u8]) {
+    save_sized(name, rgba, SHOT.height as u32);
+}
+
+fn save_sized(name: &str, rgba: &[u8], height: u32) {
+    let Ok(dir) = std::env::var("RICH_GATE_SHOTS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let img =
+        image::RgbaImage::from_raw(SHOT.width as u32, height, rgba.to_vec()).expect("rgba size");
+    img.save(dir.join(format!("{name}.png")))
+        .expect("write png");
+}
+
+/// Flag off vs flag on without a caret, for `src`.
+fn parity(h: &mut Shots, name: &str, src: &str) -> Diff {
+    let mut off = reader_app(src);
+    let mut on = App::rich_for_test(src);
+    // As the window's first resize event does.
+    for app in [&mut off, &mut on] {
+        let _ = app.update(Message::WindowResized(iced::window::Id::unique(), SHOT));
+    }
+    assert!(on.rich_shown(), "{name}: the surface is shown");
+    assert!(rd(&on).view.caret().is_none(), "{name}: no caret");
+    let a = h.shot(&off);
+    let b = h.shot(&on);
+    let d = diff(&a, &b);
+    save(&format!("{name}-off"), &a);
+    save(&format!("{name}-on"), &b);
+    save(&format!("{name}-diff"), &d.image);
+    if let Some(y) = d.first {
+        // Both shots around the first difference, one above the other.
+        let w = SHOT.width as usize * 4;
+        let top = y.saturating_sub(60).min(SHOT.height as usize - 240);
+        let mut both = a[top * w..(top + 240) * w].to_vec();
+        both.extend(std::iter::repeat_n(255u8, 4 * w));
+        both.extend_from_slice(&b[top * w..(top + 240) * w]);
+        save_sized(&format!("{name}-first"), &both, 484);
+    }
+    d
+}
+
+/// Share of the shot's pixels that may differ (see decisions.md, gate 4).
+const PARITY_PIXELS: f64 = 1.0;
+/// Ink rows that may differ: less than one line of body text. A layout
+/// shift (a soft break, a block gap) moves hundreds of rows.
+const PARITY_INK_ROWS: usize = 24;
+
+#[test]
+fn rich_gate4_reader_parity_on_demo_documents() {
+    let mut h = Shots::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo");
+    let total = SHOT.width as f64 * SHOT.height as f64;
+    let mut report = Vec::new();
+    let (mut worst, mut worst_ink) = (0.0f64, 0usize);
+    for path in fixtures().into_iter().filter(|p| p.starts_with(&root)) {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let name = path
+            .strip_prefix(&root)
+            .unwrap()
+            .display()
+            .to_string()
+            .replace(['/', '.'], "_");
+        let d = parity(&mut h, &name, &src);
+        let share = d.pixels as f64 / total * 100.0;
+        worst = worst.max(share);
+        worst_ink = worst_ink.max(d.ink_rows);
+        report.push(format!(
+            "{name}: {} px ({share:.3}%), {} pixel rows, {} ink rows, first at y={:?}",
+            d.pixels, d.rows, d.ink_rows, d.first
+        ));
+    }
+    eprintln!("rich_gate4:\n{}", report.join("\n"));
+    assert!(
+        worst <= PARITY_PIXELS,
+        "worst {worst:.3}% > {PARITY_PIXELS}%:\n{}",
+        report.join("\n")
+    );
+    assert!(
+        worst_ink <= PARITY_INK_ROWS,
+        "worst {worst_ink} ink rows > {PARITY_INK_ROWS}:\n{}",
+        report.join("\n")
+    );
+}
+
+/// The italic difference alone: the surface draws FAKE_ITALIC, the reader
+/// draws upright text. Measured on one paragraph, italic and not.
+#[test]
+fn rich_gate4_italic_difference() {
+    let mut h = Shots::new();
+    let words = "The quick brown fox jumps over the lazy dog, again and again.";
+    let plain = parity(&mut h, "italic-plain", &format!("{words}\n"));
+    let italic = parity(&mut h, "italic-marked", &format!("*{words}*\n"));
+    let cjk = parity(&mut h, "italic-cjk", "*這是一段斜體的中文句子。*\n");
+    eprintln!(
+        "rich_gate4 italic: plain {} px, italic {} px, CJK italic {} px",
+        plain.pixels, italic.pixels, cjk.pixels
+    );
+}
+
+// ---- gate 4 findings, one cause each (see the WP4 report) ----
+
+/// A soft break in the source: the reader keeps the line break
+/// (`parser.rs`, SoftBreak → "\n"); the surface must too. It is a space in
+/// `Rich.text` with its index in `Rich.breaks` (spec D7).
+#[test]
+fn rich_gate4_soft_break_draws_a_line_break_as_in_the_reader() {
+    let mut h = Shots::new();
+    let d = parity(
+        &mut h,
+        "soft-break",
+        "Press the key to fold this document into a map.\nThe nesting becomes the tree.\n",
+    );
+    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
+}
+
+/// Smart punctuation: the reader shows `’` for `'` (pulldown-cmark
+/// ENABLE_SMART_PUNCTUATION); the surface shows the source character. M1
+/// keeps this as a known difference (decisions.md, gate 4). The test
+/// records it: the glyphs differ, the layout does not move. When the
+/// surface takes smart punctuation, this test fails and becomes a parity
+/// test.
+#[test]
+fn rich_gate4_smart_punctuation_is_a_known_difference() {
+    let mut h = Shots::new();
+    let d = parity(
+        &mut h,
+        "smart-punct",
+        "Everything rmdv's renderer supports.\n",
+    );
+    assert!(d.pixels > 0, "no difference left: make this a parity test");
+    assert!(
+        d.rows <= 24,
+        "more than one line differs: {} pixel rows",
+        d.rows
+    );
+}
+
+/// A long document: the reader's scroll bar is hidden until the pointer
+/// scrolls; the surface draws it from the start.
+#[test]
+fn rich_gate4_scroll_bar_hidden_at_rest_as_in_the_reader() {
+    let mut h = Shots::new();
+    let src: String = (0..200)
+        .map(|k| format!("Paragraph {k} with some words.\n\n"))
+        .collect();
+    let d = parity(&mut h, "scroll-bar", &src);
+    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
+}

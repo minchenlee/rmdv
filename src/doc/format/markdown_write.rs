@@ -183,6 +183,49 @@ fn atx_opener(node: &Node, level: u8) -> String {
 }
 
 pub(super) fn write_node(node: &Node) -> String {
+    // A letter in a word next to a run is written as a reference only when
+    // the file would read wrong without it (`inline`).
+    let mut skipped = false;
+    let out = write_node_with(node, false, &mut skipped);
+    if !skipped || reads_back(node, &out) {
+        return out;
+    }
+    write_node_with(node, true, &mut skipped)
+}
+
+/// `written` parses alone to one node with the text and style of `node`,
+/// and the CJK emphasis rewrite does not touch it (whether it runs depends
+/// on the rest of the file).
+fn reads_back(node: &Node, written: &str) -> bool {
+    if !crate::parser::preprocess_cjk_emphasis(written).1.is_empty() {
+        return false;
+    }
+    let parsed = super::markdown_parse::parse(written, &mut crate::doc::model::Ids::default());
+    let (Some(want), [back]) = (node.rich(), &parsed.nodes[..]) else {
+        return false;
+    };
+    let Some(got) = back.rich() else {
+        return false;
+    };
+    let styles = |r: &Rich| {
+        let mut out: Vec<(usize, Marks)> = Vec::new();
+        for (range, m) in r.runs() {
+            match out.last_mut() {
+                Some((end, last)) if last.same_style(m) => *end = range.end,
+                _ => out.push((range.end, m.clone())),
+            }
+        }
+        out.into_iter()
+            .map(|(end, m)| (end, m.bold, m.italic, m.strike, m.code, m.link))
+            .collect::<Vec<_>>()
+    };
+    back.role() == node.role()
+        && got.text() == want.text()
+        && got.breaks() == want.breaks()
+        && styles(got) == styles(want)
+}
+
+fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
     let (role, rich) = match &node.kind {
         Kind::Text { role, rich } => (*role, rich),
         Kind::Opaque => return node.raw.clone(),
@@ -208,7 +251,13 @@ pub(super) fn write_node(node: &Node) -> String {
         Role::Heading(level) if node.syntax.setext && level <= 2 && !item && !rich.is_empty() => {
             let line_break = format!("{eol}{cont}");
             out.push_str(&first);
-            out.push_str(&inline(rich, Some(&line_break), Context::Block));
+            out.push_str(&inline(
+                rich,
+                Some(&line_break),
+                Context::Block,
+                refs,
+                skipped,
+            ));
             let ch = if level == 1 { '=' } else { '-' };
             let under = &node.syntax.closer;
             let under = if !under.is_empty() && under.trim().chars().all(|c| c == ch) {
@@ -225,7 +274,7 @@ pub(super) fn write_node(node: &Node) -> String {
                 out.push_str(atx_opener(node, level).trim_end());
             } else {
                 out.push_str(&atx_opener(node, level));
-                out.push_str(&inline(rich, None, Context::Atx));
+                out.push_str(&inline(rich, None, Context::Atx, refs, skipped));
                 let closer = node.syntax.closer.trim();
                 if !closer.is_empty() && closer.chars().all(|c| c == '#') {
                     out.push_str(&node.syntax.closer);
@@ -246,7 +295,13 @@ pub(super) fn write_node(node: &Node) -> String {
                 out.push_str(&first);
             }
             let line_break = format!("{eol}{cont}");
-            out.push_str(&inline(rich, Some(&line_break), Context::Block));
+            out.push_str(&inline(
+                rich,
+                Some(&line_break),
+                Context::Block,
+                refs,
+                skipped,
+            ));
         }
     }
     if !node.syntax.no_eol {
@@ -444,13 +499,24 @@ fn written_breaks(rich: &Rich) -> Vec<usize> {
 }
 
 /// The Markdown of marked text. `line_break` is written at each kept soft
-/// break (with the continuation prefix); `None` writes a space.
-fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
+/// break (with the continuation prefix); `None` writes a space. `refs`
+/// writes the in-word references below; without it `skipped` is set where
+/// one was left out.
+fn inline(
+    rich: &Rich,
+    line_break: Option<&str>,
+    ctx: Context,
+    refs: bool,
+    skipped: &mut bool,
+) -> String {
     let text = rich.text();
     let breaks = &written_breaks(rich)[..];
     let mut out = String::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut line_start = true;
+    // Emphasis and strike delimiters written: (byte in `out`, length,
+    // closing).
+    let mut delims: Vec<(usize, usize, bool)> = Vec::new();
     let segs = segments(rich);
     for (s, (range, m)) in segs.iter().enumerate() {
         let (range, m) = (range.clone(), m);
@@ -468,9 +534,50 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
             .iter()
             .position(|t| !want.contains(t))
             .unwrap_or(stack.len());
+        let closed_here = stack.len() > keep;
         while stack.len() > keep {
-            close_into(&stack.pop().unwrap(), &mut out);
+            let tag = stack.pop().unwrap();
+            let at = out.len();
+            close_into(&tag, &mut out);
+            if !matches!(tag, Open::Link(_)) {
+                delims.push((at, out.len() - at, true));
+            }
         }
+        // Inside a word, a run with an outer `*` span still open can both
+        // open and close, and the rule of 3 may pair it wrongly; the
+        // letter on its outside becomes a reference, so the run only
+        // opens (or only closes). CJK punctuation next to a run counts as
+        // a letter: the CJK emphasis rewrite puts a letter-like marker
+        // between them.
+        let wordish = |c: &char| c.is_alphanumeric() || crate::parser::is_cjk_punct(*c);
+        let star_open = |stack: &[Open]| {
+            stack
+                .iter()
+                .any(|t| matches!(t, Open::Bold(Delim::Star) | Open::Italic(Delim::Star)))
+        };
+        let opens_here = want
+            .iter()
+            .any(|t| !stack.contains(t) && !matches!(t, Open::Link(_)));
+        let first_word = text[range.clone()]
+            .chars()
+            .next()
+            .is_some_and(|c| wordish(&c));
+        if opens_here && !closed_here && first_word && star_open(&stack) && !refs {
+            *skipped = true;
+        } else if opens_here && !closed_here && first_word && star_open(&stack) {
+            if let Some(c) = out.chars().next_back().filter(wordish) {
+                let at = out.len() - c.len_utf8();
+                out.replace_range(at.., &format!("&#{};", c as u32));
+            }
+        }
+        let encode_first = closed_here
+            && !opens_here
+            && first_word
+            && star_open(&stack)
+            && out
+                .chars()
+                .next_back()
+                .is_some_and(|c| matches!(c, '*' | '_' | '~'));
         for tag in want {
             if !stack.contains(&tag) {
                 // `!` right before `[` would make the link an image.
@@ -486,11 +593,15 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
                         out.insert(out.len() - 1, '\\');
                     }
                 }
+                if !matches!(tag, Open::Link(_)) {
+                    delims.push((out.len(), open_str(&tag).len(), false));
+                }
                 out.push_str(open_str(&tag));
                 stack.push(tag);
                 line_start = false;
             }
         }
+        let seg_start = out.len();
         if m.code {
             write_code(
                 &text[range.clone()],
@@ -511,10 +622,25 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
                 &mut out,
             );
         }
+        if encode_first && !m.code && !refs {
+            *skipped = true;
+        } else if encode_first && !m.code {
+            if let Some(c) = out[seg_start..].chars().next().filter(wordish) {
+                out.replace_range(
+                    seg_start..seg_start + c.len_utf8(),
+                    &format!("&#{};", c as u32),
+                );
+            }
+        }
     }
     while let Some(tag) = stack.pop() {
+        let at = out.len();
         close_into(&tag, &mut out);
+        if !matches!(tag, Open::Link(_)) {
+            delims.push((at, out.len() - at, true));
+        }
     }
+    fix_flanking(&mut out, &mut delims);
     if ctx == Context::Atx {
         // A trailing run of `#` would be read as the closing sequence.
         let trimmed = out.trim_end_matches('#');
@@ -524,6 +650,82 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
         }
     }
     out
+}
+
+/// A delimiter run opens only when left-flanking and closes only when
+/// right-flanking (CommonMark 6.2). With punctuation on its inside and a
+/// letter on its outside it is neither; a space right inside an opener
+/// stops it too. The character next to it on the outside is then written as
+/// a numeric character reference: `&` and `;` are ASCII punctuation, and the
+/// reference parses back to the same character. Runs that touch are one run.
+///
+/// The reader and the model parse after the CJK emphasis rewrite
+/// (`parser::preprocess_cjk_emphasis`): it puts a non-punctuation marker
+/// between a `*` run and CJK punctuation next to it. Whether it does depends
+/// on more than this text (a backslash-escaped backtick reads to it as code,
+/// a ``` line of an earlier HTML block as a fence), so each run must flank
+/// correctly both with the marker and without it.
+///
+/// Each fix puts `&` or `;` on one side of one run, and a side with ASCII
+/// punctuation is never fixed again: the loop ends.
+fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
+    let ws = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let left = |prev: Option<char>, next: Option<char>| {
+        !ws(next) && (!punct(next) || ws(prev) || punct(prev))
+    };
+    let right = |prev: Option<char>, next: Option<char>| {
+        !ws(prev) && (!punct(prev) || ws(next) || punct(next))
+    };
+    loop {
+        delims.sort_unstable();
+        // Merge runs of one character that touch.
+        let mut runs: Vec<(usize, usize, bool, bool)> = Vec::new();
+        for &(at, len, closing) in delims.iter() {
+            let ch = out.as_bytes()[at];
+            match runs.last_mut() {
+                Some(r) if r.0 + r.1 == at && out.as_bytes()[r.0] == ch => {
+                    r.1 += len;
+                    r.2 |= closing;
+                    r.3 |= !closing;
+                }
+                _ => runs.push((at, len, closing, !closing)),
+            }
+        }
+        let mut fix: Option<usize> = None;
+        for &(at, len, closes, opens) in &runs {
+            let star = out.as_bytes()[at] == b'*';
+            let marked = |c: Option<char>| match c {
+                Some(c) if star && crate::parser::is_cjk_punct(c) => Some('a'),
+                c => c,
+            };
+            let prev = out[..at].chars().next_back();
+            let next = out[at + len..].chars().next();
+            let reads = [(prev, next), (marked(prev), marked(next))];
+            if closes && reads.iter().any(|&(p, n)| !right(p, n)) && !ws(prev) && !ws(next) {
+                fix = Some(at + len);
+            } else if opens && reads.iter().any(|&(p, n)| !left(p, n)) && !ws(next) && !ws(prev) {
+                fix = Some(at - prev.unwrap().len_utf8());
+            } else if opens && next == Some(' ') {
+                fix = Some(at + len);
+            }
+            if fix.is_some() {
+                break;
+            }
+        }
+        let Some(i) = fix else {
+            return;
+        };
+        let c = out[i..].chars().next().unwrap();
+        let entity = format!("&#{};", c as u32);
+        out.replace_range(i..i + c.len_utf8(), &entity);
+        let grow = entity.len() - c.len_utf8();
+        for d in delims.iter_mut() {
+            if d.0 > i {
+                d.0 += grow;
+            }
+        }
+    }
 }
 
 fn write_code(s: &str, base: usize, breaks: &[usize], line_break: Option<&str>, out: &mut String) {

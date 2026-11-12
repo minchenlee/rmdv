@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{Event as Md, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::Parsed;
 use crate::doc::model::{Container, Ids, Kind, Node, Role, Syntax};
@@ -73,8 +73,17 @@ type Ev<'a> = (Md<'a>, Range<usize>);
 pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
     let fm = frontmatter_len(source);
     let body = &source[fm..];
-    let events: Vec<Ev<'_>> = Parser::new_ext(body, options())
+    // The reader's CJK emphasis rewrite (`parser.rs`, issue #6), so the
+    // model reads `**粗體（括號）**後面` as bold as the reader does. Ranges
+    // map back to `body`; the marker never reaches the model's text.
+    let (cooked, inserts, marker) = crate::parser::preprocess_cjk_emphasis(body);
+    let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
+    let events: Vec<Ev<'_>> = Parser::new_ext(&cooked, options())
         .into_offset_iter()
+        .map(|(ev, r)| match marker {
+            Some(m) => (unmark(ev, m), back(r.start)..back(r.end)),
+            None => (ev, r),
+        })
         .collect();
 
     let mut seeds: Vec<Seed> = Vec::new();
@@ -245,6 +254,37 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
         }
     }
     Some(rich)
+}
+
+/// `ev` without the CJK rewrite's marker character `m`.
+fn unmark(ev: Md<'_>, m: char) -> Md<'_> {
+    fn strip(s: CowStr<'_>, m: char) -> CowStr<'_> {
+        if s.contains(m) {
+            CowStr::from(s.replace(m, ""))
+        } else {
+            s
+        }
+    }
+    match ev {
+        Md::Text(t) => Md::Text(strip(t, m)),
+        Md::Code(t) => Md::Code(strip(t, m)),
+        Md::InlineMath(t) => Md::InlineMath(strip(t, m)),
+        Md::DisplayMath(t) => Md::DisplayMath(strip(t, m)),
+        Md::Html(t) => Md::Html(strip(t, m)),
+        Md::InlineHtml(t) => Md::InlineHtml(strip(t, m)),
+        Md::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Md::Start(Tag::Link {
+            link_type,
+            dest_url: strip(dest_url, m),
+            title: strip(title, m),
+            id,
+        }),
+        ev => ev,
+    }
 }
 
 fn eol_trimmed(s: &str) -> &str {

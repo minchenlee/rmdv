@@ -1,0 +1,1123 @@
+//! Headless tests of the WYSIWYG document in the app (MDV-051 WP3). All
+//! names start with `rich_app`.
+//!
+//! The whole `App::view` is built at a window size, so the surface sits
+//! where the app puts it. Keys go to the widgets and to `key_message`, as
+//! the app's keyboard subscription does.
+//!
+//! Set `RICH_APP_SHOTS=<dir>` to write the screenshots.
+
+use super::*;
+use crate::doc::NodeId;
+use crate::edit::{Action, TextPos};
+use iced::keyboard::{self, key, Key, Modifiers};
+use iced::{mouse, Event, Point, Rectangle, Size, Vector};
+use iced_runtime::user_interface::{Cache, UserInterface};
+
+const SIZE: Size = Size::new(1280.0, 800.0);
+
+#[derive(Default)]
+struct Clip(Option<String>);
+
+impl iced::advanced::Clipboard for Clip {
+    fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
+        self.0.clone()
+    }
+    fn write(&mut self, _kind: iced::advanced::clipboard::Kind, contents: String) {
+        self.0 = Some(contents);
+    }
+}
+
+struct H {
+    app: App,
+    renderer: iced::Renderer,
+    cache: Option<Cache>,
+    clip: Clip,
+    /// Screen position of the surface's top-left corner.
+    origin: Vector,
+}
+
+fn renderer() -> iced::Renderer {
+    use iced::advanced::renderer::Headless;
+    iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("headless tiny-skia renderer")
+}
+
+fn press(key: Key, code: key::Code, modifiers: Modifiers, text: Option<&str>) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    })
+}
+
+fn named(n: key::Named, code: key::Code) -> Event {
+    press(Key::Named(n), code, Modifiers::empty(), None)
+}
+
+fn ch(c: &str, code: key::Code) -> Event {
+    press(Key::Character(c.into()), code, Modifiers::empty(), Some(c))
+}
+
+fn cmd(c: &str, code: key::Code) -> Event {
+    press(Key::Character(c.into()), code, Modifiers::COMMAND, None)
+}
+
+/// The messages a task gives at once (`Task::done`, batches of them).
+fn outputs(task: Task<Message>) -> Vec<Message> {
+    use iced::futures::StreamExt;
+    let Some(stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    iced::futures::executor::block_on(
+        stream
+            .filter_map(|a| async move {
+                match a {
+                    iced_runtime::Action::Output(m) => Some(m),
+                    _ => None,
+                }
+            })
+            .collect(),
+    )
+}
+
+fn rd(app: &App) -> &rich::RichDoc {
+    app.rich.doc.as_ref().expect("a WYSIWYG document")
+}
+
+fn ids(app: &App) -> Vec<NodeId> {
+    rd(app).doc.nodes().iter().map(|n| n.id()).collect()
+}
+
+/// Key of the first row whose text contains `needle`.
+fn row_with(app: &App, needle: &str) -> u64 {
+    let view = &rd(app).view;
+    (0..view.row_count())
+        .filter_map(|i| view.spec(i))
+        .find(|s| match &s.content {
+            crate::edit::RowContent::Text { text, .. } => text.contains(needle),
+            crate::edit::RowContent::Embed { plain } => plain.contains(needle),
+        })
+        .map(|s| s.key)
+        .unwrap_or_else(|| panic!("no row with {needle:?}"))
+}
+
+fn ast_text(app: &App) -> String {
+    crate::plain_text::document(&app.ast)
+}
+
+fn long(n: usize) -> String {
+    (0..n)
+        .map(|k| format!("Paragraph number {k} with some words.\n\n"))
+        .collect()
+}
+
+impl H {
+    fn new(source: &str) -> Self {
+        Self::with(App::rich_for_test(source))
+    }
+
+    fn with(app: App) -> Self {
+        let mut h = Self {
+            app,
+            renderer: renderer(),
+            cache: None,
+            clip: Clip::default(),
+            origin: Vector::ZERO,
+        };
+        h.calibrate();
+        h
+    }
+
+    /// Finds the surface's origin from the local point of a press it
+    /// reports. The press is not applied.
+    fn calibrate(&mut self) {
+        let at = Point::new(SIZE.width * 0.5, SIZE.height - 60.0);
+        let msgs = self.raw(
+            at,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        let local = msgs
+            .iter()
+            .find_map(|m| match m {
+                Message::Rich(Action::Press { at, .. }) => Some(*at),
+                _ => None,
+            })
+            .expect("the surface takes a press in the reader area");
+        self.origin = Vector::new(at.x - local.x, at.y - local.y);
+        // Let the next click count as a single one.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    /// Runs the events through the widgets and returns their messages
+    /// without applying them.
+    fn raw(&mut self, at: Point, events: Vec<Event>) -> Vec<Message> {
+        let cache = self.cache.take().unwrap_or_default();
+        let mut msgs = Vec::new();
+        let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        let _ = ui.update(
+            &events,
+            mouse::Cursor::Available(at),
+            &mut self.renderer,
+            &mut self.clip,
+            &mut msgs,
+        );
+        self.cache = Some(ui.into_cache());
+        msgs
+    }
+
+    /// Sends the events and applies the messages, as the app does. Key
+    /// events also go through `key_message`. Returns the messages and the
+    /// immediate outputs of their tasks.
+    fn send(&mut self, at: Point, events: Vec<Event>) -> Vec<Message> {
+        let context = self.app.key_context();
+        let mut msgs = self.raw(at, events.clone());
+        for ev in events {
+            if matches!(ev, Event::Keyboard(_)) {
+                let m = key_message(context, ev, false);
+                if !matches!(m, Message::Noop) {
+                    msgs.push(m);
+                }
+            }
+        }
+        let mut out = msgs.clone();
+        for m in msgs {
+            // Only a press's task is drained: edit and save tasks hold
+            // timers and writes that need a runtime.
+            let drain = matches!(m, Message::Rich(Action::Press { .. }));
+            let task = self.app.update(m);
+            if drain {
+                out.extend(outputs(task));
+            }
+        }
+        out
+    }
+
+    fn key(&mut self, ev: Event) -> Vec<Message> {
+        self.send(Point::ORIGIN, vec![ev])
+    }
+
+    fn type_text(&mut self, s: &str) {
+        for c in s.chars() {
+            let t = c.to_string();
+            self.key(ch(&t, key::Code::KeyX));
+        }
+    }
+
+    fn click(&mut self, at: Point) -> Vec<Message> {
+        self.send(
+            at,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        )
+    }
+
+    /// Screen rectangle of the content of row `key`.
+    fn row_rect(&self, key: u64) -> Rectangle {
+        let inner = rd(&self.app).view.0.borrow();
+        let i = inner.find(key).expect("row");
+        let r = &inner.rows[i];
+        Rectangle::new(
+            Point::new(inner.row_x(i), r.top - inner.scroll) + self.origin,
+            Size::new(inner.row_width(i), r.height),
+        )
+    }
+
+    fn click_row(&mut self, key: u64, dx: f32) -> Vec<Message> {
+        let r = self.row_rect(key);
+        self.click(Point::new(r.x + dx, r.y + r.height.min(20.0) * 0.5))
+    }
+
+    fn shot(&mut self, name: &str) -> Vec<u8> {
+        use iced::advanced::renderer::Headless;
+        let cache = self.cache.take().unwrap_or_default();
+        let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        ui.draw(
+            &mut self.renderer,
+            &iced::Theme::Light,
+            &iced::advanced::renderer::Style {
+                text_color: self.app.palette.fg,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        self.cache = Some(ui.into_cache());
+        let px = self.renderer.screenshot(
+            Size::new(SIZE.width as u32, SIZE.height as u32),
+            1.0,
+            self.app.palette.bg,
+        );
+        save(name, &px);
+        px
+    }
+}
+
+fn save(name: &str, rgba: &[u8]) {
+    let Ok(dir) = std::env::var("RICH_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let img = image::RgbaImage::from_raw(SIZE.width as u32, SIZE.height as u32, rgba.to_vec())
+        .expect("rgba size");
+    img.save(dir.join(format!("{name}.png")))
+        .expect("write png");
+}
+
+// ---- flag and reading state ----
+
+#[test]
+fn rich_app_flag_off_leaves_the_reader_unchanged() {
+    let source = "# Title\n\nSome text.\n\n- a\n- b\n";
+    let mut app = App::default();
+    assert!(!app.rich.enabled);
+    let _ = app.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off.md"),
+        source.to_string(),
+    ))));
+    assert!(app.rich.doc.is_none());
+    assert!(!app.rich_shown());
+    let (parsed, _) = parser::parse(source);
+    let want: Vec<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
+    let have: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
+    assert_eq!(have, want, "flag off: content-hashed ids as before");
+    let ctx = app.key_context();
+    assert!(!ctx.rich_editing && !ctx.rich_reading);
+}
+
+#[test]
+fn rich_app_opens_in_the_reading_state() {
+    let mut h = H::new("# Title\n\nSome text.\n\n```\ncode\n```\n");
+    assert!(h.app.rich_shown());
+    assert!(h.app.rich_reading());
+    assert!(!h.app.rich_editing());
+    assert_eq!(rd(&h.app).view.row_count(), 3);
+    assert_eq!(rd(&h.app).view.caret(), None);
+    let _ = h.shot("01-reading");
+}
+
+#[test]
+fn rich_app_click_places_the_caret() {
+    let mut h = H::new("# Title\n\nSome text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    let caret = rd(&h.app).view.caret().expect("a caret");
+    assert_eq!(caret.key, k);
+    assert!(h.app.rich_editing());
+    assert!(h.app.key_context().rich_editing);
+    let _ = h.shot("02-caret");
+}
+
+#[test]
+fn rich_app_typing_updates_ast_and_rows_and_keeps_block_ids() {
+    let mut h = H::new("# Title\n\nSome text.\n\nLast.\n");
+    let ids_before: Vec<BlockId> = h.app.ast.iter().map(|(id, _)| *id).collect();
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 1.0);
+    h.app
+        .rich
+        .doc
+        .as_ref()
+        .unwrap()
+        .view
+        .set_caret(Some(TextPos { key: k, byte: 0 }));
+    let _ = h.app.update(Message::Rich(Action::Move {
+        motion: crate::edit::Motion::LineEnd,
+        select: false,
+    }));
+    h.type_text(" more");
+    assert!(
+        ast_text(&h.app).contains("Some text. more"),
+        "{}",
+        ast_text(&h.app)
+    );
+    assert!(
+        row_with(&h.app, "Some text. more") == k,
+        "same row, new text"
+    );
+    let ids_after: Vec<BlockId> = h.app.ast.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids_after, ids_before, "block ids survive typing");
+    assert!(h.app.dirty);
+    // The derived views wait for the settle.
+    assert!(!h.app.source.contains("more"));
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "# Title\n\nSome text. more\n\nLast.\n");
+    assert_eq!(h.app.block_lines, vec![1, 3, 5]);
+    let _ = h.shot("03-typed");
+}
+
+#[test]
+fn rich_app_enter_in_reading_places_a_caret() {
+    let mut h = H::new("```\ncode\n```\n\nFirst text.\n\nSecond.\n");
+    let ctx = h.app.key_context();
+    assert!(ctx.rich_reading);
+    assert!(matches!(
+        key_message(ctx, named(key::Named::Enter, key::Code::Enter), false),
+        Message::RichEnter
+    ));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let caret = rd(&h.app).view.caret().expect("Enter places a caret");
+    assert_eq!(
+        caret,
+        TextPos {
+            key: row_with(&h.app, "First text"),
+            byte: 0
+        }
+    );
+    // And typing works at once, with no click (the surface has no focus).
+    h.type_text("X");
+    assert!(ast_text(&h.app).contains("XFirst text."));
+}
+
+#[test]
+fn rich_app_escape_returns_to_reading() {
+    let mut h = H::new("Some text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(!h.app.rich_editing());
+    assert!(h.app.rich_reading());
+    assert_eq!(rd(&h.app).doc.selection(), None);
+}
+
+#[test]
+fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
+    let mut h = H::new(&long(80));
+    let _ = h.shot("04-long");
+    assert_eq!(rd(&h.app).view.scroll(), 0.0);
+    h.key(ch("j", key::Code::KeyJ));
+    assert!(
+        rd(&h.app).view.scroll() > 0.0,
+        "j scrolls the reading surface"
+    );
+    h.key(named(key::Named::End, key::Code::End));
+    let bottom = rd(&h.app).view.scroll();
+    assert!(bottom > 1000.0);
+    h.key(named(key::Named::Home, key::Code::Home));
+    assert_eq!(rd(&h.app).view.scroll(), 0.0);
+
+    let k = row_with(&h.app, "number 0 ");
+    h.click_row(k, 2.0);
+    let ctx = h.app.key_context();
+    assert!(ctx.rich_editing);
+    for ev in [
+        ch("j", key::Code::KeyJ),
+        named(key::Named::Space, key::Code::Space),
+        cmd("e", key::Code::KeyE),
+        cmd("b", key::Code::KeyB),
+        cmd("k", key::Code::KeyK),
+        cmd("z", key::Code::KeyZ),
+    ] {
+        let m = key_message(ctx, ev.clone(), false);
+        assert!(matches!(m, Message::Noop), "{ev:?} → {m:?}");
+    }
+    assert!(matches!(
+        key_message(ctx, cmd("s", key::Code::KeyS), false),
+        Message::SaveFile
+    ));
+    assert!(matches!(
+        key_message(ctx, cmd("f", key::Code::KeyF), false),
+        Message::ToggleSearch
+    ));
+    // `j` typed, not scrolled.
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.type_text("j");
+    assert_eq!(rd(&h.app).view.scroll(), 0.0);
+    assert!(ast_text(&h.app).starts_with("jParagraph number 0 "));
+}
+
+// ---- save, Zen, reload ----
+
+#[test]
+fn rich_app_save_writes_markdown_and_clears_dirty() {
+    let mut h = H::new("# Title\n\nSome *text*.\n");
+    let k = row_with(&h.app, "Some text");
+    h.app
+        .rich
+        .doc
+        .as_ref()
+        .unwrap()
+        .view
+        .set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.type_text("A ");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::SaveFile);
+    assert_eq!(h.app.source, "# Title\n\nA Some *text*.\n");
+    let saved = h.app.source.clone();
+    let _ = h.app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: saved,
+    });
+    assert!(!h.app.dirty);
+    assert!(!rd(&h.app).doc.is_dirty());
+}
+
+#[test]
+fn rich_app_zen_round_trip_keeps_ids() {
+    let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
+    let before = ids(&h.app);
+    let k = row_with(&h.app, "One");
+    h.app
+        .rich
+        .doc
+        .as_ref()
+        .unwrap()
+        .view
+        .set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.type_text("Z");
+    // Zen takes the edit still in the debounce.
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Raw);
+    assert_eq!(
+        h.app.editor.as_ref().unwrap().text(),
+        "# Title\n\nZOne.\n\nTwo.\n"
+    );
+    assert!(!h.app.rich_shown());
+    // An edit in Zen.
+    h.app.editor = Some(iced::widget::text_editor::Content::with_text(
+        "# Title\n\nZOne.\n\nTwo!\n",
+    ));
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Rendered);
+    assert!(h.app.rich_shown());
+    assert_eq!(rd(&h.app).doc.markdown(), "# Title\n\nZOne.\n\nTwo!\n");
+    let after = ids(&h.app);
+    assert_eq!(after[..2], before[..2], "unchanged nodes keep their ids");
+    assert!(ast_text(&h.app).contains("Two!"));
+}
+
+#[test]
+fn rich_app_watcher_reload_keeps_ids() {
+    let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
+    let before = ids(&h.app);
+    let path = h.app.file.clone().unwrap();
+    let _ = h.app.update(Message::FileLoaded(Ok((
+        path,
+        "# Title\n\nOne.\n\nTwo, changed.\n".into(),
+    ))));
+    let after = ids(&h.app);
+    assert_eq!(after[..2], before[..2]);
+    assert!(ast_text(&h.app).contains("Two, changed."));
+    assert!(row_with(&h.app, "Two, changed") > 0);
+}
+
+#[test]
+fn rich_app_dirty_external_change_offers_both_choices() {
+    let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
+    let path = h.app.file.clone().unwrap();
+    let k = row_with(&h.app, "One");
+    h.app
+        .rich
+        .doc
+        .as_ref()
+        .unwrap()
+        .view
+        .set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.type_text("Mine ");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::FileChanged(path.clone()));
+    let disk = "# Title\n\nOne.\n\nTwo from disk.\n".to_string();
+    let _ = h
+        .app
+        .update(Message::RichDiskLoaded(Ok((path.clone(), disk.clone()))));
+    assert_eq!(rd(&h.app).disk.as_deref(), Some(disk.as_str()));
+    let _ = h.shot("05-conflict-bar");
+    // Keep mine: the bar goes, the edit stays.
+    let _ = h.app.update(Message::RichKeepMine);
+    assert!(rd(&h.app).disk.is_none());
+    assert!(ast_text(&h.app).contains("Mine One."));
+    assert!(h.app.dirty);
+    // Again, and load the disk version this time.
+    let _ = h
+        .app
+        .update(Message::RichDiskLoaded(Ok((path.clone(), disk.clone()))));
+    let before = ids(&h.app);
+    let _ = h.app.update(Message::RichLoadDisk);
+    assert!(rd(&h.app).disk.is_none());
+    assert_eq!(h.app.source, disk);
+    assert_eq!(rd(&h.app).doc.markdown(), disk);
+    assert!(!h.app.dirty);
+    assert_eq!(ids(&h.app)[0], before[0], "the heading keeps its id");
+}
+
+// ---- search, links, folds, outline, goto ----
+
+#[test]
+fn rich_app_search_highlights_text_rows() {
+    let mut h = H::new("alpha beta\n\ngamma beta beta\n");
+    h.app.query = "beta".into();
+    h.app.rebuild_matches();
+    let _ = h.app.update(Message::Noop);
+    let k0 = row_with(&h.app, "alpha");
+    let k1 = row_with(&h.app, "gamma");
+    let inner = rd(&h.app).view.0.borrow();
+    assert_eq!(inner.highlights(k0), &[(6..10, true)]);
+    assert_eq!(inner.highlights(k1), &[(6..10, false), (11..15, false)]);
+    drop(inner);
+    let _ = h.shot("06-search");
+}
+
+#[test]
+fn rich_app_link_click_opens_the_link() {
+    let mut h = H::new("[the docs](https://example.com/docs)\n");
+    let k = row_with(&h.app, "the docs");
+    let out = h.click_row(k, 6.0);
+    assert!(
+        out.iter()
+            .any(|m| matches!(m, Message::OpenLink(u) if u == "https://example.com/docs")),
+        "{out:?}"
+    );
+    assert!(!h.app.rich_editing(), "a link click places no caret");
+}
+
+#[test]
+fn rich_app_fold_hides_rows() {
+    let mut h = H::new("# A\n\nunder a\n\n# B\n\nunder b\n");
+    assert_eq!(rd(&h.app).view.row_count(), 4);
+    let heading = h.app.ast[0].0;
+    let _ = h.app.update(Message::ToggleFold(heading));
+    let keys = rd(&h.app).view.keys();
+    assert_eq!(keys.len(), 3, "the paragraph under A is hidden");
+    assert!(rd(&h.app).view.spec(1).is_some());
+    let _ = h.shot("07-folded");
+    let _ = h.app.update(Message::ToggleFold(heading));
+    assert_eq!(rd(&h.app).view.row_count(), 4);
+}
+
+#[test]
+fn rich_app_outline_and_goto_lines_with_frontmatter() {
+    let mut src = String::from("---\ntitle: t\n---\n\n# Alpha\n\ntext\n\n");
+    src.push_str(&long(60));
+    src.push_str("## Beta\n\nmore\n");
+    let mut h = H::new(&src);
+    let lines: Vec<u32> = h.app.outline_sections.iter().map(|s| s.line).collect();
+    let beta_line = src.lines().position(|l| l == "## Beta").unwrap() as u32 + 1;
+    assert_eq!(lines, vec![5, beta_line]);
+    assert_eq!(h.app.block_lines[0], 5);
+    let r = apply_goto(&mut h.app, 1, Some(beta_line), None);
+    assert!(
+        format!("{r:?}").contains("Ok") || format!("{r:?}").contains("ok"),
+        "{r:?}"
+    );
+    let beta = row_with(&h.app, "Beta");
+    let (top, _) = rd(&h.app).view.row_extent(beta).unwrap();
+    let scroll = rd(&h.app).view.scroll();
+    let vh = rd(&h.app).view.viewport_height();
+    assert!(
+        top > scroll && top < scroll + vh,
+        "Beta on screen: {top} in {scroll}+{vh}"
+    );
+    let _ = h.shot("08-goto");
+    // Outline jump puts the heading at the top.
+    let _ = h.app.update(Message::ScrollToTop);
+    let _ = h.app.scroll_to_block_top(0);
+    assert!(rd(&h.app).view.scroll() < 200.0);
+    // The spy sees the top entry.
+    assert_eq!(h.app.rich_top_entry(), Some(0));
+}
+
+// ---- the surface in the app (#4, #9) ----
+
+#[test]
+fn rich_app_a_window_drag_press_keeps_the_caret_and_its_keys() {
+    // The toolbar strip above the surface takes the press (it drags the
+    // window), so the surface never sees it: the caret stays, as in a
+    // native editor, and typing still reaches it. A press the surface does
+    // see outside its bounds ends editing (`rich_edit_press_outside_*`).
+    let mut h = H::new("Some text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(
+        h.origin.y >= 4.0,
+        "the surface sits below the toolbar: {:?}",
+        h.origin
+    );
+    let out = h.click(Point::new(SIZE.width * 0.5, h.origin.y - 2.0));
+    assert!(
+        out.iter().any(|m| matches!(m, Message::WindowDrag)),
+        "{out:?}"
+    );
+    assert!(h.app.rich_editing());
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.type_text("Q");
+    assert!(ast_text(&h.app).starts_with("QSome text."));
+}
+
+#[test]
+fn rich_app_find_field_keeps_its_keys() {
+    let mut h = H::new("Some text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    let _ = h.app.update(Message::ToggleSearch);
+    assert!(h.app.search_open);
+    assert!(!h.app.rich_editing(), "the find field has the keys");
+    let before = rd(&h.app).doc.markdown();
+    h.type_text("q");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        before,
+        "typing went to the field"
+    );
+}
+
+// ---- edits that rich.rs builds itself ----
+
+#[test]
+fn rich_app_backspace_on_a_selected_embed_deletes_it() {
+    let mut h = H::new("before\n\n---\n\nafter\n");
+    let _ = h.shot("09-embed-before");
+    let before = row_with(&h.app, "before");
+    h.click_row(before, 2.0);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let rule = rd(&h.app).view.spec(1).unwrap().key;
+    let r = h.row_rect(rule);
+    h.click(Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(rule))
+    );
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "before\n\nafter\n");
+    assert_eq!(h.app.ast.len(), 2);
+    assert_eq!(rd(&h.app).view.row_count(), 2);
+    assert_eq!(
+        rd(&h.app).view.caret(),
+        Some(TextPos {
+            key: before,
+            byte: 6
+        })
+    );
+}
+
+#[test]
+fn rich_app_a_range_ending_on_an_embed_deletes_through_it() {
+    let mut h = H::new("before\n\n---\n\nafter\n");
+    let before = row_with(&h.app, "before");
+    let rule = rd(&h.app).view.spec(1).unwrap().key;
+    rd(&h.app).view.set_selection(
+        TextPos {
+            key: before,
+            byte: 3,
+        },
+        TextPos { key: rule, byte: 0 },
+    );
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Backspace)));
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "bef\n\nafter\n");
+    assert_eq!(rd(&h.app).view.row_count(), 2);
+}
+
+#[test]
+fn rich_app_enter_splits_and_undo_restores() {
+    let mut h = H::new("alpha beta\n");
+    let k = row_with(&h.app, "alpha");
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 5 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).view.row_count(), 2);
+    assert_eq!(h.app.ast.len(), 2);
+    h.app.rich_settle();
+    // A leading space is escaped so it survives a parse (WP1 format).
+    assert_eq!(h.app.source, "alpha\n\n&#32;beta\n");
+    h.key(cmd("z", key::Code::KeyZ));
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "alpha beta\n");
+    assert_eq!(rd(&h.app).view.row_count(), 1);
+    assert!(!h.app.dirty, "undo back to the saved text");
+}
+
+#[test]
+fn rich_app_paste_splits_lines_into_paragraphs() {
+    let mut h = H::new("start\n");
+    let k = row_with(&h.app, "start");
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 5 }));
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            " one\ntwo\r\nthree".into(),
+        ))));
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "start one\n\ntwo\n\nthree\n");
+    assert_eq!(rd(&h.app).view.row_count(), 3);
+    assert_eq!(h.app.ast.len(), 3);
+}
+
+// ---- WP3 review (wp3-review.md) ----
+
+fn caret_at(h: &H, needle: &str, byte: usize) {
+    let key = row_with(&h.app, needle);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte }));
+}
+
+#[test]
+fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
+    // Every way out of Zen syncs the document: here ⌘M, twice.
+    let mut h = H::new("# T\n\nOne.\n\nTwo.\n\nThree.\n");
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Raw);
+    h.app.editor = Some(iced::widget::text_editor::Content::with_text(
+        "# T\n\nOne!\n",
+    ));
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Rendered);
+    let _ = h.shot("10-zen-mindmap-back");
+    assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOne!\n");
+    assert_eq!(h.app.ast.len(), 2);
+    assert_eq!(rd(&h.app).view.row_count(), 2);
+    caret_at(&h, "One!", 4);
+    h.type_text("?");
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "# T\n\nOne!?\n");
+}
+
+#[test]
+fn rich_app_review_1_ipc_mindmap_from_zen_keeps_the_zen_edits() {
+    let mut h = H::new("# T\n\nOne.\n\nTwo.\n");
+    let _ = h.app.update(Message::ToggleViewMode);
+    h.app.editor = Some(iced::widget::text_editor::Content::with_text(
+        "# T\n\nOnly.\n",
+    ));
+    let _ = h.app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 1,
+            cmd: crate::ipc::Cmd::Mode {
+                mode: crate::ipc::Mode::Mindmap,
+                focus: crate::ipc::FocusBehavior::Suppress,
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(None)),
+    ));
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Rendered);
+    let _ = h.shot("11-zen-mindmap-zen-back");
+    assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOnly.\n");
+    assert_eq!(h.app.ast.len(), 2);
+}
+
+#[test]
+fn rich_app_review_2_modal_layers_take_the_caret() {
+    // A context menu.
+    let mut h = H::new("Some text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    let _ = h
+        .app
+        .update(Message::ReaderContextMenu(ReaderHit::default()));
+    assert!(h.app.context_menu.is_some());
+    assert!(!h.app.rich_editing());
+    assert_eq!(rd(&h.app).view.caret(), None, "no key reaches the surface");
+
+    // The close confirmation (⌘Q with unsaved edits).
+    let mut h = H::new("Some text.\n");
+    caret_at(&h, "Some text", 0);
+    h.type_text("A");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::QuitRequested);
+    assert!(h.app.close_confirm.is_some());
+    assert_eq!(rd(&h.app).view.caret(), None);
+    let before = rd(&h.app).doc.markdown();
+    let ui = h.raw(
+        Point::ORIGIN,
+        vec![named(key::Named::Enter, key::Code::Enter)],
+    );
+    assert!(
+        !ui.iter().any(|m| matches!(m, Message::Rich(_))),
+        "Enter belongs to the dialog: {ui:?}"
+    );
+    assert_eq!(rd(&h.app).doc.markdown(), before);
+}
+
+#[test]
+fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    let _ = h
+        .app
+        .update(Message::RichDiskLoaded(Ok((path, "Other.\n".to_string()))));
+    assert!(rd(&h.app).disk.is_some());
+    let _ = h.app.update(Message::SaveFile);
+    let saved = h.app.source.clone();
+    let _ = h.app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: saved,
+    });
+    assert!(
+        rd(&h.app).disk.is_none(),
+        "the write replaced the disk text"
+    );
+    let _ = h.app.update(Message::RichLoadDisk);
+    assert_eq!(h.app.source, "MOne.\n");
+}
+
+#[test]
+fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(h.app.dirty);
+    let seq = h.app.toast_seq;
+    let _ = h.app.update(Message::FileChanged(path));
+    assert_ne!(
+        h.app.toast_seq, seq,
+        "the Zen user is told, as with the flag off"
+    );
+}
+
+#[test]
+fn rich_app_review_5_a_stale_settle_timer_does_nothing() {
+    let mut h = H::new("beta one\n\nbeta two\n");
+    caret_at(&h, "one", 0);
+    h.type_text("X");
+    let generation = h.app.rich_generation();
+    let _ = h.app.update(Message::SaveFile); // settles now
+    h.app.query = "beta".into();
+    h.app.rebuild_matches();
+    h.app.match_idx = 1;
+    let _ = h.app.update(Message::RichSettle(generation));
+    assert_eq!(h.app.match_idx, 1, "the old timer must not settle again");
+}
+
+#[test]
+fn rich_app_review_6_edit_during_a_watcher_read_offers_the_bar() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    let _ = h.app.update(Message::FileChanged(path.clone()));
+    let request = h
+        .app
+        .pending_watcher_reload
+        .clone()
+        .expect("a watcher read is pending");
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    assert!(h.app.dirty);
+    let _ = h.app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "Disk.\n".into())),
+    });
+    assert_eq!(rd(&h.app).disk.as_deref(), Some("Disk.\n"));
+}
+
+#[test]
+fn rich_app_review_8_reference_links_resolve_after_an_edit() {
+    // Enter in the paragraph re-derives its neighbour, the table, alone:
+    // its `[x]` must still find the definition at the end of the file.
+    let mut h = H::new("para\n\n| a |\n|---|\n| [x] |\n\n[x]: https://example.com\n");
+    let table = |app: &App| {
+        app.ast
+            .iter()
+            .find(|(_, b)| matches!(b, Block::Table { .. }))
+            .map(|(_, b)| format!("{b:?}"))
+            .expect("a table")
+    };
+    assert!(
+        table(&h.app).contains("https://example.com"),
+        "{}",
+        table(&h.app)
+    );
+    caret_at(&h, "para", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).view.row_count(), 3);
+    assert!(
+        table(&h.app).contains("https://example.com"),
+        "after an edit: {}",
+        table(&h.app)
+    );
+}
+
+// ---- WP3 recheck (wp3-recheck.md) ----
+
+#[test]
+fn rich_app_recheck_1_a_caret_ends_a_pending_fold_chord() {
+    let mut h = H::new("# A\n\nSome text.\n");
+    let _ = h.app.update(Message::FoldChordStart);
+    assert!(h.app.fold_chord_pending);
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    assert!(
+        !h.app.fold_chord_pending,
+        "the digit is typing now, not a fold level"
+    );
+}
+
+#[test]
+fn rich_app_recheck_2_an_open_fence_does_not_take_the_definitions() {
+    // Enter in the paragraph re-derives the unclosed fence after it.
+    let mut h = H::new("para\n\n[x]: https://example.com\n\n```\nabc\n");
+    let code = |app: &App| {
+        app.ast
+            .iter()
+            .find_map(|(_, b)| match b {
+                Block::CodeBlock { code, .. } => Some(code.clone()),
+                _ => None,
+            })
+            .expect("a code block")
+    };
+    assert!(!code(&h.app).contains("[x]"), "{}", code(&h.app));
+    caret_at(&h, "para", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        !code(&h.app).contains("[x]"),
+        "after an edit: {}",
+        code(&h.app)
+    );
+}
+
+#[test]
+fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
+    let mut h = H::new("One.\n");
+    let path = h.app.file.clone().unwrap();
+    caret_at(&h, "One", 0);
+    h.type_text("M");
+    // The watcher starts a read of the file another program wrote...
+    let read = h.app.rich_external_change(&path).expect("a read");
+    drop(read);
+    let started = h.app.rich_disk_read();
+    // ...then ⌘S writes ours before the read returns.
+    let _ = h.app.update(Message::SaveFile);
+    let saved = h.app.source.clone();
+    let _ = h.app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: saved,
+    });
+    let _ = h.app.update(Message::RichDiskRead(
+        started,
+        Ok((path, "Other.\n".to_string())),
+    ));
+    assert!(
+        rd(&h.app).disk.is_none(),
+        "the read is older than the write"
+    );
+    assert_eq!(h.app.source, "MOne.\n", "and is not loaded either");
+}
+
+// ---- gate 4: soft breaks draw as line breaks ----
+
+#[test]
+fn rich_app_soft_break_row_has_two_lines_and_the_caret_follows_bytes() {
+    let mut h = H::new("first line\nsecond line\n");
+    let k = row_with(&h.app, "second");
+    let r = h.row_rect(k);
+    let _ = h.shot("12-soft-break");
+    // Two lines high, as the reader draws it.
+    let one = {
+        let inner = rd(&h.app).view.0.borrow();
+        let i = inner.find(k).unwrap();
+        inner.rows[i].shaped.as_ref().unwrap().line_height
+    };
+    assert!(r.height >= one * 1.9, "height {} for line {one}", r.height);
+
+    // A click on the second line puts the caret in "second".
+    h.click(Point::new(r.x + 2.0, r.y + one * 1.5));
+    let c = rd(&h.app).view.caret().expect("a caret");
+    assert_eq!(c.byte, "first line ".len(), "{c:?}");
+
+    // Typing there edits the second line; the break stays.
+    h.type_text("X");
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "first line\nXsecond line\n");
+
+    // ← from the start of the second line: the end of the first.
+    let _ = h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    let _ = h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert_eq!(rd(&h.app).view.caret().unwrap().byte, "first line".len());
+    // ↓ goes to the second line of the same row.
+    caret_at(&h, "second", 2);
+    let _ = h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    let c = rd(&h.app).view.caret().unwrap();
+    assert_eq!(c.key, k);
+    assert!(c.byte > "first line ".len(), "{c:?}");
+}
+
+// ---- gate 3: the settle updates only what changed ----
+
+#[test]
+fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
+    let src =
+        "# Title\n\nalpha beta\ngamma\n\n- one\n- two é\n\n```\ncode\n```\n\nlast words here\n";
+    let mut h = H::new(src);
+    let check = |app: &App, what: &str| {
+        assert_eq!(
+            app.source_words,
+            app.source.split_whitespace().count(),
+            "{what}: words"
+        );
+        assert_eq!(
+            app.source_chars,
+            app.source.chars().count(),
+            "{what}: chars"
+        );
+        let table = crate::ipc::lines::build_byte_to_line(&app.source);
+        let (_, offsets) = crate::parser::parse(&app.source);
+        let full: Vec<u32> = offsets
+            .iter()
+            .map(|&o| table.line_for_byte(o as usize))
+            .collect();
+        assert_eq!(app.block_lines, full, "{what}: block lines");
+    };
+    // Join two words, split one, add a line, type CJK, delete across marks.
+    caret_at(&h, "alpha", 5);
+    h.key(named(key::Named::Delete, key::Code::Delete));
+    h.app.rich_settle();
+    check(&h.app, "join");
+    caret_at(&h, "alphabeta", 2);
+    h.type_text(" ");
+    h.app.rich_settle();
+    check(&h.app, "split");
+    caret_at(&h, "two", 3);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("新的字");
+    h.app.rich_settle();
+    check(&h.app, "new item");
+    caret_at(&h, "Title", 0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.app.rich_settle();
+    check(&h.app, "split heading");
+    caret_at(&h, "last words", 15);
+    for _ in 0..6 {
+        h.key(named(key::Named::Backspace, key::Code::Backspace));
+    }
+    h.app.rich_settle();
+    check(&h.app, "backspace");
+}
+
+#[test]
+fn rich_app_reader_window_catches_up_when_the_surface_hides() {
+    let mut h = H::new("One.\n\nTwo.\n");
+    caret_at(&h, "One", 4);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("Mid.");
+    h.app.rich_settle();
+    assert!(
+        h.app.rich.virt_stale,
+        "the surface is shown: no rebuild yet"
+    );
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(!h.app.rich.virt_stale);
+    assert_eq!(h.app.virt_window.display.len(), h.app.ast.len());
+}

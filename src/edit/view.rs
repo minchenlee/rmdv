@@ -393,7 +393,7 @@ impl Inner {
         shaped
             .buffer
             .hit(x, y)
-            .map(|c| (c.index.min(len), c.affinity))
+            .map(|c| (shaped.byte(c.line, c.index).min(len), c.affinity))
             .unwrap_or((0, ct::Affinity::After))
     }
 
@@ -413,8 +413,8 @@ impl Inner {
         let Some(shaped) = row.shaped.as_ref() else {
             return found;
         };
-        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
-        if let Some((x, top, height)) = glyph_edge(&shaped.buffer, pos.byte, aff) {
+        let aff = resolve_aff(shaped, pos.byte, aff);
+        if let Some((x, top, height)) = glyph_edge(shaped, pos.byte, aff) {
             return Rectangle::new(Point::new(x, top), Size::new(1.5, height));
         }
         // A byte inside a cluster, or an empty row.
@@ -422,17 +422,18 @@ impl Inner {
             let rect = |x: f32| {
                 Rectangle::new(Point::new(x, run.line_top), Size::new(1.5, run.line_height))
             };
+            let at = |i: usize| shaped.byte(run.line_i, i);
             if let Some(g) = run
                 .glyphs
                 .iter()
-                .find(|g| g.start <= pos.byte && pos.byte < g.end)
+                .find(|g| at(g.start) <= pos.byte && pos.byte < at(g.end))
             {
                 let x = if g.level.is_rtl() { g.x + g.w } else { g.x };
                 return rect(x);
             }
             match run.glyphs.last() {
-                Some(g) if g.end == pos.byte => found = rect(g.x + g.w),
-                None => found = rect(0.0),
+                Some(g) if at(g.end) == pos.byte => found = rect(g.x + g.w),
+                None if at(0) == pos.byte => found = rect(0.0),
                 _ => {}
             }
         }
@@ -461,16 +462,18 @@ impl Inner {
         let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
             return (pos.byte, aff);
         };
-        let aff = resolve_aff(&shaped.buffer, pos.byte, aff);
+        let aff = resolve_aff(shaped, pos.byte, aff);
+        let cursor = shaped.cursor(pos.byte, aff);
+        let starts = shaped.line_starts.clone();
         let buffer = Arc::make_mut(&mut shaped.buffer);
         buffer
-            .cursor_motion(
-                fs,
-                ct::Cursor::new_with_affinity(0, pos.byte, aff),
-                None,
-                motion,
-            )
-            .map(|(c, _)| (c.index, c.affinity))
+            .cursor_motion(fs, cursor, None, motion)
+            .map(|(c, _)| {
+                (
+                    starts.get(c.line).copied().unwrap_or(0) + c.index,
+                    c.affinity,
+                )
+            })
             .unwrap_or((pos.byte, aff))
     }
 
@@ -726,7 +729,7 @@ impl Inner {
             run.glyphs
                 .iter()
                 .find(|g| local.x >= g.x && local.x < g.x + g.w)
-                .map(|g| g.start)
+                .map(|g| shaped.byte(run.line_i, g.start))
         })?;
         shaped
             .links
@@ -1371,25 +1374,109 @@ impl View {
         let mut fs = font_system().write().expect("font system");
         inner.caret_rect(fs.raw())
     }
+
+    /// Sets the reading column cap and padding; lays out again when they
+    /// changed (the app's top padding follows the toolbar).
+    pub fn set_column(&self, max_width: f32, padding: Padding) {
+        let mut inner = self.0.borrow_mut();
+        if inner.max_width == max_width && inner.padding == padding {
+            return;
+        }
+        inner.max_width = max_width;
+        inner.padding = padding;
+        for row in &mut inner.rows {
+            row.shaped = None;
+            row.measured = false;
+        }
+        Self::relayout(&mut inner);
+    }
+
+    /// Row keys in order.
+    pub fn keys(&self) -> Vec<RowKey> {
+        self.0.borrow().rows.iter().map(|r| r.spec.key).collect()
+    }
+
+    /// The position one grapheme before (or after) `pos` in its row, as
+    /// the shaper segments the text; `None` at the row's edge.
+    pub fn grapheme_step(&self, pos: TextPos, forward: bool) -> Option<TextPos> {
+        let mut inner = self.0.borrow_mut();
+        let row = inner.find(pos.key)?;
+        if !inner.rows[row].spec.is_text() {
+            return None;
+        }
+        let byte = inner.clamp_byte(row, pos.byte);
+        let len = inner.rows[row].spec.text_str().len();
+        if (forward && byte >= len) || (!forward && byte == 0) {
+            return None;
+        }
+        let motion = if forward {
+            ct::Motion::Next
+        } else {
+            ct::Motion::Previous
+        };
+        let mut fs = font_system().write().expect("font system");
+        let (to, _) = inner.motion_in(fs.raw(), Pos { row, byte }, ct::Affinity::Before, motion);
+        let to = if to == byte {
+            // Unshaped or the shaper did not move: step one char.
+            let text = inner.rows[row].spec.text_str();
+            if forward {
+                text[byte..]
+                    .chars()
+                    .next()
+                    .map_or(byte, |c| byte + c.len_utf8())
+            } else {
+                text[..byte]
+                    .chars()
+                    .next_back()
+                    .map_or(byte, |c| byte - c.len_utf8())
+            }
+        } else {
+            to
+        };
+        (to != byte).then_some(TextPos {
+            key: pos.key,
+            byte: to,
+        })
+    }
+
+    /// The scroll offset, set directly (the app's bare keys, goto).
+    pub fn scroll_to(&self, y: f32) {
+        let mut inner = self.0.borrow_mut();
+        inner.scroll = y.clamp(0.0, inner.max_scroll());
+        Self::relayout(&mut inner);
+    }
+
+    /// The viewport height.
+    pub fn viewport_height(&self) -> f32 {
+        self.0.borrow().size.height
+    }
+
+    /// The first row whose content reaches below document y `y`.
+    pub fn row_at(&self, y: f32) -> Option<RowKey> {
+        let inner = self.0.borrow();
+        let i = inner.rows.partition_point(|r| r.top + r.height < y);
+        inner.rows.get(i).map(|r| r.spec.key)
+    }
 }
 
 /// The caret edge for (`byte`, `aff`) as cosmic-text's `layout_cursor`
 /// matches it: `After` is the leading edge of the glyph starting at `byte`,
 /// `Before` the trailing edge of the glyph ending there. Returns (x, line
 /// top, line height).
-fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
-    for run in buffer.layout_runs() {
+fn glyph_edge(shaped: &Shaped, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
+    for run in shaped.buffer.layout_runs() {
+        let at = |i: usize| shaped.byte(run.line_i, i);
         for g in run.glyphs {
             let rtl = g.level.is_rtl();
             let x = match aff {
-                ct::Affinity::After if g.start == byte => {
+                ct::Affinity::After if at(g.start) == byte => {
                     if rtl {
                         g.x + g.w
                     } else {
                         g.x
                     }
                 }
-                ct::Affinity::Before if g.end == byte => {
+                ct::Affinity::Before if at(g.end) == byte => {
                     if rtl {
                         g.x
                     } else {
@@ -1406,15 +1493,15 @@ fn glyph_edge(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> Option<(f3
 
 /// `aff` when a glyph edge matches it, else the other side when that one
 /// matches (a wrap that dropped a space leaves only one side), else `aff`.
-fn resolve_aff(buffer: &ct::Buffer, byte: usize, aff: ct::Affinity) -> ct::Affinity {
-    if glyph_edge(buffer, byte, aff).is_some() {
+fn resolve_aff(shaped: &Shaped, byte: usize, aff: ct::Affinity) -> ct::Affinity {
+    if glyph_edge(shaped, byte, aff).is_some() {
         return aff;
     }
     let other = match aff {
         ct::Affinity::Before => ct::Affinity::After,
         ct::Affinity::After => ct::Affinity::Before,
     };
-    if glyph_edge(buffer, byte, other).is_some() {
+    if glyph_edge(shaped, byte, other).is_some() {
         other
     } else {
         aff

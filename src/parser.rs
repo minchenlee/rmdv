@@ -134,7 +134,7 @@ fn is_tex_inline_math(body: &str, after: &str) -> bool {
 /// equivalent offset in the original source: subtract `SYNTHETIC_MARKER_LEN`
 /// for every
 /// insertion that occurred strictly before `off`. `inserts` is sorted ascending.
-fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
+pub(crate) fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
     let before = inserts.partition_point(|&p| p < off);
     off - before as u32 * SYNTHETIC_MARKER_LEN
 }
@@ -145,7 +145,7 @@ fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
 /// Vertical Forms, CJK-compatibility, and Fullwidth/Halfwidth-forms ranges.
 /// ASCII punctuation is intentionally excluded so CommonMark semantics for
 /// English text (e.g. `**C++**var` staying literal) are unchanged.
-fn is_cjk_punct(c: char) -> bool {
+pub(crate) fn is_cjk_punct(c: char) -> bool {
     matches!(c,
         // CJK Symbols and Punctuation 。、「」『』《》【】…—— etc. — start at
         // U+3001 to skip U+3000 (ideographic space), which is whitespace and
@@ -275,7 +275,9 @@ fn scan_numeric_reference(bytes: &[u8]) -> Option<(u32, usize)> {
 /// positions, and the selected marker. When nothing matches, the input is
 /// returned borrowed with an empty insertion list and no marker — the common
 /// ASCII / no-`*` case pays only a single scan and no allocation.
-fn preprocess_cjk_emphasis(src: &str) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
+pub(crate) fn preprocess_cjk_emphasis(
+    src: &str,
+) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
     // Any rewrite needs both a `*` and a non-ASCII byte somewhere; bail cheaply
     // otherwise (covers virtually all English documents).
     let bytes = src.as_bytes();
@@ -1027,7 +1029,7 @@ impl ParseState {
     }
 }
 
-fn strip_frontmatter(src: &str) -> &str {
+pub(crate) fn strip_frontmatter(src: &str) -> &str {
     let trimmed = src.trim_start_matches('\u{feff}');
     if !trimmed.starts_with("---") {
         return src;
