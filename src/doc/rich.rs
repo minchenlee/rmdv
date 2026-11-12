@@ -113,45 +113,182 @@ impl Rich {
 
     /// Appends text with the given marks.
     pub fn push(&mut self, s: &str, marks: &Marks) {
-        todo!()
+        if s.is_empty() {
+            return;
+        }
+        self.text.push_str(s);
+        match self.runs.last_mut() {
+            Some((len, m)) if m == marks => *len += s.len(),
+            _ => self.runs.push((s.len(), marks.clone())),
+        }
     }
 
     /// Appends a soft break (a space whose index is kept).
     pub fn push_break(&mut self, marks: &Marks) {
-        todo!()
+        self.breaks.push(self.text.len());
+        self.push(" ", marks);
     }
 
-    /// The marks a character typed at byte `at` gets.
+    /// The marks a character typed at byte `at` gets: those of the
+    /// character before, except that a link does not grow at its end.
     pub fn marks_at(&self, at: usize) -> Marks {
-        todo!()
+        let mut start = 0;
+        let mut found: Option<(Marks, usize)> = None;
+        for (len, m) in &self.runs {
+            let end = start + len;
+            if (at > start && at <= end) || (at == 0 && start == 0) {
+                found = Some((m.clone(), end));
+                break;
+            }
+            start = end;
+        }
+        match found {
+            Some((mut m, end)) => {
+                if at == end && at > 0 {
+                    m.link = None;
+                }
+                m
+            }
+            None => Marks::default(),
+        }
     }
 
-    /// Inserts text at byte `at` (a char boundary).
+    /// Makes a run boundary at byte `at`; returns the index of the run
+    /// that starts there.
+    fn boundary(&mut self, at: usize) -> usize {
+        let mut start = 0;
+        for i in 0..self.runs.len() {
+            let len = self.runs[i].0;
+            if at == start {
+                return i;
+            }
+            if at < start + len {
+                let marks = self.runs[i].1.clone();
+                self.runs[i].0 = at - start;
+                self.runs.insert(i + 1, (start + len - at, marks));
+                return i + 1;
+            }
+            start += len;
+        }
+        self.runs.len()
+    }
+
+    fn normalize(&mut self) {
+        self.runs.retain(|r| r.0 > 0);
+        self.runs.dedup_by(|b, a| {
+            if a.1 == b.1 {
+                a.0 += b.0;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Inserts text at byte `at` (a char boundary). Line ends in `s`
+    /// become spaces: a node holds one block of text.
     pub fn insert(&mut self, at: usize, s: &str, marks: Marks) {
-        todo!()
+        if s.is_empty() {
+            return;
+        }
+        let s: String = s
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
+        let i = self.boundary(at);
+        self.runs.insert(i, (s.len(), marks));
+        self.text.insert_str(at, &s);
+        for b in &mut self.breaks {
+            if *b >= at {
+                *b += s.len();
+            }
+        }
+        self.normalize();
     }
 
     /// Removes a byte range (char boundaries). Breaks inside it go away.
     pub fn remove(&mut self, range: Range<usize>) {
-        todo!()
+        if range.is_empty() {
+            return;
+        }
+        let i = self.boundary(range.start);
+        let j = self.boundary(range.end);
+        self.runs.drain(i..j);
+        let n = range.len();
+        self.breaks.retain(|b| !range.contains(b));
+        for b in &mut self.breaks {
+            if *b >= range.end {
+                *b -= n;
+            }
+        }
+        self.text.replace_range(range, "");
+        self.normalize();
     }
 
     /// Splits at byte `at`; `self` keeps the head.
     pub fn split_off(&mut self, at: usize) -> Rich {
-        todo!()
+        let i = self.boundary(at);
+        let tail_breaks = self
+            .breaks
+            .iter()
+            .filter(|&&b| b >= at)
+            .map(|b| b - at)
+            .collect();
+        self.breaks.retain(|&b| b < at);
+        let tail = Rich {
+            text: self.text.split_off(at),
+            runs: self.runs.split_off(i),
+            breaks: tail_breaks,
+        };
+        self.normalize();
+        tail
     }
 
     pub fn append(&mut self, other: Rich) {
-        todo!()
+        let base = self.text.len();
+        self.text.push_str(&other.text);
+        self.runs.extend(other.runs);
+        self.breaks.extend(other.breaks.iter().map(|b| b + base));
+        self.normalize();
     }
 
     /// Changes the marks of a byte range.
     pub fn apply(&mut self, range: Range<usize>, f: impl Fn(&mut Marks)) {
-        todo!()
+        if range.is_empty() {
+            return;
+        }
+        let i = self.boundary(range.start);
+        let j = self.boundary(range.end);
+        for run in &mut self.runs[i..j] {
+            f(&mut run.1);
+        }
+        self.normalize();
     }
 
-    /// True when every run that overlaps `range` satisfies `f`.
+    /// True when every run that overlaps `range` satisfies `f`. An empty
+    /// range looks at the marks typed there.
     pub fn all(&self, range: Range<usize>, f: impl Fn(&Marks) -> bool) -> bool {
-        todo!()
+        if range.is_empty() {
+            return f(&self.marks_at(range.start));
+        }
+        let mut start = 0;
+        self.runs.iter().all(|(len, m)| {
+            let hit = start < range.end && start + len > range.start;
+            start += len;
+            !hit || f(m)
+        })
+    }
+
+    /// Checks the invariants; used by debug assertions and tests.
+    pub fn is_valid(&self) -> bool {
+        let sum: usize = self.runs.iter().map(|r| r.0).sum();
+        sum == self.text.len()
+            && self.runs.iter().all(|r| r.0 > 0)
+            && self.runs.windows(2).all(|w| w[0].1 != w[1].1)
+            && self.breaks.windows(2).all(|w| w[0] < w[1])
+            && self
+                .breaks
+                .iter()
+                .all(|&b| self.text.as_bytes().get(b) == Some(&b' '))
     }
 }

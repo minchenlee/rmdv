@@ -1,14 +1,18 @@
 //! The open document: nodes, selection, history, format.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::format::{BlockChange, Format};
 use super::history::History;
-use super::model::{Ids, Node, NodeId, Pos, Selection};
-use super::rich::{MarkKind, Marks};
-use super::transaction::{Change, Transaction};
+use super::identity::match_ids;
+use super::input_rules;
+use super::model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
+use super::rich::{MarkKind, Marks, Rich};
+use super::transaction::{Change, EditKind, Transaction};
 
 /// A document in the model. `prefix + Σ(raw or written node + gap)` is its
 /// text.
@@ -24,16 +28,104 @@ pub struct Document {
     pub(crate) pending: Option<Marks>,
 }
 
+impl Change {
+    /// The union of two changes applied one after the other.
+    fn then(self, next: Change) -> Change {
+        let removed: Vec<NodeId> = self
+            .removed
+            .into_iter()
+            .chain(next.removed.iter().copied())
+            .collect();
+        let start = self.range.start.min(next.range.start);
+        let end = self.range.end.max(next.range.end);
+        Change {
+            range: start..end,
+            removed,
+            inserted: next.inserted,
+        }
+    }
+}
+
+fn text_node(node: &Node) -> Option<(Role, &Rich)> {
+    match &node.kind {
+        Kind::Text { role, rich } => Some((*role, rich)),
+        Kind::Opaque => None,
+    }
+}
+
+fn with_rich(node: &Node, rich: Rich) -> Node {
+    let role = node.role().unwrap_or(Role::Paragraph);
+    let mut n = node.clone();
+    n.kind = Kind::Text { role, rich };
+    n.dirty = true;
+    n
+}
+
+/// Largest char boundary of `s` at or below `at`.
+fn floor_boundary(s: &str, at: usize) -> usize {
+    let mut at = at.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 impl Document {
-    /// Parses `source`. Every node is clean.
+    /// Parses `source`. Every node is clean. A document with no node gets
+    /// one empty paragraph, so a caret has a place.
     pub fn parse(source: &str, format: Arc<dyn Format>) -> Self {
-        todo!()
+        let mut ids = Ids::default();
+        let parsed = format.parse(source, &mut ids);
+        let mut doc = Document {
+            format,
+            prefix: parsed.prefix,
+            nodes: parsed.nodes,
+            ids,
+            history: History::default(),
+            selection: None,
+            pending: None,
+        };
+        doc.ensure_node();
+        debug_assert_eq!(doc.markdown(), source);
+        doc
+    }
+
+    fn ensure_node(&mut self) {
+        if self.nodes.is_empty() {
+            let id = self.ids.node();
+            self.nodes.push(Node {
+                id,
+                path: Vec::new(),
+                kind: Kind::Text {
+                    role: Role::Paragraph,
+                    rich: Rich::default(),
+                },
+                raw: String::new(),
+                gap: String::new(),
+                dirty: false,
+                syntax: Syntax::default(),
+            });
+        }
+    }
+
+    fn written<'a>(&self, node: &'a Node) -> Cow<'a, str> {
+        if node.dirty {
+            Cow::Owned(self.format.write_node(node))
+        } else {
+            Cow::Borrowed(node.raw.as_str())
+        }
     }
 
     /// The document as text: clean nodes from `raw`, dirty nodes written by
     /// the format.
     pub fn markdown(&self) -> String {
-        todo!()
+        let mut out = String::with_capacity(self.prefix.len() + self.nodes.len() * 64);
+        out.push_str(&self.prefix);
+        for node in &self.nodes {
+            out.push_str(&self.written(node));
+            out.push_str(&node.gap);
+        }
+        out
     }
 
     pub fn format(&self) -> &Arc<dyn Format> {
@@ -49,7 +141,7 @@ impl Document {
     }
 
     pub fn index_of(&self, id: NodeId) -> Option<usize> {
-        todo!()
+        self.nodes.iter().position(|n| n.id == id)
     }
 
     pub fn node(&self, id: NodeId) -> Option<&Node> {
@@ -59,14 +151,32 @@ impl Document {
     /// Byte offset of every node in `markdown()`, plus the total length at
     /// the end (`nodes().len() + 1` entries).
     pub fn offsets(&self) -> Vec<usize> {
-        todo!()
+        let mut at = self.prefix.len();
+        let mut out = Vec::with_capacity(self.nodes.len() + 1);
+        for node in &self.nodes {
+            out.push(at);
+            at += self.written(node).len() + node.gap.len();
+        }
+        out.push(at);
+        out
     }
 
     /// Node index ranges of the top-level blocks: a run of leaves that
     /// share their outermost container, or one leaf with an empty path.
     /// The block id of a range is the id of its first leaf (spec 4.2).
     pub fn top_level_blocks(&self) -> Vec<Range<usize>> {
-        todo!()
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let key = node.path.first().map(Container::key);
+            let joins = key.is_some()
+                && i > 0
+                && self.nodes[i - 1].path.first().map(Container::key) == key;
+            match out.last_mut() {
+                Some(r) if joins => r.end = i + 1,
+                _ => out.push(i..i + 1),
+            }
+        }
+        out
     }
 
     pub fn history(&self) -> &History {
@@ -80,7 +190,7 @@ impl Document {
 
     /// Records the current state as saved. Call after the file is written.
     pub fn mark_saved(&mut self) {
-        todo!()
+        self.history.mark_saved();
     }
 
     pub fn selection(&self) -> Option<Selection> {
@@ -90,17 +200,69 @@ impl Document {
     /// Sets or clears the caret (the reading state has none, spec 6.1).
     /// A caret move ends typing merge and clears pending marks.
     pub fn set_selection(&mut self, selection: Option<Selection>) {
-        todo!()
+        if selection != self.selection {
+            self.history.seal();
+            self.pending = None;
+        }
+        self.selection = selection;
+    }
+
+    fn key(&self, pos: Pos) -> (usize, usize) {
+        (self.index_of(pos.node).unwrap_or(usize::MAX), pos.byte)
     }
 
     /// The selection ends in document order.
     pub fn ordered(&self, selection: Selection) -> (Pos, Pos) {
-        todo!()
+        let (a, b) = (selection.anchor, selection.head);
+        if self.key(a) <= self.key(b) {
+            (a, b)
+        } else {
+            (b, a)
+        }
     }
 
-    /// Plain text of the selection, without markers.
+    /// Plain text of the selection, without markers. Leaves are joined by
+    /// a line end; an opaque leaf gives its source.
     pub fn selected_text(&self) -> Option<String> {
-        todo!()
+        let sel = self.selection?;
+        if sel.is_collapsed() {
+            return None;
+        }
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let mut parts = Vec::new();
+        for i in ia..=ib {
+            let node = &self.nodes[i];
+            match text_node(node) {
+                Some((_, rich)) => {
+                    let from = if i == ia { a.byte } else { 0 };
+                    let to = if i == ib { b.byte } else { rich.len() };
+                    parts.push(rich.text().get(from..to)?.to_string());
+                }
+                None => parts.push(node.raw.trim_end().to_string()),
+            }
+        }
+        Some(parts.join("\n"))
+    }
+
+    /// Replaces nodes without touching the history.
+    fn splice(&mut self, tx: &Transaction) -> (Vec<Node>, Change) {
+        let old: Vec<Node> = self
+            .nodes
+            .splice(tx.range.clone(), tx.nodes.iter().cloned())
+            .collect();
+        let new_ids: HashSet<NodeId> = tx.nodes.iter().map(|n| n.id).collect();
+        let change = Change {
+            range: tx.range.start..tx.range.start + tx.nodes.len(),
+            removed: old
+                .iter()
+                .map(|n| n.id)
+                .filter(|id| !new_ids.contains(id))
+                .collect(),
+            inserted: tx.nodes.iter().map(|n| n.id).collect(),
+        };
+        self.selection = tx.after;
+        (old, change)
     }
 
     /// Applies a transaction and records it for undo.
@@ -110,15 +272,35 @@ impl Document {
 
     /// `apply` with an explicit time, for the typing merge rule.
     pub fn apply_at(&mut self, tx: Transaction, now: Instant) -> Change {
-        todo!()
+        let (old, change) = self.splice(&tx);
+        let undo = Transaction {
+            range: change.range.clone(),
+            nodes: old,
+            before: tx.after,
+            after: tx.before,
+            kind: tx.kind,
+        };
+        self.history.record(tx, undo, now);
+        self.ensure_node_tx();
+        change
+    }
+
+    /// A transaction must not leave the document without nodes.
+    fn ensure_node_tx(&mut self) {
+        debug_assert!(!self.nodes.is_empty(), "a transaction removed every node");
+        self.ensure_node();
     }
 
     pub fn undo(&mut self) -> Option<Change> {
-        todo!()
+        let tx = self.history.pop_undo()?;
+        self.pending = None;
+        Some(self.splice(&tx).1)
     }
 
     pub fn redo(&mut self) -> Option<Change> {
-        todo!()
+        let tx = self.history.pop_redo()?;
+        self.pending = None;
+        Some(self.splice(&tx).1)
     }
 
     /// Replaces the content with a new parse of `source` (watcher, Zen
@@ -126,11 +308,119 @@ impl Document {
     /// cleared and the new state is the saved point. The caret is kept
     /// when its node survives.
     pub fn reload(&mut self, source: &str) -> Change {
-        todo!()
+        let mut parsed = self.format.parse(source, &mut self.ids);
+        match_ids(&self.nodes, &mut parsed.nodes);
+        let new_ids: HashSet<NodeId> = parsed.nodes.iter().map(|n| n.id).collect();
+        let removed = self
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .filter(|id| !new_ids.contains(id))
+            .collect();
+        self.prefix = parsed.prefix;
+        self.nodes = parsed.nodes;
+        self.ensure_node();
+        self.history.clear();
+        self.pending = None;
+        self.selection = self.selection.and_then(|sel| {
+            let fix = |p: Pos| -> Option<Pos> {
+                let rich = self.node(p.node)?.rich()?;
+                Some(Pos {
+                    node: p.node,
+                    byte: floor_boundary(rich.text(), p.byte),
+                })
+            };
+            Some(Selection {
+                anchor: fix(sel.anchor)?,
+                head: fix(sel.head)?,
+            })
+        });
+        Change {
+            range: 0..self.nodes.len(),
+            removed,
+            inserted: self.nodes.iter().map(|n| n.id).collect(),
+        }
     }
 
-    // ---- Editing commands. Each builds one or more transactions and
-    // applies them. All take the current selection. `None`: nothing to do.
+    // ---- Building transactions.
+
+    fn ends_with_newline(&self, node: &Node) -> bool {
+        let w = self.written(node);
+        w.is_empty() || w.ends_with('\n')
+    }
+
+    /// Makes `a.gap` large enough that `a` and `b` stay apart.
+    fn fix_gap(&self, a: &mut Node, b: &Node) {
+        if !a.gap.trim().is_empty() {
+            return;
+        }
+        let sep = self.format.separator(a, b);
+        let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
+        let need = 1 + sep.matches('\n').count();
+        let have = self.ends_with_newline(a) as usize + a.gap.matches('\n').count();
+        if have < need {
+            let mut gap = String::new();
+            if !self.ends_with_newline(a) {
+                gap.push_str(eol);
+            }
+            gap.push_str(sep);
+            if gap.matches('\n').count() + (self.ends_with_newline(a) as usize) < need {
+                gap.push_str(eol);
+            }
+            a.gap = gap;
+        }
+    }
+
+    /// A transaction that replaces `range` with `nodes`, repairing the
+    /// gaps between them and their neighbours. The range grows by one to
+    /// the left when the previous node's gap must change.
+    fn build(
+        &self,
+        range: Range<usize>,
+        mut nodes: Vec<Node>,
+        after: Option<Selection>,
+        kind: EditKind,
+    ) -> Transaction {
+        let mut start = range.start;
+        if start > 0 {
+            if let Some(first) = nodes.first() {
+                let mut prev = self.nodes[start - 1].clone();
+                let before = prev.gap.clone();
+                self.fix_gap(&mut prev, first);
+                if prev.gap != before {
+                    nodes.insert(0, prev);
+                    start -= 1;
+                }
+            }
+        }
+        for k in 0..nodes.len().saturating_sub(1) {
+            let next = nodes[k + 1].clone();
+            self.fix_gap(&mut nodes[k], &next);
+        }
+        if let (Some(last), Some(next)) = (nodes.last_mut(), self.nodes.get(range.end)) {
+            let next = next.clone();
+            self.fix_gap(last, &next);
+        }
+        Transaction {
+            range: start..range.end,
+            nodes,
+            before: self.selection,
+            after,
+            kind,
+        }
+    }
+
+    fn caret_pos(&self) -> Option<(usize, usize)> {
+        let sel = self.selection?;
+        let i = self.index_of(sel.head.node)?;
+        Some((i, sel.head.byte))
+    }
+
+    fn caret_at(&self, id: NodeId, byte: usize) -> Option<Selection> {
+        Some(Selection::caret(Pos { node: id, byte }))
+    }
+
+    // ---- Editing commands.
 
     /// Types text at the selection (replacing it), then runs the input
     /// rules on the last character.
@@ -139,7 +429,156 @@ impl Document {
     }
 
     pub fn insert_text_at(&mut self, text: &str, now: Instant) -> Option<Change> {
-        todo!()
+        if text.is_empty() {
+            return None;
+        }
+        let sel = self.selection?;
+        let mut change: Option<Change> = None;
+        if !sel.is_collapsed() {
+            change = self.delete_selection(now);
+        }
+        let (i, at) = self.caret_pos()?;
+        let node = &self.nodes[i];
+        let (_, rich) = text_node(node)?;
+        let at = floor_boundary(rich.text(), at);
+        let marks = self.pending.take().unwrap_or_else(|| rich.marks_at(at));
+        let mut rich = rich.clone();
+        rich.insert(at, text, marks);
+        let inserted = rich.len() - text_node(node)?.1.len();
+        let caret = at + inserted;
+        let id = node.id;
+        let new = with_rich(node, rich);
+        let tx = self.build(i..i + 1, vec![new], self.caret_at(id, caret), EditKind::Typing);
+        let c = self.apply_at(tx, now);
+        change = Some(match change {
+            Some(prev) => prev.then(c),
+            None => c,
+        });
+        if let Some(c) = self.run_rules(now) {
+            change = Some(change.unwrap().then(c));
+        }
+        change
+    }
+
+    fn run_rules(&mut self, now: Instant) -> Option<Change> {
+        let (i, caret) = self.caret_pos()?;
+        let node = &self.nodes[i];
+        let fired = input_rules::run(self.format.input_rules(), node, caret)?;
+        let id = node.id;
+        let mut new = with_rich(node, fired.rich);
+        if let Some(to) = fired.block {
+            self.reshape(i, &mut new, Some(to));
+        }
+        let pending = if fired.ended.is_some() || fired.link_ended {
+            let mut m = new.rich().map(|r| r.marks_at(fired.caret)).unwrap_or_default();
+            if let Some(mark) = fired.ended {
+                m.set(mark, false);
+            }
+            m.link = None;
+            Some(m)
+        } else {
+            None
+        };
+        let tx = self.build(i..i + 1, vec![new], self.caret_at(id, fired.caret), EditKind::InputRule);
+        let change = self.apply_at(tx, now);
+        self.pending = pending;
+        Some(change)
+    }
+
+    /// Gives `node` (at index `i`, or new next to it) another block shape.
+    fn reshape(&mut self, i: usize, node: &mut Node, to: Option<BlockChange>) {
+        let Kind::Text { role, .. } = &mut node.kind else {
+            return;
+        };
+        let crlf = node.syntax.crlf;
+        let no_eol = node.syntax.no_eol;
+        match to {
+            Some(BlockChange::Heading(n)) => {
+                *role = Role::Heading(n.clamp(1, 6));
+                if node.is_item() {
+                    node.path.clear();
+                    node.syntax = Syntax::default();
+                }
+            }
+            Some(BlockChange::Bullet) => {
+                *role = Role::Paragraph;
+                if !node.is_item() {
+                    // Join the list right before, else start one.
+                    let sibling = i
+                        .checked_sub(1)
+                        .map(|k| &self.nodes[k])
+                        .filter(|n| n.is_item())
+                        .or_else(|| self.nodes.get(i + 1).filter(|n| n.is_item()));
+                    match sibling {
+                        Some(s) if s.path.len() == 2 => {
+                            node.path = vec![s.path[0].clone(), Container::Item { key: self.ids.key() }];
+                            node.syntax = s.syntax.clone();
+                        }
+                        _ => {
+                            node.path = vec![
+                                Container::List {
+                                    key: self.ids.key(),
+                                    ordered: false,
+                                    tight: true,
+                                },
+                                Container::Item { key: self.ids.key() },
+                            ];
+                            node.syntax = Syntax {
+                                opener: "- ".into(),
+                                indent: "  ".into(),
+                                ..Syntax::default()
+                            };
+                        }
+                    }
+                }
+            }
+            None => {
+                *role = Role::Paragraph;
+                if node.is_item() {
+                    node.path.clear();
+                    node.syntax = Syntax::default();
+                }
+            }
+        }
+        node.syntax.crlf = crlf;
+        node.syntax.no_eol = no_eol;
+        node.dirty = true;
+    }
+
+    fn delete_selection(&mut self, now: Instant) -> Option<Change> {
+        let sel = self.selection?;
+        let (a, b) = self.ordered(sel);
+        self.delete_between(a, b, now)
+    }
+
+    fn delete_between(&mut self, a: Pos, b: Pos, now: Instant) -> Option<Change> {
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        if (ia, a.byte) >= (ib, b.byte) {
+            return None;
+        }
+        let first = &self.nodes[ia];
+        let (_, head_rich) = text_node(first)?;
+        let mut rich = head_rich.clone();
+        let from = floor_boundary(rich.text(), a.byte);
+        let mut new = if ia == ib {
+            let to = floor_boundary(rich.text(), b.byte);
+            rich.remove(from..to);
+            with_rich(first, rich)
+        } else {
+            let last = &self.nodes[ib];
+            let (_, tail_rich) = text_node(last)?;
+            let mut tail = tail_rich.clone();
+            let tail = tail.split_off(floor_boundary(tail_rich.text(), b.byte));
+            let _ = rich.split_off(from);
+            rich.append(tail);
+            let mut n = with_rich(first, rich);
+            n.gap = last.gap.clone();
+            n.syntax.no_eol = last.syntax.no_eol;
+            n
+        };
+        new.dirty = true;
+        let tx = self.build(ia..ib + 1, vec![new], self.caret_at(a.node, from), EditKind::Delete);
+        Some(self.apply_at(tx, now))
     }
 
     /// Deletes the selection; with a collapsed selection, deletes from
@@ -147,35 +586,226 @@ impl Document {
     /// to the caret, either direction. A range that crosses nodes merges
     /// the end nodes.
     pub fn delete(&mut self, to: Option<Pos>) -> Option<Change> {
-        todo!()
+        let now = Instant::now();
+        let sel = self.selection?;
+        if !sel.is_collapsed() {
+            return self.delete_selection(now);
+        }
+        let to = to?;
+        let (a, b) = self.ordered(Selection {
+            anchor: to,
+            head: sel.head,
+        });
+        self.delete_between(a, b, now)
     }
 
     /// Enter: splits the node at the caret. In an empty list item, leaves
     /// the list.
     pub fn split(&mut self) -> Option<Change> {
-        todo!()
+        let now = Instant::now();
+        let sel = self.selection?;
+        let mut change = None;
+        if !sel.is_collapsed() {
+            change = self.delete_selection(now);
+        }
+        let (i, at) = self.caret_pos()?;
+        let node = self.nodes[i].clone();
+        let (role, rich) = text_node(&node)?;
+        let at = floor_boundary(rich.text(), at);
+        let c = if rich.is_empty() && node.is_item() {
+            let mut new = node.clone();
+            self.reshape(i, &mut new, None);
+            let tx = self.build(i..i + 1, vec![new], self.caret_at(node.id, 0), EditKind::Structure);
+            self.apply_at(tx, now)
+        } else {
+            let fresh_path = |doc: &mut Document| -> Vec<Container> {
+                let mut path = node.path.clone();
+                if let Some(Container::Item { key }) = path.last_mut() {
+                    *key = doc.ids.key();
+                }
+                path
+            };
+            if at == 0 && !rich.is_empty() {
+                // A new empty node above; the caret's node is unchanged.
+                let id = self.ids.node();
+                let path = fresh_path(self);
+                let empty = Node {
+                    id,
+                    path,
+                    kind: Kind::Text {
+                        role: if node.is_item() { role } else { Role::Paragraph },
+                        rich: Rich::default(),
+                    },
+                    raw: String::new(),
+                    gap: String::new(),
+                    dirty: true,
+                    syntax: Syntax {
+                        no_eol: false,
+                        ..node.syntax.clone()
+                    },
+                };
+                let tx = self.build(i..i, vec![empty], self.caret_at(node.id, 0), EditKind::Structure);
+                self.apply_at(tx, now)
+            } else {
+                let mut head = node.clone();
+                let mut head_rich = rich.clone();
+                let tail = head_rich.split_off(at);
+                if !tail.is_empty() {
+                    head = with_rich(&node, head_rich);
+                }
+                let tail_role = match role {
+                    Role::Heading(_) if tail.is_empty() => Role::Paragraph,
+                    r => r,
+                };
+                let id = self.ids.node();
+                let path = fresh_path(self);
+                let mut syntax = node.syntax.clone();
+                if tail_role != role {
+                    syntax = Syntax {
+                        crlf: syntax.crlf,
+                        no_eol: syntax.no_eol,
+                        ..Syntax::default()
+                    };
+                }
+                let new = Node {
+                    id,
+                    path,
+                    kind: Kind::Text {
+                        role: tail_role,
+                        rich: tail,
+                    },
+                    raw: String::new(),
+                    gap: std::mem::take(&mut head.gap),
+                    dirty: true,
+                    syntax,
+                };
+                let tx = self.build(i..i + 1, vec![head, new], self.caret_at(id, 0), EditKind::Structure);
+                self.apply_at(tx, now)
+            }
+        };
+        Some(match change {
+            Some(prev) => Change::then(prev, c),
+            None => c,
+        })
     }
 
     /// Backspace at the start of a text node: drops the role, then the
     /// container, then merges with the previous text node.
     pub fn join_backward(&mut self) -> Option<Change> {
-        todo!()
+        let now = Instant::now();
+        let (i, at) = self.caret_pos()?;
+        if at != 0 || !self.selection?.is_collapsed() {
+            return None;
+        }
+        let node = self.nodes[i].clone();
+        let (role, _) = text_node(&node)?;
+        if role != Role::Paragraph || node.is_item() {
+            let mut new = node.clone();
+            if role != Role::Paragraph {
+                if let Kind::Text { role, .. } = &mut new.kind {
+                    *role = Role::Paragraph;
+                }
+                new.dirty = true;
+            } else {
+                self.reshape(i, &mut new, None);
+            }
+            let tx = self.build(i..i + 1, vec![new], self.caret_at(node.id, 0), EditKind::Structure);
+            return Some(self.apply_at(tx, now));
+        }
+        self.merge(i.checked_sub(1)?, now)
     }
 
     /// Delete at the end of a text node: merges the next text node in.
     pub fn join_forward(&mut self) -> Option<Change> {
-        todo!()
+        let now = Instant::now();
+        let (i, at) = self.caret_pos()?;
+        let (_, rich) = text_node(&self.nodes[i])?;
+        if at != rich.len() || !self.selection?.is_collapsed() {
+            return None;
+        }
+        self.merge(i, now)
+    }
+
+    /// Merges node `i + 1` into node `i`; both must be text nodes.
+    fn merge(&mut self, i: usize, now: Instant) -> Option<Change> {
+        let a = self.nodes.get(i)?;
+        let b = self.nodes.get(i + 1)?;
+        let (_, ra) = text_node(a)?;
+        let (_, rb) = text_node(b)?;
+        let at = ra.len();
+        let mut rich = ra.clone();
+        rich.append(rb.clone());
+        let mut new = with_rich(a, rich);
+        new.gap = b.gap.clone();
+        new.syntax.no_eol = b.syntax.no_eol;
+        let id = a.id;
+        let tx = self.build(i..i + 2, vec![new], self.caret_at(id, at), EditKind::Structure);
+        Some(self.apply_at(tx, now))
     }
 
     /// Toggles a mark on the selection, or on the pending marks when the
-    /// selection is collapsed.
+    /// selection is collapsed (then no transaction happens).
     pub fn toggle_mark(&mut self, mark: MarkKind) -> Option<Change> {
-        todo!()
+        let sel = self.selection?;
+        if sel.is_collapsed() {
+            let (i, at) = self.caret_pos()?;
+            let (_, rich) = text_node(&self.nodes[i])?;
+            let mut marks = self.pending.take().unwrap_or_else(|| rich.marks_at(at));
+            let on = marks.get(mark);
+            marks.set(mark, !on);
+            self.pending = Some(marks);
+            return None;
+        }
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let range_of = |i: usize, len: usize| {
+            let from = if i == ia { a.byte } else { 0 };
+            let to = if i == ib { b.byte } else { len };
+            from..to
+        };
+        let on = (ia..=ib).all(|i| match text_node(&self.nodes[i]) {
+            Some((_, r)) => {
+                let range = range_of(i, r.len());
+                range.is_empty() || r.all(range, |m| m.get(mark))
+            }
+            None => true,
+        });
+        let mut nodes = Vec::new();
+        for i in ia..=ib {
+            let node = &self.nodes[i];
+            match text_node(node) {
+                Some((_, r)) if !range_of(i, r.len()).is_empty() => {
+                    let mut rich = r.clone();
+                    rich.apply(range_of(i, r.len()), |m| m.set(mark, !on));
+                    nodes.push(if rich == *r { node.clone() } else { with_rich(node, rich) });
+                }
+                _ => nodes.push(node.clone()),
+            }
+        }
+        let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Format);
+        Some(self.apply_at(tx, Instant::now()))
     }
 
-    /// Turns the text nodes of the selection into another block shape.
+    /// Turns the text nodes of the selection into another block shape;
+    /// `None` is a plain paragraph.
     pub fn set_block(&mut self, to: Option<BlockChange>) -> Option<Change> {
-        todo!()
+        let sel = self.selection?;
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let mut nodes = Vec::new();
+        for i in ia..=ib {
+            let mut node = self.nodes[i].clone();
+            if node.is_text() {
+                let before = node.clone();
+                self.reshape(i, &mut node, to);
+                if node.path == before.path && node.kind == before.kind {
+                    node = before;
+                }
+            }
+            nodes.push(node);
+        }
+        let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Structure);
+        Some(self.apply_at(tx, Instant::now()))
     }
 
     /// Allocates a fresh node id (for transactions built outside `doc`).

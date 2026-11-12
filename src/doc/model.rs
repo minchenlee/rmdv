@@ -160,7 +160,11 @@ impl Node {
 
     /// Bytes this node holds; used for the history cap.
     pub fn weight(&self) -> usize {
-        todo!()
+        let rich = match &self.kind {
+            Kind::Text { rich, .. } => rich.len() * 2 + rich.runs().count() * 48,
+            Kind::Opaque => 0,
+        };
+        std::mem::size_of::<Node>() + self.raw.len() + self.gap.len() + rich
     }
 }
 
