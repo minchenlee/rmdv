@@ -5,7 +5,7 @@
      完成改成 - [x]；被硬停止卡住在行尾加 ⏸ <票號>。縮排的行算上一項的補充。 -->
 
 - owner：gh-rmdv-orch　parent：gh-alfred-orch　票號：rmdv-wysiwyg
-- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M1。
+- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M1（2026-11-13 完成，等使用者試用；報告 `~/Documents/alfred-status/reports/rmdv-wysiwyg/m1-acceptance.md`）。
 - 決策紀錄：同資料夾的 `decisions.md`
 - 分支：`feat/wysiwyg`（worktree `.codex/worktrees/wysiwyg`）
 - 目標：不需要編輯模式，在閱讀畫面直接編輯，手感接近 Notion 和 Claude Docs。
@@ -42,7 +42,7 @@ Spike 沒有驗證：把閱讀畫面現有的元件（圖表、表格、圖片�
 - [x] M0 設計規格 — 完成條件：`test -f docs/specs/2026-11-12-wysiwyg-editing-design.md && ! grep -n "TBD\|待定" docs/specs/2026-11-12-wysiwyg-editing-design.md`
   文件模型、輸出 Markdown 的規則、undo、外部改檔的處理、和 IPC `goto`、大綱、
   心智圖、搜尋的關係。吸收 MDV-033（穩定的 `BlockId`）。
-- [ ] M1 核心：在閱讀畫面直接編輯段落、標題、清單 — 完成條件：`cargo test --release --lib rich_` 全過（含存檔保真度和按鍵延遲測試）
+- [x] M1 核心：在閱讀畫面直接編輯段落、標題、清單 — 完成條件：`cargo test --release --lib rich_` 全過（含存檔保真度和按鍵延遲測試）
   嵌入現有元件顯示其他區塊（唯讀）、undo/redo、捲軸、連結、搜尋標示、
   中文標點擠壓、游標閃爍。隱藏開關，預設關閉。
 - [ ] M2 完整文字結構 — 完成條件：`cargo test --release --lib rich_text_structure` 全過
