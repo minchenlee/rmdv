@@ -10,3 +10,14 @@
 | 2026-11-12 | M5 前的隱藏開關用什麼 | 環境變數 `RMDV_WYSIWYG=1`，設定頁沒有項目 | 不改設定檔格式，使用者看不到 | 換成設定檔欄位；只改讀取的一個地方 |
 | 2026-11-12 | 文件模型用樹還是平的清單 | 平的葉節點清單，巢狀寫在每個節點的 `path` | 游標、選取、虛擬化都是一維；原型的逐位元組切片可以直接沿用 | 只影響 `src/doc/`；M2 做巢狀清單時若不夠用，再改成樹 |
 | 2026-11-12 | M1 怎麼分工 | 2 個 Opus 5.5 worker 平行：`gh-rmdoc-dev`（`src/doc/`）、`gh-rmedit-dev`（`src/edit/`），各自 worktree 和分支，共用一個 `target/`；WP3 整合等兩邊完成 | 兩邊寫入範圍不重疊；共用 target 省約 4 GB | 把分支 merge 回 `feat/wysiwyg` 後刪 worktree |
+| 2026-11-12 | `Format::parse` 的參數 | 多一個 `ids: &mut Ids`（規格只有 `parse(source)`） | adapter 直接拿 NodeId 和 container key，不用佔位 id | 改回單參數，id 在 parse 後補 |
+| 2026-11-12 | 斜體和粗體的原記號 | `Marks` 分成 `delim`（斜體）和 `strong_delim`（粗體） | `__*x*__` 兩者可以不同（D8） | 合併成一個欄位，失去混用記號的保真 |
+| 2026-11-12 | M1 的 `Kind` 有哪些 | 只有 `Text` 和 `Opaque`；Code／Table／Image／Diagram／Rule 留到 M4 | 嵌入區塊用 Opaque 的 raw 交給 reader，M1 不用拆 | M4 加新的 `Kind` |
+| 2026-11-12 | 區塊的原始寫法怎麼存 | `Syntax` 用字串欄位：opener、indent、closer、setext、crlf、no_eol；角色相符才沿用，否則用預設 | 簡單，原樣保留記號 | 換成列舉；只影響 `src/doc/` |
+| 2026-11-12 | 編輯指令放哪裡 | 放在 `Document`（insert_text／delete／split／join_*／toggle_mark／set_block）；grapheme 邊界由 surface 算好再傳 `Pos` | doc 不依賴字型和版面 | 移到 surface 層 |
+| 2026-11-12 | 編輯回報什麼 | `Change` 回報改到的節點範圍和增刪的 id；`top_level_blocks()` 給 App 建 `BlockId` | App 只重建改到的區塊 | 加欄位即可 |
+| 2026-11-12 | 行首行尾的空白 | 寫成 `&#32;`／`&#9;` | 避免變成縮排程式碼或 hard break | 改成去掉空白（會改使用者的文字） |
+| 2026-11-12 | 段落併入相鄰的 tight 清單 | 去掉兩者之間的空行 | 不然清單會變 loose | 保留空行，接受清單變 loose |
+| 2026-11-12 | 空檔案 | 補 1 個 clean、raw 為空的段落 | caret 要有地方放；不改存檔內容 | 改成不補，由 surface 處理空狀態 |
+| 2026-11-12 | 在節點開頭按 Enter | 上方插入空節點，原節點保持 clean；heading 尾端 Enter 得到段落 | 只改動到的行（gate 2） | 改成拆開原節點 |
+| 2026-11-12 | 開檔時要不要逐節點驗證 | 不做「寫回再解析」驗證 | 開檔成本會變 2 倍；round trip 測試已涵蓋 demo/ 和 tests/ | 加一個 debug 驗證開關 |
