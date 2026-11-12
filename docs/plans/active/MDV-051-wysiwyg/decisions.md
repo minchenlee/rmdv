@@ -28,3 +28,6 @@
 | 2026-11-12 | 共用 render.rs 的函式 | `for_text_runs`、`is_cjk_fallback_char` 改成 `pub(crate)`，不複製 | 字型 fallback 只維護一份 | 複製到 edit/ |
 | 2026-11-12 | 標題的摺疊箭頭 | 留給 WP3 | 摺疊狀態在 app | WP3 決定 |
 | 2026-11-12 | §12 嵌入風險 | 可行，不用 KeyedBody 退路 | `rich_edit_embed_state_survives_the_sliding_band` 等 3 個測試證明子元件狀態撐過滑動 | 改用 §12 的退路 |
+| 2026-11-12 | 閱讀狀態下點嵌入列 | 不做事，不進編輯；已在編輯狀態才選整塊 | §6.1「沒有 caret 不能改文件」優先於 §4.5 | 改回點了就選整塊，但要擋掉裸鍵 |
+| 2026-11-12 | 程式放 caret 時的 affinity | 預設 `Before`（接在前一個字後面） | cosmic-text 預設；打字後 caret 跟著剛打的字 | 改成 `After` |
+| 2026-11-12 | Shift+方向鍵離開整塊選取 | anchor 放在 block 另一側的文字 | 選取能跨過嵌入區塊延伸 | 改成 Shift 時先取消整塊選取 |
