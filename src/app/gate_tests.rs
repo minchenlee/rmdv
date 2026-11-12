@@ -347,13 +347,23 @@ fn rich_gate3_app_keystroke_cost_in_the_9468_line_document() {
         settle.push(t.elapsed().as_secs_f64() * 1e3);
     }
     assert!(node_text(&app, id).contains(&"x".repeat(300)));
+    // The part of the settle that writes the whole file.
+    let write: Vec<f64> = (0..50)
+        .map(|_| {
+            let t = Instant::now();
+            std::hint::black_box(rd(&app).doc.markdown());
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    let (wm, _) = median(write);
     let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
     let (am, ax) = median(action);
     let (sm, sx) = median(settle);
     let (bm, bx) = median(both);
     eprintln!(
         "rich_gate3: open {open:.1} ms; per key: rich_action median {am:.3} ms (max {ax:.2}), \
-rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
+rich_settle median {sm:.3} ms (max {sx:.2}; Document::markdown alone {wm:.3}), \
+both median {bm:.3} ms (max {bx:.2})"
     );
     assert!(am < 1.0, "rich_action median {am:.3} ms");
     assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
@@ -569,16 +579,25 @@ fn rich_gate4_soft_break_draws_a_line_break_as_in_the_reader() {
 }
 
 /// Smart punctuation: the reader shows `’` for `'` (pulldown-cmark
-/// ENABLE_SMART_PUNCTUATION); the surface shows the source character.
+/// ENABLE_SMART_PUNCTUATION); the surface shows the source character. M1
+/// keeps this as a known difference (decisions.md, gate 4). The test
+/// records it: the glyphs differ, the layout does not move. When the
+/// surface takes smart punctuation, this test fails and becomes a parity
+/// test.
 #[test]
-fn rich_gate4_smart_punctuation_as_in_the_reader() {
+fn rich_gate4_smart_punctuation_is_a_known_difference() {
     let mut h = Shots::new();
     let d = parity(
         &mut h,
         "smart-punct",
         "Everything rmdv's renderer supports.\n",
     );
-    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
+    assert!(d.pixels > 0, "no difference left: make this a parity test");
+    assert!(
+        d.rows <= 24,
+        "more than one line differs: {} pixel rows",
+        d.rows
+    );
 }
 
 /// A long document: the reader's scroll bar is hidden until the pointer
