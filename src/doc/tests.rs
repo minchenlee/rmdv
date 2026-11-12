@@ -1375,8 +1375,57 @@ fn rich_doc_random_edits_reparse_to_model() {
                         let a = (rng.next() % n as u64) as usize;
                         let b = a + (rng.next() % (n - a) as u64) as usize;
                         let mut nodes = Vec::new();
-                        let with = rng.next() % 3;
-                        if with > 0 {
+                        let with = rng.next() % 4;
+                        if with == 3 {
+                            // A range from inside node `a` to inside node
+                            // `b` (`range_with_embeds` in the app): the head
+                            // of `a` and the tail of `b` stay.
+                            let cut = |rng: &mut Rng, r: &Rich| {
+                                let ends: Vec<usize> = r
+                                    .text()
+                                    .char_indices()
+                                    .map(|(i, _)| i)
+                                    .chain([r.len()])
+                                    .collect();
+                                ends[(rng.next() % ends.len() as u64) as usize]
+                            };
+                            let all = d.nodes();
+                            let keep_part = |n: &Node, rich: Rich| {
+                                let mut k = n.clone();
+                                k.kind = Kind::Text {
+                                    role: n.role().unwrap_or(Role::Paragraph),
+                                    rich,
+                                };
+                                k.dirty = true;
+                                k
+                            };
+                            if let Some(r) = all[a].rich() {
+                                let mut head = r.clone();
+                                let at = cut(&mut rng, r);
+                                let _ = head.split_off(at);
+                                nodes.push(keep_part(&all[a], head));
+                            }
+                            if b != a {
+                                if let Some(r) = all[b].rich() {
+                                    let mut r2 = r.clone();
+                                    let at = cut(&mut rng, r);
+                                    let tail = r2.split_off(at);
+                                    nodes.push(keep_part(&all[b], tail));
+                                }
+                            }
+                            let kept_gap: String = all[a..=b]
+                                .iter()
+                                .filter(|n| !n.gap().trim().is_empty())
+                                .map(|n| n.gap().to_string())
+                                .collect();
+                            if let Some(last) = nodes.last_mut() {
+                                if !kept_gap.is_empty() && last.gap.trim().is_empty() {
+                                    last.gap = kept_gap;
+                                } else if last.gap.is_empty() {
+                                    last.gap = all[b].gap().to_string();
+                                }
+                            }
+                        } else if with > 0 {
                             let text = if with == 1 { "" } else { rng.pick(CHARS) };
                             let mut p = text_node(
                                 Rich::plain(text),
@@ -1396,7 +1445,10 @@ fn rich_doc_random_edits_reparse_to_model() {
                         });
                         let added = nodes.len();
                         d.replace(a..b + 1, nodes, after, EditKind::Delete);
-                        log.push(format!("replace {a}..={b} with {added} node(s)"));
+                        log.push(format!(
+                            "replace {a}..={b} with {added} node(s){}",
+                            if with == 3 { " (partial)" } else { "" }
+                        ));
                     }
                 }
                 let out = d.markdown();
@@ -1663,4 +1715,119 @@ fn rich_doc_replace_everything_leaves_one_paragraph() {
     assert_eq!(d.nodes().len(), 1);
     assert!(d.nodes()[0].is_text());
     assert_model_matches_file(&d);
+}
+
+// ---- WP4 review (reports/rmdv-wysiwyg/wp4-review.md), one test per item.
+
+fn marked(parts: &[(&str, MarkKind)]) -> Rich {
+    let mut rich = Rich::default();
+    for (s, kinds) in parts.iter().map(|(s, k)| (s, *k)) {
+        let mut m = Marks::default();
+        m.set(kinds, true);
+        rich.push(s, &m);
+    }
+    rich
+}
+
+fn plain_or(parts: &[(&str, Option<MarkKind>)]) -> Rich {
+    let mut rich = Rich::default();
+    for (s, k) in parts {
+        let mut m = Marks::default();
+        if let Some(k) = k {
+            m.set(*k, true);
+        }
+        rich.push(s, &m);
+    }
+    rich
+}
+
+/// The written node reads back as the model alone, and also after an HTML
+/// block whose ``` line stops the CJK emphasis rewrite for the rest of the
+/// file.
+fn assert_reads_back_in_both(rich: &Rich) {
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(&back, rich, "alone: {written:?}");
+    let after_html = doc(&format!("<div>\n```\n</div>\n\n{written}"));
+    let last = after_html.nodes().last().unwrap().rich().cloned();
+    assert_eq!(last.as_ref(), Some(rich), "after HTML: {written:?}");
+}
+
+#[test]
+fn rich_doc_wp4_review_1_cjk_bold_survives_where_the_rewrite_skips() {
+    let b = Some(MarkKind::Bold);
+    // An escaped backtick: the rewrite reads it as a code span opener.
+    assert_reads_back_in_both(&plain_or(&[("a`b ", None), ("（x）", b), ("後", None)]));
+    // A URL with a backtick. (A code span across a soft break is written
+    // on one line: the model keeps no break inside code.)
+    let mut bold = Marks::default();
+    bold.set(MarkKind::Bold, true);
+    let mut rich = Rich::default();
+    let link = Marks {
+        link: Some(Arc::from("http://x/`y")),
+        ..Marks::default()
+    };
+    rich.push("l", &link);
+    rich.push(" ", &Marks::default());
+    rich.push("（x）", &bold);
+    rich.push("後", &Marks::default());
+    assert_reads_back_in_both(&rich);
+    // Plain cases on both sides of the run.
+    for parts in [
+        [("前", None), ("（x）", b), ("後", None)],
+        [("（", None), ("(x)", b), ("）", None)],
+        [("(", None), ("（x）", b), (")", None)],
+    ] {
+        assert_reads_back_in_both(&plain_or(&parts));
+    }
+}
+
+#[test]
+fn rich_doc_wp4_review_2_references_only_when_needed() {
+    let both = {
+        let mut m = Marks::default();
+        m.set(MarkKind::Bold, true);
+        m.set(MarkKind::Italic, true);
+        m
+    };
+    for (a, b) in [("a", "b"), ("中", "文")] {
+        let mut rich = marked(&[(a, MarkKind::Bold)]);
+        rich.push(b, &both);
+        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+        let (back, count, written) = reparse(&node);
+        assert_eq!((count, &back), (1, &rich), "{written:?}");
+        assert!(!written.contains("&#"), "{written:?}");
+    }
+}
+
+#[test]
+fn rich_doc_wp4_review_3_flanking_fixes_have_no_limit() {
+    let parts: Vec<(&str, Option<MarkKind>)> = (0..33)
+        .flat_map(|_| [("x", None), ("(a)", Some(MarkKind::Bold)), ("y", None)])
+        .collect();
+    let rich = plain_or(&parts);
+    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+    let (back, count, written) = reparse(&node);
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(back, rich, "{written:?}");
+}
+
+#[test]
+fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
+    // `（*em*` inside an open `***`: after the CJK rewrite the `*` before
+    // `em` can close too, and closed the outer run.
+    let mut d = doc("text *em* and **b**\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 5);
+    d.insert_text("（");
+    caret(&mut d, id, 2);
+    d.insert_text(" ");
+    select(&mut d, (id, 3), (id, 18));
+    d.toggle_mark(MarkKind::Bold);
+    select(&mut d, (id, 3), (id, 5));
+    d.toggle_mark(MarkKind::Italic);
+    assert_model_matches_file(&d);
+    let rich = d.node(id).unwrap().rich().unwrap().clone();
+    assert_reads_back_in_both(&rich);
 }

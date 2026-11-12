@@ -210,7 +210,8 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     // Locality alone could hide a wrong file; the written file must also
     // parse back to the model. Edits that leave the node in the known
     // limit (`flanking_limited`: crossing spans; bold and italic touching
-    // in a word; M2 ticket rmdv-wysiwyg-m2-flank) are counted, not checked.
+    // in a word; M2 ticket rmdv-wysiwyg-m2-flank) are counted, and only the
+    // text of that leaf is not checked.
     let mut failures = Vec::new();
     let mut limited = Vec::new();
     for path in fixtures() {
@@ -226,15 +227,35 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
                 if !edit(&mut d, id) {
                     continue;
                 }
-                if d.node(id)
+                // In the known limit only the text of this leaf is not
+                // checked; the block shape and every other leaf are.
+                let skip = d
+                    .node(id)
                     .and_then(|n| n.rich())
                     .is_some_and(flanking_limited)
-                {
+                    .then(|| {
+                        d.nodes()
+                            .iter()
+                            .filter(|n| {
+                                !(n.role() == Some(Role::Paragraph)
+                                    && !n.is_item()
+                                    && n.rich().is_some_and(Rich::is_empty))
+                            })
+                            .position(|n| n.id() == id)
+                    })
+                    .flatten();
+                if skip.is_some() {
                     limited.push(format!("{} node {i} {name}", path.display()));
-                    continue;
                 }
                 let back = doc(&d.markdown());
-                let (m, f) = (shape(&d), shape(&back));
+                let (mut m, mut f) = (shape(&d), shape(&back));
+                if let Some(k) = skip {
+                    for s in [&mut m, &mut f] {
+                        if let Some(leaf) = s.0.get_mut(k) {
+                            leaf.2.clear();
+                        }
+                    }
+                }
                 if m != f {
                     let diff =
                         m.0.iter()
