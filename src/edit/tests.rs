@@ -1,0 +1,1054 @@
+//! Headless tests of the editing surface. All names start with `rich_edit`.
+//!
+//! The embedded rows are built with the reader's public `render::render`,
+//! one block at a time, so they look exactly as in the reader. That brings
+//! in `app::Message` and `app::ImageCache` here, in the tests only: the
+//! `edit` module itself does not import `app`.
+//!
+//! Set `RICH_EDIT_SHOTS=<dir>` to write the screenshots.
+
+use super::*;
+use crate::app::{ImageCache, Message as ReaderMessage};
+use crate::ast::{Block, BlockId, Inline};
+use crate::diagram::DiagramCache;
+use crate::theme::{Palette, Typography};
+use iced::advanced::renderer::Headless;
+use iced::advanced::widget::Operation;
+use iced::keyboard::{self, key, Key, Modifiers};
+use iced::{mouse, Element, Event, Padding, Point, Rectangle, Size, Vector};
+use iced_runtime::user_interface::{Cache, UserInterface};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SIZE: Size = Size::new(1000.0, 760.0);
+const PAL: Palette = Palette::ONE_LIGHT;
+
+#[derive(Debug, Clone)]
+enum Msg {
+    Act(Action),
+    Reader,
+}
+
+fn renderer() -> iced::Renderer {
+    {
+        let fonts = iced::advanced::graphics::text::font_system();
+        let mut fonts = fonts.write().expect("font system");
+        for font in crate::fonts::BUNDLED {
+            fonts.load_font(std::borrow::Cow::Borrowed(font));
+        }
+    }
+    iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        Some("tiny-skia"),
+    ))
+    .expect("headless tiny-skia renderer")
+}
+
+fn style() -> SurfaceStyle {
+    SurfaceStyle::of(&PAL, &Typography::DEFAULT)
+}
+
+// ---- a test-only adapter from the reader AST to rows ------------------
+
+fn flatten(inlines: &[Inline], st: &InlineStyle, out: &mut Vec<(String, InlineStyle)>) {
+    for i in inlines {
+        match i {
+            Inline::Text(t) => out.push((t.clone(), st.clone())),
+            Inline::Code(t) => out.push((
+                t.clone(),
+                InlineStyle {
+                    code: true,
+                    ..st.clone()
+                },
+            )),
+            Inline::Emph(c) => flatten(c, &InlineStyle { italic: true, ..st.clone() }, out),
+            Inline::Strong(c) => flatten(c, &InlineStyle { bold: true, ..st.clone() }, out),
+            Inline::Strike(c) => flatten(c, &InlineStyle { strike: true, ..st.clone() }, out),
+            Inline::Link { url, children } => flatten(
+                children,
+                &InlineStyle {
+                    link: Some(Arc::from(url.as_str())),
+                    ..st.clone()
+                },
+                out,
+            ),
+        }
+    }
+}
+
+fn runs(inlines: &[Inline]) -> Vec<(String, InlineStyle)> {
+    let mut out = Vec::new();
+    flatten(inlines, &InlineStyle::default(), &mut out);
+    out
+}
+
+/// A document: rows for the surface, and the reader blocks behind the
+/// embedded rows (by row key).
+struct Doc {
+    rows: Vec<RowSpec>,
+    embeds: std::collections::HashMap<RowKey, (BlockId, Block)>,
+}
+
+fn doc(source: &str) -> Doc {
+    let (blocks, _) = crate::parser::parse(source);
+    let mut rows = Vec::new();
+    let mut embeds = std::collections::HashMap::new();
+    let mut next = 1u64;
+    let mut key = || {
+        next += 1;
+        next
+    };
+    for (id, block) in blocks {
+        match &block {
+            Block::Heading { level, inlines, .. } => {
+                rows.push(RowSpec::rich(key(), TextRole::Heading(*level), runs(inlines)))
+            }
+            Block::Paragraph(inlines) => {
+                rows.push(RowSpec::rich(key(), TextRole::Paragraph, runs(inlines)))
+            }
+            Block::List { ordered, items }
+                if items
+                    .iter()
+                    .all(|it| it.blocks.iter().all(|b| matches!(b, Block::Paragraph(_)))) =>
+            {
+                for (n, it) in items.iter().enumerate() {
+                    for (k, b) in it.blocks.iter().enumerate() {
+                        let Block::Paragraph(inlines) = b else { continue };
+                        let marker = (k == 0).then(|| match (it.task, ordered) {
+                            (Some(c), _) => Marker::Task(c),
+                            (None, true) => Marker::Number(n as u64 + 1),
+                            (None, false) => Marker::Bullet,
+                        });
+                        let lead = match (n, k) {
+                            (0, 0) => Lead::Block,
+                            (_, 0) => Lead::Item,
+                            _ => Lead::Inner,
+                        };
+                        rows.push(
+                            RowSpec::rich(key(), TextRole::Paragraph, runs(inlines))
+                                .with_levels(vec![Level::Item { marker }], lead),
+                        );
+                    }
+                }
+            }
+            Block::Blockquote(inner) if inner.iter().all(|b| matches!(b, Block::Paragraph(_))) => {
+                for (k, b) in inner.iter().enumerate() {
+                    let Block::Paragraph(inlines) = b else { continue };
+                    let lead = if k == 0 { Lead::Block } else { Lead::Inner };
+                    rows.push(
+                        RowSpec::rich(key(), TextRole::Paragraph, runs(inlines))
+                            .with_levels(vec![Level::Quote], lead),
+                    );
+                }
+            }
+            _ => {
+                let k = key();
+                let plain = crate::plain_text::document(std::slice::from_ref(&(id, block.clone())));
+                rows.push(RowSpec::embed(k, plain.trim_end().to_string()));
+                embeds.insert(k, (id, block));
+            }
+        }
+    }
+    Doc { rows, embeds }
+}
+
+/// Everything a frame needs: the view, the reader caches, the renderer and
+/// the retained widget tree.
+struct Model {
+    view: View,
+    doc: Doc,
+    images: ImageCache,
+    diagrams: DiagramCache,
+    /// How often each embed key was built (a frame counts once).
+    built: std::cell::RefCell<std::collections::HashMap<RowKey, usize>>,
+}
+
+struct Harness {
+    m: Model,
+    renderer: iced::Renderer,
+    cache: Option<Cache>,
+    clipboard: Clip,
+    /// Requests the owner received.
+    requests: Vec<Request>,
+}
+
+#[derive(Default)]
+struct Clip(Option<String>);
+
+impl iced::advanced::Clipboard for Clip {
+    fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
+        self.0.clone()
+    }
+    fn write(&mut self, _kind: iced::advanced::clipboard::Kind, contents: String) {
+        self.0 = Some(contents);
+    }
+}
+
+fn reader_padding() -> Padding {
+    Padding {
+        top: 24.0,
+        right: 32.0,
+        bottom: 56.0,
+        left: 32.0,
+    }
+}
+
+impl Harness {
+    fn new(source: &str) -> Self {
+        let renderer = renderer();
+        let doc = doc(source);
+        let view = View::new(doc.rows.clone(), style())
+            .with_column(crate::theme::READING_MAX_PX, reader_padding());
+        view.set_size(SIZE);
+        Self {
+            m: Model {
+                view,
+                doc,
+                images: ImageCache::default(),
+                diagrams: DiagramCache::new(8),
+                built: Default::default(),
+            },
+            renderer,
+            cache: Some(Cache::default()),
+            clipboard: Clip::default(),
+            requests: Vec::new(),
+        }
+    }
+}
+
+impl Model {
+    fn embed_element(&self, key: RowKey) -> Option<Element<'_, ReaderMessage>> {
+        let (id, block) = self.doc.embeds.get(&key)?;
+        *self.built.borrow_mut().entry(key).or_default() += 1;
+        let _ = id;
+        let slice = std::slice::from_ref(self.doc.embeds.get(&key)?);
+        Some(crate::render::render(
+            slice,
+            &PAL,
+            &Typography::DEFAULT,
+            &crate::render::Highlight::default(),
+            None,
+            &self.images,
+            None,
+            &EMPTY_FOLDED,
+            None,
+            &self.diagrams,
+            0,
+            true,
+            (0, 0),
+            false,
+            crate::render::ReadingWidth::Fill,
+            None,
+        ))
+        .map(|e| {
+            let _ = block;
+            e
+        })
+    }
+
+    fn element(&self) -> Element<'_, Msg> {
+        let mut s = Surface::new(&self.view, Msg::Act);
+        for key in self.view.band() {
+            if let Some(el) = self.embed_element(key) {
+                s = s.embed(key, el.map(|_| Msg::Reader));
+            }
+        }
+        s.into()
+    }
+}
+
+impl Harness {
+    fn with_ui<R>(
+        &mut self,
+        f: impl FnOnce(
+            &mut UserInterface<'_, Msg, iced::Theme, iced::Renderer>,
+            &mut iced::Renderer,
+            &mut Clip,
+        ) -> R,
+    ) -> R {
+        let cache = self.cache.take().unwrap_or_default();
+        let el = self.m.element();
+        let mut ui = UserInterface::build(el, SIZE, cache, &mut self.renderer);
+        let out = f(&mut ui, &mut self.renderer, &mut self.clipboard);
+        self.cache = Some(ui.into_cache());
+        out
+    }
+
+    /// Sends one batch of events at `at`, then lets the owner apply the
+    /// actions (as `App::update` will), one frame per action batch.
+    fn send(&mut self, at: Point, events: Vec<Event>) -> Vec<Action> {
+        let mut msgs = Vec::new();
+        self.with_ui(|ui, renderer, clip| {
+            let _ = ui.update(&events, mouse::Cursor::Available(at), renderer, clip, &mut msgs);
+        });
+        let mut actions = Vec::new();
+        for m in msgs {
+            if let Msg::Act(a) = m {
+                actions.push(a.clone());
+                if let Some(req) = self.m.view.apply(a) {
+                    self.owner(req);
+                }
+            }
+        }
+        actions
+    }
+
+    /// A minimal owner: applies inserts and backspaces to the row's text.
+    fn owner(&mut self, req: Request) {
+        if let Request::Edit {
+            edit,
+            target: Target::Caret(pos),
+        } = &req
+        {
+            if let Some(i) = self.m.view.index_of(pos.key) {
+                let mut spec = self.m.view.spec(i).unwrap();
+                let mut caret = pos.byte;
+                if let RowContent::Text { text, runs, .. } = &mut spec.content {
+                    match edit {
+                        Edit::Insert(s) => {
+                            text.insert_str(caret, s);
+                            caret += s.len();
+                        }
+                        Edit::Backspace if caret > 0 => {
+                            let prev = text[..caret].char_indices().last().map(|(b, _)| b).unwrap_or(0);
+                            text.replace_range(prev..caret, "");
+                            caret = prev;
+                        }
+                        _ => {}
+                    }
+                    *runs = if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![(text.len(), InlineStyle::default())]
+                    };
+                }
+                self.m.view.replace(pos.key, spec);
+                self.m.view.set_caret(Some(TextPos { key: pos.key, byte: caret }));
+            }
+        }
+        self.requests.push(req);
+    }
+
+    fn mouse(&mut self, at: Point, e: mouse::Event) -> Vec<Action> {
+        self.send(at, vec![Event::Mouse(e)])
+    }
+
+    fn click(&mut self, at: Point) -> Vec<Action> {
+        use mouse::{Button, Event as M};
+        let mut a = self.mouse(at, M::CursorMoved { position: at });
+        a.extend(self.mouse(at, M::ButtonPressed(Button::Left)));
+        a.extend(self.mouse(at, M::ButtonReleased(Button::Left)));
+        a
+    }
+
+    fn drag(&mut self, from: Point, to: Point) {
+        use mouse::{Button, Event as M};
+        self.mouse(from, M::CursorMoved { position: from });
+        self.mouse(from, M::ButtonPressed(Button::Left));
+        for step in 1..=8 {
+            let t = step as f32 / 8.0;
+            let at = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            self.mouse(at, M::CursorMoved { position: at });
+        }
+        self.mouse(to, M::ButtonReleased(Button::Left));
+    }
+
+    fn wheel(&mut self, at: Point, dx: f32, dy: f32) -> Vec<Action> {
+        self.mouse(
+            at,
+            mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: dx, y: dy },
+            },
+        )
+    }
+
+    fn cmd(&mut self, ch: &str, code: key::Code) -> Vec<Action> {
+        let k = Key::Character(ch.into());
+        self.send(
+            Point::ORIGIN,
+            vec![
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: k.clone(),
+                    modified_key: k,
+                    physical_key: key::Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: Modifiers::COMMAND,
+                    text: None,
+                    repeat: false,
+                }),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+            ],
+        )
+    }
+
+    fn redraw(&mut self, at: Instant) {
+        self.send(
+            Point::ORIGIN,
+            vec![Event::Window(iced::window::Event::RedrawRequested(at))],
+        );
+    }
+
+    fn shot(&mut self) -> Vec<u8> {
+        self.with_ui(|ui, renderer, _| {
+            ui.draw(
+                renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: PAL.fg,
+                },
+                mouse::Cursor::Unavailable,
+            );
+            renderer.screenshot(Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, PAL.bg)
+        })
+    }
+
+    /// Screen rectangle of the content of row `key`.
+    fn row_rect(&self, key: RowKey) -> Rectangle {
+        let inner = self.m.view.0.borrow();
+        let i = inner.find(key).unwrap();
+        let r = &inner.rows[i];
+        Rectangle::new(
+            Point::new(inner.row_x(i), r.top - inner.scroll),
+            Size::new(inner.row_width(i), r.height),
+        )
+    }
+
+    fn key(&self, i: usize) -> RowKey {
+        self.m.view.spec(i).unwrap().key
+    }
+
+    fn first_embed(&self, pred: impl Fn(&Block) -> bool) -> RowKey {
+        (0..self.m.view.row_count())
+            .map(|i| self.key(i))
+            .find(|k| self.m.doc.embeds.get(k).is_some_and(|(_, b)| pred(b)))
+            .expect("embed row")
+    }
+
+    /// Translations of every scrollable in the tree, in tree order.
+    fn scroll_offsets(&mut self) -> Vec<Vector> {
+        struct Collect(Vec<Vector>);
+        impl Operation for Collect {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                _content: Rectangle,
+                translation: Vector,
+                _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                self.0.push(translation);
+            }
+        }
+        self.with_ui(|ui, renderer, _| {
+            let mut op = Collect(Vec::new());
+            ui.operate(renderer, &mut op);
+            op.0
+        })
+    }
+}
+
+static EMPTY_FOLDED: std::sync::LazyLock<HashSet<BlockId>> = std::sync::LazyLock::new(HashSet::new);
+
+fn save(name: &str, rgba: &[u8]) {
+    if let Some(dir) = std::env::var_os("RICH_EDIT_SHOTS") {
+        let path = std::path::PathBuf::from(dir).join(name);
+        image::save_buffer(&path, rgba, SIZE.width as u32, SIZE.height as u32, image::ColorType::Rgba8)
+            .expect("save screenshot");
+        eprintln!("screenshot: {}", path.display());
+    }
+}
+
+/// Pixels that differ from the page background inside `r`.
+fn ink(rgba: &[u8], r: Rectangle) -> usize {
+    let bg = PAL.bg.into_rgba8();
+    let w = SIZE.width as usize;
+    let (x0, x1) = (r.x.max(0.0) as usize, (r.x + r.width).min(SIZE.width) as usize);
+    let (y0, y1) = (r.y.max(0.0) as usize, (r.y + r.height).min(SIZE.height) as usize);
+    (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
+        .filter(|&i| rgba[i..i + 3] != bg[..3])
+        .count()
+}
+
+fn changed(a: &[u8], b: &[u8], r: Rectangle) -> usize {
+    let w = SIZE.width as usize;
+    let (x0, x1) = (r.x.max(0.0) as usize, (r.x + r.width).min(SIZE.width) as usize);
+    let (y0, y1) = (r.y.max(0.0) as usize, (r.y + r.height).min(SIZE.height) as usize);
+    (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
+        .filter(|&i| a[i..i + 3] != b[i..i + 3])
+        .count()
+}
+
+const MIXED: &str = "# Editing surface\n\nA paragraph with **bold words**, *italic*, `inline code` and a [link](https://example.com). It is long enough to wrap onto a second line in the reading column.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n- first item\n- second item with **bold**\n- [x] a done task\n\n| Name | Value | Notes |\n| --- | --- | --- |\n| alpha | 1 | the first row |\n| beta | 2 | the second row |\n\n> A quote that the surface draws with its rule.\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n---\n\n## 中文標題\n\n這是一段中文，裡面有**粗體**和`程式碼`。「引號」，標點擠壓。\n";
+
+// ---- step 1: embedding the reader widgets ------------------------------
+
+#[test]
+fn rich_edit_embeds_mix_with_text_rows() {
+    let mut h = Harness::new(MIXED);
+    let shot = h.shot();
+    save("rich-edit-mixed.png", &shot);
+    let n = h.m.view.row_count();
+    // Rows come in document order, without overlap.
+    let rects: Vec<Rectangle> = (0..n).map(|i| h.row_rect(h.key(i))).collect();
+    for w in rects.windows(2) {
+        assert!(
+            w[1].y >= w[0].y + w[0].height - 0.5,
+            "rows overlap: {:?} then {:?}",
+            w[0],
+            w[1]
+        );
+    }
+    // Every embedded row in the viewport has a child, laid out at its row,
+    // and drew something.
+    let code = h.first_embed(|b| matches!(b, Block::CodeBlock { .. }));
+    let table = h.first_embed(|b| matches!(b, Block::Table { .. }));
+    for key in [code, table] {
+        let r = h.row_rect(key);
+        assert!(r.height > 30.0, "embed {key} measured {r:?}");
+        assert!(ink(&shot, r) > 200, "embed {key} at {r:?} is blank");
+    }
+    // The text rows drew their glyphs.
+    let para = h.row_rect(h.key(1));
+    assert!(ink(&shot, para) > 500, "paragraph is blank");
+    // The measured heights are the children's layout heights, so they are
+    // not the estimates any more.
+    let measured = h.m.view.measured_heights();
+    assert!(measured.iter().any(|(k, _)| *k == code));
+}
+
+#[test]
+fn rich_edit_embed_state_survives_the_sliding_band() {
+    // A wide table that scrolls sideways, then enough text below to slide
+    // the band several times.
+    let mut src = String::from("Intro paragraph.\n\n| a | b | c | d | e | f | g | h |\n| - | - | - | - | - | - | - | - |\n");
+    src.push_str(&format!(
+        "| {} |\n\n",
+        (0..8).map(|i| format!("a very long cell number {i} that is wide")).collect::<Vec<_>>().join(" | ")
+    ));
+    src.push_str("```\nselectable code line one\nsecond line\n```\n\n");
+    for i in 0..60 {
+        src.push_str(&format!("Paragraph {i} of filler text that keeps the document long.\n\n"));
+        if i % 7 == 3 {
+            src.push_str(&format!("```\nfiller code {i}\n```\n\n"));
+        }
+    }
+    let mut h = Harness::new(&src);
+    let table = h.first_embed(|b| matches!(b, Block::Table { .. }));
+    let t = h.row_rect(table);
+    let over_table = Point::new(t.x + 100.0, t.y + t.height / 2.0);
+    let before = h.scroll_offsets();
+    h.wheel(over_table, -120.0, 0.0);
+    let after = h.scroll_offsets();
+    let moved = |v: &[Vector]| v.iter().map(|t| t.x.abs()).fold(0.0f32, f32::max);
+    assert!(moved(&before) < 0.5 && moved(&after) > 10.0, "table did not scroll: {before:?} → {after:?}");
+    let offset = moved(&after);
+    let band0 = h.m.view.band();
+
+    // Scroll the surface in small steps; the table stays in the band while
+    // other embeds enter and leave it.
+    let mut slid = false;
+    for _ in 0..6 {
+        h.wheel(Point::new(500.0, 400.0), 0.0, -40.0);
+        slid |= h.m.view.band() != band0;
+    }
+    assert!(h.m.view.scroll() > 100.0, "surface did not scroll");
+    assert!(h.m.view.band().contains(&table), "table left the band");
+    assert!(slid, "the band never changed; the test does not slide it");
+    let kept = h.scroll_offsets();
+    assert!(
+        (moved(&kept) - offset).abs() < 0.5,
+        "table scroll offset lost when the band slid: {offset} → {kept:?}"
+    );
+
+    // Text selection inside a code block (iced_selection state) survives
+    // the slide too: select, scroll, copy.
+    let code = h.first_embed(|b| matches!(b, Block::CodeBlock { code, .. } if code.starts_with("selectable")));
+    let c = h.row_rect(code);
+    h.drag(Point::new(c.x + 13.0, c.y + 18.0), Point::new(c.x + 120.0, c.y + 18.0));
+    h.wheel(Point::new(500.0, 400.0), 0.0, -30.0);
+    h.wheel(Point::new(500.0, 400.0), 0.0, 30.0);
+    h.cmd("c", key::Code::KeyC);
+    let copied = h.clipboard.0.clone().unwrap_or_default();
+    assert!(copied.contains("selectable"), "code selection lost: {copied:?}");
+}
+
+#[test]
+fn rich_edit_band_rows_rebuild_and_leave() {
+    let mut src = String::new();
+    for i in 0..200 {
+        src.push_str(&format!("Paragraph {i}.\n\n```\ncode {i}\n```\n\n"));
+    }
+    let mut h = Harness::new(&src);
+    let band = h.m.view.band();
+    assert!(!band.is_empty() && band.len() < 60, "band {}", band.len());
+    let _ = h.shot();
+    // Jump far: the old children are dropped, the new ones laid out.
+    let mid = h.key(h.m.view.row_count() / 2);
+    h.m.view.scroll_to_row(mid);
+    let shot = h.shot();
+    let band2 = h.m.view.band();
+    assert!(band2.iter().all(|k| !band.contains(k)));
+    let k = band2.iter().copied().find(|k| {
+        let r = h.row_rect(*k);
+        r.y > 0.0 && r.y + r.height < SIZE.height
+    });
+    let k = k.expect("an embed fully on screen");
+    assert!(ink(&shot, h.row_rect(k)) > 100, "embed after the jump is blank");
+}
+
+// ---- pointer, selection, caret ----------------------------------------
+
+#[test]
+fn rich_edit_click_places_the_caret() {
+    let mut h = Harness::new("alpha bravo charlie\n\nsecond paragraph\n");
+    let k0 = h.key(0);
+    // Where byte 6 ("b") is drawn.
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 6 }));
+    let at = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    assert!(!h.m.view.editing());
+    h.click(Point::new(at.x + 2.0, at.y + at.height / 2.0));
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k0, byte: 6 }));
+    assert!(h.m.view.editing());
+    // Far right of the line: the end of the row.
+    let r = h.row_rect(k0);
+    h.click(Point::new(r.x + r.width - 2.0, r.y + 4.0));
+    assert_eq!(h.m.view.caret().unwrap().byte, "alpha bravo charlie".len());
+    // In the gap above the second row: that row.
+    let r1 = h.row_rect(h.key(1));
+    h.click(Point::new(r1.x + 1.0, r1.y - 2.0));
+    assert_eq!(h.m.view.caret().unwrap().key, h.key(1));
+    // Esc leaves the editing state.
+    h.send(
+        Point::ORIGIN,
+        vec![Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key::Named::Escape),
+            modified_key: Key::Named(key::Named::Escape),
+            physical_key: key::Physical::Code(key::Code::Escape),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })],
+    );
+    assert!(!h.m.view.editing());
+}
+
+#[test]
+fn rich_edit_double_and_triple_click_select_word_and_row() {
+    let mut h = Harness::new("alpha bravo charlie\n");
+    let k = h.key(0);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 8 }));
+    let at = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    let p = Point::new(at.x, at.y + at.height / 2.0);
+    h.click(p);
+    h.click(p);
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("bravo"));
+    h.click(p);
+    assert_eq!(h.m.view.selection_text().as_deref(), Some("alpha bravo charlie"));
+}
+
+#[test]
+fn rich_edit_drag_selects_across_rows_and_embeds() {
+    let mut h = Harness::new("one two three\n\n```\nembedded code\n```\n\nfour five six\n\nseven\n");
+    let (k0, k2) = (h.key(0), h.key(2));
+    let embed = h.key(1);
+    let r0 = h.row_rect(k0);
+    let r2 = h.row_rect(k2);
+    let before = h.shot();
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 4 }));
+    let from = h.m.view.caret_rect().unwrap();
+    h.m.view.set_caret(Some(TextPos { key: k2, byte: 4 }));
+    let to = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    h.drag(
+        Point::new(from.x + 0.5, from.y + from.height / 2.0),
+        Point::new(to.x + 0.5, to.y + to.height / 2.0),
+    );
+    assert_eq!(
+        h.m.view.selection_text().as_deref(),
+        Some("two three\nembedded code\nfour")
+    );
+    assert_eq!(
+        h.m.view.target(),
+        Some(Target::Range {
+            start: TextPos { key: k0, byte: 4 },
+            end: TextPos { key: k2, byte: 4 },
+        })
+    );
+    let during = h.shot();
+    save("rich-edit-selection.png", &during);
+    // The embed between the ends is tinted, the text rows highlighted.
+    let e = h.row_rect(embed);
+    assert!(changed(&before, &during, e) > 1000, "embed not tinted");
+    assert!(changed(&before, &during, r0) > 200, "first row not highlighted");
+    assert!(changed(&before, &during, r2) > 100, "last row not highlighted");
+    // ⌘C copies plain text.
+    h.cmd("c", key::Code::KeyC);
+    assert_eq!(h.clipboard.0.as_deref(), Some("two three\nembedded code\nfour"));
+}
+
+#[test]
+fn rich_edit_click_on_an_embed_selects_the_block() {
+    let mut h = Harness::new("before\n\n---\n\nafter\n");
+    let rule = h.key(1);
+    let r = h.row_rect(rule);
+    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
+    assert!(h.m.view.editing());
+    // Backspace asks the owner to delete the block.
+    h.send(
+        Point::ORIGIN,
+        vec![Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key::Named::Backspace),
+            modified_key: Key::Named(key::Named::Backspace),
+            physical_key: key::Physical::Code(key::Code::Backspace),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })],
+    );
+    assert_eq!(
+        h.requests.last(),
+        Some(&Request::Edit {
+            edit: Edit::Backspace,
+            target: Target::Block(rule)
+        })
+    );
+    // An arrow key leaves the block to the next text row.
+    h.m.view.apply(Action::Move { motion: Motion::Down, select: false });
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: h.key(2), byte: 0 }));
+}
+
+#[test]
+fn rich_edit_link_click_opens_and_task_click_toggles() {
+    let mut h = Harness::new("see [the docs](https://example.com/docs) here\n\n- [ ] todo\n");
+    let k = h.key(0);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    let at = h.m.view.caret_rect().unwrap();
+    h.m.view.apply(Action::Escape);
+    h.click(Point::new(at.x + 1.0, at.y + at.height / 2.0));
+    assert_eq!(
+        h.requests.last(),
+        Some(&Request::OpenLink(Arc::from("https://example.com/docs")))
+    );
+    assert!(!h.m.view.editing(), "a link click places no caret (D12)");
+    let task = h.key(1);
+    let r = h.row_rect(task);
+    h.click(Point::new(r.x - text_layout::ITEM_INDENT + 7.0, r.y + 12.0));
+    assert_eq!(h.requests.last(), Some(&Request::ToggleTask(task)));
+}
+
+#[test]
+fn rich_edit_arrow_keys_cross_rows_and_skip_embeds() {
+    let h = Harness::new("first row\n\n```\ncode\n```\n\nsecond row\n");
+    let (k0, k2) = (h.key(0), h.key(2));
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: "first row".len() }));
+    h.m.view.apply(Action::Move { motion: Motion::Right, select: false });
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k2, byte: 0 }));
+    h.m.view.apply(Action::Move { motion: Motion::Left, select: false });
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k0, byte: 9 }));
+    h.m.view.apply(Action::Move { motion: Motion::Down, select: false });
+    assert_eq!(h.m.view.caret().unwrap().key, k2);
+    h.m.view.apply(Action::Move { motion: Motion::Up, select: true });
+    assert_eq!(h.m.view.selection_text().as_deref().map(|s| s.contains("code")), Some(true));
+}
+
+// ---- keyboard and input method ----------------------------------------
+
+#[test]
+fn rich_edit_cmd_shortcuts_use_the_physical_key_under_a_cjk_layout() {
+    // Zhuyin: the B key types ㄖ, the Z key ㄈ.
+    let press = |ch: &str, code: key::Code, modifiers: Modifiers| {
+        input::from_event(&keyboard::Event::KeyPressed {
+            key: Key::Character(ch.into()),
+            modified_key: Key::Character(ch.into()),
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    assert_eq!(
+        press("ㄖ", key::Code::KeyB, Modifiers::COMMAND),
+        input::KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Bold)))
+    );
+    assert_eq!(
+        press("ㄈ", key::Code::KeyZ, Modifiers::COMMAND | Modifiers::SHIFT),
+        input::KeyOutcome::Action(Action::Edit(Edit::Redo))
+    );
+    assert_eq!(press("ㄏ", key::Code::KeyC, Modifiers::COMMAND), input::KeyOutcome::Copy);
+    // ⌘S is the app's.
+    assert_eq!(press("ㄋ", key::Code::KeyS, Modifiers::COMMAND), input::KeyOutcome::Ignore);
+}
+
+#[test]
+fn rich_edit_keys_do_nothing_without_a_caret() {
+    let mut h = Harness::new("text\n");
+    let typed = h.send(
+        Point::ORIGIN,
+        vec![Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character("j".into()),
+            modified_key: Key::Character("j".into()),
+            physical_key: key::Physical::Code(key::Code::KeyJ),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some("j".into()),
+            repeat: false,
+        })],
+    );
+    assert!(typed.is_empty(), "the reading state must not type: {typed:?}");
+}
+
+#[test]
+fn rich_edit_ime_commit_inserts_and_preedit_hides_the_caret() {
+    use iced::advanced::input_method::Event as Ime;
+    let mut h = Harness::new("中文\n");
+    let k = h.key(0);
+    let r = h.row_rect(k);
+    h.click(Point::new(r.x + r.width - 2.0, r.y + 4.0));
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: "中文".len() }));
+    let t0 = Instant::now();
+    h.redraw(t0);
+    let caret = h.m.view.caret_rect().unwrap();
+    let caret = Rectangle::new(Point::new(caret.x - 1.0, caret.y), Size::new(4.0, caret.height));
+    let with_caret = h.shot();
+    let acts = h.send(
+        Point::ORIGIN,
+        vec![Event::InputMethod(Ime::Preedit("ㄓㄨ".into(), Some(0..3)))],
+    );
+    assert!(acts.is_empty(), "a preedit does not edit: {acts:?}");
+    let composing = h.shot();
+    assert!(
+        changed(&with_caret, &composing, caret) > 10,
+        "the surface's caret must hide while a preedit exists"
+    );
+    let acts = h.send(Point::ORIGIN, vec![Event::InputMethod(Ime::Commit("輸入".into()))]);
+    assert_eq!(acts, vec![Action::Edit(Edit::Insert("輸入".into()))]);
+    assert_eq!(h.m.view.spec(0).unwrap().text_str(), "中文輸入");
+    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: "中文輸入".len() }));
+    let after = h.shot();
+    save("rich-edit-ime.png", &after);
+}
+
+#[test]
+fn rich_edit_caret_blinks() {
+    let mut h = Harness::new("blink here\n");
+    let k = h.key(0);
+    let r = h.row_rect(k);
+    h.click(Point::new(r.x + 2.0, r.y + 4.0));
+    let t0 = Instant::now();
+    h.redraw(t0);
+    let c = h.m.view.caret_rect().unwrap();
+    let area = Rectangle::new(Point::new(c.x - 1.0, c.y), Size::new(4.0, c.height));
+    let on = h.shot();
+    h.redraw(t0 + surface::BLINK + Duration::from_millis(10));
+    let off = h.shot();
+    assert!(changed(&on, &off, area) > 10, "caret did not blink off");
+    h.redraw(t0 + surface::BLINK * 2 + Duration::from_millis(10));
+    let on2 = h.shot();
+    assert_eq!(changed(&on, &on2, area), 0, "caret did not blink back on");
+    // Any caret move restarts the blink visible.
+    h.m.view.apply(Action::Move { motion: Motion::Right, select: false });
+    h.redraw(t0 + surface::BLINK * 3 + Duration::from_millis(10));
+    let c2 = h.m.view.caret_rect().unwrap();
+    let moved = h.shot();
+    let area2 = Rectangle::new(Point::new(c2.x - 1.0, c2.y), Size::new(4.0, c2.height));
+    assert!(changed(&off, &moved, area2) > 10, "caret is hidden right after a move");
+}
+
+// ---- virtualization ----------------------------------------------------
+
+/// The prototype's measurement document: 4,000 paragraphs, 9,468 lines.
+fn big_doc(paragraphs: usize) -> String {
+    let mut s = String::new();
+    for i in 0..paragraphs {
+        if i % 20 == 0 {
+            s.push_str(&format!("## Section {}\n\n", i / 20));
+        }
+        if i % 15 == 7 {
+            s.push_str("```rust\nfn hello() { println!(\"hi\"); }\n```\n\n");
+        }
+        s.push_str(&format!(
+            "Paragraph {i} with **bold** and *italic* and a [link](https://example.com), \
+long enough to wrap onto a second line in the reading column of the window.\n\n"
+        ));
+    }
+    s
+}
+
+#[test]
+fn rich_edit_scroll_compensates_heights_that_change_above_the_viewport() {
+    let src = big_doc(400);
+    let mut h = Harness::new(&src);
+    let mid = h.key(h.m.view.row_count() / 2);
+    h.m.view.scroll_to_row(mid);
+    let _ = h.shot();
+    let y0 = h.row_rect(mid).y;
+    // Scroll up in steps: rows above enter the band and are shaped (their
+    // estimates change), embeds above get measured. The tracked row must
+    // move by exactly the scrolled amount.
+    let mut expected = y0;
+    for _ in 0..10 {
+        h.wheel(Point::new(500.0, 400.0), 0.0, 37.0);
+        expected += 37.0;
+        let _ = h.shot();
+        let y = h.row_rect(mid).y;
+        assert!((y - expected).abs() < 0.5, "row jumped: expected {expected}, got {y}");
+    }
+    // An embed above the viewport that is re-measured taller (its child
+    // changed) moves the scroll, not the screen.
+    let above = (0..h.m.view.index_of(mid).unwrap())
+        .rev()
+        .map(|i| h.key(i))
+        .find(|k| h.m.doc.embeds.contains_key(k) && h.row_rect(*k).y + h.row_rect(*k).height < 0.0)
+        .expect("an embed above the viewport");
+    let y1 = h.row_rect(mid).y;
+    let grew = {
+        let mut inner = h.m.view.0.borrow_mut();
+        let i = inner.find(above).unwrap();
+        let hgt = inner.rows[i].height;
+        inner.measure_embed(i, hgt + 80.0)
+    };
+    assert!(grew);
+    h.m.view.set_size(SIZE);
+    assert!((h.row_rect(mid).y - y1).abs() < 0.5, "screen jumped after a height change above");
+}
+
+#[test]
+fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
+    let _r = renderer();
+    let src = big_doc(4000);
+    assert_eq!(src.lines().count(), 9468);
+    let doc = doc(&src);
+    let rows = doc.rows.clone();
+    let t = Instant::now();
+    let view = View::new(rows, style()).with_column(crate::theme::READING_MAX_PX, reader_padding());
+    view.set_size(SIZE);
+    let open = t.elapsed().as_secs_f64() * 1e3;
+    assert!(view.shaped_count() < 80, "shaped {} rows at open", view.shaped_count());
+
+    // Caret in the middle; type 300 characters, each the owner's edit of
+    // one row plus the surface's relayout.
+    let mid = (view.row_count() / 2..view.row_count())
+        .find(|&i| view.spec(i).unwrap().role() == Some(TextRole::Paragraph))
+        .unwrap();
+    let key = view.spec(mid).unwrap().key;
+    view.set_caret(Some(TextPos { key, byte: 3 }));
+    let mut times = Vec::new();
+    for _ in 0..300 {
+        let t = Instant::now();
+        let req = view.apply(Action::Edit(Edit::Insert("x".into())));
+        let Some(Request::Edit { target: Target::Caret(pos), .. }) = req else {
+            panic!("no edit request")
+        };
+        let i = view.index_of(pos.key).unwrap();
+        let mut spec = view.spec(i).unwrap();
+        if let RowContent::Text { text, runs, .. } = &mut spec.content {
+            text.insert(pos.byte, 'x');
+            runs[0].0 += 1;
+        }
+        view.splice(i..i + 1, vec![spec]);
+        view.set_caret(Some(TextPos { key: pos.key, byte: pos.byte + 1 }));
+        times.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = times[times.len() / 2];
+    let max = times[times.len() - 1];
+    let mut moves = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        view.apply(Action::Move { motion: Motion::Down, select: false });
+        moves.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    moves.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    eprintln!(
+        "rich_edit cost: 9468 lines, {} rows: open {open:.2} ms; type median {median:.3} ms, max {max:.3} ms; caret down median {:.3} ms",
+        view.row_count(),
+        moves[moves.len() / 2]
+    );
+    assert!(median < 1.0, "keystroke median {median:.3} ms");
+    assert!(open < 100.0, "open {open:.2} ms");
+}
+
+#[test]
+fn rich_edit_only_the_band_is_shaped_and_estimates_cover_the_rest() {
+    let _r = renderer();
+    let view = View::new(doc(&big_doc(1000)).rows, style());
+    view.set_size(SIZE);
+    let shaped = view.shaped_count();
+    assert!(shaped > 5 && shaped < 80, "shaped {shaped}");
+    assert!(view.total_height() > 50_000.0, "total {}", view.total_height());
+    view.apply(Action::ScrollTo(30_000.0));
+    assert!(view.shaped_count() < shaped * 3, "scrolling shaped too much");
+}
+
+// ---- parity with the reader --------------------------------------------
+
+/// The reader's screenshot of the same document at the same size, for the
+/// side-by-side comparison (rule 19). Not a pixel gate: WP4 owns gate 4.
+#[test]
+fn rich_edit_reader_side_by_side_screenshots() {
+    let mut h = Harness::new(MIXED);
+    let surface = h.shot();
+    save("rich-edit-surface.png", &surface);
+    let (blocks, _) = crate::parser::parse(MIXED);
+    let images = ImageCache::default();
+    let diagrams = DiagramCache::new(8);
+    let mut renderer = renderer();
+    let body = crate::render::render(
+        &blocks,
+        &PAL,
+        &Typography::DEFAULT,
+        &crate::render::Highlight::default(),
+        None,
+        &images,
+        None,
+        &EMPTY_FOLDED,
+        None,
+        &diagrams,
+        0,
+        true,
+        (0, 0),
+        false,
+        crate::render::ReadingWidth::Fill,
+        None,
+    );
+    let page: Element<'_, ReaderMessage> = iced::widget::container(
+        iced::widget::container(body)
+            .max_width(crate::theme::READING_MAX_PX)
+            .width(iced::Length::Fill),
+    )
+    .padding(reader_padding())
+    .center_x(iced::Length::Fill)
+    .width(iced::Length::Fill)
+    .into();
+    let mut ui = UserInterface::build(page, SIZE, Cache::default(), &mut renderer);
+    ui.draw(
+        &mut renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style { text_color: PAL.fg },
+        mouse::Cursor::Unavailable,
+    );
+    let reader = renderer.screenshot(Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, PAL.bg);
+    save("rich-edit-reader.png", &reader);
+    // Same first heading and paragraph band: the surface's text is not
+    // blank where the reader has text.
+    let band = Rectangle::new(Point::new(0.0, 0.0), Size::new(SIZE.width, 140.0));
+    let (a, b) = (ink(&surface, band), ink(&reader, band));
+    assert!(a > 0 && b > 0);
+    let ratio = a as f32 / b as f32;
+    eprintln!("rich_edit parity: ink in the top band surface {a} reader {b} ratio {ratio:.3}");
+    assert!((0.7..1.4).contains(&ratio), "ink ratio {ratio}");
+}
