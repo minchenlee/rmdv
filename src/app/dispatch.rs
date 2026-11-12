@@ -2659,6 +2659,9 @@ impl App {
                 saved_source,
             } => {
                 self.bump_file_refresh_generation();
+                // The file now holds a text of ours: a disk version the bar
+                // offered is gone (D9).
+                self.rich_wrote();
                 // An older write may finish after a newer save was queued. Only
                 // advance the persisted baseline when this is still the source
                 // shown by the app; otherwise the newer write owns the state.
@@ -2675,8 +2678,7 @@ impl App {
                         .map(|ed| ed.text())
                         .unwrap_or_else(|| self.source.clone());
                     self.dirty = current != self.saved_source;
-                    let saved = self.saved_source.clone();
-                    self.rich_saved(&saved);
+                    self.rich_saved();
                 }
                 let close = if close_waits {
                     self.close_after_save_settled()
@@ -3072,7 +3074,14 @@ impl App {
                 }
                 self.pending_watcher_reload = None;
                 if self.dirty {
-                    return self.show_toast("External change ignored (unsaved edits)".into());
+                    // Edits began while the file was read: the WYSIWYG
+                    // conflict bar decides, as for a later change (D9).
+                    return match result {
+                        Ok((path, source)) if path == request.path && self.rich_shown() => {
+                            self.update(Message::RichDiskLoaded(Ok((path, source))))
+                        }
+                        _ => self.show_toast("External change ignored (unsaved edits)".into()),
+                    };
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {

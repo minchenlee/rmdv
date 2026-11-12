@@ -587,6 +587,24 @@ pub(super) struct KeyContext {
     pub rich_reading: bool,
 }
 
+impl KeyContext {
+    /// A field, overlay, dialog, menu, or page above the reader has the
+    /// keyboard. One check for every layer, so a new one cannot leave the
+    /// WYSIWYG caret taking keys under it (spec 6.1).
+    pub fn layer_owns_keys(&self) -> bool {
+        self.focused
+            || self.overlay_open
+            || self.menu_open
+            || self.slot_replace_open
+            || self.close_confirm_open
+            || self.renaming
+            || self.settings_open
+            || self.vault_open
+            || self.image_zoom_open
+            || self.full_mindmap
+    }
+}
+
 /// A key while the WYSIWYG surface edits: the app commands that pass.
 fn rich_editing_key_message(
     key: &iced::keyboard::Key,
