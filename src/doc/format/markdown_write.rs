@@ -506,7 +506,10 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
             && !opens_here
             && first_word
             && star_open(&stack)
-            && out.chars().next_back().is_some_and(|c| matches!(c, '*' | '_' | '~'));
+            && out
+                .chars()
+                .next_back()
+                .is_some_and(|c| matches!(c, '*' | '_' | '~'));
         for tag in want {
             if !stack.contains(&tag) {
                 // `!` right before `[` would make the link an image.
@@ -552,8 +555,15 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
             );
         }
         if encode_first && !m.code {
-            if let Some(c) = out[seg_start..].chars().next().filter(|c| c.is_alphanumeric()) {
-                out.replace_range(seg_start..seg_start + c.len_utf8(), &format!("&#{};", c as u32));
+            if let Some(c) = out[seg_start..]
+                .chars()
+                .next()
+                .filter(|c| c.is_alphanumeric())
+            {
+                out.replace_range(
+                    seg_start..seg_start + c.len_utf8(),
+                    &format!("&#{};", c as u32),
+                );
             }
         }
     }

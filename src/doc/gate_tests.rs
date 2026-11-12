@@ -56,19 +56,31 @@ fn rich_gate1_round_trip_fixtures_with_caret_walk() {
 /// The extra cases the spec names: frontmatter, no final newline, CRLF
 /// line ends, tabs, setext headings, nested and loose lists.
 const GATE1_CASES: &[(&str, &str)] = &[
-    ("frontmatter", "---\ntitle: t\ntags: [a, b]\n---\n# Title\n\nBody.\n"),
+    (
+        "frontmatter",
+        "---\ntitle: t\ntags: [a, b]\n---\n# Title\n\nBody.\n",
+    ),
     ("frontmatter only", "---\ntitle: t\n---\n"),
     ("no final newline", "# Title\n\nlast line"),
     ("no final newline in a list", "- a\n- b"),
-    ("crlf", "# Title\r\n\r\nPara one\r\nline two\r\n\r\n- a\r\n- b\r\n"),
+    (
+        "crlf",
+        "# Title\r\n\r\nPara one\r\nline two\r\n\r\n- a\r\n- b\r\n",
+    ),
     ("crlf no final newline", "a\r\nb"),
-    ("tabs", "-\titem\n-\tother\n\n\tindented code\n\npara\twith tab\n"),
+    (
+        "tabs",
+        "-\titem\n-\tother\n\n\tindented code\n\npara\twith tab\n",
+    ),
     ("setext", "Title\n=====\n\nSub\n---\n\nText\n"),
     ("setext two lines", "Line one\nline two\n===\n"),
     ("nested list", "- a\n  - b\n    - c\n- d\n"),
     ("loose list", "- a\n\n- b\n\n- c\n"),
     ("loose nested", "- a\n\n  - b\n\n- c\n"),
-    ("mixed", "---\nk: v\n---\r\n# H\r\n\r\n- a\r\n\r\n- b\r\n\r\nend"),
+    (
+        "mixed",
+        "---\nk: v\n---\r\n# H\r\n\r\n- a\r\n\r\n- b\r\n\r\nend",
+    ),
 ];
 
 #[test]
@@ -213,13 +225,12 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
                 let back = doc(&d.markdown());
                 let (m, f) = (shape(&d), shape(&back));
                 if m != f {
-                    let diff = m
-                        .0
-                        .iter()
-                        .zip(&f.0)
-                        .find(|(a, b)| a != b)
-                        .map(|(a, b)| format!("{a:?} vs {b:?}"))
-                        .unwrap_or_else(|| format!("blocks {:?} vs {:?}", m.1, f.1));
+                    let diff =
+                        m.0.iter()
+                            .zip(&f.0)
+                            .find(|(a, b)| a != b)
+                            .map(|(a, b)| format!("{a:?} vs {b:?}"))
+                            .unwrap_or_else(|| format!("blocks {:?} vs {:?}", m.1, f.1));
                     failures.push(format!(
                         "{} node {i} {name}: {:?} -> {diff}",
                         path.display(),
