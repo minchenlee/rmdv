@@ -7,15 +7,15 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-fn md() -> Arc<dyn Format> {
+pub(super) fn md() -> Arc<dyn Format> {
     Arc::new(Markdown)
 }
 
-fn doc(src: &str) -> Document {
+pub(super) fn doc(src: &str) -> Document {
     Document::parse(src, md())
 }
 
-fn fixtures() -> Vec<PathBuf> {
+pub(super) fn fixtures() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -37,7 +37,7 @@ fn fixtures() -> Vec<PathBuf> {
     out
 }
 
-fn text_ids(d: &Document) -> Vec<NodeId> {
+pub(super) fn text_ids(d: &Document) -> Vec<NodeId> {
     d.nodes()
         .iter()
         .filter(|n| n.is_text())
@@ -45,17 +45,17 @@ fn text_ids(d: &Document) -> Vec<NodeId> {
         .collect()
 }
 
-fn caret(d: &mut Document, id: NodeId, byte: usize) {
+pub(super) fn caret(d: &mut Document, id: NodeId, byte: usize) {
     d.set_selection(Some(Selection::caret(Pos { node: id, byte })));
 }
 
-fn caret_end(d: &mut Document, i: usize) {
+pub(super) fn caret_end(d: &mut Document, i: usize) {
     let n = &d.nodes()[i];
     let (id, len) = (n.id(), n.rich().unwrap().len());
     caret(d, id, len);
 }
 
-fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
+pub(super) fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
     d.set_selection(Some(Selection {
         anchor: Pos {
             node: a.0,
@@ -69,7 +69,7 @@ fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
 }
 
 /// Types one character at a time, as the surface does.
-fn type_str(d: &mut Document, s: &str) {
+pub(super) fn type_str(d: &mut Document, s: &str) {
     let mut buf = [0u8; 4];
     for c in s.chars() {
         d.insert_text(c.encode_utf8(&mut buf));
@@ -218,7 +218,7 @@ fn rich_doc_frontmatter_offsets_are_absolute() {
 // ---- Gate 2: edit locality.
 
 /// Lines of `a` and `b` that differ, as a range of line numbers of `a`.
-fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
+pub(super) fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     let la: Vec<&str> = a.split_inclusive('\n').collect();
     let lb: Vec<&str> = b.split_inclusive('\n').collect();
     let head = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
@@ -232,7 +232,7 @@ fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     head..la.len() - tail
 }
 
-fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
+pub(super) fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
     let off = d.offsets();
     let start = src[..off[i]].matches('\n').count();
     let n = &d.nodes()[i];
@@ -894,7 +894,7 @@ fn rich_doc_has_no_iced_import() {
 /// The block shape of a document: per leaf (item?, role, text), with
 /// empty non-item paragraphs left out (they write nothing), plus the
 /// sizes of the top-level blocks.
-fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
+pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
     let keep = |n: &Node| {
         !(n.role() == Some(Role::Paragraph) && !n.is_item() && n.rich().is_some_and(Rich::is_empty))
     };
@@ -926,7 +926,7 @@ fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
 }
 
 /// The model and a fresh parse of its text have the same shape.
-fn assert_model_matches_file(d: &Document) {
+pub(super) fn assert_model_matches_file(d: &Document) {
     let out = d.markdown();
     let back = doc(&out);
     assert_eq!(shape(&back), shape(d), "file:\n{out}");
@@ -1212,59 +1212,46 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
     assert_model_matches_file(&d);
 }
 
-/// The known flanking limit (recheck F5, planned for M2): a delimiter
-/// with punctuation on its inside and a letter outside. That is a mark
-/// edge between punctuation and a letter; or two delimiters at one edge
-/// (marks closing or opening, a link or code), with a letter outside, so
-/// one has the other as punctuation or the runs join; or two spans that cross, so one
-/// is closed and opened again inside the other. The random check skips
-/// the text of such a leaf, nothing else. `a**b**` is not in it.
+/// What Markdown cannot write, so the random check skips the text of such
+/// a leaf, nothing else:
+/// - two mark spans that cross (neither holds the other): one is closed
+///   and opened again inside the other, and the reopened delimiter can sit
+///   next to a space it cannot flank;
+/// - bold and italic meeting at one edge inside a word, one closing and
+///   the other opening: their `*` runs touch and parse as one run.
 fn flanking_limited(r: &Rich) -> bool {
-    const MARKS: [MarkKind; 3] = [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
     let text = r.text();
     let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
-    let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let edge = runs.windows(2).any(|w| {
-        let (l, rm) = (&w[0], &w[1]);
-        let closing = MARKS
-            .iter()
-            .filter(|&&k| l.1.get(k) && !rm.1.get(k))
-            .count();
-        let opening = MARKS
-            .iter()
-            .filter(|&&k| !l.1.get(k) && rm.1.get(k))
-            .count();
-        let other = (l.1.link != rm.1.link || l.1.code != rm.1.code) as usize;
-        let a = text[..l.0.end].chars().next_back();
-        let b = text[rm.0.start..].chars().next();
-        let punct_edge = closing + opening > 0 && ((punct(a) && word(b)) || (word(a) && punct(b)));
-        // Delimiters that meet at one edge run together.
-        let stacked = closing + opening > 0
-            && closing + opening + other > 1
-            && ((closing > 0 && word(b)) || (opening > 0 && word(a)));
-        punct_edge || stacked
+    let touching = runs.windows(2).any(|w| {
+        let (l, rm) = (&w[0].1, &w[1].1);
+        let closes = (l.bold && !rm.bold) || (l.italic && !rm.italic);
+        let opens = (!l.bold && rm.bold) || (!l.italic && rm.italic);
+        let a = text[..w[0].0.end].chars().next_back();
+        let b = text[w[1].0.start..].chars().next();
+        closes && opens && word(a) && word(b)
     });
-    edge || {
-        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-        for k in MARKS {
-            let mut open: Option<std::ops::Range<usize>> = None;
-            for (range, m) in r.runs() {
-                match (&mut open, m.get(k)) {
-                    (Some(o), true) => o.end = range.end,
-                    (None, true) => open = Some(range),
-                    (Some(_), false) => spans.push(open.take().unwrap()),
-                    (None, false) => {}
-                }
-            }
-            spans.extend(open);
-        }
-        spans.iter().any(|x| {
-            spans
-                .iter()
-                .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
-        })
+    if touching {
+        return true;
     }
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for k in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+        let mut open: Option<std::ops::Range<usize>> = None;
+        for (range, m) in r.runs() {
+            match (&mut open, m.get(k)) {
+                (Some(o), true) => o.end = range.end,
+                (None, true) => open = Some(range),
+                (Some(_), false) => spans.push(open.take().unwrap()),
+                (None, false) => {}
+            }
+        }
+        spans.extend(open);
+    }
+    spans.iter().any(|x| {
+        spans
+            .iter()
+            .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
+    })
 }
 
 /// Random edit sequences: after each step a fresh parse of the written

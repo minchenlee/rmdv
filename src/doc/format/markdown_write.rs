@@ -451,6 +451,9 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
     let mut out = String::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut line_start = true;
+    // Emphasis and strike delimiters written: (byte in `out`, length,
+    // closing).
+    let mut delims: Vec<(usize, usize, bool)> = Vec::new();
     let segs = segments(rich);
     for (s, (range, m)) in segs.iter().enumerate() {
         let (range, m) = (range.clone(), m);
@@ -468,9 +471,42 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
             .iter()
             .position(|t| !want.contains(t))
             .unwrap_or(stack.len());
+        let closed_here = stack.len() > keep;
         while stack.len() > keep {
-            close_into(&stack.pop().unwrap(), &mut out);
+            let tag = stack.pop().unwrap();
+            let at = out.len();
+            close_into(&tag, &mut out);
+            if !matches!(tag, Open::Link(_)) {
+                delims.push((at, out.len() - at, true));
+            }
         }
+        // Inside a word, a run with an outer `*` span still open can both
+        // open and close, and the rule of 3 may pair it wrongly; the
+        // letter on its outside becomes a reference, so the run only
+        // opens (or only closes).
+        let star_open = |stack: &[Open]| {
+            stack
+                .iter()
+                .any(|t| matches!(t, Open::Bold(Delim::Star) | Open::Italic(Delim::Star)))
+        };
+        let opens_here = want
+            .iter()
+            .any(|t| !stack.contains(t) && !matches!(t, Open::Link(_)));
+        let first_word = text[range.clone()]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
+        if opens_here && !closed_here && first_word && star_open(&stack) {
+            if let Some(c) = out.chars().next_back().filter(|c| c.is_alphanumeric()) {
+                let at = out.len() - c.len_utf8();
+                out.replace_range(at.., &format!("&#{};", c as u32));
+            }
+        }
+        let encode_first = closed_here
+            && !opens_here
+            && first_word
+            && star_open(&stack)
+            && out.chars().next_back().is_some_and(|c| matches!(c, '*' | '_' | '~'));
         for tag in want {
             if !stack.contains(&tag) {
                 // `!` right before `[` would make the link an image.
@@ -486,11 +522,15 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
                         out.insert(out.len() - 1, '\\');
                     }
                 }
+                if !matches!(tag, Open::Link(_)) {
+                    delims.push((out.len(), open_str(&tag).len(), false));
+                }
                 out.push_str(open_str(&tag));
                 stack.push(tag);
                 line_start = false;
             }
         }
+        let seg_start = out.len();
         if m.code {
             write_code(
                 &text[range.clone()],
@@ -511,10 +551,20 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
                 &mut out,
             );
         }
+        if encode_first && !m.code {
+            if let Some(c) = out[seg_start..].chars().next().filter(|c| c.is_alphanumeric()) {
+                out.replace_range(seg_start..seg_start + c.len_utf8(), &format!("&#{};", c as u32));
+            }
+        }
     }
     while let Some(tag) = stack.pop() {
+        let at = out.len();
         close_into(&tag, &mut out);
+        if !matches!(tag, Open::Link(_)) {
+            delims.push((at, out.len() - at, true));
+        }
     }
+    fix_flanking(&mut out, &mut delims);
     if ctx == Context::Atx {
         // A trailing run of `#` would be read as the closing sequence.
         let trimmed = out.trim_end_matches('#');
@@ -524,6 +574,63 @@ fn inline(rich: &Rich, line_break: Option<&str>, ctx: Context) -> String {
         }
     }
     out
+}
+
+/// A delimiter run opens only when left-flanking and closes only when
+/// right-flanking (CommonMark 6.2). With punctuation on its inside and a
+/// letter on its outside it is neither; a space right inside an opener
+/// stops it too. The letter or space next to it is then written as a
+/// numeric character reference: `&` is punctuation, and the reference
+/// parses back to the same character. Runs that touch are one run.
+fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
+    let ws = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    for _ in 0..64 {
+        delims.sort_unstable();
+        // Merge runs of one character that touch.
+        let mut runs: Vec<(usize, usize, bool, bool)> = Vec::new();
+        for &(at, len, closing) in delims.iter() {
+            let ch = out.as_bytes()[at];
+            match runs.last_mut() {
+                Some(r) if r.0 + r.1 == at && out.as_bytes()[r.0] == ch => {
+                    r.1 += len;
+                    r.2 |= closing;
+                    r.3 |= !closing;
+                }
+                _ => runs.push((at, len, closing, !closing)),
+            }
+        }
+        let mut fix: Option<usize> = None;
+        for &(at, len, closes, opens) in &runs {
+            let prev = out[..at].chars().next_back();
+            let next = out[at + len..].chars().next();
+            let left = !ws(next) && (!punct(next) || ws(prev) || punct(prev));
+            let right = !ws(prev) && (!punct(prev) || ws(next) || punct(next));
+            if closes && !right && punct(prev) && word(next) {
+                fix = Some(at + len);
+            } else if opens && !left && punct(next) && word(prev) {
+                fix = Some(at - prev.unwrap().len_utf8());
+            } else if opens && !left && next == Some(' ') {
+                fix = Some(at + len);
+            }
+            if fix.is_some() {
+                break;
+            }
+        }
+        let Some(i) = fix else {
+            return;
+        };
+        let c = out[i..].chars().next().unwrap();
+        let entity = format!("&#{};", c as u32);
+        out.replace_range(i..i + c.len_utf8(), &entity);
+        let grow = entity.len() - c.len_utf8();
+        for d in delims.iter_mut() {
+            if d.0 > i {
+                d.0 += grow;
+            }
+        }
+    }
 }
 
 fn write_code(s: &str, base: usize, breaks: &[usize], line_break: Option<&str>, out: &mut String) {
