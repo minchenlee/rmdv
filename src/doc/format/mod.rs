@@ -1,0 +1,65 @@
+//! Format adapters (spec 5.3). Only code under `format/` may mention the
+//! syntax of a file format.
+
+mod markdown;
+mod markdown_parse;
+mod markdown_write;
+
+pub use markdown::Markdown;
+
+use super::model::{Ids, Node};
+use super::rich::MarkKind;
+
+/// The result of parsing a file.
+#[derive(Clone, Debug, Default)]
+pub struct Parsed {
+    /// Source before the first node (frontmatter, leading blank lines).
+    pub prefix: String,
+    pub nodes: Vec<Node>,
+}
+
+/// The block a block input rule turns a paragraph into.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum BlockChange {
+    Heading(u8),
+    Bullet,
+}
+
+/// Typed syntax that turns into structure (spec 6.4). Triggers are ASCII;
+/// full-width forms of the characters match too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum InputRule {
+    /// The whole text before the caret of a plain paragraph equals
+    /// `trigger` (the trigger ends with the character just typed).
+    Block {
+        trigger: &'static str,
+        to: BlockChange,
+    },
+    /// `open` text `close`, with the last character of `close` just typed.
+    Inline {
+        open: &'static str,
+        close: &'static str,
+        mark: MarkKind,
+    },
+    /// `[text](url)`, with the `)` just typed.
+    Link,
+}
+
+/// A file format: parse, write dirty nodes, keep separators, and the input
+/// rules that type its syntax.
+pub trait Format: Send + Sync + std::fmt::Debug {
+    /// Splits the source into a prefix and leaves. `prefix + Σ(raw + gap)`
+    /// is the source again, byte for byte. Ids come from `ids`.
+    fn parse(&self, source: &str, ids: &mut Ids) -> Parsed;
+
+    /// The source of a node whose `dirty` is true, including its own line
+    /// end when its `raw` had one (a new node always has one). Uses
+    /// `node.syntax` where it fits the node's role and path, else defaults.
+    fn write_node(&self, node: &Node) -> String;
+
+    /// The least gap that must follow `a` when `b` comes next, so the two
+    /// are not joined on the next parse.
+    fn separator(&self, a: &Node, b: &Node) -> &'static str;
+
+    fn input_rules(&self) -> &[InputRule];
+}

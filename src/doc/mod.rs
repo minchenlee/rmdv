@@ -1,0 +1,25 @@
+//! The WYSIWYG document model (MDV-051, spec
+//! `docs/specs/2026-11-12-wysiwyg-editing-design.md` section 4.1).
+//!
+//! No Iced types live here. The surface (`edit`) reads nodes and calls the
+//! editing commands of [`Document`]; the format adapter turns source into
+//! nodes and dirty nodes back into source.
+
+mod document;
+pub mod format;
+pub mod history;
+mod identity;
+mod input_rules;
+mod model;
+mod rich;
+mod transaction;
+
+#[cfg(test)]
+mod tests;
+
+pub use document::Document;
+pub use format::{BlockChange, Format, InputRule, Markdown, Parsed};
+pub use history::History;
+pub use model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
+pub use rich::{Delim, MarkKind, Marks, Rich};
+pub use transaction::{Change, EditKind, Transaction};
