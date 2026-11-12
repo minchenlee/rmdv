@@ -383,7 +383,7 @@ impl Shots {
     fn shot(&mut self, app: &App) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let mut cache = Cache::default();
-        for _ in 0..2 {
+        for _ in 0..4 {
             let mut ui = UserInterface::build(app.view(), SHOT, cache, &mut self.renderer);
             ui.draw(
                 &mut self.renderer,
@@ -550,4 +550,45 @@ fn rich_gate4_italic_difference() {
         "rich_gate4 italic: plain {} px, italic {} px, CJK italic {} px",
         plain.pixels, italic.pixels, cjk.pixels
     );
+}
+
+// ---- gate 4 findings, one cause each (see the WP4 report) ----
+
+/// A soft break in the source: the reader keeps the line break
+/// (`parser.rs`, SoftBreak → "\n"); the surface must too. It is a space in
+/// `Rich.text` with its index in `Rich.breaks` (spec D7).
+#[test]
+fn rich_gate4_soft_break_draws_a_line_break_as_in_the_reader() {
+    let mut h = Shots::new();
+    let d = parity(
+        &mut h,
+        "soft-break",
+        "Press the key to fold this document into a map.\nThe nesting becomes the tree.\n",
+    );
+    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
+}
+
+/// Smart punctuation: the reader shows `’` for `'` (pulldown-cmark
+/// ENABLE_SMART_PUNCTUATION); the surface shows the source character.
+#[test]
+fn rich_gate4_smart_punctuation_as_in_the_reader() {
+    let mut h = Shots::new();
+    let d = parity(
+        &mut h,
+        "smart-punct",
+        "Everything rmdv's renderer supports.\n",
+    );
+    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
+}
+
+/// A long document: the reader's scroll bar is hidden until the pointer
+/// scrolls; the surface draws it from the start.
+#[test]
+fn rich_gate4_scroll_bar_hidden_at_rest_as_in_the_reader() {
+    let mut h = Shots::new();
+    let src: String = (0..200)
+        .map(|k| format!("Paragraph {k} with some words.\n\n"))
+        .collect();
+    let d = parity(&mut h, "scroll-bar", &src);
+    assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
 }
