@@ -297,6 +297,7 @@ impl RichDoc {
                     .runs()
                     .map(|(r, m)| (r.len(), inline_style(m)))
                     .collect(),
+                breaks: rich.breaks().to_vec(),
             },
             Kind::Opaque => {
                 let plain = match self.embeds.get(&key) {
@@ -537,7 +538,8 @@ impl App {
         rd.view
             .set_column(self.reading_max_width(), self.rich_column());
         let pal = self.palette;
-        let mut surface = edit::Surface::new(&rd.view, Message::Rich);
+        let mut surface = edit::Surface::new(&rd.view, Message::Rich)
+            .scroll_bar_at_rest_hidden(recently_scrolled);
         for key in rd.view.band() {
             let Some(&(start, count)) = rd.embeds.get(&key) else {
                 surface = surface.embed(key, Space::new().height(0));
@@ -668,6 +670,7 @@ impl App {
             let y = to(&rd.view);
             rd.view.scroll_to(y);
         }
+        self.last_scroll_at = Some(std::time::Instant::now());
         self.update_outline_spy(false)
     }
 
@@ -726,6 +729,10 @@ impl App {
             action,
             Action::Scroll(_) | Action::ScrollTo(_) | Action::Move { .. } | Action::Press { .. }
         );
+        // The scroll bar shows for a while, as the reader's does.
+        if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
+            self.last_scroll_at = Some(std::time::Instant::now());
+        }
         let req = rd.view.apply(action);
         let task = match req {
             None => {

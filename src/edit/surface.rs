@@ -31,6 +31,10 @@ pub struct Surface<'a, Message> {
     keys: Vec<RowKey>,
     children: Vec<Element<'a, Message>>,
     on_action: Box<dyn Fn(Action) -> Message + 'a>,
+    /// `None`: the scroll bar is always drawn. `Some(recent)`: as the
+    /// reader's, only while `recent` (a scroll just happened), hovered, or
+    /// dragged.
+    bar_recent: Option<bool>,
 }
 
 impl<'a, Message> Surface<'a, Message> {
@@ -40,7 +44,15 @@ impl<'a, Message> Surface<'a, Message> {
             keys: Vec::new(),
             children: Vec::new(),
             on_action: Box::new(on_action),
+            bar_recent: None,
         }
+    }
+
+    /// Hides the scroll bar at rest, as the reader does: it shows while
+    /// `recently_scrolled`, hovered, or dragged.
+    pub fn scroll_bar_at_rest_hidden(mut self, recently_scrolled: bool) -> Self {
+        self.bar_recent = Some(recently_scrolled);
+        self
     }
 
     /// The child widget of embedded row `key`. Pass one for every key in
@@ -57,6 +69,8 @@ pub(crate) struct State {
     dragging: bool,
     /// Grab offset inside the scroll bar thumb while it is dragged.
     bar_grab: Option<f32>,
+    /// The pointer is over the scroll bar strip.
+    bar_hover: bool,
     pub preedit: Option<iced::advanced::input_method::Preedit>,
     last_click: Option<mouse::Click>,
     pub keys: Vec<RowKey>,
@@ -71,6 +85,7 @@ impl Default for State {
             focused: false,
             dragging: false,
             bar_grab: None,
+            bar_hover: false,
             preedit: None,
             last_click: None,
             keys: Vec::new(),
@@ -321,6 +336,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if state.bar_hover != on_bar {
+                    state.bar_hover = on_bar;
+                    if self.bar_recent.is_some() {
+                        shell.request_redraw();
+                    }
+                }
                 if let Some(grab) = state.bar_grab {
                     if let Some(t) = thumb(self.view, bounds) {
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
@@ -545,7 +566,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     } else {
                         st.match_bg
                     };
-                    for r in run_rects(&shaped.buffer, range.start, range.end) {
+                    for r in run_rects(shaped, range.start, range.end) {
                         quad(renderer, r + Vector::new(at.x, at.y), 0.0, color);
                     }
                 }
@@ -566,7 +587,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     } else {
                         row.spec.text_str().len()
                     };
-                    let rects = run_rects(&shaped.buffer, from, to);
+                    let rects = run_rects(shaped, from, to);
                     let empty = rects.is_empty();
                     for r in rects {
                         quad(renderer, r + Vector::new(at.x, at.y), 0.0, st.selection);
@@ -637,8 +658,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     );
                 }
             }
-            if let Some(t) = thumb(self.view, bounds) {
-                quad(renderer, t, SCROLLBAR_W / 2.0, st.scrollbar);
+            let bar_shown = self
+                .bar_recent
+                .is_none_or(|recent| recent || state.bar_hover || state.bar_grab.is_some());
+            if bar_shown {
+                if let Some(t) = thumb(self.view, bounds) {
+                    quad(renderer, t, SCROLLBAR_W / 2.0, st.scrollbar);
+                }
             }
         });
     }
@@ -705,19 +731,20 @@ impl<Message> Surface<'_, Message> {
     }
 }
 
-/// Rectangles covering bytes `from..to` of a shaped buffer, one per line.
-pub(crate) fn run_rects(
-    buffer: &iced::advanced::graphics::text::cosmic_text::Buffer,
-    from: usize,
-    to: usize,
-) -> Vec<Rectangle> {
-    use iced::advanced::graphics::text::cosmic_text::Cursor;
+/// Rectangles covering bytes `from..to` of a shaped row, one per line.
+pub(crate) fn run_rects(shaped: &text_layout::Shaped, from: usize, to: usize) -> Vec<Rectangle> {
+    use iced::advanced::graphics::text::cosmic_text::{Affinity, Cursor};
     let mut out = Vec::new();
     if from >= to {
         return out;
     }
-    for run in buffer.layout_runs() {
-        if let Some((x, w)) = run.highlight(Cursor::new(0, from), Cursor::new(0, to)) {
+    let at = |byte: usize| {
+        let c = shaped.cursor(byte, Affinity::default());
+        Cursor::new(c.line, c.index)
+    };
+    let (a, b) = (at(from), at(to));
+    for run in shaped.buffer.layout_runs() {
+        if let Some((x, w)) = run.highlight(a, b) {
             if w > 0.0 {
                 out.push(Rectangle::new(
                     Point::new(x, run.line_top),

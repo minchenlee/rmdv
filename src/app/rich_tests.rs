@@ -1015,3 +1015,41 @@ fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
     );
     assert_eq!(h.app.source, "MOne.\n", "and is not loaded either");
 }
+
+// ---- gate 4: soft breaks draw as line breaks ----
+
+#[test]
+fn rich_app_soft_break_row_has_two_lines_and_the_caret_follows_bytes() {
+    let mut h = H::new("first line\nsecond line\n");
+    let k = row_with(&h.app, "second");
+    let r = h.row_rect(k);
+    let _ = h.shot("12-soft-break");
+    // Two lines high, as the reader draws it.
+    let one = {
+        let inner = rd(&h.app).view.0.borrow();
+        let i = inner.find(k).unwrap();
+        inner.rows[i].shaped.as_ref().unwrap().line_height
+    };
+    assert!(r.height >= one * 1.9, "height {} for line {one}", r.height);
+
+    // A click on the second line puts the caret in "second".
+    h.click(Point::new(r.x + 2.0, r.y + one * 1.5));
+    let c = rd(&h.app).view.caret().expect("a caret");
+    assert_eq!(c.byte, "first line ".len(), "{c:?}");
+
+    // Typing there edits the second line; the break stays.
+    h.type_text("X");
+    h.app.rich_settle();
+    assert_eq!(h.app.source, "first line\nXsecond line\n");
+
+    // ← from the start of the second line: the end of the first.
+    let _ = h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    let _ = h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert_eq!(rd(&h.app).view.caret().unwrap().byte, "first line".len());
+    // ↓ goes to the second line of the same row.
+    caret_at(&h, "second", 2);
+    let _ = h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    let c = rd(&h.app).view.caret().unwrap();
+    assert_eq!(c.key, k);
+    assert!(c.byte > "first line ".len(), "{c:?}");
+}
