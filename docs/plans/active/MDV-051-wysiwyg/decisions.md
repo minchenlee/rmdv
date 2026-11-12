@@ -45,3 +45,4 @@
 | 2026-11-13 | 外部改檔且 dirty | 讀到的內容和已存檔或目前文字相同時不出 bar（自己的寫入）；否則出 bar（D9）；不 dirty 時照舊 reload | 避免自己存檔觸發 bar | 一律出 bar |
 | 2026-11-13 | 貼上、嵌入列的 Backspace 和打字 | 貼上按行切成段落（Markdown 貼上是 M2）；嵌入列後 Backspace 不動作；在選取的嵌入列上打字＝換成段落 | M1 範圍 | M3 做 Markdown 貼上 |
 | 2026-11-13 | settle 時的搜尋 | rebuild_matches 會重設 match_idx | 簡單 | 保留目前 match |
+| 2026-11-13 | gate 4：smart punctuation（閱讀畫面 `rmdv’s`、surface `rmdv's`） | M1 列為已知差異，surface 顯示原字元 | 編輯時顯示使用者打的字；`--`→`–` 會改變字元數，caret 對應變複雜 | 在 surface 加只影響顯示的替換 |
