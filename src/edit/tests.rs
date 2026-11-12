@@ -550,10 +550,17 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
     let moved = |v: &[Vector]| v.iter().map(|t| t.x.abs()).fold(0.0f32, f32::max);
     assert!(moved(&before) < 0.5 && moved(&after) > 10.0, "table did not scroll: {before:?} → {after:?}");
     let offset = moved(&after);
+
+    // Text selection inside a code block (iced_selection state): select
+    // while the block is on screen; it must survive the slide below.
+    let code = h.first_embed(|b| matches!(b, Block::CodeBlock { code, .. } if code.starts_with("selectable")));
+    let c = h.row_rect(code);
+    assert!(c.y > 0.0 && c.y + c.height < SIZE.height, "code block off screen: {c:?}");
+    h.drag(Point::new(c.x + 13.0, c.y + 18.0), Point::new(c.x + 120.0, c.y + 18.0));
     let band0 = h.m.view.band();
 
-    // Scroll the surface in small steps; the table stays in the band while
-    // other embeds enter and leave it.
+    // Scroll the surface in small steps; the table and the code block stay
+    // in the band while other embeds enter and leave it.
     let mut slid = false;
     for _ in 0..6 {
         h.wheel(Point::new(500.0, 400.0), 0.0, -40.0);
@@ -561,20 +568,13 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
     }
     assert!(h.m.view.scroll() > 100.0, "surface did not scroll");
     assert!(h.m.view.band().contains(&table), "table left the band");
+    assert!(h.m.view.band().contains(&code), "code block left the band");
     assert!(slid, "the band never changed; the test does not slide it");
     let kept = h.scroll_offsets();
     assert!(
         (moved(&kept) - offset).abs() < 0.5,
         "table scroll offset lost when the band slid: {offset} → {kept:?}"
     );
-
-    // Text selection inside a code block (iced_selection state) survives
-    // the slide too: select, scroll, copy.
-    let code = h.first_embed(|b| matches!(b, Block::CodeBlock { code, .. } if code.starts_with("selectable")));
-    let c = h.row_rect(code);
-    h.drag(Point::new(c.x + 13.0, c.y + 18.0), Point::new(c.x + 120.0, c.y + 18.0));
-    h.wheel(Point::new(500.0, 400.0), 0.0, -30.0);
-    h.wheel(Point::new(500.0, 400.0), 0.0, 30.0);
     h.cmd("c", key::Code::KeyC);
     let copied = h.clipboard.0.clone().unwrap_or_default();
     assert!(copied.contains("selectable"), "code selection lost: {copied:?}");
@@ -700,6 +700,9 @@ fn rich_edit_drag_selects_across_rows_and_embeds() {
 #[test]
 fn rich_edit_click_on_an_embed_selects_the_block() {
     let mut h = Harness::new("before\n\n---\n\nafter\n");
+    // Lay out one frame first: the rule's measured height replaces its
+    // estimate, and the rows below it move up.
+    let _ = h.shot();
     let rule = h.key(1);
     let r = h.row_rect(rule);
     h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
