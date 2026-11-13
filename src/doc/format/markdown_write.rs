@@ -678,6 +678,19 @@ fn wanted(m: &Marks) -> Vec<Open> {
     want
 }
 
+/// The same span written with the other emphasis character.
+fn flip(tag: &Open) -> Open {
+    let other = |d: &Delim| match d {
+        Delim::Star => Delim::Underscore,
+        Delim::Underscore => Delim::Star,
+    };
+    match tag {
+        Open::Bold(d) => Open::Bold(other(d)),
+        Open::Italic(d) => Open::Italic(other(d)),
+        t => t.clone(),
+    }
+}
+
 fn delim_str(d: Delim, n: usize) -> &'static str {
     match (d, n) {
         (Delim::Star, 1) => "*",
@@ -850,7 +863,11 @@ fn inline(
     let text = rich.text();
     let breaks = &written_breaks(rich)[..];
     let mut out = String::new();
+    // The open spans as the model wants them, and as written: a span
+    // reopened where a run of its character just closed is written with
+    // the other character (`flip`).
     let mut stack: Vec<Open> = Vec::new();
+    let mut written: Vec<Open> = Vec::new();
     let mut line_start = true;
     // Emphasis and strike delimiters written: (byte in `out`, length,
     // closing).
@@ -874,7 +891,8 @@ fn inline(
             .unwrap_or(stack.len());
         let closed_here = stack.len() > keep;
         while stack.len() > keep {
-            let tag = stack.pop().unwrap();
+            stack.pop();
+            let tag = written.pop().unwrap();
             let at = out.len();
             close_into(&tag, &mut out);
             if !matches!(tag, Open::Link(_)) {
@@ -900,9 +918,9 @@ fn inline(
             .chars()
             .next()
             .is_some_and(|c| wordish(&c));
-        if opens_here && !closed_here && first_word && star_open(&stack) && !refs {
+        if opens_here && !closed_here && first_word && star_open(&written) && !refs {
             *skipped = true;
-        } else if opens_here && !closed_here && first_word && star_open(&stack) {
+        } else if opens_here && !closed_here && first_word && star_open(&written) {
             if let Some(c) = out.chars().next_back().filter(wordish) {
                 let at = out.len() - c.len_utf8();
                 out.replace_range(at.., &format!("&#{};", c as u32));
@@ -911,7 +929,7 @@ fn inline(
         let encode_first = closed_here
             && !opens_here
             && first_word
-            && star_open(&stack)
+            && star_open(&written)
             && out
                 .chars()
                 .next_back()
@@ -931,11 +949,23 @@ fn inline(
                         out.insert(out.len() - 1, '\\');
                     }
                 }
-                if !matches!(tag, Open::Link(_)) {
-                    delims.push((out.len(), open_str(&tag).len(), false));
+                // A run that closes and one that opens at the same place,
+                // of one character, read as one run: `*a**` + `*b*` gives
+                // `****`, and the rule of 3 stops it pairing.
+                let just_closed = delims
+                    .last()
+                    .is_some_and(|&(at, len, closing)| closing && at + len == out.len());
+                let w = if just_closed && out.ends_with(&open_str(&tag)[..1]) {
+                    flip(&tag)
+                } else {
+                    tag.clone()
+                };
+                if !matches!(w, Open::Link(_)) {
+                    delims.push((out.len(), open_str(&w).len(), false));
                 }
-                out.push_str(open_str(&tag));
+                out.push_str(open_str(&w));
                 stack.push(tag);
+                written.push(w);
                 line_start = false;
             }
         }
@@ -971,7 +1001,7 @@ fn inline(
             }
         }
     }
-    while let Some(tag) = stack.pop() {
+    while let Some(tag) = written.pop() {
         let at = out.len();
         close_into(&tag, &mut out);
         if !matches!(tag, Open::Link(_)) {
@@ -1040,8 +1070,17 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
             let prev = out[..at].chars().next_back();
             let next = out[at + len..].chars().next();
             let reads = [(prev, next), (marked(prev), marked(next))];
+            // `_` inside a word neither opens nor closes (CommonMark 6.2,
+            // rules 2 and 4): a run that is both left- and right-flanking
+            // closes only before punctuation and opens only after it.
+            let under = out.as_bytes()[at] == b'_';
+            let both = left(prev, next) && right(prev, next);
             if closes && reads.iter().any(|&(p, n)| !right(p, n)) && !ws(prev) && !ws(next) {
                 fix = Some(at + len);
+            } else if under && closes && both && !punct(next) {
+                fix = Some(at + len);
+            } else if under && opens && both && !punct(prev) {
+                fix = Some(at - prev.unwrap().len_utf8());
             } else if opens && reads.iter().any(|&(p, n)| !left(p, n)) && !ws(next) && !ws(prev) {
                 fix = Some(at - prev.unwrap().len_utf8());
             } else if opens && next == Some(' ') {

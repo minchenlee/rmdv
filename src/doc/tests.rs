@@ -2131,3 +2131,106 @@ fn rich_doc_m1_other_moves_and_backspace_leave_code() {
     d.insert_text("x");
     assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
 }
+
+/// Two mark spans on a short text: every pair of ranges, so crossing
+/// spans and edges that meet inside a word (ticket rmdv-wysiwyg-m2-flank).
+/// The written node reads back as the model, alone and after an HTML block
+/// that makes the CJK rewrite skip.
+#[test]
+fn rich_text_structure_doc_flank_every_two_spans_read_back() {
+    let kinds = [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    for text in ["abc de", "a bc d", "中文。字"] {
+        let ends: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        let ranges: Vec<(usize, usize)> = ends
+            .iter()
+            .flat_map(|&a| ends.iter().filter(move |&&b| b > a).map(move |&b| (a, b)))
+            // A span with a space at an edge is written with the space
+            // outside it: another limit, not this one.
+            .filter(|&(a, b)| {
+                !text[a..].starts_with(char::is_whitespace)
+                    && !text[..b].ends_with(char::is_whitespace)
+            })
+            .collect();
+        for (ka, kb) in [(0, 1), (1, 0), (0, 2), (1, 2)] {
+            for &ra in &ranges {
+                for &rb in &ranges {
+                    let mut rich = Rich::default();
+                    for (i, c) in text.char_indices() {
+                        let mut m = Marks::default();
+                        m.set(kinds[ka], ra.0 <= i && i < ra.1);
+                        if rb.0 <= i && i < rb.1 {
+                            m.set(kinds[kb], true);
+                        }
+                        rich.push(&c.to_string(), &m);
+                    }
+                    checked += 1;
+                    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+                    let (back, count, written) = reparse(&node);
+                    let after = doc(&format!("<div>\n```\n</div>\n\n{written}"));
+                    let last = after.nodes().last().and_then(|n| n.rich().cloned());
+                    // The delimiter character may differ where a span is
+                    // reopened; the look may not.
+                    let same = |r: &Rich| {
+                        r.text() == rich.text()
+                            && text.char_indices().all(|(i, _)| {
+                                let m = |r: &Rich| {
+                                    r.runs()
+                                        .find(|(g, _)| g.contains(&i))
+                                        .map(|(_, m)| m.clone())
+                                        .unwrap_or_default()
+                                };
+                                m(r).same_style(&m(&rich))
+                            })
+                    };
+                    if count != 1 || !same(&back) || !last.as_ref().is_some_and(same) {
+                        let show = |r: &Rich| {
+                            r.runs()
+                                .map(|(g, m)| {
+                                    format!(
+                                        "{:?}{}{}{}",
+                                        &r.text()[g],
+                                        if m.bold { "B" } else { "" },
+                                        if m.italic { "I" } else { "" },
+                                        if m.strike { "S" } else { "" }
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        };
+                        let text_ok = back.text() == rich.text()
+                            && last.as_ref().is_some_and(|l| l.text() == rich.text());
+                        failures.push(format!(
+                            "{} {text:?} {:?}{ra:?} {:?}{rb:?}: {written:?}\n  want {}\n  got  {}\n  html {}",
+                            if text_ok { "MARKS" } else { "TEXT" },
+                            kinds[ka],
+                            kinds[kb],
+                            show(&rich),
+                            show(&back),
+                            last.as_ref().map(show).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} ({} text):\n{}",
+        failures.len(),
+        failures.iter().filter(|f| f.starts_with("TEXT")).count(),
+        failures
+            .iter()
+            .filter(|f| f.starts_with("TEXT"))
+            .take(15)
+            .chain(failures.iter().filter(|f| f.starts_with("MARKS")).take(15))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
