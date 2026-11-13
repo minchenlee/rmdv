@@ -19,7 +19,7 @@ mod gate_tests;
 #[cfg(test)]
 mod tests;
 
-pub use document::Document;
+pub use document::{Dir, Document};
 pub use format::{BlockChange, Format, InputRule, Markdown, Parsed};
 pub use history::History;
 pub use model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};

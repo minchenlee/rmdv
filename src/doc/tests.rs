@@ -1891,3 +1891,215 @@ fn rich_doc_m1_toggle_code_then_type_at_the_end_of_code() {
     d.insert_text("x");
     assert_eq!(d.markdown(), "a **boldx**\n");
 }
+
+// ---- M1 trial 2: a caret at a code edge is inside or outside the code;
+// only ← and → switch it (`step_code_boundary`, `arrive_by_step`).
+
+/// Types `s` one character at a time and says whether all of it is code.
+fn type_each(d: &mut Document, id: NodeId, s: &str) -> bool {
+    for c in s.chars() {
+        d.insert_text(&c.to_string());
+    }
+    let r = d.node(id).unwrap().rich().unwrap().clone();
+    let at = r.text().find(s).expect("typed text");
+    let all = r
+        .runs()
+        .filter(|(range, _)| range.start < at + s.len() && range.end > at)
+        .all(|(_, m)| m.code);
+    all
+}
+
+/// No character of `s` (typed at once) is code.
+fn none_code(d: &Document, id: NodeId, s: &str) -> bool {
+    let r = d.node(id).unwrap().rich().unwrap();
+    let at = r.text().find(s).expect("typed text");
+    r.runs()
+        .filter(|(range, _)| range.start < at + s.len() && range.end > at)
+        .all(|(_, m)| !m.code)
+}
+
+/// An arrow step as the surface does it: the edge switch, else a move of
+/// one character and the arrival.
+fn arrow(d: &mut Document, id: NodeId, dir: Dir) {
+    if d.step_code_boundary(dir) {
+        return;
+    }
+    let at = d.selection().unwrap().head.byte;
+    let to = match dir {
+        Dir::Left => at - 1,
+        Dir::Right => at + 1,
+    };
+    caret(d, id, to);
+    d.arrive_by_step(dir);
+}
+
+#[test]
+fn rich_doc_m1_cmd_e_then_three_characters_are_code() {
+    let mut d = doc("a b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 3);
+    d.toggle_mark(MarkKind::Code);
+    assert!(d.caret_in_code());
+    assert!(type_each(&mut d, id, "xyz"), "{:?}", d.markdown());
+    assert_eq!(d.markdown(), "a b`xyz`\n");
+}
+
+#[test]
+fn rich_doc_m1_typing_from_inside_code_to_its_end_stays_code() {
+    let mut d = doc("a `code`\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 4);
+    assert!(type_each(&mut d, id, "xy"));
+    // Delete the rest of the span: the caret is at its end, still inside.
+    d.delete(Some(Pos { node: id, byte: 8 }));
+    assert!(d.caret_in_code());
+    assert!(type_each(&mut d, id, "zw"), "{:?}", d.markdown());
+    assert_eq!(d.markdown(), "a `coxyzw`\n");
+}
+
+#[test]
+fn rich_doc_m1_arrow_into_the_end_of_code() {
+    // From inside: inside.
+    let mut d = doc("a `code` b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 5);
+    arrow(&mut d, id, Dir::Right);
+    assert_eq!(d.selection().unwrap().head.byte, 6);
+    assert!(d.caret_in_code());
+    assert!(type_each(&mut d, id, "x"));
+    // From outside: outside.
+    let mut d = doc("a `code` b\n");
+    caret(&mut d, id, 7);
+    arrow(&mut d, id, Dir::Left);
+    assert_eq!(d.selection().unwrap().head.byte, 6);
+    assert!(!d.caret_in_code());
+    d.insert_text("x");
+    assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+}
+
+#[test]
+fn rich_doc_m1_arrow_switches_sides_at_the_end_of_code() {
+    let mut d = doc("a `code` b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 5);
+    arrow(&mut d, id, Dir::Right);
+    assert!(d.caret_in_code());
+    // → at the end, inside: no move, now outside.
+    arrow(&mut d, id, Dir::Right);
+    assert_eq!(d.selection().unwrap().head.byte, 6);
+    assert!(!d.caret_in_code());
+    // ← outside: no move, inside again; then → → moves on.
+    arrow(&mut d, id, Dir::Left);
+    assert_eq!(d.selection().unwrap().head.byte, 6);
+    assert!(d.caret_in_code());
+    arrow(&mut d, id, Dir::Right);
+    arrow(&mut d, id, Dir::Right);
+    assert_eq!(d.selection().unwrap().head.byte, 7);
+    // Typing after the switch to outside.
+    let mut d = doc("a `code` b\n");
+    caret(&mut d, id, 5);
+    arrow(&mut d, id, Dir::Right);
+    arrow(&mut d, id, Dir::Right);
+    d.insert_text("x");
+    assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+    assert_eq!(d.markdown(), "a `code`x b\n");
+    // And after the switch back inside.
+    let mut d = doc("a `code` b\n");
+    caret(&mut d, id, 7);
+    arrow(&mut d, id, Dir::Left);
+    arrow(&mut d, id, Dir::Left);
+    assert!(type_each(&mut d, id, "x"));
+    assert_eq!(d.markdown(), "a `codex` b\n");
+}
+
+#[test]
+fn rich_doc_m1_arrow_switches_sides_at_the_start_of_code() {
+    // Arrive from inside (←): inside; ← again: outside, no move.
+    let mut d = doc("a `code` b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 3);
+    arrow(&mut d, id, Dir::Left);
+    assert_eq!(d.selection().unwrap().head.byte, 2);
+    assert!(d.caret_in_code());
+    arrow(&mut d, id, Dir::Left);
+    assert_eq!(d.selection().unwrap().head.byte, 2);
+    assert!(!d.caret_in_code());
+    d.insert_text("x");
+    assert_eq!(d.markdown(), "a x`code` b\n");
+    // Arrive from outside (→): outside; → again: inside, no move.
+    let mut d = doc("a `code` b\n");
+    caret(&mut d, id, 1);
+    arrow(&mut d, id, Dir::Right);
+    assert!(!d.caret_in_code());
+    arrow(&mut d, id, Dir::Right);
+    assert_eq!(d.selection().unwrap().head.byte, 2);
+    assert!(d.caret_in_code());
+    assert!(type_each(&mut d, id, "x"));
+    assert_eq!(d.markdown(), "a `xcode` b\n");
+}
+
+#[test]
+fn rich_doc_m1_click_at_the_end_of_code() {
+    for src in ["a `code` b\n", "a `code`\n"] {
+        // Right of the box: outside (a plain caret placement).
+        let mut d = doc(src);
+        let id = text_ids(&d)[0];
+        caret(&mut d, id, 6);
+        assert!(!d.caret_in_code(), "{src:?}");
+        d.insert_text("x");
+        assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+        // Right half of the last character, in the box: inside.
+        let mut d = doc(src);
+        caret(&mut d, id, 6);
+        assert!(d.set_code_side(true));
+        assert!(d.caret_in_code());
+        assert!(type_each(&mut d, id, "x"), "{:?}", d.markdown());
+    }
+    // Not at an edge: nothing to set.
+    let mut d = doc("a `code` b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 1);
+    assert!(!d.set_code_side(true));
+    assert!(!d.step_code_boundary(Dir::Right));
+}
+
+#[test]
+fn rich_doc_m1_backtick_rule_closes_code_outside() {
+    let mut d = doc("a\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 1);
+    for c in " `co`".chars() {
+        d.insert_text(&c.to_string());
+    }
+    assert!(!d.caret_in_code(), "{:?}", d.markdown());
+    d.insert_text("x");
+    assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+    assert_eq!(d.markdown(), "a `co`x\n");
+}
+
+#[test]
+fn rich_doc_m1_other_moves_and_backspace_leave_code() {
+    // Typing code, then a move (Shift, ⌘←→, up/down all set a selection):
+    // outside.
+    let mut d = doc("a `code` b\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 5);
+    arrow(&mut d, id, Dir::Right);
+    d.set_selection(Some(Selection {
+        anchor: Pos { node: id, byte: 0 },
+        head: Pos { node: id, byte: 6 },
+    }));
+    caret(&mut d, id, 6);
+    assert!(!d.caret_in_code());
+    // Backspace past the whole span: no code on either side, outside.
+    let mut d = doc("a `c` b\n");
+    caret(&mut d, id, 2);
+    arrow(&mut d, id, Dir::Right); // the start of code: inside, no move
+    arrow(&mut d, id, Dir::Right); // over `c` to its end: inside
+    assert_eq!(d.selection().unwrap().head.byte, 3);
+    assert!(d.caret_in_code());
+    d.delete(Some(Pos { node: id, byte: 2 }));
+    assert!(!d.caret_in_code(), "{:?}", d.markdown());
+    d.insert_text("x");
+    assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+}
