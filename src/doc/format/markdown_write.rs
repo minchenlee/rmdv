@@ -247,7 +247,7 @@ pub(super) fn relabel(item: &mut Node, avoid: &[&Node]) {
         }
     };
     let recorded = level(item, 1).is_some();
-    if !item.dirty {
+    if !item.dirty || !item.is_text() {
         swap(&mut item.raw);
     }
     if recorded {
@@ -286,11 +286,13 @@ fn marker_number(m: &str) -> Option<u64> {
 
 /// See `Format::relevel`.
 pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
+    let old = std::mem::take(&mut node.syntax.levels);
     if node.path.is_empty() {
-        node.syntax.levels.clear();
+        if !node.is_text() && !old.is_empty() {
+            rewrite_opaque_prefixes(&mut node.raw, &old, &node.path, &node.syntax.levels);
+        }
         return;
     }
-    let old = std::mem::take(&mut node.syntax.levels);
     let mut levels = Vec::with_capacity(node.path.len());
     for (d, c) in node.path.iter().enumerate() {
         let key = c.key();
@@ -331,6 +333,137 @@ pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
             node.syntax.task = None;
         }
     }
+    if !node.is_text() && old != node.syntax.levels {
+        rewrite_opaque_prefixes(&mut node.raw, &old, &node.path, &node.syntax.levels);
+    }
+}
+
+/// Rewrites the container prefixes on every line of an `Opaque` node's `raw`
+/// from `old` to `new` when its path or item role changed.
+fn rewrite_opaque_prefixes(
+    raw: &mut String,
+    old: &[Prefix],
+    new_path: &[Container],
+    new: &[Prefix],
+) {
+    if raw.is_empty() {
+        return;
+    }
+    let new_first: String = new.iter().map(|l| l.first.as_str()).collect();
+    let new_cont: String = new.iter().map(|l| l.cont.as_str()).collect();
+    let last_quote = new_path
+        .iter()
+        .rposition(|c| matches!(c, Container::Quote { .. }));
+    let blank_quote: String = match last_quote {
+        Some(q) => new[..=q]
+            .iter()
+            .map(|l| l.cont.as_str())
+            .collect::<String>()
+            .trim_end()
+            .to_string(),
+        None => String::new(),
+    };
+    let mut out = String::with_capacity(raw.len() + 16);
+    for (idx, line) in raw.split_inclusive('\n').enumerate() {
+        let (body, eol) = if let Some(b) = line.strip_suffix("\r\n") {
+            (b, "\r\n")
+        } else if let Some(b) = line.strip_suffix('\n') {
+            (b, "\n")
+        } else {
+            (line, "")
+        };
+        let stripped = strip_old_prefixes(body, old, idx == 0);
+        if idx == 0 {
+            out.push_str(&new_first);
+            out.push_str(&stripped);
+        } else if stripped.is_empty() {
+            out.push_str(&blank_quote);
+        } else {
+            out.push_str(&new_cont);
+            out.push_str(&stripped);
+        }
+        out.push_str(eol);
+    }
+    *raw = out;
+}
+
+fn strip_old_prefixes<'a>(
+    body: &'a str,
+    old: &[Prefix],
+    first_line: bool,
+) -> std::borrow::Cow<'a, str> {
+    let mut cur = std::borrow::Cow::Borrowed(body);
+    for p in old {
+        if p.first.is_empty() && p.cont.is_empty() {
+            continue;
+        }
+        let is_quote = p.cont.trim() == ">";
+        let expected = if first_line { &p.first } else { &p.cont };
+        if is_quote {
+            let rest = if first_line {
+                cur.strip_prefix(expected.as_str())
+                    .or_else(|| strip_quote_prefix(&cur))
+            } else {
+                strip_quote_prefix(&cur)
+            };
+            let Some(rest) = rest else {
+                break;
+            };
+            let keep = rest.len();
+            let drop = cur.len() - keep;
+            match &mut cur {
+                std::borrow::Cow::Borrowed(s) => *s = &s[drop..],
+                std::borrow::Cow::Owned(s) => {
+                    s.drain(..drop);
+                }
+            }
+        } else if first_line && cur.starts_with(expected.as_str()) {
+            match &mut cur {
+                std::borrow::Cow::Borrowed(s) => *s = &s[expected.len()..],
+                std::borrow::Cow::Owned(s) => {
+                    s.drain(..expected.len());
+                }
+            }
+        } else {
+            let cols = super::markdown_parse::columns(expected);
+            cur = std::borrow::Cow::Owned(strip_cols(&cur, cols).into_owned());
+        }
+    }
+    cur
+}
+
+fn strip_quote_prefix(s: &str) -> Option<&str> {
+    let sp = s.len() - s.trim_start_matches(' ').len();
+    if sp > 3 || !s[sp..].starts_with('>') {
+        return None;
+    }
+    let after = &s[sp + 1..];
+    Some(after.strip_prefix(' ').unwrap_or(after))
+}
+
+fn strip_cols(s: &str, target: usize) -> std::borrow::Cow<'_, str> {
+    if target == 0 {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut col = 0usize;
+    for (i, c) in s.char_indices() {
+        if col >= target {
+            return std::borrow::Cow::Borrowed(&s[i..]);
+        }
+        match c {
+            ' ' => col += 1,
+            '\t' => {
+                let next = col + 4 - col % 4;
+                if next > target {
+                    let spaces = " ".repeat(next - target);
+                    return std::borrow::Cow::Owned(format!("{spaces}{}", &s[i + 1..]));
+                }
+                col = next;
+            }
+            _ => return std::borrow::Cow::Borrowed(&s[i..]),
+        }
+    }
+    std::borrow::Cow::Borrowed("")
 }
 
 /// The prefix item `path[d]` of `node` gets: a marker like the other items'
@@ -678,6 +811,19 @@ fn wanted(m: &Marks) -> Vec<Open> {
     want
 }
 
+/// The same span written with the other emphasis character.
+fn flip(tag: &Open) -> Open {
+    let other = |d: &Delim| match d {
+        Delim::Star => Delim::Underscore,
+        Delim::Underscore => Delim::Star,
+    };
+    match tag {
+        Open::Bold(d) => Open::Bold(other(d)),
+        Open::Italic(d) => Open::Italic(other(d)),
+        t => t.clone(),
+    }
+}
+
 fn delim_str(d: Delim, n: usize) -> &'static str {
     match (d, n) {
         (Delim::Star, 1) => "*",
@@ -850,7 +996,11 @@ fn inline(
     let text = rich.text();
     let breaks = &written_breaks(rich)[..];
     let mut out = String::new();
+    // The open spans as the model wants them, and as written: a span
+    // reopened where a run of its character just closed is written with
+    // the other character (`flip`).
     let mut stack: Vec<Open> = Vec::new();
+    let mut written: Vec<Open> = Vec::new();
     let mut line_start = true;
     // Emphasis and strike delimiters written: (byte in `out`, length,
     // closing).
@@ -874,7 +1024,8 @@ fn inline(
             .unwrap_or(stack.len());
         let closed_here = stack.len() > keep;
         while stack.len() > keep {
-            let tag = stack.pop().unwrap();
+            stack.pop();
+            let tag = written.pop().unwrap();
             let at = out.len();
             close_into(&tag, &mut out);
             if !matches!(tag, Open::Link(_)) {
@@ -900,9 +1051,9 @@ fn inline(
             .chars()
             .next()
             .is_some_and(|c| wordish(&c));
-        if opens_here && !closed_here && first_word && star_open(&stack) && !refs {
+        if opens_here && !closed_here && first_word && star_open(&written) && !refs {
             *skipped = true;
-        } else if opens_here && !closed_here && first_word && star_open(&stack) {
+        } else if opens_here && !closed_here && first_word && star_open(&written) {
             if let Some(c) = out.chars().next_back().filter(wordish) {
                 let at = out.len() - c.len_utf8();
                 out.replace_range(at.., &format!("&#{};", c as u32));
@@ -911,7 +1062,7 @@ fn inline(
         let encode_first = closed_here
             && !opens_here
             && first_word
-            && star_open(&stack)
+            && star_open(&written)
             && out
                 .chars()
                 .next_back()
@@ -931,11 +1082,23 @@ fn inline(
                         out.insert(out.len() - 1, '\\');
                     }
                 }
-                if !matches!(tag, Open::Link(_)) {
-                    delims.push((out.len(), open_str(&tag).len(), false));
+                // A run that closes and one that opens at the same place,
+                // of one character, read as one run: `*a**` + `*b*` gives
+                // `****`, and the rule of 3 stops it pairing.
+                let just_closed = delims
+                    .last()
+                    .is_some_and(|&(at, len, closing)| closing && at + len == out.len());
+                let w = if just_closed && out.ends_with(&open_str(&tag)[..1]) {
+                    flip(&tag)
+                } else {
+                    tag.clone()
+                };
+                if !matches!(w, Open::Link(_)) {
+                    delims.push((out.len(), open_str(&w).len(), false));
                 }
-                out.push_str(open_str(&tag));
+                out.push_str(open_str(&w));
                 stack.push(tag);
+                written.push(w);
                 line_start = false;
             }
         }
@@ -971,7 +1134,7 @@ fn inline(
             }
         }
     }
-    while let Some(tag) = stack.pop() {
+    while let Some(tag) = written.pop() {
         let at = out.len();
         close_into(&tag, &mut out);
         if !matches!(tag, Open::Link(_)) {
@@ -1040,8 +1203,17 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
             let prev = out[..at].chars().next_back();
             let next = out[at + len..].chars().next();
             let reads = [(prev, next), (marked(prev), marked(next))];
+            // `_` inside a word neither opens nor closes (CommonMark 6.2,
+            // rules 2 and 4): a run that is both left- and right-flanking
+            // closes only before punctuation and opens only after it.
+            let under = out.as_bytes()[at] == b'_';
+            let both = left(prev, next) && right(prev, next);
             if closes && reads.iter().any(|&(p, n)| !right(p, n)) && !ws(prev) && !ws(next) {
                 fix = Some(at + len);
+            } else if under && closes && both && !punct(next) {
+                fix = Some(at + len);
+            } else if under && opens && both && !punct(prev) {
+                fix = Some(at - prev.unwrap().len_utf8());
             } else if opens && reads.iter().any(|&(p, n)| !left(p, n)) && !ws(next) && !ws(prev) {
                 fix = Some(at - prev.unwrap().len_utf8());
             } else if opens && next == Some(' ') {

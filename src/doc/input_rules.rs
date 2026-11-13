@@ -173,6 +173,9 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     }
     let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
     let (open_b, text_b, close_b) = (byte(open), byte(open + 1), byte(close_text));
+    if !rich.all(open_b..caret, |m| !m.code) {
+        return None;
+    }
     let mut rich = rich.clone();
     rich.remove(close_b..caret);
     rich.remove(open_b..text_b);

@@ -631,3 +631,367 @@ fn rich_text_structure_doc_block_input_rules() {
     type_str(&mut d, "1. ");
     assert_eq!(d.markdown(), "1. a\n2. b\n");
 }
+
+#[test]
+fn rich_text_structure_doc_lists_stay_apart_when_the_paragraph_between_goes() {
+    // decisions line 38: two lists with one marker and a paragraph between.
+    // With the paragraph gone they must not read back as one list.
+    for src in [
+        "- a\n\nmid\n\n- b\n",
+        "1. a\n\nmid\n\n1. b\n",
+        "- a\n- x\n\nmid\n\n- b\n",
+    ] {
+        // Delete the text of the paragraph.
+        let mut d = doc(src);
+        let i = d.nodes().iter().position(|n| n.path().is_empty()).unwrap();
+        let id = d.nodes()[i].id();
+        select(&mut d, (id, 0), (id, 3));
+        d.delete(None);
+        super::tests::assert_model_matches_file(&d);
+        assert_reparses(&d, src);
+        // Remove the paragraph node, as a block selection delete does.
+        let mut d = doc(src);
+        let i = d.nodes().iter().position(|n| n.path().is_empty()).unwrap();
+        d.replace(i..i + 1, Vec::new(), None, EditKind::Delete);
+        super::tests::assert_model_matches_file(&d);
+        assert_reparses(&d, src);
+    }
+}
+
+#[test]
+fn rich_text_structure_doc_escape_property_cjk_and_fullwidth() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+            xs[(self.next() % xs.len() as u64) as usize]
+        }
+    }
+
+    const CJK_ALPHABET: &[char] = &[
+        'a', 'b', '1', '9', ' ', '\t', '\u{3000}', '\\', '*', '_', '`', '[', ']', '(', ')', '<',
+        '>', '#', '-', '+', '=', '.', '!', '&', ';', '~', '$', '|', '中', '文', '國', '字', 'あ',
+        'ア', '한', '，', '。', '、', '：', '；', '！', '？', '（', '）', '「', '」', '『', '』',
+        '《', '》', '【', '】', '～', '—', '…', '・', '“', '”', '‘', '’', '＊', '＿', '｀', '［',
+        '］', '＜', '＞', '＃', '－', '＋', '＝', '．', '＼', '＆', '｜', '＄',
+    ];
+    let shapes: Vec<(Role, Vec<Container>, Syntax)> = vec![
+        (Role::Paragraph, vec![], Syntax::default()),
+        (Role::Heading(2), vec![], Syntax::default()),
+        (
+            Role::Paragraph,
+            vec![
+                Container::List {
+                    key: 1,
+                    ordered: false,
+                    tight: true,
+                },
+                Container::Item { key: 2 },
+            ],
+            Syntax {
+                opener: "- ".into(),
+                indent: "  ".into(),
+                ..Syntax::default()
+            },
+        ),
+        (
+            Role::Paragraph,
+            vec![
+                Container::List {
+                    key: 3,
+                    ordered: true,
+                    tight: true,
+                },
+                Container::Item { key: 4 },
+            ],
+            Syntax {
+                opener: "1. ".into(),
+                indent: "   ".into(),
+                ..Syntax::default()
+            },
+        ),
+        (
+            Role::Paragraph,
+            vec![Container::Quote { key: 5 }],
+            Syntax::default(),
+        ),
+    ];
+
+    let mut rng = Rng(0x517c_c1b7_2722_0a95);
+    for round in 0..3000 {
+        let len = 1 + rng.next() % 24;
+        let text: String = (0..len).map(|_| rng.pick(CJK_ALPHABET)).collect();
+        let text = text.trim_matches([' ', '\t']).to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let (role, path, syntax) = shapes[round % shapes.len()].clone();
+        let node = Node {
+            id: NodeId(1),
+            path: path.clone(),
+            kind: Kind::Text {
+                role,
+                rich: Rich::plain(&text),
+            },
+            raw: String::new(),
+            gap: String::new(),
+            dirty: true,
+            syntax,
+        };
+        let written = Markdown.write_node(&node);
+        let back = doc(&written);
+        assert_eq!(back.nodes().len(), 1, "{text:?} -> {written:?}");
+        let got = &back.nodes()[0];
+        assert_eq!(got.role(), Some(role), "{text:?} -> {written:?}");
+        assert_eq!(got.path().len(), path.len(), "{text:?} -> {written:?}");
+        let rich = got.rich().unwrap();
+        assert_eq!(rich.text(), text, "{text:?} -> {written:?}");
+        assert!(
+            rich.runs().all(|(_, m)| *m == Marks::default()),
+            "{text:?} -> {written:?}"
+        );
+    }
+
+    // Marked text and breaks with CJK and fullwidth punctuation.
+    let chunks = [
+        "中文",
+        "（括號）",
+        "「引號」",
+        "あいう",
+        "한글",
+        "alpha",
+        "！",
+        "＊",
+        "#",
+        "1.",
+        "~",
+    ];
+    for round in 0..1500 {
+        let (role, path, syntax) = shapes[round % shapes.len()].clone();
+        let single_line = matches!(role, Role::Heading(_));
+        let mut rich = Rich::default();
+        let n = 1 + rng.next() % 7;
+        for k in 0..n {
+            if k > 0 {
+                match if single_line { 3 } else { rng.next() % 5 } {
+                    0 => rich.push_break(&Marks::default()),
+                    1 => rich.push_hard_break(HardBreak::Backslash, &Marks::default()),
+                    2 => rich.push("　", &Marks::default()),
+                    _ => rich.push(" ", &Marks::default()),
+                }
+            }
+            let w = rng.pick(&chunks);
+            let mut m = Marks::default();
+            if !w.chars().any(|c| matches!(c, '#' | '~' | '＊') || c == '.') {
+                m.bold = rng.next() % 3 == 0;
+                m.italic = rng.next() % 3 == 0;
+                m.strike = rng.next() % 4 == 0;
+                m.code = rng.next() % 6 == 0;
+                if rng.next() % 6 == 0 {
+                    m.link = Some(std::sync::Arc::from("https://x.y/a"));
+                }
+            }
+            rich.push(w, &m);
+        }
+        let node = Node {
+            id: NodeId(1),
+            path: path.clone(),
+            kind: Kind::Text {
+                role,
+                rich: rich.clone(),
+            },
+            raw: String::new(),
+            gap: String::new(),
+            dirty: true,
+            syntax,
+        };
+        let written = Markdown.write_node(&node);
+        let back = doc(&written);
+        assert_eq!(back.nodes().len(), 1, "{written:?}");
+        let got = back.nodes()[0].rich().unwrap();
+        assert_eq!(got.text(), rich.text(), "{written:?}");
+        assert_eq!(got.breaks(), rich.breaks(), "{written:?}");
+        assert_eq!(got.hard_breaks(), rich.hard_breaks(), "{written:?}");
+        let styles = |r: &Rich| {
+            let mut v: Vec<(
+                std::ops::Range<usize>,
+                bool,
+                bool,
+                bool,
+                bool,
+                Option<String>,
+            )> = Vec::new();
+            for (g, m) in r.runs() {
+                let s = (
+                    g,
+                    m.bold,
+                    m.italic,
+                    m.strike,
+                    m.code,
+                    m.link.as_deref().map(str::to_string),
+                );
+                match v.last_mut() {
+                    Some(prev)
+                        if prev.1 == s.1
+                            && prev.2 == s.2
+                            && prev.3 == s.3
+                            && prev.4 == s.4
+                            && prev.5 == s.5 =>
+                    {
+                        prev.0.end = s.0.end;
+                    }
+                    _ => v.push(s),
+                }
+            }
+            v
+        };
+        assert_eq!(styles(got), styles(&rich), "{written:?}");
+    }
+}
+
+#[test]
+fn rich_text_structure_doc_inline_input_rules() {
+    let cases = [
+        ("~~strike~~", "strike", true, None),
+        ("～～刪除～～", "刪除", true, None),
+        (
+            "[docs](https://x.dev)",
+            "docs",
+            false,
+            Some("https://x.dev"),
+        ),
+        (
+            "【文件】（https://x.dev）",
+            "文件",
+            false,
+            Some("https://x.dev"),
+        ),
+        ("［字］（http：//x.dev）", "字", false, Some("http://x.dev")),
+    ];
+    for (typed, want_text, want_strike, want_link) in cases {
+        let mut d = doc("");
+        at(&mut d, 0, 0);
+        type_str(&mut d, typed);
+        let r = d.nodes()[0].rich().unwrap().clone();
+        assert_eq!(r.text(), want_text, "{typed:?}");
+        let (_, m) = r.runs().next().unwrap();
+        assert_eq!(m.strike, want_strike, "{typed:?}");
+        assert_eq!(m.link.as_deref(), want_link, "{typed:?}");
+        // One undo restores the typed characters.
+        d.undo().unwrap();
+        assert_eq!(d.nodes()[0].rich().unwrap().text(), typed, "{typed:?}");
+    }
+    // Inside inline code `[x](url)` must not convert to a link.
+    let mut d = doc("`a `\n");
+    at(&mut d, 0, 1);
+    type_str(&mut d, "[x](u)");
+    assert!(d.nodes()[0]
+        .rich()
+        .unwrap()
+        .runs()
+        .all(|(_, m)| m.link.is_none()));
+}
+
+#[test]
+fn rich_text_structure_doc_indent_and_outdent_with_opaque() {
+    // Tight fenced code block inside an item: indent, outdent, outdent out of list.
+    let src = "- a\n- b\n  ```rust\n  fn main() {}\n  ```\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "- a\n  - b\n    ```rust\n    fn main() {}\n    ```\n"
+    );
+    assert_reparses(&d, "indent tight item with code block");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+    assert_reparses(&d, "outdent tight item with code block back");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n\nb\n\n```rust\nfn main() {}\n```\n");
+    assert_reparses(&d, "outdent tight item with code block out of list");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), src);
+
+    // Loose item with fenced code block: indent, outdent, outdent out of list.
+    let src = "- a\n\n- b\n\n  ```rust\n  fn main() {}\n  ```\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "- a\n\n  - b\n\n    ```rust\n    fn main() {}\n    ```\n"
+    );
+    assert_reparses(&d, "indent loose item with code block");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+
+    // Table inside an item.
+    let src = "- a\n\n- b\n\n  | h1 | h2 |\n  |---|---|\n  | 1 | 2 |\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "- a\n\n  - b\n\n    | h1 | h2 |\n    |---|---|\n    | 1 | 2 |\n"
+    );
+    assert_reparses(&d, "indent item with table");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+
+    // Ordered item whose marker width changes (10. -> 1.) changes its code indent.
+    let src = "9. a\n\n10. b\n\n    ```\n    x\n    ```\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "9. a\n\n   1. b\n\n      ```\n      x\n      ```\n"
+    );
+    assert_reparses(&d, "indent ordered 10. with code block");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+
+    // Opaque as the first leaf of an item.
+    let src = "- a\n- ```\n  code\n  ```\n";
+    let mut d = doc(src);
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 0);
+    d.indent().unwrap();
+    assert_eq!(d.markdown(), "- a\n  - ```\n    code\n    ```\n");
+    assert_reparses(&d, "indent opaque-first item");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n\n```\ncode\n```\n");
+    assert_reparses(&d, "outdent opaque-first item out of list");
+
+    // Outdenting a nested item pulls later sibling items (including their opaque leaves) under it.
+    let src = "- a\n\n  - b\n  - c\n\n    ```\n    child\n    ```\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.outdent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "- a\n\n- b\n\n  - c\n\n    ```\n    child\n    ```\n"
+    );
+    assert_reparses(&d, "outdent pulls sibling with opaque");
+
+    // Quoted list item with code block.
+    let src = "> - a\n>\n> - b\n>\n>   ```\n>   q\n>   ```\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        "> - a\n>\n>   - b\n>\n>     ```\n>     q\n>     ```\n"
+    );
+    assert_reparses(&d, "indent quoted item with code block");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), src);
+}
