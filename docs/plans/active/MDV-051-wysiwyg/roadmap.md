@@ -45,7 +45,7 @@ Spike 沒有驗證：把閱讀畫面現有的元件（圖表、表格、圖片�
 - [x] M1 核心：在閱讀畫面直接編輯段落、標題、清單 — 完成條件：`cargo test --release --lib rich_` 全過（含存檔保真度和按鍵延遲測試）
   嵌入現有元件顯示其他區塊（唯讀）、undo/redo、捲軸、連結、搜尋標示、
   中文標點擠壓、游標閃爍。隱藏開關，預設關閉。
-- [ ] M2 完整文字結構 — 完成條件：`cargo test --release --lib rich_text_structure` 全過
+- [x] M2 完整文字結構 — 完成條件：`cargo test --release --lib rich_text_structure` 全過（f77eb64，2026-11-14：lib 1241 過、--tests 全過；WP5 審 3 輪、WP6 審 2 輪）
   巢狀清單、編號清單、待辦清單、引言、刪除線、連結編輯（⌘K）、
   保留段落的手動斷行、特殊字元跳脫。
 - [ ] M3 區塊操作 — 完成條件：`cargo test --release --lib rich_block_ops` 全過
