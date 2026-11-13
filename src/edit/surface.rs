@@ -77,6 +77,8 @@ pub(crate) struct State {
     blink_start: Option<Instant>,
     pub blink_on: bool,
     seen_epoch: u64,
+    /// The keyboard modifiers last reported (⌘-click opens a link).
+    modifiers: keyboard::Modifiers,
 }
 
 impl Default for State {
@@ -92,6 +94,7 @@ impl Default for State {
             blink_start: None,
             blink_on: true,
             seen_epoch: 0,
+            modifiers: keyboard::Modifiers::empty(),
         }
     }
 }
@@ -331,6 +334,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     Action::Press {
                         at: local(p),
                         clicks,
+                        command: state.modifiers.command(),
                     },
                 );
                 shell.capture_event();
@@ -372,6 +376,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 };
                 publish(shell, dy);
                 shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
             }
             Event::Keyboard(keyboard::Event::KeyPressed { .. }) if editing => {
                 let Event::Keyboard(key_event) = event else {

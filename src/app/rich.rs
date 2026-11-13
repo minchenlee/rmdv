@@ -798,6 +798,7 @@ impl App {
                 Task::done(Message::OpenLink(url.to_string()))
             }
             Some(Request::ToggleTask(_)) => Task::none(),
+            Some(Request::EditLink { .. }) => Task::none(),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
         };
         if scrolls {
@@ -1173,6 +1174,8 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         }
         Edit::ToggleMark(m) => rd.doc.toggle_mark(mark_kind(*m)),
         Edit::Undo | Edit::Redo => None,
+        // WP5's document operations; wired when `feat/wysiwyg-m2-doc` lands.
+        Edit::Indent | Edit::Outdent | Edit::LineBreak | Edit::SetLink(_) => None,
     }
 }
 

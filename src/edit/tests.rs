@@ -1864,3 +1864,158 @@ fn rich_edit_a_press_on_the_scroll_bar_places_no_caret() {
     );
     assert!(!h.m.view.editing());
 }
+
+// ---- M2 WP6: text structure --------------------------------------------
+
+fn named(n: key::Named, modifiers: Modifiers) -> input::KeyOutcome {
+    input::from_event(&keyboard::Event::KeyPressed {
+        key: Key::Named(n),
+        modified_key: Key::Named(n),
+        physical_key: key::Physical::Code(key::Code::Tab),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    })
+}
+
+#[test]
+fn rich_text_structure_edit_tab_shift_tab_and_shift_enter() {
+    use input::KeyOutcome::Action as A;
+    assert_eq!(
+        named(key::Named::Tab, Modifiers::empty()),
+        A(Action::Edit(Edit::Indent))
+    );
+    assert_eq!(
+        named(key::Named::Tab, Modifiers::SHIFT),
+        A(Action::Edit(Edit::Outdent))
+    );
+    assert_eq!(
+        named(key::Named::Enter, Modifiers::SHIFT),
+        A(Action::Edit(Edit::LineBreak))
+    );
+    assert_eq!(
+        named(key::Named::Enter, Modifiers::empty()),
+        A(Action::Edit(Edit::Enter))
+    );
+    // ⌘Tab and ⌃Tab belong to the system.
+    assert_eq!(
+        named(key::Named::Tab, Modifiers::COMMAND),
+        input::KeyOutcome::Ignore
+    );
+}
+
+#[test]
+fn rich_text_structure_edit_cmd_k_and_cmd_shift_x_under_a_cjk_layout() {
+    // Zhuyin: the K key types ㄜ, the X key ㄌ.
+    let press = |ch: &str, code: key::Code, modifiers: Modifiers| {
+        input::from_event(&keyboard::Event::KeyPressed {
+            key: Key::Character(ch.into()),
+            modified_key: Key::Character(ch.into()),
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    assert_eq!(
+        press("ㄜ", key::Code::KeyK, Modifiers::COMMAND),
+        input::KeyOutcome::Action(Action::EditLink)
+    );
+    assert_eq!(
+        press("ㄌ", key::Code::KeyX, Modifiers::COMMAND | Modifiers::SHIFT),
+        input::KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Strike)))
+    );
+}
+
+#[test]
+fn rich_text_structure_edit_link_click_while_editing_places_the_caret() {
+    let mut h = Harness::new("see [the docs](https://example.com/docs) here\n");
+    let k = h.key(0);
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    let at = h.m.view.caret_rect().unwrap();
+    let p = Point::new(at.x + 1.0, at.y + at.height / 2.0);
+    // Editing: a plain click on the link places the caret.
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.click(p);
+    assert!(
+        !h.requests.iter().any(|r| matches!(r, Request::OpenLink(_))),
+        "{:?}",
+        h.requests
+    );
+    let c = h.m.view.caret().expect("a caret");
+    assert_eq!(c.key, k);
+    assert!((5..=7).contains(&c.byte), "caret at {}", c.byte);
+    // ⌘-click opens it.
+    use mouse::{Button, Event as M};
+    let cmd_click = |h: &mut Harness| {
+        h.send(
+            p,
+            vec![
+                Event::Mouse(M::CursorMoved { position: p }),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+                Event::Mouse(M::ButtonPressed(Button::Left)),
+                Event::Mouse(M::ButtonReleased(Button::Left)),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+            ],
+        );
+    };
+    std::thread::sleep(Duration::from_millis(400)); // no double click
+    cmd_click(&mut h);
+    assert_eq!(
+        h.requests.last(),
+        Some(&Request::OpenLink(Arc::from("https://example.com/docs")))
+    );
+}
+
+#[test]
+fn rich_text_structure_edit_cmd_k_targets_the_link_or_the_selection() {
+    let h = Harness::new("see [the docs](https://example.com/docs) here\n");
+    let k = h.key(0);
+    let link = "see ".len().."see the docs".len();
+    // Caret inside a link: the whole link, with its URL.
+    h.m.view.set_caret(Some(TextPos { key: k, byte: 7 }));
+    assert_eq!(
+        h.m.view.apply(Action::EditLink),
+        Some(Request::EditLink {
+            target: Target::Range {
+                start: TextPos {
+                    key: k,
+                    byte: link.start
+                },
+                end: TextPos {
+                    key: k,
+                    byte: link.end
+                },
+            },
+            url: Some(Arc::from("https://example.com/docs")),
+        })
+    );
+    // A selection of plain text: that range, no URL yet.
+    h.m.view
+        .set_selection(TextPos { key: k, byte: 0 }, TextPos { key: k, byte: 3 });
+    assert_eq!(
+        h.m.view.apply(Action::EditLink),
+        Some(Request::EditLink {
+            target: Target::Range {
+                start: TextPos { key: k, byte: 0 },
+                end: TextPos { key: k, byte: 3 },
+            },
+            url: None,
+        })
+    );
+    // A caret in plain text: insert a link at the caret.
+    let end = h.m.view.spec(0).unwrap().text_str().len();
+    h.m.view.set_caret(Some(TextPos { key: k, byte: end }));
+    assert_eq!(
+        h.m.view.apply(Action::EditLink),
+        Some(Request::EditLink {
+            target: Target::Caret(TextPos { key: k, byte: end }),
+            url: None,
+        })
+    );
+    // No caret: nothing.
+    h.m.view.apply(Action::Escape);
+    assert_eq!(h.m.view.apply(Action::EditLink), None);
+}
