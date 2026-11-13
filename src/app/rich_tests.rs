@@ -86,10 +86,20 @@ fn outputs(task: Task<Message>) -> Vec<Message> {
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
     let mut out = Vec::new();
-    for _ in 0..8 {
+    let mut pending = 0u8;
+    for _ in 0..64 {
         match stream.poll_next_unpin(&mut cx) {
-            Poll::Ready(Some(iced_runtime::Action::Output(m))) => out.push(m),
-            Poll::Ready(Some(_)) | Poll::Pending => {}
+            Poll::Ready(Some(iced_runtime::Action::Output(m))) => {
+                pending = 0;
+                out.push(m);
+            }
+            Poll::Ready(Some(_)) => pending = 0,
+            Poll::Pending => {
+                pending += 1;
+                if pending >= 2 {
+                    break;
+                }
+            }
             Poll::Ready(None) => break,
         }
     }
@@ -250,7 +260,7 @@ impl H {
         self.click(Point::new(r.x + dx, r.y + r.height.min(20.0) * 0.5))
     }
 
-    fn shot(&mut self, name: &str) -> Vec<u8> {
+    fn pixels(&mut self) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let cache = self.cache.take().unwrap_or_default();
         let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
@@ -263,11 +273,15 @@ impl H {
             mouse::Cursor::Unavailable,
         );
         self.cache = Some(ui.into_cache());
-        let px = self.renderer.screenshot(
+        self.renderer.screenshot(
             Size::new(SIZE.width as u32, SIZE.height as u32),
             1.0,
             self.app.palette.bg,
-        );
+        )
+    }
+
+    fn shot(&mut self, name: &str) -> Vec<u8> {
+        let px = self.pixels();
         save(name, &px);
         px
     }
@@ -1816,4 +1830,111 @@ fn rich_text_structure_app_numbers_follow_an_inserted_item() {
     assert_eq!(label("x"), n(2), "{}", rd(&h.app).doc.markdown());
     assert_eq!(label("b"), n(3));
     assert_eq!(label("c"), n(4));
+}
+
+#[test]
+fn rich_text_structure_app_pressing_surface_or_edit_closes_link_field() {
+    let mut h = H::new("see docs here\n");
+    let k = row_with(&h.app, "see docs");
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h
+        .app
+        .update(Message::RichLinkInput("https://stale.example".into()));
+
+    // Pressing the surface cancels the open ⌘K field so subsequent typing and
+    // stale link messages cannot restore or link the old target range.
+    h.click_row(k, 2.0);
+    assert!(
+        h.app.rich_link_field().is_none(),
+        "clicking the surface must close the open link field"
+    );
+    h.type_text("prefix ");
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(rd(&h.app).doc.markdown(), "prefix see docs here\n");
+
+    // Any Edit arriving while the field is open also cancels it first.
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h.app.update(Message::Rich(crate::edit::Action::Edit(
+        crate::edit::Edit::Insert("text".into()),
+    )));
+    assert!(
+        h.app.rich_link_field().is_none(),
+        "Action::Edit must close the open link field"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_embed_after_image_paragraph_in_item() {
+    let md = "- see ![alt](a.png)\n\n  ```rust\n  let x = 1;\n  ```\n";
+    let h = H::new(md);
+    let k = row_with(&h.app, "let x = 1;");
+    let blocks = h.app.rich_embed_blocks(k).expect("code block embed");
+    assert!(
+        matches!(blocks, [(_, crate::ast::Block::CodeBlock { .. })]),
+        "expected CodeBlock embed, got {blocks:?}"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_search_current_highlight_in_nested_embed() {
+    let mut h = H::new("- item hit\n\n  ```\n  code hit\n  ```\n");
+    let code_k = row_with(&h.app, "code hit");
+    let code_rect = h.row_rect(code_k);
+    h.app.query = "hit".into();
+    h.app.rebuild_matches();
+
+    let count_current_pixels = |rgba: &[u8]| -> usize {
+        let w = SIZE.width as usize;
+        let x0 = (code_rect.x.max(0.0) as usize).min(w);
+        let x1 = ((code_rect.x + code_rect.width).ceil() as usize).min(w);
+        let y0 = (code_rect.y.max(0.0) as usize).min(SIZE.height as usize);
+        let y1 = ((code_rect.y + code_rect.height).ceil() as usize).min(SIZE.height as usize);
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = (y * w + x) * 4;
+                if rgba[p] > 180 && rgba[p].saturating_sub(rgba[p + 2]) > 100 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // Match 0 is on the outer text row ("item hit"), NOT the nested code block.
+    h.app.match_idx = 0;
+    let _ = h.app.update(Message::Noop);
+    let shot0 = h.pixels();
+    assert_eq!(
+        count_current_pixels(&shot0),
+        0,
+        "code embed must not take current-hit highlight when match 0 is in item text"
+    );
+
+    // Match 1 is inside the nested code block ("code hit").
+    h.app.match_idx = 1;
+    let _ = h.app.update(Message::Noop);
+    let shot1 = h.pixels();
+    assert!(
+        count_current_pixels(&shot1) > 10,
+        "code embed must show current-hit highlight when match 1 is inside it"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_outputs_drains_after_many_widget_operations() {
+    let mut tasks: Vec<Task<Message>> = (0..12)
+        .map(|_| iced::widget::operation::focus(iced::widget::Id::unique()))
+        .collect();
+    tasks.push(Task::done(Message::OpenLink("https://example.com".into())));
+    let out = outputs(Task::batch(tasks));
+    assert!(
+        out.iter()
+            .any(|m| matches!(m, Message::OpenLink(u) if u == "https://example.com")),
+        "outputs() dropped Output after >8 widget operations: {out:?}"
+    );
 }

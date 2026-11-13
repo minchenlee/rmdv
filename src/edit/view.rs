@@ -1226,7 +1226,7 @@ impl Inner {
 
     /// `byte` clamped to row `row`'s text and moved back to a character
     /// boundary.
-    fn clamp_byte(&self, row: usize, byte: usize) -> usize {
+    pub(crate) fn clamp_byte(&self, row: usize, byte: usize) -> usize {
         let text = self.rows[row].spec.text_str();
         text.floor_char_boundary(byte.min(text.len()))
     }

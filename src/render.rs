@@ -1508,6 +1508,7 @@ fn render_list<'a>(
                     .color(pal.accent)
                     .size(typ.body_size)
                     .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .into()
             }
         };

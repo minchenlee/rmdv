@@ -11,7 +11,7 @@ use super::embed;
 use super::input::{self, KeyOutcome};
 use super::rows::{Level, Marker, RowContent, RowKey};
 use super::text_layout::{self, Deco};
-use super::view::{Action, Edit, View};
+use super::view::{Action, Edit, Pos, TextPos, View};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -35,6 +35,7 @@ pub struct Surface<'a, Message> {
     /// reader's, only while `recent` (a scroll just happened), hovered, or
     /// dragged.
     bar_recent: Option<bool>,
+    pinned_selection: Option<(TextPos, TextPos)>,
 }
 
 impl<'a, Message> Surface<'a, Message> {
@@ -45,6 +46,7 @@ impl<'a, Message> Surface<'a, Message> {
             children: Vec::new(),
             on_action: Box::new(on_action),
             bar_recent: None,
+            pinned_selection: None,
         }
     }
 
@@ -52,6 +54,13 @@ impl<'a, Message> Surface<'a, Message> {
     /// `recently_scrolled`, hovered, or dragged.
     pub fn scroll_bar_at_rest_hidden(mut self, recently_scrolled: bool) -> Self {
         self.bar_recent = Some(recently_scrolled);
+        self
+    }
+
+    /// Draws a static selection highlight while the view has no active
+    /// selection (for example, while the ⌘K link field holds focus).
+    pub fn pinned_selection(mut self, start: TextPos, end: TextPos) -> Self {
+        self.pinned_selection = Some((start, end));
         self
     }
 
@@ -505,7 +514,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         let first = inner
             .rows
             .partition_point(|r| r.top + r.height < view.start);
-        let selection = inner.selection();
+        let selection = inner.selection().or_else(|| {
+            let (start, end) = self.pinned_selection?;
+            let a = inner.find(start.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, start.byte),
+            })?;
+            let b = inner.find(end.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, end.byte),
+            })?;
+            Some(if a <= b { (a, b) } else { (b, a) })
+        });
         let mut embeds_tinted = Vec::new();
         renderer.with_layer(clip, |renderer| {
             for i in first..inner.rows.len() {

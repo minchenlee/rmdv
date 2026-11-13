@@ -838,3 +838,8 @@ fn rich_text_structure_app_checked_task_box_matches_reader() {
         d.first,
     );
 }
+
+#[test]
+fn rich_text_structure_app_large_list_start_number_parity() {
+    assert_rich_parity("m2-list-start-2024", "2024. year\n2025. next\n");
+}

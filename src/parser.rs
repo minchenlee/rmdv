@@ -3,7 +3,72 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+#[derive(Clone, Debug)]
+pub(crate) enum BlockLoc {
+    Leaf(u32),
+    Quote(u32, Vec<BlockLoc>),
+    List(u32, Vec<Vec<BlockLoc>>),
+}
+
+impl BlockLoc {
+    pub(crate) fn offset(&self) -> u32 {
+        match self {
+            Self::Leaf(o) | Self::Quote(o, _) | Self::List(o, _) => *o,
+        }
+    }
+
+    pub(crate) fn shift(&mut self, delta: i64) {
+        let adj = |o: &mut u32| *o = (*o as i64 + delta).max(0) as u32;
+        match self {
+            Self::Leaf(o) => adj(o),
+            Self::Quote(o, children) => {
+                adj(o);
+                for c in children {
+                    c.shift(delta);
+                }
+            }
+            Self::List(o, items) => {
+                adj(o);
+                for item in items {
+                    for c in item {
+                        c.shift(delta);
+                    }
+                }
+            }
+        }
+    }
+
+    fn map_back(&mut self, inserts: &[u32]) {
+        match self {
+            Self::Leaf(o) => *o = map_offset_back(*o, inserts),
+            Self::Quote(o, children) => {
+                *o = map_offset_back(*o, inserts);
+                for c in children {
+                    c.map_back(inserts);
+                }
+            }
+            Self::List(o, items) => {
+                *o = map_offset_back(*o, inserts);
+                for item in items {
+                    for c in item {
+                        c.map_back(inserts);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
+    let (blocks, offsets, _) = parse_impl(src, false);
+    (blocks, offsets)
+}
+
+pub(crate) fn parse_with_locs(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<BlockLoc>) {
+    parse_impl(src, true)
+}
+
+fn parse_impl(src: &str, record_locs: bool) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<BlockLoc>) {
     let src = strip_frontmatter(src);
     // CommonMark's flanking rules refuse to close `*`/`**` when the closing
     // delimiter sits between CJK punctuation (e.g. `）`) and a CJK letter
@@ -26,6 +91,7 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     let mut state = ParseState {
         synthetic_marker,
         dollar_marker,
+        record_locs,
         ..ParseState::default()
     };
     let mut pending_offset: Option<u32> = None;
@@ -52,6 +118,9 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
         for off in &mut state.offsets {
             *off = map_offset_back(*off, &inserts);
         }
+        for loc in &mut state.locs {
+            loc.map_back(&inserts);
+        }
     }
     let blocks: Vec<(BlockId, Block)> = state
         .blocks
@@ -59,7 +128,7 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
         .enumerate()
         .map(|(pos, b)| (block_id(pos, &b), b))
         .collect();
-    (blocks, state.offsets)
+    (blocks, state.offsets, state.locs)
 }
 
 /// Width of the BMP private-use marker in UTF-8.
@@ -533,6 +602,8 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
 struct ParseState {
     blocks: Vec<Block>,
     offsets: Vec<u32>,
+    locs: Vec<BlockLoc>,
+    record_locs: bool,
     emitted_offsets: VecDeque<u32>,
     stack: Vec<Frame>,
     /// Marker selected for this parse's CJK-emphasis rewrite. It is absent from
@@ -550,6 +621,7 @@ enum Frame {
     Heading {
         level: u8,
         inlines: Vec<Inline>,
+        start: u32,
     },
     Paragraph {
         inlines: Vec<Inline>,
@@ -567,21 +639,31 @@ enum Frame {
         url: String,
         alt: String,
         link: Option<String>,
+        start: u32,
     },
-    Blockquote(Vec<Block>),
+    Blockquote {
+        start: u32,
+        blocks: Vec<Block>,
+        locs: Vec<BlockLoc>,
+    },
     List {
+        start_offset: u32,
         ordered: bool,
         start: u64,
         items: Vec<ListItem>,
+        item_locs: Vec<Vec<BlockLoc>>,
     },
     Item {
         task: Option<bool>,
         blocks: Vec<Block>,
+        locs: Vec<BlockLoc>,
         loose_inlines: Vec<Inline>,
+        loose_offset: Option<u32>,
     },
     CodeBlock {
         lang: Option<String>,
         code: String,
+        start: u32,
     },
     Table {
         headers: Vec<Vec<Inline>>,
@@ -589,6 +671,7 @@ enum Frame {
         in_head: bool,
         current_row: Vec<Vec<Inline>>,
         current_cell: Vec<Inline>,
+        start: u32,
     },
 }
 
@@ -649,7 +732,7 @@ impl ParseState {
                 let s = self.clean_synthetic_marker(s.into_string());
                 self.push_inline(Inline::Text(format!("${}$", s)), offset, true)
             }
-            Event::Rule => self.push_block(Block::Rule),
+            Event::Rule => self.push_block(Block::Rule, BlockLoc::Leaf(offset)),
             Event::TaskListMarker(checked) => {
                 if let Some(Frame::Item { task, .. }) = self.stack.last_mut() {
                     *task = Some(checked);
@@ -665,6 +748,7 @@ impl ParseState {
                 self.stack.push(Frame::Heading {
                     level: heading_level(level),
                     inlines: Vec::new(),
+                    start: offset,
                 });
             }
             Tag::Paragraph => {
@@ -684,16 +768,24 @@ impl ParseState {
                     children: Vec::new(),
                 });
             }
-            Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote(Vec::new())),
+            Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote {
+                start: offset,
+                blocks: Vec::new(),
+                locs: Vec::new(),
+            }),
             Tag::List(start) => self.stack.push(Frame::List {
+                start_offset: offset,
                 ordered: start.is_some(),
                 start: start.unwrap_or(1),
                 items: Vec::new(),
+                item_locs: Vec::new(),
             }),
             Tag::Item => self.stack.push(Frame::Item {
                 task: None,
                 blocks: Vec::new(),
+                locs: Vec::new(),
                 loose_inlines: Vec::new(),
+                loose_offset: None,
             }),
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
@@ -705,6 +797,7 @@ impl ParseState {
                 self.stack.push(Frame::CodeBlock {
                     lang,
                     code: String::new(),
+                    start: offset,
                 });
             }
             Tag::Image { dest_url, .. } => {
@@ -731,6 +824,7 @@ impl ParseState {
                     url,
                     alt: String::new(),
                     link,
+                    start: offset,
                 });
             }
             Tag::Table(_) => self.stack.push(Frame::Table {
@@ -739,6 +833,7 @@ impl ParseState {
                 in_head: false,
                 current_row: Vec::new(),
                 current_cell: Vec::new(),
+                start: offset,
             }),
             Tag::TableHead => {
                 if let Some(Frame::Table { in_head, .. }) = self.stack.last_mut() {
@@ -796,9 +891,13 @@ impl ParseState {
             _ => false,
         };
         match frame {
-            Frame::Heading { level, inlines } => {
+            Frame::Heading {
+                level,
+                inlines,
+                start,
+            } => {
                 let id = slugify(&inline_to_string(&inlines));
-                self.push_block(Block::Heading { level, id, inlines });
+                self.push_block(Block::Heading { level, id, inlines }, BlockLoc::Leaf(start));
             }
             // Drop paragraphs left empty after display math split their
             // buffered inline content into sibling blocks.
@@ -812,7 +911,7 @@ impl ParseState {
             Frame::Paragraph {
                 inlines,
                 offset: None,
-            } => self.push_block(Block::Paragraph(inlines)),
+            } => self.push_block(Block::Paragraph(inlines), BlockLoc::Leaf(offset)),
             Frame::Emph(children) => self.push_inline(Inline::Emph(children), offset, true),
             Frame::Strong(children) => self.push_inline(Inline::Strong(children), offset, true),
             Frame::Strike(children) => self.push_inline(Inline::Strike(children), offset, true),
@@ -821,7 +920,12 @@ impl ParseState {
             Frame::Link { url, children } => {
                 self.push_inline(Inline::Link { url, children }, offset, true)
             }
-            Frame::Image { url, alt, link } => {
+            Frame::Image {
+                url,
+                alt,
+                link,
+                start,
+            } => {
                 if self
                     .stack
                     .iter()
@@ -839,62 +943,99 @@ impl ParseState {
                 {
                     self.push_inline(Inline::Text(alt.clone()), offset, false);
                 }
-                self.push_block_in_container(Block::Image { url, alt, link });
+                self.push_block_in_container(
+                    Block::Image { url, alt, link },
+                    BlockLoc::Leaf(start),
+                );
             }
-            Frame::Blockquote(blocks) => self.push_block(Block::Blockquote(blocks)),
+            Frame::Blockquote {
+                start,
+                blocks,
+                locs,
+            } => self.push_block(Block::Blockquote(blocks), BlockLoc::Quote(start, locs)),
             Frame::List {
+                start_offset,
                 ordered,
                 start,
                 items,
-            } => self.push_block(Block::List {
-                ordered,
-                start,
-                items,
-            }),
+                item_locs,
+            } => self.push_block(
+                Block::List {
+                    ordered,
+                    start,
+                    items,
+                },
+                BlockLoc::List(start_offset, item_locs),
+            ),
             Frame::Item {
                 task,
                 mut blocks,
+                mut locs,
                 loose_inlines,
+                loose_offset,
             } => {
                 // The spaces after the last of a row of badges are not a
                 // paragraph of their own.
                 let trailing_spaces = !blocks.is_empty() && is_blank(&loose_inlines);
                 if !loose_inlines.is_empty() && !trailing_spaces {
                     blocks.push(Block::Paragraph(loose_inlines));
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(loose_offset.unwrap_or(offset)));
+                    }
                 }
-                if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
+                if let Some(Frame::List {
+                    items, item_locs, ..
+                }) = self.stack.last_mut()
+                {
                     items.push(ListItem { task, blocks });
+                    if self.record_locs {
+                        item_locs.push(locs);
+                    }
                 }
             }
-            Frame::CodeBlock { lang, code } => match lang.as_deref() {
+            Frame::CodeBlock { lang, code, start } => match lang.as_deref() {
                 Some("mermaid") => {
                     let mut h = DefaultHasher::new();
                     0u8.hash(&mut h);
                     code.hash(&mut h);
-                    self.push_block(Block::Diagram {
-                        kind: DiagramKind::Mermaid,
-                        source: code,
-                        hash: h.finish(),
-                    });
+                    self.push_block(
+                        Block::Diagram {
+                            kind: DiagramKind::Mermaid,
+                            source: code,
+                            hash: h.finish(),
+                        },
+                        BlockLoc::Leaf(start),
+                    );
                 }
                 Some("dot") | Some("graphviz") => {
                     let mut h = DefaultHasher::new();
                     1u8.hash(&mut h);
                     code.hash(&mut h);
-                    self.push_block(Block::Diagram {
-                        kind: DiagramKind::Dot,
-                        source: code,
-                        hash: h.finish(),
-                    });
+                    self.push_block(
+                        Block::Diagram {
+                            kind: DiagramKind::Dot,
+                            source: code,
+                            hash: h.finish(),
+                        },
+                        BlockLoc::Leaf(start),
+                    );
                 }
-                _ => self.push_block(Block::CodeBlock {
-                    lang,
-                    code,
-                    spans: Vec::new(),
-                }),
+                _ => self.push_block(
+                    Block::CodeBlock {
+                        lang,
+                        code,
+                        spans: Vec::new(),
+                    },
+                    BlockLoc::Leaf(start),
+                ),
             },
-            Frame::Table { headers, rows, .. } => {
-                self.push_block(Block::Table { headers, rows });
+            Frame::Table {
+                headers,
+                rows,
+                start,
+                ..
+            } => {
+                self.push_block(Block::Table { headers, rows }, BlockLoc::Leaf(start));
             }
         }
     }
@@ -927,72 +1068,111 @@ impl ParseState {
                         code.push_str(&t);
                     }
                 }
-                Frame::Item { loose_inlines, .. } => loose_inlines.push(inl),
+                Frame::Item {
+                    loose_inlines,
+                    loose_offset,
+                    ..
+                } => {
+                    if anchors_block_offset && loose_offset.is_none() {
+                        *loose_offset = Some(src_offset);
+                    }
+                    loose_inlines.push(inl);
+                }
                 _ => {}
             }
         }
     }
 
-    fn push_block(&mut self, b: Block) {
+    fn push_block(&mut self, b: Block, loc: BlockLoc) {
         match self.stack.last_mut() {
-            Some(Frame::Blockquote(blocks)) => blocks.push(b),
+            Some(Frame::Blockquote { blocks, locs, .. }) => {
+                blocks.push(b);
+                if self.record_locs {
+                    locs.push(loc);
+                }
+            }
             Some(Frame::Item {
                 blocks,
+                locs,
                 loose_inlines,
+                loose_offset,
                 ..
             }) => {
                 if !loose_inlines.is_empty() {
                     blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(
+                            loose_offset.take().unwrap_or_else(|| loc.offset()),
+                        ));
+                    }
                 }
                 blocks.push(b);
+                if self.record_locs {
+                    locs.push(loc);
+                }
             }
-            _ => self.blocks.push(b),
+            _ => {
+                self.blocks.push(b);
+                if self.record_locs {
+                    self.locs.push(loc);
+                }
+            }
         }
     }
 
     /// Push `b` into the nearest open block quote or list item, or the
     /// document, skipping the inline frames (paragraph, link, emphasis) an
     /// image sits in.
-    fn push_block_in_container(&mut self, b: Block) {
+    fn push_block_in_container(&mut self, b: Block, loc: BlockLoc) {
         let container = self
             .stack
             .iter()
-            .rposition(|frame| matches!(frame, Frame::Blockquote(_) | Frame::Item { .. }));
+            .rposition(|frame| matches!(frame, Frame::Blockquote { .. } | Frame::Item { .. }));
         match container.map(|i| &mut self.stack[i]) {
-            Some(Frame::Blockquote(blocks)) => blocks.push(b),
+            Some(Frame::Blockquote { blocks, locs, .. }) => {
+                blocks.push(b);
+                if self.record_locs {
+                    locs.push(loc);
+                }
+            }
             Some(Frame::Item {
                 blocks,
+                locs,
                 loose_inlines,
+                loose_offset,
                 ..
             }) => {
                 // The spaces between badges in a tight item are dropped.
                 let inlines = std::mem::take(loose_inlines);
+                let loff = loose_offset.take();
                 if !inlines.is_empty() && !is_blank(&inlines) {
                     blocks.push(Block::Paragraph(inlines));
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(loff.unwrap_or_else(|| loc.offset())));
+                    }
                 }
                 blocks.push(b);
+                if self.record_locs {
+                    locs.push(loc);
+                }
             }
-            _ => self.blocks.push(b),
+            _ => {
+                self.blocks.push(b);
+                if self.record_locs {
+                    self.locs.push(loc);
+                }
+            }
         }
     }
 
     fn push_block_with_offset(&mut self, b: Block, offset: u32) {
-        match self.stack.last_mut() {
-            Some(Frame::Blockquote(blocks)) => blocks.push(b),
-            Some(Frame::Item {
-                blocks,
-                loose_inlines,
-                ..
-            }) => {
-                if !loose_inlines.is_empty() {
-                    blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                }
-                blocks.push(b);
-            }
-            _ => {
-                self.blocks.push(b);
-                self.emitted_offsets.push_back(offset);
-            }
+        let top = !matches!(
+            self.stack.last(),
+            Some(Frame::Blockquote { .. } | Frame::Item { .. })
+        );
+        self.push_block(b, BlockLoc::Leaf(offset));
+        if top {
+            self.emitted_offsets.push_back(offset);
         }
     }
 
@@ -1016,32 +1196,48 @@ impl ParseState {
             return;
         }
 
-        self.push_block(b);
+        self.push_block(b, BlockLoc::Leaf(offset));
     }
 
     fn push_block_before_top_frame(&mut self, b: Block, offset: u32) {
         let end = self.stack.len().saturating_sub(1);
         let target = (0..end)
             .rev()
-            .find(|&i| matches!(self.stack[i], Frame::Blockquote(_) | Frame::Item { .. }));
+            .find(|&i| matches!(self.stack[i], Frame::Blockquote { .. } | Frame::Item { .. }));
 
         match target {
             Some(i) => match &mut self.stack[i] {
-                Frame::Blockquote(blocks) => blocks.push(b),
+                Frame::Blockquote { blocks, locs, .. } => {
+                    blocks.push(b);
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(offset));
+                    }
+                }
                 Frame::Item {
                     blocks,
+                    locs,
                     loose_inlines,
+                    loose_offset,
                     ..
                 } => {
                     if !loose_inlines.is_empty() {
                         blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
+                        if self.record_locs {
+                            locs.push(BlockLoc::Leaf(loose_offset.take().unwrap_or(offset)));
+                        }
                     }
                     blocks.push(b);
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(offset));
+                    }
                 }
                 _ => unreachable!(),
             },
             None => {
                 self.blocks.push(b);
+                if self.record_locs {
+                    self.locs.push(BlockLoc::Leaf(offset));
+                }
                 self.emitted_offsets.push_back(offset);
             }
         }

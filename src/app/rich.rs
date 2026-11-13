@@ -87,22 +87,99 @@ struct Group {
 #[derive(Clone)]
 enum EmbedAst {
     Top(usize, usize),
-    Inner(usize, Vec<(BlockId, Block)>),
+    /// `(top_ast_idx, prior_leaf_blocks_in_outer, unwrapped_blocks)`
+    Inner(usize, usize, Vec<(BlockId, Block)>),
+}
+
+fn leaf_count(b: &Block) -> usize {
+    match b {
+        Block::Blockquote(inner) => inner.iter().map(leaf_count).sum(),
+        Block::List { items, .. } => items.iter().flat_map(|it| &it.blocks).map(leaf_count).sum(),
+        _ => 1,
+    }
+}
+
+fn count_prefix_leaves(block: &Block, remaining: &mut usize, lowered: &str) -> usize {
+    if *remaining == 0 {
+        return 0;
+    }
+    match block {
+        Block::Blockquote(inner) => inner
+            .iter()
+            .map(|b| count_prefix_leaves(b, remaining, lowered))
+            .sum(),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|it| &it.blocks)
+            .map(|b| count_prefix_leaves(b, remaining, lowered))
+            .sum(),
+        _ => {
+            *remaining -= 1;
+            crate::search::block_match_count(block, lowered)
+        }
+    }
+}
+
+fn embed_highlight(ast: &[(BlockId, Block)], embed: &EmbedAst, hl: &Highlight) -> Highlight {
+    match embed {
+        EmbedAst::Top(start, count) => {
+            let top_range = *start..*start + *count;
+            Highlight {
+                query: hl.query.clone(),
+                current_block: hl
+                    .current_block
+                    .filter(|b| top_range.contains(b))
+                    .map(|b| b - top_range.start),
+                current_in_block: hl.current_in_block,
+            }
+        }
+        EmbedAst::Inner(top_idx, prior_leaves, blocks) => {
+            if hl.current_block == Some(*top_idx) && !hl.query.is_empty() {
+                if let Some((_, outer)) = ast.get(*top_idx) {
+                    let lowered = hl.query.to_lowercase();
+                    let mut rem_leaves = *prior_leaves;
+                    let before = count_prefix_leaves(outer, &mut rem_leaves, &lowered);
+                    if let Some(mut rem) = hl.current_in_block.checked_sub(before) {
+                        for (k, (_, b)) in blocks.iter().enumerate() {
+                            let n = crate::search::block_match_count(b, &lowered);
+                            if rem < n {
+                                return Highlight {
+                                    query: hl.query.clone(),
+                                    current_block: Some(k),
+                                    current_in_block: rem,
+                                };
+                            }
+                            rem -= n;
+                        }
+                    }
+                }
+            }
+            Highlight {
+                query: hl.query.clone(),
+                current_block: None,
+                current_in_block: 0,
+            }
+        }
+    }
 }
 
 fn is_container_block(block: &Block) -> bool {
     matches!(block, Block::Blockquote(_) | Block::List { .. })
 }
 
-/// Extracts the unwrapped leaf `Block` slice for `nodes[target]` inside an
-/// outer container block (`Block::Blockquote` or `Block::List`).
+/// Extracts `(prior_leaves, unwrapped_blocks)` for `nodes[target]` inside an
+/// outer container block (`Block::Blockquote` or `Block::List`), aligning
+/// nodes and parsed blocks by byte offset in the group's markdown source.
 fn inner_blocks_at(
     nodes: &[doc::Node],
+    spans: &[Range<usize>],
     target: usize,
     blocks: &[Block],
+    locs: &[parser::BlockLoc],
     top_id: BlockId,
     depth: usize,
-) -> Vec<(BlockId, Block)> {
+    mut prior: usize,
+) -> (usize, Vec<(BlockId, Block)>) {
     let mut ni = 0;
     let mut bi = 0;
     while ni < nodes.len() {
@@ -116,26 +193,35 @@ fn inner_blocks_at(
             let contains = (ni..end).contains(&target);
             match &nodes[ni].path()[depth] {
                 Container::Quote { .. } => {
-                    while let Some(b) = blocks.get(bi) {
-                        if let Block::Blockquote(inner) = b {
+                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
+                        if let (Block::Blockquote(inner), parser::BlockLoc::Quote(_, inner_locs)) =
+                            (b, loc)
+                        {
                             if contains {
                                 return inner_blocks_at(
                                     &nodes[ni..end],
+                                    &spans[ni..end],
                                     target - ni,
                                     inner,
+                                    inner_locs,
                                     top_id,
                                     depth + 1,
+                                    prior,
                                 );
                             }
+                            prior += leaf_count(b);
                             bi += 1;
                             break;
                         }
+                        prior += leaf_count(b);
                         bi += 1;
                     }
                 }
                 Container::List { .. } => {
-                    while let Some(b) = blocks.get(bi) {
-                        if let Block::List { items, .. } = b {
+                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
+                        if let (Block::List { items, .. }, parser::BlockLoc::List(_, item_locs)) =
+                            (b, loc)
+                        {
                             if contains {
                                 let mut s = ni;
                                 let mut item_idx = 0;
@@ -153,21 +239,33 @@ fn inner_blocks_at(
                                             .get(item_idx)
                                             .map(|it| it.blocks.as_slice())
                                             .unwrap_or(&[]);
+                                        let item_l = item_locs
+                                            .get(item_idx)
+                                            .map(Vec::as_slice)
+                                            .unwrap_or(&[]);
                                         return inner_blocks_at(
                                             &nodes[s..e],
+                                            &spans[s..e],
                                             target - s,
                                             item_blocks,
+                                            item_l,
                                             top_id,
                                             depth + 2,
+                                            prior,
                                         );
+                                    }
+                                    if let Some(it) = items.get(item_idx) {
+                                        prior += it.blocks.iter().map(leaf_count).sum::<usize>();
                                     }
                                     item_idx += 1;
                                     s = e;
                                 }
                             }
+                            prior += leaf_count(b);
                             bi += 1;
                             break;
                         }
+                        prior += leaf_count(b);
                         bi += 1;
                     }
                 }
@@ -184,31 +282,25 @@ fn inner_blocks_at(
                 .position(is_container_block)
                 .map_or(blocks.len(), |p| bi + p);
             if (ni..end).contains(&target) {
-                let leaf_nodes = &nodes[ni..end];
+                let span = &spans[target];
                 let leaf_blocks = &blocks[bi..blk_end];
-                if leaf_nodes.len() == 1 && leaf_blocks.len() > 1 {
-                    return leaf_blocks.iter().map(|b| (top_id, b.clone())).collect();
-                }
-                let local = target - ni;
-                let mut skips_left = leaf_nodes.len().saturating_sub(leaf_blocks.len());
-                let mut skipped_before = 0usize;
-                for n in &leaf_nodes[..local] {
-                    if skips_left > 0 && n.is_text() && n.raw().trim().is_empty() {
-                        skips_left -= 1;
-                        skipped_before += 1;
+                let leaf_locs = locs.get(bi..blk_end).unwrap_or(&[]);
+                let mut first = None;
+                let mut out = Vec::new();
+                for (k, (b, loc)) in leaf_blocks.iter().zip(leaf_locs).enumerate() {
+                    if span.contains(&(loc.offset() as usize)) {
+                        first.get_or_insert(k);
+                        out.push((top_id, b.clone()));
                     }
                 }
-                let b_idx = local - skipped_before;
-                return leaf_blocks
-                    .get(b_idx)
-                    .map(|b| vec![(top_id, b.clone())])
-                    .unwrap_or_default();
+                return (prior + first.unwrap_or(0), out);
             }
+            prior += blk_end - bi;
             bi = blk_end;
             ni = end;
         }
     }
-    Vec::new()
+    (prior, Vec::new())
 }
 
 pub(crate) struct RichDoc {
@@ -271,17 +363,26 @@ fn written(doc: &Document, node: &doc::Node) -> String {
     }
 }
 
-/// The source of nodes `r` without the gap after the last one.
-fn block_text(doc: &Document, r: Range<usize>) -> String {
+/// The source of nodes `r` without the gap after the last one, and each
+/// node's byte range within it.
+fn block_text_with_spans(doc: &Document, r: Range<usize>) -> (String, Vec<Range<usize>>) {
     let nodes = &doc.nodes()[r];
     let mut out = String::new();
+    let mut spans = Vec::with_capacity(nodes.len());
     for (k, n) in nodes.iter().enumerate() {
+        let start = out.len();
         out.push_str(&written(doc, n));
+        spans.push(start..out.len());
         if k + 1 < nodes.len() {
             out.push_str(n.gap());
         }
     }
-    out
+    (out, spans)
+}
+
+/// The source of nodes `r` without the gap after the last one.
+fn block_text(doc: &Document, r: Range<usize>) -> String {
+    block_text_with_spans(doc, r).0
 }
 
 fn inline_style(m: &doc::Marks) -> InlineStyle {
@@ -359,25 +460,41 @@ impl RichDoc {
     fn rebuild_embeds(&mut self, ast: &[(BlockId, Block)]) {
         self.embeds.clear();
         let nodes = self.doc.nodes();
+        let defs = collect_defs(&self.doc);
         let mut at = 0;
         for g in &self.groups {
             let group_nodes = &nodes[g.start..g.start + g.nodes];
             let group_ast = &ast[at..at + g.entries];
+            let needs_inner = group_nodes
+                .iter()
+                .any(|n| !n.is_text() && !n.path().is_empty());
+            let inner_info = if needs_inner {
+                let (text, spans) = block_text_with_spans(&self.doc, g.start..g.start + g.nodes);
+                let (_, _, locs) = parse_group_source(&defs, &text, true);
+                Some((spans, locs))
+            } else {
+                None
+            };
             for (local, n) in group_nodes.iter().enumerate() {
                 if n.is_text() {
                     continue;
                 }
                 let entry = if n.path().is_empty() {
                     EmbedAst::Top(at, g.entries)
-                } else if let Some(&(top_id, ref root_block)) = group_ast.first() {
-                    let unwrapped = inner_blocks_at(
+                } else if let (Some(&(top_id, ref root_block)), Some((spans, locs))) =
+                    (group_ast.first(), inner_info.as_ref())
+                {
+                    let (prior_leaves, unwrapped) = inner_blocks_at(
                         group_nodes,
+                        spans,
                         local,
                         std::slice::from_ref(root_block),
+                        locs.get(..1).unwrap_or(&[]),
                         top_id,
                         0,
+                        0,
                     );
-                    EmbedAst::Inner(at, unwrapped)
+                    EmbedAst::Inner(at, prior_leaves, unwrapped)
                 } else {
                     EmbedAst::Top(at, g.entries)
                 };
@@ -486,7 +603,7 @@ impl RichDoc {
                     Some(EmbedAst::Top(s, c)) if *c > 0 => {
                         crate::plain_text::document(&ast[*s..*s + *c])
                     }
-                    Some(EmbedAst::Inner(_, blocks)) if !blocks.is_empty() => {
+                    Some(EmbedAst::Inner(_, _, blocks)) if !blocks.is_empty() => {
                         crate::plain_text::document(blocks)
                     }
                     _ => n.raw().trim_end().to_string(),
@@ -787,20 +904,11 @@ impl App {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let (slice, top_range) = match embed {
-                EmbedAst::Top(start, count) => {
-                    (&self.ast[*start..*start + *count], *start..*start + *count)
-                }
-                EmbedAst::Inner(top_idx, blocks) => (blocks.as_slice(), *top_idx..*top_idx + 1),
+            let slice = match embed {
+                EmbedAst::Top(start, count) => &self.ast[*start..*start + *count],
+                EmbedAst::Inner(_, _, blocks) => blocks.as_slice(),
             };
-            let local = Highlight {
-                query: hl.query.clone(),
-                current_block: hl
-                    .current_block
-                    .filter(|b| top_range.contains(b))
-                    .map(|b| b - top_range.start),
-                current_in_block: hl.current_in_block,
-            };
+            let local = embed_highlight(&self.ast, embed, hl);
             let el = crate::render::render(
                 slice,
                 &pal,
@@ -820,6 +928,11 @@ impl App {
                 self.copy_flash.map(|(_, key)| key),
             );
             surface = surface.embed(key, el);
+        }
+        if let Some(link) = &rd.link {
+            if let edit::Target::Range { start, end } = link.target {
+                surface = surface.pinned_selection(start, end);
+            }
         }
         let mut surface: Element<'_, Message> = container(surface)
             .width(Length::Fill)
@@ -983,6 +1096,13 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        // Clicking the surface or receiving a text edit cancels an open ⌘K
+        // link field before the view moves the caret or edits the text.
+        if self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some())
+            && matches!(action, Action::Press { .. } | Action::Edit(_))
+        {
+            let _ = self.rich_close_link();
+        }
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
@@ -1729,6 +1849,62 @@ fn range_with_embeds(
     }
 }
 
+fn collect_defs(doc: &Document) -> Vec<&str> {
+    doc.nodes()
+        .iter()
+        .map(|n| n.gap())
+        .filter(|gap| !gap.trim().is_empty())
+        .collect()
+}
+
+fn parse_group_source(
+    defs: &[&str],
+    text: &str,
+    with_locs: bool,
+) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<parser::BlockLoc>) {
+    // A group alone cannot see the document's link reference definitions,
+    // which live in node gaps. Parse them before it, where no open fence or
+    // HTML block of the group can take them, and keep only the group's own
+    // entries.
+    if defs.is_empty() {
+        return if with_locs {
+            parser::parse_with_locs(text)
+        } else {
+            let (b, o) = parser::parse(text);
+            (b, o, Vec::new())
+        };
+    }
+    let head = format!("{}\n\n", defs.concat().trim());
+    let combined = format!("{head}{text}");
+    let (parsed, offsets, locs) = if with_locs {
+        parser::parse_with_locs(&combined)
+    } else {
+        let (b, o) = parser::parse(&combined);
+        (b, o, Vec::new())
+    };
+    let own = offsets.partition_point(|&o| (o as usize) < head.len());
+    let shift = head.len() as i64;
+    let own_locs = if with_locs {
+        locs.into_iter()
+            .skip(own)
+            .map(|mut loc| {
+                loc.shift(-shift);
+                loc
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (
+        parsed.into_iter().skip(own).collect(),
+        offsets[own..]
+            .iter()
+            .map(|&o| o - head.len() as u32)
+            .collect(),
+        own_locs,
+    )
+}
+
 /// `ast` entries and their offsets for block `b`, by a parse of its text.
 fn derive_block(
     rd: &RichDoc,
@@ -1737,31 +1913,8 @@ fn derive_block(
 ) -> (Vec<(BlockId, Block)>, Vec<usize>) {
     let g = rd.groups[b];
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
-    // The block alone cannot see the document's link reference
-    // definitions, which live in node gaps. Parse them before it, where
-    // no open fence or HTML block of the block can take them, and keep
-    // only the block's own entries.
-    let defs: Vec<&str> = rd
-        .doc
-        .nodes()
-        .iter()
-        .map(|n| n.gap())
-        .filter(|gap| !gap.trim().is_empty())
-        .collect();
-    let (mut parsed, offsets): (Vec<_>, Vec<u32>) = if defs.is_empty() {
-        parser::parse(&text)
-    } else {
-        let head = format!("{}\n\n", defs.concat().trim());
-        let (parsed, offsets) = parser::parse(&format!("{head}{text}"));
-        let own = offsets.partition_point(|&o| (o as usize) < head.len());
-        (
-            parsed.into_iter().skip(own).collect(),
-            offsets[own..]
-                .iter()
-                .map(|&o| o - head.len() as u32)
-                .collect(),
-        )
-    };
+    let defs = collect_defs(&rd.doc);
+    let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
     for (_, block) in parsed.iter_mut() {
         if let Block::CodeBlock {
             lang: Some(l),
@@ -1840,6 +1993,15 @@ impl App {
             source.to_string(),
         ))));
         app
+    }
+
+    /// Unwrapped AST slice attached to embedded row `key`.
+    pub(super) fn rich_embed_blocks(&self, key: u64) -> Option<&[(BlockId, Block)]> {
+        let rd = self.rich.doc.as_ref()?;
+        match rd.embeds.get(&key)? {
+            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
+            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
+        }
     }
 }
 
