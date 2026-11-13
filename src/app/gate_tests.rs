@@ -719,21 +719,53 @@ fn rich_text_structure_app_reader_parity_on_text_structures() {
     );
 }
 
-/// A list that starts at 3: the surface shows 3. and 4. (CommonMark,
-/// `Document::item_markers`); the reader shows 1. and 2. because the
-/// reader's AST has no start number. A known difference (decisions.md):
-/// the digits differ, the layout does not move.
+/// A list that starts at 3: both the surface (`Document::item_markers`) and
+/// the reader (`Block::List::start`) show 3. and 4. This was a known
+/// difference until the reader fix (owner decision 2026-11-13).
 #[test]
-fn rich_text_structure_app_list_start_is_a_known_difference() {
+fn rich_text_structure_app_list_start_parity() {
     let mut h = Shots::new();
     let src = "3. three\n4. four\n";
     let on = App::rich_for_test(src);
     assert_text_rows(&on, &["three", "four"]);
     let d = parity(&mut h, "m2-list-start", src);
-    assert!(d.pixels > 0, "no difference left: make this a parity test");
+    let total = SHOT.width as f64 * SHOT.height as f64;
+    let share = d.pixels as f64 / total * 100.0;
+    assert!(share <= PARITY_PIXELS, "{share:.3}% > {PARITY_PIXELS}%");
     assert!(
-        d.rows <= 48,
-        "more than the two labels differ: {} rows",
-        d.rows
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{} ink rows > {PARITY_INK_ROWS}",
+        d.ink_rows
     );
+}
+
+/// The reader draws the number the author wrote first (owner decision
+/// 2026-11-13: the reader bug behind the list-start difference). Flag off.
+#[test]
+fn rich_text_structure_app_reader_draws_the_list_start() {
+    let (blocks, _) = crate::parser::parse("3. three\n4. four\n");
+    match &blocks[0].1 {
+        Block::List { ordered, start, .. } => {
+            assert!(*ordered);
+            assert_eq!(*start, 3);
+        }
+        other => panic!("not a list: {other:?}"),
+    }
+    assert_eq!(
+        crate::plain_text::document(&blocks).trim_end(),
+        "3. three\n4. four"
+    );
+    let mut h = Shots::new();
+    let mut shot = |src: &str| {
+        let mut app = reader_app(src);
+        let _ = app.update(Message::WindowResized(iced::window::Id::unique(), SHOT));
+        h.shot(&app)
+    };
+    let from_one = shot("1. three\n2. four\n");
+    let from_three = shot("3. three\n4. four\n");
+    let d = diff(&from_one, &from_three);
+    save("m2-reader-start-1", &from_one);
+    save("m2-reader-start-3", &from_three);
+    assert!(d.pixels > 0, "the reader drew 1. and 2. for a list from 3");
+    assert!(d.rows <= 48, "only the labels differ: {} rows", d.rows);
 }

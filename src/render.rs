@@ -726,7 +726,11 @@ fn render_block<'a>(
                 .into()
             }
         }
-        Block::List { ordered, items } => render_list(*ordered, items, pal, typ, &mut ctx, img),
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => render_list(*ordered, *start, items, pal, typ, &mut ctx, img),
         Block::Table { headers, rows } => render_table(headers, rows, pal, typ, &mut ctx),
         Block::Image { url, alt, link } => {
             let current_file = img.current_file;
@@ -1482,6 +1486,7 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
 
 fn render_list<'a>(
     ordered: bool,
+    start: u64,
     items: &'a [ListItem],
     pal: &Palette,
     typ: &Typography,
@@ -1495,7 +1500,7 @@ fn render_list<'a>(
             (_, Some(checked)) => task_checkbox(checked, line, pal),
             (ordered, None) => {
                 let bullet = if ordered {
-                    format!("{}.", idx + 1)
+                    format!("{}.", start + idx as u64)
                 } else {
                     "•".to_string()
                 };

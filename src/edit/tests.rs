@@ -131,7 +131,7 @@ fn doc(source: &str) -> Doc {
             Block::Paragraph(inlines) => {
                 rows.push(RowSpec::rich(key(), TextRole::Paragraph, runs(inlines)))
             }
-            Block::List { ordered, items }
+            Block::List { ordered, items, .. }
                 if items
                     .iter()
                     .all(|it| it.blocks.iter().all(|b| matches!(b, Block::Paragraph(_)))) =>

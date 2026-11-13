@@ -469,8 +469,17 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
-        Block::List { ordered, items } => {
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
             ordered.hash(h);
+            // Only a start other than 1 is hashed: lists from 1 keep the
+            // ids they had before the start was kept.
+            if *start != 1 {
+                start.hash(h);
+            }
             for it in items {
                 it.task.hash(h);
                 for x in &it.blocks {
@@ -562,6 +571,7 @@ enum Frame {
     Blockquote(Vec<Block>),
     List {
         ordered: bool,
+        start: u64,
         items: Vec<ListItem>,
     },
     Item {
@@ -677,6 +687,7 @@ impl ParseState {
             Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote(Vec::new())),
             Tag::List(start) => self.stack.push(Frame::List {
                 ordered: start.is_some(),
+                start: start.unwrap_or(1),
                 items: Vec::new(),
             }),
             Tag::Item => self.stack.push(Frame::Item {
@@ -831,7 +842,15 @@ impl ParseState {
                 self.push_block_in_container(Block::Image { url, alt, link });
             }
             Frame::Blockquote(blocks) => self.push_block(Block::Blockquote(blocks)),
-            Frame::List { ordered, items } => self.push_block(Block::List { ordered, items }),
+            Frame::List {
+                ordered,
+                start,
+                items,
+            } => self.push_block(Block::List {
+                ordered,
+                start,
+                items,
+            }),
             Frame::Item {
                 task,
                 mut blocks,
