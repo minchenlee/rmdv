@@ -1,0 +1,633 @@
+//! M2 text structure at the model layer (spec 4.1, 5.2, 6.3, 6.4). Every
+//! test name starts with `rich_text_structure_doc_`.
+
+use std::collections::HashMap;
+
+use super::tests::{caret, changed_lines, doc, node_lines, select, type_str};
+use super::*;
+
+/// A container as a test sees it: its kind and a key numbered by first
+/// appearance, so two parses compare equal.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum C {
+    Q(usize),
+    L(usize, bool, bool),
+    I(usize),
+}
+
+/// One leaf: path, text or opaque, role, task, text, hard breaks.
+pub(super) type Leaf = (
+    Vec<C>,
+    bool,
+    Option<Role>,
+    Option<bool>,
+    String,
+    Vec<(usize, HardBreak)>,
+);
+
+/// The leaves of a document, without empty paragraphs outside lists (they
+/// write nothing).
+pub(super) fn leaves(d: &Document) -> Vec<Leaf> {
+    let mut keys: HashMap<u64, usize> = HashMap::new();
+    let mut num = |k: u64| {
+        let n = keys.len();
+        *keys.entry(k).or_insert(n)
+    };
+    d.nodes()
+        .iter()
+        .filter(|n| {
+            !(n.role() == Some(Role::Paragraph)
+                && n.path().is_empty()
+                && n.rich().is_some_and(Rich::is_empty))
+        })
+        .map(|n| {
+            let path = n
+                .path()
+                .iter()
+                .map(|c| match c {
+                    Container::Quote { key } => C::Q(num(*key)),
+                    Container::List {
+                        key,
+                        ordered,
+                        tight,
+                    } => C::L(num(*key), *ordered, *tight),
+                    Container::Item { key } => C::I(num(*key)),
+                })
+                .collect();
+            (
+                path,
+                n.is_text(),
+                n.role(),
+                n.task(),
+                n.rich().map(|r| r.text().to_string()).unwrap_or_default(),
+                n.rich()
+                    .map(|r| r.hard_breaks().to_vec())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// The model and a fresh parse of the text it writes have the same leaves.
+pub(super) fn assert_reparses(d: &Document, what: &str) {
+    let out = d.markdown();
+    let back = doc(&out);
+    assert_eq!(leaves(&back), leaves(d), "{what}: file:\n{out}");
+}
+
+fn ul(k: usize, tight: bool) -> C {
+    C::L(k, false, tight)
+}
+
+fn ol(k: usize, tight: bool) -> C {
+    C::L(k, true, tight)
+}
+
+/// Sources with the M2 structures, each also in demo/ or tests/ fixtures.
+pub(super) const STRUCTURES: &[&str] = &[
+    "1. one\n2. two\n3. three\n",
+    "3) three\n4) four\n",
+    "1. one\n1. one again\n1. and again\n",
+    "- [ ] open\n- [x] done\n- [X] DONE\n",
+    "1. [ ] ordered task\n2. [x] done\n",
+    "- a\n  - b\n    - c\n- d\n",
+    "- a\n  1. b\n  2. c\n     - [ ] d\n- e\n",
+    "> quote\n> more\n",
+    "> one\n>\n> two\n",
+    "> - a\n> - b\n",
+    "- a\n\n  > quoted in an item\n- b\n",
+    "> > deep\n> back\n",
+    "- first para\n\n  second para\n\n- next\n",
+    "- lazy\ncontinuation\n- b\n",
+    "~~double~~ and ~single~ strike\n",
+    "line one  \nhard break\n",
+    "line one\\\nbackslash break\n",
+    "- item  \n  hard in item\n",
+    "- item\n\n  ```rust\n  fn main() {}\n  ```\n- next\n",
+    "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- next\n",
+    "* star\n  + plus nested\n    - minus deeper\n",
+];
+
+#[test]
+fn rich_text_structure_doc_parse_shapes() {
+    let cases: Vec<(&str, Vec<Leaf>)> = vec![
+        (
+            "1. one\n2. two\n",
+            vec![
+                (
+                    vec![ol(0, true), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "one".into(),
+                    vec![],
+                ),
+                (
+                    vec![ol(0, true), C::I(2)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "two".into(),
+                    vec![],
+                ),
+            ],
+        ),
+        (
+            "- [ ] open\n- [x] done\n",
+            vec![
+                (
+                    vec![ul(0, true), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    Some(false),
+                    "open".into(),
+                    vec![],
+                ),
+                (
+                    vec![ul(0, true), C::I(2)],
+                    true,
+                    Some(Role::Paragraph),
+                    Some(true),
+                    "done".into(),
+                    vec![],
+                ),
+            ],
+        ),
+        (
+            "- a\n  - b\n- c\n",
+            vec![
+                (
+                    vec![ul(0, true), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "a".into(),
+                    vec![],
+                ),
+                (
+                    vec![ul(0, true), C::I(1), ul(2, true), C::I(3)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "b".into(),
+                    vec![],
+                ),
+                (
+                    vec![ul(0, true), C::I(4)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "c".into(),
+                    vec![],
+                ),
+            ],
+        ),
+        (
+            "> q\n>\n> - a\n",
+            vec![
+                (
+                    vec![C::Q(0)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "q".into(),
+                    vec![],
+                ),
+                (
+                    vec![C::Q(0), ul(1, true), C::I(2)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "a".into(),
+                    vec![],
+                ),
+            ],
+        ),
+        (
+            "- one\n\n  two\n",
+            vec![
+                (
+                    vec![ul(0, false), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "one".into(),
+                    vec![],
+                ),
+                (
+                    vec![ul(0, false), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "two".into(),
+                    vec![],
+                ),
+            ],
+        ),
+        (
+            "a  \nb\\\nc\n",
+            vec![(
+                vec![],
+                true,
+                Some(Role::Paragraph),
+                None,
+                "a\nb\nc".into(),
+                vec![(1, HardBreak::Spaces(2)), (3, HardBreak::Backslash)],
+            )],
+        ),
+        (
+            "- x\n\n  ```\n  code\n  ```\n",
+            vec![
+                (
+                    vec![ul(0, false), C::I(1)],
+                    true,
+                    Some(Role::Paragraph),
+                    None,
+                    "x".into(),
+                    vec![],
+                ),
+                (
+                    vec![ul(0, false), C::I(1)],
+                    false,
+                    None,
+                    None,
+                    "".into(),
+                    vec![],
+                ),
+            ],
+        ),
+    ];
+    for (src, want) in cases {
+        let d = doc(src);
+        assert_eq!(d.markdown(), src);
+        assert_eq!(leaves(&d), want, "{src:?}");
+    }
+}
+
+#[test]
+fn rich_text_structure_doc_strike_keeps_its_delimiter() {
+    let d = doc("~one~ ~~two~~\n");
+    let r = d.nodes()[0].rich().unwrap();
+    let delims: Vec<StrikeDelim> = r
+        .runs()
+        .filter(|(_, m)| m.strike)
+        .map(|(_, m)| m.strike_delim)
+        .collect();
+    assert_eq!(delims, vec![StrikeDelim::Single, StrikeDelim::Double]);
+    let mut d = doc("~one~ ~~two~~\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 2);
+    d.insert_text("X");
+    assert_eq!(d.markdown(), "~onXe~ ~~two~~\n");
+}
+
+#[test]
+fn rich_text_structure_doc_round_trip_and_reparse() {
+    for src in STRUCTURES {
+        let d = doc(src);
+        assert_eq!(d.markdown(), *src);
+        assert!(
+            d.nodes().iter().any(|n| n.is_text()),
+            "{src:?}: no text leaf"
+        );
+        assert_reparses(&d, src);
+    }
+}
+
+/// Typing in any text leaf of the M2 structures changes only that leaf's
+/// lines, and the file reads back to the model (gates 1 and 2).
+#[test]
+fn rich_text_structure_doc_edit_each_leaf_locally() {
+    let mut failures = Vec::new();
+    for src in STRUCTURES {
+        let base = doc(src);
+        for i in 0..base.nodes().len() {
+            if !base.nodes()[i].is_text() {
+                continue;
+            }
+            for at_end in [false, true] {
+                let mut d = doc(src);
+                let n = &d.nodes()[i];
+                let (id, len) = (n.id(), n.rich().unwrap().len());
+                caret(&mut d, id, if at_end { len } else { 0 });
+                d.insert_text("Z");
+                let out = d.markdown();
+                let lines = node_lines(&base, src, i);
+                let changed = changed_lines(src, &out);
+                if changed.start < lines.start || changed.end > lines.end {
+                    failures.push(format!(
+                        "{src:?} leaf {i}: changed {changed:?}, leaf {lines:?}: {out:?}"
+                    ));
+                }
+                let back = doc(&out);
+                if leaves(&back) != leaves(&d) {
+                    failures.push(format!("{src:?} leaf {i}: reads back wrong: {out:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn rich_text_structure_doc_ordered_items_keep_their_numbers() {
+    // A new item: the item before plus one.
+    let mut d = doc("3. a\n4. b\n");
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 1);
+    d.split();
+    type_str(&mut d, "c");
+    assert_eq!(d.markdown(), "3. a\n4. b\n5. c\n");
+    // The author wrote `1.` everywhere: so does the new item.
+    let mut d = doc("1. a\n1. b\n");
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 1);
+    d.split();
+    type_str(&mut d, "c");
+    assert_eq!(d.markdown(), "1. a\n1. b\n1. c\n");
+    // A new item in the middle: the lines after it keep their numbers.
+    let mut d = doc("1. a\n2. b\n3. c\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 1);
+    d.split();
+    type_str(&mut d, "x");
+    assert_eq!(d.markdown(), "1. a\n2. x\n2. b\n3. c\n");
+    // `)` delimiter kept.
+    let mut d = doc("1) a\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 1);
+    d.split();
+    type_str(&mut d, "b");
+    assert_eq!(d.markdown(), "1) a\n2) b\n");
+}
+
+#[test]
+fn rich_text_structure_doc_item_markers() {
+    let d = doc("3. a\n4. b\n   - [x] c\n\n   more\n");
+    let m = |i: usize| d.item_markers(i);
+    let num = |n| {
+        Some(ItemMarker {
+            marker: Marker::Number(n),
+            task: None,
+        })
+    };
+    assert_eq!(m(0), vec![num(3)]);
+    assert_eq!(m(1), vec![num(4)]);
+    assert_eq!(
+        m(2),
+        vec![
+            None,
+            Some(ItemMarker {
+                marker: Marker::Bullet,
+                task: Some(true),
+            })
+        ]
+    );
+    // The second paragraph of item 4 shows no marker.
+    assert_eq!(m(3), vec![None]);
+}
+
+#[test]
+fn rich_text_structure_doc_task_boxes_kept() {
+    let mut d = doc("- [X] upper\n- [ ]\ttab\n");
+    for i in 0..2 {
+        let id = d.nodes()[i].id();
+        let len = d.nodes()[i].rich().unwrap().len();
+        caret(&mut d, id, len);
+        d.insert_text("!");
+    }
+    assert_eq!(d.markdown(), "- [X] upper!\n- [ ]\ttab!\n");
+}
+
+#[test]
+fn rich_text_structure_doc_hard_breaks_written_as_read() {
+    let src = "two  \nspaces\\\nslash\n";
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    let len = d.nodes()[0].rich().unwrap().len();
+    caret(&mut d, id, len);
+    d.insert_text("!");
+    assert_eq!(d.markdown(), "two  \nspaces\\\nslash!\n");
+    // In a quote the next line keeps the prefix.
+    let mut d = doc("> a  \n> b\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.insert_text("X");
+    assert_eq!(d.markdown(), "> Xa  \n> b\n");
+}
+
+#[test]
+fn rich_text_structure_doc_lazy_continuation_kept_while_clean() {
+    let src = "> a\nlazy\n\n- b\nlazy too\n";
+    let d = doc(src);
+    assert_eq!(d.markdown(), src);
+    assert_reparses(&d, src);
+}
+
+#[test]
+fn rich_text_structure_doc_soft_break_in_nested_containers() {
+    let mut d = doc("> - a\n>   b\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.insert_text("X");
+    assert_eq!(d.markdown(), "> - Xa\n>   b\n");
+}
+
+#[test]
+fn rich_text_structure_doc_selection_across_structures_reads_back() {
+    let mut d = doc("- a\n  - b\n> q\n");
+    let (a, q) = (d.nodes()[0].id(), d.nodes()[2].id());
+    select(&mut d, (a, 1), (q, 0));
+    d.delete(None);
+    assert_reparses(&d, "delete across a nested list and a quote");
+}
+
+// ---- Editing commands (spec 6.3, ⌘K, Shift+Enter).
+
+fn at(d: &mut Document, i: usize, byte: usize) {
+    let id = d.nodes()[i].id();
+    caret(d, id, byte);
+}
+
+#[test]
+fn rich_text_structure_doc_toggle_task_one_undo() {
+    let src = "- [ ] a\n- [x] b\n";
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    d.toggle_task(Some(id)).unwrap();
+    assert_eq!(d.markdown(), "- [x] a\n- [x] b\n");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), src);
+    // A selection: all checked unless all are checked already.
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    select(&mut d, (a, 0), (b, 1));
+    d.toggle_task(None).unwrap();
+    assert_eq!(d.markdown(), "- [x] a\n- [x] b\n");
+    d.toggle_task(None).unwrap();
+    assert_eq!(d.markdown(), "- [ ] a\n- [ ] b\n");
+    // Not a task item: nothing.
+    let mut d = doc("- a\n");
+    let id = d.nodes()[0].id();
+    assert!(d.toggle_task(Some(id)).is_none());
+}
+
+#[test]
+fn rich_text_structure_doc_indent_and_outdent() {
+    let mut d = doc("- a\n- b\n");
+    at(&mut d, 0, 0);
+    assert!(d.indent().is_none(), "the first item cannot go deeper");
+    at(&mut d, 1, 1);
+    d.indent().unwrap();
+    assert_eq!(d.markdown(), "- a\n  - b\n");
+    assert_reparses(&d, "indent");
+    assert_eq!(d.nodes()[1].list_depth(), 2);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n");
+    assert_reparses(&d, "outdent");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n\nb\n");
+    assert_reparses(&d, "outdent out of the list");
+    // Ordered: the new list starts at 1.
+    let mut d = doc("1. a\n2. b\n3. c\n");
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(d.markdown(), "1. a\n   1. b\n3. c\n");
+    assert_reparses(&d, "indent ordered");
+    // One undo.
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), "1. a\n2. b\n3. c\n");
+}
+
+#[test]
+fn rich_text_structure_doc_indent_keeps_children() {
+    // `b` takes its children along.
+    let mut d = doc("- a\n- b\n  - c\n");
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(d.markdown(), "- a\n  - b\n    - c\n");
+    assert_reparses(&d, "indent with children");
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n  - c\n");
+}
+
+#[test]
+fn rich_text_structure_doc_enter_in_empty_item_leaves_one_level() {
+    let mut d = doc("- a\n  - b\n");
+    at(&mut d, 1, 1);
+    d.split().unwrap();
+    assert_eq!(d.nodes()[2].list_depth(), 2);
+    d.split().unwrap();
+    assert_eq!(d.nodes()[2].list_depth(), 1, "nested: one level out");
+    type_str(&mut d, "c");
+    assert_eq!(d.markdown(), "- a\n  - b\n- c\n");
+    assert_reparses(&d, "enter out of a nested list");
+}
+
+#[test]
+fn rich_text_structure_doc_backspace_removes_the_item() {
+    // Nested: the item goes, the text stays in the parent item.
+    let mut d = doc("- a\n  - b\n");
+    at(&mut d, 1, 0);
+    d.join_backward().unwrap();
+    assert_eq!(d.nodes()[1].list_depth(), 1);
+    assert!(!d.nodes()[1].is_item() || d.item_markers(1) == vec![None]);
+    assert_reparses(&d, "backspace in a nested item");
+    // In a quote: the quote goes.
+    let mut d = doc("> q\n");
+    at(&mut d, 0, 0);
+    d.join_backward().unwrap();
+    assert_eq!(d.markdown(), "q\n");
+}
+
+#[test]
+fn rich_text_structure_doc_insert_line_break() {
+    let mut d = doc("ab\n");
+    at(&mut d, 0, 1);
+    d.insert_line_break().unwrap();
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "a\nb");
+    assert_eq!(d.markdown(), "a\\\nb\n");
+    assert_reparses(&d, "line break");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), "ab\n");
+    // In an item the next line keeps the indentation.
+    let mut d = doc("- ab\n");
+    at(&mut d, 0, 1);
+    d.insert_line_break().unwrap();
+    assert_eq!(d.markdown(), "- a\\\n  b\n");
+}
+
+#[test]
+fn rich_text_structure_doc_set_and_remove_link() {
+    let mut d = doc("see docs here\n");
+    let id = d.nodes()[0].id();
+    select(&mut d, (id, 4), (id, 8));
+    d.set_link("https://x.dev").unwrap();
+    assert_eq!(d.markdown(), "see [docs](https://x.dev) here\n");
+    // The caret in the link: the link and its URL.
+    caret(&mut d, id, 6);
+    let (a, b, url) = d.link_at_caret().unwrap();
+    assert_eq!((a.byte, b.byte, &*url), (4, 8, "https://x.dev"));
+    // A collapsed caret in a link changes its URL.
+    d.set_link("https://y.dev").unwrap();
+    assert_eq!(d.markdown(), "see [docs](https://y.dev) here\n");
+    caret(&mut d, id, 6);
+    d.remove_link().unwrap();
+    assert_eq!(d.markdown(), "see docs here\n");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), "see [docs](https://y.dev) here\n");
+    // An empty URL removes the link.
+    caret(&mut d, id, 5);
+    d.set_link("").unwrap();
+    assert_eq!(d.markdown(), "see docs here\n");
+    // No link at a plain caret.
+    caret(&mut d, id, 1);
+    assert!(d.link_at_caret().is_none());
+}
+
+#[test]
+fn rich_text_structure_doc_insert_link_one_undo() {
+    let mut d = doc("see here\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 4);
+    d.insert_link("docs", "https://x.dev").unwrap();
+    assert_eq!(d.markdown(), "see [docs](https://x.dev)here\n");
+    assert_eq!(d.selection().unwrap().head.byte, 8);
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), "see here\n");
+    // With a selection it is `set_link`.
+    select(&mut d, (id, 0), (id, 3));
+    d.insert_link("ignored", "u").unwrap();
+    assert_eq!(d.markdown(), "[see](u) here\n");
+}
+
+#[test]
+fn rich_text_structure_doc_block_input_rules() {
+    let cases = [
+        ("1. a", "1. a\n"),
+        ("１．\u{3000}a", "1. a\n"),
+        ("> q", "> q\n"),
+        ("＞ q", "> q\n"),
+        ("[] t", "- [ ] t\n"),
+        ("- [ ] t", "- [ ] t\n"),
+        ("> - x", "> - x\n"),
+    ];
+    for (typed, want) in cases {
+        let mut d = doc("");
+        at(&mut d, 0, 0);
+        type_str(&mut d, typed);
+        assert_eq!(d.markdown(), want, "{typed:?}");
+        assert_reparses(&d, typed);
+    }
+    // One undo after a conversion gives the typed characters back.
+    let mut d = doc("");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "> ");
+    assert_eq!(d.nodes()[0].path().len(), 1);
+    d.undo().unwrap();
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "> ");
+    // A new ordered item after a list joins it.
+    let mut d = doc("1. a\n\nb\n");
+    at(&mut d, 1, 0);
+    type_str(&mut d, "1. ");
+    assert_eq!(d.markdown(), "1. a\n2. b\n");
+}

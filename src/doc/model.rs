@@ -99,6 +99,27 @@ pub struct Syntax {
     pub no_eol: bool,
     /// The task box of a task item, on the first leaf of the item only.
     pub task: Option<TaskBox>,
+    /// How each container of `Node::path` prefixes the node's lines, one
+    /// entry per container (empty strings for a list). Empty when not
+    /// recorded: the writer then uses `opener`, `indent` and defaults.
+    /// `Format::relevel` brings it in line with the path after a
+    /// structural edit.
+    pub levels: Vec<Prefix>,
+}
+
+/// The prefix one container puts before a line of a node.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Prefix {
+    /// The key of the container this prefix is for. An entry whose key is
+    /// not the key of the container at its index in the path is stale.
+    pub key: u64,
+    /// On the node's first line: the quote marker (`"> "`), the item
+    /// marker (`"1. "`, without the task box) when the node starts the
+    /// item, else the item's indentation.
+    pub first: String,
+    /// On the node's other lines: the quote marker, or the item's
+    /// indentation.
+    pub cont: String,
 }
 
 /// The task box of a list item (`[ ]`, `[x]`, `[X]`).

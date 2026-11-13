@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use super::{BlockChange, InputRule};
-use crate::doc::model::{Container, Kind, Node, Role};
-use crate::doc::rich::{Delim, MarkKind, Marks, Rich};
+use super::{Around, BlockChange, InputRule, ItemPlace};
+use crate::doc::model::{Container, Kind, Node, Prefix, Role};
+use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
 pub(super) const INPUT_RULES: &[InputRule] = &[
     InputRule::Block {
@@ -43,6 +43,22 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
         trigger: "+ ",
         to: BlockChange::Bullet,
     },
+    InputRule::Block {
+        trigger: "1. ",
+        to: BlockChange::Ordered,
+    },
+    InputRule::Block {
+        trigger: "[] ",
+        to: BlockChange::Task,
+    },
+    InputRule::Block {
+        trigger: "[ ] ",
+        to: BlockChange::Task,
+    },
+    InputRule::Block {
+        trigger: "> ",
+        to: BlockChange::Quote,
+    },
     InputRule::Inline {
         open: "**",
         close: "**",
@@ -76,91 +92,191 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
     InputRule::Link,
 ];
 
-pub(super) fn separator(a: &Node, b: &Node) -> &'static str {
-    let same_tight_list = match (a.path.first(), b.path.first()) {
-        (
-            Some(Container::List {
-                key: x,
-                tight: true,
-                ..
-            }),
-            Some(Container::List { key: y, .. }),
-        ) => x == y && a.is_item() && b.is_item(),
-        _ => false,
-    };
-    if same_tight_list {
-        ""
-    } else if a.syntax.crlf {
-        "\r\n"
-    } else {
-        "\n"
+/// The least gap between `a` and `b`. In a tight list (the deepest list
+/// both are in, with no quote inside it that both are in) nothing; else a
+/// blank line that keeps the markers of the quotes both are in.
+pub(super) fn separator(a: &Node, b: &Node) -> String {
+    let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
+    let common = a
+        .path
+        .iter()
+        .zip(&b.path)
+        .take_while(|(x, y)| x.key() == y.key())
+        .count();
+    let shared = &a.path[..common];
+    let list = shared
+        .iter()
+        .rposition(|c| matches!(c, Container::List { .. }));
+    let quote = shared
+        .iter()
+        .rposition(|c| matches!(c, Container::Quote { .. }));
+    if let Some(l) = list {
+        let tight = matches!(shared[l], Container::List { tight: true, .. });
+        if tight && quote.is_none_or(|q| q < l) && !cannot_interrupt(a, b, common) {
+            return String::new();
+        }
     }
+    let (_, cont) = prefixes_to(a, common);
+    format!("{}{eol}", cont.trim_end())
+}
+
+/// `b` comes right after the text of `a` (`common` containers shared) and
+/// cannot interrupt it: `b` is a paragraph of the same item, or starts a
+/// list whose first item is empty or which is ordered and does not start
+/// at 1. Without a blank line it would be read as part of `a` (an empty
+/// `-` as a setext underline).
+fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
+    let text = a.role() == Some(Role::Paragraph) && a.rich().is_some_and(|r| !r.is_empty());
+    if !text {
+        return false;
+    }
+    let Some(l) = b.path[common.min(b.path.len())..]
+        .iter()
+        .position(|c| matches!(c, Container::List { .. }))
+        .map(|p| p + common)
+    else {
+        // `b` is a later block of an item `a` is in, with no list of its
+        // own: a paragraph right after `a` would join it.
+        let in_item = matches!(a.path[..common].last(), Some(Container::Item { .. }));
+        return in_item && common == b.path.len() && b.role() == Some(Role::Paragraph);
+    };
+    if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
+        return false;
+    }
+    let empty = b.is_text() && b.rich().is_some_and(Rich::is_empty);
+    let ordered = matches!(b.path[l], Container::List { ordered: true, .. });
+    empty || (ordered && list_start(b, l + 1).is_some_and(|n| n != 1))
+}
+
+/// The gap has a blank line (one with nothing but quote markers).
+pub(super) fn has_blank_line(gap: &str) -> bool {
+    gap.lines()
+        .any(|l| l.chars().all(|c| c.is_whitespace() || c == '>'))
+}
+
+/// A gap with nothing but blank lines and the markers of quotes.
+pub(super) fn blank_gap(gap: &str) -> bool {
+    gap.lines()
+        .all(|l| l.chars().all(|c| c.is_whitespace() || c == '>'))
 }
 
 pub(super) fn continues(a: &Node) -> bool {
     !matches!(a.role(), Some(Role::Heading(_)))
 }
 
-/// The bullet character of a top-level bullet list leaf, as it is
-/// written: an item, or an opaque list (its marker is in `opener`).
-fn bullet_of(n: &Node) -> Option<char> {
-    match (&n.kind, n.path.first()) {
-        (Kind::Opaque, None) => n.syntax.opener.chars().next(),
-        (Kind::Text { .. }, Some(Container::List { ordered: false, .. }))
-            if n.path.len() == 2 && n.is_item() =>
-        {
-            let o = if n.dirty {
-                item_opener(n)
-            } else {
-                n.syntax.opener.clone()
-            };
-            o.chars().next()
-        }
-        _ => None,
-    }
+/// The recorded prefix of container `d` of a leaf, when it is for that
+/// container.
+fn level(node: &Node, d: usize) -> Option<&Prefix> {
+    let l = node.syntax.levels.get(d)?;
+    (node.path.get(d)?.key() == l.key).then_some(l)
 }
 
-/// Two bullet lists with one marker character join across blank lines.
+/// The byte in `s` of its list marker character (`-`, `*`, `+`, or the `.`
+/// or `)` after the digits), after leading whitespace.
+fn marker_char(s: &str) -> Option<(usize, char)> {
+    let t = s.trim_start_matches([' ', '\t']);
+    let lead = s.len() - t.len();
+    let c = t.chars().next()?;
+    if matches!(c, '-' | '*' | '+') {
+        return Some((lead, c));
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let c = t[digits..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '.' | ')'))?;
+    Some((lead + digits, c))
+}
+
+/// The marker character of the top-level list a leaf is in (a bullet, or
+/// the delimiter of an ordered list), when the leaf shows it (it starts an
+/// item of that list).
+fn list_char(n: &Node) -> Option<char> {
+    let Some(Container::List { .. }) = n.path.first() else {
+        return None;
+    };
+    if !matches!(n.path.get(1), Some(Container::Item { .. })) {
+        return None;
+    }
+    let opener;
+    let src = match (level(n, 1), &n.kind) {
+        (Some(l), _) if l.first == l.cont => return None,
+        (Some(l), _) => l.first.as_str(),
+        (None, Kind::Opaque) => n.raw.as_str(),
+        (None, _) if n.path.len() == 2 => {
+            opener = item_opener(n);
+            opener.as_str()
+        }
+        (None, _) => return None,
+    };
+    marker_char(src).map(|m| m.1)
+}
+
+/// Two lists of one kind with one marker character join across blank
+/// lines.
 pub(super) fn lists_join(a: &Node, b: &Node) -> bool {
     let same = match (a.path.first(), b.path.first()) {
         (Some(x), Some(y)) => x.key() == y.key(),
         _ => a.id == b.id,
     };
-    !same && bullet_of(a).is_some() && bullet_of(a) == bullet_of(b)
+    !same && list_char(a).is_some() && list_char(a) == list_char(b)
 }
 
 /// A clean item changes only the marker byte of its source and stays
-/// clean, so nothing else of the author's text is rewritten (gate 2).
+/// clean, so nothing else of the author's text is rewritten (gate 2). A
+/// bullet becomes another bullet, an ordered delimiter the other one.
 pub(super) fn relabel(item: &mut Node, avoid: &[&Node]) {
-    if !item.is_item() {
-        return;
-    }
-    let used: Vec<char> = avoid.iter().filter_map(|n| bullet_of(n)).collect();
-    let Some(c) = ['-', '*', '+'].into_iter().find(|c| !used.contains(c)) else {
+    let Some(mine) = list_char(item) else {
         return;
     };
-    if item.dirty {
-        let opener = item_opener(item);
-        item.syntax.opener = format!("{c}{}", &opener[1..]);
-    } else if item.raw.starts_with(['-', '*', '+'])
-        && item.syntax.opener.starts_with(['-', '*', '+'])
-    {
-        item.raw.replace_range(0..1, c.encode_utf8(&mut [0; 4]));
-        item.syntax
-            .opener
-            .replace_range(0..1, c.encode_utf8(&mut [0; 4]));
+    let family: &[char] = if matches!(mine, '.' | ')') {
+        &['.', ')']
+    } else {
+        &['-', '*', '+']
+    };
+    let used: Vec<char> = avoid.iter().filter_map(|n| list_char(n)).collect();
+    let Some(c) = family.iter().copied().find(|c| !used.contains(c)) else {
+        return;
+    };
+    let swap = |s: &mut String| {
+        if let Some((at, _)) = marker_char(s) {
+            s.replace_range(at..at + 1, c.encode_utf8(&mut [0; 4]));
+        }
+    };
+    let recorded = level(item, 1).is_some();
+    if !item.dirty {
+        swap(&mut item.raw);
+    }
+    if recorded {
+        swap(&mut item.syntax.levels[1].first);
+    }
+    if item.path.len() == 2 {
+        if recorded || !item.dirty {
+            swap(&mut item.syntax.opener);
+        } else {
+            let mut o = item_opener(item);
+            swap(&mut o);
+            item.syntax.opener = o;
+        }
     }
 }
 
 /// The start number of an ordered list: the digits of the marker of its
-/// first leaf. Only the innermost item's marker is recorded (`opener`).
+/// first leaf.
 pub(super) fn list_start(first: &Node, d: usize) -> Option<u64> {
-    if d + 1 != first.path.len() {
-        return None;
-    }
-    let digits: String = first
-        .syntax
-        .opener
+    let src = match level(first, d) {
+        Some(l) => l.first.as_str(),
+        None if d + 1 == first.path.len() => first.syntax.opener.as_str(),
+        None => return None,
+    };
+    marker_number(src)
+}
+
+fn marker_number(m: &str) -> Option<u64> {
+    let digits: String = m
         .trim_start()
         .chars()
         .take_while(char::is_ascii_digit)
@@ -168,9 +284,133 @@ pub(super) fn list_start(first: &Node, d: usize) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// See `Format::relevel`.
+pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
+    if node.path.is_empty() {
+        node.syntax.levels.clear();
+        return;
+    }
+    let old = std::mem::take(&mut node.syntax.levels);
+    let mut levels = Vec::with_capacity(node.path.len());
+    for (d, c) in node.path.iter().enumerate() {
+        let key = c.key();
+        let kept = old.iter().find(|l| l.key == key).cloned();
+        levels.push(match c {
+            Container::List { .. } => Prefix {
+                key,
+                ..Prefix::default()
+            },
+            Container::Quote { .. } => kept.unwrap_or_else(|| Prefix {
+                key,
+                first: "> ".into(),
+                cont: "> ".into(),
+            }),
+            Container::Item { .. } => {
+                let starts = (around.starts)(d);
+                // An item that moved to another list gets a new marker.
+                let same_list = |l: &Prefix| {
+                    let j = old.iter().position(|o| o.key == l.key);
+                    j.and_then(|j| j.checked_sub(1)).map(|j| old[j].key)
+                        == d.checked_sub(1).map(|p| node.path[p].key())
+                };
+                match kept {
+                    Some(l) if (l.first != l.cont) == starts && same_list(&l) => l,
+                    _ => item_prefix(node, d, starts, &(around.item)(d)),
+                }
+            }
+        });
+    }
+    node.syntax.levels = levels;
+    if let (Some(Container::Item { .. }), Some(last)) =
+        (node.path.last(), node.syntax.levels.last())
+    {
+        node.syntax.opener = last.first.clone();
+        node.syntax.indent = last.cont.clone();
+        if last.first == last.cont {
+            // Only the first leaf of an item holds its task box.
+            node.syntax.task = None;
+        }
+    }
+}
+
+/// The prefix item `path[d]` of `node` gets: a marker like the other items'
+/// when the leaf starts the item, else the item's indentation.
+fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix {
+    let key = node.path[d].key();
+    if !starts {
+        let cont = place
+            .head
+            .as_ref()
+            .and_then(|h| level(h, d))
+            .map(|l| l.cont.clone())
+            .unwrap_or_else(|| "  ".to_string());
+        return Prefix {
+            key,
+            first: cont.clone(),
+            cont,
+        };
+    }
+    let ordered = d
+        .checked_sub(1)
+        .is_some_and(|l| matches!(node.path[l], Container::List { ordered: true, .. }));
+    let marker_of = |s: &Node| {
+        level(s, d)
+            .filter(|l| l.first != l.cont && marker_char(&l.first).is_some())
+            .map(|l| l.first.clone())
+    };
+    let prev = place
+        .before
+        .checked_sub(1)
+        .and_then(|k| place.siblings.get(k))
+        .and_then(marker_of);
+    let next = place.siblings.get(place.before).and_then(marker_of);
+    let template = prev.clone().or(next.clone());
+    let mut marker = if ordered {
+        let nums: Vec<u64> = place
+            .siblings
+            .iter()
+            .filter_map(marker_of)
+            .filter_map(|m| marker_number(&m))
+            .collect();
+        let n = if nums.len() >= 2 && nums.iter().all(|&x| x == 1) {
+            1
+        } else if let Some(p) = prev.as_deref().and_then(marker_number) {
+            p + 1
+        } else {
+            next.as_deref().and_then(marker_number).unwrap_or(1)
+        };
+        match template
+            .as_deref()
+            .and_then(|t| marker_char(t).map(|m| (t, m)))
+        {
+            Some((t, (at, delim))) if matches!(delim, '.' | ')') && n < 1_000_000_000 => {
+                let lead = &t[..t.len() - t.trim_start_matches([' ', '\t']).len()];
+                format!("{lead}{n}{}", &t[at..])
+            }
+            _ => format!("{n}. "),
+        }
+    } else {
+        template
+            .filter(|t| marker_char(t).is_some_and(|m| matches!(m.1, '-' | '*' | '+')))
+            .unwrap_or_else(|| "- ".to_string())
+    };
+    if !marker.ends_with([' ', '\t']) {
+        marker.push(' ');
+    }
+    let cont = " ".repeat(super::markdown_parse::columns(&marker).max(2));
+    Prefix {
+        key,
+        first: marker,
+        cont,
+    }
+}
+
 /// The list marker a rewritten item uses: its own, else `- `.
 fn item_opener(node: &Node) -> String {
     let o = &node.syntax.opener;
+    if let Some(m) = ordered_marker(o) {
+        return m;
+    }
     let mut chars = o.chars();
     let bullet = matches!(chars.next(), Some('-' | '*' | '+'));
     let rest: String = chars.collect();
@@ -181,6 +421,93 @@ fn item_opener(node: &Node) -> String {
     } else {
         "- ".to_string()
     }
+}
+
+/// `o` when it is an ordered list marker (`12. `, `3)\t`), with the
+/// whitespace after it (a space when there is none).
+fn ordered_marker(o: &str) -> Option<String> {
+    let digits = o.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let rest = &o[digits..];
+    let delim = rest.chars().next().filter(|c| matches!(c, '.' | ')'))?;
+    let ws = &rest[1..];
+    if !ws.chars().all(|c| c == ' ' || c == '\t') {
+        return None;
+    }
+    Some(if ws.is_empty() {
+        format!("{}{delim} ", &o[..digits])
+    } else {
+        o.to_string()
+    })
+}
+
+/// The first-line and continuation prefixes of the first `upto`
+/// containers of a node's path.
+fn prefixes_to(node: &Node, upto: usize) -> (String, String) {
+    let (mut first, mut cont) = (String::new(), String::new());
+    let n = node.path.len();
+    for (k, c) in node.path.iter().enumerate().take(upto) {
+        let lv = level(node, k);
+        match c {
+            Container::List { .. } => {}
+            Container::Quote { .. } => {
+                let ok = |q: &&String| q.trim() == ">";
+                let q = lv
+                    .map(|l| &l.cont)
+                    .filter(ok)
+                    .cloned()
+                    .unwrap_or_else(|| "> ".to_string());
+                let f = lv
+                    .map(|l| &l.first)
+                    .filter(ok)
+                    .cloned()
+                    .unwrap_or(q.clone());
+                first.push_str(&f);
+                cont.push_str(&q);
+            }
+            Container::Item { .. } => {
+                let (f, c) = match lv {
+                    Some(l) => (l.first.clone(), l.cont.clone()),
+                    None if k + 1 == n => {
+                        let indent = if node.syntax.indent.is_empty() {
+                            " ".repeat(item_opener(node).chars().count())
+                        } else {
+                            node.syntax.indent.clone()
+                        };
+                        (item_opener(node), indent)
+                    }
+                    None => ("  ".to_string(), "  ".to_string()),
+                };
+                first.push_str(&f);
+                cont.push_str(&c);
+            }
+        }
+    }
+    (first, cont)
+}
+
+/// The task box a rewritten first leaf of a task item writes: the
+/// author's while it says the same, else `[x] ` or `[ ] `.
+fn task_box(node: &Node) -> Option<String> {
+    let t = node.syntax.task.as_ref()?;
+    let said = t.raw.get(..3).map(|b| match b {
+        "[ ]" => Some(false),
+        "[x]" | "[X]" => Some(true),
+        _ => None,
+    });
+    let ws = t.raw.get(3..).unwrap_or("");
+    let kept = said.flatten() == Some(t.checked)
+        && !ws.is_empty()
+        && ws.chars().all(|c| c == ' ' || c == '\t');
+    Some(if kept {
+        t.raw.clone()
+    } else if t.checked {
+        "[x] ".to_string()
+    } else {
+        "[ ] ".to_string()
+    })
 }
 
 fn atx_opener(node: &Node, level: u8) -> String {
@@ -248,20 +575,12 @@ fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
     };
     let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let item = node.is_item();
-    let quote = node
-        .path
-        .iter()
-        .filter(|c| matches!(c, Container::Quote { .. }))
-        .count();
-    let quote_prefix = "> ".repeat(quote);
-    let (first, cont) = if item {
-        (
-            format!("{quote_prefix}{}", item_opener(node)),
-            format!("{quote_prefix}{}", node.syntax.indent),
-        )
-    } else {
-        (quote_prefix.clone(), quote_prefix)
-    };
+    let (mut first, cont) = prefixes_to(node, node.path.len());
+    // An empty task item cannot be written: `- [ ]` alone reads as the
+    // text `[ ]`. It is written as an empty item until it has text.
+    if let Some(b) = task_box(node).filter(|_| !rich.is_empty()) {
+        first.push_str(&b);
+    }
     let mut out = String::new();
     match role {
         Role::Heading(level) if node.syntax.setext && level <= 2 && !item && !rich.is_empty() => {
@@ -339,7 +658,7 @@ enum Open {
     Link(Arc<str>),
     Bold(Delim),
     Italic(Delim),
-    Strike,
+    Strike(StrikeDelim),
 }
 
 fn wanted(m: &Marks) -> Vec<Open> {
@@ -354,7 +673,7 @@ fn wanted(m: &Marks) -> Vec<Open> {
         want.push(Open::Italic(m.delim));
     }
     if m.strike {
-        want.push(Open::Strike);
+        want.push(Open::Strike(m.strike_delim));
     }
     want
 }
@@ -373,7 +692,8 @@ fn open_str(tag: &Open) -> &'static str {
         Open::Link(_) => "[",
         Open::Bold(d) => delim_str(*d, 2),
         Open::Italic(d) => delim_str(*d, 1),
-        Open::Strike => "~~",
+        Open::Strike(StrikeDelim::Double) => "~~",
+        Open::Strike(StrikeDelim::Single) => "~",
     }
 }
 
@@ -426,8 +746,8 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
     let runs: Vec<(std::ops::Range<usize>, Marks)> =
         rich.runs().map(|(r, m)| (r, m.clone())).collect();
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
-    // (kind, span, delimiter)
-    let mut spans: Vec<(MarkKind, std::ops::Range<usize>, Delim)> = Vec::new();
+    // (kind, span, delimiter, strike delimiter)
+    let mut spans: Vec<(MarkKind, std::ops::Range<usize>, Delim, StrikeDelim)> = Vec::new();
     for kind in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
         let mut k = 0;
         while k < runs.len() {
@@ -440,6 +760,7 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
                 MarkKind::Bold => first.strong_delim,
                 _ => first.delim,
             };
+            let tildes = first.strike_delim;
             let start = runs[k].0.start;
             while k < runs.len() && runs[k].1.get(kind) {
                 k += 1;
@@ -454,7 +775,7 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
             }
             let outside = word(text[..a].chars().next_back()) || word(text[b..].chars().next());
             let delim = if outside { Delim::Star } else { delim };
-            spans.push((kind, a..b, delim));
+            spans.push((kind, a..b, delim, tildes));
         }
     }
     let mut cuts: Vec<usize> = runs.iter().map(|r| r.0.start).collect();
@@ -478,12 +799,13 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
             link: base.link.clone(),
             ..Marks::default()
         };
-        for (kind, span, delim) in &spans {
+        for (kind, span, delim, tildes) in &spans {
             if span.start <= a && a < span.end {
                 m.set(*kind, true);
                 match kind {
                     MarkKind::Bold => m.strong_delim = *delim,
                     MarkKind::Italic => m.delim = *delim,
+                    MarkKind::Strike => m.strike_delim = *tildes,
                     _ => {}
                 }
             }
@@ -631,7 +953,7 @@ fn inline(
             escape(
                 text,
                 range,
-                breaks,
+                (breaks, rich.hard_breaks()),
                 line_break,
                 ctx,
                 &mut line_start,
@@ -776,21 +1098,29 @@ fn write_code(s: &str, base: usize, breaks: &[usize], line_break: Option<&str>, 
 }
 
 /// Writes plain text so that it parses back to the same text (spec 5.2).
+/// A hard break (a `\n` of the text) is written as it was read; one at
+/// the start or the end of the text cannot be written and is left out.
 fn escape(
     text: &str,
     range: std::ops::Range<usize>,
-    breaks: &[usize],
+    (breaks, hard): (&[usize], &[(usize, HardBreak)]),
     line_break: Option<&str>,
     ctx: Context,
     line_start: &mut bool,
     out: &mut String,
 ) {
     let line_end = |i: usize| -> usize {
-        breaks
+        let soft = breaks
             .iter()
             .copied()
             .find(|&b| b >= i && line_break.is_some())
-            .unwrap_or(text.len())
+            .unwrap_or(text.len());
+        let hard = hard
+            .iter()
+            .map(|h| h.0)
+            .find(|&b| b >= i)
+            .unwrap_or(text.len());
+        soft.min(hard)
     };
     let mut ordered_escape: Option<usize> = None;
     for (i, c) in text[range.clone()].char_indices() {
@@ -798,6 +1128,22 @@ fn escape(
         if line_break.is_some() && breaks.contains(&i) {
             out.push_str(line_break.unwrap());
             *line_start = true;
+            continue;
+        }
+        if c == '\n' {
+            let style = hard.iter().find(|h| h.0 == i).map(|h| h.1);
+            match (line_break, style) {
+                _ if i == 0 || i + 1 == text.len() => {}
+                (Some(lb), Some(style)) => {
+                    match style {
+                        HardBreak::Spaces(n) => out.push_str(&" ".repeat(n.max(2))),
+                        HardBreak::Backslash => out.push('\\'),
+                    }
+                    out.push_str(lb);
+                    *line_start = true;
+                }
+                _ => out.push(' '),
+            }
             continue;
         }
         // Whitespace at the edges of a line would be dropped or change

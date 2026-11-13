@@ -17,13 +17,16 @@ mod transaction;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
+mod structure_tests;
+#[cfg(test)]
 mod tests;
 
 pub use document::{Dir, Document};
-pub use format::{BlockChange, Format, InputRule, Markdown, Parsed};
+pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Parsed};
 pub use history::History;
 pub use model::{
-    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox,
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Prefix, Role, Selection, Syntax,
+    TaskBox,
 };
 pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 pub use transaction::{Change, EditKind, Transaction};
