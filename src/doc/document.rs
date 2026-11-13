@@ -55,14 +55,14 @@ impl Change {
     }
 }
 
-fn text_node(node: &Node) -> Option<(Role, &Rich)> {
+pub(super) fn text_node(node: &Node) -> Option<(Role, &Rich)> {
     match &node.kind {
         Kind::Text { role, rich } => Some((*role, rich)),
         Kind::Opaque => None,
     }
 }
 
-fn with_rich(node: &Node, rich: Rich) -> Node {
+pub(super) fn with_rich(node: &Node, rich: Rich) -> Node {
     let role = node.role().unwrap_or(Role::Paragraph);
     let mut n = node.clone();
     n.kind = Kind::Text { role, rich };
@@ -71,13 +71,13 @@ fn with_rich(node: &Node, rich: Rich) -> Node {
 }
 
 /// An empty paragraph outside a list: it writes nothing.
-fn is_void(n: &Node) -> bool {
+pub(super) fn is_void(n: &Node) -> bool {
     !n.is_item() && n.role() == Some(Role::Paragraph) && n.rich().is_some_and(Rich::is_empty)
 }
 
 /// The gaps of `nodes` that hold text (link reference definitions), in
 /// order, so deleting or merging across them keeps that text.
-fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
+pub(super) fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
     nodes
         .iter()
         .filter(|n| !format.blank_gap(&n.gap))
@@ -140,7 +140,7 @@ fn item_place<'a>(
 }
 
 /// Largest char boundary of `s` at or below `at`.
-fn floor_boundary(s: &str, at: usize) -> usize {
+pub(super) fn floor_boundary(s: &str, at: usize) -> usize {
     let mut at = at.min(s.len());
     while !s.is_char_boundary(at) {
         at -= 1;
@@ -531,7 +531,7 @@ impl Document {
     /// nothing, so gaps are repaired between the nodes around it. The
     /// range grows by one to the left when the previous node's gap must
     /// change.
-    fn build(
+    pub(super) fn build(
         &self,
         mut range: Range<usize>,
         mut nodes: Vec<Node>,
@@ -851,13 +851,13 @@ impl Document {
         }
     }
 
-    fn caret_pos(&self) -> Option<(usize, usize)> {
+    pub(super) fn caret_pos(&self) -> Option<(usize, usize)> {
         let sel = self.selection?;
         let i = self.index_of(sel.head.node)?;
         Some((i, sel.head.byte))
     }
 
-    fn caret_at(&self, id: NodeId, byte: usize) -> Option<Selection> {
+    pub(super) fn caret_at(&self, id: NodeId, byte: usize) -> Option<Selection> {
         Some(Selection::caret(Pos { node: id, byte }))
     }
 
@@ -958,7 +958,7 @@ impl Document {
         self.reshape_after(prev, i, node, to)
     }
 
-    fn reshape_after(
+    pub(super) fn reshape_after(
         &mut self,
         prev: Option<Node>,
         i: usize,
@@ -1092,7 +1092,7 @@ impl Document {
         };
     }
 
-    fn delete_selection(&mut self, now: Instant) -> Option<Change> {
+    pub(super) fn delete_selection(&mut self, now: Instant) -> Option<Change> {
         let sel = self.selection?;
         let (a, b) = self.ordered(sel);
         self.delete_between(a, b, now)
