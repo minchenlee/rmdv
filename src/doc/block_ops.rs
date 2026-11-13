@@ -1242,7 +1242,7 @@ impl Document {
             if let Some((_, rich)) = text_node(n) {
                 let from = floor_boundary(rich.text(), a.byte);
                 let to = floor_boundary(rich.text(), b.byte);
-                let sliced = rich.slice(from..to);
+                let piece = rich.slice(from..to);
                 let full = from == 0 && to == rich.len();
                 let mut cloned = if full {
                     n.clone()
@@ -1252,7 +1252,7 @@ impl Document {
                         path: Vec::new(),
                         kind: Kind::Text {
                             role: Role::Paragraph,
-                            rich: sliced.clone(),
+                            rich: piece.clone(),
                         },
                         raw: String::new(),
                         gap: String::new(),
@@ -1262,7 +1262,7 @@ impl Document {
                 };
                 cloned.kind = Kind::Text {
                     role: cloned.role().unwrap_or(Role::Paragraph),
-                    rich: sliced,
+                    rich: piece,
                 };
                 cloned.gap.clear();
                 cloned.dirty = true;
