@@ -1242,46 +1242,6 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
 
 /// What Markdown cannot write, so the random check skips the text of such
 /// a leaf, nothing else:
-/// - two mark spans that cross (neither holds the other): one is closed
-///   and opened again inside the other, and the reopened delimiter can sit
-///   next to a space it cannot flank;
-/// - bold and italic meeting at one edge inside a word, one closing and
-///   the other opening: their `*` runs touch and parse as one run.
-pub(super) fn flanking_limited(r: &Rich) -> bool {
-    let text = r.text();
-    let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
-    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let touching = runs.windows(2).any(|w| {
-        let (l, rm) = (&w[0].1, &w[1].1);
-        let closes = (l.bold && !rm.bold) || (l.italic && !rm.italic);
-        let opens = (!l.bold && rm.bold) || (!l.italic && rm.italic);
-        let a = text[..w[0].0.end].chars().next_back();
-        let b = text[w[1].0.start..].chars().next();
-        closes && opens && word(a) && word(b)
-    });
-    if touching {
-        return true;
-    }
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-    for k in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
-        let mut open: Option<std::ops::Range<usize>> = None;
-        for (range, m) in r.runs() {
-            match (&mut open, m.get(k)) {
-                (Some(o), true) => o.end = range.end,
-                (None, true) => open = Some(range),
-                (Some(_), false) => spans.push(open.take().unwrap()),
-                (None, false) => {}
-            }
-        }
-        spans.extend(open);
-    }
-    spans.iter().any(|x| {
-        spans
-            .iter()
-            .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
-    })
-}
-
 /// Random edit sequences: after each step a fresh parse of the written
 /// file has the model's block shape, text and list tightness.
 #[test]
@@ -1309,7 +1269,6 @@ fn rich_doc_random_edits_reparse_to_model() {
     ];
     const MARKS: &[MarkKind] = &[MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let (mut checked, mut skipped) = (0usize, 0usize);
     for start in STARTS {
         for round in 0..40 {
             let mut d = doc(start);
@@ -1491,30 +1450,8 @@ fn rich_doc_random_edits_reparse_to_model() {
                         .collect()
                 };
                 let (model, file) = (shape(&d), shape(&back));
-                // Leaves in shape order, with the known limit.
-                let limited: Vec<bool> = d
-                    .nodes()
-                    .iter()
-                    .filter(|n| {
-                        !(n.role() == Some(Role::Paragraph)
-                            && !n.is_item()
-                            && n.rich().is_some_and(Rich::is_empty))
-                    })
-                    .map(|n| n.rich().is_some_and(flanking_limited))
-                    .collect();
-                let same_leaves = model.0.len() == file.0.len()
-                    && model
-                        .0
-                        .iter()
-                        .zip(&file.0)
-                        .zip(&limited)
-                        .all(|((m, f), &skip)| {
-                            checked += 1;
-                            skipped += skip as usize;
-                            m.0 == f.0 && m.1 == f.1 && (skip || m.2 == f.2)
-                        });
                 assert!(
-                    same_leaves && model.1 == file.1 && tight(&back) == tight(&d),
+                    model == file && tight(&back) == tight(&d),
                     "start {start:?} round {round}\nsteps:\n{}\nfile:\n{out}\nmodel: {:?}\nfile:  {:?}",
                     log.join("\n"),
                     model,
@@ -1523,9 +1460,6 @@ fn rich_doc_random_edits_reparse_to_model() {
             }
         }
     }
-    // Leaf texts left unchecked because of the known limit.
-    eprintln!("rich_doc random: {skipped} of {checked} leaf texts skipped");
-    assert!(skipped * 20 < checked, "{skipped} of {checked} skipped");
 }
 
 // Found by the random check.
