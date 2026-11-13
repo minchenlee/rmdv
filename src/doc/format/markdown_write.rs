@@ -136,9 +136,11 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
         .map(|p| p + common)
     else {
         // `b` is a later block of an item `a` is in, with no list of its
-        // own: a paragraph right after `a` would join it.
+        // own: a paragraph or indented code right after `a` would join it.
         let in_item = matches!(a.path[..common].last(), Some(Container::Item { .. }));
-        return in_item && common == b.path.len() && b.role() == Some(Role::Paragraph);
+        return in_item
+            && common == b.path.len()
+            && (b.role() == Some(Role::Paragraph) || indented_code_lines(b).is_some());
     };
     if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
         return false;
@@ -338,6 +340,35 @@ pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
     }
 }
 
+/// Appends one container prefix segment, inserting the optional CommonMark space
+/// after a bare `>` whenever the following text or prefix starts with whitespace
+/// (otherwise CommonMark consumes that first space as part of `>`).
+fn push_prefix_part(dst: &mut String, prev_bare_quote: &mut bool, part: &str, is_quote: bool) {
+    if part.is_empty() {
+        return;
+    }
+    if *prev_bare_quote && part.starts_with([' ', '\t']) {
+        dst.push(' ');
+    }
+    dst.push_str(part);
+    *prev_bare_quote = is_quote && !part.ends_with([' ', '\t']);
+}
+
+fn join_level_prefixes(path: &[Container], levels: &[Prefix], first_line: bool) -> (String, bool) {
+    let mut out = String::new();
+    let mut bare_quote = false;
+    for (c, l) in path.iter().zip(levels) {
+        let part = if first_line { &l.first } else { &l.cont };
+        push_prefix_part(
+            &mut out,
+            &mut bare_quote,
+            part,
+            matches!(c, Container::Quote { .. }),
+        );
+    }
+    (out, bare_quote)
+}
+
 /// Rewrites the container prefixes on every line of an `Opaque` node's `raw`
 /// from `old` to `new` when its path or item role changed.
 fn rewrite_opaque_prefixes(
@@ -349,42 +380,172 @@ fn rewrite_opaque_prefixes(
     if raw.is_empty() {
         return;
     }
-    let new_first: String = new.iter().map(|l| l.first.as_str()).collect();
-    let new_cont: String = new.iter().map(|l| l.cont.as_str()).collect();
-    let last_quote = new_path
+    let eols: Vec<&str> = raw
+        .split_inclusive('\n')
+        .map(|l| {
+            if l.ends_with("\r\n") {
+                "\r\n"
+            } else if l.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            }
+        })
+        .collect();
+    let stripped: Vec<String> = raw
+        .split_inclusive('\n')
+        .enumerate()
+        .map(|(idx, line)| {
+            let body = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            strip_old_prefixes(body, old, idx == 0).into_owned()
+        })
+        .collect();
+    *raw = format_opaque_lines(&stripped, &eols, new_path, new);
+}
+
+fn format_opaque_lines(
+    stripped: &[String],
+    eols: &[&str],
+    path: &[Container],
+    levels: &[Prefix],
+) -> String {
+    let (new_first, first_bare_q) = join_level_prefixes(path, levels, true);
+    let (new_cont, cont_bare_q) = join_level_prefixes(path, levels, false);
+    let last_quote = path
         .iter()
         .rposition(|c| matches!(c, Container::Quote { .. }));
     let blank_quote: String = match last_quote {
-        Some(q) => new[..=q]
-            .iter()
-            .map(|l| l.cont.as_str())
-            .collect::<String>()
+        Some(q) => join_level_prefixes(&path[..=q], &levels[..=q], false)
+            .0
             .trim_end()
             .to_string(),
         None => String::new(),
     };
-    let mut out = String::with_capacity(raw.len() + 16);
-    for (idx, line) in raw.split_inclusive('\n').enumerate() {
-        let (body, eol) = if let Some(b) = line.strip_suffix("\r\n") {
-            (b, "\r\n")
-        } else if let Some(b) = line.strip_suffix('\n') {
-            (b, "\n")
-        } else {
-            (line, "")
-        };
-        let stripped = strip_old_prefixes(body, old, idx == 0);
+    let mut out = String::new();
+    for (idx, (body, eol)) in stripped.iter().zip(eols).enumerate() {
         if idx == 0 {
             out.push_str(&new_first);
-            out.push_str(&stripped);
-        } else if stripped.is_empty() {
+            if first_bare_q && body.starts_with([' ', '\t']) {
+                out.push(' ');
+            }
+            out.push_str(body);
+        } else if body.is_empty() {
             out.push_str(&blank_quote);
         } else {
             out.push_str(&new_cont);
-            out.push_str(&stripped);
+            if cont_bare_q && body.starts_with([' ', '\t']) {
+                out.push(' ');
+            }
+            out.push_str(body);
         }
         out.push_str(eol);
     }
-    *raw = out;
+    out
+}
+
+fn leading_ws_cols(s: &str) -> usize {
+    let mut col = 0usize;
+    for c in s.chars() {
+        match c {
+            ' ' => col += 1,
+            '\t' => col += 4 - col % 4,
+            _ => break,
+        }
+    }
+    col
+}
+
+/// If `node` is an indented code block under its `syntax.levels`, returns the
+/// leading column count of its first line and its 4-column-dedented body lines.
+fn indented_code_lines(node: &Node) -> Option<(usize, Vec<String>)> {
+    if node.is_text() || node.raw.is_empty() {
+        return None;
+    }
+    let stripped: Vec<String> = node
+        .raw
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| {
+            let body = line.strip_suffix('\r').unwrap_or(line);
+            strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned()
+        })
+        .collect();
+    let first = stripped.first()?;
+    let lead = leading_ws_cols(first);
+    if lead < 4 {
+        return None;
+    }
+    let mut code_lines = Vec::with_capacity(stripped.len());
+    for l in &stripped {
+        if !l.trim().is_empty() && leading_ws_cols(l) < 4 {
+            return None;
+        }
+        code_lines.push(strip_cols(l, 4).into_owned());
+    }
+    Some((lead, code_lines))
+}
+
+/// If a dirty indented code block sits immediately after a list item that would
+/// otherwise swallow 4-space continuation lines on reparse, rewrites it as a
+/// fenced code block so it cleanly terminates the preceding list.
+pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
+    if node.is_text() || node.raw.is_empty() || !blank_gap(&prev.gap) {
+        return;
+    }
+    let common = prev
+        .path
+        .iter()
+        .zip(&node.path)
+        .take_while(|(x, y)| x.key() == y.key())
+        .count();
+    if node.path.len() != common
+        || !matches!(prev.path.get(common), Some(Container::List { .. }))
+        || !matches!(prev.path.get(common + 1), Some(Container::Item { .. }))
+    {
+        return;
+    }
+    // An empty list item cannot continue across a blank line in CommonMark.
+    if prev.path.len() == common + 2 && prev.rich().is_some_and(Rich::is_empty) {
+        return;
+    }
+    let item_cols = level(prev, common + 1)
+        .map(|l| super::markdown_parse::columns(&l.cont))
+        .unwrap_or(2);
+    let Some((lead, code_lines)) = indented_code_lines(node) else {
+        return;
+    };
+    if lead < item_cols {
+        return;
+    }
+    let mut max_ticks = 2usize;
+    for l in &code_lines {
+        let mut run = 0usize;
+        for c in l.chars() {
+            if c == '`' {
+                run += 1;
+                max_ticks = max_ticks.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    let fence = "`".repeat(max_ticks + 1);
+    let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
+    let ends_eol = node.raw.ends_with('\n');
+    let mut fenced = Vec::with_capacity(code_lines.len() + 2);
+    fenced.push(fence.clone());
+    fenced.extend(code_lines);
+    fenced.push(fence);
+    let mut eols = vec![eol; fenced.len()];
+    if !ends_eol {
+        if let Some(last) = eols.last_mut() {
+            *last = "";
+        }
+    }
+    node.raw = format_opaque_lines(&fenced, &eols, &node.path, &node.syntax.levels);
 }
 
 fn strip_old_prefixes<'a>(
@@ -580,6 +741,7 @@ fn ordered_marker(o: &str) -> Option<String> {
 /// containers of a node's path.
 fn prefixes_to(node: &Node, upto: usize) -> (String, String) {
     let (mut first, mut cont) = (String::new(), String::new());
+    let (mut first_bare_q, mut cont_bare_q) = (false, false);
     let n = node.path.len();
     for (k, c) in node.path.iter().enumerate().take(upto) {
         let lv = level(node, k);
@@ -597,8 +759,8 @@ fn prefixes_to(node: &Node, upto: usize) -> (String, String) {
                     .filter(ok)
                     .cloned()
                     .unwrap_or(q.clone());
-                first.push_str(&f);
-                cont.push_str(&q);
+                push_prefix_part(&mut first, &mut first_bare_q, &f, true);
+                push_prefix_part(&mut cont, &mut cont_bare_q, &q, true);
             }
             Container::Item { .. } => {
                 let (f, c) = match lv {
@@ -613,8 +775,8 @@ fn prefixes_to(node: &Node, upto: usize) -> (String, String) {
                     }
                     None => ("  ".to_string(), "  ".to_string()),
                 };
-                first.push_str(&f);
-                cont.push_str(&c);
+                push_prefix_part(&mut first, &mut first_bare_q, &f, false);
+                push_prefix_part(&mut cont, &mut cont_bare_q, &c, false);
             }
         }
     }

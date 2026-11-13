@@ -470,7 +470,16 @@ impl Document {
         }
         // Two items of one tight list: a blank line between them can only
         // be one a structural edit added; it would make the list loose.
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 {
+        // Do not strip blank lines between consecutive blocks inside the same item.
+        let same_item = matches!(
+            a.path
+                .iter()
+                .zip(&b.path)
+                .take_while(|(x, y)| x.key() == y.key())
+                .last(),
+            Some((Container::Item { .. }, _))
+        );
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && !same_item {
             a.gap.clear();
             return;
         }
@@ -565,6 +574,32 @@ impl Document {
                 self.fix_pair(&mut nodes[k], &b);
             }
         }
+        let end = range.end.min(self.nodes.len());
+        if let Some(rel) = self.nodes[end..].iter().position(|n| !is_void(n)) {
+            let ni = end + rel;
+            if !self.nodes[ni].is_text() {
+                let prev = nodes
+                    .iter()
+                    .rfind(|n| !is_void(n))
+                    .or_else(|| self.nodes[..start].iter().rfind(|n| !is_void(n)));
+                if let Some(prev) = prev {
+                    let mut cand = self.nodes[ni].clone();
+                    let before_raw = cand.raw.clone();
+                    self.format.avoid_list_swallow(prev, &mut cand);
+                    if cand.raw != before_raw {
+                        cand.dirty = true;
+                        for mut v in self.nodes[end..ni].iter().cloned() {
+                            if self.format.blank_gap(&v.gap) {
+                                v.gap.clear();
+                            }
+                            nodes.push(v);
+                        }
+                        nodes.push(cand);
+                        range.end = ni + 1;
+                    }
+                }
+            }
+        }
         let mut range = start..range.end;
         self.retighten(&mut nodes, &mut range);
         self.split_lists(&mut nodes, &mut range);
@@ -632,6 +667,19 @@ impl Document {
                 n = m;
             }
             nodes[k] = n;
+        }
+        for k in 0..nodes.len() {
+            if !nodes[k].dirty || nodes[k].is_text() {
+                continue;
+            }
+            let prev = nodes[..k]
+                .iter()
+                .rfind(|n| !is_void(n))
+                .or_else(|| self.nodes[..range.start].iter().rfind(|n| !is_void(n)))
+                .cloned();
+            if let Some(prev) = prev {
+                self.format.avoid_list_swallow(&prev, &mut nodes[k]);
+            }
         }
     }
 
@@ -870,6 +918,13 @@ impl Document {
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
             self.reshape(i, &mut new, Some(to));
+            let old = &self.nodes[i];
+            if new.role() == old.role()
+                && new.path == old.path
+                && new.syntax.task == old.syntax.task
+            {
+                return None;
+            }
         }
         let pending = if fired.ended.is_some() || fired.link_ended {
             let mut m = new

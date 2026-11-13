@@ -1240,8 +1240,6 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
     assert_model_matches_file(&d);
 }
 
-/// What Markdown cannot write, so the random check skips the text of such
-/// a leaf, nothing else:
 /// Random edit sequences: after each step a fresh parse of the written
 /// file has the model's block shape, text and list tightness.
 #[test]

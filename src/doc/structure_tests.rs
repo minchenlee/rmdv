@@ -995,3 +995,161 @@ fn rich_text_structure_doc_indent_and_outdent_with_opaque() {
     d.outdent().unwrap();
     assert_eq!(d.markdown(), src);
 }
+
+#[test]
+fn rich_text_structure_doc_quote_no_space_indent() {
+    // Repro A: `>- a\n>- b\n` indenting `b` must keep `b` nested under `a` on reparse.
+    let mut d = doc(">- a\n>- b\n");
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(d.markdown(), ">- a\n>   - b\n");
+    assert_reparses(&d, "indent item in quote without space after >");
+
+    // Repro B: `>- a\n>- b\n>   ```\n>   x\n>   ```\n` indenting `b` keeps code block inside `b`.
+    let mut d = doc(">- a\n>- b\n>   ```\n>   x\n>   ```\n");
+    at(&mut d, 1, 0);
+    d.indent().unwrap();
+    assert_eq!(
+        d.markdown(),
+        ">- a\n>   - b\n>     ```\n>     x\n>     ```\n"
+    );
+    assert_reparses(
+        &d,
+        "indent item with code block in quote without space after >",
+    );
+
+    // Outdenting code block inside `>- a` back to the quote keeps indented lines intact.
+    let mut d = doc(">- a\n>   ```\n>     x\n>   ```\n");
+    at(&mut d, 0, 0);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), ">a\n>\n> ```\n>   x\n>```\n");
+    assert_reparses(
+        &d,
+        "outdent item with indented code line to bare quote keeps indent",
+    );
+}
+
+#[test]
+fn rich_text_structure_doc_task_rule_on_later_leaf() {
+    // Second paragraph of an item cannot become a task item: typing `[ ] `
+    // must keep the literal characters instead of eating them.
+    for (trigger, want) in [
+        ("[ ] ", "- a\n\n  \\[ \\] b\n"),
+        ("[] ", "- a\n\n  \\[\\] b\n"),
+    ] {
+        let mut d = doc("- a\n\n  b\n");
+        at(&mut d, 1, 0);
+        type_str(&mut d, trigger);
+        assert_eq!(d.nodes()[1].task(), None, "{trigger:?}");
+        assert_eq!(
+            d.nodes()[1].rich().unwrap().text(),
+            format!("{trigger}b"),
+            "{trigger:?}"
+        );
+        assert_eq!(d.markdown(), want, "{trigger:?}");
+        assert_reparses(&d, trigger);
+    }
+
+    // First leaf of the item still accepts `[ ] ` cleanly.
+    let mut d = doc("- a\n\n  b\n");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "[ ] ");
+    assert_eq!(d.nodes()[0].task(), Some(false));
+    assert_eq!(d.markdown(), "- [ ] a\n\n  b\n");
+}
+
+#[test]
+fn rich_text_structure_doc_outdent_indented_code_item() {
+    let src = "- a\n-     code\n";
+    let mut d = doc(src);
+    assert!(
+        !d.nodes()[1].is_text(),
+        "indented code must parse as Opaque"
+    );
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 0);
+    d.outdent().unwrap();
+    assert!(
+        !d.nodes()[1].is_text(),
+        "outdented indented code must remain Opaque, not Paragraph"
+    );
+    assert_eq!(d.markdown(), "- a\n\n```\ncode\n```\n");
+    assert_reparses(&d, "outdent item whose first leaf is indented code");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), src);
+
+    // Multi-line indented code inside an item keeps all lines (including whitespace-only ones) when outdented.
+    let mut d = doc("- a\n-     line 1\n        \n      line 2\n");
+    let id = d.nodes()[1].id();
+    caret(&mut d, id, 0);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n\n```\nline 1\n  \nline 2\n```\n");
+    assert_reparses(&d, "outdent item with multiline indented code");
+
+    // Standalone indented code item keeps indented form on outdent.
+    let mut d = doc("-     code\n");
+    let id = d.nodes()[0].id();
+    caret(&mut d, id, 0);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "    code\n");
+    assert_reparses(&d, "outdent standalone indented code item");
+}
+
+#[test]
+fn rich_text_structure_doc_untouched_indented_code_after_edited_list() {
+    // 1) Turning a paragraph into a list item right before untouched indented code.
+    let mut d = doc("b\n\n    code\n");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "- ");
+    assert_eq!(d.markdown(), "- b\n\n```\ncode\n```\n");
+    assert_reparses(&d, "paragraph becomes bullet before indented code");
+    assert!(!doc(&d.markdown()).nodes()[1].is_text());
+
+    // 2) Merging a paragraph into the preceding item right before untouched indented code.
+    let mut d = doc("- a\n\npara\n\n    code\n");
+    at(&mut d, 1, 0);
+    d.join_backward().unwrap();
+    assert_eq!(d.markdown(), "- apara\n\n```\ncode\n```\n");
+    assert_reparses(&d, "paragraph merged into item before indented code");
+
+    // 3) Deleting the paragraph between a list item and untouched indented code.
+    let mut d = doc("- a\n\nmid\n\n    code\n");
+    let mid = d.nodes()[1].id();
+    select(&mut d, (mid, 0), (mid, 3));
+    d.delete(None).unwrap();
+    assert_eq!(d.markdown(), "- a\n\n```\ncode\n```\n");
+    assert_reparses(&d, "deleted middle paragraph before indented code");
+}
+
+#[test]
+fn rich_text_structure_doc_block_rule_noop_keeps_text() {
+    // When a block input rule would not change the node's block shape, keep the
+    // literal characters instead of eating the trigger (matches BlockChange::Task).
+    let mut d = doc("# Heading\n");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "# ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "# Heading");
+}
+
+#[test]
+fn rich_text_structure_doc_empty_item_does_not_fence_trailing_indented_code() {
+    let mut d = doc("-\n\npara\n\n    code\n");
+    let para = d.nodes()[1].id();
+    select(&mut d, (para, 0), (para, 4));
+    d.delete(None).unwrap();
+    assert_eq!(d.markdown(), "-\n\n    code\n");
+    assert_reparses(&d, "empty item does not swallow top-level indented code");
+}
+
+#[test]
+fn rich_text_structure_doc_outdent_item_keeps_blank_before_indented_code() {
+    let src = "- a\n  - b\n\n        code\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n\n      code\n");
+    assert_reparses(&d, "outdent keeps blank line before indented code child");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), src);
+}
