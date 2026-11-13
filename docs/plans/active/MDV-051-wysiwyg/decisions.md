@@ -55,3 +55,4 @@
 | 2026-11-13 | 編輯中怎麼開關側欄（M1 試用，使用者決定） | 新增 ⌘\ 隨時開關側欄，加進編輯中的放行清單；編輯中 ⌘B 維持粗體，沒在編輯時 ⌘B 照舊開側欄。⌘\ 看字元，配置在 Backslash 位置給非拉丁字元時（注音的 `、`）看實體鍵。旗標關閉時 ⌘B 不變，⌘\ 也能開側欄。選單和指令面板的 Toggle Sidebar：旗標開顯示 ⌘\，關顯示 ⌘B | 編輯中 ⌘B 要給粗體，原本編輯中沒有鍵能開側欄 | 改 `is_sidebar_key` 和 `App::command_spec` |
 | 2026-11-13 | M1 試用：CJK 斜體 | 維持 FAKE_ITALIC（使用者試用後說 ok） | 使用者決定 | CJK 字改畫正體，跟閱讀畫面一樣 |
 | 2026-11-13 | M1 試用：行內 code 邊界 | caret 在 code 邊界分「在裡／在外」，只有 ←／→ 切換；code 兩側加間距（使用者決定） | 照 Notion；連打 code 不會斷，也能離開 | 回到 9ca7385（code 不 inclusive） |
+| 2026-11-13 | 閱讀畫面的行內 code 兩側也加間距（M1 試用，使用者選 A） | `render.rs` 的 `Inline::Code` 前後各加一個 figure space（寬 `CODE_GAP_EM`），框往外伸 `CODE_INNER_EM`，常數和 surface 共用。旗標關時閱讀畫面也會變；跟著 M5 才釋出。gate 1 走訪改成 caret 和 `caret_inside` 都沒變才停，並斷言走到最後一個 text row 尾端 | 兩個畫面要一樣，gate 4 才過（2.281% → 0.938%）；caret 在 code 邊上分裡／外是使用者決定的行為，不是為了讓測試過 | 拿掉 `push_span` 的間距，gate 4 改回量沒間距的 surface |

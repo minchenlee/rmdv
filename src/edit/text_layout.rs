@@ -164,25 +164,130 @@ pub struct Shaped {
     pub decos: Vec<Deco>,
     /// Byte ranges of link runs.
     pub links: Vec<(Range<usize>, Arc<str>)>,
-    /// The row byte where each buffer line starts: one line, plus one
+    /// The shown byte where each buffer line starts: one line, plus one
     /// per soft break.
     pub line_starts: Vec<usize>,
+    /// The gaps beside inline code, in shown order.
+    pub pads: Vec<Pad>,
 }
 
+/// A gap beside an inline code span (M1 trial, 2026-11-13). The shaped
+/// text has [`PAD_CHAR`] there, so the gap wraps and hit-tests as a glyph,
+/// but it has no byte in the row: both of its edges are row byte `row`.
+/// One edge is inside the code (the box's inner edge), the other outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pad {
+    /// The row byte of the code edge it sits at.
+    pub row: usize,
+    /// Its first byte in the shown text.
+    pub shown: usize,
+    /// Before the code (true) or after it.
+    pub lead: bool,
+}
+
+/// The gap character: a figure space does not break a line.
+pub const PAD_CHAR: char = '\u{2007}';
+/// [`PAD_CHAR`] as a string, for the reader's spans.
+pub const PAD_STR: &str = "\u{2007}";
+const PAD_LEN: usize = PAD_CHAR.len_utf8();
+/// The width of a gap, in em of the row's font size: the box's inner
+/// padding ([`CODE_INNER_EM`]) plus as much again outside the box.
+pub const CODE_GAP_EM: f32 = 0.4;
+/// How far the box reaches past the code's glyphs into each gap.
+pub const CODE_INNER_EM: f32 = 0.2;
+/// Font size of the gap glyph per em of gap: the figure space is a digit
+/// wide in Inter (see `pad_width_is_the_gap`).
+pub const PAD_SIZE_PER_EM: f32 = 1.0 / 0.592;
+
 impl Shaped {
-    /// The row byte of `index` in buffer line `line`.
-    pub fn byte(&self, line: usize, index: usize) -> usize {
+    /// The row byte of shown byte `shown`.
+    fn row_of(&self, shown: usize) -> usize {
+        let mut gaps = 0;
+        for p in &self.pads {
+            if p.shown + PAD_LEN <= shown {
+                gaps += PAD_LEN;
+            } else if p.shown < shown {
+                return p.row;
+            } else {
+                break;
+            }
+        }
+        shown - gaps
+    }
+
+    fn shown_abs(&self, line: usize, index: usize) -> usize {
         self.line_starts.get(line).copied().unwrap_or(0) + index
     }
 
-    /// The buffer cursor of row byte `byte`. A break's own byte is the end
-    /// of the line it ends.
+    /// The row byte of `index` in buffer line `line`.
+    pub fn byte(&self, line: usize, index: usize) -> usize {
+        self.row_of(self.shown_abs(line, index))
+    }
+
+    /// At a gap's edge: whether `index` in buffer line `line` is the
+    /// inside edge (true) or the outside one.
+    pub fn side(&self, line: usize, index: usize) -> Option<bool> {
+        let s = self.shown_abs(line, index);
+        self.pads.iter().find_map(|p| {
+            if s == p.shown {
+                Some(!p.lead)
+            } else if s == p.shown + PAD_LEN {
+                Some(p.lead)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether the glyph at `index` in buffer line `line` is a code gap.
+    pub fn is_pad(&self, line: usize, index: usize) -> bool {
+        let s = self.shown_abs(line, index);
+        self.pads.iter().any(|p| p.shown == s)
+    }
+
+    /// The gap at row byte `byte`, if code starts or ends there.
+    pub fn pad_at(&self, byte: usize) -> Option<&Pad> {
+        self.pads.iter().find(|p| p.row == byte)
+    }
+
+    /// The shown byte of row byte `byte`; at a gap, its inside or its
+    /// outside edge.
+    fn shown_of(&self, byte: usize, inside: bool) -> usize {
+        let mut s = byte;
+        for p in &self.pads {
+            if p.row < byte || (p.row == byte && p.lead == inside) {
+                s += PAD_LEN;
+            }
+        }
+        s
+    }
+
+    /// The buffer cursor of row byte `byte`, outside a code gap. A break's
+    /// own byte is the end of the line it ends.
     pub fn cursor(&self, byte: usize, aff: ct::Affinity) -> ct::Cursor {
+        self.cursor_side(byte, aff, false)
+    }
+
+    /// The buffer cursor of row byte `byte`, on the `inside` edge of a
+    /// code gap there.
+    pub fn cursor_side(&self, byte: usize, aff: ct::Affinity, inside: bool) -> ct::Cursor {
+        let s = self.shown_of(byte, inside);
         let line = self
             .line_starts
-            .partition_point(|&s| s <= byte)
+            .partition_point(|&l| l <= s)
             .saturating_sub(1);
-        ct::Cursor::new_with_affinity(line, byte - self.line_starts[line], aff)
+        ct::Cursor::new_with_affinity(line, s - self.line_starts[line], aff)
+    }
+
+    /// The gap glyph of `pad`: its line top, x, width and line height.
+    pub fn pad_glyph(&self, pad: &Pad) -> Option<(f32, f32, f32, f32)> {
+        self.buffer.layout_runs().find_map(|run| {
+            let start = self.line_starts.get(run.line_i).copied()?;
+            run.glyphs
+                .iter()
+                .find(|g| start + g.start == pad.shown)
+                .map(|g| (run.line_top, g.x, g.w, run.line_height))
+        })
     }
 }
 
@@ -210,46 +315,82 @@ pub fn shape(
         return None;
     };
     // A soft break is a one-byte space drawn as a line break: the shaped
-    // text has '\n' there, so byte offsets do not move, but each break
-    // starts a buffer line (see `Shaped::cursor`).
-    let broken;
-    let shown: &str = if breaks.is_empty() {
-        text
-    } else {
-        let mut bytes = text.clone().into_bytes();
-        for &b in breaks {
-            if bytes.get(b) == Some(&b' ') {
-                bytes[b] = b'\n';
+    // text has '\n' there and each break starts a buffer line (see
+    // `Shaped::cursor`). Each inline code span has a gap glyph on both
+    // sides, which has no row byte (see `Pad`).
+    let is_break = |b: usize| breaks.contains(&b) && text.as_bytes().get(b) == Some(&b' ');
+    let mut shown = String::with_capacity(text.len() + 8);
+    // (shown range, run index or None for a gap)
+    let mut parts: Vec<(Range<usize>, Option<usize>)> = Vec::new();
+    let mut pads = Vec::new();
+    let mut line_starts = vec![0];
+    let mut at = 0;
+    let mut in_code = false;
+    let mut push_pad = |shown: &mut String, parts: &mut Vec<_>, row: usize, lead: bool| {
+        pads.push(Pad {
+            row,
+            shown: shown.len(),
+            lead,
+        });
+        let s = shown.len();
+        shown.push(PAD_CHAR);
+        parts.push((s..shown.len(), None));
+    };
+    for (i, (len, st)) in runs.iter().enumerate() {
+        if st.code && !in_code {
+            push_pad(&mut shown, &mut parts, at, true);
+        } else if !st.code && in_code {
+            push_pad(&mut shown, &mut parts, at, false);
+        }
+        in_code = st.code;
+        let s = shown.len();
+        for (j, c) in text[at..at + len].char_indices() {
+            if is_break(at + j) {
+                shown.push('\n');
+                line_starts.push(shown.len());
+            } else {
+                shown.push(c);
             }
         }
-        broken = String::from_utf8(bytes).expect("a space swapped for a newline");
-        &broken
-    };
-    let mut line_starts = vec![0];
-    line_starts.extend(
-        breaks
-            .iter()
-            .filter(|&&b| text.as_bytes().get(b) == Some(&b' '))
-            .map(|b| b + 1),
-    );
+        parts.push((s..shown.len(), Some(i)));
+        at += len;
+    }
+    if in_code {
+        push_pad(&mut shown, &mut parts, at, false);
+    }
+    let shown = shown;
     let m = metrics(*role, text, &style.typ);
     let base = ct::Attrs::new()
         .family(ct::Family::Name("Inter"))
         .metrics(m)
         .color(ct_color(style.fg));
+    let pad_attrs = base.clone().metrics(ct::Metrics::new(
+        m.font_size * CODE_GAP_EM * PAD_SIZE_PER_EM,
+        m.line_height,
+    ));
     let mut buffer = ct::Buffer::new(fs, m);
     buffer.set_wrap(fs, ct::Wrap::WordOrGlyph);
     buffer.set_size(fs, Some(width.max(40.0)), None);
     let mut spans: Vec<(&str, ct::Attrs<'static>)> = Vec::new();
     let mut span_decos: Vec<SpanDeco> = Vec::new();
     let mut links = Vec::new();
-    let mut at = 0;
-    for (len, st) in runs {
-        let part = &shown[at..at + len];
+    let mut row_at = 0;
+    for (range, run) in &parts {
+        let part = &shown[range.clone()];
+        let Some(i) = run else {
+            spans.push((part, pad_attrs.clone().metadata(span_decos.len())));
+            span_decos.push(SpanDeco {
+                code: false,
+                underline: false,
+                strike: false,
+            });
+            continue;
+        };
+        let (len, st) = &runs[*i];
         if let Some(url) = &st.link {
-            links.push((at..at + len, url.clone()));
+            links.push((row_at..row_at + len, url.clone()));
         }
-        at += len;
+        row_at += len;
         push_runs(part, st, &base, style, &mut spans, &mut span_decos);
     }
     if spans.is_empty() {
@@ -271,6 +412,7 @@ pub fn shape(
         decos,
         links,
         line_starts,
+        pads,
     })
 }
 
@@ -341,9 +483,6 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
             let Some(d) = span_decos.get(idx) else { return };
             let size = m.font_size;
             let baseline = r.y + size + (r.height - size) / 2.0;
-            if d.code {
-                out.push(Deco::Chip(r));
-            }
             if d.underline {
                 out.push(Deco::Underline(Rectangle::new(
                     Point::new(r.x, baseline - size * 0.08),
@@ -357,11 +496,31 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
                 )));
             }
         };
+        // One box per code stretch on the line, whatever fonts it has,
+        // reaching into the gaps beside it (M1 trial, 2026-11-13).
+        let mut chip: Option<Rectangle> = None;
+        let inner = m.font_size * CODE_INNER_EM;
+        let flush_chip = |chip: Option<Rectangle>, out: &mut Vec<Deco>| {
+            if let Some(r) = chip {
+                out.push(Deco::Chip(Rectangle::new(
+                    Point::new(r.x - inner, r.y),
+                    Size::new(r.width + 2.0 * inner, r.height),
+                )));
+            }
+        };
         for g in run.glyphs {
             let rect = Rectangle::new(
                 Point::new(g.x, run.line_top + g.y),
                 Size::new(g.w, g.line_height_opt.unwrap_or(run.line_height)),
             );
+            if span_decos.get(g.metadata).is_some_and(|d| d.code) {
+                match &mut chip {
+                    Some(r) => r.width = rect.x + rect.width - r.x,
+                    None => chip = Some(rect),
+                }
+            } else {
+                flush_chip(chip.take(), &mut out);
+            }
             match &mut current {
                 Some((idx, r)) if *idx == g.metadata => r.width = rect.x + rect.width - r.x,
                 _ => {
@@ -371,6 +530,7 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
             }
         }
         flush(current, &mut out);
+        flush_chip(chip, &mut out);
     }
     out
 }

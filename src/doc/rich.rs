@@ -139,6 +139,23 @@ impl Rich {
         self.push(" ", marks);
     }
 
+    /// Whether the character before and the character after byte `at`
+    /// are code (`false` at the ends of the text).
+    pub fn code_around(&self, at: usize) -> (bool, bool) {
+        let (mut start, mut before, mut after) = (0, false, false);
+        for (len, m) in &self.runs {
+            let end = start + len;
+            if start < at && at <= end {
+                before = m.code;
+            }
+            if start <= at && at < end {
+                after = m.code;
+            }
+            start = end;
+        }
+        (before, after)
+    }
+
     /// The marks a character typed at byte `at` gets: those of the
     /// character before, except that a link does not grow at its end and
     /// code only holds with code on both sides (not at either end).

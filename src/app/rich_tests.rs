@@ -1251,3 +1251,320 @@ fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
         "the menu keeps ⌘B with the flag off"
     );
 }
+
+// ---- M1 trial: gaps beside inline code (2026-11-13) ----
+
+/// Row-local geometry of the code in row `key`: the box, the lead and the
+/// trail gap glyph (x, width), and the row's font size.
+struct CodeGeom {
+    chip: Rectangle,
+    lead: (f32, f32),
+    trail: (f32, f32),
+    em: f32,
+}
+
+fn code_geom(h: &H, key: u64) -> CodeGeom {
+    use crate::edit::text_layout::Deco;
+    let inner = rd(&h.app).view.0.borrow();
+    let i = inner.find(key).expect("row");
+    let shaped = inner.rows[i].shaped.as_ref().expect("shaped");
+    let chips: Vec<Rectangle> = shaped
+        .decos
+        .iter()
+        .filter_map(|d| match d {
+            Deco::Chip(r) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chips.len(), 1, "one box: {chips:?}");
+    let gap = |lead: bool| {
+        let pad = shaped
+            .pads
+            .iter()
+            .find(|p| p.lead == lead)
+            .expect("a gap on each side");
+        let (_, x, w, _) = shaped.pad_glyph(pad).expect("its glyph");
+        (x, w)
+    };
+    CodeGeom {
+        chip: chips[0],
+        lead: gap(true),
+        trail: gap(false),
+        em: inner.style.typ.body_size,
+    }
+}
+
+/// The caret's x in row `key`'s content coordinates.
+fn caret_x(h: &H, key: u64) -> f32 {
+    let c = rd(&h.app).view.caret_rect().expect("a caret");
+    let inner = rd(&h.app).view.0.borrow();
+    c.x - inner.row_x(inner.find(key).expect("row"))
+}
+
+/// "ab `cd` ef": the code is bytes 3..5 of the row.
+const CODE_ROW: &str = "ab `cd` ef\n";
+
+#[test]
+fn rich_app_m1pad_code_has_a_gap_on_each_side() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let _ = h.shot("m1pad-01-reading");
+    let g = code_geom(&h, k);
+    for (name, (_, w)) in [("lead", g.lead), ("trail", g.trail)] {
+        assert!(
+            (w - 0.4 * g.em).abs() < 0.06 * g.em,
+            "{name} gap {w} px, want 0.4 em of {}",
+            g.em
+        );
+    }
+    // The box reaches 0.2 em into each gap; the rest is outside it.
+    let inner = 0.2 * g.em;
+    assert!(
+        (g.chip.x - (g.lead.0 + g.lead.1 - inner)).abs() < 0.5,
+        "{:?}",
+        g.chip
+    );
+    let right = g.chip.x + g.chip.width;
+    assert!((right - (g.trail.0 + inner)).abs() < 0.5, "{:?}", g.chip);
+    assert!(g.lead.0 + g.lead.1 - inner - g.lead.0 > 0.15 * g.em);
+}
+
+#[test]
+fn rich_app_m1pad_caret_at_the_code_end_is_outside_the_box() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    caret_at(&h, "ab cd ef", 5);
+    let g = code_geom(&h, k);
+    let right = g.chip.x + g.chip.width;
+    let out = caret_x(&h, k);
+    assert!(!rd(&h.app).view.caret_inside());
+    assert!(
+        out >= right && out + 1.5 <= g.trail.0 + g.trail.1 + 0.01,
+        "outside: caret {out}, box ends {right}, gap ends {}",
+        g.trail.0 + g.trail.1
+    );
+    let _ = h.shot("m1pad-02-end-outside");
+    rd(&h.app).view.set_caret_inside(true);
+    let inside = caret_x(&h, k);
+    assert!(
+        inside >= g.trail.0 - 0.01 && inside + 1.5 <= right,
+        "inside: caret {inside}, code ends {}, box ends {right}",
+        g.trail.0
+    );
+    let _ = h.shot("m1pad-03-end-inside");
+    // The start, the other way round.
+    caret_at(&h, "ab cd ef", 3);
+    let out = caret_x(&h, k);
+    assert!(
+        out + 1.5 <= g.chip.x && out >= g.lead.0 - 0.01,
+        "start outside: {out}"
+    );
+    rd(&h.app).view.set_caret_inside(true);
+    let inside = caret_x(&h, k);
+    assert!(
+        inside >= g.chip.x && inside + 1.5 <= g.lead.0 + g.lead.1 + 0.01,
+        "start inside: {inside}"
+    );
+}
+
+#[test]
+fn rich_app_m1pad_a_click_lands_on_the_side_it_hits() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    let em = g.em;
+    let right = g.chip.x + g.chip.width;
+    let gap_end = g.trail.0 + g.trail.1;
+    let cases = [
+        // The trail gap outside the box: after the code, outside.
+        ("trail gap", (right + gap_end) / 2.0, 5, false),
+        // The right half of the last code glyph: inside.
+        ("last glyph", g.trail.0 - 0.15 * em, 5, true),
+        // The box's own padding: inside.
+        ("box padding", g.trail.0 + 0.1 * em, 5, true),
+        // The lead gap outside the box: before the code, outside.
+        ("lead gap", g.lead.0 + 0.05 * em, 3, false),
+        // The left half of the first code glyph: inside.
+        ("first glyph", g.lead.0 + g.lead.1 + 0.15 * em, 3, true),
+    ];
+    for (name, x, byte, inside) in cases {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        h.click_row(k, x);
+        let caret = rd(&h.app).view.caret().expect("a caret");
+        assert_eq!((caret.key, caret.byte), (k, byte), "{name} at x {x}");
+        assert_eq!(rd(&h.app).view.caret_inside(), inside, "{name} at x {x}");
+    }
+}
+
+/// The caret's byte in row `key` and whether it is inside the code, in
+/// the view and in the document (they must agree).
+fn code_caret(h: &H, key: u64) -> (usize, bool) {
+    let caret = rd(&h.app).view.caret().expect("a caret");
+    assert_eq!(caret.key, key);
+    let inside = rd(&h.app).view.caret_inside();
+    assert_eq!(
+        inside,
+        rd(&h.app).doc.caret_in_code(),
+        "view and document agree at byte {}",
+        caret.byte
+    );
+    (caret.byte, inside)
+}
+
+#[test]
+fn rich_app_m1pad_arrows_switch_sides_at_a_code_edge_before_moving() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    // The right half of `d`: the end of the code, inside.
+    h.click_row(k, g.trail.0 - 0.15 * g.em);
+    assert_eq!(code_caret(&h, k), (5, true));
+    let right = || named(key::Named::ArrowRight, key::Code::ArrowRight);
+    let left = || named(key::Named::ArrowLeft, key::Code::ArrowLeft);
+    let steps = [
+        ("→ goes outside", right(), (5, false)),
+        ("→ moves past the space", right(), (6, false)),
+        ("← back to the end, outside", left(), (5, false)),
+        ("← goes inside", left(), (5, true)),
+        ("← moves into the code", left(), (4, false)),
+        ("← to the start, inside", left(), (3, true)),
+        ("← goes outside", left(), (3, false)),
+        ("→ goes inside", right(), (3, true)),
+    ];
+    for (name, ev, want) in steps {
+        h.key(ev);
+        let got = code_caret(&h, k);
+        // Inside the code (not at an edge) the side does not matter.
+        if want.0 == 4 {
+            assert_eq!(got.0, 4, "{name}");
+        } else {
+            assert_eq!(got, want, "{name}");
+        }
+    }
+    let _ = h.shot("m1pad-04-start-inside");
+}
+
+#[test]
+fn rich_app_m1pad_typing_follows_the_side() {
+    // Outside at the end: plain text.
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    let right = g.chip.x + g.chip.width;
+    h.click_row(k, (right + g.trail.0 + g.trail.1) / 2.0);
+    assert_eq!(code_caret(&h, k), (5, false));
+    h.type_text("X");
+    h.app.rich_settle_now();
+    assert_eq!(h.app.source, "ab `cd`X ef\n");
+    // Inside at the end: code.
+    let mut h = H::new(CODE_ROW);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.click_row(k, g.trail.0 + 0.1 * g.em);
+    assert_eq!(code_caret(&h, k), (5, true));
+    h.type_text("X");
+    h.app.rich_settle_now();
+    assert_eq!(h.app.source, "ab `cdX` ef\n");
+}
+
+/// A screenshot of `app` at [`SIZE`].
+fn shot_of(app: &App, name: &str) -> Vec<u8> {
+    use iced::advanced::renderer::Headless;
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(app.view(), SIZE, Cache::default(), &mut renderer);
+    ui.draw(
+        &mut renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style {
+            text_color: app.palette.fg,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let px = renderer.screenshot(
+        Size::new(SIZE.width as u32, SIZE.height as u32),
+        1.0,
+        app.palette.bg,
+    );
+    save(name, &px);
+    px
+}
+
+/// In a shot of one line with one code span: the space between the box
+/// and the ink before it, and between the box and the ink after it, in px.
+fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
+    let w = SIZE.width as usize;
+    let bg = app.palette.bg.into_rgba8();
+    let chip = {
+        let c = app.palette.chip();
+        let blend = |b: u8, f: f32| (b as f32 * (1.0 - c.a) + f * 255.0 * c.a).round() as i32;
+        [blend(bg[0], c.r), blend(bg[1], c.g), blend(bg[2], c.b)]
+    };
+    let at = |x: usize, y: usize| &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+    let is_chip = |x: usize, y: usize| {
+        let p = at(x, y);
+        (0..3).all(|c| (p[c] as i32 - chip[c]).abs() <= 3)
+            && (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() >= 4)
+    };
+    let is_ink = |x: usize, y: usize| {
+        let p = at(x, y);
+        (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() > 64)
+    };
+    // The box: runs of at least 3 box-coloured pixels, below the toolbar.
+    let (mut left, mut right, mut rows) = (usize::MAX, 0, Vec::new());
+    for y in 40..SIZE.height as usize - 40 {
+        let mut run = 0;
+        let mut hit = false;
+        for x in 200..w - 24 {
+            if is_chip(x, y) {
+                run += 1;
+                if run >= 3 {
+                    left = left.min(x + 1 - run);
+                    right = right.max(x);
+                    hit = true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        if hit {
+            rows.push(y);
+        }
+    }
+    assert!(!rows.is_empty(), "no code box in the shot");
+    let ink_before = rows
+        .iter()
+        .flat_map(|&y| (200..left).filter(move |&x| is_ink(x, y)))
+        .max()
+        .expect("ink before the box");
+    let ink_after = rows
+        .iter()
+        .flat_map(|&y| (right + 1..w - 24).filter(move |&x| is_ink(x, y)))
+        .min()
+        .expect("ink after the box");
+    (
+        (left - ink_before - 1) as f32,
+        (ink_after - right - 1) as f32,
+    )
+}
+
+#[test]
+fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
+    // No spaces: any room between the box and the letters is the gap.
+    let src = "ab`cd`ef\n";
+    let mut off = App::default();
+    assert!(!off.rich.enabled);
+    let _ = off.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off.md"),
+        src.to_string(),
+    ))));
+    let on = App::rich_for_test(src);
+    assert!(on.rich_shown());
+    for (name, app) in [("off", &off), ("on", &on)] {
+        let px = shot_of(app, &format!("m1pad-05-reader-{name}"));
+        let em = app.typography.body_size;
+        let (before, after) = box_gaps(app, &px);
+        assert!(
+            before >= 0.15 * em && after >= 0.15 * em,
+            "flag {name}: {before} px before the box, {after} px after it (em {em})"
+        );
+    }
+}

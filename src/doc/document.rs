@@ -14,6 +14,13 @@ use super::model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syn
 use super::rich::{MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind, Transaction};
 
+/// A step of the caret along the text: ← or →.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Left,
+    Right,
+}
+
 /// A document in the model. `prefix + Σ(raw or written node + gap)` is its
 /// text.
 #[derive(Debug)]
@@ -606,6 +613,9 @@ impl Document {
         let (_, rich) = text_node(node)?;
         let at = floor_boundary(rich.text(), at);
         let marks = self.pending.take().unwrap_or_else(|| rich.marks_at(at));
+        // Typing inside code stays inside, also at the end of the span,
+        // until the caret moves (`set_selection` clears `pending`).
+        let keep = marks.code.then(|| marks.clone());
         let mut rich = rich.clone();
         rich.insert(at, text, marks);
         let inserted = rich.len() - text_node(node)?.1.len();
@@ -619,6 +629,7 @@ impl Document {
             EditKind::Typing,
         );
         let c = self.apply_at(tx, now);
+        self.pending = keep;
         change = Some(match change {
             Some(prev) => prev.then(c),
             None => c,
@@ -793,6 +804,20 @@ impl Document {
     /// to the caret, either direction. A range that crosses nodes merges
     /// the end nodes.
     pub fn delete(&mut self, to: Option<Pos>) -> Option<Change> {
+        let c = self.delete_inner(to);
+        // Inside code only while code is next to the caret.
+        if self.pending.as_ref().is_some_and(|m| m.code) {
+            let (before, after) = self.code_around_caret().unwrap_or_default();
+            if !before && !after {
+                if let Some(m) = self.pending.as_mut() {
+                    m.code = false;
+                }
+            }
+        }
+        c
+    }
+
+    fn delete_inner(&mut self, to: Option<Pos>) -> Option<Change> {
         let now = Instant::now();
         let sel = self.selection?;
         if !sel.is_collapsed() {
@@ -977,6 +1002,101 @@ impl Document {
             EditKind::Structure,
         );
         Some(self.apply_at(tx, now))
+    }
+
+    // ---- The caret at a code edge (M1 trial 2).
+    //
+    // At the end or start of a code span a collapsed caret is inside the
+    // code (typed text is code) or outside it. The state is the `code` of
+    // the pending marks; with none it is `Rich::marks_at` (outside at both
+    // edges). Any `set_selection` clears it: a click, Shift or ⌘ arrows and
+    // up/down leave the caret outside. Only ← and → switch it, through
+    // `step_code_boundary` and `arrive_by_step`.
+
+    /// Whether code is before and after a collapsed caret.
+    fn code_around_caret(&self) -> Option<(bool, bool)> {
+        let sel = self.selection?;
+        if !sel.is_collapsed() {
+            return None;
+        }
+        let (i, at) = self.caret_pos()?;
+        let (_, rich) = text_node(&self.nodes[i])?;
+        Some(rich.code_around(at))
+    }
+
+    /// The caret is at an edge of a code span: code on one side only.
+    fn at_code_edge(&self) -> Option<(bool, bool)> {
+        self.code_around_caret().filter(|(b, a)| b != a)
+    }
+
+    /// Text typed at the caret now is code. At a code edge: the caret is
+    /// inside the code. False for a range selection.
+    pub fn caret_in_code(&self) -> bool {
+        let Some(_) = self.code_around_caret() else {
+            return false;
+        };
+        match &self.pending {
+            Some(m) => m.code,
+            None => {
+                let (i, at) = self.caret_pos().unwrap();
+                text_node(&self.nodes[i]).is_some_and(|(_, r)| r.marks_at(at).code)
+            }
+        }
+    }
+
+    /// Puts a caret at a code edge inside (`true`) or outside the code,
+    /// for a click: the surface knows whether the box or the space next to
+    /// it was hit. False (and nothing changes) when the caret is not at a
+    /// code edge.
+    pub fn set_code_side(&mut self, inside: bool) -> bool {
+        if self.at_code_edge().is_none() {
+            return false;
+        }
+        let (i, at) = self.caret_pos().unwrap();
+        let mut m = match self.pending.take() {
+            Some(m) => m,
+            None => text_node(&self.nodes[i])
+                .map(|(_, r)| r.marks_at(at))
+                .unwrap_or_default(),
+        };
+        m.code = inside;
+        self.pending = Some(m);
+        true
+    }
+
+    /// ← or → without Shift or ⌘. At the end of code, → from inside goes
+    /// outside and ← from outside goes inside; at the start, ← from inside
+    /// goes outside and → from outside goes inside. The caret does not
+    /// move then and the result is true (the key is used). Else false:
+    /// the surface moves the caret and then calls `arrive_by_step`.
+    pub fn step_code_boundary(&mut self, dir: Dir) -> bool {
+        let Some((before, _)) = self.at_code_edge() else {
+            return false;
+        };
+        let inside = self.caret_in_code();
+        let end = before;
+        let switch = match (end, inside, dir) {
+            (true, true, Dir::Right) | (false, true, Dir::Left) => Some(false),
+            (true, false, Dir::Left) | (false, false, Dir::Right) => Some(true),
+            _ => None,
+        };
+        match switch {
+            Some(v) => self.set_code_side(v),
+            None => false,
+        }
+    }
+
+    /// After the surface moved the caret one step with ← or →: at a code
+    /// edge the caret is inside when the character it passed is code
+    /// (→ into the end of code, ← into its start), else outside.
+    pub fn arrive_by_step(&mut self, dir: Dir) {
+        if let Some((before, after)) = self.at_code_edge() {
+            let passed = match dir {
+                Dir::Right => before,
+                Dir::Left => after,
+            };
+            self.set_code_side(passed);
+        }
     }
 
     /// Toggles a mark on the selection, or on the pending marks when the

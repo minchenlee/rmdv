@@ -738,11 +738,14 @@ pub(crate) fn run_rects(shaped: &text_layout::Shaped, from: usize, to: usize) ->
     if from >= to {
         return out;
     }
-    let at = |byte: usize| {
-        let c = shaped.cursor(byte, Affinity::default());
+    // A code gap at either end stays out of the range: from the gap's
+    // right edge, to its left edge.
+    let at = |byte: usize, right: bool| {
+        let inside = shaped.pad_at(byte).is_some_and(|p| p.lead == right);
+        let c = shaped.cursor_side(byte, Affinity::default(), inside);
         Cursor::new(c.line, c.index)
     };
-    let (a, b) = (at(from), at(to));
+    let (a, b) = (at(from, true), at(to, false));
     for run in shaped.buffer.layout_runs() {
         if let Some((x, w)) = run.highlight(a, b) {
             if w > 0.0 {

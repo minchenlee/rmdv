@@ -26,6 +26,8 @@ const BAND_MARGIN: f32 = 1.0;
 const WHEEL_LINE: f32 = 48.0;
 /// Space the caret keeps from the viewport edges when it is revealed.
 const REVEAL_MARGIN: f32 = 8.0;
+/// Caret width.
+const CARET_W: f32 = 1.5;
 
 /// A position in a text row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,6 +171,13 @@ pub(crate) struct Inner {
     /// sticks to the character before it (the end of the upper line),
     /// `After` to the one after it (the start of the lower line).
     pub caret_aff: ct::Affinity,
+    /// At an inline code edge: the caret is inside the code (drawn at the
+    /// box's inner edge) or outside it (in the gap). The document decides
+    /// which; the app sets it from `Document::caret_in_code`.
+    pub caret_inside: bool,
+    /// The side the last hit or motion landed on, taken by the next
+    /// `set_caret_aff`.
+    next_inside: bool,
     pub anchor: Option<Pos>,
     /// An embedded row selected as a whole.
     pub block: Option<usize>,
@@ -213,6 +222,8 @@ impl Inner {
             total: 0.0,
             caret: None,
             caret_aff: ct::Affinity::Before,
+            caret_inside: false,
+            next_inside: false,
             anchor: None,
             block: None,
             want_x: None,
@@ -390,11 +401,39 @@ impl Inner {
         if y >= row.height {
             return (len, ct::Affinity::Before);
         }
-        shaped
-            .buffer
-            .hit(x, y)
-            .map(|c| (shaped.byte(c.line, c.index).min(len), c.affinity))
-            .unwrap_or((0, ct::Affinity::After))
+        // A press on a code gap: the part the box covers is inside, the
+        // rest outside, whichever edge the gap glyph's halves give.
+        let on_pad = shaped.pads.iter().find_map(|pad| {
+            let (top, gx, gw, lh) = shaped.pad_glyph(pad)?;
+            if !(y >= top && y < top + lh && x >= gx && x < gx + gw) {
+                return None;
+            }
+            let inner = gw * text_layout::CODE_INNER_EM / text_layout::CODE_GAP_EM;
+            let in_box = if pad.lead {
+                x >= gx + gw - inner
+            } else {
+                x < gx + inner
+            };
+            let aff = if pad.lead {
+                ct::Affinity::After
+            } else {
+                ct::Affinity::Before
+            };
+            Some((pad.row.min(len), aff, in_box))
+        });
+        let (byte, aff, inside) = on_pad
+            .or_else(|| {
+                shaped.buffer.hit(x, y).map(|c| {
+                    (
+                        shaped.byte(c.line, c.index).min(len),
+                        c.affinity,
+                        shaped.side(c.line, c.index).unwrap_or(false),
+                    )
+                })
+            })
+            .unwrap_or((0, ct::Affinity::After, false));
+        self.next_inside = inside;
+        (byte, aff)
     }
 
     /// Caret rectangle relative to row `pos.row`'s content origin. The
@@ -413,6 +452,23 @@ impl Inner {
         let Some(shaped) = row.shaped.as_ref() else {
             return found;
         };
+        // At a code edge: in the box's inner padding, or in the gap
+        // outside the box.
+        if let Some(pad) = shaped.pad_at(pos.byte) {
+            if let Some((top, gx, gw, lh)) = shaped.pad_glyph(pad) {
+                let inside = self.caret == Some(pos) && self.caret_inside;
+                let inner = gw * text_layout::CODE_INNER_EM / text_layout::CODE_GAP_EM;
+                let near = (inner - CARET_W) / 2.0;
+                let far = inner + (gw - inner - CARET_W) / 2.0;
+                let x = match (pad.lead, inside) {
+                    (false, true) => gx + near,
+                    (false, false) => gx + far,
+                    (true, true) => gx + gw - CARET_W - near,
+                    (true, false) => gx + gw - CARET_W - far,
+                };
+                return Rectangle::new(Point::new(x, top), Size::new(CARET_W, lh));
+            }
+        }
         let aff = resolve_aff(shaped, pos.byte, aff);
         if let Some((x, top, height)) = glyph_edge(shaped, pos.byte, aff) {
             return Rectangle::new(Point::new(x, top), Size::new(1.5, height));
@@ -459,22 +515,34 @@ impl Inner {
         motion: ct::Motion,
     ) -> (usize, ct::Affinity) {
         self.shape(fs, pos.row);
+        let inside = self.caret == Some(pos) && self.caret_inside;
         let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
             return (pos.byte, aff);
         };
         let aff = resolve_aff(shaped, pos.byte, aff);
-        let cursor = shaped.cursor(pos.byte, aff);
-        let starts = shaped.line_starts.clone();
-        let buffer = Arc::make_mut(&mut shaped.buffer);
-        buffer
-            .cursor_motion(fs, cursor, None, motion)
-            .map(|(c, _)| {
-                (
-                    starts.get(c.line).copied().unwrap_or(0) + c.index,
-                    c.affinity,
-                )
-            })
-            .unwrap_or((pos.byte, aff))
+        let mut cursor = shaped.cursor_side(pos.byte, aff, inside);
+        let horizontal = !matches!(
+            motion,
+            ct::Motion::Up | ct::Motion::Down | ct::Motion::PageUp | ct::Motion::PageDown
+        );
+        let mut out = (pos.byte, aff, false);
+        // A code gap has no byte: a step that only crossed one steps on.
+        for _ in 0..2 {
+            let buffer = Arc::make_mut(&mut shaped.buffer);
+            let Some((c, _)) = buffer.cursor_motion(fs, cursor, None, motion) else {
+                break;
+            };
+            let byte = shaped.byte(c.line, c.index);
+            let side = shaped.side(c.line, c.index).unwrap_or(false);
+            out = (byte, c.affinity, side);
+            if horizontal && byte == pos.byte && c != cursor {
+                cursor = c;
+                continue;
+            }
+            break;
+        }
+        self.next_inside = out.2;
+        (out.0, out.1)
     }
 
     fn is_text(&self, i: usize) -> bool {
@@ -729,6 +797,8 @@ impl Inner {
             run.glyphs
                 .iter()
                 .find(|g| local.x >= g.x && local.x < g.x + g.w)
+                // A code gap is no part of a link.
+                .filter(|g| !shaped.is_pad(run.line_i, g.start))
                 .map(|g| shaped.byte(run.line_i, g.start))
         })?;
         shaped
@@ -755,17 +825,22 @@ impl Inner {
     fn set_caret_pos(&mut self, pos: Option<Pos>, anchor: Option<Pos>) {
         self.caret = pos;
         self.caret_aff = ct::Affinity::Before;
+        self.caret_inside = false;
+        self.next_inside = false;
         self.anchor = anchor;
         self.block = None;
         self.epoch += 1;
     }
 
     fn set_caret_aff(&mut self, pos: Pos, aff: ct::Affinity, anchor: Option<Pos>) {
+        let inside = std::mem::take(&mut self.next_inside);
         self.set_caret_pos(Some(pos), anchor);
         self.caret_aff = aff;
+        self.caret_inside = inside;
     }
 
     fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
+        self.next_inside = false;
         if !matches!(
             action,
             Action::Move {
@@ -1244,14 +1319,31 @@ impl View {
         });
         // The caret put back where it was (an edit after it, a re-sent row)
         // keeps its side of a soft-wrap boundary.
-        let aff = (p.is_some() && p == inner.caret).then_some(inner.caret_aff);
+        let kept =
+            (p.is_some() && p == inner.caret).then_some((inner.caret_aff, inner.caret_inside));
         inner.set_caret_pos(p, None);
-        if let Some(aff) = aff {
+        if let Some((aff, inside)) = kept {
             inner.caret_aff = aff;
+            inner.caret_inside = inside;
         }
         let mut fs = font_system().write().expect("font system");
         if inner.reveal_caret(fs.raw()) {
             inner.layout_pass(fs.raw());
+        }
+    }
+
+    /// At an inline code edge: whether the caret is inside the code.
+    pub fn caret_inside(&self) -> bool {
+        self.0.borrow().caret_inside
+    }
+
+    /// Draws the caret inside (true) or outside the code at a code edge,
+    /// as the document says; elsewhere it changes nothing visible.
+    pub fn set_caret_inside(&self, inside: bool) {
+        let mut inner = self.0.borrow_mut();
+        if inner.caret_inside != inside {
+            inner.caret_inside = inside;
+            inner.epoch += 1;
         }
     }
 

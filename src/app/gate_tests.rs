@@ -114,10 +114,13 @@ fn assert_app_round_trip(name: &str, src: &str) {
         return;
     };
     set_caret(&app, first, 0);
-    // Every grapheme boundary is one Right; the walk ends when the caret
-    // stops.
+    // Every grapheme boundary is one Right. At an inline-code edge one
+    // Right can also move the caret from outside the code to inside it
+    // with the same byte (owner decision 2026-11-13), so the walk ends
+    // only when neither the caret nor its side changes.
     let mut steps = 0usize;
-    let mut last = rd(&app).view.caret();
+    let state = |app: &App| (rd(app).view.caret(), rd(app).view.caret_inside());
+    let mut last = state(&app);
     loop {
         act(
             &mut app,
@@ -126,19 +129,28 @@ fn assert_app_round_trip(name: &str, src: &str) {
                 select: false,
             },
         );
-        let now = rd(&app).view.caret();
+        let now = state(&app);
         if now == last {
             break;
         }
         last = now;
         steps += 1;
-        assert!(steps <= src.len() + ids.len() + 1, "{name}: caret loops");
+        // Each code span adds at most two side steps.
+        assert!(
+            steps <= 2 * src.len() + ids.len() + 1,
+            "{name}: caret loops"
+        );
     }
-    let end = ids.last().unwrap();
+    // The walk still covers the whole file: it ends at the end of the last
+    // text row.
+    let end = *ids.last().unwrap();
     assert_eq!(
-        last.map(|p| p.key),
-        Some(end.get()),
-        "{name}: the walk stopped before the last text row"
+        last.0,
+        Some(TextPos {
+            key: end.get(),
+            byte: node_text(&app, end).len(),
+        }),
+        "{name}: the walk stopped before the end of the file"
     );
     act(&mut app, Action::SelectAll);
     act(&mut app, Action::Escape);
