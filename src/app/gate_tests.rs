@@ -642,3 +642,98 @@ fn rich_gate4_scroll_bar_hidden_at_rest_as_in_the_reader() {
     let d = parity(&mut h, "scroll-bar", &src);
     assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
 }
+
+// ---- M2 WP6: gate 4 on the text structures ----
+
+const STRUCTURES: &str = "# Structures
+
+- one
+- two
+  - nested a
+  - nested b
+    - deeper
+
+1. first
+2. second
+
+- [ ] open task
+- [x] done task
+
+> A quote with **bold** text.
+>
+> - quoted item
+> - another
+
+Some ~~struck~~ text and a hard\\
+break here.
+
+- item with code
+
+  ```
+  let x = 1;
+  ```
+
+The end.
+";
+
+/// The surface draws these rows itself (they are text rows, not the
+/// reader's widgets), so the comparison means something.
+fn assert_text_rows(app: &App, needles: &[&str]) {
+    let view = &rd(app).view;
+    for needle in needles {
+        let found = (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .any(|s| s.is_text() && s.text_str().contains(needle));
+        assert!(found, "{needle:?} is not a text row");
+    }
+}
+
+#[test]
+fn rich_text_structure_app_reader_parity_on_text_structures() {
+    let mut h = Shots::new();
+    let on = App::rich_for_test(STRUCTURES);
+    assert_text_rows(
+        &on,
+        &[
+            "nested a",
+            "deeper",
+            "first",
+            "open task",
+            "quoted item",
+            "struck",
+            "item with code",
+        ],
+    );
+    let d = parity(&mut h, "m2-structures", STRUCTURES);
+    let total = SHOT.width as f64 * SHOT.height as f64;
+    let share = d.pixels as f64 / total * 100.0;
+    eprintln!(
+        "rich_text_structure parity: {} px ({share:.3}%), {} ink rows, first at y={:?}",
+        d.pixels, d.ink_rows, d.first
+    );
+    assert!(share <= PARITY_PIXELS, "{share:.3}% > {PARITY_PIXELS}%");
+    assert!(
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{} ink rows > {PARITY_INK_ROWS}",
+        d.ink_rows
+    );
+}
+
+/// A list that starts at 3: the surface shows 3. and 4. (CommonMark,
+/// `Document::item_markers`); the reader shows 1. and 2. because the
+/// reader's AST has no start number. A known difference (decisions.md):
+/// the digits differ, the layout does not move.
+#[test]
+fn rich_text_structure_app_list_start_is_a_known_difference() {
+    let mut h = Shots::new();
+    let src = "3. three\n4. four\n";
+    let on = App::rich_for_test(src);
+    assert_text_rows(&on, &["three", "four"]);
+    let d = parity(&mut h, "m2-list-start", src);
+    assert!(d.pixels > 0, "no difference left: make this a parity test");
+    assert!(
+        d.rows <= 48,
+        "more than the two labels differ: {} rows",
+        d.rows
+    );
+}

@@ -291,6 +291,24 @@ impl RichDoc {
         out
     }
 
+    /// How node `i` is nested, with its list labels: one marker entry per
+    /// item level, outermost first, `Some` on the item's first leaf (WP5
+    /// `Document::item_markers`).
+    fn levels_of(&self, i: usize) -> Vec<Level> {
+        let mut markers = self.doc.item_markers(i).into_iter();
+        self.doc.nodes()[i]
+            .path()
+            .iter()
+            .filter_map(|c| match c {
+                Container::Quote { .. } => Some(Level::Quote),
+                Container::Item { .. } => Some(Level::Item {
+                    marker: markers.next().flatten().map(row_marker),
+                }),
+                Container::List { .. } => None,
+            })
+            .collect()
+    }
+
     /// The row of node `i`.
     fn spec(&self, i: usize, ast: &[(BlockId, Block)]) -> RowSpec {
         let nodes = self.doc.nodes();
@@ -308,20 +326,7 @@ impl RichDoc {
         } else {
             Lead::Inner
         };
-        // One marker entry per item level, outermost first; `Some` on the
-        // item's first leaf (WP5 `Document::item_markers`).
-        let mut markers = self.doc.item_markers(i).into_iter();
-        let levels: Vec<Level> = n
-            .path()
-            .iter()
-            .filter_map(|c| match c {
-                Container::Quote { .. } => Some(Level::Quote),
-                Container::Item { .. } => Some(Level::Item {
-                    marker: markers.next().flatten().map(row_marker),
-                }),
-                Container::List { .. } => None,
-            })
-            .collect();
+        let levels = self.levels_of(i);
         let content = match n.kind() {
             Kind::Text { role, rich } => RowContent::Text {
                 role: match role {
@@ -351,6 +356,41 @@ impl RichDoc {
             lead,
             content,
         }
+    }
+
+    /// The node range whose rows must be rebuilt after `change`. A list
+    /// label depends on the items before it (the number) and around it
+    /// (first leaf of an item), so a change of structure rebuilds the
+    /// whole top-level blocks around it. Typing changes no structure and
+    /// rebuilds only its own row.
+    fn labels_touched(&self, change: &Change, touched: Range<usize>) -> Range<usize> {
+        let nodes = self.doc.nodes();
+        let structural = !change.removed.is_empty()
+            || touched.clone().any(|i| {
+                let key = nodes[i].id().get();
+                match self.view.index_of(key).and_then(|r| self.view.spec(r)) {
+                    // A new row.
+                    None => true,
+                    // Another depth or label (Tab, a list type change).
+                    Some(old) => old.levels != self.levels_of(i),
+                }
+            });
+        if !structural {
+            return touched;
+        }
+        let blocks = self.doc.top_level_blocks();
+        let lo = touched.start.saturating_sub(1);
+        let hi = (touched.end + 1).min(nodes.len());
+        let start = blocks
+            .iter()
+            .find(|r| r.end > lo)
+            .map_or(touched.start, |r| r.start.min(touched.start));
+        let end = blocks
+            .iter()
+            .rev()
+            .find(|r| r.start < hi)
+            .map_or(touched.end, |r| r.end.max(touched.end));
+        start..end
     }
 
     /// Brings the view's rows to the visible nodes. Rows of nodes in
@@ -1038,6 +1078,7 @@ impl App {
             rd.rel = new_rel;
             rd.rebuild_embeds();
         }
+        let touched = rd.labels_touched(&change, touched);
         rd.sync_rows(touched, &self.ast, &self.folded);
         rd.show_selection();
         rd.unsettled = true;

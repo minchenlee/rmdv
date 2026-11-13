@@ -1770,3 +1770,40 @@ fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
         "{code:?} vs {top:?}"
     );
 }
+
+#[test]
+fn rich_text_structure_app_screenshots() {
+    let src = "- one\n- two\n  - nested a\n    - deeper\n\n1. first\n2. second\n\n\
+               - [ ] open task\n- [x] done task\n\n> A quote.\n>\n> - quoted item\n\n\
+               Some ~~struck~~ text and a hard\\\nbreak here.\n\nsee docs here\n";
+    let mut h = H::new(src);
+    let _ = h.shot("m2-01-structures");
+    // The ⌘K field over the selected word.
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h
+        .app
+        .update(Message::RichLinkInput("https://example.com".into()));
+    let _ = h.shot("m2-02-link-field");
+}
+
+#[test]
+fn rich_text_structure_app_numbers_follow_an_inserted_item() {
+    use crate::edit::{Level, Marker};
+    let mut h = H::new("1. a\n2. b\n3. c\n");
+    let k = row_with(&h.app, "a");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 1 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("x");
+    let label = |needle: &str| spec_of(&h.app, needle).levels;
+    let n = |v| {
+        vec![Level::Item {
+            marker: Some(Marker::Number(v)),
+        }]
+    };
+    assert_eq!(label("x"), n(2), "{}", rd(&h.app).doc.markdown());
+    assert_eq!(label("b"), n(3));
+    assert_eq!(label("c"), n(4));
+}
