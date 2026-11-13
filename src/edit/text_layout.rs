@@ -314,11 +314,16 @@ pub fn shape(
     else {
         return None;
     };
-    // A soft break is a one-byte space drawn as a line break: the shaped
-    // text has '\n' there and each break starts a buffer line (see
+    // A soft break is a one-byte space drawn as a line break, and a hard
+    // break is a '\n' in the text (`doc::Rich::hard_breaks`): the shaped
+    // text has '\n' at both and each starts a buffer line (see
     // `Shaped::cursor`). Each inline code span has a gap glyph on both
     // sides, which has no row byte (see `Pad`).
-    let is_break = |b: usize| breaks.contains(&b) && text.as_bytes().get(b) == Some(&b' ');
+    let is_break = |b: usize| match text.as_bytes().get(b) {
+        Some(b'\n') => true,
+        Some(b' ') => breaks.contains(&b),
+        _ => false,
+    };
     let mut shown = String::with_capacity(text.len() + 8);
     // (shown range, run index or None for a gap)
     let mut parts: Vec<(Range<usize>, Option<usize>)> = Vec::new();

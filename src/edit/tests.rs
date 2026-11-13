@@ -224,8 +224,11 @@ fn reader_padding() -> Padding {
 
 impl Harness {
     fn new(source: &str) -> Self {
+        Self::from_doc(doc(source))
+    }
+
+    fn from_doc(doc: Doc) -> Self {
         let renderer = renderer();
-        let doc = doc(source);
         let view = View::new(doc.rows.clone(), style())
             .with_column(crate::theme::READING_MAX_PX, reader_padding());
         view.set_size(SIZE);
@@ -2018,4 +2021,42 @@ fn rich_text_structure_edit_cmd_k_targets_the_link_or_the_selection() {
     // No caret: nothing.
     h.m.view.apply(Action::Escape);
     assert_eq!(h.m.view.apply(Action::EditLink), None);
+}
+
+#[test]
+fn rich_text_structure_edit_hard_break_starts_a_line() {
+    // A hard break is a `\n` in the row text (doc::Rich::hard_breaks).
+    let text = "first half\nsecond half";
+    let mut h = Harness::from_doc(Doc {
+        rows: vec![RowSpec::text(7, TextRole::Paragraph, text)],
+        embeds: Default::default(),
+    });
+    let _ = h.shot();
+    let lines = h.lines(7);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let nl = text.find('\n').unwrap();
+    assert!(lines[1].2 > lines[0].2, "{lines:?}");
+    // The caret after the break is on the second line, at its left edge.
+    h.m.view.set_caret(Some(TextPos {
+        key: 7,
+        byte: nl + 1,
+    }));
+    let c = h.m.view.caret_rect().unwrap();
+    h.m.view.set_caret(Some(TextPos { key: 7, byte: 0 }));
+    let c0 = h.m.view.caret_rect().unwrap();
+    assert!(c.y > c0.y + 10.0, "{c:?} vs {c0:?}");
+    assert!((c.x - c0.x).abs() < 1.0, "{c:?} vs {c0:?}");
+    // Right from the end of the first line goes over the break.
+    h.m.view.set_caret(Some(TextPos { key: 7, byte: nl }));
+    h.m.view.apply(Action::Move {
+        motion: Motion::Right,
+        select: false,
+    });
+    assert_eq!(
+        h.m.view.caret(),
+        Some(TextPos {
+            key: 7,
+            byte: nl + 1
+        })
+    );
 }
