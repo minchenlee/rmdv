@@ -45,6 +45,10 @@ impl Format for Markdown {
         super::markdown_write::relevel(node, around)
     }
 
+    fn avoid_list_swallow(&self, prev: &Node, node: &mut Node) {
+        super::markdown_write::avoid_list_swallow(prev, node)
+    }
+
     fn input_rules(&self) -> &[InputRule] {
         super::markdown_write::INPUT_RULES
     }

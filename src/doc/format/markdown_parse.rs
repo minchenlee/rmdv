@@ -504,6 +504,44 @@ impl Walk<'_, '_> {
         self.push(range, at, Kind::Opaque, Syntax::default());
     }
 
+    /// For indented code starting on the same line as a list item's marker,
+    /// CommonMark gives the marker at most one space of padding and keeps the
+    /// remaining indentation (including the 4-space code prefix) inside the code.
+    fn indented_code_prefix_end(&self, range: &Range<usize>) -> usize {
+        let Some(Open {
+            c: Container::Item { key },
+            start,
+        }) = self.stack.last()
+        else {
+            return range.start;
+        };
+        if self.item_cont.contains_key(key) {
+            return range.start;
+        }
+        let line_start = self.line_start(range.start);
+        if *start < line_start || *start >= range.start {
+            return range.start;
+        }
+        let s = &self.src[*start..range.start];
+        let trimmed = s.trim_start_matches(' ');
+        let sp = s.len() - trimmed.len();
+        let after = if trimmed.starts_with(['-', '*', '+']) {
+            *start + sp + 1
+        } else {
+            let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')')) {
+                *start + sp + digits + 1
+            } else {
+                return range.start;
+            }
+        };
+        if self.src.as_bytes().get(after) == Some(&b' ') {
+            after + 1
+        } else {
+            after
+        }
+    }
+
     /// A paragraph (or a tight item's text): `events` are its inline
     /// events, `range` its source.
     fn text(&mut self, range: Range<usize>, events: &[Ev<'_>]) {
@@ -594,6 +632,10 @@ impl Walk<'_, '_> {
                     self.stack.pop();
                 }
                 Tag::List(start) => self.list(range.clone(), start.is_some(), inner),
+                Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented) => {
+                    let at = self.indented_code_prefix_end(range);
+                    self.push(range.clone(), at, Kind::Opaque, Syntax::default());
+                }
                 _ => self.opaque(range.clone()),
             }
             i = end + 1;

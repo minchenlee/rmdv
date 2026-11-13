@@ -114,6 +114,10 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// indentation. Prefixes that still fit are kept.
     fn relevel(&self, node: &mut Node, around: &Around<'_>);
 
+    /// Gives `node` a form that a preceding list item will not swallow as a
+    /// continuation block (for example fencing indented code after a list).
+    fn avoid_list_swallow(&self, _prev: &Node, _node: &mut Node) {}
+
     fn input_rules(&self) -> &[InputRule];
 
     /// The start number of the ordered list at depth `d` of `first`'s path

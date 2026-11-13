@@ -633,6 +633,19 @@ impl Document {
             }
             nodes[k] = n;
         }
+        for k in 0..nodes.len() {
+            if !nodes[k].dirty || nodes[k].is_text() {
+                continue;
+            }
+            let prev = nodes[..k]
+                .iter()
+                .rfind(|n| !is_void(n))
+                .or_else(|| self.nodes[..range.start].iter().rfind(|n| !is_void(n)))
+                .cloned();
+            if let Some(prev) = prev {
+                self.format.avoid_list_swallow(&prev, &mut nodes[k]);
+            }
+        }
     }
 
     /// A list is loose when a blank line separates two of its leaves that
@@ -870,6 +883,13 @@ impl Document {
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
             self.reshape(i, &mut new, Some(to));
+            let old = &self.nodes[i];
+            if new.role() == old.role()
+                && new.path == old.path
+                && new.syntax.task == old.syntax.task
+            {
+                return None;
+            }
         }
         let pending = if fired.ended.is_some() || fired.link_ended {
             let mut m = new
