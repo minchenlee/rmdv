@@ -1251,3 +1251,140 @@ fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
         "the menu keeps ⌘B with the flag off"
     );
 }
+
+// ---- M1 trial: gaps beside inline code (2026-11-13) ----
+
+/// Row-local geometry of the code in row `key`: the box, the lead and the
+/// trail gap glyph (x, width), and the row's font size.
+struct CodeGeom {
+    chip: Rectangle,
+    lead: (f32, f32),
+    trail: (f32, f32),
+    em: f32,
+}
+
+fn code_geom(h: &H, key: u64) -> CodeGeom {
+    use crate::edit::text_layout::Deco;
+    let inner = rd(&h.app).view.0.borrow();
+    let i = inner.find(key).expect("row");
+    let shaped = inner.rows[i].shaped.as_ref().expect("shaped");
+    let chips: Vec<Rectangle> = shaped
+        .decos
+        .iter()
+        .filter_map(|d| match d {
+            Deco::Chip(r) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chips.len(), 1, "one box: {chips:?}");
+    let gap = |lead: bool| {
+        let pad = shaped
+            .pads
+            .iter()
+            .find(|p| p.lead == lead)
+            .expect("a gap on each side");
+        let (_, x, w, _) = shaped.pad_glyph(pad).expect("its glyph");
+        (x, w)
+    };
+    CodeGeom {
+        chip: chips[0],
+        lead: gap(true),
+        trail: gap(false),
+        em: inner.style.typ.body_size,
+    }
+}
+
+/// The caret's x in row `key`'s content coordinates.
+fn caret_x(h: &H, key: u64) -> f32 {
+    let c = rd(&h.app).view.caret_rect().expect("a caret");
+    let inner = rd(&h.app).view.0.borrow();
+    c.x - inner.row_x(inner.find(key).expect("row"))
+}
+
+/// "ab `cd` ef": the code is bytes 3..5 of the row.
+const CODE_ROW: &str = "ab `cd` ef\n";
+
+#[test]
+fn rich_app_m1pad_code_has_a_gap_on_each_side() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let _ = h.shot("m1pad-01-reading");
+    let g = code_geom(&h, k);
+    for (name, (_, w)) in [("lead", g.lead), ("trail", g.trail)] {
+        assert!(
+            (w - 0.4 * g.em).abs() < 0.06 * g.em,
+            "{name} gap {w} px, want 0.4 em of {}",
+            g.em
+        );
+    }
+    // The box reaches 0.2 em into each gap; the rest is outside it.
+    let inner = 0.2 * g.em;
+    assert!((g.chip.x - (g.lead.0 + g.lead.1 - inner)).abs() < 0.5, "{:?}", g.chip);
+    let right = g.chip.x + g.chip.width;
+    assert!((right - (g.trail.0 + inner)).abs() < 0.5, "{:?}", g.chip);
+    assert!(g.lead.0 + g.lead.1 - inner - g.lead.0 > 0.15 * g.em);
+}
+
+#[test]
+fn rich_app_m1pad_caret_at_the_code_end_is_outside_the_box() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    caret_at(&h, "ab cd ef", 5);
+    let g = code_geom(&h, k);
+    let right = g.chip.x + g.chip.width;
+    let out = caret_x(&h, k);
+    assert!(!rd(&h.app).view.caret_inside());
+    assert!(
+        out >= right && out + 1.5 <= g.trail.0 + g.trail.1 + 0.01,
+        "outside: caret {out}, box ends {right}, gap ends {}",
+        g.trail.0 + g.trail.1
+    );
+    let _ = h.shot("m1pad-02-end-outside");
+    rd(&h.app).view.set_caret_inside(true);
+    let inside = caret_x(&h, k);
+    assert!(
+        inside >= g.trail.0 - 0.01 && inside + 1.5 <= right,
+        "inside: caret {inside}, code ends {}, box ends {right}",
+        g.trail.0
+    );
+    let _ = h.shot("m1pad-03-end-inside");
+    // The start, the other way round.
+    caret_at(&h, "ab cd ef", 3);
+    let out = caret_x(&h, k);
+    assert!(out + 1.5 <= g.chip.x && out >= g.lead.0 - 0.01, "start outside: {out}");
+    rd(&h.app).view.set_caret_inside(true);
+    let inside = caret_x(&h, k);
+    assert!(
+        inside >= g.chip.x && inside + 1.5 <= g.lead.0 + g.lead.1 + 0.01,
+        "start inside: {inside}"
+    );
+}
+
+#[test]
+fn rich_app_m1pad_a_click_lands_on_the_side_it_hits() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    let em = g.em;
+    let right = g.chip.x + g.chip.width;
+    let gap_end = g.trail.0 + g.trail.1;
+    let cases = [
+        // The trail gap outside the box: after the code, outside.
+        ("trail gap", (right + gap_end) / 2.0, 5, false),
+        // The right half of the last code glyph: inside.
+        ("last glyph", g.trail.0 - 0.15 * em, 5, true),
+        // The box's own padding: inside.
+        ("box padding", g.trail.0 + 0.1 * em, 5, true),
+        // The lead gap outside the box: before the code, outside.
+        ("lead gap", g.lead.0 + 0.05 * em, 3, false),
+        // The left half of the first code glyph: inside.
+        ("first glyph", g.lead.0 + g.lead.1 + 0.15 * em, 3, true),
+    ];
+    for (name, x, byte, inside) in cases {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        h.click_row(k, x);
+        let caret = rd(&h.app).view.caret().expect("a caret");
+        assert_eq!((caret.key, caret.byte), (k, byte), "{name} at x {x}");
+        assert_eq!(rd(&h.app).view.caret_inside(), inside, "{name} at x {x}");
+    }
+}

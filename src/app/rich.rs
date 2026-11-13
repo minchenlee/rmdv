@@ -384,7 +384,11 @@ impl RichDoc {
             }),
             Some(Target::Block(_)) | None => None,
         };
-        self.doc.set_selection(sel);
+        // The same selection keeps the document's side of a code edge,
+        // which setting it again would reset (M1 trial, 2026-11-13).
+        if self.doc.selection() != sel {
+            self.doc.set_selection(sel);
+        }
     }
 }
 
@@ -788,7 +792,10 @@ impl App {
                 }
             }
             (_, Target::Caret(p)) => {
-                rd.doc.set_selection(Some(Selection::caret(pos(*p))));
+                let caret = Some(Selection::caret(pos(*p)));
+                if rd.doc.selection() != caret {
+                    rd.doc.set_selection(caret);
+                }
                 text_edit(rd, &edit, Some(*p))
             }
         };
