@@ -9,7 +9,7 @@
 //! owner to turn into a transaction, after which the owner calls
 //! [`View::splice`] and [`View::set_caret`].
 
-use super::rows::{RowContent, RowKey, RowSpec};
+use super::rows::{Level, RowContent, RowKey, RowSpec};
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
@@ -281,14 +281,52 @@ impl Inner {
         self.index.get(&key).copied()
     }
 
+    /// Effective list marker for `rows[i]` at nesting depth `depth`
+    /// (continuation leaves inherit the marker from the item's first leaf).
+    pub fn level_marker(&self, i: usize, depth: usize) -> Option<super::rows::Marker> {
+        match self.rows[i].spec.levels.get(depth)? {
+            Level::Item { marker: Some(m) } => Some(*m),
+            Level::Item { marker: None } => {
+                for j in (0..i).rev() {
+                    match self.rows[j].spec.levels.get(depth) {
+                        Some(Level::Item { marker: Some(m) }) => return Some(*m),
+                        Some(Level::Item { marker: None }) => continue,
+                        _ => break,
+                    }
+                }
+                None
+            }
+            Level::Quote => None,
+        }
+    }
+
+    /// Horizontal step added by `rows[i].spec.levels[depth]`.
+    pub fn level_indent(&self, i: usize, depth: usize) -> f32 {
+        match self.rows[i].spec.levels.get(depth) {
+            Some(Level::Quote) => text_layout::QUOTE_INDENT,
+            Some(Level::Item { .. }) => self
+                .level_marker(i, depth)
+                .map_or(text_layout::ITEM_INDENT, |m| {
+                    text_layout::marker_indent(m, self.style.typ.body_size)
+                }),
+            None => 0.0,
+        }
+    }
+
+    pub fn row_indent(&self, i: usize) -> f32 {
+        (0..self.rows[i].spec.levels.len())
+            .map(|d| self.level_indent(i, d))
+            .sum()
+    }
+
     /// Content width of row `i`.
     pub fn row_width(&self, i: usize) -> f32 {
         let levels = &self.rows[i].spec.levels;
-        (self.column_w - text_layout::indent(levels) - text_layout::inset_right(levels)).max(40.0)
+        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels)).max(40.0)
     }
 
     pub fn row_x(&self, i: usize) -> f32 {
-        self.column_x + text_layout::indent(&self.rows[i].spec.levels)
+        self.column_x + self.row_indent(i)
     }
 
     fn set_size(&mut self, size: Size) {

@@ -568,7 +568,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         );
                         level_x += text_layout::QUOTE_INDENT;
                     } else {
-                        level_x += text_layout::ITEM_INDENT;
+                        level_x += inner.level_indent(i, depth);
                     }
                 }
                 let RowContent::Text { .. } = &row.spec.content else {
@@ -796,7 +796,8 @@ fn draw_marker(
 ) {
     use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
     use iced::advanced::Renderer as _;
-    let x = at.x - text_layout::ITEM_INDENT;
+    let marker_w = text_layout::marker_col_width(marker, st.typ.body_size);
+    let x = at.x - (marker_w + text_layout::ITEM_MARKER_GAP);
     match marker {
         Marker::Task(checked) => {
             let b = text_layout::TASK_BOX;
@@ -842,7 +843,7 @@ fn draw_marker(
             renderer.fill_text(
                 Text {
                     content: label,
-                    bounds: Size::new(text_layout::ITEM_MARKER_W, line),
+                    bounds: Size::new(marker_w, line),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
                     font: iced::Font::DEFAULT,

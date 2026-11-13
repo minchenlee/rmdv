@@ -1496,14 +1496,20 @@ fn render_list<'a>(
     let mut col = Column::new().spacing(8);
     for (idx, it) in items.iter().enumerate() {
         let line = typ.body_size * typ.line_height;
+        let marker_w: f32;
         let marker: Element<'a, Message> = match (ordered, it.task) {
-            (_, Some(checked)) => task_checkbox(checked, line, pal),
+            (_, Some(checked)) => {
+                marker_w = crate::edit::text_layout::ITEM_MARKER_W;
+                task_checkbox(checked, line, pal)
+            }
             (ordered, None) => {
                 let bullet = if ordered {
                     format!("{}.", start + idx as u64)
                 } else {
                     "•".to_string()
                 };
+                marker_w =
+                    crate::edit::text_layout::marker_col_width_for_label(&bullet, typ.body_size);
                 text(bullet)
                     .color(pal.accent)
                     .size(typ.body_size)
@@ -1515,7 +1521,7 @@ fn render_list<'a>(
         let inner = it.blocks.iter().fold(Column::new().spacing(6), |c, b| {
             c.push(render_block_inner(b, pal, typ, ctx, img))
         });
-        col = col.push(row![container(marker).width(Length::Fixed(28.0)), inner].spacing(6));
+        col = col.push(row![container(marker).width(Length::Fixed(marker_w)), inner].spacing(6));
     }
     col.into()
 }

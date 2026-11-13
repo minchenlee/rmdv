@@ -1491,6 +1491,7 @@ impl App {
                 rd.doc.set_selection(None);
             }
             if !shown {
+                rd.link = None;
                 return;
             }
         }

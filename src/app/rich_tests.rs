@@ -1938,3 +1938,56 @@ fn rich_text_structure_app_outputs_drains_after_many_widget_operations() {
         "outputs() dropped Output after >8 widget operations: {out:?}"
     );
 }
+
+#[test]
+fn rich_text_structure_app_mode_switch_closes_link_field_and_restores_keys() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""));
+    assert!(h.app.key_context().rich_link_open);
+
+    // Even before rich_sync runs, hiding the surface drops rich_link_open.
+    h.app.view_mode = ViewMode::Mindmap;
+    assert!(!h.app.rich_shown());
+    assert!(
+        !h.app.key_context().rich_link_open,
+        "rich_link_open must stay false when the rich surface is not shown"
+    );
+    h.app.view_mode = ViewMode::Rendered;
+    assert!(h.app.rich_shown());
+
+    // Mouse-clicking mode switch into Zen Edit closes the link field and keeps keys working.
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Raw);
+    assert!(!h.app.rich_shown());
+    assert!(!h.app.key_context().rich_link_open);
+    let key_e = key_message(h.app.key_context(), cmd("e", key::Code::KeyE), false);
+    assert!(
+        matches!(key_e, Message::ToggleViewMode),
+        "⌘E in Raw mode must not turn into Noop: {key_e:?}"
+    );
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(h.app.rich_shown());
+    assert_eq!(
+        h.app.rich_link_field(),
+        None,
+        "leaving WYSIWYG view must close the open link field"
+    );
+
+    // Same for switching to Mindmap while the link field is open.
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""));
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    assert!(!h.app.key_context().rich_link_open);
+    let key_m = key_message(h.app.key_context(), cmd("m", key::Code::KeyM), false);
+    assert!(
+        matches!(key_m, Message::ToggleMindmap),
+        "⌘M in Mindmap mode must not turn into Noop: {key_m:?}"
+    );
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert!(h.app.rich_shown());
+    assert_eq!(h.app.rich_link_field(), None);
+}

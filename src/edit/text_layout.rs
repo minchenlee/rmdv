@@ -17,9 +17,11 @@ use std::sync::Arc;
 
 /// Reader constants the surface must match (see `render.rs`).
 pub const BLOCK_GAP: f32 = crate::virt::BLOCK_GAP_PX;
-/// `render_list`: marker column 28 px plus row spacing 6 px.
-pub const ITEM_INDENT: f32 = 34.0;
+/// Spacing between a list item's marker column and its body (`render_list`).
+pub const ITEM_MARKER_GAP: f32 = 6.0;
+/// `render_list`: default marker column 28 px plus row spacing 6 px.
 pub const ITEM_MARKER_W: f32 = 28.0;
+pub const ITEM_INDENT: f32 = ITEM_MARKER_W + ITEM_MARKER_GAP;
 /// `render_list`: spacing between items, and between blocks of one item.
 pub const ITEM_GAP: f32 = 8.0;
 pub const ITEM_INNER_GAP: f32 = 6.0;
@@ -549,6 +551,27 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
         flush_chip(chip, &mut out);
     }
     out
+}
+
+/// Width of a list marker column for `label` at `body_size`: at least
+/// [`ITEM_MARKER_W`] and wide enough so multi-digit numbers or scaled text
+/// clear the item body without wrapping or overlap. Shared with `render.rs`.
+pub fn marker_col_width_for_label(label: &str, body_size: f32) -> f32 {
+    let chars = label.chars().count() as f32;
+    ITEM_MARKER_W.max(0.62 * body_size * chars)
+}
+
+/// Marker column width for `marker` at `body_size`.
+pub fn marker_col_width(marker: Marker, body_size: f32) -> f32 {
+    match marker_label(marker) {
+        Some(label) => marker_col_width_for_label(&label, body_size),
+        None => ITEM_MARKER_W,
+    }
+}
+
+/// Total indent contributed by one list item level (`marker_col_width + 6 px`).
+pub fn marker_indent(marker: Marker, body_size: f32) -> f32 {
+    marker_col_width(marker, body_size) + ITEM_MARKER_GAP
 }
 
 /// The marker of a list item and where it sits, relative to the row's

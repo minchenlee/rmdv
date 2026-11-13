@@ -843,3 +843,94 @@ fn rich_text_structure_app_checked_task_box_matches_reader() {
 fn rich_text_structure_app_large_list_start_number_parity() {
     assert_rich_parity("m2-list-start-2024", "2024. year\n2025. next\n");
 }
+
+#[test]
+fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
+    fn marker_and_text_bounds(rgba: &[u8]) -> (usize, usize, usize) {
+        let w = SHOT.width as usize;
+        let h = SHOT.height as usize;
+        let is_accent = |p: usize| {
+            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
+            r > 130 && r > g.saturating_add(30) && r > b.saturating_add(60)
+        };
+        let is_body = |p: usize| {
+            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
+            r > 140 && g > 140 && b > 140 && r.abs_diff(b) < 25
+        };
+        let mut y_min = usize::MAX;
+        let mut y_max = 0usize;
+        for y in 48..h.saturating_sub(40) {
+            for x in 0..w {
+                if is_accent((y * w + x) * 4) {
+                    y_min = y_min.min(y);
+                    y_max = y_max.max(y);
+                }
+            }
+        }
+        assert!(y_min <= y_max, "no accent marker pixels found");
+        // Focus on the first line band so only the first item's marker + text are measured.
+        let band_end = (y_min + 28).min(y_max + 1);
+        let mut m_left = usize::MAX;
+        let mut m_right = 0usize;
+        for y in y_min..band_end {
+            for x in 0..w {
+                if is_accent((y * w + x) * 4) {
+                    m_left = m_left.min(x);
+                    m_right = m_right.max(x);
+                }
+            }
+        }
+        let mut t_left = usize::MAX;
+        for y in y_min..band_end {
+            for x in m_left..w {
+                if is_body((y * w + x) * 4) {
+                    t_left = t_left.min(x);
+                    break;
+                }
+            }
+        }
+        assert!(t_left < w, "no body text pixels found");
+        (m_left, m_right, t_left)
+    }
+
+    let mut shots = Shots::new();
+    for (name, src, scale, min_marker_w) in [
+        ("m2-wide-marker-2024", "2024. year\n", 1.0_f32, 34_usize),
+        ("m2-wide-marker-100-15x", "100. word\n", 1.5_f32, 40_usize),
+    ] {
+        let mut off = reader_app(src);
+        let mut on = App::rich_for_test(src);
+        for app in [&mut off, &mut on] {
+            if scale != 1.0 {
+                app.font_scale = scale;
+                app.rebuild_typography();
+            }
+            let _ = app.update(Message::WindowResized(iced::window::Id::unique(), SHOT));
+        }
+        let off_px = shots.shot(&off);
+        let on_px = shots.shot(&on);
+        for (mode, px) in [("reader", &off_px), ("surface", &on_px)] {
+            let (m_left, m_right, t_left) = marker_and_text_bounds(px);
+            let m_width = m_right - m_left + 1;
+            assert!(
+                m_width >= min_marker_w,
+                "{name} ({mode}): marker clipped to {m_width}px < {min_marker_w}px (left={m_left}, right={m_right})"
+            );
+            assert!(
+                m_right + 3 <= t_left,
+                "{name} ({mode}): marker right {m_right} overlaps text left {t_left}"
+            );
+        }
+        let d = diff(&off_px, &on_px);
+        let share = d.pixels as f64 / (SHOT.width * SHOT.height) as f64 * 100.0;
+        assert!(
+            share <= PARITY_PIXELS,
+            "{name}: {share:.3}% > {PARITY_PIXELS}%"
+        );
+        assert!(
+            d.ink_rows <= PARITY_INK_ROWS,
+            "{name}: {} ink rows > {PARITY_INK_ROWS}",
+            d.ink_rows
+        );
+    }
+}
