@@ -5,7 +5,7 @@
      完成改成 - [x]；被硬停止卡住在行尾加 ⏸ <票號>。縮排的行算上一項的補充。 -->
 
 - owner：gh-rmdv-orch　parent：gh-alfred-orch　票號：rmdv-wysiwyg
-- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M1（2026-11-13 完成，等使用者試用；報告 `~/Documents/alfred-status/reports/rmdv-wysiwyg/m1-acceptance.md`）。
+- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M3。M1 已驗收（使用者 2026-11-13 試用兩輪，修正合進 970881d）。
 - 決策紀錄：同資料夾的 `decisions.md`
 - 分支：`feat/wysiwyg`（worktree `.codex/worktrees/wysiwyg`）
 - 目標：不需要編輯模式，在閱讀畫面直接編輯，手感接近 Notion 和 Claude Docs。
