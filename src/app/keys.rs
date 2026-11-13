@@ -606,6 +606,29 @@ impl KeyContext {
 }
 
 /// A key while the WYSIWYG surface edits: the app commands that pass.
+/// ⌘\ toggles the sidebar on every surface ⌘B does, and while the
+/// WYSIWYG surface has a caret, where ⌘B is bold (MDV-051 decisions,
+/// 2026-11-13). The key counts by its character, or by its place when the
+/// layout gives a non-Latin one there (Zhuyin gives `、`): iced's
+/// `to_latin` has no Backslash place.
+fn is_sidebar_key(
+    key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> bool {
+    use iced::keyboard::key::{Code, Physical};
+    if !(mods.command() || mods.control()) || mods.shift() || mods.alt() {
+        return false;
+    }
+    match key.to_latin(physical) {
+        Some(c) => c == '\\',
+        None => {
+            matches!(key, iced::keyboard::Key::Character(_))
+                && physical == Physical::Code(Code::Backslash)
+        }
+    }
+}
+
 fn rich_editing_key_message(
     key: &iced::keyboard::Key,
     modified_key: &iced::keyboard::Key,
@@ -619,6 +642,9 @@ fn rich_editing_key_message(
         if let Physical::Code(Code::KeyM) = physical {
             return Message::ToggleFullMindmap;
         }
+    }
+    if is_sidebar_key(key, physical, mods) {
+        return Message::ToggleSidebar;
     }
     if let Some(message) = reader_font_size_shortcut(modified_key, mods) {
         return message;
@@ -765,7 +791,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         return Message::ToggleSettings;
     }
     // The WYSIWYG surface takes its keys itself (typing, Esc, ⌘Z, ⌘B,
-    // ⌘E); only these app commands pass.
+    // ⌘E); only these app commands and ⌘\ pass.
     if rich_editing {
         return rich_editing_key_message(&key, &modified_key, physical, mods);
     }
@@ -773,6 +799,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // few global commands still pass; they change state the page
     // shows, so it stays current.
     if settings_open && !overlay_open {
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
+        }
         if let Key::Character(c) = &key {
             return match c.as_str() {
                 "p" if cmd && mods.shift() => Message::OpenCommandPalette,
@@ -890,6 +919,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         }
         if let Some(message) = history_key_message(&key, physical, mods) {
             return message;
+        }
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
         }
         match c.as_str() {
             "p" if cmd && mods.shift() => return Message::OpenCommandPalette,

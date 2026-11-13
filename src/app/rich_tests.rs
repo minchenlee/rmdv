@@ -1121,3 +1121,133 @@ fn rich_app_reader_window_catches_up_when_the_surface_hides() {
     assert!(!h.app.rich.virt_stale);
     assert_eq!(h.app.virt_window.display.len(), h.app.ast.len());
 }
+
+// ---- M1 trial: the sidebar key (decisions 2026-11-13) ----
+
+/// ⌘ and the key at the Backslash place, giving `c` (`\`, or what another
+/// layout gives there, as `、` in Zhuyin).
+fn cmd_backslash(c: &str) -> Event {
+    cmd(c, key::Code::Backslash)
+}
+
+/// The shortcut the menu bar shows for Toggle Sidebar.
+fn sidebar_menu_shortcut(app: &App) -> Option<crate::native_menu::Shortcut> {
+    use crate::native_menu::Entry;
+    fn walk(entries: &[Entry]) -> Option<Option<crate::native_menu::Shortcut>> {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Item {
+                title, shortcut, ..
+            } if title == "Toggle Sidebar" => Some(*shortcut),
+            Entry::Submenu(menu) => walk(&menu.entries),
+            _ => None,
+        })
+    }
+    app.menu_bar()
+        .iter()
+        .find_map(|menu| walk(&menu.entries))
+        .expect("a Toggle Sidebar item")
+}
+
+#[test]
+fn rich_app_m1keys_cmd_backslash_toggles_the_sidebar_while_editing() {
+    let mut h = H::new("# Title\n\nSome text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    let caret = rd(&h.app).view.caret().expect("a caret");
+    let open = h.app.sidebar_open;
+    for c in ["\\", "、"] {
+        let before = h.app.sidebar_open;
+        h.key(cmd_backslash(c));
+        assert_ne!(h.app.sidebar_open, before, "⌘{c} toggles the sidebar");
+        assert!(h.app.rich_editing(), "⌘{c}: still editing");
+        assert_eq!(rd(&h.app).view.caret(), Some(caret), "⌘{c}: caret kept");
+    }
+    assert_eq!(h.app.sidebar_open, open);
+    assert_eq!(ast_text(&h.app), "Title\n\nSome text.", "nothing typed");
+    assert_eq!(
+        sidebar_menu_shortcut(&h.app),
+        Some(crate::native_menu::Shortcut::cmd('\\')),
+        "the menu shows ⌘\\ with the flag on"
+    );
+    assert!(
+        matches!(
+            h.app
+                .menu_message(super::menu_bar::MenuCommand::ToggleSidebar),
+            Some(Message::ToggleSidebar)
+        ),
+        "the menu item works while editing"
+    );
+}
+
+#[test]
+fn rich_app_m1keys_cmd_b_is_bold_while_editing() {
+    let mut h = H::new("# Title\n\nSome text.\n");
+    let k = row_with(&h.app, "Some text");
+    h.click_row(k, 2.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: k, byte: 0 }, TextPos { key: k, byte: 4 });
+    let open = h.app.sidebar_open;
+    let msgs = h.key(cmd("b", key::Code::KeyB));
+    assert!(
+        !msgs.iter().any(|m| matches!(m, Message::ToggleSidebar)),
+        "{msgs:?}"
+    );
+    assert_eq!(h.app.sidebar_open, open);
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            Message::Rich(Action::Edit(crate::edit::Edit::ToggleMark(
+                crate::edit::Mark::Bold
+            )))
+        )),
+        "⌘B is bold: {msgs:?}"
+    );
+}
+
+#[test]
+fn rich_app_m1keys_cmd_b_toggles_the_sidebar_while_reading() {
+    let mut h = H::new("# Title\n\nSome text.\n");
+    assert!(h.app.rich_reading());
+    let open = h.app.sidebar_open;
+    h.key(cmd("b", key::Code::KeyB));
+    assert_ne!(h.app.sidebar_open, open, "⌘B toggles the sidebar");
+    h.key(cmd_backslash("\\"));
+    assert_eq!(h.app.sidebar_open, open, "⌘\\ too");
+}
+
+#[test]
+fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
+    let mut app = App::default();
+    assert!(!app.rich.enabled);
+    let _ = app.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off.md"),
+        "# A\n\nText.\n".to_string(),
+    ))));
+    let open = app.sidebar_open;
+    let key = |app: &App, ev: Event| key_message(app.key_context(), ev, false);
+    let m = key(&app, cmd("b", key::Code::KeyB));
+    assert!(matches!(m, Message::ToggleSidebar), "⌘B: {m:?}");
+    for c in ["\\", "、"] {
+        let m = key(&app, cmd_backslash(c));
+        assert!(matches!(m, Message::ToggleSidebar), "⌘{c}: {m:?}");
+    }
+    let _ = app.update(key(&app, cmd_backslash("\\")));
+    assert_ne!(app.sidebar_open, open);
+    // Zen: ⌘B and ⌘\ both still toggle the sidebar.
+    let _ = app.update(Message::ToggleViewMode);
+    assert!(app.editor.is_some());
+    assert!(matches!(
+        key(&app, cmd("b", key::Code::KeyB)),
+        Message::ToggleSidebar
+    ));
+    assert!(matches!(
+        key(&app, cmd_backslash("\\")),
+        Message::ToggleSidebar
+    ));
+    assert_eq!(
+        sidebar_menu_shortcut(&app),
+        Some(crate::native_menu::Shortcut::cmd('b')),
+        "the menu keeps ⌘B with the flag off"
+    );
+}
