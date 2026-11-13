@@ -74,3 +74,5 @@
 | 2026-11-13 | M2：input rules | `1. `（只接受 `.`）、`[] `、`[ ] `、`> `；`[] ` 在沒方框的項目開頭也觸發，所以 `- [ ] ` 會先變 bullet 再加方框 | spec 6.4 只列 `1. ` | 加 `1) ` |
 | 2026-11-13 | M2：兩個會被讀成一個的相鄰有序清單 | 和 F3 一樣換 delimiter（`.`↔`)`） | 保留模型結構 | 合併 |
 | 2026-11-13 | M2：⌘K | `insert_link(text, url)` 一個交易；有選取時等於 `set_link`；caret 在連結裡時 `set_link` 改 URL，空 URL 拿掉連結 | lead 要求 | — |
+| 2026-11-13 | M2：交叉 span 與字中邊緣相接（`rmdv-wysiwyg-m2-flank`） | 重開的 span 換另一個強調字元（`*`↔`_`），`fix_flanking` 補 `_` 在字中的規則，並拿掉 `tests.rs`／`gate_tests.rs` 的 `flanking_limited` 跳過（取代第 37、50 行） | 重開的部分讀回來 `delim` 會不同，但 `same_style` 一樣、下次寫出結果也一樣，所以穩定；隨機檢查與 gate 2 全過不再需要跳過 | 改用 entity 或恢復 `flanking_limited` 跳過 |
+| 2026-11-13 | M2：含 `Opaque` 的項目 `indent`／`outdent` | `Format::relevel` 也重寫 `Opaque.raw` 的容器前綴（依舊→新 `levels` 逐行剝除與補上），`relabel` 同步改 `Opaque.raw`，拿掉 `indent`/`outdent` 的 `!is_text()` 拒絶（取代第 71 行的暫緩） | 程式碼區塊、表格等在清單項目內就能跟著縮排／退排並維持 round trip | 在 `indent`／`outdent` 加回 `!n.is_text()` 檢查並還原 `relevel` |
