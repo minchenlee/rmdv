@@ -565,6 +565,32 @@ impl Document {
                 self.fix_pair(&mut nodes[k], &b);
             }
         }
+        let end = range.end.min(self.nodes.len());
+        if let Some(rel) = self.nodes[end..].iter().position(|n| !is_void(n)) {
+            let ni = end + rel;
+            if !self.nodes[ni].is_text() {
+                let prev = nodes
+                    .iter()
+                    .rfind(|n| !is_void(n))
+                    .or_else(|| self.nodes[..start].iter().rfind(|n| !is_void(n)));
+                if let Some(prev) = prev {
+                    let mut cand = self.nodes[ni].clone();
+                    let before_raw = cand.raw.clone();
+                    self.format.avoid_list_swallow(prev, &mut cand);
+                    if cand.raw != before_raw {
+                        cand.dirty = true;
+                        for mut v in self.nodes[end..ni].iter().cloned() {
+                            if self.format.blank_gap(&v.gap) {
+                                v.gap.clear();
+                            }
+                            nodes.push(v);
+                        }
+                        nodes.push(cand);
+                        range.end = ni + 1;
+                    }
+                }
+            }
+        }
         let mut range = start..range.end;
         self.retighten(&mut nodes, &mut range);
         self.split_lists(&mut nodes, &mut range);

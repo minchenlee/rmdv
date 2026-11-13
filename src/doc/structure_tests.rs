@@ -1078,12 +1078,12 @@ fn rich_text_structure_doc_outdent_indented_code_item() {
     d.undo().unwrap();
     assert_eq!(d.markdown(), src);
 
-    // Multi-line indented code inside an item keeps all lines as code when outdented.
-    let mut d = doc("- a\n-     line 1\n      line 2\n");
+    // Multi-line indented code inside an item keeps all lines (including whitespace-only ones) when outdented.
+    let mut d = doc("- a\n-     line 1\n        \n      line 2\n");
     let id = d.nodes()[1].id();
     caret(&mut d, id, 0);
     d.outdent().unwrap();
-    assert_eq!(d.markdown(), "- a\n\n```\nline 1\nline 2\n```\n");
+    assert_eq!(d.markdown(), "- a\n\n```\nline 1\n  \nline 2\n```\n");
     assert_reparses(&d, "outdent item with multiline indented code");
 
     // Standalone indented code item keeps indented form on outdent.
@@ -1093,4 +1093,41 @@ fn rich_text_structure_doc_outdent_indented_code_item() {
     d.outdent().unwrap();
     assert_eq!(d.markdown(), "    code\n");
     assert_reparses(&d, "outdent standalone indented code item");
+}
+
+#[test]
+fn rich_text_structure_doc_untouched_indented_code_after_edited_list() {
+    // 1) Turning a paragraph into a list item right before untouched indented code.
+    let mut d = doc("b\n\n    code\n");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "- ");
+    assert_eq!(d.markdown(), "- b\n\n```\ncode\n```\n");
+    assert_reparses(&d, "paragraph becomes bullet before indented code");
+    assert!(!doc(&d.markdown()).nodes()[1].is_text());
+
+    // 2) Merging a paragraph into the preceding item right before untouched indented code.
+    let mut d = doc("- a\n\npara\n\n    code\n");
+    at(&mut d, 1, 0);
+    d.join_backward().unwrap();
+    assert_eq!(d.markdown(), "- apara\n\n```\ncode\n```\n");
+    assert_reparses(&d, "paragraph merged into item before indented code");
+
+    // 3) Deleting the paragraph between a list item and untouched indented code.
+    let mut d = doc("- a\n\nmid\n\n    code\n");
+    let mid = d.nodes()[1].id();
+    select(&mut d, (mid, 0), (mid, 3));
+    d.delete(None).unwrap();
+    assert_eq!(d.markdown(), "- a\n\n```\ncode\n```\n");
+    assert_reparses(&d, "deleted middle paragraph before indented code");
+}
+
+#[test]
+fn rich_text_structure_doc_block_rule_noop_keeps_text() {
+    // When a block input rule would not change the node's block shape, keep the
+    // literal characters instead of eating the trigger (matches BlockChange::Task).
+    let mut d = doc("# Heading\n");
+    at(&mut d, 0, 0);
+    type_str(&mut d, "# ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "# Heading");
 }

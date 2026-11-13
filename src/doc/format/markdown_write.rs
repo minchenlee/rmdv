@@ -496,13 +496,10 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
     }
     let mut code_lines = Vec::with_capacity(stripped.len());
     for l in &stripped {
-        if l.trim().is_empty() {
-            code_lines.push(String::new());
-        } else if leading_ws_cols(l) >= 4 {
-            code_lines.push(strip_cols(l, 4).into_owned());
-        } else {
+        if !l.trim().is_empty() && leading_ws_cols(l) < 4 {
             return;
         }
+        code_lines.push(strip_cols(l, 4).into_owned());
     }
     let mut max_ticks = 2usize;
     for l in &code_lines {
