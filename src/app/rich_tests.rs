@@ -1465,3 +1465,106 @@ fn rich_app_m1pad_typing_follows_the_side() {
     h.app.rich_settle_now();
     assert_eq!(h.app.source, "ab `cdX` ef\n");
 }
+
+/// A screenshot of `app` at [`SIZE`].
+fn shot_of(app: &App, name: &str) -> Vec<u8> {
+    use iced::advanced::renderer::Headless;
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(app.view(), SIZE, Cache::default(), &mut renderer);
+    ui.draw(
+        &mut renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style {
+            text_color: app.palette.fg,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let px = renderer.screenshot(
+        Size::new(SIZE.width as u32, SIZE.height as u32),
+        1.0,
+        app.palette.bg,
+    );
+    save(name, &px);
+    px
+}
+
+/// In a shot of one line with one code span: the space between the box
+/// and the ink before it, and between the box and the ink after it, in px.
+fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
+    let w = SIZE.width as usize;
+    let bg = app.palette.bg.into_rgba8();
+    let chip = {
+        let c = app.palette.chip();
+        let blend = |b: u8, f: f32| (b as f32 * (1.0 - c.a) + f * 255.0 * c.a).round() as i32;
+        [blend(bg[0], c.r), blend(bg[1], c.g), blend(bg[2], c.b)]
+    };
+    let at = |x: usize, y: usize| &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+    let is_chip = |x: usize, y: usize| {
+        let p = at(x, y);
+        (0..3).all(|c| (p[c] as i32 - chip[c]).abs() <= 3)
+            && (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() >= 4)
+    };
+    let is_ink = |x: usize, y: usize| {
+        let p = at(x, y);
+        (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() > 64)
+    };
+    // The box: runs of at least 3 box-coloured pixels, below the toolbar.
+    let (mut left, mut right, mut rows) = (usize::MAX, 0, Vec::new());
+    for y in 40..SIZE.height as usize - 40 {
+        let mut run = 0;
+        let mut hit = false;
+        for x in 200..w - 24 {
+            if is_chip(x, y) {
+                run += 1;
+                if run >= 3 {
+                    left = left.min(x + 1 - run);
+                    right = right.max(x);
+                    hit = true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        if hit {
+            rows.push(y);
+        }
+    }
+    assert!(!rows.is_empty(), "no code box in the shot");
+    let ink_before = rows
+        .iter()
+        .flat_map(|&y| (200..left).filter(move |&x| is_ink(x, y)))
+        .max()
+        .expect("ink before the box");
+    let ink_after = rows
+        .iter()
+        .flat_map(|&y| (right + 1..w - 24).filter(move |&x| is_ink(x, y)))
+        .min()
+        .expect("ink after the box");
+    (
+        (left - ink_before - 1) as f32,
+        (ink_after - right - 1) as f32,
+    )
+}
+
+#[test]
+fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
+    // No spaces: any room between the box and the letters is the gap.
+    let src = "ab`cd`ef\n";
+    let mut off = App::default();
+    assert!(!off.rich.enabled);
+    let _ = off.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off.md"),
+        src.to_string(),
+    ))));
+    let on = App::rich_for_test(src);
+    assert!(on.rich_shown());
+    for (name, app) in [("off", &off), ("on", &on)] {
+        let px = shot_of(app, &format!("m1pad-05-reader-{name}"));
+        let em = app.typography.body_size;
+        let (before, after) = box_gaps(app, &px);
+        assert!(
+            before >= 0.15 * em && after >= 0.15 * em,
+            "flag {name}: {before} px before the box, {after} px after it (em {em})"
+        );
+    }
+}

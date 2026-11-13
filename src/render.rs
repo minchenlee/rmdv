@@ -1080,7 +1080,27 @@ fn push_span<'a>(
 ) {
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
-        Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
+        Inline::Code(t) => {
+            // Gaps beside inline code, the same as the edit surface
+            // (`edit::text_layout`): a figure space on each side, and the
+            // box reaches CODE_INNER_EM into each gap. This applies with
+            // the WYSIWYG flag off too (decision 2026-11-13).
+            use crate::edit::text_layout::{CODE_GAP_EM, CODE_INNER_EM, PAD_SIZE_PER_EM, PAD_STR};
+            let gap = || {
+                span(PAD_STR)
+                    .font(iced::Font::with_name("Inter"))
+                    .size(size * CODE_GAP_EM * PAD_SIZE_PER_EM)
+            };
+            out.push(gap());
+            let start = out.len();
+            push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx);
+            let end = out.len();
+            if end > start {
+                out[start].padding.left = size * CODE_INNER_EM;
+                out[end - 1].padding.right = size * CODE_INNER_EM;
+            }
+            out.push(gap());
+        }
         Inline::Emph(c) => {
             for x in c {
                 let mut child = st.clone();

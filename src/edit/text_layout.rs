@@ -187,6 +187,8 @@ pub struct Pad {
 
 /// The gap character: a figure space does not break a line.
 pub const PAD_CHAR: char = '\u{2007}';
+/// [`PAD_CHAR`] as a string, for the reader's spans.
+pub const PAD_STR: &str = "\u{2007}";
 const PAD_LEN: usize = PAD_CHAR.len_utf8();
 /// The width of a gap, in em of the row's font size: the box's inner
 /// padding ([`CODE_INNER_EM`]) plus as much again outside the box.
@@ -195,7 +197,7 @@ pub const CODE_GAP_EM: f32 = 0.4;
 pub const CODE_INNER_EM: f32 = 0.2;
 /// Font size of the gap glyph per em of gap: the figure space is a digit
 /// wide in Inter (see `pad_width_is_the_gap`).
-const PAD_SIZE_PER_EM: f32 = 1.0 / 0.592;
+pub const PAD_SIZE_PER_EM: f32 = 1.0 / 0.592;
 
 impl Shaped {
     /// The row byte of shown byte `shown`.
