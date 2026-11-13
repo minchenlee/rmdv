@@ -36,4 +36,8 @@ impl Format for Markdown {
     fn input_rules(&self) -> &[InputRule] {
         super::markdown_write::INPUT_RULES
     }
+
+    fn list_start(&self, first: &Node, d: usize) -> Option<u64> {
+        super::markdown_write::list_start(first, d)
+    }
 }

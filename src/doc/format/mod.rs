@@ -23,6 +23,12 @@ pub struct Parsed {
 pub enum BlockChange {
     Heading(u8),
     Bullet,
+    /// An ordered list item.
+    Ordered,
+    /// A task item (unchecked), in a bullet list.
+    Task,
+    /// A paragraph in a block quote (one more level).
+    Quote,
 }
 
 /// Typed syntax that turns into structure (spec 6.4). Triggers are ASCII;
@@ -74,4 +80,9 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     fn relabel(&self, item: &mut Node, avoid: &[&Node]);
 
     fn input_rules(&self) -> &[InputRule];
+
+    /// The start number of the ordered list at depth `d` of `first`'s path
+    /// (`path[d]` is an item of it), read from how `first`, the first leaf
+    /// of the list, was written. `None`: not written, use 1.
+    fn list_start(&self, first: &Node, d: usize) -> Option<u64>;
 }

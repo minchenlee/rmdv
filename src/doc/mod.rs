@@ -22,6 +22,8 @@ mod tests;
 pub use document::{Dir, Document};
 pub use format::{BlockChange, Format, InputRule, Markdown, Parsed};
 pub use history::History;
-pub use model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
-pub use rich::{Delim, MarkKind, Marks, Rich};
+pub use model::{
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox,
+};
+pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 pub use transaction::{Change, EditKind, Transaction};
