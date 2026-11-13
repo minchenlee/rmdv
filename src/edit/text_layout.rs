@@ -118,9 +118,17 @@ fn quote_depth(levels: &[Level]) -> usize {
 
 /// Space between the bottom of `prev` and the top of `row`.
 pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32 {
+    let (base, heading) = gap_above_parts(prev, row, typ);
+    base + heading
+}
+
+/// Splits `gap_above` into `(outer_gap, heading_space_above)` so `View::layout_pass`
+/// can associate `heading_space_above` with `row.height` in `f32`, matching how
+/// Iced's `Container` + `Column` accumulate vertical positions.
+pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return quote_depth(&row.levels) as f32 * QUOTE_PAD_Y;
+        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y, 0.0);
     };
     // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
     let common = prev
@@ -135,8 +143,11 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
     let base = match row.lead {
         Lead::Block => BLOCK_GAP,
         Lead::Item => ITEM_GAP,
-        Lead::Inner => match row.levels.last() {
-            Some(Level::Quote) => QUOTE_GAP,
+        Lead::Quote => QUOTE_GAP,
+        Lead::Inner => match prev.levels.last() {
+            // Standalone edit tests represent multi-paragraph blockquotes with
+            // `Lead::Inner` between paragraphs at identical quote nesting.
+            Some(Level::Quote) if prev.levels == row.levels => QUOTE_GAP,
             _ => ITEM_INNER_GAP,
         },
     };
@@ -144,7 +155,7 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
         (Lead::Block, Some(TextRole::Heading(level))) => typ.heading_space_above(level),
         _ => 0.0,
     };
-    base + pad + heading
+    (base + pad, heading)
 }
 
 /// A decoration of a shaped span, in row-local coordinates.

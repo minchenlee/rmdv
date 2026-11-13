@@ -769,3 +769,72 @@ fn rich_text_structure_app_reader_draws_the_list_start() {
     assert!(d.pixels > 0, "the reader drew 1. and 2. for a list from 3");
     assert!(d.rows <= 48, "only the labels differ: {} rows", d.rows);
 }
+
+fn assert_rich_parity(name: &str, src: &str) {
+    let mut h = Shots::new();
+    let d = parity(&mut h, name, src);
+    let share = d.pixels as f64 / (SHOT.width * SHOT.height) as f64 * 100.0;
+    assert!(
+        share <= PARITY_PIXELS,
+        "{name}: {share:.3}% > {PARITY_PIXELS}%"
+    );
+    assert!(
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{name}: {} ink rows > {PARITY_INK_ROWS} (first diff y={:?})",
+        d.ink_rows,
+        d.first,
+    );
+}
+
+#[test]
+fn rich_text_structure_app_nested_list_and_quote_gaps_match_reader() {
+    use crate::edit::rows::Lead;
+    let src =
+        "- one\n  - nested\n    - deeper\n- back\n\n> A quote.\n>\n> - quoted item\n> - another\n";
+    assert_rich_parity("m2-reg-nested-quote", src);
+    let on = App::rich_for_test(src);
+    let view = &rd(&on).view;
+    let leads: Vec<Lead> = (0..view.row_count())
+        .map(|i| view.spec(i).unwrap().lead)
+        .collect();
+    assert_eq!(
+        leads,
+        vec![
+            Lead::Block, // one
+            Lead::Inner, // nested (inner to one's Item, not sibling Item)
+            Lead::Inner, // deeper (inner to nested's Item)
+            Lead::Item,  // back (sibling in outer List)
+            Lead::Block, // A quote.
+            Lead::Quote, // quoted item (child of Quote)
+            Lead::Item,  // another (sibling in quoted List)
+        ]
+    );
+}
+
+#[test]
+fn rich_text_structure_app_opaque_embed_in_container_unwraps_parent() {
+    let code_in_item = "- item with code\n\n  ```rust\n  let x = 1;\n  ```\n\nAfter.\n";
+    assert_rich_parity("m2-reg-code-in-item", code_in_item);
+    let autolink_in_quote = "> Title\n> <https://example.com>\n\nAfter.\n";
+    assert_rich_parity("m2-reg-autolink-in-quote", autolink_in_quote);
+}
+
+#[test]
+fn rich_text_structure_app_checked_task_box_matches_reader() {
+    let mut h = Shots::new();
+    let d = parity(&mut h, "m2-reg-checked-task", "- [x] done\n- [ ] todo\n");
+    assert!(
+        d.pixels <= 16,
+        "m2-reg-checked-task: {} differing pixels > 16 (ink_rows={}, first y={:?})",
+        d.pixels,
+        d.ink_rows,
+        d.first,
+    );
+    assert!(
+        d.ink_rows <= 4,
+        "m2-reg-checked-task: {} ink rows > 4 (pixels={}, first y={:?})",
+        d.ink_rows,
+        d.pixels,
+        d.first,
+    );
+}

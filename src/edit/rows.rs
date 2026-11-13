@@ -56,7 +56,10 @@ pub enum Lead {
     Block,
     /// First leaf of a list item that is not the first item of its block.
     Item,
-    /// Any other leaf inside a container.
+    /// Block after the first directly inside the same blockquote.
+    Quote,
+    /// Any other leaf inside a container (e.g. second block of a list item,
+    /// including a nested list's first item).
     Inner,
 }
 

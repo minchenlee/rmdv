@@ -332,12 +332,13 @@ impl Inner {
     pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
         let mut y = self.padding.top;
         for i in 0..self.rows.len() {
-            let gap = text_layout::gap_above(
+            let (gap_base, heading_space) = text_layout::gap_above_parts(
                 i.checked_sub(1).map(|p| &self.rows[p].spec),
                 &self.rows[i].spec,
                 &self.style.typ,
             );
-            y += gap;
+            y += gap_base;
+            let row_top = y + heading_space;
             if self.rows[i].height == 0.0 {
                 self.rows[i].height = estimate(&self.rows[i].spec, self.row_width(i), &self.style);
             }
@@ -345,18 +346,18 @@ impl Inner {
             let band = self.view_range();
             if self.rows[i].shaped.is_none()
                 && self.rows[i].spec.is_text()
-                && y < band.end
-                && y + before > band.start
+                && row_top < band.end
+                && row_top + before > band.start
             {
                 self.shape(fs, i);
-                if y + before <= self.scroll {
+                if row_top + before <= self.scroll {
                     self.scroll += self.rows[i].height - before;
                 }
             }
             let row = &mut self.rows[i];
-            row.gap = gap;
-            row.top = y;
-            y += row.height;
+            row.gap = gap_base + heading_space;
+            row.top = row_top;
+            y += heading_space + row.height;
         }
         self.total = y + self.padding.bottom;
         self.clamp_scroll();

@@ -84,6 +84,133 @@ struct Group {
     entries: usize,
 }
 
+#[derive(Clone)]
+enum EmbedAst {
+    Top(usize, usize),
+    Inner(usize, Vec<(BlockId, Block)>),
+}
+
+fn is_container_block(block: &Block) -> bool {
+    matches!(block, Block::Blockquote(_) | Block::List { .. })
+}
+
+/// Extracts the unwrapped leaf `Block` slice for `nodes[target]` inside an
+/// outer container block (`Block::Blockquote` or `Block::List`).
+fn inner_blocks_at(
+    nodes: &[doc::Node],
+    target: usize,
+    blocks: &[Block],
+    top_id: BlockId,
+    depth: usize,
+) -> Vec<(BlockId, Block)> {
+    let mut ni = 0;
+    let mut bi = 0;
+    while ni < nodes.len() {
+        if nodes[ni].path().len() > depth {
+            let key = nodes[ni].path()[depth].key();
+            let mut end = ni + 1;
+            while end < nodes.len() && nodes[end].path().get(depth).map(Container::key) == Some(key)
+            {
+                end += 1;
+            }
+            let contains = (ni..end).contains(&target);
+            match &nodes[ni].path()[depth] {
+                Container::Quote { .. } => {
+                    while let Some(b) = blocks.get(bi) {
+                        if let Block::Blockquote(inner) = b {
+                            if contains {
+                                return inner_blocks_at(
+                                    &nodes[ni..end],
+                                    target - ni,
+                                    inner,
+                                    top_id,
+                                    depth + 1,
+                                );
+                            }
+                            bi += 1;
+                            break;
+                        }
+                        bi += 1;
+                    }
+                }
+                Container::List { .. } => {
+                    while let Some(b) = blocks.get(bi) {
+                        if let Block::List { items, .. } = b {
+                            if contains {
+                                let mut s = ni;
+                                let mut item_idx = 0;
+                                while s < end {
+                                    let ikey = nodes[s].path().get(depth + 1).map(Container::key);
+                                    let mut e = s + 1;
+                                    while e < end
+                                        && nodes[e].path().get(depth + 1).map(Container::key)
+                                            == ikey
+                                    {
+                                        e += 1;
+                                    }
+                                    if (s..e).contains(&target) {
+                                        let item_blocks = items
+                                            .get(item_idx)
+                                            .map(|it| it.blocks.as_slice())
+                                            .unwrap_or(&[]);
+                                        return inner_blocks_at(
+                                            &nodes[s..e],
+                                            target - s,
+                                            item_blocks,
+                                            top_id,
+                                            depth + 2,
+                                        );
+                                    }
+                                    item_idx += 1;
+                                    s = e;
+                                }
+                            }
+                            bi += 1;
+                            break;
+                        }
+                        bi += 1;
+                    }
+                }
+                Container::Item { .. } => {}
+            }
+            ni = end;
+        } else {
+            let mut end = ni + 1;
+            while end < nodes.len() && nodes[end].path().len() == depth {
+                end += 1;
+            }
+            let blk_end = blocks[bi..]
+                .iter()
+                .position(is_container_block)
+                .map_or(blocks.len(), |p| bi + p);
+            if (ni..end).contains(&target) {
+                let leaf_nodes = &nodes[ni..end];
+                let leaf_blocks = &blocks[bi..blk_end];
+                if leaf_nodes.len() == 1 && leaf_blocks.len() > 1 {
+                    return leaf_blocks.iter().map(|b| (top_id, b.clone())).collect();
+                }
+                let local = target - ni;
+                let mut skips_left = leaf_nodes.len().saturating_sub(leaf_blocks.len());
+                let mut skipped_before = 0usize;
+                for n in &leaf_nodes[..local] {
+                    if skips_left > 0 && n.is_text() && n.raw().trim().is_empty() {
+                        skips_left -= 1;
+                        skipped_before += 1;
+                    }
+                }
+                let b_idx = local - skipped_before;
+                return leaf_blocks
+                    .get(b_idx)
+                    .map(|b| vec![(top_id, b.clone())])
+                    .unwrap_or_default();
+            }
+            bi = blk_end;
+            ni = end;
+        }
+    }
+    Vec::new()
+}
+
 pub(crate) struct RichDoc {
     pub path: PathBuf,
     pub doc: Document,
@@ -94,8 +221,8 @@ pub(crate) struct RichDoc {
     groups: Vec<Group>,
     /// Per `ast` entry: its byte offset from the start of its block.
     rel: Vec<usize>,
-    /// Embedded row key → its `ast` entries (start, count).
-    embeds: HashMap<RowKey, (usize, usize)>,
+    /// Embedded row key → its `ast` entry (or unwrapped inner slice).
+    embeds: HashMap<RowKey, EmbedAst>,
     /// Bumped per edit; a settle of an older edit does nothing.
     generation: u64,
     /// The derived views lag the document.
@@ -201,13 +328,6 @@ fn row_marker(m: doc::ItemMarker) -> Marker {
     }
 }
 
-fn item_key(n: &doc::Node) -> Option<u64> {
-    n.path().iter().rev().find_map(|c| match c {
-        Container::Item { key } => Some(*key),
-        _ => None,
-    })
-}
-
 impl RichDoc {
     fn key_of(&self, i: usize) -> RowKey {
         self.doc.nodes()[i].id().get()
@@ -236,13 +356,32 @@ impl RichDoc {
         None
     }
 
-    fn rebuild_embeds(&mut self) {
+    fn rebuild_embeds(&mut self, ast: &[(BlockId, Block)]) {
         self.embeds.clear();
+        let nodes = self.doc.nodes();
         let mut at = 0;
         for g in &self.groups {
-            let n = &self.doc.nodes()[g.start];
-            if !n.is_text() {
-                self.embeds.insert(n.id().get(), (at, g.entries));
+            let group_nodes = &nodes[g.start..g.start + g.nodes];
+            let group_ast = &ast[at..at + g.entries];
+            for (local, n) in group_nodes.iter().enumerate() {
+                if n.is_text() {
+                    continue;
+                }
+                let entry = if n.path().is_empty() {
+                    EmbedAst::Top(at, g.entries)
+                } else if let Some(&(top_id, ref root_block)) = group_ast.first() {
+                    let unwrapped = inner_blocks_at(
+                        group_nodes,
+                        local,
+                        std::slice::from_ref(root_block),
+                        top_id,
+                        0,
+                    );
+                    EmbedAst::Inner(at, unwrapped)
+                } else {
+                    EmbedAst::Top(at, g.entries)
+                };
+                self.embeds.insert(n.id().get(), entry);
             }
             at += g.entries;
         }
@@ -315,16 +454,18 @@ impl RichDoc {
         let n = &nodes[i];
         let key = n.id().get();
         let prev = i.checked_sub(1).map(|k| &nodes[k]);
-        let outer = |x: &doc::Node| x.path().first().map(Container::key);
-        let first_of_block = n.path().is_empty() || prev.is_none_or(|p| outer(p) != outer(n));
-        let first_of_item =
-            item_key(n).is_some() && prev.is_none_or(|p| item_key(p) != item_key(n));
-        let lead = if first_of_block {
-            Lead::Block
-        } else if first_of_item {
-            Lead::Item
-        } else {
-            Lead::Inner
+        let shared = prev.map_or(0, |p| {
+            p.path()
+                .iter()
+                .zip(n.path())
+                .take_while(|(a, b)| a.key() == b.key())
+                .count()
+        });
+        let lead = match shared.checked_sub(1).map(|idx| &n.path()[idx]) {
+            None => Lead::Block,
+            Some(Container::List { .. }) => Lead::Item,
+            Some(Container::Quote { .. }) => Lead::Quote,
+            Some(Container::Item { .. }) => Lead::Inner,
         };
         let levels = self.levels_of(i);
         let content = match n.kind() {
@@ -342,7 +483,12 @@ impl RichDoc {
             },
             Kind::Opaque => {
                 let plain = match self.embeds.get(&key) {
-                    Some(&(s, c)) if c > 0 => crate::plain_text::document(&ast[s..s + c]),
+                    Some(EmbedAst::Top(s, c)) if *c > 0 => {
+                        crate::plain_text::document(&ast[*s..*s + *c])
+                    }
+                    Some(EmbedAst::Inner(_, blocks)) if !blocks.is_empty() => {
+                        crate::plain_text::document(blocks)
+                    }
                     _ => n.raw().trim_end().to_string(),
                 };
                 RowContent::Embed {
@@ -598,7 +744,7 @@ impl App {
             })
             .collect();
         rd.rel = rel;
-        rd.rebuild_embeds();
+        rd.rebuild_embeds(&self.ast);
         rd.unsettled = false;
         // Lines and outline from absolute offsets: right with frontmatter.
         let table = crate::ipc::lines::build_byte_to_line(&self.source);
@@ -637,17 +783,22 @@ impl App {
         let mut surface = edit::Surface::new(&rd.view, Message::Rich)
             .scroll_bar_at_rest_hidden(recently_scrolled);
         for key in rd.view.band() {
-            let Some(&(start, count)) = rd.embeds.get(&key) else {
+            let Some(embed) = rd.embeds.get(&key) else {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let slice = &self.ast[start..start + count];
+            let (slice, top_range) = match embed {
+                EmbedAst::Top(start, count) => {
+                    (&self.ast[*start..*start + *count], *start..*start + *count)
+                }
+                EmbedAst::Inner(top_idx, blocks) => (blocks.as_slice(), *top_idx..*top_idx + 1),
+            };
             let local = Highlight {
                 query: hl.query.clone(),
                 current_block: hl
                     .current_block
-                    .filter(|b| (start..start + count).contains(b))
-                    .map(|b| b - start),
+                    .filter(|b| top_range.contains(b))
+                    .map(|b| b - top_range.start),
                 current_in_block: hl.current_in_block,
             };
             let el = crate::render::render(
@@ -1028,19 +1179,15 @@ impl App {
         if same_shape {
             let lo = rd.group_of(touched.start.min(rd.doc.nodes().len().saturating_sub(1)));
             let hi = rd.group_of(touched.end.saturating_sub(1).max(touched.start));
-            let mut counts_changed = false;
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
                 let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
-                counts_changed |= entries.len() != old;
                 rd.groups[b].entries = entries.len();
                 self.ast.splice(at..at + old, entries);
                 rd.rel.splice(at..at + old, rels);
             }
-            if counts_changed {
-                rd.rebuild_embeds();
-            }
+            rd.rebuild_embeds(&self.ast);
         } else {
             // Structure changed: keep the entries of untouched blocks (by
             // the id of their first node), derive the others.
@@ -1078,7 +1225,7 @@ impl App {
             }
             self.ast = new_ast;
             rd.rel = new_rel;
-            rd.rebuild_embeds();
+            rd.rebuild_embeds(&self.ast);
         }
         let touched = rd.labels_touched(&change, touched);
         rd.sync_rows(touched, &self.ast, &self.folded);

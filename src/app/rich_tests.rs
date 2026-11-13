@@ -73,20 +73,27 @@ fn cmd(c: &str, code: key::Code) -> Event {
 
 /// The messages a task gives at once (`Task::done`, batches of them).
 fn outputs(task: Task<Message>) -> Vec<Message> {
+    use iced::futures::task::{noop_waker, Context, Poll};
     use iced::futures::StreamExt;
-    let Some(stream) = iced_runtime::task::into_stream(task) else {
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return Vec::new();
     };
-    iced::futures::executor::block_on(
-        stream
-            .filter_map(|a| async move {
-                match a {
-                    iced_runtime::Action::Output(m) => Some(m),
-                    _ => None,
-                }
-            })
-            .collect(),
-    )
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio test runtime");
+    let _guard = runtime.enter();
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let mut out = Vec::new();
+    for _ in 0..8 {
+        match stream.poll_next_unpin(&mut cx) {
+            Poll::Ready(Some(iced_runtime::Action::Output(m))) => out.push(m),
+            Poll::Ready(Some(_)) => {}
+            Poll::Ready(None) | Poll::Pending => break,
+        }
+    }
+    out
 }
 
 fn rd(app: &App) -> &rich::RichDoc {
