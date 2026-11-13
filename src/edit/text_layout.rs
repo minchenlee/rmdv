@@ -316,8 +316,7 @@ pub fn shape(
     // text has '\n' there and each break starts a buffer line (see
     // `Shaped::cursor`). Each inline code span has a gap glyph on both
     // sides, which has no row byte (see `Pad`).
-    let is_break =
-        |b: usize| breaks.contains(&b) && text.as_bytes().get(b) == Some(&b' ');
+    let is_break = |b: usize| breaks.contains(&b) && text.as_bytes().get(b) == Some(&b' ');
     let mut shown = String::with_capacity(text.len() + 8);
     // (shown range, run index or None for a gap)
     let mut parts: Vec<(Range<usize>, Option<usize>)> = Vec::new();

@@ -367,11 +367,20 @@ impl RichDoc {
     fn show_selection(&self) {
         match self.doc.selection() {
             None => self.view.set_caret(None),
-            Some(sel) if sel.is_collapsed() => self.view.set_caret(Some(text_pos(sel.head))),
+            Some(sel) if sel.is_collapsed() => {
+                self.view.set_caret(Some(text_pos(sel.head)));
+                self.show_code_side();
+            }
             Some(sel) => self
                 .view
                 .set_selection(text_pos(sel.anchor), text_pos(sel.head)),
         }
+    }
+
+    /// The caret is drawn inside or outside the code at a code edge, as
+    /// the document has it (M1 trial, 2026-11-13).
+    fn show_code_side(&self) {
+        self.view.set_caret_inside(self.doc.caret_in_code());
     }
 
     /// The document's selection from the view's (after a caret move).
@@ -750,10 +759,37 @@ impl App {
         if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
             self.last_scroll_at = Some(std::time::Instant::now());
         }
+        // ← and → at a code edge first switch between inside and outside
+        // the code; the document says whether this key did (M1 trial).
+        let step = match action {
+            Action::Move {
+                motion: edit::Motion::Left,
+                select: false,
+            } => Some(crate::doc::Dir::Left),
+            Action::Move {
+                motion: edit::Motion::Right,
+                select: false,
+            } => Some(crate::doc::Dir::Right),
+            _ => None,
+        };
+        if let Some(dir) = step {
+            if rd.doc.step_code_boundary(dir) {
+                rd.show_code_side();
+                return Task::none();
+            }
+        }
+        let click = matches!(action, Action::Press { clicks: 1, .. });
         let req = rd.view.apply(action);
         let task = match req {
             None => {
                 rd.take_selection();
+                if let Some(dir) = step {
+                    rd.doc.arrive_by_step(dir);
+                } else if click {
+                    // The surface knows whether the box or the gap was hit.
+                    rd.doc.set_code_side(rd.view.caret_inside());
+                }
+                rd.show_code_side();
                 Task::none()
             }
             Some(Request::OpenLink(url)) => {

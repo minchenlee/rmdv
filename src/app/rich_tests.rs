@@ -1319,7 +1319,11 @@ fn rich_app_m1pad_code_has_a_gap_on_each_side() {
     }
     // The box reaches 0.2 em into each gap; the rest is outside it.
     let inner = 0.2 * g.em;
-    assert!((g.chip.x - (g.lead.0 + g.lead.1 - inner)).abs() < 0.5, "{:?}", g.chip);
+    assert!(
+        (g.chip.x - (g.lead.0 + g.lead.1 - inner)).abs() < 0.5,
+        "{:?}",
+        g.chip
+    );
     let right = g.chip.x + g.chip.width;
     assert!((right - (g.trail.0 + inner)).abs() < 0.5, "{:?}", g.chip);
     assert!(g.lead.0 + g.lead.1 - inner - g.lead.0 > 0.15 * g.em);
@@ -1351,7 +1355,10 @@ fn rich_app_m1pad_caret_at_the_code_end_is_outside_the_box() {
     // The start, the other way round.
     caret_at(&h, "ab cd ef", 3);
     let out = caret_x(&h, k);
-    assert!(out + 1.5 <= g.chip.x && out >= g.lead.0 - 0.01, "start outside: {out}");
+    assert!(
+        out + 1.5 <= g.chip.x && out >= g.lead.0 - 0.01,
+        "start outside: {out}"
+    );
     rd(&h.app).view.set_caret_inside(true);
     let inside = caret_x(&h, k);
     assert!(
@@ -1387,4 +1394,74 @@ fn rich_app_m1pad_a_click_lands_on_the_side_it_hits() {
         assert_eq!((caret.key, caret.byte), (k, byte), "{name} at x {x}");
         assert_eq!(rd(&h.app).view.caret_inside(), inside, "{name} at x {x}");
     }
+}
+
+/// The caret's byte in row `key` and whether it is inside the code, in
+/// the view and in the document (they must agree).
+fn code_caret(h: &H, key: u64) -> (usize, bool) {
+    let caret = rd(&h.app).view.caret().expect("a caret");
+    assert_eq!(caret.key, key);
+    let inside = rd(&h.app).view.caret_inside();
+    assert_eq!(
+        inside,
+        rd(&h.app).doc.caret_in_code(),
+        "view and document agree at byte {}",
+        caret.byte
+    );
+    (caret.byte, inside)
+}
+
+#[test]
+fn rich_app_m1pad_arrows_switch_sides_at_a_code_edge_before_moving() {
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    // The right half of `d`: the end of the code, inside.
+    h.click_row(k, g.trail.0 - 0.15 * g.em);
+    assert_eq!(code_caret(&h, k), (5, true));
+    let right = || named(key::Named::ArrowRight, key::Code::ArrowRight);
+    let left = || named(key::Named::ArrowLeft, key::Code::ArrowLeft);
+    let steps = [
+        ("→ goes outside", right(), (5, false)),
+        ("→ moves past the space", right(), (6, false)),
+        ("← back to the end, outside", left(), (5, false)),
+        ("← goes inside", left(), (5, true)),
+        ("← moves into the code", left(), (4, false)),
+        ("← to the start, inside", left(), (3, true)),
+        ("← goes outside", left(), (3, false)),
+        ("→ goes inside", right(), (3, true)),
+    ];
+    for (name, ev, want) in steps {
+        h.key(ev);
+        let got = code_caret(&h, k);
+        // Inside the code (not at an edge) the side does not matter.
+        if want.0 == 4 {
+            assert_eq!(got.0, 4, "{name}");
+        } else {
+            assert_eq!(got, want, "{name}");
+        }
+    }
+    let _ = h.shot("m1pad-04-start-inside");
+}
+
+#[test]
+fn rich_app_m1pad_typing_follows_the_side() {
+    // Outside at the end: plain text.
+    let mut h = H::new(CODE_ROW);
+    let k = row_with(&h.app, "ab cd ef");
+    let g = code_geom(&h, k);
+    let right = g.chip.x + g.chip.width;
+    h.click_row(k, (right + g.trail.0 + g.trail.1) / 2.0);
+    assert_eq!(code_caret(&h, k), (5, false));
+    h.type_text("X");
+    h.app.rich_settle_now();
+    assert_eq!(h.app.source, "ab `cd`X ef\n");
+    // Inside at the end: code.
+    let mut h = H::new(CODE_ROW);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.click_row(k, g.trail.0 + 0.1 * g.em);
+    assert_eq!(code_caret(&h, k), (5, true));
+    h.type_text("X");
+    h.app.rich_settle_now();
+    assert_eq!(h.app.source, "ab `cdX` ef\n");
 }

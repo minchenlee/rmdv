@@ -1319,7 +1319,8 @@ impl View {
         });
         // The caret put back where it was (an edit after it, a re-sent row)
         // keeps its side of a soft-wrap boundary.
-        let kept = (p.is_some() && p == inner.caret).then_some((inner.caret_aff, inner.caret_inside));
+        let kept =
+            (p.is_some() && p == inner.caret).then_some((inner.caret_aff, inner.caret_inside));
         inner.set_caret_pos(p, None);
         if let Some((aff, inside)) = kept {
             inner.caret_aff = aff;
