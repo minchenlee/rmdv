@@ -1831,3 +1831,63 @@ fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
     let rich = d.node(id).unwrap().rich().unwrap().clone();
     assert_reads_back_in_both(&rich);
 }
+
+// ---- M1 trial: code is not inclusive (ProseMirror `inclusive: false`).
+
+/// Typing `s` with the caret at `at` of the first text node: the text and
+/// whether each typed character is code.
+fn typed_code(src: &str, at: usize, toggle: bool, s: &str) -> (String, bool) {
+    let mut d = doc(src);
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, at);
+    if toggle {
+        d.toggle_mark(MarkKind::Code);
+    }
+    d.insert_text(s);
+    assert_model_matches_file(&d);
+    let r = d.node(id).unwrap().rich().unwrap().clone();
+    let code = r
+        .runs()
+        .filter(|(range, _)| r.text()[range.clone()].contains(s))
+        .all(|(_, m)| m.code);
+    (d.markdown(), code)
+}
+
+#[test]
+fn rich_doc_m1_typing_after_code_at_the_line_end_is_not_code() {
+    let (out, code) = typed_code("a `code`\n", 6, false, "x");
+    assert!(!code, "{out:?}");
+    assert_eq!(out, "a `code`x\n");
+}
+
+#[test]
+fn rich_doc_m1_typing_inside_code_is_code() {
+    let (out, code) = typed_code("a `code` b\n", 4, false, "x");
+    assert!(code, "{out:?}");
+    assert_eq!(out, "a `coxde` b\n");
+}
+
+#[test]
+fn rich_doc_m1_typing_at_the_end_of_code_before_text_is_not_code() {
+    let (out, code) = typed_code("a `code`b\n", 6, false, "x");
+    assert!(!code, "{out:?}");
+    assert_eq!(out, "a `code`xb\n");
+    // At the start of the node, before code: not code either.
+    let (out, code) = typed_code("`code` b\n", 0, false, "x");
+    assert!(!code, "{out:?}");
+    assert_eq!(out, "x`code` b\n");
+}
+
+#[test]
+fn rich_doc_m1_toggle_code_then_type_at_the_end_of_code() {
+    // ⌘E at the end of a code span: the typed text is code (pending wins).
+    let (out, code) = typed_code("a `code`\n", 6, true, "x");
+    assert!(code, "{out:?}");
+    assert_eq!(out, "a `codex`\n");
+    // Bold still continues.
+    let mut d = doc("a **bold**\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 6);
+    d.insert_text("x");
+    assert_eq!(d.markdown(), "a **boldx**\n");
+}
