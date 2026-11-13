@@ -1161,6 +1161,13 @@ impl App {
             }
             Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
+            Some(
+                Request::Copy(_)
+                | Request::Release
+                | Request::RightPress(_)
+                | Request::OpenBlockMenu(_)
+                | Request::ToggleFold(_),
+            ) => Task::none(),
         };
         if scrolls {
             Task::batch([task, self.update_outline_spy(false)])
@@ -1618,6 +1625,13 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         Edit::LineBreak => rd.doc.insert_line_break(),
         Edit::SetLink(Some(url)) => rd.doc.set_link(url),
         Edit::SetLink(None) => rd.doc.remove_link(),
+        Edit::MoveUnitUp
+        | Edit::MoveUnitDown
+        | Edit::Convert(_)
+        | Edit::InsertBlock(_)
+        | Edit::DuplicateUnit
+        | Edit::DeleteUnit
+        | Edit::MoveUnitTo { .. } => None,
     }
 }
 

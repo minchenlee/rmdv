@@ -2060,3 +2060,289 @@ fn rich_text_structure_edit_hard_break_starts_a_line() {
         })
     );
 }
+
+fn alt_named(named: key::Named, code: key::Code) -> keyboard::Event {
+    keyboard::Event::KeyPressed {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::ALT,
+        text: None,
+        repeat: false,
+    }
+}
+
+fn alt_shift_named(named: key::Named, code: key::Code) -> keyboard::Event {
+    keyboard::Event::KeyPressed {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::ALT | Modifiers::SHIFT,
+        text: None,
+        repeat: false,
+    }
+}
+
+#[test]
+fn rich_block_ops_edit_option_arrow_key_outcomes() {
+    let ev_up = alt_named(key::Named::ArrowUp, key::Code::ArrowUp);
+    let ev_down = alt_named(key::Named::ArrowDown, key::Code::ArrowDown);
+    let ev_shift_up = alt_shift_named(key::Named::ArrowUp, key::Code::ArrowUp);
+    let ev_shift_down = alt_shift_named(key::Named::ArrowDown, key::Code::ArrowDown);
+
+    assert_eq!(
+        input::from_event(&ev_up),
+        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitUp))
+    );
+    assert_eq!(
+        input::from_event(&ev_down),
+        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitDown))
+    );
+    assert_eq!(
+        input::from_event(&ev_shift_up),
+        input::KeyOutcome::Action(Action::Move {
+            motion: Motion::Up,
+            select: true,
+        })
+    );
+    assert_eq!(
+        input::from_event(&ev_shift_down),
+        input::KeyOutcome::Action(Action::Move {
+            motion: Motion::Down,
+            select: true,
+        })
+    );
+}
+
+#[test]
+fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
+    let mut h = Harness::new("First paragraph\n\nSecond paragraph\n\n```rust\nlet x = 1;\n```\n");
+    let keys = h.m.view.keys();
+    let k0 = keys[0];
+    let k1 = keys[1];
+    let k_code = keys[2];
+
+    // Reading state (D13): hovering a row shows no drag handle.
+    let (top0, _) = h.m.view.row_extent(k0).unwrap();
+    let col_x = h.m.view.column_x();
+    h.mouse(
+        Point::new(col_x + 10.0, top0 + 6.0),
+        mouse::Event::CursorMoved {
+            position: Point::new(col_x + 10.0, top0 + 6.0),
+        },
+    );
+    assert!(!h.m.view.editing());
+    let handle_pt = Point::new(col_x - 12.0, top0 + 8.0);
+    let actions = h.send(
+        handle_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: handle_pt,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, Action::OpenBlockMenu { .. })),
+        "reading state must not open block menu from gutter: {actions:?}"
+    );
+
+    // Editing state: clicking handle opens block menu.
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+    let hr = h.m.view.row_handle_rect(k0).expect("handle rect for row 0");
+    assert_eq!(hr.width, 16.0);
+    assert!((hr.x - (col_x - 20.0)).abs() < 0.5);
+    let interaction = h.with_ui(|ui, renderer, clip| {
+        let mut msgs = Vec::new();
+        let cursor = mouse::Cursor::Available(hr.center());
+        let (ui_state, _) = ui.update(
+            &[Event::Mouse(mouse::Event::CursorMoved {
+                position: hr.center(),
+            })],
+            cursor,
+            renderer,
+            clip,
+            &mut msgs,
+        );
+        match ui_state {
+            iced_runtime::user_interface::State::Updated {
+                mouse_interaction, ..
+            } => mouse_interaction,
+            iced_runtime::user_interface::State::Outdated => mouse::Interaction::None,
+        }
+    });
+    assert_eq!(interaction, mouse::Interaction::Grab);
+
+    let click_acts = h.send(
+        hr.center(),
+        vec![
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(
+        click_acts
+            .iter()
+            .any(|a| matches!(a, Action::OpenBlockMenu { key, .. } if *key == k0)),
+        "clicking handle must emit OpenBlockMenu: {click_acts:?}"
+    );
+
+    // Dragging handle down and pressing Esc cancels drag without leaving editing state.
+    let (top1, h1) = h.m.view.row_extent(k1).unwrap();
+    let esc = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Code(key::Code::Escape),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
+    });
+    let drop_pt = Point::new(hr.center_x(), top1 + h1 + 2.0);
+    let mut cancel_acts = h.mouse(
+        hr.center(),
+        mouse::Event::CursorMoved {
+            position: hr.center(),
+        },
+    );
+    cancel_acts.extend(h.mouse(
+        hr.center(),
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    ));
+    cancel_acts.extend(h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            esc,
+        ],
+    ));
+    cancel_acts.extend(h.mouse(drop_pt, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    assert!(h.m.view.editing(), "Esc during drag must keep caret");
+    assert!(
+        !cancel_acts
+            .iter()
+            .any(|a| matches!(a, Action::DropUnit { .. } | Action::Escape)),
+        "Esc during drag cancels without DropUnit or Escape: {cancel_acts:?}"
+    );
+
+    // Dragging embedded row's handle emits DropUnit without opening block menu.
+    let h_code = h.m.view.row_handle_rect(k_code).expect("embed handle rect");
+    let drop_at = Point::new(h_code.center_x(), top0 + 1.0);
+    let mut drop_acts = h.mouse(
+        h_code.center(),
+        mouse::Event::CursorMoved {
+            position: h_code.center(),
+        },
+    );
+    drop_acts.extend(h.mouse(
+        h_code.center(),
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    ));
+    drop_acts.extend(h.mouse(drop_at, mouse::Event::CursorMoved { position: drop_at }));
+    drop_acts.extend(h.mouse(drop_at, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    assert!(
+        drop_acts
+            .iter()
+            .any(|a| matches!(a, Action::DropUnit { source, before } if *source == k_code && *before == Some(k0))),
+        "dragging embed handle to top must emit DropUnit: {drop_acts:?}"
+    );
+}
+
+#[test]
+fn rich_block_ops_edit_heading_fold_chevron_and_click() {
+    let mut h = Harness::new("# Title\n\nBody paragraph\n");
+    let keys = h.m.view.keys();
+    let head = keys[0];
+
+    // Before folding or hovering: chevron is not painted (reader parity).
+    let before = h.shot();
+    let chev =
+        h.m.view
+            .row_chevron_rect(head)
+            .expect("heading chevron rect");
+    assert_eq!(chev.width, 24.0);
+    assert_eq!(chev.height, 24.0);
+
+    // Folded heading shows chevron even without hover, matching the reader.
+    let mut folded = HashSet::new();
+    folded.insert(head);
+    h.m.view.set_folded_rows(folded);
+    let after_fold = h.shot();
+    assert_ne!(before, after_fold, "folded heading must paint chevron");
+
+    // Clicking chevron emits ToggleFold and stays in reading state.
+    h.m.view.set_folded_rows(HashSet::new());
+    let acts = h.send(
+        chev.center(),
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: chev.center(),
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(
+        acts.iter()
+            .any(|a| matches!(a, Action::ToggleFold(k) if *k == head)),
+        "clicking heading chevron emits ToggleFold: {acts:?}"
+    );
+    assert!(
+        !h.m.view.editing(),
+        "clicking fold chevron in reading state must not place a caret"
+    );
+}
+
+#[test]
+fn rich_block_ops_edit_copy_release_and_right_press() {
+    let mut h = Harness::new("Hello world\n\n```rust\ncode\n```\n");
+    let keys = h.m.view.keys();
+    let k0 = keys[0];
+    let k1 = keys[1];
+
+    h.m.view
+        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k0, byte: 5 });
+    assert!(h.m.view.selection_rect().is_some());
+    assert!(!h.m.view.selection_crosses_embed());
+
+    // Selection reaching embedded row marks selection_crosses_embed.
+    h.m.view
+        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k1, byte: 0 });
+    assert!(h.m.view.selection_crosses_embed());
+
+    h.m.view
+        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k0, byte: 5 });
+    let copy_ev = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Character("c".into()),
+        modified_key: Key::Character("c".into()),
+        physical_key: key::Physical::Code(key::Code::KeyC),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::COMMAND,
+        text: None,
+        repeat: false,
+    });
+    let acts = h.send(Point::new(100.0, 40.0), vec![copy_ev]);
+    assert_eq!(h.clipboard.0.as_deref(), Some("Hello"));
+    assert!(acts.iter().any(|a| matches!(a, Action::Copy)));
+
+    let (top0, _) = h.m.view.row_extent(k0).unwrap();
+    let pt = Point::new(h.m.view.column_x() + 10.0, top0 + 8.0);
+    let rel_acts = h.send(
+        pt,
+        vec![
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(rel_acts.iter().any(|a| matches!(a, Action::Release)));
+
+    let rp_acts = h.mouse(pt, mouse::Event::ButtonPressed(mouse::Button::Right));
+    assert!(rp_acts
+        .iter()
+        .any(|a| matches!(a, Action::RightPress { .. })));
+}

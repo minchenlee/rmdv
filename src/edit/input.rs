@@ -37,6 +37,12 @@ pub fn key_outcome(
             Named::ArrowRight if cmd => motion(Motion::LineEnd),
             Named::ArrowUp if cmd => motion(Motion::DocStart),
             Named::ArrowDown if cmd => motion(Motion::DocEnd),
+            Named::ArrowUp if alt && !shift && !modifiers.control() => {
+                A(Action::Edit(Edit::MoveUnitUp))
+            }
+            Named::ArrowDown if alt && !shift && !modifiers.control() => {
+                A(Action::Edit(Edit::MoveUnitDown))
+            }
             Named::ArrowLeft if alt => motion(Motion::WordLeft),
             Named::ArrowRight if alt => motion(Motion::WordRight),
             Named::ArrowLeft => motion(Motion::Left),

@@ -29,6 +29,132 @@ pub enum TextRole {
     Heading(u8),
 }
 
+/// Block types offered by the `/` menu, block menu ("Turn into"), and
+/// selection toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    Paragraph,
+    Heading(u8),
+    BulletList,
+    OrderedList,
+    TaskList,
+    Quote,
+    Code,
+    Divider,
+}
+
+impl BlockKind {
+    /// Order in the `/` menu (MDV-051 decisions, 2026-11-14).
+    pub const ALL_SLASH: [BlockKind; 10] = [
+        BlockKind::Paragraph,
+        BlockKind::Heading(1),
+        BlockKind::Heading(2),
+        BlockKind::Heading(3),
+        BlockKind::BulletList,
+        BlockKind::OrderedList,
+        BlockKind::TaskList,
+        BlockKind::Quote,
+        BlockKind::Code,
+        BlockKind::Divider,
+    ];
+
+    /// Convertible block targets ("Turn into..." submenu & toolbar).
+    pub const CONVERTIBLE: [BlockKind; 9] = [
+        BlockKind::Paragraph,
+        BlockKind::Heading(1),
+        BlockKind::Heading(2),
+        BlockKind::Heading(3),
+        BlockKind::BulletList,
+        BlockKind::OrderedList,
+        BlockKind::TaskList,
+        BlockKind::Quote,
+        BlockKind::Code,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "Text",
+            BlockKind::Heading(1) => "Heading 1",
+            BlockKind::Heading(2) => "Heading 2",
+            BlockKind::Heading(3) => "Heading 3",
+            BlockKind::Heading(_) => "Heading",
+            BlockKind::BulletList => "Bulleted list",
+            BlockKind::OrderedList => "Numbered list",
+            BlockKind::TaskList => "To-do list",
+            BlockKind::Quote => "Quote",
+            BlockKind::Code => "Code",
+            BlockKind::Divider => "Divider",
+        }
+    }
+
+    pub const fn chinese_label(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "內文",
+            BlockKind::Heading(1) => "標題 1",
+            BlockKind::Heading(2) => "標題 2",
+            BlockKind::Heading(3) => "標題 3",
+            BlockKind::Heading(_) => "標題",
+            BlockKind::BulletList => "項目清單",
+            BlockKind::OrderedList => "編號清單",
+            BlockKind::TaskList => "待辦",
+            BlockKind::Quote => "引言",
+            BlockKind::Code => "程式碼",
+            BlockKind::Divider => "分隔線",
+        }
+    }
+
+    fn aliases(self) -> &'static [&'static str] {
+        match self {
+            BlockKind::Paragraph => &["text", "paragraph", "body", "p", "內文", "段落"],
+            BlockKind::Heading(1) => &["heading 1", "heading1", "h1", "標題 1", "標題1"],
+            BlockKind::Heading(2) => &["heading 2", "heading2", "h2", "標題 2", "標題2"],
+            BlockKind::Heading(3) => &["heading 3", "heading3", "h3", "標題 3", "標題3"],
+            BlockKind::Heading(_) => &["heading", "標題"],
+            BlockKind::BulletList => &[
+                "bulleted list",
+                "bullet list",
+                "unordered list",
+                "bullet",
+                "ul",
+                "list",
+                "項目清單",
+                "無序清單",
+            ],
+            BlockKind::OrderedList => &[
+                "numbered list",
+                "ordered list",
+                "number",
+                "ol",
+                "list",
+                "編號清單",
+                "有序清單",
+            ],
+            BlockKind::TaskList => &[
+                "to-do list",
+                "todo",
+                "to-do",
+                "task",
+                "checkbox",
+                "待辦",
+                "待辦事項",
+            ],
+            BlockKind::Quote => &["quote", "blockquote", "引言", "引用"],
+            BlockKind::Code => &["code", "code block", "codeblock", "程式碼"],
+            BlockKind::Divider => &["divider", "horizontal rule", "rule", "hr", "分隔線"],
+        }
+    }
+
+    /// Case-insensitive substring match against English and Chinese names.
+    pub fn matches(self, query: &str) -> bool {
+        let q = query.trim();
+        if q.is_empty() {
+            return true;
+        }
+        let q = q.to_lowercase();
+        self.aliases().iter().any(|a| a.to_lowercase().contains(&q))
+    }
+}
+
 /// The marker the surface draws before the first line of a list item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
