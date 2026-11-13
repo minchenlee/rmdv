@@ -114,6 +114,19 @@ pub(crate) struct RichDoc {
     lines: crate::ipc::lines::ByteToLine,
     /// Length of the source `lines` describes; another length: rebuild.
     lines_len: usize,
+    /// The open ⌘K link field.
+    pub link: Option<LinkEdit>,
+}
+
+/// The ⌘K link field: what it edits and what is typed in it.
+#[derive(Clone, Debug)]
+pub(crate) struct LinkEdit {
+    pub target: Target,
+    pub url: String,
+    /// The target was a link already (an empty URL then removes it).
+    pub had: bool,
+    /// Where the field sits: below this rectangle, in surface coordinates.
+    pub anchor: iced::Rectangle,
 }
 
 fn block_id(epoch: u64, node: NodeId, k: usize) -> BlockId {
@@ -174,6 +187,17 @@ fn text_pos(p: Pos) -> TextPos {
     TextPos {
         key: p.node.get(),
         byte: p.byte,
+    }
+}
+
+/// The surface's label of an item: a task box wins over the bullet or
+/// number, as in the reader. `1)` and `1.` both show `1.`, as the reader
+/// and CommonMark's HTML do.
+fn row_marker(m: doc::ItemMarker) -> Marker {
+    match (m.task, m.marker) {
+        (Some(checked), _) => Marker::Task(checked),
+        (None, doc::Marker::Bullet) => Marker::Bullet,
+        (None, doc::Marker::Number(n)) => Marker::Number(n),
     }
 }
 
@@ -284,13 +308,16 @@ impl RichDoc {
         } else {
             Lead::Inner
         };
+        // One marker entry per item level, outermost first; `Some` on the
+        // item's first leaf (WP5 `Document::item_markers`).
+        let mut markers = self.doc.item_markers(i).into_iter();
         let levels: Vec<Level> = n
             .path()
             .iter()
             .filter_map(|c| match c {
                 Container::Quote { .. } => Some(Level::Quote),
                 Container::Item { .. } => Some(Level::Item {
-                    marker: first_of_item.then_some(Marker::Bullet),
+                    marker: markers.next().flatten().map(row_marker),
                 }),
                 Container::List { .. } => None,
             })
@@ -490,9 +517,12 @@ impl App {
                 disk: None,
                 lines: Default::default(),
                 lines_len: usize::MAX,
+                link: None,
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
+        // A reload moves the text the link field pointed at.
+        rd.link = None;
         // Align the reader's parse with the document's blocks by offset.
         let fm = self.source.len() - parser::strip_frontmatter(&self.source).len();
         let node_offsets = rd.doc.offsets();
@@ -600,10 +630,13 @@ impl App {
             );
             surface = surface.embed(key, el);
         }
-        let surface: Element<'_, Message> = container(surface)
+        let mut surface: Element<'_, Message> = container(surface)
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        if let Some(link) = &rd.link {
+            surface = iced::widget::stack![surface, link_field(link, pal)].into();
+        }
         if rd.disk.is_none() {
             return Some(surface);
         }
@@ -632,6 +665,17 @@ impl App {
     pub(super) fn rich_dispatch(&mut self, msg: &Message) -> Option<Task<Message>> {
         match msg {
             Message::Rich(action) => Some(self.rich_action(action.clone())),
+            Message::RichLinkInput(url) => {
+                if let Some(link) = self.rich.doc.as_mut().and_then(|rd| rd.link.as_mut()) {
+                    link.url = url.clone();
+                }
+                Some(Task::none())
+            }
+            Message::RichLinkSubmit => Some(self.rich_submit_link()),
+            Message::RichLinkCancel => {
+                self.rich_close_link();
+                Some(Task::none())
+            }
             Message::RichSettle(generation) => {
                 if self
                     .rich
@@ -797,14 +841,98 @@ impl App {
                 // A link opens as in the reader (D12); the caret stays out.
                 Task::done(Message::OpenLink(url.to_string()))
             }
-            Some(Request::ToggleTask(_)) => Task::none(),
-            Some(Request::EditLink { .. }) => Task::none(),
+            Some(Request::ToggleTask(key)) => {
+                // One edit (spec 6.1); in the reading state no caret comes.
+                match rd.doc.toggle_task(Some(NodeId(key))) {
+                    Some(change) => self.rich_apply_change(change),
+                    None => Task::none(),
+                }
+            }
+            Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
         };
         if scrolls {
             Task::batch([task, self.update_outline_spy(false)])
         } else {
             task
+        }
+    }
+
+    /// ⌘K: opens the link field below the caret. The caret leaves while the
+    /// field has the keys and comes back when it closes.
+    fn rich_open_link(&mut self, target: Target, url: Option<Arc<str>>) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let anchor = rd.view.caret_rect().unwrap_or_default();
+        rd.view.set_caret(None);
+        rd.doc.set_selection(None);
+        rd.link = Some(LinkEdit {
+            target,
+            had: url.is_some(),
+            url: url.map(|u| u.to_string()).unwrap_or_default(),
+            anchor,
+        });
+        iced::widget::operation::focus(App::rich_link_input_id())
+    }
+
+    pub(super) fn rich_link_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-link-input")
+    }
+
+    /// The text of the open ⌘K link field.
+    pub(super) fn rich_link_field(&self) -> Option<&str> {
+        self.rich
+            .doc
+            .as_ref()?
+            .link
+            .as_ref()
+            .map(|l| l.url.as_str())
+    }
+
+    /// Closes the link field and gives the caret back to the target.
+    fn rich_close_link(&mut self) -> Option<LinkEdit> {
+        let rd = self.rich.doc.as_mut()?;
+        let link = rd.link.take()?;
+        match &link.target {
+            Target::Range { start, end } => rd.view.set_selection(*start, *end),
+            Target::Caret(p) => rd.view.set_caret(Some(*p)),
+            Target::Block(_) => {}
+        }
+        rd.take_selection();
+        Some(link)
+    }
+
+    fn rich_submit_link(&mut self) -> Task<Message> {
+        let Some(link) = self.rich_close_link() else {
+            return Task::none();
+        };
+        let url = link.url.trim().to_string();
+        match (&link.target, url.is_empty()) {
+            (_, true) if !link.had => Task::none(),
+            (_, true) => self.rich_edit(Edit::SetLink(None), link.target),
+            (Target::Caret(p), false) if !link.had => {
+                // No text to link: the URL becomes the text.
+                let p = *p;
+                let typed = self.rich_edit(Edit::Insert(url.clone()), link.target);
+                let range = Target::Range {
+                    start: p,
+                    end: TextPos {
+                        key: p.key,
+                        byte: p.byte + url.len(),
+                    },
+                };
+                let linked = self.rich_edit(Edit::SetLink(Some(url)), range);
+                if let Some(rd) = self.rich.doc.as_mut() {
+                    rd.view.set_caret(Some(TextPos {
+                        key: p.key,
+                        byte: p.byte + link.url.trim().len(),
+                    }));
+                    rd.take_selection();
+                }
+                Task::batch([typed, linked])
+            }
+            (_, false) => self.rich_edit(Edit::SetLink(Some(url)), link.target),
         }
     }
 
@@ -1174,8 +1302,11 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         }
         Edit::ToggleMark(m) => rd.doc.toggle_mark(mark_kind(*m)),
         Edit::Undo | Edit::Redo => None,
-        // WP5's document operations; wired when `feat/wysiwyg-m2-doc` lands.
-        Edit::Indent | Edit::Outdent | Edit::LineBreak | Edit::SetLink(_) => None,
+        Edit::Indent => rd.doc.indent(),
+        Edit::Outdent => rd.doc.outdent(),
+        Edit::LineBreak => rd.doc.insert_line_break(),
+        Edit::SetLink(Some(url)) => rd.doc.set_link(url),
+        Edit::SetLink(None) => rd.doc.remove_link(),
     }
 }
 
@@ -1520,4 +1651,61 @@ impl App {
         ))));
         app
     }
+}
+
+/// Width of the ⌘K link field.
+const LINK_FIELD_W: f32 = 360.0;
+
+/// The ⌘K link field, below the caret where it opened. Enter applies the
+/// URL, an empty URL removes the link, Esc closes it.
+fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::text_input;
+    let input = text_input("Paste or type a link", &link.url)
+        .id(App::rich_link_input_id())
+        .on_input(Message::RichLinkInput)
+        .on_submit(Message::RichLinkSubmit)
+        .padding(Padding::from([6, 10]))
+        .size(13)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::SM.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.fg,
+            selection: pal.selection,
+        });
+    let hint = if link.had {
+        "Enter to apply · empty to remove · Esc to cancel"
+    } else {
+        "Enter to apply · Esc to cancel"
+    };
+    let card =
+        container(iced::widget::column![input, text(hint).size(11).color(pal.subtle)].spacing(6))
+            .padding(8)
+            .width(Length::Fixed(LINK_FIELD_W))
+            .style(move |_| container::Style {
+                background: Some(pal.bg.into()),
+                border: iced::Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: crate::theme::radius::MD.into(),
+                },
+                shadow: crate::theme::shadow::MENU,
+                ..Default::default()
+            });
+    let a = link.anchor;
+    container(card)
+        .padding(Padding {
+            top: a.y + a.height + 6.0,
+            left: (a.x - 8.0).max(8.0),
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

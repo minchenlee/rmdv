@@ -4359,6 +4359,9 @@ impl App {
             }
             Message::Noop
             | Message::Rich(_)
+            | Message::RichLinkInput(_)
+            | Message::RichLinkSubmit
+            | Message::RichLinkCancel
             | Message::RichSettle(_)
             | Message::RichEnter
             | Message::RichKeepMine

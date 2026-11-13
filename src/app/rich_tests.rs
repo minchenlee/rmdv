@@ -1568,3 +1568,205 @@ fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
         );
     }
 }
+
+// ---- M2 WP6: text structure in the app ----------------------------------
+
+fn spec_of(app: &App, needle: &str) -> crate::edit::RowSpec {
+    let view = &rd(app).view;
+    let k = row_with(app, needle);
+    view.spec(view.index_of(k).unwrap()).unwrap()
+}
+
+fn shift_named(n: key::Named, code: key::Code) -> Event {
+    press(Key::Named(n), code, Modifiers::SHIFT, None)
+}
+
+fn cmd_shift(c: &str, code: key::Code) -> Event {
+    press(
+        Key::Character(c.into()),
+        code,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        None,
+    )
+}
+
+/// Selects bytes `a..b` of the row with `needle`, as a drag would.
+fn select_in(h: &mut H, needle: &str, a: usize, b: usize) {
+    let k = row_with(&h.app, needle);
+    h.click_row(k, 2.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: k, byte: a }, TextPos { key: k, byte: b });
+}
+
+#[test]
+fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
+    use crate::edit::{Level, Marker};
+    let h =
+        H::new("3. three\n4. four\n\n- [ ] todo\n- [x] done\n\n- outer\n  - inner\n\n> - quoted\n");
+    let item = |m| Level::Item { marker: Some(m) };
+    assert_eq!(
+        spec_of(&h.app, "three").levels,
+        vec![item(Marker::Number(3))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "four").levels,
+        vec![item(Marker::Number(4))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "todo").levels,
+        vec![item(Marker::Task(false))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "done").levels,
+        vec![item(Marker::Task(true))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "inner").levels,
+        vec![Level::Item { marker: None }, item(Marker::Bullet)]
+    );
+    assert_eq!(
+        spec_of(&h.app, "quoted").levels,
+        vec![Level::Quote, item(Marker::Bullet)]
+    );
+}
+
+#[test]
+fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
+    let src = "- [ ] todo\n";
+    let mut h = H::new(src);
+    let k = row_with(&h.app, "todo");
+    let r = h.row_rect(k);
+    h.click(Point::new(
+        r.x - crate::edit::text_layout::ITEM_INDENT + 7.0,
+        r.y + 10.0,
+    ));
+    assert_eq!(rd(&h.app).doc.markdown(), "- [x] todo\n");
+    assert!(!h.app.rich_editing(), "a box click places no caret");
+    assert!(h.app.dirty);
+    // It is one edit: one ⌘Z (with a caret) restores the box.
+    h.click_row(k, 20.0);
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+}
+
+#[test]
+fn rich_text_structure_app_tab_and_shift_tab_change_the_depth() {
+    let mut h = H::new("- a\n- b\n");
+    let k = row_with(&h.app, "b");
+    h.click_row(k, 2.0);
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(
+        spec_of(&h.app, "b").levels.len(),
+        2,
+        "{}",
+        rd(&h.app).doc.markdown()
+    );
+    assert_ne!(rd(&h.app).doc.markdown(), "- a\n- b\n");
+    h.key(shift_named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(spec_of(&h.app, "b").levels.len(), 1);
+    assert!(h.app.rich_editing(), "Tab keeps the caret");
+}
+
+#[test]
+fn rich_text_structure_app_shift_enter_breaks_the_line() {
+    let mut h = H::new("ab\n");
+    let k = row_with(&h.app, "ab");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 1 }));
+    h.key(shift_named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(spec_of(&h.app, "a").text_str(), "a\nb");
+    assert_eq!(rd(&h.app).view.row_count(), 1, "one paragraph");
+    let md = rd(&h.app).doc.markdown();
+    let (blocks, _) = crate::parser::parse(&md);
+    assert_eq!(blocks.len(), 1, "{md:?}");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_shift_x_strikes_the_selection() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd_shift("x", key::Code::KeyX));
+    assert_eq!(rd(&h.app).doc.markdown(), "see ~~docs~~ here\n");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_k_sets_changes_and_removes_a_link() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""), "the field opens empty");
+    assert!(!h.app.rich_editing(), "the field has the keys");
+    // Typing goes to the field, not the document.
+    h.type_text("q");
+    assert_eq!(rd(&h.app).doc.markdown(), "see docs here\n");
+    let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(h.app.rich_link_field(), None);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [docs](https://x.dev) here\n"
+    );
+    assert!(h.app.rich_editing(), "the caret comes back");
+    // ⌘K on the link shows its URL; Esc cancels.
+    let k = row_with(&h.app, "docs");
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some("https://x.dev"));
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert_eq!(h.app.rich_link_field(), None);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [docs](https://x.dev) here\n"
+    );
+    assert!(h.app.rich_editing(), "Esc returns to the text");
+    // An empty URL removes the link.
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    h.key(cmd("k", key::Code::KeyK));
+    let _ = h.app.update(Message::RichLinkInput(String::new()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(rd(&h.app).doc.markdown(), "see docs here\n");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_k_at_a_caret_inserts_a_link() {
+    let mut h = H::new("see it\n");
+    let k = row_with(&h.app, "see");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 4 }));
+    h.key(cmd("k", key::Code::KeyK));
+    let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [https://x.dev](https://x.dev)it\n"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_link_click_while_editing_places_the_caret() {
+    let mut h = H::new("see [the docs](https://example.com/docs) here\n");
+    let k = row_with(&h.app, "the docs");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    let out = h.click_row(k, 50.0);
+    assert!(
+        !out.iter().any(|m| matches!(m, Message::OpenLink(_))),
+        "{out:?}"
+    );
+    assert!(h.app.rich_editing());
+}
+
+#[test]
+fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
+    let mut h = H::new("- item\n\n  ```\n  code\n  ```\n\ntop\n");
+    let _ = h.shot("m2-embed-in-item");
+    let item = h.row_rect(row_with(&h.app, "item"));
+    let code = h.row_rect(row_with(&h.app, "code"));
+    let top = h.row_rect(row_with(&h.app, "top"));
+    assert!((code.x - item.x).abs() < 0.5, "{code:?} vs {item:?}");
+    assert!(
+        code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
+        "{code:?} vs {top:?}"
+    );
+}

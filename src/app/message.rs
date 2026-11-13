@@ -613,6 +613,12 @@ pub enum Message {
     Noop,
     /// An action of the WYSIWYG surface (MDV-051, `RMDV_WYSIWYG=1`).
     Rich(crate::edit::Action),
+    /// The ⌘K link field's text changed.
+    RichLinkInput(String),
+    /// Enter in the ⌘K link field: apply the URL (empty removes the link).
+    RichLinkSubmit,
+    /// Esc in the ⌘K link field: close it, nothing changes.
+    RichLinkCancel,
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),
     /// Enter in the WYSIWYG reading state: place a caret.
