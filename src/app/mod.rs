@@ -3179,7 +3179,15 @@ impl App {
             ("Find File in Workspace…  ⌘P", Message::OpenFileFinder),
             ("Go Back  ⌘[", Message::HistoryGo(HistoryDir::Back)),
             ("Go Forward  ⌘]", Message::HistoryGo(HistoryDir::Forward)),
-            ("Toggle Sidebar  ⌘B", Message::ToggleSidebar),
+            (
+                // As the menu: ⌘B is bold on the WYSIWYG surface.
+                if self.rich.enabled {
+                    "Toggle Sidebar  ⌘\\"
+                } else {
+                    "Toggle Sidebar  ⌘B"
+                },
+                Message::ToggleSidebar,
+            ),
             ("Toggle Hidden Files  ⌘⇧.", Message::ToggleHidden),
             ("Find in Document  ⌘F", Message::ToggleSearch),
             ("Search All Files…  ⌘⇧F", Message::OpenVaultSearch),
