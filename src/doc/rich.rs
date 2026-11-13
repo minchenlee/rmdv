@@ -140,23 +140,32 @@ impl Rich {
     }
 
     /// The marks a character typed at byte `at` gets: those of the
-    /// character before, except that a link does not grow at its end.
+    /// character before, except that a link does not grow at its end and
+    /// code only holds with code on both sides (not at either end).
     pub fn marks_at(&self, at: usize) -> Marks {
         let mut start = 0;
-        let mut found: Option<(Marks, usize)> = None;
-        for (len, m) in &self.runs {
+        let mut found: Option<(Marks, usize, bool)> = None;
+        for (k, (len, m)) in self.runs.iter().enumerate() {
             let end = start + len;
             if (at > start && at <= end) || (at == 0 && start == 0) {
-                found = Some((m.clone(), end));
+                // Code is not inclusive (ProseMirror `inclusive: false`):
+                // typed text is code only with code on both sides.
+                let code_after = if at < end {
+                    at > 0
+                } else {
+                    self.runs.get(k + 1).is_some_and(|(_, n)| n.code)
+                };
+                found = Some((m.clone(), end, code_after));
                 break;
             }
             start = end;
         }
         match found {
-            Some((mut m, end)) => {
+            Some((mut m, end, code_after)) => {
                 if at == end && at > 0 {
                     m.link = None;
                 }
+                m.code &= code_after;
                 m
             }
             None => Marks::default(),
