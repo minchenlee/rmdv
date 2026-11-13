@@ -64,7 +64,7 @@
 | 2026-11-13 | WP6：編號清單的記號 | `1)` 和 `1.` 都畫成「1.」；數字從清單的起始數字算（`Document::item_markers`） | 閱讀畫面和 CommonMark 的 HTML 都不顯示 `)`；起始數字照 CommonMark | 在 `edit::Marker::Number` 加分隔符號 |
 | 2026-11-13 | WP6：起始數字不是 1 的清單（原 gate 4 已知差異，已修） | orch 2026-11-13 決定修閱讀畫面：`Block::List` 加 `start`（parser 帶 `Tag::List(start)`，start≠1 才進 hash），`render_list` 從 `start` 算。surface 和閱讀畫面都顯示 3.、4.；`rich_text_structure_app_list_start_parity` 在容差內，`rich_text_structure_app_reader_draws_the_list_start` 旗標關也驗 | CommonMark 規定照作者寫的起始數字；修前測試失敗已確認 | surface 也從 1 算（已否決） |
 | 2026-11-13 | WP6：編輯中點連結 | 閱讀狀態：單擊開連結（D12）。編輯狀態：單擊放 caret，⌘＋點擊開連結 | brief WP6 第 3 條；編輯中要能點進連結文字 | 編輯中也單擊開連結 |
-| 2026-11-13 | WP6：⌘K 輸入框 | caret 下方一個小框（寬 360 px）。選取文字：把選取變成連結；caret 在連結上（含連結尾端）：顯示並修改網址，清空後 Enter 移除；caret 在一般文字：把網址當文字插入並設成連結（兩步 undo）。Enter 套用，Esc 取消；開著時 `KeyContext.rich_link_open` 擋掉 app 快捷鍵和 surface，caret 暫時拿掉，關掉時回到原位 | Notion／Claude Docs 的做法；caret 在一般文字時沒有要連的文字 | 改成一步 undo（需要 doc 的單一 transaction）；或 caret 在一般文字時 ⌘K 不動作 |
+| 2026-11-13 | WP6：⌘K 輸入框 | caret 下方一個小框（寬 360 px）。選取文字：把選取變成連結；caret 在連結上（含連結尾端）：顯示並修改網址，清空後 Enter 移除；caret 在一般文字：把網址當文字插入並設成連結（`insert_link`，一次 undo）。Enter 套用，Esc 取消；開著時 `KeyContext.rich_link_open` 擋掉 app 快捷鍵和 surface，caret 暫時拿掉，關掉時回到原位 | Notion／Claude Docs 的做法；caret 在一般文字時沒有要連的文字 | 改成一步 undo（需要 doc 的單一 transaction）；或 caret 在一般文字時 ⌘K 不動作 |
 | 2026-11-13 | WP6：清單記號的重建範圍 | 結構改變（有節點移除、新列、或列的 levels 改變）時，重建改動前後相鄰的整個頂層區塊；打字只重建自己那列 | 插入一項後，後面每一項的編號都會變 | 每次都重建整個區塊（gate 3 風險） |
 | 2026-11-13 | M2：hard break 在文字開頭或結尾 | 寫出時省略 | Markdown 沒辦法在段落頭尾寫 hard break | 改成換成空格 |
 | 2026-11-13 | M2：新打的 hard break（Shift+Enter） | 寫成 `\` 加換行；讀進來的照原樣（兩個以上空白或 `\`） | 行尾空白容易被編輯器刪掉 | 改成兩個空白 |

@@ -921,6 +921,7 @@ impl App {
     }
 
     /// The text of the open ⌘K link field.
+    #[cfg(test)]
     pub(super) fn rich_link_field(&self) -> Option<&str> {
         self.rich
             .doc
@@ -952,25 +953,26 @@ impl App {
             (_, true) if !link.had => Task::none(),
             (_, true) => self.rich_edit(Edit::SetLink(None), link.target),
             (Target::Caret(p), false) if !link.had => {
-                // No text to link: the URL becomes the text.
+                // No text to link: the URL becomes the text, in one
+                // transaction (one undo).
                 let p = *p;
-                let typed = self.rich_edit(Edit::Insert(url.clone()), link.target);
-                let range = Target::Range {
-                    start: p,
-                    end: TextPos {
-                        key: p.key,
-                        byte: p.byte + url.len(),
-                    },
+                let Some(rd) = self.rich.doc.as_mut() else {
+                    return Task::none();
                 };
-                let linked = self.rich_edit(Edit::SetLink(Some(url)), range);
+                rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                let Some(change) = rd.doc.insert_link(&url, &url) else {
+                    rd.show_selection();
+                    return Task::none();
+                };
+                let task = self.rich_apply_change(change);
                 if let Some(rd) = self.rich.doc.as_mut() {
                     rd.view.set_caret(Some(TextPos {
                         key: p.key,
-                        byte: p.byte + link.url.trim().len(),
+                        byte: p.byte + url.len(),
                     }));
                     rd.take_selection();
                 }
-                Task::batch([typed, linked])
+                task
             }
             (_, false) => self.rich_edit(Edit::SetLink(Some(url)), link.target),
         }

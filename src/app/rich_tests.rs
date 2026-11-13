@@ -1741,6 +1741,9 @@ fn rich_text_structure_app_cmd_k_at_a_caret_inserts_a_link() {
         rd(&h.app).doc.markdown(),
         "see [https://x.dev](https://x.dev)it\n"
     );
+    // One transaction: one undo removes the text and the link.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "see it\n");
 }
 
 #[test]
