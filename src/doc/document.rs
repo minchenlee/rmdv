@@ -479,7 +479,17 @@ impl Document {
                 .last(),
             Some((Container::Item { .. }, _))
         );
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && !same_item {
+        let common = a
+            .path
+            .iter()
+            .zip(&b.path)
+            .take_while(|(x, y)| x.key() == y.key())
+            .count();
+        let empty_item_head = same_item
+            && a.path.len() == common
+            && a.is_text()
+            && a.rich().is_some_and(Rich::is_empty);
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && (!same_item || empty_item_head) {
             a.gap.clear();
             return;
         }

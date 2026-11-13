@@ -7,7 +7,7 @@ mod markdown_write;
 
 pub use markdown::Markdown;
 
-use super::model::{Ids, Node};
+use super::model::{Container, Ids, Node, NodeId};
 use super::rich::MarkKind;
 
 /// The result of parsing a file.
@@ -124,4 +124,33 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// (`path[d]` is an item of it), read from how `first`, the first leaf
     /// of the list, was written. `None`: not written, use 1.
     fn list_start(&self, first: &Node, d: usize) -> Option<u64>;
+
+    /// If `node` is an opaque code block (fenced or indented), returns its
+    /// logical code lines with container prefixes and fence/indent stripped.
+    fn code_lines(&self, _node: &Node) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Builds a fenced code `Opaque` node from `lines` in `path`.
+    fn make_code(
+        &self,
+        _id: NodeId,
+        _lines: &[String],
+        _path: Vec<Container>,
+        _crlf: bool,
+        _no_eol: bool,
+    ) -> Option<Node> {
+        None
+    }
+
+    /// Builds a thematic-break (`Rule`) `Opaque` node in `path`.
+    fn make_rule(
+        &self,
+        _id: NodeId,
+        _path: Vec<Container>,
+        _crlf: bool,
+        _no_eol: bool,
+    ) -> Option<Node> {
+        None
+    }
 }

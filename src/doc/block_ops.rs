@@ -1,15 +1,18 @@
 //! Block-level structural operations, slash-block insertion, and clipboard
 //! fragments (MDV-051 M3, spec §5.2, §6.3, §6.7).
 
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::document::{is_void, kept_gaps, Document};
-use super::format::Format;
-use super::model::{Container, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
-use super::rich::Rich;
+use super::document::{floor_boundary, is_void, kept_gaps, text_node, with_rich, Document};
+use super::format::{BlockChange, Format};
+use super::model::{Container, Kind, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox};
+use super::rich::{Marks, Rich};
 use super::transaction::{Change, EditKind};
 
 /// Target block type for [`Document::convert`] and [`Document::insert_block`].
@@ -499,7 +502,9 @@ impl Document {
             }
         }
 
-        let (range, combined) = if insert_at < unit.range.start {
+        let (range, combined) = if insert_at >= unit.range.start && insert_at <= unit.range.end {
+            (unit.range.clone(), moved)
+        } else if insert_at < unit.range.start {
             let mut middle = self.nodes[insert_at..unit.range.start].to_vec();
             let between_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
             let after_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
@@ -551,14 +556,491 @@ impl Document {
 
     /// Converts the caret's leaf (or all text leaves touched by a selection)
     /// into `kind`, keeping container `path` and `syntax` coherent.
-    pub fn convert(&mut self, _kind: BlockKind) -> Option<Change> {
-        None
+    pub fn convert(&mut self, kind: BlockKind) -> Option<Change> {
+        let sel = self.selection?;
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+
+        // Single non-text node selected: supports Code <-> text conversions.
+        if ia == ib && !self.nodes[ia].is_text() {
+            if matches!(kind, BlockKind::Code | BlockKind::Rule) {
+                return None;
+            }
+            let lines = self.format.code_lines(&self.nodes[ia])?;
+            let orig = &self.nodes[ia];
+            let crlf = orig.syntax.crlf;
+            let no_eol = orig.syntax.no_eol;
+            let lines = if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines
+            };
+            let mut new_nodes: Vec<Node> = lines
+                .into_iter()
+                .enumerate()
+                .map(|(k, line)| {
+                    let id = if k == 0 { orig.id } else { self.ids.node() };
+                    let mut path = orig.path.clone();
+                    if k > 0 {
+                        if let Some(Container::Item { key }) = path.last_mut() {
+                            *key = self.ids.key();
+                        }
+                    }
+                    Node {
+                        id,
+                        path,
+                        kind: Kind::Text {
+                            role: Role::Paragraph,
+                            rich: Rich::plain(&line),
+                        },
+                        raw: String::new(),
+                        gap: String::new(),
+                        dirty: true,
+                        syntax: Syntax {
+                            crlf,
+                            no_eol: false,
+                            ..Syntax::default()
+                        },
+                    }
+                })
+                .collect();
+            if let Some(last) = new_nodes.last_mut() {
+                last.syntax.no_eol = no_eol;
+                last.gap = orig.gap.clone();
+            }
+            if kind != BlockKind::Paragraph {
+                let _ = self.apply_text_block_kind(ia, &mut new_nodes, kind);
+            }
+            let caret_id = new_nodes[0].id;
+            let tx = self.build(
+                ia..ia + 1,
+                new_nodes,
+                self.caret_at(caret_id, 0),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        if kind == BlockKind::Code {
+            if ia == ib && self.format.code_lines(&self.nodes[ia]).is_some() {
+                return None;
+            }
+            let mut lines: Vec<String> = Vec::new();
+            for n in &self.nodes[ia..=ib] {
+                if let Some(rich) = n.rich() {
+                    lines.extend(rich.text().split('\n').map(ToString::to_string));
+                } else if let Some(cl) = self.format.code_lines(n) {
+                    lines.extend(cl);
+                } else {
+                    return None;
+                }
+            }
+            let target_path = strip_outer_list_path(&self.nodes[ia].path);
+            let code_id = self.nodes[ia].id;
+            let mut code_node = self.format.make_code(
+                code_id,
+                &lines,
+                target_path,
+                self.nodes[ia].syntax.crlf,
+                self.nodes[ib].syntax.no_eol,
+            )?;
+            let mut gap = kept_gaps(&*self.format, &self.nodes[ia..ib]);
+            gap.push_str(&self.nodes[ib].gap);
+            code_node.gap = gap;
+            let tx = self.build(
+                ia..ib + 1,
+                vec![code_node],
+                self.caret_at(code_id, 0),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        if kind == BlockKind::Rule {
+            let target_path = strip_outer_list_path(&self.nodes[ia].path);
+            let rule_id = self.nodes[ia].id;
+            let mut rule_node = self.format.make_rule(
+                rule_id,
+                target_path,
+                self.nodes[ia].syntax.crlf,
+                self.nodes[ib].syntax.no_eol,
+            )?;
+            let mut gap = kept_gaps(&*self.format, &self.nodes[ia..ib]);
+            gap.push_str(&self.nodes[ib].gap);
+            rule_node.gap = gap;
+            let tx = self.build(
+                ia..ib + 1,
+                vec![rule_node],
+                self.caret_at(rule_id, 0),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        // Expand range to cover any child leaves of an Item whose List order-kind changes.
+        let mut end_excl = ib + 1;
+        if matches!(
+            kind,
+            BlockKind::Bullet | BlockKind::Ordered | BlockKind::Task
+        ) {
+            let want_ordered = kind == BlockKind::Ordered;
+            let mut i = ia;
+            while i < end_excl {
+                let n = &self.nodes[i];
+                if let Some(d) = n
+                    .path
+                    .iter()
+                    .rposition(|c| matches!(c, Container::Item { .. }))
+                {
+                    let is_ord = matches!(n.path[d - 1], Container::List { ordered: true, .. });
+                    if is_ord != want_ordered {
+                        let item_key = n.path[d].key();
+                        while end_excl < self.nodes.len()
+                            && self.nodes[end_excl].path.get(d).map(Container::key)
+                                == Some(item_key)
+                        {
+                            end_excl += 1;
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        let mut nodes = self.nodes[ia..end_excl].to_vec();
+        if !self.apply_text_block_kind(ia, &mut nodes, kind) {
+            return None;
+        }
+        let tx = self.build(ia..end_excl, nodes, Some(sel), EditKind::Structure);
+        Some(self.apply_at(tx, Instant::now()))
     }
 
-    /// `/` menu: replaces the current empty text node with `kind`. For `Code`
-    /// and `Rule`, creates the block node and places the caret appropriately.
-    pub fn insert_block(&mut self, _kind: BlockKind) -> Option<Change> {
-        None
+    /// `/` menu: replaces the current empty or `/filter` text node with `kind`
+    /// in a single transaction (`removed` preserves the original slash node so one
+    /// `⌘Z` restores `/filter`). For `Code` and `Rule`, creates the block node and
+    /// places the caret cleanly.
+    pub fn insert_block(&mut self, kind: BlockKind) -> Option<Change> {
+        let sel = self.selection?;
+        if sel.anchor.node != sel.head.node {
+            return None;
+        }
+        let (i, _) = self.caret_pos()?;
+        let orig = &self.nodes[i];
+        let (_, rich) = text_node(orig)?;
+        let text = rich.text();
+        let text_empty = text.is_empty();
+        let is_slash = text.starts_with('/') || text.starts_with('／');
+        if !text_empty && !is_slash {
+            return None;
+        }
+
+        let crlf = orig.syntax.crlf;
+        let no_eol = orig.syntax.no_eol;
+        let orig_gap = orig.gap.clone();
+        let new_id = self.ids.node();
+
+        if kind == BlockKind::Code {
+            let target_path = strip_outer_list_path(&orig.path);
+            let mut code_node =
+                self.format
+                    .make_code(new_id, &[String::new()], target_path, crlf, no_eol)?;
+            code_node.gap = orig_gap;
+            let tx = self.build(
+                i..i + 1,
+                vec![code_node],
+                self.caret_at(new_id, 0),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        if kind == BlockKind::Rule {
+            let target_path = strip_outer_list_path(&orig.path);
+            let rule_node = self
+                .format
+                .make_rule(new_id, target_path.clone(), crlf, false)?;
+            let para_id = self.ids.node();
+            let trailing = Node {
+                id: para_id,
+                path: target_path,
+                kind: Kind::Text {
+                    role: Role::Paragraph,
+                    rich: Rich::default(),
+                },
+                raw: String::new(),
+                gap: orig_gap,
+                dirty: true,
+                syntax: Syntax {
+                    crlf,
+                    no_eol,
+                    ..Syntax::default()
+                },
+            };
+            let tx = self.build(
+                i..i + 1,
+                vec![rule_node, trailing],
+                self.caret_at(para_id, 0),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        let mut blank = orig.clone();
+        blank.id = new_id;
+        blank.kind = Kind::Text {
+            role: orig.role().unwrap_or(Role::Paragraph),
+            rich: Rich::default(),
+        };
+        blank.raw.clear();
+        blank.dirty = true;
+        let mut nodes = vec![blank];
+        let changed = self.apply_text_block_kind(i, &mut nodes, kind);
+        if !changed && text_empty {
+            return None;
+        }
+        let tx = self.build(
+            i..i + 1,
+            nodes,
+            self.caret_at(new_id, 0),
+            EditKind::Structure,
+        );
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Applies a text `BlockKind` (`Paragraph`, `Heading`, `Bullet`, `Ordered`,
+    /// `Task`, `Quote`) across `nodes` starting at document index `base_idx`.
+    /// Returns `true` when at least one node changed shape or path.
+    fn apply_text_block_kind(
+        &mut self,
+        base_idx: usize,
+        nodes: &mut [Node],
+        kind: BlockKind,
+    ) -> bool {
+        let mut any_changed = false;
+        // Remap switched list keys (e.g. old Bullet key -> new Ordered key) so
+        // items from the same source list share one destination list and keep children.
+        let mut switched_list: HashMap<u64, Container> = HashMap::new();
+        let mut last_new_quote: Option<(usize, Container)> = None;
+
+        for idx in 0..nodes.len() {
+            if !nodes[idx].is_text() {
+                continue;
+            }
+            let prev = if idx > 0 {
+                Some(nodes[idx - 1].clone())
+            } else {
+                base_idx.checked_sub(1).map(|p| self.nodes[p].clone())
+            };
+            let before_path = nodes[idx].path.clone();
+            let before_kind = nodes[idx].kind.clone();
+            let before_task = nodes[idx].syntax.task.clone();
+
+            match kind {
+                BlockKind::Paragraph => {
+                    let was_heading = matches!(nodes[idx].role(), Some(Role::Heading(_)));
+                    if let Kind::Text { role, .. } = &mut nodes[idx].kind {
+                        *role = Role::Paragraph;
+                    }
+                    if was_heading {
+                        nodes[idx].syntax.closer.clear();
+                        nodes[idx].syntax.setext = false;
+                        if !nodes[idx].is_item() {
+                            nodes[idx].syntax.opener.clear();
+                            nodes[idx].syntax.indent.clear();
+                        }
+                    } else if nodes[idx].is_item() {
+                        let empty = nodes[idx].rich().is_some_and(Rich::is_empty);
+                        let first_item = nodes[idx]
+                            .path
+                            .iter()
+                            .position(|c| matches!(c, Container::Item { .. }));
+                        let deeper = nodes[idx]
+                            .path
+                            .iter()
+                            .filter(|c| matches!(c, Container::Item { .. }))
+                            .count()
+                            > 1;
+                        let d = nodes[idx].path.len() - 1;
+                        if empty && deeper {
+                            nodes[idx].path.truncate(first_item.unwrap_or(1) - 1);
+                        } else {
+                            nodes[idx].path.truncate(d.saturating_sub(1));
+                        }
+                        nodes[idx].syntax.task = None;
+                        if nodes[idx].path.is_empty() {
+                            nodes[idx].syntax = Syntax {
+                                crlf: nodes[idx].syntax.crlf,
+                                no_eol: nodes[idx].syntax.no_eol,
+                                ..Syntax::default()
+                            };
+                        }
+                    } else if matches!(nodes[idx].path.last(), Some(Container::Quote { .. })) {
+                        nodes[idx].path.pop();
+                        if nodes[idx].path.is_empty() {
+                            nodes[idx].syntax = Syntax {
+                                crlf: nodes[idx].syntax.crlf,
+                                no_eol: nodes[idx].syntax.no_eol,
+                                ..Syntax::default()
+                            };
+                        }
+                    }
+                }
+                BlockKind::Heading(n) => {
+                    let lvl = n.clamp(1, 6);
+                    let had_item = nodes[idx].is_item();
+                    if had_item {
+                        nodes[idx].path = strip_outer_list_path(&nodes[idx].path);
+                        let levels_len = nodes[idx].path.len();
+                        nodes[idx].syntax = Syntax {
+                            crlf: nodes[idx].syntax.crlf,
+                            no_eol: nodes[idx].syntax.no_eol,
+                            levels: nodes[idx]
+                                .syntax
+                                .levels
+                                .iter()
+                                .take(levels_len)
+                                .cloned()
+                                .collect(),
+                            ..Syntax::default()
+                        };
+                    }
+                    if let Kind::Text { role, .. } = &mut nodes[idx].kind {
+                        *role = Role::Heading(lvl);
+                    }
+                    nodes[idx].syntax.closer.clear();
+                    nodes[idx].syntax.setext = false;
+                }
+                BlockKind::Bullet | BlockKind::Ordered | BlockKind::Task => {
+                    let want_ordered = kind == BlockKind::Ordered;
+                    let want_task = kind == BlockKind::Task;
+                    if let Kind::Text { role, .. } = &mut nodes[idx].kind {
+                        *role = Role::Paragraph;
+                    }
+                    nodes[idx].syntax.closer.clear();
+                    nodes[idx].syntax.setext = false;
+
+                    if let Some(d) = nodes[idx]
+                        .path
+                        .iter()
+                        .rposition(|c| matches!(c, Container::Item { .. }))
+                    {
+                        let old_list_key = nodes[idx].path[d - 1].key();
+                        let cur_ordered = matches!(
+                            nodes[idx].path[d - 1],
+                            Container::List { ordered: true, .. }
+                        );
+                        if cur_ordered != want_ordered {
+                            let new_list = switched_list
+                                .entry(old_list_key)
+                                .or_insert_with(|| Container::List {
+                                    key: self.ids.key(),
+                                    ordered: want_ordered,
+                                    tight: true,
+                                })
+                                .clone();
+                            nodes[idx].path[d - 1] = new_list;
+                            let item_key = nodes[idx].path[d].key();
+                            if let Some(p) = nodes[idx]
+                                .syntax
+                                .levels
+                                .iter_mut()
+                                .find(|l| l.key == item_key)
+                            {
+                                p.key = 0;
+                            }
+                            nodes[idx].dirty = true;
+                        } else if let Some(new_list) = switched_list.get(&old_list_key) {
+                            // Child leaf whose parent item switched its enclosing list layer.
+                            nodes[idx].path[d - 1] = new_list.clone();
+                            nodes[idx].dirty = true;
+                        }
+                        if want_task {
+                            let starts = prev
+                                .as_ref()
+                                .and_then(|p| p.path.get(d))
+                                .is_none_or(|c| c.key() != nodes[idx].path[d].key());
+                            if starts && nodes[idx].syntax.task.is_none() {
+                                nodes[idx].syntax.task = Some(TaskBox {
+                                    checked: false,
+                                    raw: "[ ] ".into(),
+                                });
+                            }
+                        } else {
+                            nodes[idx].syntax.task = None;
+                        }
+                    } else {
+                        let list_change = if want_ordered {
+                            BlockChange::Ordered
+                        } else if want_task {
+                            BlockChange::Task
+                        } else {
+                            BlockChange::Bullet
+                        };
+                        self.reshape_after(
+                            prev,
+                            base_idx + idx,
+                            &mut nodes[idx],
+                            Some(list_change),
+                        );
+                    }
+                }
+                BlockKind::Quote => {
+                    if let Kind::Text { role, .. } = &mut nodes[idx].kind {
+                        *role = Role::Paragraph;
+                    }
+                    nodes[idx].syntax.closer.clear();
+                    nodes[idx].syntax.setext = false;
+                    if nodes[idx].is_item() {
+                        nodes[idx].path = strip_outer_list_path(&nodes[idx].path);
+                        nodes[idx].syntax.task = None;
+                        nodes[idx].syntax.opener.clear();
+                        nodes[idx].syntax.indent.clear();
+                    }
+                    if !matches!(nodes[idx].path.last(), Some(Container::Quote { .. })) {
+                        let depth = nodes[idx].path.len();
+                        let q = match last_new_quote {
+                            Some((d, ref q)) if d == depth => q.clone(),
+                            _ => {
+                                let q = Container::Quote {
+                                    key: self.ids.key(),
+                                };
+                                last_new_quote = Some((depth, q.clone()));
+                                q
+                            }
+                        };
+                        nodes[idx].path.push(q);
+                    } else {
+                        last_new_quote = None;
+                    }
+                }
+                BlockKind::Code | BlockKind::Rule => {}
+            }
+
+            if nodes[idx].path != before_path
+                || nodes[idx].kind != before_kind
+                || nodes[idx].syntax.task != before_task
+            {
+                nodes[idx].dirty = true;
+                any_changed = true;
+            }
+        }
+
+        // Propagate switched List keys into any remaining trailing sub-leaves
+        // (handled by widened range in `convert`! Wait: check `nodes[idx]` at outer `d`).
+        if !switched_list.is_empty() {
+            for n in nodes.iter_mut() {
+                for c in &mut n.path {
+                    if let Some(new_c) = switched_list.get(&c.key()) {
+                        if c != new_c {
+                            *c = new_c.clone();
+                            n.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        any_changed
     }
 
     /// Duplicates the unit at the caret immediately after itself, with fresh
@@ -743,19 +1225,517 @@ impl Document {
     /// Copies the current non-collapsed selection as a [`Fragment`]. Returns
     /// `None` when no selection exists or it is collapsed.
     pub fn copy_fragment(&self) -> Option<Fragment> {
-        None
+        let sel = self.selection?;
+        if sel.is_collapsed() {
+            return None;
+        }
+        let plain = self.selected_text()?;
+        let hash = hash_plain(&plain);
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut inline = false;
+
+        if ia == ib {
+            let n = &self.nodes[ia];
+            if let Some((_, rich)) = text_node(n) {
+                let from = floor_boundary(rich.text(), a.byte);
+                let to = floor_boundary(rich.text(), b.byte);
+                let sliced = rich.slice(from..to);
+                let full = from == 0 && to == rich.len();
+                let mut cloned = if full {
+                    n.clone()
+                } else {
+                    Node {
+                        id: n.id,
+                        path: Vec::new(),
+                        kind: Kind::Text {
+                            role: Role::Paragraph,
+                            rich: sliced.clone(),
+                        },
+                        raw: String::new(),
+                        gap: String::new(),
+                        dirty: true,
+                        syntax: Syntax::default(),
+                    }
+                };
+                cloned.kind = Kind::Text {
+                    role: cloned.role().unwrap_or(Role::Paragraph),
+                    rich: sliced,
+                };
+                cloned.gap.clear();
+                cloned.dirty = true;
+                cloned.syntax.no_eol = false;
+                inline =
+                    !full || (cloned.path.is_empty() && cloned.role() == Some(Role::Paragraph));
+                nodes.push(cloned);
+            } else {
+                let mut cloned = n.clone();
+                cloned.gap.clear();
+                cloned.syntax.no_eol = false;
+                nodes.push(cloned);
+            }
+        } else {
+            for (k, n) in self.nodes[ia..=ib].iter().enumerate() {
+                let mut cloned = n.clone();
+                cloned.syntax.no_eol = false;
+                if k == 0 {
+                    if let Some((_, rich)) = text_node(n) {
+                        let from = floor_boundary(rich.text(), a.byte);
+                        let tail = rich.slice(from..rich.len());
+                        if from > 0 {
+                            cloned.path.clear();
+                            cloned.syntax = Syntax::default();
+                            cloned.kind = Kind::Text {
+                                role: Role::Paragraph,
+                                rich: tail,
+                            };
+                        } else {
+                            cloned.kind = Kind::Text {
+                                role: cloned.role().unwrap_or(Role::Paragraph),
+                                rich: tail,
+                            };
+                        }
+                        cloned.dirty = true;
+                    }
+                } else if k == ib - ia {
+                    cloned.gap.clear();
+                    if let Some((_, rich)) = text_node(n) {
+                        let to = floor_boundary(rich.text(), b.byte);
+                        let head = rich.slice(0..to);
+                        if to < rich.len() {
+                            cloned.kind = Kind::Text {
+                                role: cloned.role().unwrap_or(Role::Paragraph),
+                                rich: head,
+                            };
+                            cloned.dirty = true;
+                        }
+                    }
+                }
+                nodes.push(cloned);
+            }
+            if let Some(last) = nodes.last_mut() {
+                last.gap.clear();
+            }
+        }
+
+        Some(Fragment {
+            plain,
+            hash,
+            nodes,
+            inline,
+            format: self.format.clone(),
+        })
     }
 
     /// Copies the block unit rooted at `id` as a [`Fragment`] (for block-menu
     /// "Copy as Markdown").
-    pub fn copy_unit_fragment(&self, _id: NodeId) -> Option<Fragment> {
-        None
+    pub fn copy_unit_fragment(&self, id: NodeId) -> Option<Fragment> {
+        let idx = self.index_of(id)?;
+        let unit = self.unit_at(idx)?;
+        let outer_len = unit.item_depth.map(|d| d - 1).unwrap_or(unit.container_len);
+        let mut nodes: Vec<Node> = self.nodes[unit.range.clone()]
+            .iter()
+            .cloned()
+            .map(|mut n| {
+                if outer_len > 0 {
+                    n.path.drain(..outer_len);
+                    n.dirty = true;
+                }
+                n.syntax.no_eol = false;
+                n
+            })
+            .collect();
+        if let Some(last) = nodes.last_mut() {
+            last.gap.clear();
+        }
+        let plain: String = nodes
+            .iter()
+            .map(|n| match n.rich() {
+                Some(r) => r.text().to_string(),
+                None => n.raw.trim_end().to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let hash = hash_plain(&plain);
+        let inline = nodes.len() == 1
+            && nodes[0].path.is_empty()
+            && nodes[0].role() == Some(Role::Paragraph);
+        Some(Fragment {
+            plain,
+            hash,
+            nodes,
+            inline,
+            format: self.format.clone(),
+        })
     }
 
     /// Pastes clipboard `text` as one transaction, matching `internal` by normalized
     /// plain-text hash, else parsing Markdown when block syntax is present, else
     /// inserting plain text line-by-line (decisions #94).
-    pub fn paste(&mut self, _text: &str, _internal: Option<&Fragment>) -> Option<Change> {
+    pub fn paste(&mut self, text: &str, internal: Option<&Fragment>) -> Option<Change> {
+        let sel = self.selection?;
+        let norm = normalize_eol(text);
+
+        if let Some(frag) = internal.filter(|f| f.hash == hash_plain(&norm)) {
+            if frag.inline && frag.nodes.len() == 1 {
+                if let Some(frag_rich) = frag.nodes[0].rich() {
+                    return self.paste_inline_rich(sel, frag_rich.clone());
+                }
+            }
+            let pasted = self.clone_fragment_with_fresh_ids(&frag.nodes);
+            return self.paste_block_nodes(sel, pasted);
+        }
+
+        let parsed = self.format.parse(&norm, &mut self.ids);
+        let has_block = !parsed.prefix.is_empty()
+            || parsed.nodes.len() > 1
+            || parsed
+                .nodes
+                .iter()
+                .any(|n| !n.path.is_empty() || !matches!(n.role(), Some(Role::Paragraph)));
+        if has_block && !parsed.nodes.is_empty() {
+            return self.paste_block_nodes(sel, parsed.nodes);
+        }
+
+        self.paste_plain_lines(sel, &norm)
+    }
+
+    fn clone_fragment_with_fresh_ids(&mut self, src: &[Node]) -> Vec<Node> {
+        let mut key_map: HashMap<u64, u64> = HashMap::new();
+        src.iter()
+            .map(|orig| {
+                let mut n = orig.clone();
+                n.id = self.ids.node();
+                for c in &mut n.path {
+                    let new_k = *key_map.entry(c.key()).or_insert_with(|| self.ids.key());
+                    match c {
+                        Container::Quote { key }
+                        | Container::List { key, .. }
+                        | Container::Item { key } => *key = new_k,
+                    }
+                }
+                for l in &mut n.syntax.levels {
+                    if let Some(&new_k) = key_map.get(&l.key) {
+                        l.key = new_k;
+                    }
+                }
+                n
+            })
+            .collect()
+    }
+
+    fn paste_inline_rich(&mut self, sel: Selection, frag_rich: Rich) -> Option<Change> {
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let first = &self.nodes[ia];
+        let (_, hr) = text_node(first)?;
+        let from = floor_boundary(hr.text(), a.byte);
+        let mut head = hr.slice(0..from);
+        head.append(frag_rich);
+        let caret_byte = head.len();
+        let tail = if ia == ib {
+            hr.slice(floor_boundary(hr.text(), b.byte)..hr.len())
+        } else {
+            let last = &self.nodes[ib];
+            let (_, tr) = text_node(last)?;
+            tr.slice(floor_boundary(tr.text(), b.byte)..tr.len())
+        };
+        head.append(tail);
+        let mut node = with_rich(first, head);
+        if ia != ib {
+            node.gap = kept_gaps(&*self.format, &self.nodes[ia..ib]) + &self.nodes[ib].gap;
+            node.syntax.no_eol = self.nodes[ib].syntax.no_eol;
+        }
+        let id = node.id;
+        let tx = self.build(
+            ia..ib + 1,
+            vec![node],
+            self.caret_at(id, caret_byte),
+            EditKind::Structure,
+        );
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    fn paste_plain_lines(&mut self, sel: Selection, text: &str) -> Option<Change> {
+        if text.is_empty() && sel.is_collapsed() {
+            return None;
+        }
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let first = &self.nodes[ia];
+        let last_src = &self.nodes[ib];
+        let Some((_, hr)) = text_node(first) else {
+            return None;
+        };
+        let from = floor_boundary(hr.text(), a.byte);
+        let to_rich = if ia == ib {
+            let to = floor_boundary(hr.text(), b.byte);
+            hr.slice(to..hr.len())
+        } else {
+            let (_, tr) = text_node(last_src)?;
+            tr.slice(floor_boundary(tr.text(), b.byte)..tr.len())
+        };
+        let marks: Marks = self.pending.take().unwrap_or_else(|| hr.marks_at(from));
+
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut out: Vec<Node> = Vec::with_capacity(lines.len());
+
+        let mut head = hr.slice(0..from);
+        if !lines[0].is_empty() {
+            head.insert(head.len(), lines[0], marks.clone());
+        }
+
+        if lines.len() == 1 {
+            let caret_byte = head.len();
+            head.append(to_rich);
+            let mut merged = with_rich(first, head);
+            if ia != ib {
+                merged.gap = kept_gaps(&*self.format, &self.nodes[ia..ib]) + &last_src.gap;
+                merged.syntax.no_eol = last_src.syntax.no_eol;
+            }
+            let id = merged.id;
+            let tx = self.build(
+                ia..ib + 1,
+                vec![merged],
+                self.caret_at(id, caret_byte),
+                EditKind::Structure,
+            );
+            return Some(self.apply_at(tx, Instant::now()));
+        }
+
+        let mut first_out = with_rich(first, head);
+        first_out.syntax.no_eol = false;
+        first_out.gap.clear();
+        out.push(first_out);
+
+        for (k, &line) in lines.iter().enumerate().skip(1) {
+            let is_last = k + 1 == lines.len();
+            let mut rich = Rich::default();
+            if !line.is_empty() {
+                rich.insert(0, line, marks.clone());
+            }
+            if is_last {
+                let caret_byte = rich.len();
+                rich.append(to_rich.clone());
+                let mut path = first.path.clone();
+                if let Some(Container::Item { key }) = path.last_mut() {
+                    *key = self.ids.key();
+                }
+                let node_id = self.ids.node();
+                let mut node = Node {
+                    id: node_id,
+                    path,
+                    kind: Kind::Text {
+                        role: if first.is_item() {
+                            first.role().unwrap_or(Role::Paragraph)
+                        } else {
+                            Role::Paragraph
+                        },
+                        rich,
+                    },
+                    raw: String::new(),
+                    gap: kept_gaps(&*self.format, &self.nodes[ia..ib]) + &last_src.gap,
+                    dirty: true,
+                    syntax: Syntax {
+                        no_eol: last_src.syntax.no_eol,
+                        task: first.syntax.task.clone().map(|mut t| {
+                            t.checked = false;
+                            t
+                        }),
+                        ..first.syntax.clone()
+                    },
+                };
+                if node.path.is_empty() {
+                    node.syntax = Syntax {
+                        crlf: last_src.syntax.crlf,
+                        no_eol: last_src.syntax.no_eol,
+                        ..Syntax::default()
+                    };
+                }
+                out.push(node);
+                let tx = self.build(
+                    ia..ib + 1,
+                    out,
+                    self.caret_at(node_id, caret_byte),
+                    EditKind::Structure,
+                );
+                return Some(self.apply_at(tx, Instant::now()));
+            } else {
+                let mut path = first.path.clone();
+                if let Some(Container::Item { key }) = path.last_mut() {
+                    *key = self.ids.key();
+                }
+                out.push(Node {
+                    id: self.ids.node(),
+                    path,
+                    kind: Kind::Text {
+                        role: if first.is_item() {
+                            first.role().unwrap_or(Role::Paragraph)
+                        } else {
+                            Role::Paragraph
+                        },
+                        rich,
+                    },
+                    raw: String::new(),
+                    gap: String::new(),
+                    dirty: true,
+                    syntax: Syntax {
+                        no_eol: false,
+                        task: first.syntax.task.clone().map(|mut t| {
+                            t.checked = false;
+                            t
+                        }),
+                        ..first.syntax.clone()
+                    },
+                });
+            }
+        }
         None
     }
+
+    fn paste_block_nodes(&mut self, sel: Selection, mut pasted: Vec<Node>) -> Option<Change> {
+        if pasted.is_empty() {
+            return None;
+        }
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let last_src = &self.nodes[ib];
+        let trail_gap = kept_gaps(&*self.format, &self.nodes[ia..ib]) + &last_src.gap;
+        let trail_no_eol = last_src.syntax.no_eol;
+
+        let caret_target = |p: &[Node]| -> Selection {
+            let last = p.last().unwrap();
+            let byte = last.rich().map_or(0, Rich::len);
+            Selection::caret(Pos {
+                node: last.id,
+                byte,
+            })
+        };
+
+        let Some((_, hr)) = text_node(&self.nodes[ia]) else {
+            if let Some(last) = pasted.last_mut() {
+                let changed_eol = last.syntax.no_eol != trail_no_eol;
+                last.gap = trail_gap;
+                last.syntax.no_eol = trail_no_eol;
+                if changed_eol {
+                    last.dirty = true;
+                }
+            }
+            let after = caret_target(&pasted);
+            let tx = self.build(ia..ib + 1, pasted, Some(after), EditKind::Structure);
+            return Some(self.apply_at(tx, Instant::now()));
+        };
+
+        let (_, tr) = text_node(last_src)?;
+        let from = floor_boundary(hr.text(), a.byte);
+        let to = floor_boundary(tr.text(), b.byte);
+        let head = hr.slice(0..from);
+        let tail = tr.slice(to..tr.len());
+
+        let caret = caret_target(&pasted);
+        let common_depth = self.nodes[ia]
+            .path
+            .iter()
+            .zip(&last_src.path)
+            .take_while(|(x, y)| x.key() == y.key())
+            .count();
+        let enc_path = self.nodes[ia].path[..common_depth].to_vec();
+
+        // Splicing top-level list items into an enclosing item (without subsequent
+        // child blocks of that item) inserts them directly into the enclosing list.
+        let item_continues = self.nodes.get(ib + 1).is_some_and(|next| {
+            enc_path.last().is_some_and(|c| {
+                matches!(c, Container::Item { .. })
+                    && next.path.get(enc_path.len() - 1).map(Container::key) == Some(c.key())
+            })
+        });
+        let pasted_is_list_only = pasted
+            .iter()
+            .all(|n| matches!(n.path.first(), Some(Container::List { .. })));
+
+        if !item_continues
+            && pasted_is_list_only
+            && matches!(enc_path.last(), Some(Container::Item { .. }))
+            && enc_path.len() >= 2
+        {
+            let outer_list = enc_path[enc_path.len() - 2].clone();
+            let prefix = &enc_path[..enc_path.len() - 2];
+            for n in &mut pasted {
+                let mut new_path = prefix.to_vec();
+                new_path.push(outer_list.clone());
+                new_path.extend_from_slice(&n.path[1..]);
+                n.path = new_path;
+                n.dirty = true;
+            }
+        } else if !enc_path.is_empty() {
+            for n in &mut pasted {
+                let mut new_path = enc_path.clone();
+                new_path.extend(std::mem::take(&mut n.path));
+                n.path = new_path;
+                n.dirty = true;
+            }
+        }
+
+        let mut out: Vec<Node> = Vec::new();
+        if !head.is_empty() {
+            let mut h_node = with_rich(&self.nodes[ia], head);
+            h_node.syntax.no_eol = false;
+            h_node.gap.clear();
+            out.push(h_node);
+        } else if item_continues && !enc_path.is_empty() {
+            // Keep the item starter before child sub-leaves if nothing else starts this Item.
+            let mut starter = with_rich(&self.nodes[ia], Rich::default());
+            starter.syntax.no_eol = false;
+            starter.gap.clear();
+            out.push(starter);
+        }
+        out.extend(pasted);
+        if !tail.is_empty() {
+            let mut t_node = with_rich(last_src, tail);
+            t_node.id = self.ids.node();
+            if !item_continues {
+                if let Some(Container::Item { key }) = t_node.path.last_mut() {
+                    *key = self.ids.key();
+                }
+            }
+            t_node.gap = trail_gap;
+            t_node.syntax.no_eol = trail_no_eol;
+            out.push(t_node);
+        } else if let Some(last) = out.last_mut() {
+            let changed_eol = last.syntax.no_eol != trail_no_eol;
+            last.gap = trail_gap;
+            last.syntax.no_eol = trail_no_eol;
+            if changed_eol {
+                last.dirty = true;
+            }
+        }
+
+        let tx = self.build(ia..ib + 1, out, Some(caret), EditKind::Structure);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+}
+
+fn strip_outer_list_path(path: &[Container]) -> Vec<Container> {
+    let first_list = path
+        .iter()
+        .position(|c| matches!(c, Container::List { .. }))
+        .unwrap_or(path.len());
+    path[..first_list].to_vec()
+}
+
+fn normalize_eol(s: &str) -> Cow<'_, str> {
+    if !s.contains('\r') {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+    }
+}
+
+fn hash_plain(s: &str) -> u64 {
+    let norm = normalize_eol(s);
+    let mut hasher = DefaultHasher::new();
+    norm.hash(&mut hasher);
+    hasher.finish()
 }

@@ -352,6 +352,14 @@ impl Rich {
         tail
     }
 
+    /// Clones a subrange `[range.start..range.end]` (char boundaries), keeping marks and breaks.
+    pub fn slice(&self, range: Range<usize>) -> Rich {
+        let mut head = self.clone();
+        let mut mid = head.split_off(range.start);
+        let _ = mid.split_off(range.end - range.start);
+        mid
+    }
+
     pub fn append(&mut self, other: Rich) {
         let base = self.text.len();
         self.text.push_str(&other.text);
