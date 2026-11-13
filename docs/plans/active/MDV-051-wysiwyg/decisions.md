@@ -61,3 +61,5 @@
 | 2026-11-13 | M2 怎麼分工 | WP5＝gh-rmdoc-dev（`src/doc/`，`feat/wysiwyg-m2-doc`）；WP6＝gh-rmedit-dev（`src/edit/`、`src/app/`，`feat/wysiwyg-m2-surface`）；doc 先 commit API；測試名 `rich_text_structure_` 開頭；每包新的 Opus 5.5 審查後才合進 feat/wysiwyg | 和 M1 一樣的分法，寫入範圍不重疊 | 合併分支後刪 worktree |
 | 2026-11-13 | 閱讀狀態點待辦方框 | 直接切換勾選，算一次編輯，可以 undo | 和 Notion 一致；不必先進編輯 | 改成要先進編輯 |
 | 2026-11-13 | Shift+Enter、⌘⇧X | Shift+Enter＝手動斷行；⌘⇧X＝刪除線 | 和 Notion／Google Docs 一致 | 改鍵 |
+| 2026-11-13 | 編號清單起始數字≠1 時閱讀畫面畫成 1（reader AST 沒有 start） | 修 reader：AST 帶 start，畫作者寫的數字；旗標關也會變，M3 報告告訴使用者，跟 M5 發佈 | 這是 reader 的 bug；修好兩個畫面一致 | 保留 reader 原樣，列為 gate 4 已知差異 |
+| 2026-11-13 | ⌘K 在沒有選取的 caret 上 | 插入網址文字並設成連結，一個交易（doc `insert_link`），一次 undo | 兩步 undo 不自然 | surface 分兩步 |
