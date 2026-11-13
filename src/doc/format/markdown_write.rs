@@ -152,6 +152,22 @@ pub(super) fn relabel(item: &mut Node, avoid: &[&Node]) {
     }
 }
 
+/// The start number of an ordered list: the digits of the marker of its
+/// first leaf. Only the innermost item's marker is recorded (`opener`).
+pub(super) fn list_start(first: &Node, d: usize) -> Option<u64> {
+    if d + 1 != first.path.len() {
+        return None;
+    }
+    let digits: String = first
+        .syntax
+        .opener
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
 /// The list marker a rewritten item uses: its own, else `- `.
 fn item_opener(node: &Node) -> String {
     let o = &node.syntax.opener;

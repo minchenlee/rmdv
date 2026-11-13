@@ -12,6 +12,22 @@ pub enum Delim {
     Underscore,
 }
 
+/// The delimiter of a strikethrough run: `~~x~~` or `~x~`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum StrikeDelim {
+    #[default]
+    Double,
+    Single,
+}
+
+/// How a hard line break was written: trailing spaces (at least two) or a
+/// backslash before the line end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum HardBreak {
+    Spaces(usize),
+    Backslash,
+}
+
 /// Inline style of a run of text.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Marks {
@@ -24,6 +40,8 @@ pub struct Marks {
     pub delim: Delim,
     /// Delimiter of the bold run (`**x**` or `__x__`).
     pub strong_delim: Delim,
+    /// Delimiter of the strike run (`~~x~~` or `~x~`).
+    pub strike_delim: StrikeDelim,
 }
 
 impl Marks {
@@ -59,7 +77,12 @@ impl Marks {
                     self.delim = Delim::Star;
                 }
             }
-            MarkKind::Strike => self.strike = on,
+            MarkKind::Strike => {
+                self.strike = on;
+                if !on {
+                    self.strike_delim = StrikeDelim::Double;
+                }
+            }
             MarkKind::Code => self.code = on,
         }
     }
@@ -79,11 +102,16 @@ pub enum MarkKind {
 ///
 /// A soft break of the source is a space in `text`; its byte index is in
 /// `breaks` (sorted, unique). Serialization writes a line break there (D7).
+///
+/// A hard break is a `\n` in `text` (the surface shows a new line); its
+/// byte index and how it was written are in `hard` (sorted, unique). No
+/// other `\n` is in `text`.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Rich {
     text: String,
     runs: Vec<(usize, Marks)>,
     breaks: Vec<usize>,
+    hard: Vec<(usize, HardBreak)>,
 }
 
 impl Rich {
@@ -109,6 +137,12 @@ impl Rich {
     /// Byte indexes of the kept soft breaks.
     pub fn breaks(&self) -> &[usize] {
         &self.breaks
+    }
+
+    /// Byte indexes of the hard breaks (each a `\n` in `text()`) and how
+    /// each was written.
+    pub fn hard_breaks(&self) -> &[(usize, HardBreak)] {
+        &self.hard
     }
 
     /// The runs as byte ranges of `text()`.
@@ -137,6 +171,25 @@ impl Rich {
     pub fn push_break(&mut self, marks: &Marks) {
         self.breaks.push(self.text.len());
         self.push(" ", marks);
+    }
+
+    /// Appends a hard break (a `\n`).
+    pub fn push_hard_break(&mut self, style: HardBreak, marks: &Marks) {
+        self.hard.push((self.text.len(), style));
+        self.text.push('\n');
+        match self.runs.last_mut() {
+            Some((len, m)) if m == marks => *len += 1,
+            _ => self.runs.push((1, marks.clone())),
+        }
+    }
+
+    /// Inserts a hard break at byte `at` (a char boundary).
+    pub fn insert_hard_break(&mut self, at: usize, style: HardBreak, marks: Marks) {
+        self.insert(at, " ", marks);
+        self.text.replace_range(at..at + 1, "\n");
+        // `insert` shifted the hard breaks at `at`; this one goes before.
+        let k = self.hard.partition_point(|h| h.0 < at);
+        self.hard.insert(k, (at, style));
     }
 
     /// Whether the character before and the character after byte `at`
@@ -239,6 +292,11 @@ impl Rich {
                 *b += s.len();
             }
         }
+        for h in &mut self.hard {
+            if h.0 >= at {
+                h.0 += s.len();
+            }
+        }
         self.normalize();
     }
 
@@ -257,6 +315,12 @@ impl Rich {
                 *b -= n;
             }
         }
+        self.hard.retain(|h| !range.contains(&h.0));
+        for h in &mut self.hard {
+            if h.0 >= range.end {
+                h.0 -= n;
+            }
+        }
         self.text.replace_range(range, "");
         self.normalize();
     }
@@ -271,10 +335,18 @@ impl Rich {
             .map(|b| b - at)
             .collect();
         self.breaks.retain(|&b| b < at);
+        let tail_hard = self
+            .hard
+            .iter()
+            .filter(|h| h.0 >= at)
+            .map(|&(b, s)| (b - at, s))
+            .collect();
+        self.hard.retain(|h| h.0 < at);
         let tail = Rich {
             text: self.text.split_off(at),
             runs: self.runs.split_off(i),
             breaks: tail_breaks,
+            hard: tail_hard,
         };
         self.normalize();
         tail
@@ -285,6 +357,8 @@ impl Rich {
         self.text.push_str(&other.text);
         self.runs.extend(other.runs);
         self.breaks.extend(other.breaks.iter().map(|b| b + base));
+        self.hard
+            .extend(other.hard.iter().map(|&(b, s)| (b + base, s)));
         self.normalize();
     }
 
@@ -326,5 +400,13 @@ impl Rich {
                 .breaks
                 .iter()
                 .all(|&b| self.text.as_bytes().get(b) == Some(&b' '))
+            && self.hard.windows(2).all(|w| w[0].0 < w[1].0)
+            && self
+                .text
+                .bytes()
+                .enumerate()
+                .filter(|&(_, c)| c == b'\n')
+                .map(|(i, _)| i)
+                .eq(self.hard.iter().map(|h| h.0))
     }
 }

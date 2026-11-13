@@ -10,7 +10,9 @@ use super::format::{BlockChange, Format};
 use super::history::History;
 use super::identity::match_ids;
 use super::input_rules;
-use super::model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
+use super::model::{
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax,
+};
 use super::rich::{MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind, Transaction};
 
@@ -745,6 +747,8 @@ impl Document {
                     }
                 }
             }
+            // WP5: not yet implemented.
+            Some(BlockChange::Ordered | BlockChange::Task | BlockChange::Quote) => return,
             None => {
                 *role = Role::Paragraph;
                 if node.is_item() {
@@ -1170,6 +1174,120 @@ impl Document {
         }
         let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Structure);
         Some(self.apply_at(tx, Instant::now()))
+    }
+
+    // ---- Text structure (M2, spec 4.1, 6.3).
+
+    /// The label of every list item the leaf at index `i` is in, outermost
+    /// first: one entry per `Container::Item` of its path. An entry is
+    /// `Some` when the leaf is the first leaf of that item (the row that
+    /// shows the bullet, number or task box), else `None`.
+    pub fn item_markers(&self, i: usize) -> Vec<Option<ItemMarker>> {
+        let Some(node) = self.nodes.get(i) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (d, c) in node.path.iter().enumerate() {
+            let Container::Item { key } = c else {
+                continue;
+            };
+            let first = i == 0
+                || self.nodes[i - 1]
+                    .path
+                    .get(d)
+                    .is_none_or(|p| p.key() != *key);
+            if !first {
+                out.push(None);
+                continue;
+            }
+            let ordered = match d.checked_sub(1).map(|l| &node.path[l]) {
+                Some(Container::List { ordered, .. }) => *ordered,
+                _ => false,
+            };
+            let marker = if ordered {
+                Marker::Number(self.item_number(i, d))
+            } else {
+                Marker::Bullet
+            };
+            // The task box is on the innermost item of the leaf.
+            let task = if d + 1 == node.path.len() {
+                node.task()
+            } else {
+                None
+            };
+            out.push(Some(ItemMarker { marker, task }));
+        }
+        out
+    }
+
+    /// The number item `path[d]` of leaf `i` shows: the start of its list
+    /// plus the number of items before it.
+    fn item_number(&self, i: usize, d: usize) -> u64 {
+        let list = self.nodes[i].path[d - 1].key();
+        let mut items: Vec<u64> = Vec::new();
+        let mut first: Option<&Node> = None;
+        for n in &self.nodes[..=i] {
+            if n.path.get(d - 1).map(Container::key) != Some(list) {
+                continue;
+            }
+            let key = n.path[d].key();
+            if items.last() != Some(&key) {
+                items.push(key);
+            }
+            first.get_or_insert(n);
+        }
+        let start = first
+            .and_then(|n| self.format.list_start(n, d))
+            .unwrap_or(1);
+        start + items.len().saturating_sub(1) as u64
+    }
+
+    /// Tab: each list item of the selection becomes a child of the item
+    /// before it. The first item of a list cannot go deeper. `None` when
+    /// nothing changed.
+    pub fn indent(&mut self) -> Option<Change> {
+        None
+    }
+
+    /// Shift-Tab: each list item of the selection moves one list out; an
+    /// item of a top-level list becomes paragraphs. `None` when nothing
+    /// changed.
+    pub fn outdent(&mut self) -> Option<Change> {
+        None
+    }
+
+    /// Checks or unchecks the task box of the item whose first leaf is
+    /// `node`, or with `None` of every task item in the selection (all
+    /// become checked unless all are checked already).
+    pub fn toggle_task(&mut self, node: Option<NodeId>) -> Option<Change> {
+        let _ = node;
+        None
+    }
+
+    /// The link at a collapsed caret (inside it, or at its end) or the one
+    /// link that covers a range selection: its start, end and URL. For the
+    /// ⌘K dialog.
+    pub fn link_at_caret(&self) -> Option<(Pos, Pos, Arc<str>)> {
+        None
+    }
+
+    /// ⌘K: makes the selection a link to `url`; with a collapsed caret in a
+    /// link, changes that link's URL. An empty `url` removes the link.
+    pub fn set_link(&mut self, url: &str) -> Option<Change> {
+        let _ = url;
+        None
+    }
+
+    /// Removes the links in the selection, or the link at a collapsed
+    /// caret.
+    pub fn remove_link(&mut self) -> Option<Change> {
+        None
+    }
+
+    /// Shift+Enter: a hard line break at the caret (a `\n` in the text,
+    /// see `Rich`), replacing the selection.
+    pub fn insert_line_break(&mut self) -> Option<Change> {
+        None
     }
 
     /// Allocates a fresh node id (for transactions built outside `doc`).

@@ -97,6 +97,35 @@ pub struct Syntax {
     /// The node has no line end of its own (the last line of a file
     /// without a final newline).
     pub no_eol: bool,
+    /// The task box of a task item, on the first leaf of the item only.
+    pub task: Option<TaskBox>,
+}
+
+/// The task box of a list item (`[ ]`, `[x]`, `[X]`).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct TaskBox {
+    pub checked: bool,
+    /// The box as written, with the whitespace after it (`"[X] "`). A
+    /// rewritten node uses it while it matches `checked`.
+    pub raw: String,
+}
+
+/// How the surface labels a list item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Marker {
+    Bullet,
+    /// The number the item shows: the list's start plus the item's index,
+    /// as CommonMark renders it (not the digits the author wrote).
+    Number(u64),
+}
+
+/// The label of one list item level of a leaf (see
+/// `Document::item_markers`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct ItemMarker {
+    pub marker: Marker,
+    /// `Some(checked)` for a task item.
+    pub task: Option<bool>,
 }
 
 /// A leaf of the document. The document is a flat list of leaves; nesting
@@ -162,6 +191,19 @@ impl Node {
 
     pub fn is_text(&self) -> bool {
         matches!(self.kind, Kind::Text { .. })
+    }
+
+    /// `Some(checked)` when the leaf is the first leaf of a task item.
+    pub fn task(&self) -> Option<bool> {
+        self.syntax.task.as_ref().map(|t| t.checked)
+    }
+
+    /// Number of lists the leaf is in (0 outside a list).
+    pub fn list_depth(&self) -> usize {
+        self.path
+            .iter()
+            .filter(|c| matches!(c, Container::List { .. }))
+            .count()
     }
 
     /// True when the leaf is inside a list item.
