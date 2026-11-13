@@ -50,7 +50,9 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
     for rule in rules {
         let fired = match *rule {
             InputRule::Block { trigger, to } => {
-                let plain = *role == Role::Paragraph && !node.is_item();
+                // A task box can also be typed at the start of an item.
+                let plain = *role == Role::Paragraph
+                    && (!node.is_item() || (to == BlockChange::Task && node.syntax.task.is_none()));
                 let norm: String = head.iter().map(|h| h.1).collect();
                 if plain && norm == trigger {
                     let mut rich = rich.clone();

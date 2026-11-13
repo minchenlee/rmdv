@@ -125,11 +125,37 @@ fn rich_doc_fixtures_have_text_nodes() {
 fn rich_doc_rewrite_keeps_fixture_text() {
     // Writing a text node from the model (as an edit does) and parsing
     // the result gives the same text, for every text leaf of the fixtures.
+    // A leaf in a nested list or a quote cannot be parsed alone (M2): it
+    // is written in its file instead.
     let mut failures = Vec::new();
     for path in fixtures() {
         let src = std::fs::read_to_string(&path).unwrap();
         let d = doc(&src);
-        for node in d.nodes().iter().filter(|n| n.is_text()) {
+        for (i, node) in d.nodes().iter().enumerate() {
+            if !node.is_text() {
+                continue;
+            }
+            let nested = node.path().len() > 2
+                || node
+                    .path()
+                    .iter()
+                    .any(|c| matches!(c, Container::Quote { .. }));
+            if nested {
+                let mut whole = doc(&src);
+                whole.nodes[i].dirty = true;
+                let out = whole.markdown();
+                let back = doc(&out);
+                let text = |d: &Document| {
+                    d.nodes()
+                        .get(i)
+                        .and_then(|n| n.rich())
+                        .map(|r| r.text().to_string())
+                };
+                if back.nodes().len() != d.nodes().len() || text(&back) != text(&d) {
+                    failures.push(format!("{}: {:?} in its file", path.display(), node.raw()));
+                }
+                continue;
+            }
             let mut dirty = node.clone();
             dirty.dirty = true;
             let written = Markdown.write_node(&dirty);
@@ -202,7 +228,9 @@ fn rich_doc_parse_shapes() {
     assert_ne!(n[2].path()[1], n[3].path()[1]);
     assert_eq!(n[4].role(), Some(Role::Heading(1)));
     assert!(n[4].syntax().setext);
-    assert!(matches!(n[5].kind(), Kind::Opaque));
+    // M2: a block quote holds text leaves.
+    assert_eq!(n[5].rich().unwrap().text(), "q");
+    assert!(matches!(n[5].path(), [Container::Quote { .. }]));
     assert_eq!(d.top_level_blocks(), vec![0..1, 1..2, 2..4, 4..5, 5..6]);
 }
 

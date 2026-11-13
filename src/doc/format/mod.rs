@@ -18,6 +18,26 @@ pub struct Parsed {
     pub nodes: Vec<Node>,
 }
 
+/// One list item a leaf is in, as `Format::relevel` sees it.
+#[derive(Clone, Debug, Default)]
+pub struct ItemPlace {
+    /// The first leaf of the item, when the leaf is not it.
+    pub head: Option<Node>,
+    /// The first leaf of each other item of the list, in order.
+    pub siblings: Vec<Node>,
+    /// How many of `siblings` come before the leaf's item.
+    pub before: usize,
+}
+
+/// What `Format::relevel` may ask about the leaves around a leaf. `d` is
+/// the index in the leaf's path of a `Container::Item`.
+pub struct Around<'a> {
+    /// The leaf is the first leaf of the item at `d`.
+    pub starts: &'a dyn Fn(usize) -> bool,
+    /// The item at `d` and its list (costs a pass over the document).
+    pub item: &'a dyn Fn(usize) -> ItemPlace,
+}
+
 /// The block a block input rule turns a paragraph into.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum BlockChange {
@@ -65,7 +85,15 @@ pub trait Format: Send + Sync + std::fmt::Debug {
 
     /// The least gap that must follow `a` when `b` comes next, so the two
     /// are not joined on the next parse.
-    fn separator(&self, a: &Node, b: &Node) -> &'static str;
+    fn separator(&self, a: &Node, b: &Node) -> String;
+
+    /// The gap holds a blank line: between two leaves of one list it makes
+    /// the list loose (see `Document::retighten`).
+    fn has_blank_line(&self, gap: &str) -> bool;
+
+    /// The gap holds no text of its own (only blank lines and container
+    /// markers), so an edit may rewrite it.
+    fn blank_gap(&self, gap: &str) -> bool;
 
     /// A line right after `a` can join it (paragraph text, a lazy item
     /// line). A heading ends at its line, so text in its gap is safe.
@@ -78,6 +106,13 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// Gives `item` a list marker that does not join the lists of `avoid`.
     /// A clean item stays clean: only its marker changes in `raw`.
     fn relabel(&self, item: &mut Node, avoid: &[&Node]);
+
+    /// Brings the recorded prefixes of a dirty text leaf in line with its
+    /// path and place after a structural edit: a new item gets a marker
+    /// like its siblings' (an ordered one the number after the item
+    /// before), a leaf that no longer starts its item gets the item's
+    /// indentation. Prefixes that still fit are kept.
+    fn relevel(&self, node: &mut Node, around: &Around<'_>);
 
     fn input_rules(&self) -> &[InputRule];
 
