@@ -594,11 +594,7 @@ impl Document {
             (old.path == n.path)
                 .then(|| item_starts(oi.checked_sub(1).map(|p| &self.nodes[p]), old))
         };
-        if let Some(next) = self
-            .nodes
-            .get(range.end)
-            .filter(|n| n.is_text() && n.is_item())
-        {
+        if let Some(next) = self.nodes.get(range.end).filter(|n| n.is_item()) {
             let prev = before(nodes.len(), nodes);
             let old_prev = range.end.checked_sub(1).map(|p| &self.nodes[p]);
             if item_starts(prev.as_ref(), next) != item_starts(old_prev, next) {
@@ -607,9 +603,6 @@ impl Document {
             }
         }
         for k in 0..nodes.len() {
-            if !nodes[k].is_text() {
-                continue;
-            }
             let prev = before(k, nodes);
             if !nodes[k].dirty
                 && old_starts(&nodes[k]).is_some_and(|o| o != item_starts(prev.as_ref(), &nodes[k]))
@@ -1603,16 +1596,12 @@ impl Document {
 
     /// Tab: each list item of the selection becomes a child of the item
     /// before it. The first item of a list cannot go deeper. `None` when
-    /// nothing changed. An item that holds a block shown as source (code,
-    /// a table) does not move: its source would need new indentation.
+    /// nothing changed.
     pub fn indent(&mut self) -> Option<Change> {
         let (lo, hi, d) = self.moved_items()?;
         let list = self.nodes[lo].path[d - 1].clone();
         let prev = self.nodes.get(lo.checked_sub(1)?)?;
         if prev.path.get(d - 1).map(Container::key) != Some(list.key()) {
-            return None;
-        }
-        if self.nodes[lo..=hi].iter().any(|n| !n.is_text()) {
             return None;
         }
         let parent = prev.path[d].clone();
@@ -1645,13 +1634,10 @@ impl Document {
     }
 
     /// Shift-Tab: each list item of the selection moves one list out; an
-    /// item of a top-level list becomes paragraphs. The items after it in
-    /// its list become its children. `None` when nothing changed.
+    /// item of a top-level list becomes top-level blocks. The items after
+    /// it in its list become its children. `None` when nothing changed.
     pub fn outdent(&mut self) -> Option<Change> {
         let (lo, hi, d) = self.moved_items()?;
-        if self.nodes[lo..=hi].iter().any(|n| !n.is_text()) {
-            return None;
-        }
         let sub = self.nodes[lo].path[d - 1].key();
         let nested = d >= 2 && matches!(self.nodes[lo].path[d - 2], Container::Item { .. });
         let mut nodes: Vec<Node> = Vec::new();
@@ -1669,7 +1655,7 @@ impl Document {
             path.extend_from_slice(&n.path[d + 1..]);
             m.path = path;
             m.dirty = true;
-            if m.path.is_empty() {
+            if m.path.is_empty() && m.is_text() {
                 m.syntax = Syntax {
                     crlf: n.syntax.crlf,
                     no_eol: n.syntax.no_eol,
@@ -1682,7 +1668,7 @@ impl Document {
             // The rest of the list goes under the moved item.
             let own = self.nodes[hi].path[d].clone();
             while let Some(n) = self.nodes.get(end + 1) {
-                if n.path.get(d - 1).map(Container::key) != Some(sub) || !n.is_text() {
+                if n.path.get(d - 1).map(Container::key) != Some(sub) {
                     break;
                 }
                 let mut m = n.clone();
