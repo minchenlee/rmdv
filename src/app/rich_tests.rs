@@ -89,8 +89,8 @@ fn outputs(task: Task<Message>) -> Vec<Message> {
     for _ in 0..8 {
         match stream.poll_next_unpin(&mut cx) {
             Poll::Ready(Some(iced_runtime::Action::Output(m))) => out.push(m),
-            Poll::Ready(Some(_)) => {}
-            Poll::Ready(None) | Poll::Pending => break,
+            Poll::Ready(Some(_)) | Poll::Pending => {}
+            Poll::Ready(None) => break,
         }
     }
     out
