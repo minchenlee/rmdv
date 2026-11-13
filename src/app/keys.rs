@@ -585,6 +585,8 @@ pub(super) struct KeyContext {
     pub rich_editing: bool,
     /// The WYSIWYG surface is shown without a caret.
     pub rich_reading: bool,
+    /// The ⌘K link field of the WYSIWYG surface is open.
+    pub rich_link_open: bool,
 }
 
 impl KeyContext {
@@ -602,6 +604,7 @@ impl KeyContext {
             || self.vault_open
             || self.image_zoom_open
             || self.full_mindmap
+            || self.rich_link_open
     }
 }
 
@@ -694,6 +697,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         slots_popover,
         rich_editing,
         rich_reading,
+        rich_link_open,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -760,6 +764,13 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Message::Noop
         } else {
             tree_rename_key_message(&key)
+        };
+    }
+    // The ⌘K link field takes typing and Enter itself; Esc closes it.
+    if rich_link_open {
+        return match key {
+            Key::Named(Named::Escape) if !released => Message::RichLinkCancel,
+            _ => Message::Noop,
         };
     }
     let cmd = mods.command() || mods.control();

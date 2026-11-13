@@ -150,6 +150,14 @@ pub fn find_in_blocks(blocks: &[(BlockId, Block)], query: &str) -> Matches {
     out
 }
 
+/// Number of case-insensitive hits of `lowered_needle` inside `block`.
+pub(crate) fn block_match_count(block: &Block, lowered_needle: &str) -> usize {
+    let mut text = String::new();
+    let mut scratch = String::new();
+    push_block_text(block, &mut text);
+    count_lowered_into(&text, lowered_needle, &mut scratch)
+}
+
 /// [`count_all_lowered`] that lowercases into a caller-owned buffer. ASCII
 /// text lowercases byte for byte, and can never contain a non-ASCII needle.
 fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String) -> usize {

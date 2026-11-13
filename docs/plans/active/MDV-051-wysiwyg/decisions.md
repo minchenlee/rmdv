@@ -63,3 +63,26 @@
 | 2026-11-13 | Shift+Enter、⌘⇧X | Shift+Enter＝手動斷行；⌘⇧X＝刪除線 | 和 Notion／Google Docs 一致 | 改鍵 |
 | 2026-11-13 | 編號清單起始數字≠1 時閱讀畫面畫成 1（reader AST 沒有 start） | 修 reader：AST 帶 start，畫作者寫的數字；旗標關也會變，M3 報告告訴使用者，跟 M5 發佈 | 這是 reader 的 bug；修好兩個畫面一致 | 保留 reader 原樣，列為 gate 4 已知差異 |
 | 2026-11-13 | ⌘K 在沒有選取的 caret 上 | 插入網址文字並設成連結，一個交易（doc `insert_link`），一次 undo | 兩步 undo 不自然 | surface 分兩步 |
+| 2026-11-13 | WP6：編號清單的記號 | `1)` 和 `1.` 都畫成「1.」；數字從清單的起始數字算（`Document::item_markers`） | 閱讀畫面和 CommonMark 的 HTML 都不顯示 `)`；起始數字照 CommonMark | 在 `edit::Marker::Number` 加分隔符號 |
+| 2026-11-13 | WP6：起始數字不是 1 的清單（原 gate 4 已知差異，已修） | orch 2026-11-13 決定修閱讀畫面：`Block::List` 加 `start`（parser 帶 `Tag::List(start)`，start≠1 才進 hash），`render_list` 從 `start` 算。surface 和閱讀畫面都顯示 3.、4.；`rich_text_structure_app_list_start_parity` 在容差內，`rich_text_structure_app_reader_draws_the_list_start` 旗標關也驗 | CommonMark 規定照作者寫的起始數字；修前測試失敗已確認 | surface 也從 1 算（已否決） |
+| 2026-11-13 | WP6：編輯中點連結 | 閱讀狀態：單擊開連結（D12）。編輯狀態：單擊放 caret，⌘＋點擊開連結 | brief WP6 第 3 條；編輯中要能點進連結文字 | 編輯中也單擊開連結 |
+| 2026-11-13 | WP6：⌘K 輸入框 | caret 下方一個小框（寬 360 px）。選取文字：把選取變成連結；caret 在連結上（含連結尾端）：顯示並修改網址，清空後 Enter 移除；caret 在一般文字：把網址當文字插入並設成連結（`insert_link`，一次 undo）。Enter 套用，Esc 取消；開著時 `KeyContext.rich_link_open` 擋掉 app 快捷鍵和 surface，caret 暫時拿掉，關掉時回到原位 | Notion／Claude Docs 的做法；caret 在一般文字時沒有要連的文字 | 改成一步 undo（需要 doc 的單一 transaction）；或 caret 在一般文字時 ⌘K 不動作 |
+| 2026-11-13 | WP6：清單記號的重建範圍 | 結構改變（有節點移除、新列、或列的 levels 改變）時，重建改動前後相鄰的整個頂層區塊；打字只重建自己那列 | 插入一項後，後面每一項的編號都會變 | 每次都重建整個區塊（gate 3 風險） |
+| 2026-11-13 | M2：hard break 在文字開頭或結尾 | 寫出時省略 | Markdown 沒辦法在段落頭尾寫 hard break | 改成換成空格 |
+| 2026-11-13 | M2：新打的 hard break（Shift+Enter） | 寫成 `\` 加換行；讀進來的照原樣（兩個以上空白或 `\`） | 行尾空白容易被編輯器刪掉 | 改成兩個空白 |
+| 2026-11-13 | M2：待辦方框存在哪 | `Syntax.task`，只在項目的第一個葉節點；空的待辦項目寫成沒有方框的空項目，有文字後才寫方框 | `- [ ]` 單獨一行會讀成文字 `[ ]` | 空項目寫成 `- [ ] `（行尾空白） |
+| 2026-11-13 | M2：容器前綴 | `Syntax.levels` 每個 container 一個 `Prefix`（含 key）；`Format::relevel` 只重算 key 不符、換了所屬清單、或「是不是項目第一個葉節點」改變的層；交易後面那個葉節點的這個狀態變了就拉進交易 | 沒動到的層保留作者的寫法（gate 2） | 一律用預設前綴重寫 |
+| 2026-11-13 | M2：新項目的編號 | 前一項 +1；同清單其他項目（至少 2 個）全寫 1 時寫 1；在最前面時用下一項的號碼；delimiter 和空白照抄鄰項 | 照 brief；不重新編號沒改到的行 | 整個清單重新編號 |
+| 2026-11-13 | M2：段落後面接一個不能打斷段落的清單（第一項是空的，或有序但不從 1 開始）、同一項目裡兩段相鄰 | 中間放空行，外層清單變 loose；清單的 tight 在結構編輯後從 gap 重算，改變時整個清單進交易 | `- a\n  -` 會被讀成 setext 標題；模型要和重新解析一致 | 不允許產生這種狀態 |
+| 2026-11-13 | M2：內容從 marker 下一行開始的項目（`-\n  - b`） | 一個空的文字葉節點加後面的內容（M1 是整個 Opaque） | 隨機編輯會產生這種檔 | 維持 Opaque |
+| 2026-11-13 | M2：indent／outdent 的範圍 | 第一個選取葉節點最內層項目那一層、選取碰到的項目，連子項目一起動；項目裡有 Opaque（code、表格）時不動（回 None）；outdent 時同一子清單後面的項目變成被移動項目的子項目 | Opaque 的 raw 要重加前綴，還沒做 | 做 Opaque 重加前綴 |
+| 2026-11-13 | M2：Backspace 在項目開頭 | 拿掉最內層的 item（連 list）或 quote；項目裡後面的葉節點和前一個合併；空的巢狀項目和前一個合併；set_block(None) 讓空段落離開所有清單 | 空段落不能是項目裡後面的區塊（寫不出來） | 巢狀項目整個拿掉所有清單 |
+| 2026-11-13 | M2：Enter 在空項目 | 巢狀時 outdent 一層；最外層時變段落 | 照 brief | — |
+| 2026-11-13 | M2：input rules | `1. `（只接受 `.`）、`[] `、`[ ] `、`> `；`[] ` 在沒方框的項目開頭也觸發，所以 `- [ ] ` 會先變 bullet 再加方框 | spec 6.4 只列 `1. ` | 加 `1) ` |
+| 2026-11-13 | M2：兩個會被讀成一個的相鄰有序清單 | 和 F3 一樣換 delimiter（`.`↔`)`） | 保留模型結構 | 合併 |
+| 2026-11-13 | M2：⌘K | `insert_link(text, url)` 一個交易；有選取時等於 `set_link`；caret 在連結裡時 `set_link` 改 URL，空 URL 拿掉連結 | lead 要求 | — |
+| 2026-11-13 | M2：交叉 span 與字中邊緣相接（`rmdv-wysiwyg-m2-flank`） | 重開的 span 換另一個強調字元（`*`↔`_`），`fix_flanking` 補 `_` 在字中的規則，並拿掉 `tests.rs`／`gate_tests.rs` 的 `flanking_limited` 跳過（取代第 37、50 行） | 重開的部分讀回來 `delim` 會不同，但 `same_style` 一樣、下次寫出結果也一樣，所以穩定；隨機檢查與 gate 2 全過不再需要跳過 | 改用 entity 或恢復 `flanking_limited` 跳過 |
+| 2026-11-13 | M2：含 `Opaque` 的項目 `indent`／`outdent` | `Format::relevel` 也重寫 `Opaque.raw` 的容器前綴（依舊→新 `levels` 逐行剝除與補上），`relabel` 同步改 `Opaque.raw`，拿掉 `indent`/`outdent` 的 `!is_text()` 拒絶（取代第 71 行的暫緩） | 程式碼區塊、表格等在清單項目內就能跟著縮排／退排並維持 round trip | 在 `indent`／`outdent` 加回 `!n.is_text()` 檢查並還原 `relevel` |
+| 2026-11-13 | M2：項目首行是縮排程式碼與其 `outdent` 寫出（`7a86e5b`） | (a) `dirty` 的縮排程式碼（`Opaque`）緊接在會吞掉該縮排寬度的項目且中間僅有空白 gap 時，`Document::build` 呼叫 `avoid_list_swallow` 改寫成 fenced code（```` ``` ````）；(b) 解析 item 首行即為 `Indented` 程式碼區塊時，`indented_code_prefix_end` 在 marker 後只吃最多 1 個空白 | CommonMark §5.2 規定 item 首行為縮排程式碼時 marker 最多只佔 1 個空白，否則 `outdent` 會失去縮排變成段落；且緊接 `- a` 後的 4 欄縮排程式碼重讀會被吞回 `- a` 成續接段落，改寫為 fenced code 才能結束前清單並維持 round trip | 拿掉 `Document::build`／`Format::avoid_list_swallow`，並將 `Tag::CodeBlock(Indented)` 改回走 `opaque`（移除 `indented_code_prefix_end`） |
+| 2026-11-13 | M2：`run_rules` 的 no-op 判斷範圍 | `run_rules` 在 `reshape` 後若 `role`、`path`、`syntax.task` 均未改變就取消觸發（對所有 block input rule 生效，例如已在 H1 開頭再打 `# ` 保留字面文字） | 沒有結構改變時保留使用者打的字 | 只對 `BlockChange::Task` 判斷 |
+| 2026-11-14 | WP6：閱讀畫面與 surface 清單記號欄寬隨位數變寬、不換行（lead 決定） | 抽出共用 `text_layout::marker_col_width_for_label`（`max(28.0, 0.62 * body_size * chars)`），`render.rs` `render_list` 與 `surface.rs`/`view.rs` 共用此欄寬並保留 `.wrapping(Wrapping::None)`；補 `rich_text_structure_app_wide_list_marker_does_not_overlap_text` 驗證 `2024.` 與 1.5x `100.` 不重疊不裁切 | 記號欄寬固定 28 px 在 `Wrapping::None` 下大號碼或放大字體會壓到正文 | 恢復固定 `28.0` 並拿掉 `Wrapping::None` |

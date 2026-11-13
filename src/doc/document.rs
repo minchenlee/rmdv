@@ -6,12 +6,14 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::format::{BlockChange, Format};
+use super::format::{Around, BlockChange, Format, ItemPlace};
 use super::history::History;
 use super::identity::match_ids;
 use super::input_rules;
-use super::model::{Container, Ids, Kind, Node, NodeId, Pos, Role, Selection, Syntax};
-use super::rich::{MarkKind, Marks, Rich};
+use super::model::{
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox,
+};
+use super::rich::{HardBreak, MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind, Transaction};
 
 /// A step of the caret along the text: ← or →.
@@ -75,12 +77,66 @@ fn is_void(n: &Node) -> bool {
 
 /// The gaps of `nodes` that hold text (link reference definitions), in
 /// order, so deleting or merging across them keeps that text.
-fn kept_gaps(nodes: &[Node]) -> String {
+fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
     nodes
         .iter()
-        .filter(|n| !n.gap.trim().is_empty())
+        .filter(|n| !format.blank_gap(&n.gap))
         .map(|n| n.gap.as_str())
         .collect()
+}
+
+/// Whether `n`, right after `prev`, is the first leaf of the item at
+/// index `d` of its path.
+fn item_starts_at(prev: Option<&Node>, n: &Node, d: usize) -> bool {
+    let key = n.path[d].key();
+    prev.and_then(|p| p.path.get(d))
+        .is_none_or(|c| c.key() != key)
+}
+
+/// `item_starts_at` for every item of the path of `n`.
+fn item_starts(prev: Option<&Node>, n: &Node) -> Vec<bool> {
+    (0..n.path.len())
+        .filter(|&d| matches!(n.path[d], Container::Item { .. }))
+        .map(|d| item_starts_at(prev, n, d))
+        .collect()
+}
+
+/// The item at index `d` of the path of `node` (at position `v` of `seq`)
+/// and its list, for `Format::relevel`.
+fn item_place<'a>(
+    seq: impl Iterator<Item = &'a Node>,
+    v: usize,
+    node: &Node,
+    d: usize,
+) -> ItemPlace {
+    let (list, item) = (node.path[d - 1].key(), node.path[d].key());
+    let mut place = ItemPlace::default();
+    let mut last: Option<u64> = None;
+    let mut seen = false;
+    for (u, n) in seq.enumerate() {
+        if n.path.get(d - 1).map(Container::key) != Some(list) {
+            last = None;
+            continue;
+        }
+        let Some(k) = n.path.get(d).map(Container::key) else {
+            continue;
+        };
+        if last != Some(k) {
+            if k == item {
+                if u != v && !seen {
+                    place.head = Some(n.clone());
+                }
+                seen = true;
+            } else {
+                place.siblings.push(n.clone());
+                if !seen {
+                    place.before += 1;
+                }
+            }
+        }
+        last = Some(k);
+    }
+    place
 }
 
 /// Largest char boundary of `s` at or below `at`.
@@ -382,7 +438,7 @@ impl Document {
     fn fix_gap(&self, a: &mut Node, b: &Node) {
         let eol = if a.syntax.crlf { "\r\n" } else { "\n" };
         let ends = self.ends_with_newline(a) as usize;
-        if !a.gap.trim().is_empty() {
+        if !self.format.blank_gap(&a.gap) {
             let lead = a.gap.len() - a.gap.trim_start().len();
             let have = ends + a.gap[..lead].matches('\n').count();
             let need = if self.format.continues(a) { 2 } else { 1 };
@@ -392,9 +448,38 @@ impl Document {
             return;
         }
         let sep = self.format.separator(a, b);
+        let sep = sep.as_str();
+        // Blank lines must carry the markers of the quotes both nodes are
+        // in, and no others: a line of `>` would join or start a quote.
+        let markers = |g: &str| -> Vec<String> {
+            g.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        let want = markers(sep);
+        if markers(&a.gap).iter().any(|m| !want.contains(m))
+            || (!want.is_empty() && markers(&a.gap).is_empty())
+        {
+            a.gap = if ends == 0 {
+                format!("{eol}{sep}")
+            } else {
+                sep.to_string()
+            };
+            return;
+        }
         // Two items of one tight list: a blank line between them can only
         // be one a structural edit added; it would make the list loose.
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 {
+        // Do not strip blank lines between consecutive blocks inside the same item.
+        let same_item = matches!(
+            a.path
+                .iter()
+                .zip(&b.path)
+                .take_while(|(x, y)| x.key() == y.key())
+                .last(),
+            Some((Container::Item { .. }, _))
+        );
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && !same_item {
             a.gap.clear();
             return;
         }
@@ -448,11 +533,12 @@ impl Document {
     /// change.
     fn build(
         &self,
-        range: Range<usize>,
+        mut range: Range<usize>,
         mut nodes: Vec<Node>,
         after: Option<Selection>,
         kind: EditKind,
     ) -> Transaction {
+        self.relevel(&mut range, &mut nodes);
         let tail = &self.nodes[range.end.min(self.nodes.len())..];
         let mut start = range.start;
         let mut skip = 0;
@@ -474,7 +560,7 @@ impl Document {
         }
         for k in skip..nodes.len() {
             if is_void(&nodes[k]) {
-                if nodes[k].gap.trim().is_empty() {
+                if self.format.blank_gap(&nodes[k].gap) {
                     nodes[k].gap.clear();
                 }
                 continue;
@@ -488,7 +574,34 @@ impl Document {
                 self.fix_pair(&mut nodes[k], &b);
             }
         }
+        let end = range.end.min(self.nodes.len());
+        if let Some(rel) = self.nodes[end..].iter().position(|n| !is_void(n)) {
+            let ni = end + rel;
+            if !self.nodes[ni].is_text() {
+                let prev = nodes
+                    .iter()
+                    .rfind(|n| !is_void(n))
+                    .or_else(|| self.nodes[..start].iter().rfind(|n| !is_void(n)));
+                if let Some(prev) = prev {
+                    let mut cand = self.nodes[ni].clone();
+                    let before_raw = cand.raw.clone();
+                    self.format.avoid_list_swallow(prev, &mut cand);
+                    if cand.raw != before_raw {
+                        cand.dirty = true;
+                        for mut v in self.nodes[end..ni].iter().cloned() {
+                            if self.format.blank_gap(&v.gap) {
+                                v.gap.clear();
+                            }
+                            nodes.push(v);
+                        }
+                        nodes.push(cand);
+                        range.end = ni + 1;
+                    }
+                }
+            }
+        }
         let mut range = start..range.end;
+        self.retighten(&mut nodes, &mut range);
         self.split_lists(&mut nodes, &mut range);
         Transaction {
             range,
@@ -496,6 +609,163 @@ impl Document {
             before: self.selection,
             after,
             kind,
+        }
+    }
+
+    /// Brings the prefixes of the leaves of a transaction in line with
+    /// their place (`Format::relevel`). A clean text leaf that starts or
+    /// stops starting an item becomes dirty; the leaf right after the range
+    /// joins the transaction when that happens to it.
+    fn relevel(&self, range: &mut Range<usize>, nodes: &mut Vec<Node>) {
+        let before = |k: usize, nodes: &[Node]| -> Option<Node> {
+            match k.checked_sub(1) {
+                Some(p) => Some(nodes[p].clone()),
+                None => range.start.checked_sub(1).map(|p| self.nodes[p].clone()),
+            }
+        };
+        let old_starts = |n: &Node| -> Option<Vec<bool>> {
+            let oi = self.index_of(n.id)?;
+            let old = &self.nodes[oi];
+            (old.path == n.path)
+                .then(|| item_starts(oi.checked_sub(1).map(|p| &self.nodes[p]), old))
+        };
+        if let Some(next) = self.nodes.get(range.end).filter(|n| n.is_item()) {
+            let prev = before(nodes.len(), nodes);
+            let old_prev = range.end.checked_sub(1).map(|p| &self.nodes[p]);
+            if item_starts(prev.as_ref(), next) != item_starts(old_prev, next) {
+                nodes.push(next.clone());
+                range.end += 1;
+            }
+        }
+        for k in 0..nodes.len() {
+            let prev = before(k, nodes);
+            if !nodes[k].dirty
+                && old_starts(&nodes[k]).is_some_and(|o| o != item_starts(prev.as_ref(), &nodes[k]))
+            {
+                nodes[k].dirty = true;
+            }
+            if !nodes[k].dirty {
+                continue;
+            }
+            let mut n = nodes[k].clone();
+            {
+                let seq = || {
+                    self.nodes[..range.start]
+                        .iter()
+                        .chain(nodes.iter())
+                        .chain(&self.nodes[range.end.min(self.nodes.len())..])
+                };
+                let v = range.start + k;
+                let starts = |d: usize| item_starts_at(prev.as_ref(), &n, d);
+                let item = |d: usize| item_place(seq(), v, &nodes[k], d);
+                let around = Around {
+                    starts: &starts,
+                    item: &item,
+                };
+                let mut m = nodes[k].clone();
+                self.format.relevel(&mut m, &around);
+                n = m;
+            }
+            nodes[k] = n;
+        }
+        for k in 0..nodes.len() {
+            if !nodes[k].dirty || nodes[k].is_text() {
+                continue;
+            }
+            let prev = nodes[..k]
+                .iter()
+                .rfind(|n| !is_void(n))
+                .or_else(|| self.nodes[..range.start].iter().rfind(|n| !is_void(n)))
+                .cloned();
+            if let Some(prev) = prev {
+                self.format.avoid_list_swallow(&prev, &mut nodes[k]);
+            }
+        }
+    }
+
+    /// A list is loose when a blank line separates two of its leaves that
+    /// it is the deepest shared list of, with no quote inside it around
+    /// both (CommonMark 5.3). After a structural edit each list near the
+    /// transaction gets that flag again from its gaps; a list whose flag
+    /// changes joins the transaction whole.
+    fn retighten(&self, nodes: &mut Vec<Node>, range: &mut Range<usize>) {
+        let same = nodes.len() == range.len()
+            && nodes
+                .iter()
+                .zip(&self.nodes[range.clone()])
+                .all(|(a, b)| a.id == b.id && a.gap == b.gap && a.path == b.path);
+        if same {
+            return;
+        }
+        let mut keys: Vec<u64> = Vec::new();
+        let near = range.start.checked_sub(1).and_then(|p| self.nodes.get(p));
+        for n in nodes.iter().chain(near).chain(self.nodes.get(range.end)) {
+            for c in &n.path {
+                if let Container::List { key, .. } = c {
+                    if !keys.contains(key) {
+                        keys.push(*key);
+                    }
+                }
+            }
+        }
+        for key in keys {
+            let in_list = |n: &Node| n.path.iter().position(|c| c.key() == key);
+            let seq = self.nodes[..range.start]
+                .iter()
+                .chain(nodes.iter())
+                .chain(&self.nodes[range.end..]);
+            // Written leaves; `None` for one outside the list, so only
+            // neighbours pair up.
+            let members: Vec<Option<(&Node, usize)>> = seq
+                .filter(|n| !is_void(n))
+                .map(|n| in_list(n).map(|d| (n, d)))
+                .collect();
+            let Some(&(first, d)) = members.iter().flatten().next() else {
+                continue;
+            };
+            let Container::List { tight: was, .. } = first.path[d] else {
+                continue;
+            };
+            let loose = members.windows(2).any(|w| {
+                let (Some((a, d)), Some((b, _))) = (w[0], w[1]) else {
+                    return false;
+                };
+                let common = a
+                    .path
+                    .iter()
+                    .zip(&b.path)
+                    .take_while(|(x, y)| x.key() == y.key())
+                    .count();
+                let inner = &a.path[d + 1..common.max(d + 1)];
+                !inner
+                    .iter()
+                    .any(|c| matches!(c, Container::List { .. } | Container::Quote { .. }))
+                    && self.format.has_blank_line(&a.gap)
+            });
+            if was == !loose {
+                continue;
+            }
+            let lo = self.nodes.iter().position(|n| in_list(n).is_some());
+            let hi = self.nodes.iter().rposition(|n| in_list(n).is_some());
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                if lo < range.start {
+                    nodes.splice(0..0, self.nodes[lo..range.start].iter().cloned());
+                    range.start = lo;
+                }
+                if hi + 1 > range.end {
+                    nodes.extend(self.nodes[range.end..=hi].iter().cloned());
+                    range.end = hi + 1;
+                }
+            }
+            for n in nodes.iter_mut() {
+                for c in n.path.iter_mut() {
+                    if let Container::List { key: k, tight, .. } = c {
+                        if *k == key {
+                            *tight = !loose;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -518,7 +788,7 @@ impl Document {
             // (their own or that of the empty paragraphs that follow).
             let mut written: Vec<(usize, bool)> = Vec::new();
             for (v, n) in all.iter().enumerate() {
-                let text = !n.gap.trim().is_empty();
+                let text = !self.format.blank_gap(&n.gap);
                 if is_void(n) {
                     if let Some(last) = written.last_mut() {
                         last.1 |= text;
@@ -648,6 +918,13 @@ impl Document {
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
             self.reshape(i, &mut new, Some(to));
+            let old = &self.nodes[i];
+            if new.role() == old.role()
+                && new.path == old.path
+                && new.syntax.task == old.syntax.task
+            {
+                return None;
+            }
         }
         let pending = if fired.ended.is_some() || fired.link_ended {
             let mut m = new
@@ -703,52 +980,66 @@ impl Document {
             }
             Some(BlockChange::Bullet) => {
                 *role = Role::Paragraph;
+                self.into_list(prev, i, node, false);
+            }
+            Some(BlockChange::Ordered) => {
+                *role = Role::Paragraph;
+                self.into_list(prev, i, node, true);
+            }
+            Some(BlockChange::Task) => {
+                *role = Role::Paragraph;
+                let first = node.is_item()
+                    && self
+                        .index_of(node.id)
+                        .is_none_or(|k| self.item_markers(k).last().is_some_and(Option::is_some));
                 if !node.is_item() {
-                    // Join the list right before, else the one right after,
-                    // else start one. Text in a gap (a definition) ends a
-                    // list, so no join crosses it.
-                    let sibling = prev
-                        .filter(|n| n.is_item() && n.gap.trim().is_empty())
-                        .or_else(|| {
-                            self.nodes
-                                .get(i + 1)
-                                .filter(|n| n.is_item() && node.gap.trim().is_empty())
-                                .cloned()
-                        });
-                    match sibling {
-                        Some(s) if s.path.len() == 2 => {
-                            node.path = vec![
-                                s.path[0].clone(),
-                                Container::Item {
-                                    key: self.ids.key(),
-                                },
-                            ];
-                            node.syntax = s.syntax.clone();
-                        }
-                        _ => {
-                            node.path = vec![
-                                Container::List {
-                                    key: self.ids.key(),
-                                    ordered: false,
-                                    tight: true,
-                                },
-                                Container::Item {
-                                    key: self.ids.key(),
-                                },
-                            ];
-                            node.syntax = Syntax {
-                                opener: "- ".into(),
-                                indent: "  ".into(),
-                                ..Syntax::default()
-                            };
-                        }
-                    }
+                    self.into_list(prev, i, node, false);
+                } else if !first {
+                    return;
                 }
+                node.syntax.task = Some(TaskBox {
+                    checked: false,
+                    raw: "[ ] ".into(),
+                });
+            }
+            Some(BlockChange::Quote) => {
+                *role = Role::Paragraph;
+                node.path.push(Container::Quote {
+                    key: self.ids.key(),
+                });
             }
             None => {
                 *role = Role::Paragraph;
-                if node.is_item() {
-                    node.path.clear();
+                // The innermost item (with its list) or quote goes. An
+                // empty paragraph cannot be a later block of an item (it
+                // writes nothing there): it leaves every list.
+                let empty = node.rich().is_some_and(Rich::is_empty);
+                let first_item = node
+                    .path
+                    .iter()
+                    .position(|c| matches!(c, Container::Item { .. }));
+                let deeper = node
+                    .path
+                    .iter()
+                    .filter(|c| matches!(c, Container::Item { .. }))
+                    .count()
+                    > 1;
+                match node.path.last() {
+                    Some(Container::Item { .. }) if empty && deeper => {
+                        node.path.truncate(first_item.unwrap_or(1) - 1);
+                        node.syntax.task = None;
+                    }
+                    Some(Container::Item { .. }) => {
+                        let d = node.path.len() - 1;
+                        node.path.truncate(d.saturating_sub(1));
+                        node.syntax.task = None;
+                    }
+                    Some(Container::Quote { .. }) => {
+                        node.path.pop();
+                    }
+                    _ => {}
+                }
+                if node.path.is_empty() {
                     node.syntax = Syntax::default();
                 }
             }
@@ -756,6 +1047,49 @@ impl Document {
         node.syntax.crlf = crlf;
         node.syntax.no_eol = no_eol;
         node.dirty = true;
+    }
+
+    /// Makes the paragraph `node` an item: of the list right before it,
+    /// else of the one right after it (same containers around, same kind),
+    /// else of a new list. Text in a gap (a definition) ends a list, so no
+    /// join crosses it.
+    fn into_list(&mut self, prev: Option<Node>, i: usize, node: &mut Node, ordered: bool) {
+        if node.is_item() {
+            return;
+        }
+        let depth = node.path.len();
+        let fits = |n: &Node| {
+            n.path.len() == depth + 2
+                && n.path[..depth] == node.path[..]
+                && matches!(n.path[depth], Container::List { ordered: o, .. } if o == ordered)
+        };
+        let sibling = prev
+            .filter(|n| fits(n) && self.format.blank_gap(&n.gap))
+            .or_else(|| {
+                self.nodes
+                    .get(i + 1)
+                    .filter(|n| fits(n) && self.format.blank_gap(&node.gap))
+                    .cloned()
+            });
+        let list = match sibling {
+            Some(s) => s.path[depth].clone(),
+            None => Container::List {
+                key: self.ids.key(),
+                ordered,
+                tight: true,
+            },
+        };
+        node.path.push(list);
+        node.path.push(Container::Item {
+            key: self.ids.key(),
+        });
+        let opener = if ordered { "1. " } else { "- " };
+        node.syntax = Syntax {
+            opener: opener.into(),
+            indent: " ".repeat(opener.len()),
+            levels: std::mem::take(&mut node.syntax.levels),
+            ..Syntax::default()
+        };
     }
 
     fn delete_selection(&mut self, now: Instant) -> Option<Change> {
@@ -785,7 +1119,7 @@ impl Document {
             let _ = rich.split_off(from);
             rich.append(tail);
             let mut n = with_rich(first, rich);
-            n.gap = kept_gaps(&self.nodes[ia..ib]) + &last.gap;
+            n.gap = kept_gaps(&*self.format, &self.nodes[ia..ib]) + &last.gap;
             n.syntax.no_eol = last.syntax.no_eol;
             n
         };
@@ -844,6 +1178,20 @@ impl Document {
         let node = self.nodes[i].clone();
         let (role, rich) = text_node(&node)?;
         let at = floor_boundary(rich.text(), at);
+        let nested = node
+            .path
+            .iter()
+            .rposition(|c| matches!(c, Container::Item { .. }))
+            .is_some_and(|d| d >= 2 && matches!(node.path[d - 2], Container::Item { .. }));
+        if rich.is_empty() && node.is_item() && nested {
+            // A nested empty item goes one list out.
+            self.selection = self.caret_at(node.id, 0);
+            let c = self.outdent();
+            return match (change, c) {
+                (Some(p), Some(c)) => Some(p.then(c)),
+                (p, c) => c.or(p),
+            };
+        }
         let c = if rich.is_empty() && node.is_item() {
             let mut new = node.clone();
             self.reshape(i, &mut new, None);
@@ -882,6 +1230,10 @@ impl Document {
                     dirty: true,
                     syntax: Syntax {
                         no_eol: false,
+                        task: node.syntax.task.clone().map(|mut t| {
+                            t.checked = false;
+                            t
+                        }),
                         ..node.syntax.clone()
                     },
                 };
@@ -906,6 +1258,10 @@ impl Document {
                 let id = self.ids.node();
                 let path = fresh_path(self);
                 let mut syntax = node.syntax.clone();
+                // A new task item starts unchecked.
+                if let Some(t) = syntax.task.as_mut() {
+                    t.checked = false;
+                }
                 if tail_role != role {
                     syntax = Syntax {
                         crlf: syntax.crlf,
@@ -950,7 +1306,23 @@ impl Document {
         }
         let node = self.nodes[i].clone();
         let (role, _) = text_node(&node)?;
-        if role != Role::Paragraph || node.is_item() {
+        // A later leaf of an item merges with the leaf before it: the
+        // caret is not at the start of the item.
+        let later = matches!(node.path.last(), Some(Container::Item { .. }))
+            && self.item_markers(i).last().is_some_and(Option::is_none);
+        let empty_nested = node.rich().is_some_and(Rich::is_empty)
+            && node
+                .path
+                .iter()
+                .filter(|c| matches!(c, Container::Item { .. }))
+                .count()
+                > 1;
+        if role == Role::Paragraph && (later || empty_nested) {
+            if let Some(c) = i.checked_sub(1).and_then(|p| self.merge(p, now)) {
+                return Some(c);
+            }
+        }
+        if role != Role::Paragraph || !node.path.is_empty() {
             let mut new = node.clone();
             if role != Role::Paragraph {
                 if let Kind::Text { role, .. } = &mut new.kind {
@@ -992,7 +1364,7 @@ impl Document {
         let mut rich = ra.clone();
         rich.append(rb.clone());
         let mut new = with_rich(a, rich);
-        new.gap = kept_gaps(std::slice::from_ref(a)) + &b.gap;
+        new.gap = kept_gaps(&*self.format, std::slice::from_ref(a)) + &b.gap;
         new.syntax.no_eol = b.syntax.no_eol;
         let id = a.id;
         let tx = self.build(
@@ -1170,6 +1542,408 @@ impl Document {
         }
         let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Structure);
         Some(self.apply_at(tx, Instant::now()))
+    }
+
+    // ---- Text structure (M2, spec 4.1, 6.3).
+
+    /// The label of every list item the leaf at index `i` is in, outermost
+    /// first: one entry per `Container::Item` of its path. An entry is
+    /// `Some` when the leaf is the first leaf of that item (the row that
+    /// shows the bullet, number or task box), else `None`.
+    pub fn item_markers(&self, i: usize) -> Vec<Option<ItemMarker>> {
+        let Some(node) = self.nodes.get(i) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (d, c) in node.path.iter().enumerate() {
+            let Container::Item { key } = c else {
+                continue;
+            };
+            let first = i == 0
+                || self.nodes[i - 1]
+                    .path
+                    .get(d)
+                    .is_none_or(|p| p.key() != *key);
+            if !first {
+                out.push(None);
+                continue;
+            }
+            let ordered = match d.checked_sub(1).map(|l| &node.path[l]) {
+                Some(Container::List { ordered, .. }) => *ordered,
+                _ => false,
+            };
+            let marker = if ordered {
+                Marker::Number(self.item_number(i, d))
+            } else {
+                Marker::Bullet
+            };
+            // The task box is on the innermost item of the leaf.
+            let task = if d + 1 == node.path.len() {
+                node.task()
+            } else {
+                None
+            };
+            out.push(Some(ItemMarker { marker, task }));
+        }
+        out
+    }
+
+    /// The number item `path[d]` of leaf `i` shows: the start of its list
+    /// plus the number of items before it.
+    fn item_number(&self, i: usize, d: usize) -> u64 {
+        // The leaves of a list are next to each other: walk back from `i`
+        // to the list's first leaf only.
+        let list = self.nodes[i].path[d - 1].key();
+        let mut items = 0u64;
+        let mut last: Option<u64> = None;
+        let mut first = i;
+        for k in (0..=i).rev() {
+            let n = &self.nodes[k];
+            if n.path.get(d - 1).map(Container::key) != Some(list) {
+                if is_void(n) {
+                    continue;
+                }
+                break;
+            }
+            let key = n.path.get(d).map(Container::key);
+            if key.is_some() && key != last {
+                items += 1;
+                last = key;
+            }
+            first = k;
+        }
+        let start = self.format.list_start(&self.nodes[first], d).unwrap_or(1);
+        start + items.saturating_sub(1)
+    }
+
+    /// The leaves an indent or outdent moves: the items at depth `d` (the
+    /// innermost item of the first selected leaf) that the selection
+    /// touches, with all their leaves. `(lo, hi, d)`, `hi` inclusive.
+    fn moved_items(&self) -> Option<(usize, usize, usize)> {
+        let sel = self.selection?;
+        let (a, b) = self.ordered(sel);
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let first = &self.nodes[ia];
+        let d = first
+            .path
+            .iter()
+            .rposition(|c| matches!(c, Container::Item { .. }))?;
+        let list = first.path[d - 1].key();
+        let item_of = |n: &Node| -> Option<u64> {
+            (n.path.get(d - 1).map(Container::key) == Some(list))
+                .then(|| n.path.get(d).map(Container::key))
+                .flatten()
+        };
+        let mut lo = ia;
+        while lo > 0 && item_of(&self.nodes[lo - 1]) == item_of(first) {
+            lo -= 1;
+        }
+        let mut hi = ia;
+        while hi < ib && item_of(&self.nodes[hi + 1]).is_some() {
+            hi += 1;
+        }
+        let last = item_of(&self.nodes[hi]);
+        while hi + 1 < self.nodes.len() && item_of(&self.nodes[hi + 1]) == last {
+            hi += 1;
+        }
+        Some((lo, hi, d))
+    }
+
+    /// Tab: each list item of the selection becomes a child of the item
+    /// before it. The first item of a list cannot go deeper. `None` when
+    /// nothing changed.
+    pub fn indent(&mut self) -> Option<Change> {
+        let (lo, hi, d) = self.moved_items()?;
+        let list = self.nodes[lo].path[d - 1].clone();
+        let prev = self.nodes.get(lo.checked_sub(1)?)?;
+        if prev.path.get(d - 1).map(Container::key) != Some(list.key()) {
+            return None;
+        }
+        let parent = prev.path[d].clone();
+        let sub = match prev.path.get(d + 1) {
+            Some(c @ Container::List { .. }) => c.clone(),
+            _ => match list {
+                Container::List { ordered, tight, .. } => Container::List {
+                    key: self.ids.key(),
+                    ordered,
+                    tight,
+                },
+                _ => return None,
+            },
+        };
+        let nodes: Vec<Node> = self.nodes[lo..=hi]
+            .iter()
+            .map(|n| {
+                let mut m = n.clone();
+                let mut path = n.path[..d].to_vec();
+                path.push(parent.clone());
+                path.push(sub.clone());
+                path.extend_from_slice(&n.path[d..]);
+                m.path = path;
+                m.dirty = true;
+                m
+            })
+            .collect();
+        let tx = self.build(lo..hi + 1, nodes, self.selection, EditKind::Structure);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Shift-Tab: each list item of the selection moves one list out; an
+    /// item of a top-level list becomes top-level blocks. The items after
+    /// it in its list become its children. `None` when nothing changed.
+    pub fn outdent(&mut self) -> Option<Change> {
+        let (lo, hi, d) = self.moved_items()?;
+        let sub = self.nodes[lo].path[d - 1].key();
+        let nested = d >= 2 && matches!(self.nodes[lo].path[d - 2], Container::Item { .. });
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut end = hi;
+        for n in &self.nodes[lo..=hi] {
+            let mut m = n.clone();
+            let mut path = n.path[..d - 1].to_vec();
+            if nested {
+                path.pop();
+                path.push(n.path[d].clone());
+            } else {
+                // Out of the list: no item, no list.
+                m.syntax.task = None;
+            }
+            path.extend_from_slice(&n.path[d + 1..]);
+            m.path = path;
+            m.dirty = true;
+            if m.path.is_empty() && m.is_text() {
+                m.syntax = Syntax {
+                    crlf: n.syntax.crlf,
+                    no_eol: n.syntax.no_eol,
+                    ..Syntax::default()
+                };
+            }
+            nodes.push(m);
+        }
+        if nested {
+            // The rest of the list goes under the moved item.
+            let own = self.nodes[hi].path[d].clone();
+            while let Some(n) = self.nodes.get(end + 1) {
+                if n.path.get(d - 1).map(Container::key) != Some(sub) {
+                    break;
+                }
+                let mut m = n.clone();
+                let mut path = n.path[..d - 2].to_vec();
+                path.push(own.clone());
+                path.extend_from_slice(&n.path[d - 1..]);
+                m.path = path;
+                m.dirty = true;
+                nodes.push(m);
+                end += 1;
+            }
+        }
+        let tx = self.build(lo..end + 1, nodes, self.selection, EditKind::Structure);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Checks or unchecks the task box of the item whose first leaf is
+    /// `node`, or with `None` of every task item in the selection (all
+    /// become checked unless all are checked already).
+    pub fn toggle_task(&mut self, node: Option<NodeId>) -> Option<Change> {
+        let range = match node {
+            Some(id) => {
+                let i = self.index_of(id)?;
+                i..i + 1
+            }
+            None => {
+                let (a, b) = self.ordered(self.selection?);
+                self.index_of(a.node)?..self.index_of(b.node)? + 1
+            }
+        };
+        let tasks: Vec<usize> = range
+            .clone()
+            .filter(|&i| self.nodes[i].syntax.task.is_some())
+            .collect();
+        if tasks.is_empty() {
+            return None;
+        }
+        let on = !tasks.iter().all(|&i| self.nodes[i].task() == Some(true));
+        let mut nodes = self.nodes[range.clone()].to_vec();
+        for &i in &tasks {
+            let n = &mut nodes[i - range.start];
+            if let Some(t) = n.syntax.task.as_mut() {
+                if t.checked != on {
+                    t.checked = on;
+                    n.dirty = true;
+                }
+            }
+        }
+        let tx = self.build(range, nodes, self.selection, EditKind::Format);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// The link around byte `at` of leaf `i`: inside it, or at its end.
+    fn link_around(&self, i: usize, at: usize) -> Option<(Range<usize>, Arc<str>)> {
+        let rich = self.nodes[i].rich()?;
+        let runs: Vec<(Range<usize>, Option<Arc<str>>)> =
+            rich.runs().map(|(r, m)| (r, m.link.clone())).collect();
+        let k = runs
+            .iter()
+            .position(|(r, l)| l.is_some() && r.start <= at && at < r.end)
+            .or_else(|| runs.iter().position(|(r, l)| l.is_some() && r.end == at))?;
+        let url = runs[k].1.clone()?;
+        let (mut a, mut b) = (k, k);
+        while a > 0 && runs[a - 1].1.as_ref() == Some(&url) {
+            a -= 1;
+        }
+        while b + 1 < runs.len() && runs[b + 1].1.as_ref() == Some(&url) {
+            b += 1;
+        }
+        Some((runs[a].0.start..runs[b].0.end, url))
+    }
+
+    /// The link at a collapsed caret (inside it, or at its end) or the one
+    /// link that covers a range selection: its start, end and URL. For the
+    /// ⌘K dialog.
+    pub fn link_at_caret(&self) -> Option<(Pos, Pos, Arc<str>)> {
+        let sel = self.selection?;
+        let (a, b) = self.ordered(sel);
+        let i = self.index_of(a.node)?;
+        let (range, url) = self.link_around(i, a.byte)?;
+        if !sel.is_collapsed() && (a.node != b.node || b.byte > range.end || a.byte < range.start) {
+            return None;
+        }
+        let id = a.node;
+        Some((
+            Pos {
+                node: id,
+                byte: range.start,
+            },
+            Pos {
+                node: id,
+                byte: range.end,
+            },
+            url,
+        ))
+    }
+
+    /// Sets the link of the text from `a` to `b` (`None` removes it).
+    fn link_range(&mut self, a: Pos, b: Pos, url: Option<Arc<str>>) -> Option<Change> {
+        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let mut nodes = Vec::new();
+        let mut changed = false;
+        for i in ia..=ib {
+            let node = &self.nodes[i];
+            match text_node(node) {
+                Some((_, r)) => {
+                    let from = if i == ia { a.byte } else { 0 };
+                    let to = if i == ib { b.byte } else { r.len() };
+                    let mut rich = r.clone();
+                    rich.apply(from..to, |m| m.link = url.clone());
+                    if rich == *r {
+                        nodes.push(node.clone());
+                    } else {
+                        changed = true;
+                        nodes.push(with_rich(node, rich));
+                    }
+                }
+                None => nodes.push(node.clone()),
+            }
+        }
+        if !changed {
+            return None;
+        }
+        let tx = self.build(ia..ib + 1, nodes, self.selection, EditKind::Format);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// ⌘K: makes the selection a link to `url`; with a collapsed caret in a
+    /// link, changes that link's URL. An empty `url` removes the link.
+    pub fn set_link(&mut self, url: &str) -> Option<Change> {
+        let sel = self.selection?;
+        let url = (!url.is_empty()).then(|| Arc::<str>::from(url));
+        if sel.is_collapsed() {
+            let (a, b, _) = self.link_at_caret()?;
+            return self.link_range(a, b, url);
+        }
+        let (a, b) = self.ordered(sel);
+        self.link_range(a, b, url)
+    }
+
+    /// Removes the links in the selection, or the link at a collapsed
+    /// caret.
+    pub fn remove_link(&mut self) -> Option<Change> {
+        let sel = self.selection?;
+        if sel.is_collapsed() {
+            let (a, b, _) = self.link_at_caret()?;
+            return self.link_range(a, b, None);
+        }
+        let (a, b) = self.ordered(sel);
+        self.link_range(a, b, None)
+    }
+
+    /// ⌘K with nothing selected: inserts `text` at the caret as a link to
+    /// `url`, in one transaction. With a range selection it is `set_link`.
+    /// Typing after it is not part of the link.
+    pub fn insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
+        let sel = self.selection?;
+        if !sel.is_collapsed() {
+            return self.set_link(url);
+        }
+        if text.is_empty() || url.is_empty() {
+            return None;
+        }
+        let (i, at) = self.caret_pos()?;
+        let node = &self.nodes[i];
+        let (_, rich) = text_node(node)?;
+        let at = floor_boundary(rich.text(), at);
+        let mut marks = rich.marks_at(at);
+        marks.code = false;
+        let after = Marks {
+            link: None,
+            ..marks.clone()
+        };
+        marks.link = Some(Arc::from(url));
+        let mut rich = rich.clone();
+        rich.insert(at, text, marks);
+        let id = node.id;
+        let new = with_rich(node, rich);
+        let tx = self.build(
+            i..i + 1,
+            vec![new],
+            self.caret_at(id, at + text.len()),
+            EditKind::Format,
+        );
+        let c = self.apply_at(tx, Instant::now());
+        self.pending = Some(after);
+        Some(c)
+    }
+
+    /// Shift+Enter: a hard line break at the caret (a `\n` in the text,
+    /// see `Rich`), replacing the selection. A new break is written as a
+    /// backslash.
+    pub fn insert_line_break(&mut self) -> Option<Change> {
+        let now = Instant::now();
+        let sel = self.selection?;
+        let mut change = None;
+        if !sel.is_collapsed() {
+            change = self.delete_selection(now);
+        }
+        let (i, at) = self.caret_pos()?;
+        let node = &self.nodes[i];
+        let (_, rich) = text_node(node)?;
+        let at = floor_boundary(rich.text(), at);
+        let mut marks = rich.marks_at(at);
+        marks.code = false;
+        let mut rich = rich.clone();
+        rich.insert_hard_break(at, HardBreak::Backslash, marks);
+        let id = node.id;
+        let new = with_rich(node, rich);
+        let tx = self.build(
+            i..i + 1,
+            vec![new],
+            self.caret_at(id, at + 1),
+            EditKind::Structure,
+        );
+        let c = self.apply_at(tx, now);
+        Some(match change {
+            Some(p) => p.then(c),
+            None => c,
+        })
     }
 
     /// Allocates a fresh node id (for transactions built outside `doc`).

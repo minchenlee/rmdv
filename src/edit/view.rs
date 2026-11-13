@@ -9,7 +9,7 @@
 //! owner to turn into a transaction, after which the owner calls
 //! [`View::splice`] and [`View::set_caret`].
 
-use super::rows::{RowContent, RowKey, RowSpec};
+use super::rows::{Level, RowContent, RowKey, RowSpec};
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
@@ -71,14 +71,32 @@ pub enum Edit {
     /// The widget already wrote the plain text to the clipboard.
     Cut,
     Paste(String),
+    /// Tab: one list level deeper.
+    Indent,
+    /// Shift-Tab: one list level up.
+    Outdent,
+    /// Shift+Enter: a line break inside the paragraph.
+    LineBreak,
+    /// Set the link of the target to a URL, or remove it (`None`). On a
+    /// caret target the owner inserts the URL as linked text.
+    SetLink(Option<String>),
 }
 
 /// What [`View::apply`] asks the owner to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Edit { edit: Edit, target: Target },
+    Edit {
+        edit: Edit,
+        target: Target,
+    },
     OpenLink(Arc<str>),
     ToggleTask(RowKey),
+    /// ⌘K: the owner asks for a URL and answers with
+    /// [`Edit::SetLink`] on `target`. `url` is the link already there.
+    EditLink {
+        target: Target,
+        url: Option<Arc<str>>,
+    },
 }
 
 /// Caret motions.
@@ -101,10 +119,12 @@ pub enum Motion {
 /// What the widget reports. Points are in widget coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// A press of the left button; `clicks` is 1, 2 or 3.
+    /// A press of the left button; `clicks` is 1, 2 or 3. `command` is
+    /// true with ⌘ held (⌘-click opens a link while editing).
     Press {
         at: Point,
         clicks: u8,
+        command: bool,
     },
     Drag(Point),
     Scroll(f32),
@@ -118,6 +138,8 @@ pub enum Action {
     /// Esc: leave the editing state.
     Escape,
     Edit(Edit),
+    /// ⌘K: ask the owner to edit the link at the caret or selection.
+    EditLink,
 }
 
 impl Action {
@@ -259,14 +281,52 @@ impl Inner {
         self.index.get(&key).copied()
     }
 
+    /// Effective list marker for `rows[i]` at nesting depth `depth`
+    /// (continuation leaves inherit the marker from the item's first leaf).
+    pub fn level_marker(&self, i: usize, depth: usize) -> Option<super::rows::Marker> {
+        match self.rows[i].spec.levels.get(depth)? {
+            Level::Item { marker: Some(m) } => Some(*m),
+            Level::Item { marker: None } => {
+                for j in (0..i).rev() {
+                    match self.rows[j].spec.levels.get(depth) {
+                        Some(Level::Item { marker: Some(m) }) => return Some(*m),
+                        Some(Level::Item { marker: None }) => continue,
+                        _ => break,
+                    }
+                }
+                None
+            }
+            Level::Quote => None,
+        }
+    }
+
+    /// Horizontal step added by `rows[i].spec.levels[depth]`.
+    pub fn level_indent(&self, i: usize, depth: usize) -> f32 {
+        match self.rows[i].spec.levels.get(depth) {
+            Some(Level::Quote) => text_layout::QUOTE_INDENT,
+            Some(Level::Item { .. }) => self
+                .level_marker(i, depth)
+                .map_or(text_layout::ITEM_INDENT, |m| {
+                    text_layout::marker_indent(m, self.style.typ.body_size)
+                }),
+            None => 0.0,
+        }
+    }
+
+    pub fn row_indent(&self, i: usize) -> f32 {
+        (0..self.rows[i].spec.levels.len())
+            .map(|d| self.level_indent(i, d))
+            .sum()
+    }
+
     /// Content width of row `i`.
     pub fn row_width(&self, i: usize) -> f32 {
         let levels = &self.rows[i].spec.levels;
-        (self.column_w - text_layout::indent(levels) - text_layout::inset_right(levels)).max(40.0)
+        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels)).max(40.0)
     }
 
     pub fn row_x(&self, i: usize) -> f32 {
-        self.column_x + text_layout::indent(&self.rows[i].spec.levels)
+        self.column_x + self.row_indent(i)
     }
 
     fn set_size(&mut self, size: Size) {
@@ -310,12 +370,13 @@ impl Inner {
     pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
         let mut y = self.padding.top;
         for i in 0..self.rows.len() {
-            let gap = text_layout::gap_above(
+            let (gap_base, heading_space) = text_layout::gap_above_parts(
                 i.checked_sub(1).map(|p| &self.rows[p].spec),
                 &self.rows[i].spec,
                 &self.style.typ,
             );
-            y += gap;
+            y += gap_base;
+            let row_top = y + heading_space;
             if self.rows[i].height == 0.0 {
                 self.rows[i].height = estimate(&self.rows[i].spec, self.row_width(i), &self.style);
             }
@@ -323,18 +384,18 @@ impl Inner {
             let band = self.view_range();
             if self.rows[i].shaped.is_none()
                 && self.rows[i].spec.is_text()
-                && y < band.end
-                && y + before > band.start
+                && row_top < band.end
+                && row_top + before > band.start
             {
                 self.shape(fs, i);
-                if y + before <= self.scroll {
+                if row_top + before <= self.scroll {
                     self.scroll += self.rows[i].height - before;
                 }
             }
             let row = &mut self.rows[i];
-            row.gap = gap;
-            row.top = y;
-            y += row.height;
+            row.gap = gap_base + heading_space;
+            row.top = row_top;
+            y += heading_space + row.height;
         }
         self.total = y + self.padding.bottom;
         self.clamp_scroll();
@@ -744,6 +805,79 @@ impl Inner {
         self.caret.map(|c| Target::Caret(self.text_pos(c)))
     }
 
+    /// What ⌘K edits: the selection, the whole link at the caret, or the
+    /// caret itself; with the link already there.
+    fn link_request(&self) -> Option<Request> {
+        if self.block.is_some() {
+            return None;
+        }
+        if let Some((a, b)) = self.selection() {
+            let url = (a.row == b.row)
+                .then(|| self.link_span(a.row, a.byte + 1))
+                .flatten()
+                .filter(|(r, _)| r.start <= a.byte && b.byte <= r.end)
+                .map(|(_, url)| url);
+            return Some(Request::EditLink {
+                target: Target::Range {
+                    start: self.text_pos(a),
+                    end: self.text_pos(b),
+                },
+                url,
+            });
+        }
+        let c = self.caret?;
+        let len = self.len(c.row);
+        let at_link = self.link_span(c.row, c.byte).or_else(|| {
+            (c.byte < len)
+                .then(|| self.link_span(c.row, c.byte + 1))
+                .flatten()
+        });
+        Some(match at_link {
+            Some((r, url)) => Request::EditLink {
+                target: Target::Range {
+                    start: self.text_pos(Pos {
+                        row: c.row,
+                        byte: r.start,
+                    }),
+                    end: self.text_pos(Pos {
+                        row: c.row,
+                        byte: r.end,
+                    }),
+                },
+                url: Some(url),
+            },
+            None => Request::EditLink {
+                target: Target::Caret(self.text_pos(c)),
+                url: None,
+            },
+        })
+    }
+
+    /// The link run of row `i` that holds the byte before `at` (`at` > 0),
+    /// merged over neighbouring runs with the same URL.
+    fn link_span(&self, i: usize, at: usize) -> Option<(Range<usize>, Arc<str>)> {
+        let RowContent::Text { runs, .. } = &self.rows[i].spec.content else {
+            return None;
+        };
+        if at == 0 {
+            return None;
+        }
+        let mut spans: Vec<(Range<usize>, Option<&Arc<str>>)> = Vec::new();
+        let mut start = 0;
+        for (len, style) in runs {
+            let url = style.link.as_ref();
+            match spans.last_mut() {
+                Some((r, u)) if *u == url => r.end = start + len,
+                _ => spans.push((start..start + len, url)),
+            }
+            start += len;
+        }
+        spans
+            .into_iter()
+            .find(|(r, _)| r.start < at && at <= r.end)
+            .and_then(|(r, u)| u.map(|u| (r, u.clone())))
+    }
+
     /// Word around `pos`: the prototype's rule (previous word start, then the
     /// next word end from there).
     fn word(&mut self, fs: &mut ct::FontSystem, pos: Pos) -> (Pos, Pos) {
@@ -853,9 +987,13 @@ impl Inner {
         }
         let mut follow = true;
         let out = match action {
-            Action::Press { at, clicks } => {
+            Action::Press {
+                at,
+                clicks,
+                command,
+            } => {
                 follow = false;
-                self.press(fs, at, clicks)
+                self.press(fs, at, clicks, command)
             }
             Action::Drag(at) => {
                 self.drag(fs, at);
@@ -949,6 +1087,10 @@ impl Inner {
                 None
             }
             Action::Edit(edit) => self.target().map(|target| Request::Edit { edit, target }),
+            Action::EditLink => {
+                follow = false;
+                self.link_request()
+            }
         };
         self.layout_pass(fs);
         if follow && self.reveal_caret(fs) {
@@ -957,7 +1099,13 @@ impl Inner {
         out
     }
 
-    fn press(&mut self, fs: &mut ct::FontSystem, at: Point, clicks: u8) -> Option<Request> {
+    fn press(
+        &mut self,
+        fs: &mut ct::FontSystem,
+        at: Point,
+        clicks: u8,
+        command: bool,
+    ) -> Option<Request> {
         let (i, local) = self.locate(at)?;
         self.origin = None;
         self.granularity = Granularity::Char;
@@ -977,8 +1125,13 @@ impl Inner {
                 if self.on_task_box(pos.row, local) {
                     return Some(Request::ToggleTask(self.rows[pos.row].spec.key));
                 }
-                if let Some(url) = self.link_at(pos.row, local) {
-                    return Some(Request::OpenLink(url));
+                // Reading: a click opens a link (D12). Editing: a click
+                // places the caret in it, and ⌘-click opens it.
+                let editing = self.caret.is_some() || self.block.is_some();
+                if !editing || command {
+                    if let Some(url) = self.link_at(pos.row, local) {
+                        return Some(Request::OpenLink(url));
+                    }
                 }
                 self.set_caret_aff(pos, aff, None);
             }
@@ -1111,7 +1264,7 @@ impl Inner {
 
     /// `byte` clamped to row `row`'s text and moved back to a character
     /// boundary.
-    fn clamp_byte(&self, row: usize, byte: usize) -> usize {
+    pub(crate) fn clamp_byte(&self, row: usize, byte: usize) -> usize {
         let text = self.rows[row].spec.text_str();
         text.floor_char_boundary(byte.min(text.len()))
     }

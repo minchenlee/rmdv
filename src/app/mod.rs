@@ -3436,6 +3436,8 @@ impl App {
             slots_popover: self.quick_slots_pinned && self.quick_slots_rail_allowed(),
             rich_editing: false,
             rich_reading: false,
+            rich_link_open: self.rich_shown()
+                && self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some()),
         }
     }
 

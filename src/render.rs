@@ -726,7 +726,11 @@ fn render_block<'a>(
                 .into()
             }
         }
-        Block::List { ordered, items } => render_list(*ordered, items, pal, typ, &mut ctx, img),
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => render_list(*ordered, *start, items, pal, typ, &mut ctx, img),
         Block::Table { headers, rows } => render_table(headers, rows, pal, typ, &mut ctx),
         Block::Image { url, alt, link } => {
             let current_file = img.current_file;
@@ -1482,6 +1486,7 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
 
 fn render_list<'a>(
     ordered: bool,
+    start: u64,
     items: &'a [ListItem],
     pal: &Palette,
     typ: &Typography,
@@ -1491,25 +1496,32 @@ fn render_list<'a>(
     let mut col = Column::new().spacing(8);
     for (idx, it) in items.iter().enumerate() {
         let line = typ.body_size * typ.line_height;
+        let marker_w: f32;
         let marker: Element<'a, Message> = match (ordered, it.task) {
-            (_, Some(checked)) => task_checkbox(checked, line, pal),
+            (_, Some(checked)) => {
+                marker_w = crate::edit::text_layout::ITEM_MARKER_W;
+                task_checkbox(checked, line, pal)
+            }
             (ordered, None) => {
                 let bullet = if ordered {
-                    format!("{}.", idx + 1)
+                    format!("{}.", start + idx as u64)
                 } else {
                     "•".to_string()
                 };
+                marker_w =
+                    crate::edit::text_layout::marker_col_width_for_label(&bullet, typ.body_size);
                 text(bullet)
                     .color(pal.accent)
                     .size(typ.body_size)
                     .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .into()
             }
         };
         let inner = it.blocks.iter().fold(Column::new().spacing(6), |c, b| {
             c.push(render_block_inner(b, pal, typ, ctx, img))
         });
-        col = col.push(row![container(marker).width(Length::Fixed(28.0)), inner].spacing(6));
+        col = col.push(row![container(marker).width(Length::Fixed(marker_w)), inner].spacing(6));
     }
     col.into()
 }

@@ -642,3 +642,295 @@ fn rich_gate4_scroll_bar_hidden_at_rest_as_in_the_reader() {
     let d = parity(&mut h, "scroll-bar", &src);
     assert_eq!(d.pixels, 0, "first difference at y={:?}", d.first);
 }
+
+// ---- M2 WP6: gate 4 on the text structures ----
+
+const STRUCTURES: &str = "# Structures
+
+- one
+- two
+  - nested a
+  - nested b
+    - deeper
+
+1. first
+2. second
+
+- [ ] open task
+- [x] done task
+
+> A quote with **bold** text.
+>
+> - quoted item
+> - another
+
+Some ~~struck~~ text and a hard\\
+break here.
+
+- item with code
+
+  ```
+  let x = 1;
+  ```
+
+The end.
+";
+
+/// The surface draws these rows itself (they are text rows, not the
+/// reader's widgets), so the comparison means something.
+fn assert_text_rows(app: &App, needles: &[&str]) {
+    let view = &rd(app).view;
+    for needle in needles {
+        let found = (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .any(|s| s.is_text() && s.text_str().contains(needle));
+        assert!(found, "{needle:?} is not a text row");
+    }
+}
+
+#[test]
+fn rich_text_structure_app_reader_parity_on_text_structures() {
+    let mut h = Shots::new();
+    let on = App::rich_for_test(STRUCTURES);
+    assert_text_rows(
+        &on,
+        &[
+            "nested a",
+            "deeper",
+            "first",
+            "open task",
+            "quoted item",
+            "struck",
+            "item with code",
+        ],
+    );
+    let d = parity(&mut h, "m2-structures", STRUCTURES);
+    let total = SHOT.width as f64 * SHOT.height as f64;
+    let share = d.pixels as f64 / total * 100.0;
+    eprintln!(
+        "rich_text_structure parity: {} px ({share:.3}%), {} ink rows, first at y={:?}",
+        d.pixels, d.ink_rows, d.first
+    );
+    assert!(share <= PARITY_PIXELS, "{share:.3}% > {PARITY_PIXELS}%");
+    assert!(
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{} ink rows > {PARITY_INK_ROWS}",
+        d.ink_rows
+    );
+}
+
+/// A list that starts at 3: both the surface (`Document::item_markers`) and
+/// the reader (`Block::List::start`) show 3. and 4. This was a known
+/// difference until the reader fix (owner decision 2026-11-13).
+#[test]
+fn rich_text_structure_app_list_start_parity() {
+    let mut h = Shots::new();
+    let src = "3. three\n4. four\n";
+    let on = App::rich_for_test(src);
+    assert_text_rows(&on, &["three", "four"]);
+    let d = parity(&mut h, "m2-list-start", src);
+    let total = SHOT.width as f64 * SHOT.height as f64;
+    let share = d.pixels as f64 / total * 100.0;
+    assert!(share <= PARITY_PIXELS, "{share:.3}% > {PARITY_PIXELS}%");
+    assert!(
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{} ink rows > {PARITY_INK_ROWS}",
+        d.ink_rows
+    );
+}
+
+/// The reader draws the number the author wrote first (owner decision
+/// 2026-11-13: the reader bug behind the list-start difference). Flag off.
+#[test]
+fn rich_text_structure_app_reader_draws_the_list_start() {
+    let (blocks, _) = crate::parser::parse("3. three\n4. four\n");
+    match &blocks[0].1 {
+        Block::List { ordered, start, .. } => {
+            assert!(*ordered);
+            assert_eq!(*start, 3);
+        }
+        other => panic!("not a list: {other:?}"),
+    }
+    assert_eq!(
+        crate::plain_text::document(&blocks).trim_end(),
+        "3. three\n4. four"
+    );
+    let mut h = Shots::new();
+    let mut shot = |src: &str| {
+        let mut app = reader_app(src);
+        let _ = app.update(Message::WindowResized(iced::window::Id::unique(), SHOT));
+        h.shot(&app)
+    };
+    let from_one = shot("1. three\n2. four\n");
+    let from_three = shot("3. three\n4. four\n");
+    let d = diff(&from_one, &from_three);
+    save("m2-reader-start-1", &from_one);
+    save("m2-reader-start-3", &from_three);
+    assert!(d.pixels > 0, "the reader drew 1. and 2. for a list from 3");
+    assert!(d.rows <= 48, "only the labels differ: {} rows", d.rows);
+}
+
+fn assert_rich_parity(name: &str, src: &str) {
+    let mut h = Shots::new();
+    let d = parity(&mut h, name, src);
+    let share = d.pixels as f64 / (SHOT.width * SHOT.height) as f64 * 100.0;
+    assert!(
+        share <= PARITY_PIXELS,
+        "{name}: {share:.3}% > {PARITY_PIXELS}%"
+    );
+    assert!(
+        d.ink_rows <= PARITY_INK_ROWS,
+        "{name}: {} ink rows > {PARITY_INK_ROWS} (first diff y={:?})",
+        d.ink_rows,
+        d.first,
+    );
+}
+
+#[test]
+fn rich_text_structure_app_nested_list_and_quote_gaps_match_reader() {
+    use crate::edit::rows::Lead;
+    let src =
+        "- one\n  - nested\n    - deeper\n- back\n\n> A quote.\n>\n> - quoted item\n> - another\n";
+    assert_rich_parity("m2-reg-nested-quote", src);
+    let on = App::rich_for_test(src);
+    let view = &rd(&on).view;
+    let leads: Vec<Lead> = (0..view.row_count())
+        .map(|i| view.spec(i).unwrap().lead)
+        .collect();
+    assert_eq!(
+        leads,
+        vec![
+            Lead::Block, // one
+            Lead::Inner, // nested (inner to one's Item, not sibling Item)
+            Lead::Inner, // deeper (inner to nested's Item)
+            Lead::Item,  // back (sibling in outer List)
+            Lead::Block, // A quote.
+            Lead::Quote, // quoted item (child of Quote)
+            Lead::Item,  // another (sibling in quoted List)
+        ]
+    );
+}
+
+#[test]
+fn rich_text_structure_app_opaque_embed_in_container_unwraps_parent() {
+    let code_in_item = "- item with code\n\n  ```rust\n  let x = 1;\n  ```\n\nAfter.\n";
+    assert_rich_parity("m2-reg-code-in-item", code_in_item);
+    let autolink_in_quote = "> Title\n> <https://example.com>\n\nAfter.\n";
+    assert_rich_parity("m2-reg-autolink-in-quote", autolink_in_quote);
+}
+
+#[test]
+fn rich_text_structure_app_checked_task_box_matches_reader() {
+    let mut h = Shots::new();
+    let d = parity(&mut h, "m2-reg-checked-task", "- [x] done\n- [ ] todo\n");
+    assert!(
+        d.pixels <= 16,
+        "m2-reg-checked-task: {} differing pixels > 16 (ink_rows={}, first y={:?})",
+        d.pixels,
+        d.ink_rows,
+        d.first,
+    );
+    assert!(
+        d.ink_rows <= 4,
+        "m2-reg-checked-task: {} ink rows > 4 (pixels={}, first y={:?})",
+        d.ink_rows,
+        d.pixels,
+        d.first,
+    );
+}
+
+#[test]
+fn rich_text_structure_app_large_list_start_number_parity() {
+    assert_rich_parity("m2-list-start-2024", "2024. year\n2025. next\n");
+}
+
+#[test]
+fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
+    fn marker_and_text_bounds(rgba: &[u8]) -> (usize, usize, usize) {
+        let w = SHOT.width as usize;
+        let h = SHOT.height as usize;
+        let is_accent = |p: usize| {
+            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
+            r > 130 && r > g.saturating_add(30) && r > b.saturating_add(60)
+        };
+        let is_body = |p: usize| {
+            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
+            r > 140 && g > 140 && b > 140 && r.abs_diff(b) < 25
+        };
+        let mut y_min = usize::MAX;
+        let mut y_max = 0usize;
+        for y in 48..h.saturating_sub(40) {
+            for x in 0..w {
+                if is_accent((y * w + x) * 4) {
+                    y_min = y_min.min(y);
+                    y_max = y_max.max(y);
+                }
+            }
+        }
+        assert!(y_min <= y_max, "no accent marker pixels found");
+        // Focus on the first line band so only the first item's marker + text are measured.
+        let band_end = (y_min + 28).min(y_max + 1);
+        let mut m_left = usize::MAX;
+        let mut m_right = 0usize;
+        for y in y_min..band_end {
+            for x in 0..w {
+                if is_accent((y * w + x) * 4) {
+                    m_left = m_left.min(x);
+                    m_right = m_right.max(x);
+                }
+            }
+        }
+        let mut t_left = usize::MAX;
+        for y in y_min..band_end {
+            for x in m_left..w {
+                if is_body((y * w + x) * 4) {
+                    t_left = t_left.min(x);
+                    break;
+                }
+            }
+        }
+        assert!(t_left < w, "no body text pixels found");
+        (m_left, m_right, t_left)
+    }
+
+    let mut shots = Shots::new();
+    for (name, src, scale, min_marker_w) in [
+        ("m2-wide-marker-2024", "2024. year\n", 1.0_f32, 34_usize),
+        ("m2-wide-marker-100-15x", "100. word\n", 1.5_f32, 40_usize),
+    ] {
+        let mut off = reader_app(src);
+        let mut on = App::rich_for_test(src);
+        for app in [&mut off, &mut on] {
+            if scale != 1.0 {
+                app.font_scale = scale;
+                app.rebuild_typography();
+            }
+            let _ = app.update(Message::WindowResized(iced::window::Id::unique(), SHOT));
+        }
+        let off_px = shots.shot(&off);
+        let on_px = shots.shot(&on);
+        for (mode, px) in [("reader", &off_px), ("surface", &on_px)] {
+            let (m_left, m_right, t_left) = marker_and_text_bounds(px);
+            let m_width = m_right - m_left + 1;
+            assert!(
+                m_width >= min_marker_w,
+                "{name} ({mode}): marker clipped to {m_width}px < {min_marker_w}px (left={m_left}, right={m_right})"
+            );
+            assert!(
+                m_right + 3 <= t_left,
+                "{name} ({mode}): marker right {m_right} overlaps text left {t_left}"
+            );
+        }
+        let d = diff(&off_px, &on_px);
+        let share = d.pixels as f64 / (SHOT.width * SHOT.height) as f64 * 100.0;
+        assert!(
+            share <= PARITY_PIXELS,
+            "{name}: {share:.3}% > {PARITY_PIXELS}%"
+        );
+        assert!(
+            d.ink_rows <= PARITY_INK_ROWS,
+            "{name}: {} ink rows > {PARITY_INK_ROWS}",
+            d.ink_rows
+        );
+    }
+}

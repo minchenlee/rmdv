@@ -11,7 +11,7 @@ use super::embed;
 use super::input::{self, KeyOutcome};
 use super::rows::{Level, Marker, RowContent, RowKey};
 use super::text_layout::{self, Deco};
-use super::view::{Action, Edit, View};
+use super::view::{Action, Edit, Pos, TextPos, View};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -35,6 +35,7 @@ pub struct Surface<'a, Message> {
     /// reader's, only while `recent` (a scroll just happened), hovered, or
     /// dragged.
     bar_recent: Option<bool>,
+    pinned_selection: Option<(TextPos, TextPos)>,
 }
 
 impl<'a, Message> Surface<'a, Message> {
@@ -45,6 +46,7 @@ impl<'a, Message> Surface<'a, Message> {
             children: Vec::new(),
             on_action: Box::new(on_action),
             bar_recent: None,
+            pinned_selection: None,
         }
     }
 
@@ -52,6 +54,13 @@ impl<'a, Message> Surface<'a, Message> {
     /// `recently_scrolled`, hovered, or dragged.
     pub fn scroll_bar_at_rest_hidden(mut self, recently_scrolled: bool) -> Self {
         self.bar_recent = Some(recently_scrolled);
+        self
+    }
+
+    /// Draws a static selection highlight while the view has no active
+    /// selection (for example, while the ⌘K link field holds focus).
+    pub fn pinned_selection(mut self, start: TextPos, end: TextPos) -> Self {
+        self.pinned_selection = Some((start, end));
         self
     }
 
@@ -77,6 +86,8 @@ pub(crate) struct State {
     blink_start: Option<Instant>,
     pub blink_on: bool,
     seen_epoch: u64,
+    /// The keyboard modifiers last reported (⌘-click opens a link).
+    modifiers: keyboard::Modifiers,
 }
 
 impl Default for State {
@@ -92,6 +103,7 @@ impl Default for State {
             blink_start: None,
             blink_on: true,
             seen_epoch: 0,
+            modifiers: keyboard::Modifiers::empty(),
         }
     }
 }
@@ -331,6 +343,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     Action::Press {
                         at: local(p),
                         clicks,
+                        command: state.modifiers.command(),
                     },
                 );
                 shell.capture_event();
@@ -372,6 +385,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 };
                 publish(shell, dy);
                 shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+                state.modifiers = *m;
             }
             Event::Keyboard(keyboard::Event::KeyPressed { .. }) if editing => {
                 let Event::Keyboard(key_event) = event else {
@@ -498,7 +514,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         let first = inner
             .rows
             .partition_point(|r| r.top + r.height < view.start);
-        let selection = inner.selection();
+        let selection = inner.selection().or_else(|| {
+            let (start, end) = self.pinned_selection?;
+            let a = inner.find(start.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, start.byte),
+            })?;
+            let b = inner.find(end.key).map(|row| Pos {
+                row,
+                byte: inner.clamp_byte(row, end.byte),
+            })?;
+            Some(if a <= b { (a, b) } else { (b, a) })
+        });
         let mut embeds_tinted = Vec::new();
         renderer.with_layer(clip, |renderer| {
             for i in first..inner.rows.len() {
@@ -541,7 +568,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         );
                         level_x += text_layout::QUOTE_INDENT;
                     } else {
-                        level_x += text_layout::ITEM_INDENT;
+                        level_x += inner.level_indent(i, depth);
                     }
                 }
                 let RowContent::Text { .. } = &row.spec.content else {
@@ -769,7 +796,8 @@ fn draw_marker(
 ) {
     use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
     use iced::advanced::Renderer as _;
-    let x = at.x - text_layout::ITEM_INDENT;
+    let marker_w = text_layout::marker_col_width(marker, st.typ.body_size);
+    let x = at.x - (marker_w + text_layout::ITEM_MARKER_GAP);
     match marker {
         Marker::Task(checked) => {
             let b = text_layout::TASK_BOX;
@@ -794,13 +822,13 @@ fn draw_marker(
                 renderer.fill_text(
                     Text {
                         content: crate::icon::ic::CHECK.to_string(),
-                        bounds: Size::new(b, b),
+                        bounds: Size::INFINITE,
                         size: iced::Pixels(11.0),
-                        line_height: LineHeight::Absolute(iced::Pixels(b)),
+                        line_height: LineHeight::default(),
                         font: crate::icon::font(),
                         align_x: Alignment::Center,
                         align_y: iced::alignment::Vertical::Center,
-                        shaping: Shaping::Basic,
+                        shaping: Shaping::Advanced,
                         wrapping: Wrapping::None,
                     },
                     r.center(),
@@ -815,13 +843,13 @@ fn draw_marker(
             renderer.fill_text(
                 Text {
                     content: label,
-                    bounds: Size::new(text_layout::ITEM_MARKER_W, line),
+                    bounds: Size::new(marker_w, line),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
-                    font: iced::Font::with_name("Inter"),
+                    font: iced::Font::DEFAULT,
                     align_x: Alignment::Default,
                     align_y: iced::alignment::Vertical::Top,
-                    shaping: Shaping::Advanced,
+                    shaping: Shaping::Auto,
                     wrapping: Wrapping::None,
                 },
                 Point::new(x, at.y),

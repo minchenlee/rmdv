@@ -73,20 +73,37 @@ fn cmd(c: &str, code: key::Code) -> Event {
 
 /// The messages a task gives at once (`Task::done`, batches of them).
 fn outputs(task: Task<Message>) -> Vec<Message> {
+    use iced::futures::task::{noop_waker, Context, Poll};
     use iced::futures::StreamExt;
-    let Some(stream) = iced_runtime::task::into_stream(task) else {
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return Vec::new();
     };
-    iced::futures::executor::block_on(
-        stream
-            .filter_map(|a| async move {
-                match a {
-                    iced_runtime::Action::Output(m) => Some(m),
-                    _ => None,
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio test runtime");
+    let _guard = runtime.enter();
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let mut out = Vec::new();
+    let mut pending = 0u8;
+    for _ in 0..64 {
+        match stream.poll_next_unpin(&mut cx) {
+            Poll::Ready(Some(iced_runtime::Action::Output(m))) => {
+                pending = 0;
+                out.push(m);
+            }
+            Poll::Ready(Some(_)) => pending = 0,
+            Poll::Pending => {
+                pending += 1;
+                if pending >= 2 {
+                    break;
                 }
-            })
-            .collect(),
-    )
+            }
+            Poll::Ready(None) => break,
+        }
+    }
+    out
 }
 
 fn rd(app: &App) -> &rich::RichDoc {
@@ -243,7 +260,7 @@ impl H {
         self.click(Point::new(r.x + dx, r.y + r.height.min(20.0) * 0.5))
     }
 
-    fn shot(&mut self, name: &str) -> Vec<u8> {
+    fn pixels(&mut self) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let cache = self.cache.take().unwrap_or_default();
         let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
@@ -256,11 +273,15 @@ impl H {
             mouse::Cursor::Unavailable,
         );
         self.cache = Some(ui.into_cache());
-        let px = self.renderer.screenshot(
+        self.renderer.screenshot(
             Size::new(SIZE.width as u32, SIZE.height as u32),
             1.0,
             self.app.palette.bg,
-        );
+        )
+    }
+
+    fn shot(&mut self, name: &str) -> Vec<u8> {
+        let px = self.pixels();
         save(name, &px);
         px
     }
@@ -1567,4 +1588,406 @@ fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
             "flag {name}: {before} px before the box, {after} px after it (em {em})"
         );
     }
+}
+
+// ---- M2 WP6: text structure in the app ----------------------------------
+
+fn spec_of(app: &App, needle: &str) -> crate::edit::RowSpec {
+    let view = &rd(app).view;
+    let k = row_with(app, needle);
+    view.spec(view.index_of(k).unwrap()).unwrap()
+}
+
+fn shift_named(n: key::Named, code: key::Code) -> Event {
+    press(Key::Named(n), code, Modifiers::SHIFT, None)
+}
+
+fn cmd_shift(c: &str, code: key::Code) -> Event {
+    press(
+        Key::Character(c.into()),
+        code,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        None,
+    )
+}
+
+/// Selects bytes `a..b` of the row with `needle`, as a drag would.
+fn select_in(h: &mut H, needle: &str, a: usize, b: usize) {
+    let k = row_with(&h.app, needle);
+    h.click_row(k, 2.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: k, byte: a }, TextPos { key: k, byte: b });
+}
+
+#[test]
+fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
+    use crate::edit::{Level, Marker};
+    let h =
+        H::new("3. three\n4. four\n\n- [ ] todo\n- [x] done\n\n- outer\n  - inner\n\n> - quoted\n");
+    let item = |m| Level::Item { marker: Some(m) };
+    assert_eq!(
+        spec_of(&h.app, "three").levels,
+        vec![item(Marker::Number(3))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "four").levels,
+        vec![item(Marker::Number(4))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "todo").levels,
+        vec![item(Marker::Task(false))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "done").levels,
+        vec![item(Marker::Task(true))]
+    );
+    assert_eq!(
+        spec_of(&h.app, "inner").levels,
+        vec![Level::Item { marker: None }, item(Marker::Bullet)]
+    );
+    assert_eq!(
+        spec_of(&h.app, "quoted").levels,
+        vec![Level::Quote, item(Marker::Bullet)]
+    );
+}
+
+#[test]
+fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
+    let src = "- [ ] todo\n";
+    let mut h = H::new(src);
+    let k = row_with(&h.app, "todo");
+    let r = h.row_rect(k);
+    h.click(Point::new(
+        r.x - crate::edit::text_layout::ITEM_INDENT + 7.0,
+        r.y + 10.0,
+    ));
+    assert_eq!(rd(&h.app).doc.markdown(), "- [x] todo\n");
+    assert!(!h.app.rich_editing(), "a box click places no caret");
+    assert!(h.app.dirty);
+    // It is one edit: one ⌘Z (with a caret) restores the box.
+    h.click_row(k, 20.0);
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+}
+
+#[test]
+fn rich_text_structure_app_tab_and_shift_tab_change_the_depth() {
+    let mut h = H::new("- a\n- b\n");
+    let k = row_with(&h.app, "b");
+    h.click_row(k, 2.0);
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(
+        spec_of(&h.app, "b").levels.len(),
+        2,
+        "{}",
+        rd(&h.app).doc.markdown()
+    );
+    assert_ne!(rd(&h.app).doc.markdown(), "- a\n- b\n");
+    h.key(shift_named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(spec_of(&h.app, "b").levels.len(), 1);
+    assert!(h.app.rich_editing(), "Tab keeps the caret");
+}
+
+#[test]
+fn rich_text_structure_app_shift_enter_breaks_the_line() {
+    let mut h = H::new("ab\n");
+    let k = row_with(&h.app, "ab");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 1 }));
+    h.key(shift_named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(spec_of(&h.app, "a").text_str(), "a\nb");
+    assert_eq!(rd(&h.app).view.row_count(), 1, "one paragraph");
+    let md = rd(&h.app).doc.markdown();
+    let (blocks, _) = crate::parser::parse(&md);
+    assert_eq!(blocks.len(), 1, "{md:?}");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_shift_x_strikes_the_selection() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd_shift("x", key::Code::KeyX));
+    assert_eq!(rd(&h.app).doc.markdown(), "see ~~docs~~ here\n");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_k_sets_changes_and_removes_a_link() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""), "the field opens empty");
+    assert!(!h.app.rich_editing(), "the field has the keys");
+    // Typing goes to the field, not the document.
+    h.type_text("q");
+    assert_eq!(rd(&h.app).doc.markdown(), "see docs here\n");
+    let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(h.app.rich_link_field(), None);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [docs](https://x.dev) here\n"
+    );
+    assert!(h.app.rich_editing(), "the caret comes back");
+    // ⌘K on the link shows its URL; Esc cancels.
+    let k = row_with(&h.app, "docs");
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some("https://x.dev"));
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert_eq!(h.app.rich_link_field(), None);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [docs](https://x.dev) here\n"
+    );
+    assert!(h.app.rich_editing(), "Esc returns to the text");
+    // An empty URL removes the link.
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 6 }));
+    h.key(cmd("k", key::Code::KeyK));
+    let _ = h.app.update(Message::RichLinkInput(String::new()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(rd(&h.app).doc.markdown(), "see docs here\n");
+}
+
+#[test]
+fn rich_text_structure_app_cmd_k_at_a_caret_inserts_a_link() {
+    let mut h = H::new("see it\n");
+    let k = row_with(&h.app, "see");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 4 }));
+    h.key(cmd("k", key::Code::KeyK));
+    let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "see [https://x.dev](https://x.dev)it\n"
+    );
+    // One transaction: one undo removes the text and the link.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "see it\n");
+}
+
+#[test]
+fn rich_text_structure_app_link_click_while_editing_places_the_caret() {
+    let mut h = H::new("see [the docs](https://example.com/docs) here\n");
+    let k = row_with(&h.app, "the docs");
+    h.click_row(k, 2.0);
+    assert!(h.app.rich_editing());
+    let out = h.click_row(k, 50.0);
+    assert!(
+        !out.iter().any(|m| matches!(m, Message::OpenLink(_))),
+        "{out:?}"
+    );
+    assert!(h.app.rich_editing());
+}
+
+#[test]
+fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
+    let mut h = H::new("- item\n\n  ```\n  code\n  ```\n\ntop\n");
+    let _ = h.shot("m2-embed-in-item");
+    let item = h.row_rect(row_with(&h.app, "item"));
+    let code = h.row_rect(row_with(&h.app, "code"));
+    let top = h.row_rect(row_with(&h.app, "top"));
+    assert!((code.x - item.x).abs() < 0.5, "{code:?} vs {item:?}");
+    assert!(
+        code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
+        "{code:?} vs {top:?}"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_screenshots() {
+    let src = "- one\n- two\n  - nested a\n    - deeper\n\n1. first\n2. second\n\n\
+               - [ ] open task\n- [x] done task\n\n> A quote.\n>\n> - quoted item\n\n\
+               Some ~~struck~~ text and a hard\\\nbreak here.\n\nsee docs here\n";
+    let mut h = H::new(src);
+    let _ = h.shot("m2-01-structures");
+    // The ⌘K field over the selected word.
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h
+        .app
+        .update(Message::RichLinkInput("https://example.com".into()));
+    let _ = h.shot("m2-02-link-field");
+}
+
+#[test]
+fn rich_text_structure_app_numbers_follow_an_inserted_item() {
+    use crate::edit::{Level, Marker};
+    let mut h = H::new("1. a\n2. b\n3. c\n");
+    let k = row_with(&h.app, "a");
+    h.click_row(k, 2.0);
+    rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 1 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("x");
+    let label = |needle: &str| spec_of(&h.app, needle).levels;
+    let n = |v| {
+        vec![Level::Item {
+            marker: Some(Marker::Number(v)),
+        }]
+    };
+    assert_eq!(label("x"), n(2), "{}", rd(&h.app).doc.markdown());
+    assert_eq!(label("b"), n(3));
+    assert_eq!(label("c"), n(4));
+}
+
+#[test]
+fn rich_text_structure_app_pressing_surface_or_edit_closes_link_field() {
+    let mut h = H::new("see docs here\n");
+    let k = row_with(&h.app, "see docs");
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h
+        .app
+        .update(Message::RichLinkInput("https://stale.example".into()));
+
+    // Pressing the surface cancels the open ⌘K field so subsequent typing and
+    // stale link messages cannot restore or link the old target range.
+    h.click_row(k, 2.0);
+    assert!(
+        h.app.rich_link_field().is_none(),
+        "clicking the surface must close the open link field"
+    );
+    h.type_text("prefix ");
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert_eq!(rd(&h.app).doc.markdown(), "prefix see docs here\n");
+
+    // Any Edit arriving while the field is open also cancels it first.
+    select_in(&mut h, "see docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h.app.update(Message::Rich(crate::edit::Action::Edit(
+        crate::edit::Edit::Insert("text".into()),
+    )));
+    assert!(
+        h.app.rich_link_field().is_none(),
+        "Action::Edit must close the open link field"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_embed_after_image_paragraph_in_item() {
+    let md = "- see ![alt](a.png)\n\n  ```rust\n  let x = 1;\n  ```\n";
+    let h = H::new(md);
+    let k = row_with(&h.app, "let x = 1;");
+    let blocks = h.app.rich_embed_blocks(k).expect("code block embed");
+    assert!(
+        matches!(blocks, [(_, crate::ast::Block::CodeBlock { .. })]),
+        "expected CodeBlock embed, got {blocks:?}"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_search_current_highlight_in_nested_embed() {
+    let mut h = H::new("- item hit\n\n  ```\n  code hit\n  ```\n");
+    let code_k = row_with(&h.app, "code hit");
+    let code_rect = h.row_rect(code_k);
+    h.app.query = "hit".into();
+    h.app.rebuild_matches();
+
+    let count_current_pixels = |rgba: &[u8]| -> usize {
+        let w = SIZE.width as usize;
+        let x0 = (code_rect.x.max(0.0) as usize).min(w);
+        let x1 = ((code_rect.x + code_rect.width).ceil() as usize).min(w);
+        let y0 = (code_rect.y.max(0.0) as usize).min(SIZE.height as usize);
+        let y1 = ((code_rect.y + code_rect.height).ceil() as usize).min(SIZE.height as usize);
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = (y * w + x) * 4;
+                if rgba[p] > 180 && rgba[p].saturating_sub(rgba[p + 2]) > 100 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    // Match 0 is on the outer text row ("item hit"), NOT the nested code block.
+    h.app.match_idx = 0;
+    let _ = h.app.update(Message::Noop);
+    let shot0 = h.pixels();
+    assert_eq!(
+        count_current_pixels(&shot0),
+        0,
+        "code embed must not take current-hit highlight when match 0 is in item text"
+    );
+
+    // Match 1 is inside the nested code block ("code hit").
+    h.app.match_idx = 1;
+    let _ = h.app.update(Message::Noop);
+    let shot1 = h.pixels();
+    assert!(
+        count_current_pixels(&shot1) > 10,
+        "code embed must show current-hit highlight when match 1 is inside it"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_outputs_drains_after_many_widget_operations() {
+    let mut tasks: Vec<Task<Message>> = (0..12)
+        .map(|_| iced::widget::operation::focus(iced::widget::Id::unique()))
+        .collect();
+    tasks.push(Task::done(Message::OpenLink("https://example.com".into())));
+    let out = outputs(Task::batch(tasks));
+    assert!(
+        out.iter()
+            .any(|m| matches!(m, Message::OpenLink(u) if u == "https://example.com")),
+        "outputs() dropped Output after >8 widget operations: {out:?}"
+    );
+}
+
+#[test]
+fn rich_text_structure_app_mode_switch_closes_link_field_and_restores_keys() {
+    let mut h = H::new("see docs here\n");
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""));
+    assert!(h.app.key_context().rich_link_open);
+
+    // Even before rich_sync runs, hiding the surface drops rich_link_open.
+    h.app.view_mode = ViewMode::Mindmap;
+    assert!(!h.app.rich_shown());
+    assert!(
+        !h.app.key_context().rich_link_open,
+        "rich_link_open must stay false when the rich surface is not shown"
+    );
+    h.app.view_mode = ViewMode::Rendered;
+    assert!(h.app.rich_shown());
+
+    // Mouse-clicking mode switch into Zen Edit closes the link field and keeps keys working.
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert_eq!(h.app.view_mode, ViewMode::Raw);
+    assert!(!h.app.rich_shown());
+    assert!(!h.app.key_context().rich_link_open);
+    let key_e = key_message(h.app.key_context(), cmd("e", key::Code::KeyE), false);
+    assert!(
+        matches!(key_e, Message::ToggleViewMode),
+        "⌘E in Raw mode must not turn into Noop: {key_e:?}"
+    );
+    let _ = h.app.update(Message::ToggleViewMode);
+    assert!(h.app.rich_shown());
+    assert_eq!(
+        h.app.rich_link_field(),
+        None,
+        "leaving WYSIWYG view must close the open link field"
+    );
+
+    // Same for switching to Mindmap while the link field is open.
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some(""));
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert_eq!(h.app.view_mode, ViewMode::Mindmap);
+    assert!(!h.app.key_context().rich_link_open);
+    let key_m = key_message(h.app.key_context(), cmd("m", key::Code::KeyM), false);
+    assert!(
+        matches!(key_m, Message::ToggleMindmap),
+        "⌘M in Mindmap mode must not turn into Noop: {key_m:?}"
+    );
+    let _ = h.app.update(Message::ToggleMindmap);
+    assert!(h.app.rich_shown());
+    assert_eq!(h.app.rich_link_field(), None);
 }

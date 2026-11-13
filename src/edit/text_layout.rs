@@ -17,9 +17,11 @@ use std::sync::Arc;
 
 /// Reader constants the surface must match (see `render.rs`).
 pub const BLOCK_GAP: f32 = crate::virt::BLOCK_GAP_PX;
-/// `render_list`: marker column 28 px plus row spacing 6 px.
-pub const ITEM_INDENT: f32 = 34.0;
+/// Spacing between a list item's marker column and its body (`render_list`).
+pub const ITEM_MARKER_GAP: f32 = 6.0;
+/// `render_list`: default marker column 28 px plus row spacing 6 px.
 pub const ITEM_MARKER_W: f32 = 28.0;
+pub const ITEM_INDENT: f32 = ITEM_MARKER_W + ITEM_MARKER_GAP;
 /// `render_list`: spacing between items, and between blocks of one item.
 pub const ITEM_GAP: f32 = 8.0;
 pub const ITEM_INNER_GAP: f32 = 6.0;
@@ -118,9 +120,17 @@ fn quote_depth(levels: &[Level]) -> usize {
 
 /// Space between the bottom of `prev` and the top of `row`.
 pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32 {
+    let (base, heading) = gap_above_parts(prev, row, typ);
+    base + heading
+}
+
+/// Splits `gap_above` into `(outer_gap, heading_space_above)` so `View::layout_pass`
+/// can associate `heading_space_above` with `row.height` in `f32`, matching how
+/// Iced's `Container` + `Column` accumulate vertical positions.
+pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return quote_depth(&row.levels) as f32 * QUOTE_PAD_Y;
+        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y, 0.0);
     };
     // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
     let common = prev
@@ -135,8 +145,11 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
     let base = match row.lead {
         Lead::Block => BLOCK_GAP,
         Lead::Item => ITEM_GAP,
-        Lead::Inner => match row.levels.last() {
-            Some(Level::Quote) => QUOTE_GAP,
+        Lead::Quote => QUOTE_GAP,
+        Lead::Inner => match prev.levels.last() {
+            // Standalone edit tests represent multi-paragraph blockquotes with
+            // `Lead::Inner` between paragraphs at identical quote nesting.
+            Some(Level::Quote) if prev.levels == row.levels => QUOTE_GAP,
             _ => ITEM_INNER_GAP,
         },
     };
@@ -144,7 +157,7 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
         (Lead::Block, Some(TextRole::Heading(level))) => typ.heading_space_above(level),
         _ => 0.0,
     };
-    base + pad + heading
+    (base + pad, heading)
 }
 
 /// A decoration of a shaped span, in row-local coordinates.
@@ -314,11 +327,16 @@ pub fn shape(
     else {
         return None;
     };
-    // A soft break is a one-byte space drawn as a line break: the shaped
-    // text has '\n' there and each break starts a buffer line (see
+    // A soft break is a one-byte space drawn as a line break, and a hard
+    // break is a '\n' in the text (`doc::Rich::hard_breaks`): the shaped
+    // text has '\n' at both and each starts a buffer line (see
     // `Shaped::cursor`). Each inline code span has a gap glyph on both
     // sides, which has no row byte (see `Pad`).
-    let is_break = |b: usize| breaks.contains(&b) && text.as_bytes().get(b) == Some(&b' ');
+    let is_break = |b: usize| match text.as_bytes().get(b) {
+        Some(b'\n') => true,
+        Some(b' ') => breaks.contains(&b),
+        _ => false,
+    };
     let mut shown = String::with_capacity(text.len() + 8);
     // (shown range, run index or None for a gap)
     let mut parts: Vec<(Range<usize>, Option<usize>)> = Vec::new();
@@ -533,6 +551,27 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
         flush_chip(chip, &mut out);
     }
     out
+}
+
+/// Width of a list marker column for `label` at `body_size`: at least
+/// [`ITEM_MARKER_W`] and wide enough so multi-digit numbers or scaled text
+/// clear the item body without wrapping or overlap. Shared with `render.rs`.
+pub fn marker_col_width_for_label(label: &str, body_size: f32) -> f32 {
+    let chars = label.chars().count() as f32;
+    ITEM_MARKER_W.max(0.62 * body_size * chars)
+}
+
+/// Marker column width for `marker` at `body_size`.
+pub fn marker_col_width(marker: Marker, body_size: f32) -> f32 {
+    match marker_label(marker) {
+        Some(label) => marker_col_width_for_label(&label, body_size),
+        None => ITEM_MARKER_W,
+    }
+}
+
+/// Total indent contributed by one list item level (`marker_col_width + 6 px`).
+pub fn marker_indent(marker: Marker, body_size: f32) -> f32 {
+    marker_col_width(marker, body_size) + ITEM_MARKER_GAP
 }
 
 /// The marker of a list item and where it sits, relative to the row's

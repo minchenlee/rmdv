@@ -1,6 +1,6 @@
 //! The Markdown format adapter.
 
-use super::{Format, InputRule, Parsed};
+use super::{Around, Format, InputRule, Parsed};
 use crate::doc::model::{Ids, Node};
 
 /// CommonMark plus the reader's extensions (tables, strikethrough, task
@@ -17,8 +17,16 @@ impl Format for Markdown {
         super::markdown_write::write_node(node)
     }
 
-    fn separator(&self, a: &Node, b: &Node) -> &'static str {
+    fn separator(&self, a: &Node, b: &Node) -> String {
         super::markdown_write::separator(a, b)
+    }
+
+    fn has_blank_line(&self, gap: &str) -> bool {
+        super::markdown_write::has_blank_line(gap)
+    }
+
+    fn blank_gap(&self, gap: &str) -> bool {
+        super::markdown_write::blank_gap(gap)
     }
 
     fn continues(&self, a: &Node) -> bool {
@@ -33,7 +41,19 @@ impl Format for Markdown {
         super::markdown_write::relabel(item, avoid)
     }
 
+    fn relevel(&self, node: &mut Node, around: &Around<'_>) {
+        super::markdown_write::relevel(node, around)
+    }
+
+    fn avoid_list_swallow(&self, prev: &Node, node: &mut Node) {
+        super::markdown_write::avoid_list_swallow(prev, node)
+    }
+
     fn input_rules(&self) -> &[InputRule] {
         super::markdown_write::INPUT_RULES
+    }
+
+    fn list_start(&self, first: &Node, d: usize) -> Option<u64> {
+        super::markdown_write::list_start(first, d)
     }
 }

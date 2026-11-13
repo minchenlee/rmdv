@@ -5,14 +5,15 @@
 //! syntax the model cannot hold, is one `Kind::Opaque` leaf with its source
 //! slice. The decision is per leaf, never per document (D10).
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::Parsed;
-use crate::doc::model::{Container, Ids, Kind, Node, Role, Syntax};
-use crate::doc::rich::{Delim, Marks, Rich};
+use crate::doc::model::{Container, Ids, Kind, Node, Prefix, Role, Syntax, TaskBox};
+use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
 
 /// The reader's options without smart punctuation, which would change the
 /// text.
@@ -86,58 +87,31 @@ pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
         })
         .collect();
 
-    let mut seeds: Vec<Seed> = Vec::new();
-    let mut i = 0;
-    while i < events.len() {
-        let (event, range) = &events[i];
-        let Md::Start(tag) = event else {
-            seeds.push(Seed::opaque(range.clone()));
-            i += 1;
-            continue;
-        };
-        let end = matching_end(&events, i);
-        let inner = &events[i + 1..end];
-        match tag {
-            Tag::Paragraph => match inline(body, inner) {
-                Some(rich) => seeds.push(Seed {
-                    range: range.clone(),
-                    path: Vec::new(),
-                    kind: Kind::Text {
-                        role: Role::Paragraph,
-                        rich,
-                    },
-                    syntax: Syntax::default(),
-                }),
-                None => seeds.push(Seed::opaque(range.clone())),
-            },
-            Tag::Heading { level, .. } => match heading(body, range.clone(), *level as u8, inner) {
-                Some(seed) => seeds.push(seed),
-                None => seeds.push(Seed::opaque(range.clone())),
-            },
-            Tag::List(None) => match bullet_list(body, inner, ids) {
-                Some(items) => seeds.extend(items),
-                None => {
-                    // The writer must see the marker of a list it cannot
-                    // edit, so a new list next to it does not join it.
-                    let mut seed = Seed::opaque(range.clone());
-                    let marker = body[range.clone()].trim_start().chars().next();
-                    if let Some(c @ ('-' | '*' | '+')) = marker {
-                        seed.syntax.opener = c.to_string();
-                    }
-                    seeds.push(seed)
-                }
-            },
-            _ => seeds.push(Seed::opaque(range.clone())),
-        }
-        i = end + 1;
-    }
+    let mut walk = Walk {
+        src: body,
+        ids,
+        seeds: Vec::new(),
+        stack: Vec::new(),
+        item_cont: HashMap::new(),
+        quote_cont: HashMap::new(),
+        task: None,
+    };
+    walk.blocks(&events);
+    let ids = walk.ids;
+    let mut seeds = walk.seeds;
 
     // A leaf keeps at most its own line end; blank lines after it belong
     // to the gap, so rewriting the leaf cannot remove them.
     for seed in &mut seeds {
         let raw = &body[seed.range.clone()];
         let content = raw.trim_end_matches(['\n', ' ', '\t', '\r']).len();
-        let newline = raw[content..].find('\n').map_or(0, |n| n + 1);
+        let after = &body[seed.range.start + content..];
+        let tail = after.len() - after.trim_start_matches([' ', '\t', '\r']).len();
+        let newline = if after[tail..].starts_with('\n') {
+            tail + 1
+        } else {
+            0
+        };
         seed.range.end = seed.range.start + content + newline;
         seed.syntax.crlf =
             body[seed.range.clone()].ends_with("\r\n") || (newline == 0 && body.contains("\r\n"));
@@ -220,6 +194,17 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
                 rich.push(t, &m);
             }
             Md::SoftBreak => rich.push_break(&marks),
+            Md::HardBreak => {
+                let written = &src[range.clone()];
+                let style = if written.starts_with('\\') {
+                    HardBreak::Backslash
+                } else {
+                    HardBreak::Spaces(written.chars().take_while(|&c| c == ' ').count().max(2))
+                };
+                let mut m = marks.clone();
+                m.code = false;
+                rich.push_hard_break(style, &m);
+            }
             Md::Start(Tag::Strong) => {
                 bold += 1;
                 marks.strong_delim = delim_at(src, range.start);
@@ -230,7 +215,14 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
                 marks.delim = delim_at(src, range.start);
             }
             Md::End(TagEnd::Emphasis) => italic = italic.checked_sub(1)?,
-            Md::Start(Tag::Strikethrough) => strike += 1,
+            Md::Start(Tag::Strikethrough) => {
+                strike += 1;
+                marks.strike_delim = if src[range.start..].starts_with("~~") {
+                    StrikeDelim::Double
+                } else {
+                    StrikeDelim::Single
+                };
+            }
             Md::End(TagEnd::Strikethrough) => strike = strike.checked_sub(1)?,
             Md::Start(Tag::Link {
                 link_type: LinkType::Inline,
@@ -251,6 +243,9 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
         }
         if !marks.italic {
             marks.delim = Delim::Star;
+        }
+        if !marks.strike {
+            marks.strike_delim = StrikeDelim::Double;
         }
     }
     Some(rich)
@@ -328,7 +323,7 @@ fn heading(src: &str, range: Range<usize>, level: u8, inner: &[Ev<'_>]) -> Optio
 }
 
 /// Width in columns of a list marker, tabs to the next multiple of 4.
-fn columns(s: &str) -> usize {
+pub(super) fn columns(s: &str) -> usize {
     s.chars().fold(0, |col, c| {
         if c == '\t' {
             col + 4 - col % 4
@@ -338,69 +333,382 @@ fn columns(s: &str) -> usize {
     })
 }
 
-/// A bullet list whose every item is one run of inline text. `None` when
-/// any item holds more (nested list, second paragraph, task box, code…).
-fn bullet_list(src: &str, inner: &[Ev<'_>], ids: &mut Ids) -> Option<Vec<Seed>> {
-    let tight = !inner
-        .iter()
-        .any(|(e, _)| matches!(e, Md::Start(Tag::Paragraph)));
-    let list = Container::List {
-        key: ids.key(),
-        ordered: false,
-        tight,
-    };
-    let mut items = Vec::new();
-    let mut k = 0;
-    while k < inner.len() {
-        let (Md::Start(Tag::Item), item_range) = &inner[k] else {
-            return None;
-        };
-        let close = k + matching_end(&inner[k..], 0);
-        let mut body = &inner[k + 1..close];
-        if !tight {
-            match body {
-                [(Md::Start(Tag::Paragraph), _), mid @ .., (Md::End(TagEnd::Paragraph), _)]
-                    if !mid
-                        .iter()
-                        .any(|(e, _)| matches!(e, Md::Start(Tag::Paragraph))) =>
-                {
-                    body = mid
-                }
-                [] => {}
-                _ => return None,
-            }
-        }
-        let rich = inline(src, body)?;
-        let source = &src[item_range.clone()];
-        let marker = source.chars().next()?;
-        if !matches!(marker, '-' | '*' | '+') {
-            return None;
-        }
-        let opener = match body.first() {
-            Some((_, r)) if r.start >= item_range.start => {
-                src[item_range.start..r.start].to_string()
-            }
-            Some(_) => return None,
-            None => eol_trimmed(source).trim_end().to_string(),
-        };
-        if opener.contains('\n') {
-            return None;
-        }
-        let width = columns(&opener).max(2);
-        items.push(Seed {
-            range: item_range.clone(),
-            path: vec![list.clone(), Container::Item { key: ids.key() }],
-            kind: Kind::Text {
-                role: Role::Paragraph,
-                rich,
-            },
-            syntax: Syntax {
-                opener,
-                indent: " ".repeat(width),
-                ..Syntax::default()
-            },
-        });
-        k = close + 1;
+/// An open container while walking the events, with the byte where it
+/// starts in the source.
+struct Open {
+    c: Container,
+    start: usize,
+}
+
+/// Turns block events into leaves with paths.
+struct Walk<'s, 'i> {
+    src: &'s str,
+    ids: &'i mut Ids,
+    seeds: Vec<Seed>,
+    stack: Vec<Open>,
+    /// Items that have their first leaf, with their indentation.
+    item_cont: HashMap<u64, String>,
+    /// The marker of each quote as its lines repeat it (`"> "` or `">"`).
+    quote_cont: HashMap<u64, String>,
+    /// A task box that came before its paragraph's start event.
+    task: Option<(bool, Range<usize>)>,
+}
+
+/// An event that belongs to inline text (a tight item holds them without
+/// a paragraph around them).
+fn is_inline(e: &Md<'_>) -> bool {
+    match e {
+        Md::Text(_)
+        | Md::Code(_)
+        | Md::InlineMath(_)
+        | Md::DisplayMath(_)
+        | Md::SoftBreak
+        | Md::HardBreak
+        | Md::InlineHtml(_)
+        | Md::FootnoteReference(_)
+        | Md::TaskListMarker(_) => true,
+        Md::Start(t) => matches!(
+            t,
+            Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+        ),
+        Md::End(t) => matches!(
+            t,
+            TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image
+        ),
+        _ => false,
     }
-    (!items.is_empty()).then_some(items)
+}
+
+impl Walk<'_, '_> {
+    fn line_start(&self, at: usize) -> usize {
+        self.src[..at].rfind('\n').map_or(0, |n| n + 1)
+    }
+
+    fn path(&self) -> Vec<Container> {
+        self.stack.iter().map(|o| o.c.clone()).collect()
+    }
+
+    /// The prefix of every open container on the line from `line_start`
+    /// to `end` (where the node's own text, or its task box, starts).
+    fn levels(&mut self, line_start: usize, end: usize) -> Vec<Prefix> {
+        let end = end.max(line_start);
+        let src = self.src;
+        let line = &src[line_start..end];
+        let mut pos = 0;
+        let mut out = Vec::new();
+        for k in 0..self.stack.len() {
+            let key = self.stack[k].c.key();
+            match self.stack[k].c {
+                Container::List { .. } => out.push(Prefix {
+                    key,
+                    ..Prefix::default()
+                }),
+                Container::Quote { key } => {
+                    let rest = &line[pos..];
+                    let sp = rest.len() - rest.trim_start_matches(' ').len();
+                    let take = if sp <= 3 && rest[sp..].starts_with('>') {
+                        let t = sp + 1;
+                        t + rest[t..].starts_with(' ') as usize
+                    } else {
+                        0
+                    };
+                    let first = &rest[..take];
+                    let cont = self
+                        .quote_cont
+                        .entry(key)
+                        .or_insert_with(|| {
+                            if first.trim().is_empty() {
+                                "> ".to_string()
+                            } else {
+                                first.trim_start().to_string()
+                            }
+                        })
+                        .clone();
+                    pos += take;
+                    out.push(Prefix {
+                        key,
+                        first: if take == 0 {
+                            cont.clone()
+                        } else {
+                            first.to_string()
+                        },
+                        cont,
+                    });
+                }
+                Container::Item { key } => {
+                    if let Some(cont) = self.item_cont.get(&key).cloned() {
+                        let rest = &line[pos..];
+                        let sp = rest.len() - rest.trim_start_matches(' ').len();
+                        pos += sp.min(cont.len());
+                        out.push(Prefix {
+                            key,
+                            first: cont.clone(),
+                            cont,
+                        });
+                    } else {
+                        // The item starts on this line: its marker runs to
+                        // the next container that starts here, else to the
+                        // text.
+                        let next = self.stack[k + 1..]
+                            .iter()
+                            .filter(|o| !matches!(o.c, Container::List { .. }))
+                            .map(|o| o.start)
+                            .find(|&s| s >= line_start + pos && s <= end)
+                            .unwrap_or(end);
+                        let marker = &src[line_start + pos..next];
+                        let cont = " ".repeat(columns(marker).max(2));
+                        self.item_cont.insert(key, cont.clone());
+                        pos = next - line_start;
+                        out.push(Prefix {
+                            key,
+                            first: marker.to_string(),
+                            cont,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A leaf with `range` (its content, from the first byte of its text)
+    /// and the open containers as its path. `text_at` is where the text of
+    /// the node starts on its first line (after the task box, if any is
+    /// part of the content).
+    fn push(&mut self, range: Range<usize>, prefix_end: usize, kind: Kind, mut syntax: Syntax) {
+        let line_start = self.line_start(range.start);
+        syntax.levels = self.levels(line_start, prefix_end);
+        if let (Some(Container::Item { .. }), Some(last)) =
+            (self.stack.last().map(|o| &o.c), syntax.levels.last())
+        {
+            syntax.opener = last.first.clone();
+            syntax.indent = last.cont.clone();
+        }
+        if self.stack.is_empty() {
+            syntax.levels.clear();
+        }
+        self.seeds.push(Seed {
+            range: line_start..range.end,
+            path: self.path(),
+            kind,
+            syntax,
+        });
+    }
+
+    fn opaque(&mut self, range: Range<usize>) {
+        let at = range.start;
+        self.push(range, at, Kind::Opaque, Syntax::default());
+    }
+
+    /// For indented code starting on the same line as a list item's marker,
+    /// CommonMark gives the marker at most one space of padding and keeps the
+    /// remaining indentation (including the 4-space code prefix) inside the code.
+    fn indented_code_prefix_end(&self, range: &Range<usize>) -> usize {
+        let Some(Open {
+            c: Container::Item { key },
+            start,
+        }) = self.stack.last()
+        else {
+            return range.start;
+        };
+        if self.item_cont.contains_key(key) {
+            return range.start;
+        }
+        let line_start = self.line_start(range.start);
+        if *start < line_start || *start >= range.start {
+            return range.start;
+        }
+        let s = &self.src[*start..range.start];
+        let trimmed = s.trim_start_matches(' ');
+        let sp = s.len() - trimmed.len();
+        let after = if trimmed.starts_with(['-', '*', '+']) {
+            *start + sp + 1
+        } else {
+            let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')')) {
+                *start + sp + digits + 1
+            } else {
+                return range.start;
+            }
+        };
+        if self.src.as_bytes().get(after) == Some(&b' ') {
+            after + 1
+        } else {
+            after
+        }
+    }
+
+    /// A paragraph (or a tight item's text): `events` are its inline
+    /// events, `range` its source.
+    fn text(&mut self, range: Range<usize>, events: &[Ev<'_>]) {
+        let mut events = events;
+        let mut task = None;
+        let mut prefix_end = range.start;
+        let first = match (self.task.take(), events.first()) {
+            (Some(t), _) => Some((t, false)),
+            (None, Some((Md::TaskListMarker(c), r))) => Some(((*c, r.clone()), true)),
+            _ => None,
+        };
+        if let Some(((checked, r), own)) = first {
+            let rest = if own { &events[1..] } else { events };
+            let next = rest.first().map_or(r.end, |e| e.1.start);
+            task = Some(TaskBox {
+                checked,
+                raw: self.src[r.start..next].to_string(),
+            });
+            prefix_end = r.start;
+            events = rest;
+        }
+        match inline(self.src, events) {
+            Some(rich) => self.push(
+                range,
+                prefix_end,
+                Kind::Text {
+                    role: Role::Paragraph,
+                    rich,
+                },
+                Syntax {
+                    task,
+                    ..Syntax::default()
+                },
+            ),
+            None => self.opaque(range),
+        }
+    }
+
+    fn blocks(&mut self, events: &[Ev<'_>]) {
+        let mut i = 0;
+        while i < events.len() {
+            let (event, range) = &events[i];
+            if is_inline(event) {
+                let j = i + events[i..]
+                    .iter()
+                    .position(|(e, _)| !is_inline(e))
+                    .unwrap_or(events.len() - i);
+                if j == i + 1
+                    && matches!(event, Md::TaskListMarker(_))
+                    && matches!(events.get(j), Some((Md::Start(Tag::Paragraph), _)))
+                {
+                    if let Md::TaskListMarker(c) = event {
+                        self.task = Some((*c, range.clone()));
+                    }
+                    i = j;
+                    continue;
+                }
+                let r = events[i].1.start..events[i..j].iter().map(|e| e.1.end).max().unwrap();
+                self.text(r, &events[i..j]);
+                i = j;
+                continue;
+            }
+            let Md::Start(tag) = event else {
+                self.opaque(range.clone());
+                i += 1;
+                continue;
+            };
+            let end = matching_end(events, i);
+            let inner = &events[i + 1..end];
+            match tag {
+                Tag::Paragraph => self.text(range.clone(), inner),
+                Tag::Heading { level, .. } => {
+                    match heading(self.src, range.clone(), *level as u8, inner) {
+                        Some(seed) => {
+                            let at = range.start;
+                            self.push(seed.range, at, seed.kind, seed.syntax)
+                        }
+                        None => self.opaque(range.clone()),
+                    }
+                }
+                Tag::BlockQuote(_) if !inner.is_empty() => {
+                    let key = self.ids.key();
+                    self.stack.push(Open {
+                        c: Container::Quote { key },
+                        start: range.start,
+                    });
+                    self.blocks(inner);
+                    self.stack.pop();
+                }
+                Tag::List(start) => self.list(range.clone(), start.is_some(), inner),
+                Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented) => {
+                    let at = self.indented_code_prefix_end(range);
+                    self.push(range.clone(), at, Kind::Opaque, Syntax::default());
+                }
+                _ => self.opaque(range.clone()),
+            }
+            i = end + 1;
+        }
+    }
+
+    fn list(&mut self, range: Range<usize>, ordered: bool, inner: &[Ev<'_>]) {
+        // The items, and whether a paragraph is a direct child of one.
+        let mut items: Vec<(Range<usize>, &[Ev<'_>])> = Vec::new();
+        let mut k = 0;
+        while k < inner.len() {
+            let close = k + matching_end(&inner[k..], 0);
+            items.push((inner[k].1.clone(), &inner[k + 1..close]));
+            k = close + 1;
+        }
+        let loose = items.iter().any(|(_, body)| {
+            let mut j = 0;
+            while j < body.len() {
+                if matches!(body[j].0, Md::Start(Tag::Paragraph)) {
+                    return true;
+                }
+                j = match body[j].0 {
+                    Md::Start(_) => matching_end(body, j) + 1,
+                    _ => j + 1,
+                };
+            }
+            false
+        });
+        let key = self.ids.key();
+        self.stack.push(Open {
+            c: Container::List {
+                key,
+                ordered,
+                tight: !loose,
+            },
+            start: range.start,
+        });
+        for (item, body) in items {
+            let key = self.ids.key();
+            self.stack.push(Open {
+                c: Container::Item { key },
+                start: item.start,
+            });
+            let first_line = |item: &Range<usize>| {
+                let line = &self.src[item.clone()];
+                let end = line.find('\n').unwrap_or(line.len());
+                item.start + eol_trimmed(&line[..end]).trim_end().len()
+            };
+            let empty = |walk: &mut Self, item: &Range<usize>| {
+                let end = first_line(item);
+                walk.push(
+                    item.start..end,
+                    end,
+                    Kind::Text {
+                        role: Role::Paragraph,
+                        rich: Rich::default(),
+                    },
+                    Syntax::default(),
+                );
+            };
+            match body.first() {
+                // An empty item: an empty text leaf after its marker.
+                None => empty(self, &item),
+                // The item's content starts on the line after the marker:
+                // an empty leaf for the marker's line, then the content.
+                Some((_, r)) if self.line_start(r.start) != self.line_start(item.start) => {
+                    empty(self, &item);
+                    self.blocks(body);
+                }
+                Some(_) => self.blocks(body),
+            }
+            self.stack.pop();
+        }
+        self.stack.pop();
+    }
 }

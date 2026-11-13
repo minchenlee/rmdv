@@ -125,11 +125,37 @@ fn rich_doc_fixtures_have_text_nodes() {
 fn rich_doc_rewrite_keeps_fixture_text() {
     // Writing a text node from the model (as an edit does) and parsing
     // the result gives the same text, for every text leaf of the fixtures.
+    // A leaf in a nested list or a quote cannot be parsed alone (M2): it
+    // is written in its file instead.
     let mut failures = Vec::new();
     for path in fixtures() {
         let src = std::fs::read_to_string(&path).unwrap();
         let d = doc(&src);
-        for node in d.nodes().iter().filter(|n| n.is_text()) {
+        for (i, node) in d.nodes().iter().enumerate() {
+            if !node.is_text() {
+                continue;
+            }
+            let nested = node.path().len() > 2
+                || node
+                    .path()
+                    .iter()
+                    .any(|c| matches!(c, Container::Quote { .. }));
+            if nested {
+                let mut whole = doc(&src);
+                whole.nodes[i].dirty = true;
+                let out = whole.markdown();
+                let back = doc(&out);
+                let text = |d: &Document| {
+                    d.nodes()
+                        .get(i)
+                        .and_then(|n| n.rich())
+                        .map(|r| r.text().to_string())
+                };
+                if back.nodes().len() != d.nodes().len() || text(&back) != text(&d) {
+                    failures.push(format!("{}: {:?} in its file", path.display(), node.raw()));
+                }
+                continue;
+            }
             let mut dirty = node.clone();
             dirty.dirty = true;
             let written = Markdown.write_node(&dirty);
@@ -202,7 +228,9 @@ fn rich_doc_parse_shapes() {
     assert_ne!(n[2].path()[1], n[3].path()[1]);
     assert_eq!(n[4].role(), Some(Role::Heading(1)));
     assert!(n[4].syntax().setext);
-    assert!(matches!(n[5].kind(), Kind::Opaque));
+    // M2: a block quote holds text leaves.
+    assert_eq!(n[5].rich().unwrap().text(), "q");
+    assert!(matches!(n[5].path(), [Container::Quote { .. }]));
     assert_eq!(d.top_level_blocks(), vec![0..1, 1..2, 2..4, 4..5, 5..6]);
 }
 
@@ -1212,48 +1240,6 @@ fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
     assert_model_matches_file(&d);
 }
 
-/// What Markdown cannot write, so the random check skips the text of such
-/// a leaf, nothing else:
-/// - two mark spans that cross (neither holds the other): one is closed
-///   and opened again inside the other, and the reopened delimiter can sit
-///   next to a space it cannot flank;
-/// - bold and italic meeting at one edge inside a word, one closing and
-///   the other opening: their `*` runs touch and parse as one run.
-pub(super) fn flanking_limited(r: &Rich) -> bool {
-    let text = r.text();
-    let runs: Vec<_> = r.runs().map(|(range, m)| (range, m.clone())).collect();
-    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let touching = runs.windows(2).any(|w| {
-        let (l, rm) = (&w[0].1, &w[1].1);
-        let closes = (l.bold && !rm.bold) || (l.italic && !rm.italic);
-        let opens = (!l.bold && rm.bold) || (!l.italic && rm.italic);
-        let a = text[..w[0].0.end].chars().next_back();
-        let b = text[w[1].0.start..].chars().next();
-        closes && opens && word(a) && word(b)
-    });
-    if touching {
-        return true;
-    }
-    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-    for k in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
-        let mut open: Option<std::ops::Range<usize>> = None;
-        for (range, m) in r.runs() {
-            match (&mut open, m.get(k)) {
-                (Some(o), true) => o.end = range.end,
-                (None, true) => open = Some(range),
-                (Some(_), false) => spans.push(open.take().unwrap()),
-                (None, false) => {}
-            }
-        }
-        spans.extend(open);
-    }
-    spans.iter().any(|x| {
-        spans
-            .iter()
-            .any(|y| x.start < y.start && y.start < x.end && x.end < y.end)
-    })
-}
-
 /// Random edit sequences: after each step a fresh parse of the written
 /// file has the model's block shape, text and list tightness.
 #[test]
@@ -1281,7 +1267,6 @@ fn rich_doc_random_edits_reparse_to_model() {
     ];
     const MARKS: &[MarkKind] = &[MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let (mut checked, mut skipped) = (0usize, 0usize);
     for start in STARTS {
         for round in 0..40 {
             let mut d = doc(start);
@@ -1463,30 +1448,8 @@ fn rich_doc_random_edits_reparse_to_model() {
                         .collect()
                 };
                 let (model, file) = (shape(&d), shape(&back));
-                // Leaves in shape order, with the known limit.
-                let limited: Vec<bool> = d
-                    .nodes()
-                    .iter()
-                    .filter(|n| {
-                        !(n.role() == Some(Role::Paragraph)
-                            && !n.is_item()
-                            && n.rich().is_some_and(Rich::is_empty))
-                    })
-                    .map(|n| n.rich().is_some_and(flanking_limited))
-                    .collect();
-                let same_leaves = model.0.len() == file.0.len()
-                    && model
-                        .0
-                        .iter()
-                        .zip(&file.0)
-                        .zip(&limited)
-                        .all(|((m, f), &skip)| {
-                            checked += 1;
-                            skipped += skip as usize;
-                            m.0 == f.0 && m.1 == f.1 && (skip || m.2 == f.2)
-                        });
                 assert!(
-                    same_leaves && model.1 == file.1 && tight(&back) == tight(&d),
+                    model == file && tight(&back) == tight(&d),
                     "start {start:?} round {round}\nsteps:\n{}\nfile:\n{out}\nmodel: {:?}\nfile:  {:?}",
                     log.join("\n"),
                     model,
@@ -1495,9 +1458,6 @@ fn rich_doc_random_edits_reparse_to_model() {
             }
         }
     }
-    // Leaf texts left unchecked because of the known limit.
-    eprintln!("rich_doc random: {skipped} of {checked} leaf texts skipped");
-    assert!(skipped * 20 < checked, "{skipped} of {checked} skipped");
 }
 
 // Found by the random check.
@@ -2102,4 +2062,107 @@ fn rich_doc_m1_other_moves_and_backspace_leave_code() {
     assert!(!d.caret_in_code(), "{:?}", d.markdown());
     d.insert_text("x");
     assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
+}
+
+/// Two mark spans on a short text: every pair of ranges, so crossing
+/// spans and edges that meet inside a word (ticket rmdv-wysiwyg-m2-flank).
+/// The written node reads back as the model, alone and after an HTML block
+/// that makes the CJK rewrite skip.
+#[test]
+fn rich_text_structure_doc_flank_every_two_spans_read_back() {
+    let kinds = [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike];
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    for text in ["abc de", "a bc d", "中文。字"] {
+        let ends: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        let ranges: Vec<(usize, usize)> = ends
+            .iter()
+            .flat_map(|&a| ends.iter().filter(move |&&b| b > a).map(move |&b| (a, b)))
+            // A span with a space at an edge is written with the space
+            // outside it: another limit, not this one.
+            .filter(|&(a, b)| {
+                !text[a..].starts_with(char::is_whitespace)
+                    && !text[..b].ends_with(char::is_whitespace)
+            })
+            .collect();
+        for (ka, kb) in [(0, 1), (1, 0), (0, 2), (1, 2)] {
+            for &ra in &ranges {
+                for &rb in &ranges {
+                    let mut rich = Rich::default();
+                    for (i, c) in text.char_indices() {
+                        let mut m = Marks::default();
+                        m.set(kinds[ka], ra.0 <= i && i < ra.1);
+                        if rb.0 <= i && i < rb.1 {
+                            m.set(kinds[kb], true);
+                        }
+                        rich.push(&c.to_string(), &m);
+                    }
+                    checked += 1;
+                    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
+                    let (back, count, written) = reparse(&node);
+                    let after = doc(&format!("<div>\n```\n</div>\n\n{written}"));
+                    let last = after.nodes().last().and_then(|n| n.rich().cloned());
+                    // The delimiter character may differ where a span is
+                    // reopened; the look may not.
+                    let same = |r: &Rich| {
+                        r.text() == rich.text()
+                            && text.char_indices().all(|(i, _)| {
+                                let m = |r: &Rich| {
+                                    r.runs()
+                                        .find(|(g, _)| g.contains(&i))
+                                        .map(|(_, m)| m.clone())
+                                        .unwrap_or_default()
+                                };
+                                m(r).same_style(&m(&rich))
+                            })
+                    };
+                    if count != 1 || !same(&back) || !last.as_ref().is_some_and(same) {
+                        let show = |r: &Rich| {
+                            r.runs()
+                                .map(|(g, m)| {
+                                    format!(
+                                        "{:?}{}{}{}",
+                                        &r.text()[g],
+                                        if m.bold { "B" } else { "" },
+                                        if m.italic { "I" } else { "" },
+                                        if m.strike { "S" } else { "" }
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        };
+                        let text_ok = back.text() == rich.text()
+                            && last.as_ref().is_some_and(|l| l.text() == rich.text());
+                        failures.push(format!(
+                            "{} {text:?} {:?}{ra:?} {:?}{rb:?}: {written:?}\n  want {}\n  got  {}\n  html {}",
+                            if text_ok { "MARKS" } else { "TEXT" },
+                            kinds[ka],
+                            kinds[kb],
+                            show(&rich),
+                            show(&back),
+                            last.as_ref().map(show).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} ({} text):\n{}",
+        failures.len(),
+        failures.iter().filter(|f| f.starts_with("TEXT")).count(),
+        failures
+            .iter()
+            .filter(|f| f.starts_with("TEXT"))
+            .take(15)
+            .chain(failures.iter().filter(|f| f.starts_with("MARKS")).take(15))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

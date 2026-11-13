@@ -84,6 +84,225 @@ struct Group {
     entries: usize,
 }
 
+#[derive(Clone)]
+enum EmbedAst {
+    Top(usize, usize),
+    /// `(top_ast_idx, prior_leaf_blocks_in_outer, unwrapped_blocks)`
+    Inner(usize, usize, Vec<(BlockId, Block)>),
+}
+
+fn leaf_count(b: &Block) -> usize {
+    match b {
+        Block::Blockquote(inner) => inner.iter().map(leaf_count).sum(),
+        Block::List { items, .. } => items.iter().flat_map(|it| &it.blocks).map(leaf_count).sum(),
+        _ => 1,
+    }
+}
+
+fn count_prefix_leaves(block: &Block, remaining: &mut usize, lowered: &str) -> usize {
+    if *remaining == 0 {
+        return 0;
+    }
+    match block {
+        Block::Blockquote(inner) => inner
+            .iter()
+            .map(|b| count_prefix_leaves(b, remaining, lowered))
+            .sum(),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|it| &it.blocks)
+            .map(|b| count_prefix_leaves(b, remaining, lowered))
+            .sum(),
+        _ => {
+            *remaining -= 1;
+            crate::search::block_match_count(block, lowered)
+        }
+    }
+}
+
+fn embed_highlight(ast: &[(BlockId, Block)], embed: &EmbedAst, hl: &Highlight) -> Highlight {
+    match embed {
+        EmbedAst::Top(start, count) => {
+            let top_range = *start..*start + *count;
+            Highlight {
+                query: hl.query.clone(),
+                current_block: hl
+                    .current_block
+                    .filter(|b| top_range.contains(b))
+                    .map(|b| b - top_range.start),
+                current_in_block: hl.current_in_block,
+            }
+        }
+        EmbedAst::Inner(top_idx, prior_leaves, blocks) => {
+            if hl.current_block == Some(*top_idx) && !hl.query.is_empty() {
+                if let Some((_, outer)) = ast.get(*top_idx) {
+                    let lowered = hl.query.to_lowercase();
+                    let mut rem_leaves = *prior_leaves;
+                    let before = count_prefix_leaves(outer, &mut rem_leaves, &lowered);
+                    if let Some(mut rem) = hl.current_in_block.checked_sub(before) {
+                        for (k, (_, b)) in blocks.iter().enumerate() {
+                            let n = crate::search::block_match_count(b, &lowered);
+                            if rem < n {
+                                return Highlight {
+                                    query: hl.query.clone(),
+                                    current_block: Some(k),
+                                    current_in_block: rem,
+                                };
+                            }
+                            rem -= n;
+                        }
+                    }
+                }
+            }
+            Highlight {
+                query: hl.query.clone(),
+                current_block: None,
+                current_in_block: 0,
+            }
+        }
+    }
+}
+
+fn is_container_block(block: &Block) -> bool {
+    matches!(block, Block::Blockquote(_) | Block::List { .. })
+}
+
+/// Extracts `(prior_leaves, unwrapped_blocks)` for `nodes[target]` inside an
+/// outer container block (`Block::Blockquote` or `Block::List`), aligning
+/// nodes and parsed blocks by byte offset in the group's markdown source.
+fn inner_blocks_at(
+    nodes: &[doc::Node],
+    spans: &[Range<usize>],
+    target: usize,
+    blocks: &[Block],
+    locs: &[parser::BlockLoc],
+    top_id: BlockId,
+    depth: usize,
+    mut prior: usize,
+) -> (usize, Vec<(BlockId, Block)>) {
+    let mut ni = 0;
+    let mut bi = 0;
+    while ni < nodes.len() {
+        if nodes[ni].path().len() > depth {
+            let key = nodes[ni].path()[depth].key();
+            let mut end = ni + 1;
+            while end < nodes.len() && nodes[end].path().get(depth).map(Container::key) == Some(key)
+            {
+                end += 1;
+            }
+            let contains = (ni..end).contains(&target);
+            match &nodes[ni].path()[depth] {
+                Container::Quote { .. } => {
+                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
+                        if let (Block::Blockquote(inner), parser::BlockLoc::Quote(_, inner_locs)) =
+                            (b, loc)
+                        {
+                            if contains {
+                                return inner_blocks_at(
+                                    &nodes[ni..end],
+                                    &spans[ni..end],
+                                    target - ni,
+                                    inner,
+                                    inner_locs,
+                                    top_id,
+                                    depth + 1,
+                                    prior,
+                                );
+                            }
+                            prior += leaf_count(b);
+                            bi += 1;
+                            break;
+                        }
+                        prior += leaf_count(b);
+                        bi += 1;
+                    }
+                }
+                Container::List { .. } => {
+                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
+                        if let (Block::List { items, .. }, parser::BlockLoc::List(_, item_locs)) =
+                            (b, loc)
+                        {
+                            if contains {
+                                let mut s = ni;
+                                let mut item_idx = 0;
+                                while s < end {
+                                    let ikey = nodes[s].path().get(depth + 1).map(Container::key);
+                                    let mut e = s + 1;
+                                    while e < end
+                                        && nodes[e].path().get(depth + 1).map(Container::key)
+                                            == ikey
+                                    {
+                                        e += 1;
+                                    }
+                                    if (s..e).contains(&target) {
+                                        let item_blocks = items
+                                            .get(item_idx)
+                                            .map(|it| it.blocks.as_slice())
+                                            .unwrap_or(&[]);
+                                        let item_l = item_locs
+                                            .get(item_idx)
+                                            .map(Vec::as_slice)
+                                            .unwrap_or(&[]);
+                                        return inner_blocks_at(
+                                            &nodes[s..e],
+                                            &spans[s..e],
+                                            target - s,
+                                            item_blocks,
+                                            item_l,
+                                            top_id,
+                                            depth + 2,
+                                            prior,
+                                        );
+                                    }
+                                    if let Some(it) = items.get(item_idx) {
+                                        prior += it.blocks.iter().map(leaf_count).sum::<usize>();
+                                    }
+                                    item_idx += 1;
+                                    s = e;
+                                }
+                            }
+                            prior += leaf_count(b);
+                            bi += 1;
+                            break;
+                        }
+                        prior += leaf_count(b);
+                        bi += 1;
+                    }
+                }
+                Container::Item { .. } => {}
+            }
+            ni = end;
+        } else {
+            let mut end = ni + 1;
+            while end < nodes.len() && nodes[end].path().len() == depth {
+                end += 1;
+            }
+            let blk_end = blocks[bi..]
+                .iter()
+                .position(is_container_block)
+                .map_or(blocks.len(), |p| bi + p);
+            if (ni..end).contains(&target) {
+                let span = &spans[target];
+                let leaf_blocks = &blocks[bi..blk_end];
+                let leaf_locs = locs.get(bi..blk_end).unwrap_or(&[]);
+                let mut first = None;
+                let mut out = Vec::new();
+                for (k, (b, loc)) in leaf_blocks.iter().zip(leaf_locs).enumerate() {
+                    if span.contains(&(loc.offset() as usize)) {
+                        first.get_or_insert(k);
+                        out.push((top_id, b.clone()));
+                    }
+                }
+                return (prior + first.unwrap_or(0), out);
+            }
+            prior += blk_end - bi;
+            bi = blk_end;
+            ni = end;
+        }
+    }
+    (prior, Vec::new())
+}
+
 pub(crate) struct RichDoc {
     pub path: PathBuf,
     pub doc: Document,
@@ -94,8 +313,8 @@ pub(crate) struct RichDoc {
     groups: Vec<Group>,
     /// Per `ast` entry: its byte offset from the start of its block.
     rel: Vec<usize>,
-    /// Embedded row key → its `ast` entries (start, count).
-    embeds: HashMap<RowKey, (usize, usize)>,
+    /// Embedded row key → its `ast` entry (or unwrapped inner slice).
+    embeds: HashMap<RowKey, EmbedAst>,
     /// Bumped per edit; a settle of an older edit does nothing.
     generation: u64,
     /// The derived views lag the document.
@@ -114,6 +333,19 @@ pub(crate) struct RichDoc {
     lines: crate::ipc::lines::ByteToLine,
     /// Length of the source `lines` describes; another length: rebuild.
     lines_len: usize,
+    /// The open ⌘K link field.
+    pub link: Option<LinkEdit>,
+}
+
+/// The ⌘K link field: what it edits and what is typed in it.
+#[derive(Clone, Debug)]
+pub(crate) struct LinkEdit {
+    pub target: Target,
+    pub url: String,
+    /// The target was a link already (an empty URL then removes it).
+    pub had: bool,
+    /// Where the field sits: below this rectangle, in surface coordinates.
+    pub anchor: iced::Rectangle,
 }
 
 fn block_id(epoch: u64, node: NodeId, k: usize) -> BlockId {
@@ -131,17 +363,26 @@ fn written(doc: &Document, node: &doc::Node) -> String {
     }
 }
 
-/// The source of nodes `r` without the gap after the last one.
-fn block_text(doc: &Document, r: Range<usize>) -> String {
+/// The source of nodes `r` without the gap after the last one, and each
+/// node's byte range within it.
+fn block_text_with_spans(doc: &Document, r: Range<usize>) -> (String, Vec<Range<usize>>) {
     let nodes = &doc.nodes()[r];
     let mut out = String::new();
+    let mut spans = Vec::with_capacity(nodes.len());
     for (k, n) in nodes.iter().enumerate() {
+        let start = out.len();
         out.push_str(&written(doc, n));
+        spans.push(start..out.len());
         if k + 1 < nodes.len() {
             out.push_str(n.gap());
         }
     }
-    out
+    (out, spans)
+}
+
+/// The source of nodes `r` without the gap after the last one.
+fn block_text(doc: &Document, r: Range<usize>) -> String {
+    block_text_with_spans(doc, r).0
 }
 
 fn inline_style(m: &doc::Marks) -> InlineStyle {
@@ -177,11 +418,15 @@ fn text_pos(p: Pos) -> TextPos {
     }
 }
 
-fn item_key(n: &doc::Node) -> Option<u64> {
-    n.path().iter().rev().find_map(|c| match c {
-        Container::Item { key } => Some(*key),
-        _ => None,
-    })
+/// The surface's label of an item: a task box wins over the bullet or
+/// number, as in the reader. `1)` and `1.` both show `1.`, as the reader
+/// and CommonMark's HTML do.
+fn row_marker(m: doc::ItemMarker) -> Marker {
+    match (m.task, m.marker) {
+        (Some(checked), _) => Marker::Task(checked),
+        (None, doc::Marker::Bullet) => Marker::Bullet,
+        (None, doc::Marker::Number(n)) => Marker::Number(n),
+    }
 }
 
 impl RichDoc {
@@ -212,13 +457,48 @@ impl RichDoc {
         None
     }
 
-    fn rebuild_embeds(&mut self) {
+    fn rebuild_embeds(&mut self, ast: &[(BlockId, Block)]) {
         self.embeds.clear();
+        let nodes = self.doc.nodes();
+        let defs = collect_defs(&self.doc);
         let mut at = 0;
         for g in &self.groups {
-            let n = &self.doc.nodes()[g.start];
-            if !n.is_text() {
-                self.embeds.insert(n.id().get(), (at, g.entries));
+            let group_nodes = &nodes[g.start..g.start + g.nodes];
+            let group_ast = &ast[at..at + g.entries];
+            let needs_inner = group_nodes
+                .iter()
+                .any(|n| !n.is_text() && !n.path().is_empty());
+            let inner_info = if needs_inner {
+                let (text, spans) = block_text_with_spans(&self.doc, g.start..g.start + g.nodes);
+                let (_, _, locs) = parse_group_source(&defs, &text, true);
+                Some((spans, locs))
+            } else {
+                None
+            };
+            for (local, n) in group_nodes.iter().enumerate() {
+                if n.is_text() {
+                    continue;
+                }
+                let entry = if n.path().is_empty() {
+                    EmbedAst::Top(at, g.entries)
+                } else if let (Some(&(top_id, ref root_block)), Some((spans, locs))) =
+                    (group_ast.first(), inner_info.as_ref())
+                {
+                    let (prior_leaves, unwrapped) = inner_blocks_at(
+                        group_nodes,
+                        spans,
+                        local,
+                        std::slice::from_ref(root_block),
+                        locs.get(..1).unwrap_or(&[]),
+                        top_id,
+                        0,
+                        0,
+                    );
+                    EmbedAst::Inner(at, prior_leaves, unwrapped)
+                } else {
+                    EmbedAst::Top(at, g.entries)
+                };
+                self.embeds.insert(n.id().get(), entry);
             }
             at += g.entries;
         }
@@ -267,34 +547,44 @@ impl RichDoc {
         out
     }
 
+    /// How node `i` is nested, with its list labels: one marker entry per
+    /// item level, outermost first, `Some` on the item's first leaf (WP5
+    /// `Document::item_markers`).
+    fn levels_of(&self, i: usize) -> Vec<Level> {
+        let mut markers = self.doc.item_markers(i).into_iter();
+        self.doc.nodes()[i]
+            .path()
+            .iter()
+            .filter_map(|c| match c {
+                Container::Quote { .. } => Some(Level::Quote),
+                Container::Item { .. } => Some(Level::Item {
+                    marker: markers.next().flatten().map(row_marker),
+                }),
+                Container::List { .. } => None,
+            })
+            .collect()
+    }
+
     /// The row of node `i`.
     fn spec(&self, i: usize, ast: &[(BlockId, Block)]) -> RowSpec {
         let nodes = self.doc.nodes();
         let n = &nodes[i];
         let key = n.id().get();
         let prev = i.checked_sub(1).map(|k| &nodes[k]);
-        let outer = |x: &doc::Node| x.path().first().map(Container::key);
-        let first_of_block = n.path().is_empty() || prev.is_none_or(|p| outer(p) != outer(n));
-        let first_of_item =
-            item_key(n).is_some() && prev.is_none_or(|p| item_key(p) != item_key(n));
-        let lead = if first_of_block {
-            Lead::Block
-        } else if first_of_item {
-            Lead::Item
-        } else {
-            Lead::Inner
+        let shared = prev.map_or(0, |p| {
+            p.path()
+                .iter()
+                .zip(n.path())
+                .take_while(|(a, b)| a.key() == b.key())
+                .count()
+        });
+        let lead = match shared.checked_sub(1).map(|idx| &n.path()[idx]) {
+            None => Lead::Block,
+            Some(Container::List { .. }) => Lead::Item,
+            Some(Container::Quote { .. }) => Lead::Quote,
+            Some(Container::Item { .. }) => Lead::Inner,
         };
-        let levels: Vec<Level> = n
-            .path()
-            .iter()
-            .filter_map(|c| match c {
-                Container::Quote { .. } => Some(Level::Quote),
-                Container::Item { .. } => Some(Level::Item {
-                    marker: first_of_item.then_some(Marker::Bullet),
-                }),
-                Container::List { .. } => None,
-            })
-            .collect();
+        let levels = self.levels_of(i);
         let content = match n.kind() {
             Kind::Text { role, rich } => RowContent::Text {
                 role: match role {
@@ -310,7 +600,12 @@ impl RichDoc {
             },
             Kind::Opaque => {
                 let plain = match self.embeds.get(&key) {
-                    Some(&(s, c)) if c > 0 => crate::plain_text::document(&ast[s..s + c]),
+                    Some(EmbedAst::Top(s, c)) if *c > 0 => {
+                        crate::plain_text::document(&ast[*s..*s + *c])
+                    }
+                    Some(EmbedAst::Inner(_, _, blocks)) if !blocks.is_empty() => {
+                        crate::plain_text::document(blocks)
+                    }
                     _ => n.raw().trim_end().to_string(),
                 };
                 RowContent::Embed {
@@ -324,6 +619,41 @@ impl RichDoc {
             lead,
             content,
         }
+    }
+
+    /// The node range whose rows must be rebuilt after `change`. A list
+    /// label depends on the items before it (the number) and around it
+    /// (first leaf of an item), so a change of structure rebuilds the
+    /// whole top-level blocks around it. Typing changes no structure and
+    /// rebuilds only its own row.
+    fn labels_touched(&self, change: &Change, touched: Range<usize>) -> Range<usize> {
+        let nodes = self.doc.nodes();
+        let structural = !change.removed.is_empty()
+            || touched.clone().any(|i| {
+                let key = nodes[i].id().get();
+                match self.view.index_of(key).and_then(|r| self.view.spec(r)) {
+                    // A new row.
+                    None => true,
+                    // Another depth or label (Tab, a list type change).
+                    Some(old) => old.levels != self.levels_of(i),
+                }
+            });
+        if !structural {
+            return touched;
+        }
+        let blocks = self.doc.top_level_blocks();
+        let lo = touched.start.saturating_sub(1);
+        let hi = (touched.end + 1).min(nodes.len());
+        let start = blocks
+            .iter()
+            .find(|r| r.end > lo)
+            .map_or(touched.start, |r| r.start.min(touched.start));
+        let end = blocks
+            .iter()
+            .rev()
+            .find(|r| r.start < hi)
+            .map_or(touched.end, |r| r.end.max(touched.end));
+        start..end
     }
 
     /// Brings the view's rows to the visible nodes. Rows of nodes in
@@ -490,9 +820,12 @@ impl App {
                 disk: None,
                 lines: Default::default(),
                 lines_len: usize::MAX,
+                link: None,
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
+        // A reload moves the text the link field pointed at.
+        rd.link = None;
         // Align the reader's parse with the document's blocks by offset.
         let fm = self.source.len() - parser::strip_frontmatter(&self.source).len();
         let node_offsets = rd.doc.offsets();
@@ -528,7 +861,7 @@ impl App {
             })
             .collect();
         rd.rel = rel;
-        rd.rebuild_embeds();
+        rd.rebuild_embeds(&self.ast);
         rd.unsettled = false;
         // Lines and outline from absolute offsets: right with frontmatter.
         let table = crate::ipc::lines::build_byte_to_line(&self.source);
@@ -567,19 +900,15 @@ impl App {
         let mut surface = edit::Surface::new(&rd.view, Message::Rich)
             .scroll_bar_at_rest_hidden(recently_scrolled);
         for key in rd.view.band() {
-            let Some(&(start, count)) = rd.embeds.get(&key) else {
+            let Some(embed) = rd.embeds.get(&key) else {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let slice = &self.ast[start..start + count];
-            let local = Highlight {
-                query: hl.query.clone(),
-                current_block: hl
-                    .current_block
-                    .filter(|b| (start..start + count).contains(b))
-                    .map(|b| b - start),
-                current_in_block: hl.current_in_block,
+            let slice = match embed {
+                EmbedAst::Top(start, count) => &self.ast[*start..*start + *count],
+                EmbedAst::Inner(_, _, blocks) => blocks.as_slice(),
             };
+            let local = embed_highlight(&self.ast, embed, hl);
             let el = crate::render::render(
                 slice,
                 &pal,
@@ -600,10 +929,18 @@ impl App {
             );
             surface = surface.embed(key, el);
         }
-        let surface: Element<'_, Message> = container(surface)
+        if let Some(link) = &rd.link {
+            if let edit::Target::Range { start, end } = link.target {
+                surface = surface.pinned_selection(start, end);
+            }
+        }
+        let mut surface: Element<'_, Message> = container(surface)
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        if let Some(link) = &rd.link {
+            surface = iced::widget::stack![surface, link_field(link, pal)].into();
+        }
         if rd.disk.is_none() {
             return Some(surface);
         }
@@ -632,6 +969,17 @@ impl App {
     pub(super) fn rich_dispatch(&mut self, msg: &Message) -> Option<Task<Message>> {
         match msg {
             Message::Rich(action) => Some(self.rich_action(action.clone())),
+            Message::RichLinkInput(url) => {
+                if let Some(link) = self.rich.doc.as_mut().and_then(|rd| rd.link.as_mut()) {
+                    link.url = url.clone();
+                }
+                Some(Task::none())
+            }
+            Message::RichLinkSubmit => Some(self.rich_submit_link()),
+            Message::RichLinkCancel => {
+                self.rich_close_link();
+                Some(Task::none())
+            }
             Message::RichSettle(generation) => {
                 if self
                     .rich
@@ -748,6 +1096,13 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        // Clicking the surface or receiving a text edit cancels an open ⌘K
+        // link field before the view moves the caret or edits the text.
+        if self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some())
+            && matches!(action, Action::Press { .. } | Action::Edit(_))
+        {
+            let _ = self.rich_close_link();
+        }
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
@@ -797,13 +1152,100 @@ impl App {
                 // A link opens as in the reader (D12); the caret stays out.
                 Task::done(Message::OpenLink(url.to_string()))
             }
-            Some(Request::ToggleTask(_)) => Task::none(),
+            Some(Request::ToggleTask(key)) => {
+                // One edit (spec 6.1); in the reading state no caret comes.
+                match rd.doc.toggle_task(Some(NodeId(key))) {
+                    Some(change) => self.rich_apply_change(change),
+                    None => Task::none(),
+                }
+            }
+            Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
         };
         if scrolls {
             Task::batch([task, self.update_outline_spy(false)])
         } else {
             task
+        }
+    }
+
+    /// ⌘K: opens the link field below the caret. The caret leaves while the
+    /// field has the keys and comes back when it closes.
+    fn rich_open_link(&mut self, target: Target, url: Option<Arc<str>>) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let anchor = rd.view.caret_rect().unwrap_or_default();
+        rd.view.set_caret(None);
+        rd.doc.set_selection(None);
+        rd.link = Some(LinkEdit {
+            target,
+            had: url.is_some(),
+            url: url.map(|u| u.to_string()).unwrap_or_default(),
+            anchor,
+        });
+        iced::widget::operation::focus(App::rich_link_input_id())
+    }
+
+    pub(super) fn rich_link_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-link-input")
+    }
+
+    /// The text of the open ⌘K link field.
+    #[cfg(test)]
+    pub(super) fn rich_link_field(&self) -> Option<&str> {
+        self.rich
+            .doc
+            .as_ref()?
+            .link
+            .as_ref()
+            .map(|l| l.url.as_str())
+    }
+
+    /// Closes the link field and gives the caret back to the target.
+    fn rich_close_link(&mut self) -> Option<LinkEdit> {
+        let rd = self.rich.doc.as_mut()?;
+        let link = rd.link.take()?;
+        match &link.target {
+            Target::Range { start, end } => rd.view.set_selection(*start, *end),
+            Target::Caret(p) => rd.view.set_caret(Some(*p)),
+            Target::Block(_) => {}
+        }
+        rd.take_selection();
+        Some(link)
+    }
+
+    fn rich_submit_link(&mut self) -> Task<Message> {
+        let Some(link) = self.rich_close_link() else {
+            return Task::none();
+        };
+        let url = link.url.trim().to_string();
+        match (&link.target, url.is_empty()) {
+            (_, true) if !link.had => Task::none(),
+            (_, true) => self.rich_edit(Edit::SetLink(None), link.target),
+            (Target::Caret(p), false) if !link.had => {
+                // No text to link: the URL becomes the text, in one
+                // transaction (one undo).
+                let p = *p;
+                let Some(rd) = self.rich.doc.as_mut() else {
+                    return Task::none();
+                };
+                rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                let Some(change) = rd.doc.insert_link(&url, &url) else {
+                    rd.show_selection();
+                    return Task::none();
+                };
+                let task = self.rich_apply_change(change);
+                if let Some(rd) = self.rich.doc.as_mut() {
+                    rd.view.set_caret(Some(TextPos {
+                        key: p.key,
+                        byte: p.byte + url.len(),
+                    }));
+                    rd.take_selection();
+                }
+                task
+            }
+            (_, false) => self.rich_edit(Edit::SetLink(Some(url)), link.target),
         }
     }
 
@@ -857,19 +1299,15 @@ impl App {
         if same_shape {
             let lo = rd.group_of(touched.start.min(rd.doc.nodes().len().saturating_sub(1)));
             let hi = rd.group_of(touched.end.saturating_sub(1).max(touched.start));
-            let mut counts_changed = false;
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
                 let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
-                counts_changed |= entries.len() != old;
                 rd.groups[b].entries = entries.len();
                 self.ast.splice(at..at + old, entries);
                 rd.rel.splice(at..at + old, rels);
             }
-            if counts_changed {
-                rd.rebuild_embeds();
-            }
+            rd.rebuild_embeds(&self.ast);
         } else {
             // Structure changed: keep the entries of untouched blocks (by
             // the id of their first node), derive the others.
@@ -907,8 +1345,9 @@ impl App {
             }
             self.ast = new_ast;
             rd.rel = new_rel;
-            rd.rebuild_embeds();
+            rd.rebuild_embeds(&self.ast);
         }
+        let touched = rd.labels_touched(&change, touched);
         rd.sync_rows(touched, &self.ast, &self.folded);
         rd.show_selection();
         rd.unsettled = true;
@@ -1052,6 +1491,7 @@ impl App {
                 rd.doc.set_selection(None);
             }
             if !shown {
+                rd.link = None;
                 return;
             }
         }
@@ -1173,6 +1613,11 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         }
         Edit::ToggleMark(m) => rd.doc.toggle_mark(mark_kind(*m)),
         Edit::Undo | Edit::Redo => None,
+        Edit::Indent => rd.doc.indent(),
+        Edit::Outdent => rd.doc.outdent(),
+        Edit::LineBreak => rd.doc.insert_line_break(),
+        Edit::SetLink(Some(url)) => rd.doc.set_link(url),
+        Edit::SetLink(None) => rd.doc.remove_link(),
     }
 }
 
@@ -1405,6 +1850,62 @@ fn range_with_embeds(
     }
 }
 
+fn collect_defs(doc: &Document) -> Vec<&str> {
+    doc.nodes()
+        .iter()
+        .map(|n| n.gap())
+        .filter(|gap| !gap.trim().is_empty())
+        .collect()
+}
+
+fn parse_group_source(
+    defs: &[&str],
+    text: &str,
+    with_locs: bool,
+) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<parser::BlockLoc>) {
+    // A group alone cannot see the document's link reference definitions,
+    // which live in node gaps. Parse them before it, where no open fence or
+    // HTML block of the group can take them, and keep only the group's own
+    // entries.
+    if defs.is_empty() {
+        return if with_locs {
+            parser::parse_with_locs(text)
+        } else {
+            let (b, o) = parser::parse(text);
+            (b, o, Vec::new())
+        };
+    }
+    let head = format!("{}\n\n", defs.concat().trim());
+    let combined = format!("{head}{text}");
+    let (parsed, offsets, locs) = if with_locs {
+        parser::parse_with_locs(&combined)
+    } else {
+        let (b, o) = parser::parse(&combined);
+        (b, o, Vec::new())
+    };
+    let own = offsets.partition_point(|&o| (o as usize) < head.len());
+    let shift = head.len() as i64;
+    let own_locs = if with_locs {
+        locs.into_iter()
+            .skip(own)
+            .map(|mut loc| {
+                loc.shift(-shift);
+                loc
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (
+        parsed.into_iter().skip(own).collect(),
+        offsets[own..]
+            .iter()
+            .map(|&o| o - head.len() as u32)
+            .collect(),
+        own_locs,
+    )
+}
+
 /// `ast` entries and their offsets for block `b`, by a parse of its text.
 fn derive_block(
     rd: &RichDoc,
@@ -1413,31 +1914,8 @@ fn derive_block(
 ) -> (Vec<(BlockId, Block)>, Vec<usize>) {
     let g = rd.groups[b];
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
-    // The block alone cannot see the document's link reference
-    // definitions, which live in node gaps. Parse them before it, where
-    // no open fence or HTML block of the block can take them, and keep
-    // only the block's own entries.
-    let defs: Vec<&str> = rd
-        .doc
-        .nodes()
-        .iter()
-        .map(|n| n.gap())
-        .filter(|gap| !gap.trim().is_empty())
-        .collect();
-    let (mut parsed, offsets): (Vec<_>, Vec<u32>) = if defs.is_empty() {
-        parser::parse(&text)
-    } else {
-        let head = format!("{}\n\n", defs.concat().trim());
-        let (parsed, offsets) = parser::parse(&format!("{head}{text}"));
-        let own = offsets.partition_point(|&o| (o as usize) < head.len());
-        (
-            parsed.into_iter().skip(own).collect(),
-            offsets[own..]
-                .iter()
-                .map(|&o| o - head.len() as u32)
-                .collect(),
-        )
-    };
+    let defs = collect_defs(&rd.doc);
+    let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
     for (_, block) in parsed.iter_mut() {
         if let Block::CodeBlock {
             lang: Some(l),
@@ -1517,4 +1995,70 @@ impl App {
         ))));
         app
     }
+
+    /// Unwrapped AST slice attached to embedded row `key`.
+    pub(super) fn rich_embed_blocks(&self, key: u64) -> Option<&[(BlockId, Block)]> {
+        let rd = self.rich.doc.as_ref()?;
+        match rd.embeds.get(&key)? {
+            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
+            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
+        }
+    }
+}
+
+/// Width of the ⌘K link field.
+const LINK_FIELD_W: f32 = 360.0;
+
+/// The ⌘K link field, below the caret where it opened. Enter applies the
+/// URL, an empty URL removes the link, Esc closes it.
+fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::text_input;
+    let input = text_input("Paste or type a link", &link.url)
+        .id(App::rich_link_input_id())
+        .on_input(Message::RichLinkInput)
+        .on_submit(Message::RichLinkSubmit)
+        .padding(Padding::from([6, 10]))
+        .size(13)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::SM.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.fg,
+            selection: pal.selection,
+        });
+    let hint = if link.had {
+        "Enter to apply · empty to remove · Esc to cancel"
+    } else {
+        "Enter to apply · Esc to cancel"
+    };
+    let card =
+        container(iced::widget::column![input, text(hint).size(11).color(pal.subtle)].spacing(6))
+            .padding(8)
+            .width(Length::Fixed(LINK_FIELD_W))
+            .style(move |_| container::Style {
+                background: Some(pal.bg.into()),
+                border: iced::Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: crate::theme::radius::MD.into(),
+                },
+                shadow: crate::theme::shadow::MENU,
+                ..Default::default()
+            });
+    let a = link.anchor;
+    container(card)
+        .padding(Padding {
+            top: a.y + a.height + 6.0,
+            left: (a.x - 8.0).max(8.0),
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

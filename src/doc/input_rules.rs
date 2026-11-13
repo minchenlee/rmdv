@@ -50,7 +50,9 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
     for rule in rules {
         let fired = match *rule {
             InputRule::Block { trigger, to } => {
-                let plain = *role == Role::Paragraph && !node.is_item();
+                // A task box can also be typed at the start of an item.
+                let plain = *role == Role::Paragraph
+                    && (!node.is_item() || (to == BlockChange::Task && node.syntax.task.is_none()));
                 let norm: String = head.iter().map(|h| h.1).collect();
                 if plain && norm == trigger {
                     let mut rich = rich.clone();
@@ -171,6 +173,9 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     }
     let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
     let (open_b, text_b, close_b) = (byte(open), byte(open + 1), byte(close_text));
+    if !rich.all(open_b..caret, |m| !m.code) {
+        return None;
+    }
     let mut rich = rich.clone();
     rich.remove(close_b..caret);
     rich.remove(open_b..text_b);
