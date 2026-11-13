@@ -57,3 +57,7 @@
 | 2026-11-13 | M1 試用：行內 code 邊界 | caret 在 code 邊界分「在裡／在外」，只有 ←／→ 切換；code 兩側加間距（使用者決定） | 照 Notion；連打 code 不會斷，也能離開 | 回到 9ca7385（code 不 inclusive） |
 | 2026-11-13 | 閱讀畫面的行內 code 兩側也加間距（M1 試用，使用者選 A） | `render.rs` 的 `Inline::Code` 前後各加一個 figure space（寬 `CODE_GAP_EM`），框往外伸 `CODE_INNER_EM`，常數和 surface 共用。旗標關時閱讀畫面也會變；跟著 M5 才釋出。gate 1 走訪改成 caret 和 `caret_inside` 都沒變才停，並斷言走到最後一個 text row 尾端 | 兩個畫面要一樣，gate 4 才過（2.281% → 0.938%）；caret 在 code 邊上分裡／外是使用者決定的行為，不是為了讓測試過 | 拿掉 `push_span` 的間距，gate 4 改回量沒間距的 surface |
 | 2026-11-13 | gate 3 在完整 lib 平行跑、機器負載 15–50 時偶爾超過 1 ms | 不放寬門檻；驗收數字用單獨跑的結果。A/B（同一時段交替各 4 次）：b15e685 中位數 0.59–0.64 ms（有 1 次 1.33），970881d 0.57–0.74 ms，M1 試用修正沒有回歸 | 失敗來自和其他測試搶 CPU，不是程式變慢 | M5 前把 gate 3 移到單獨的 test target，或加跑前負載檢查 |
+| 2026-11-13 | M2 開始時合併 main（D5） | 不用合併：origin/main d1f419b 已經在 feat/wysiwyg 裡 | 沒有新 commit | — |
+| 2026-11-13 | M2 怎麼分工 | WP5＝gh-rmdoc-dev（`src/doc/`，`feat/wysiwyg-m2-doc`）；WP6＝gh-rmedit-dev（`src/edit/`、`src/app/`，`feat/wysiwyg-m2-surface`）；doc 先 commit API；測試名 `rich_text_structure_` 開頭；每包新的 Opus 5.5 審查後才合進 feat/wysiwyg | 和 M1 一樣的分法，寫入範圍不重疊 | 合併分支後刪 worktree |
+| 2026-11-13 | 閱讀狀態點待辦方框 | 直接切換勾選，算一次編輯，可以 undo | 和 Notion 一致；不必先進編輯 | 改成要先進編輯 |
+| 2026-11-13 | Shift+Enter、⌘⇧X | Shift+Enter＝手動斷行；⌘⇧X＝刪除線 | 和 Notion／Google Docs 一致 | 改鍵 |
