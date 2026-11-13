@@ -153,4 +153,14 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     ) -> Option<Node> {
         None
     }
+
+    /// Plain text representation of a non-text (`Opaque`) node with any
+    /// format markers (fences, container prefixes) stripped.
+    fn opaque_plain(&self, node: &Node) -> String {
+        node.raw.trim_end().to_string()
+    }
+
+    /// Sets the item start marker at `item_depth` to ordered number `num` and
+    /// marks the node dirty so display numbering stays intact when item 0 changes.
+    fn set_list_number(&self, _node: &mut Node, _item_depth: usize, _num: u64) {}
 }

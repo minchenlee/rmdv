@@ -316,7 +316,7 @@ impl Document {
                     let to = if i == ib { b.byte } else { rich.len() };
                     parts.push(rich.text().get(from..to)?.to_string());
                 }
-                None => parts.push(node.raw.trim_end().to_string()),
+                None => parts.push(self.format.opaque_plain(node)),
             }
         }
         Some(parts.join("\n"))
@@ -811,7 +811,18 @@ impl Document {
             for j in 1..written.len() {
                 let ((p, text), (q, _)) = (written[j - 1], written[j]);
                 let touches = q >= r.start && p < r.start + n_in;
-                if !touches || text || !self.format.lists_join(all[p], all[q]) {
+                let pk = key_of(all[p]);
+                let joins = !text
+                    && touches
+                    && (self.format.lists_join(all[p], all[q])
+                        || pk.is_some()
+                            && pk != key_of(all[q])
+                            && written[..j]
+                                .iter()
+                                .rev()
+                                .take_while(|&&(u, _)| key_of(all[u]) == pk)
+                                .any(|&(u, _)| self.format.lists_join(all[u], all[q])));
+                if !joins {
                     continue;
                 }
                 let members = |v: usize| -> Vec<usize> {
@@ -830,7 +841,18 @@ impl Document {
                     let till = written.iter().position(|w| w.0 == last).unwrap();
                     let mut avoid: Vec<Node> = Vec::new();
                     if at > 0 {
-                        avoid.push(all[written[at - 1].0].clone());
+                        let prev_u = written[at - 1].0;
+                        if let Some(prev_k) = key_of(all[prev_u]) {
+                            for &(u, _) in written[..at]
+                                .iter()
+                                .rev()
+                                .take_while(|&&(u, _)| key_of(all[u]) == Some(prev_k))
+                            {
+                                avoid.push(all[u].clone());
+                            }
+                        } else {
+                            avoid.push(all[prev_u].clone());
+                        }
                     }
                     if let Some(w) = written.get(till + 1) {
                         avoid.push(all[w.0].clone());

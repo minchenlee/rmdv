@@ -250,6 +250,60 @@ impl Document {
         }
     }
 
+    /// True when `node_idx` is in the first item of the list container at `item_depth - 1`.
+    fn is_first_item_of_list(&self, node_idx: usize, list_key: u64, item_depth: usize) -> bool {
+        let Some(list_d) = item_depth.checked_sub(1) else {
+            return false;
+        };
+        !self.nodes[..node_idx]
+            .iter()
+            .any(|n| n.path.get(list_d).map(Container::key) == Some(list_key))
+    }
+
+    /// Index just past the last leaf sharing `nodes[start]`'s item key at `item_depth`.
+    fn item_leaf_end(&self, start: usize, item_depth: usize) -> usize {
+        let Some(item_key) = self
+            .nodes
+            .get(start)
+            .and_then(|n| n.path.get(item_depth))
+            .map(Container::key)
+        else {
+            return start;
+        };
+        let mut end = start + 1;
+        while self
+            .nodes
+            .get(end)
+            .is_some_and(|n| n.path.get(item_depth).map(Container::key) == Some(item_key))
+        {
+            end += 1;
+        }
+        end
+    }
+
+    /// Writes `num` into the start leaf of `slice`'s item at `item_depth` and
+    /// marks subsequent text leaves of that item to align indentation if needed.
+    fn set_item_start_number(&self, slice: &mut [Node], item_depth: usize, num: u64) {
+        let Some(first) = slice.first_mut() else {
+            return;
+        };
+        self.format.set_list_number(first, item_depth, num);
+        let Some(item_key) = first.path.get(item_depth).map(Container::key) else {
+            return;
+        };
+        for n in slice.iter_mut().skip(1) {
+            if n.path.get(item_depth).map(Container::key) != Some(item_key) {
+                break;
+            }
+            if let Some(p) = n.syntax.levels.iter_mut().find(|l| l.key == item_key) {
+                p.key = 0;
+            }
+            if n.is_text() {
+                n.dirty = true;
+            }
+        }
+    }
+
     /// Transfers EOF `no_eol` flag when `old_end` stops being the last leaf of
     /// the document and `new_end` becomes the last leaf at EOF.
     fn swap_eof_no_eol(old_end: &mut Node, new_end: &mut Node) {
@@ -336,7 +390,19 @@ impl Document {
         }
 
         if let Some(d) = ordered_renumber {
+            let list_key = self.nodes[unit.range.start].path[d - 1].key();
+            let was_at_start = self.is_first_item_of_list(a_range.start, list_key, d);
+            let orig_start = if was_at_start {
+                self.format
+                    .list_start(&self.nodes[a_range.start], d)
+                    .unwrap_or(1)
+            } else {
+                1
+            };
             if moving_first_down {
+                if was_at_start {
+                    self.set_item_start_number(&mut b, d, orig_start);
+                }
                 Self::invalidate_item_prefix(&mut a, d);
             } else {
                 Self::invalidate_item_prefix(&mut b, d);
@@ -502,6 +568,33 @@ impl Document {
             }
         }
 
+        // If moving index 0 of an ordered list elsewhere, preserve the list's start
+        // number on the surviving new first item without touching later siblings.
+        let src_first_surviving = unit.item_depth.and_then(|sd| {
+            let Container::List {
+                ordered: true,
+                key: src_list_key,
+                ..
+            } = self.nodes[unit.range.start].path.get(sd - 1)?
+            else {
+                return None;
+            };
+            if self.ordered_list_uses_all_ones(*src_list_key, sd)
+                || !self.is_first_item_of_list(unit.range.start, *src_list_key, sd)
+            {
+                return None;
+            }
+            let next = self.nodes.get(unit.range.end)?;
+            if next.path.get(sd - 1).map(Container::key) != Some(*src_list_key) {
+                return None;
+            }
+            let orig_start = self
+                .format
+                .list_start(&self.nodes[unit.range.start], sd)
+                .unwrap_or(1);
+            Some((sd, orig_start))
+        });
+
         let (range, combined) = if insert_at >= unit.range.start && insert_at <= unit.range.end {
             (unit.range.clone(), moved)
         } else if insert_at < unit.range.start {
@@ -523,9 +616,17 @@ impl Document {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }
+            let mut end = unit.range.end;
             let mut out = moved;
             out.extend(middle);
-            (insert_at..unit.range.end, out)
+            if let Some((sd, orig_start)) = src_first_surviving {
+                let surv_end = self.item_leaf_end(unit.range.end, sd);
+                let mut surv = self.nodes[unit.range.end..surv_end].to_vec();
+                self.set_item_start_number(&mut surv, sd, orig_start);
+                out.extend(surv);
+                end = surv_end;
+            }
+            (insert_at..end, out)
         } else {
             let mut middle = self.nodes[unit.range.end..insert_at].to_vec();
             let between_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
@@ -544,6 +645,9 @@ impl Document {
                 if let (Some(old_last), Some(new_last)) = (middle.last_mut(), moved.last_mut()) {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
+            }
+            if let Some((sd, orig_start)) = src_first_surviving {
+                self.set_item_start_number(&mut middle, sd, orig_start);
             }
             let mut out = middle;
             out.extend(moved);
@@ -678,6 +782,7 @@ impl Document {
         }
 
         // Expand range to cover any child leaves of an Item whose List order-kind changes.
+        let mut start_incl = ia;
         let mut end_excl = ib + 1;
         if matches!(
             kind,
@@ -695,6 +800,12 @@ impl Document {
                     let is_ord = matches!(n.path[d - 1], Container::List { ordered: true, .. });
                     if is_ord != want_ordered {
                         let item_key = n.path[d].key();
+                        while start_incl > 0
+                            && self.nodes[start_incl - 1].path.get(d).map(Container::key)
+                                == Some(item_key)
+                        {
+                            start_incl -= 1;
+                        }
                         while end_excl < self.nodes.len()
                             && self.nodes[end_excl].path.get(d).map(Container::key)
                                 == Some(item_key)
@@ -707,11 +818,11 @@ impl Document {
             }
         }
 
-        let mut nodes = self.nodes[ia..end_excl].to_vec();
-        if !self.apply_text_block_kind(ia, &mut nodes, kind) {
+        let mut nodes = self.nodes[start_incl..end_excl].to_vec();
+        if !self.apply_text_block_kind(start_incl, &mut nodes, kind) {
             return None;
         }
-        let tx = self.build(ia..end_excl, nodes, Some(sel), EditKind::Structure);
+        let tx = self.build(start_incl..end_excl, nodes, Some(sel), EditKind::Structure);
         Some(self.apply_at(tx, Instant::now()))
     }
 
@@ -1044,8 +1155,16 @@ impl Document {
     }
 
     /// Duplicates the unit at the caret immediately after itself, with fresh
-    /// node ids and container keys.
+    /// node ids and container keys. Returns `None` on an empty document.
     pub fn duplicate_unit(&mut self) -> Option<Change> {
+        if self.nodes.len() == 1
+            && self.nodes[0].path.is_empty()
+            && self.nodes[0].role() == Some(Role::Paragraph)
+            && self.nodes[0].rich().is_some_and(Rich::is_empty)
+            && self.nodes[0].gap.is_empty()
+        {
+            return None;
+        }
         let sel = self.selection?;
         let (a, b) = self.ordered(sel);
         let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
@@ -1213,6 +1332,30 @@ impl Document {
             }
         }
 
+        // If deleting from the start of a sequentially numbered ordered list,
+        // update the surviving new first item to the list's original start number.
+        if let Some(next_node) = self.nodes.get(range.end) {
+            let deleted_start = &self.nodes[range.start];
+            let max_d = deleted_start.path.len().min(next_node.path.len());
+            if let Some(d) = (1..max_d).find(|&d| {
+                matches!(
+                    deleted_start.path[d - 1],
+                    Container::List { ordered: true, .. }
+                ) && deleted_start.path[d - 1].key() == next_node.path[d - 1].key()
+                    && matches!(deleted_start.path[d], Container::Item { .. })
+                    && matches!(next_node.path[d], Container::Item { .. })
+                    && self.is_first_item_of_list(range.start, deleted_start.path[d - 1].key(), d)
+                    && !self.ordered_list_uses_all_ones(deleted_start.path[d - 1].key(), d)
+            }) {
+                let orig_start = self.format.list_start(deleted_start, d).unwrap_or(1);
+                let surv_end = self.item_leaf_end(range.end, d);
+                let mut surv = self.nodes[range.end..surv_end].to_vec();
+                self.set_item_start_number(&mut surv, d, orig_start);
+                replacement.extend(surv);
+                del_range.end = surv_end;
+            }
+        }
+
         let tx = self.build(
             del_range,
             replacement,
@@ -1335,7 +1478,16 @@ impl Document {
         let idx = self.index_of(id)?;
         let unit = self.unit_at(idx)?;
         let outer_len = unit.item_depth.map(|d| d - 1).unwrap_or(unit.container_len);
-        let mut nodes: Vec<Node> = self.nodes[unit.range.clone()]
+        let unit_nodes = &self.nodes[unit.range.clone()];
+        let plain: String = unit_nodes
+            .iter()
+            .map(|n| match n.rich() {
+                Some(r) => r.text().to_string(),
+                None => self.format.opaque_plain(n),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut nodes: Vec<Node> = unit_nodes
             .iter()
             .cloned()
             .map(|mut n| {
@@ -1350,14 +1502,6 @@ impl Document {
         if let Some(last) = nodes.last_mut() {
             last.gap.clear();
         }
-        let plain: String = nodes
-            .iter()
-            .map(|n| match n.rich() {
-                Some(r) => r.text().to_string(),
-                None => n.raw.trim_end().to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
         let hash = hash_plain(&plain);
         let inline = nodes.len() == 1
             && nodes[0].path.is_empty()
@@ -1378,7 +1522,9 @@ impl Document {
         let sel = self.selection?;
         let norm = normalize_eol(text);
 
-        if let Some(frag) = internal.filter(|f| f.hash == hash_plain(&norm)) {
+        if let Some(frag) =
+            internal.filter(|f| f.hash == hash_plain(&norm) && f.plain == norm.as_ref())
+        {
             if frag.inline && frag.nodes.len() == 1 {
                 if let Some(frag_rich) = frag.nodes[0].rich() {
                     return self.paste_inline_rich(sel, frag_rich.clone());
@@ -1614,25 +1760,16 @@ impl Document {
             })
         };
 
-        let Some((_, hr)) = text_node(&self.nodes[ia]) else {
-            if let Some(last) = pasted.last_mut() {
-                let changed_eol = last.syntax.no_eol != trail_no_eol;
-                last.gap = trail_gap;
-                last.syntax.no_eol = trail_no_eol;
-                if changed_eol {
-                    last.dirty = true;
-                }
-            }
-            let after = caret_target(&pasted);
-            let tx = self.build(ia..ib + 1, pasted, Some(after), EditKind::Structure);
-            return Some(self.apply_at(tx, Instant::now()));
+        let head = match text_node(&self.nodes[ia]) {
+            Some((_, hr)) => hr.slice(0..floor_boundary(hr.text(), a.byte)),
+            None => Rich::default(),
         };
-
-        let (_, tr) = text_node(last_src)?;
-        let from = floor_boundary(hr.text(), a.byte);
-        let to = floor_boundary(tr.text(), b.byte);
-        let head = hr.slice(0..from);
-        let tail = tr.slice(to..tr.len());
+        let tail = match text_node(last_src) {
+            Some((_, tr)) if ia < ib || text_node(&self.nodes[ia]).is_some() => {
+                tr.slice(floor_boundary(tr.text(), b.byte)..tr.len())
+            }
+            _ => Rich::default(),
+        };
 
         let caret = caret_target(&pasted);
         let common_depth = self.nodes[ia]
@@ -1678,6 +1815,24 @@ impl Document {
             }
         }
 
+        let mut tail_leftover = Rich::default();
+        if !tail.is_empty() {
+            let can_append = !item_continues
+                && pasted
+                    .last()
+                    .is_some_and(|n| matches!(n.kind, Kind::Text { .. }));
+            if can_append {
+                if let Some(last) = pasted.last_mut() {
+                    if let Kind::Text { rich, .. } = &mut last.kind {
+                        rich.append(tail);
+                        last.dirty = true;
+                    }
+                }
+            } else {
+                tail_leftover = tail;
+            }
+        }
+
         let mut out: Vec<Node> = Vec::new();
         if !head.is_empty() {
             let mut h_node = with_rich(&self.nodes[ia], head);
@@ -1692,8 +1847,8 @@ impl Document {
             out.push(starter);
         }
         out.extend(pasted);
-        if !tail.is_empty() {
-            let mut t_node = with_rich(last_src, tail);
+        if !tail_leftover.is_empty() {
+            let mut t_node = with_rich(last_src, tail_leftover);
             t_node.id = self.ids.node();
             if !item_continues {
                 if let Some(Container::Item { key }) = t_node.path.last_mut() {

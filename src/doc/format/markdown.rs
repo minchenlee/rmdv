@@ -83,4 +83,12 @@ impl Format for Markdown {
     ) -> Option<Node> {
         Some(super::markdown_write::make_rule(id, path, crlf, no_eol))
     }
+
+    fn opaque_plain(&self, node: &Node) -> String {
+        super::markdown_write::opaque_plain(node)
+    }
+
+    fn set_list_number(&self, node: &mut Node, item_depth: usize, num: u64) {
+        super::markdown_write::set_list_number(node, item_depth, num);
+    }
 }

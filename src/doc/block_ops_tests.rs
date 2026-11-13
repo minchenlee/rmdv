@@ -867,13 +867,13 @@ fn rich_block_ops_doc_gate2_locality_across_ops() {
     assert!(!d.node(ord1).unwrap().dirty);
     assert!(!d.node(ord3).unwrap().dirty);
 
-    // 4. move_unit(1) on first ordered item leaves untouched 3rd item !dirty.
+    // 4. move_unit(1) on first ordered item sets new index 0 (`ord2`) to 1. while leaving 3rd item !dirty.
     d.set_selection(Some(Selection::caret(Pos {
         node: ord1,
         byte: 0,
     })));
     assert!(d.move_unit(1).is_some());
-    assert!(!d.node(ord2).unwrap().dirty);
+    assert!(d.node(ord2).unwrap().dirty);
     assert!(!d.node(ord3).unwrap().dirty);
     assert_eq!(d.node(ord3).unwrap().raw, "3. gamma\n");
     assert!(!d.node(keep_h).unwrap().dirty);
@@ -919,4 +919,196 @@ fn rich_block_ops_doc_gate2_locality_across_ops() {
         assert!(d.undo().is_some());
     }
     assert_eq!(d.markdown(), base);
+}
+
+#[test]
+fn rich_block_ops_doc_ordered_list_index0_move_and_delete_preserves_start() {
+    // 1. move_unit(1) on index 0 marks the new index-0 item dirty with original start (1.).
+    let mut d = doc("1. a\n2. b\n3. c\n");
+    let ids = text_ids(&d);
+    let a = ids[0];
+    let c = ids[2];
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "1. b\n2. a\n3. c\n");
+    assert!(!d.node(c).unwrap().dirty, "untouched 3. c must stay clean");
+    assert_reparse_shape(&d);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "1. a\n2. b\n3. c\n");
+
+    // 2. move_unit_to dragging item 0 down to index 1 keeps index 0 at original start (1.).
+    let b = ids[1];
+    let list_only = vec![d.nodes()[0].path()[0].clone()];
+    assert!(d
+        .move_unit_to(
+            a,
+            DropTarget {
+                node: b,
+                before: false,
+                path: list_only,
+            }
+        )
+        .is_some());
+    assert_eq!(d.markdown(), "1. b\n2. a\n3. c\n");
+    assert!(!d.node(c).unwrap().dirty);
+    assert!(d.undo().is_some());
+
+    // 3. Dragging item 0 out of a custom-start ordered list preserves 5. on the surviving item.
+    let mut custom = doc("5. first\n6. second\n7. third\n");
+    let cid = text_ids(&custom);
+    custom.set_selection(Some(Selection::caret(Pos {
+        node: cid[0],
+        byte: 0,
+    })));
+    assert!(custom
+        .move_unit_to(
+            cid[0],
+            DropTarget {
+                node: cid[2],
+                before: false,
+                path: Vec::new(),
+            }
+        )
+        .is_some());
+    assert_eq!(custom.markdown(), "5. second\n7. third\n\nfirst\n");
+    assert!(!custom.node(cid[2]).unwrap().dirty);
+
+    // 4. delete_unit on index 0 sets the new first item to original start, leaving untouched siblings clean.
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    assert!(d.delete_unit().is_some());
+    assert_eq!(d.markdown(), "1. b\n3. c\n");
+    assert!(d.node(b).unwrap().dirty);
+    assert!(!d.node(c).unwrap().dirty);
+    assert_reparse_shape(&d);
+
+    let mut two = doc("1. a\n2. b\n");
+    let two_a = text_ids(&two)[0];
+    two.set_selection(Some(Selection::caret(Pos {
+        node: two_a,
+        byte: 0,
+    })));
+    assert!(two.delete_unit().is_some());
+    assert_eq!(two.markdown(), "1. b\n");
+}
+
+#[test]
+fn rich_block_ops_doc_paste_from_opaque_keeps_trailing_text() {
+    let mut d = doc("```\nc\n```\n\nhello world\n");
+    let code_id = d.nodes()[0].id();
+    let hello_id = d.nodes()[1].id();
+    d.set_selection(Some(Selection {
+        anchor: Pos {
+            node: code_id,
+            byte: 0,
+        },
+        head: Pos {
+            node: hello_id,
+            byte: 5,
+        },
+    }));
+    assert!(d.paste("# T\n\nu", None).is_some());
+    assert_eq!(d.markdown(), "# T\n\nu world\n");
+    assert_reparse_shape(&d);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "```\nc\n```\n\nhello world\n");
+
+    // Pasting non-text ending block (Rule) preserves ` world\n` after it.
+    let mut d2 = doc("```\nc\n```\n\nhello world\n");
+    let c2 = d2.nodes()[0].id();
+    let h2 = d2.nodes()[1].id();
+    d2.set_selection(Some(Selection {
+        anchor: Pos { node: c2, byte: 0 },
+        head: Pos { node: h2, byte: 5 },
+    }));
+    assert!(d2.paste("---", None).is_some());
+    assert_eq!(d2.markdown(), "---\n\n&#32;world\n");
+    assert_reparse_shape(&d2);
+}
+
+#[test]
+fn rich_block_ops_doc_copy_plain_strips_code_fence_and_quote_prefix() {
+    // Top-level fenced and indented code blocks strip fences / 4-space indents.
+    let fenced = doc("```rust\nlet x = 1;\n```\n");
+    let f_frag = fenced
+        .copy_unit_fragment(fenced.nodes()[0].id())
+        .expect("fenced unit");
+    assert_eq!(f_frag.plain(), "let x = 1;");
+
+    let indented = doc("    let y = 2;\n    let z = 3;\n");
+    let i_frag = indented
+        .copy_unit_fragment(indented.nodes()[0].id())
+        .expect("indented unit");
+    assert_eq!(i_frag.plain(), "let y = 2;\nlet z = 3;");
+
+    // Quote + fenced code + thematic break strip both `> ` and code fences.
+    let mut quoted = doc("> quoted **bold**\n>\n> ```\n> in_quote\n> ```\n>\n> ---\n");
+    let q_text_id = quoted.nodes()[0].id();
+    let q_code_id = quoted.nodes()[1].id();
+    let q_hr_id = quoted.nodes()[2].id();
+
+    assert_eq!(
+        quoted.copy_unit_fragment(q_code_id).unwrap().plain(),
+        "in_quote"
+    );
+    assert_eq!(quoted.copy_unit_fragment(q_hr_id).unwrap().plain(), "---");
+
+    quoted.set_selection(Some(Selection {
+        anchor: Pos {
+            node: q_text_id,
+            byte: 0,
+        },
+        head: Pos {
+            node: q_code_id,
+            byte: 0,
+        },
+    }));
+    let sel_frag = quoted.copy_fragment().expect("selection across quote+code");
+    assert_eq!(sel_frag.plain(), "quoted bold\nin_quote");
+}
+
+#[test]
+fn rich_block_ops_doc_paste_verifies_plain_on_hash_match() {
+    let mut src = doc("**rich**");
+    let sid = text_ids(&src)[0];
+    src.set_selection(Some(Selection {
+        anchor: Pos { node: sid, byte: 0 },
+        head: Pos { node: sid, byte: 4 },
+    }));
+    let mut frag = src.copy_fragment().expect("copy rich");
+
+    let mut other_src = doc("other text");
+    let oid = text_ids(&other_src)[0];
+    other_src.set_selection(Some(Selection {
+        anchor: Pos { node: oid, byte: 0 },
+        head: Pos {
+            node: oid,
+            byte: 10,
+        },
+    }));
+    let other_frag = other_src.copy_fragment().expect("copy other");
+    // Simulate hash collision: `frag.hash` equals `other_frag.hash`, but `plain` differs.
+    frag.hash = other_frag.hash();
+
+    let mut dst = doc("");
+    let did = text_ids(&dst)[0];
+    dst.set_selection(Some(Selection::caret(Pos { node: did, byte: 0 })));
+    assert!(dst.paste("other text", Some(&frag)).is_some());
+    assert_eq!(dst.markdown(), "other text\n");
+}
+
+#[test]
+fn rich_block_ops_doc_duplicate_unit_empty_doc_returns_none() {
+    let mut empty = doc("");
+    let eid = text_ids(&empty)[0];
+    empty.set_selection(Some(Selection::caret(Pos { node: eid, byte: 0 })));
+    assert!(empty.duplicate_unit().is_none());
+    assert_eq!(empty.markdown(), "");
+
+    // After deleting the only node to reach empty doc, duplicate_unit still returns None.
+    let mut one = doc("only\n");
+    let oid = text_ids(&one)[0];
+    one.set_selection(Some(Selection::caret(Pos { node: oid, byte: 0 })));
+    assert!(one.delete_unit().is_some());
+    assert_eq!(one.markdown(), "");
+    assert!(one.duplicate_unit().is_none());
 }

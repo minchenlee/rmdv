@@ -579,6 +579,13 @@ fn stripped_opaque_lines(node: &Node) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn opaque_plain(node: &Node) -> String {
+    if let Some(lines) = code_lines(node) {
+        return lines.join("\n");
+    }
+    stripped_opaque_lines(node).join("\n")
+}
+
 pub(super) fn code_lines(node: &Node) -> Option<Vec<String>> {
     if node.is_text() || node.raw.is_empty() {
         return None;
@@ -816,16 +823,7 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         } else {
             next.as_deref().and_then(marker_number).unwrap_or(1)
         };
-        match template
-            .as_deref()
-            .and_then(|t| marker_char(t).map(|m| (t, m)))
-        {
-            Some((t, (at, delim))) if matches!(delim, '.' | ')') && n < 1_000_000_000 => {
-                let lead = &t[..t.len() - t.trim_start_matches([' ', '\t']).len()];
-                format!("{lead}{n}{}", &t[at..])
-            }
-            _ => format!("{n}. "),
-        }
+        format_ordered_marker(template.as_deref(), n)
     } else {
         template
             .filter(|t| marker_char(t).is_some_and(|m| matches!(m.1, '-' | '*' | '+')))
@@ -840,6 +838,68 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         first: marker,
         cont,
     }
+}
+
+fn format_ordered_marker(template: Option<&str>, n: u64) -> String {
+    let mut marker = match template.and_then(|t| marker_char(t).map(|m| (t, m))) {
+        Some((t, (at, delim))) if matches!(delim, '.' | ')') && n < 1_000_000_000 => {
+            let lead = &t[..t.len() - t.trim_start_matches([' ', '\t']).len()];
+            format!("{lead}{n}{}", &t[at..])
+        }
+        _ => format!("{n}. "),
+    };
+    if !marker.ends_with([' ', '\t']) {
+        marker.push(' ');
+    }
+    marker
+}
+
+pub(super) fn set_list_number(node: &mut Node, d: usize, num: u64) {
+    let Some(item_c) = node.path.get(d) else {
+        return;
+    };
+    let Some(list_d) = d.checked_sub(1) else {
+        return;
+    };
+    if !matches!(item_c, Container::Item { .. })
+        || !matches!(
+            node.path.get(list_d),
+            Some(Container::List { ordered: true, .. })
+        )
+    {
+        return;
+    }
+    let item_key = item_c.key();
+    let list_key = node.path[list_d].key();
+    let template = level(node, d)
+        .map(|l| l.first.clone())
+        .or_else(|| (d + 1 == node.path.len() && node.is_text()).then(|| item_opener(node)))
+        .or_else(|| (!node.is_text()).then(|| node.raw.lines().next().unwrap_or("").to_string()));
+    let marker = format_ordered_marker(template.as_deref(), num);
+    let cont = " ".repeat(super::markdown_parse::columns(&marker).max(2));
+    let old_levels = node.syntax.levels.clone();
+    if let Some(l) = node.syntax.levels.get_mut(d).filter(|l| l.key == item_key) {
+        l.first = marker.clone();
+        l.cont = cont.clone();
+    } else if node.syntax.levels.is_empty() && d == 1 {
+        node.syntax.levels.push(Prefix {
+            key: list_key,
+            ..Prefix::default()
+        });
+        node.syntax.levels.push(Prefix {
+            key: item_key,
+            first: marker.clone(),
+            cont: cont.clone(),
+        });
+    }
+    if d + 1 == node.path.len() {
+        node.syntax.opener = marker;
+        node.syntax.indent = cont;
+    }
+    if !node.is_text() && old_levels != node.syntax.levels {
+        rewrite_opaque_prefixes(&mut node.raw, &old_levels, &node.path, &node.syntax.levels);
+    }
+    node.dirty = true;
 }
 
 /// The list marker a rewritten item uses: its own, else `- `.
