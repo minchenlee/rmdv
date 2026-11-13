@@ -1131,3 +1131,25 @@ fn rich_text_structure_doc_block_rule_noop_keeps_text() {
     assert_eq!(d.nodes()[0].role(), Some(Role::Heading(1)));
     assert_eq!(d.nodes()[0].rich().unwrap().text(), "# Heading");
 }
+
+#[test]
+fn rich_text_structure_doc_empty_item_does_not_fence_trailing_indented_code() {
+    let mut d = doc("-\n\npara\n\n    code\n");
+    let para = d.nodes()[1].id();
+    select(&mut d, (para, 0), (para, 4));
+    d.delete(None).unwrap();
+    assert_eq!(d.markdown(), "-\n\n    code\n");
+    assert_reparses(&d, "empty item does not swallow top-level indented code");
+}
+
+#[test]
+fn rich_text_structure_doc_outdent_item_keeps_blank_before_indented_code() {
+    let src = "- a\n  - b\n\n        code\n";
+    let mut d = doc(src);
+    at(&mut d, 1, 0);
+    d.outdent().unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n\n      code\n");
+    assert_reparses(&d, "outdent keeps blank line before indented code child");
+    d.undo().unwrap();
+    assert_eq!(d.markdown(), src);
+}

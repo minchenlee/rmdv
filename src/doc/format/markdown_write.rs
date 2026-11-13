@@ -136,9 +136,11 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
         .map(|p| p + common)
     else {
         // `b` is a later block of an item `a` is in, with no list of its
-        // own: a paragraph right after `a` would join it.
+        // own: a paragraph or indented code right after `a` would join it.
         let in_item = matches!(a.path[..common].last(), Some(Container::Item { .. }));
-        return in_item && common == b.path.len() && b.role() == Some(Role::Paragraph);
+        return in_item
+            && common == b.path.len()
+            && (b.role() == Some(Role::Paragraph) || indented_code_lines(b).is_some());
     };
     if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
         return false;
@@ -456,6 +458,36 @@ fn leading_ws_cols(s: &str) -> usize {
     col
 }
 
+/// If `node` is an indented code block under its `syntax.levels`, returns the
+/// leading column count of its first line and its 4-column-dedented body lines.
+fn indented_code_lines(node: &Node) -> Option<(usize, Vec<String>)> {
+    if node.is_text() || node.raw.is_empty() {
+        return None;
+    }
+    let stripped: Vec<String> = node
+        .raw
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| {
+            let body = line.strip_suffix('\r').unwrap_or(line);
+            strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned()
+        })
+        .collect();
+    let first = stripped.first()?;
+    let lead = leading_ws_cols(first);
+    if lead < 4 {
+        return None;
+    }
+    let mut code_lines = Vec::with_capacity(stripped.len());
+    for l in &stripped {
+        if !l.trim().is_empty() && leading_ws_cols(l) < 4 {
+            return None;
+        }
+        code_lines.push(strip_cols(l, 4).into_owned());
+    }
+    Some((lead, code_lines))
+}
+
 /// If a dirty indented code block sits immediately after a list item that would
 /// otherwise swallow 4-space continuation lines on reparse, rewrites it as a
 /// fenced code block so it cleanly terminates the preceding list.
@@ -475,31 +507,18 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
     {
         return;
     }
+    // An empty list item cannot continue across a blank line in CommonMark.
+    if prev.path.len() == common + 2 && prev.rich().is_some_and(Rich::is_empty) {
+        return;
+    }
     let item_cols = level(prev, common + 1)
         .map(|l| super::markdown_parse::columns(&l.cont))
         .unwrap_or(2);
-    let stripped: Vec<String> = node
-        .raw
-        .lines()
-        .enumerate()
-        .map(|(idx, line)| {
-            let body = line.strip_suffix('\r').unwrap_or(line);
-            strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned()
-        })
-        .collect();
-    let Some(first) = stripped.first() else {
+    let Some((lead, code_lines)) = indented_code_lines(node) else {
         return;
     };
-    let lead = leading_ws_cols(first);
-    if lead < 4 || lead < item_cols {
+    if lead < item_cols {
         return;
-    }
-    let mut code_lines = Vec::with_capacity(stripped.len());
-    for l in &stripped {
-        if !l.trim().is_empty() && leading_ws_cols(l) < 4 {
-            return;
-        }
-        code_lines.push(strip_cols(l, 4).into_owned());
     }
     let mut max_ticks = 2usize;
     for l in &code_lines {

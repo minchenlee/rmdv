@@ -470,7 +470,16 @@ impl Document {
         }
         // Two items of one tight list: a blank line between them can only
         // be one a structural edit added; it would make the list loose.
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 {
+        // Do not strip blank lines between consecutive blocks inside the same item.
+        let same_item = matches!(
+            a.path
+                .iter()
+                .zip(&b.path)
+                .take_while(|(x, y)| x.key() == y.key())
+                .last(),
+            Some((Container::Item { .. }, _))
+        );
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && !same_item {
             a.gap.clear();
             return;
         }
