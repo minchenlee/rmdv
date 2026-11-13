@@ -2035,6 +2035,18 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// True if the caret sits on the first visual line of its row.
+    pub fn caret_at_first_line(&self) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let Some(pos) = inner.caret else {
+            return false;
+        };
+        let aff = inner.caret_aff;
+        let mut fs = font_system().write().expect("font system");
+        let c = inner.caret_local(fs.raw(), pos, aff);
+        c.y <= 0.5
+    }
+
     /// True if the caret sits on the last visual line of its row.
     pub fn caret_at_last_line(&self) -> bool {
         let mut inner = self.0.borrow_mut();

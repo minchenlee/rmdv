@@ -657,6 +657,27 @@ impl RichDoc {
     }
 
     /// Brings the view's rows to the visible nodes. Rows of nodes in
+    fn folded_row_keys(
+        &self,
+        ast: &[(BlockId, Block)],
+        folded: &HashSet<BlockId>,
+    ) -> HashSet<RowKey> {
+        let mut keys = HashSet::new();
+        if folded.is_empty() {
+            return keys;
+        }
+        for (b, g) in self.groups.iter().enumerate() {
+            let entry = self.entry_start(b);
+            if let Some((id, Block::Heading { .. })) = ast.get(entry) {
+                if folded.contains(id) {
+                    keys.insert(self.key_of(g.start));
+                }
+            }
+        }
+        keys
+    }
+
+    /// Rebuilds the view rows whose group is inside `touched`, when what
     /// `touched` (and their neighbours, whose lead may change) are rebuilt
     /// even when their key is unchanged.
     fn sync_rows(
@@ -686,11 +707,12 @@ impl RichDoc {
             .iter()
             .map(|&i| self.spec(i, ast))
             .collect();
+        self.folded = folded.clone();
+        self.view.set_folded_rows(self.folded_row_keys(ast, folded));
         if specs.is_empty() && p == have.len() - s {
             return;
         }
         self.view.splice(p..have.len() - s, specs);
-        self.folded = folded.clone();
     }
 
     /// The view's caret and selection from the document's.
@@ -879,6 +901,8 @@ impl App {
             let specs: Vec<RowSpec> = want.iter().map(|&i| rd.spec(i, &self.ast)).collect();
             rd.view.splice(0..n, specs);
             rd.folded = self.folded.clone();
+            rd.view
+                .set_folded_rows(rd.folded_row_keys(&self.ast, &self.folded));
             rd.show_selection();
         }
         rd.hl_key = None;
@@ -1134,6 +1158,65 @@ impl App {
             }
         }
         let click = matches!(action, Action::Press { clicks: 1, .. });
+        // Unfold adjacent folded sections before arrow navigation so the caret
+        // enters hidden rows cleanly instead of skipping over them (decisions #95).
+        if let Action::Move { motion, .. } = &action {
+            if !self.folded.is_empty() {
+                if let Some(caret) = rd.view.caret() {
+                    let forward = match motion {
+                        edit::Motion::Right => Some(rd.view.caret_at_end_of_row()),
+                        edit::Motion::Down | edit::Motion::PageDown => {
+                            Some(rd.view.caret_at_last_line())
+                        }
+                        edit::Motion::Left => Some(caret.byte == 0),
+                        edit::Motion::Up | edit::Motion::PageUp => {
+                            Some(rd.view.caret_at_first_line())
+                        }
+                        _ => None,
+                    };
+                    if forward == Some(true) {
+                        if let Some(node_idx) = rd.doc.index_of(NodeId(caret.key)) {
+                            let b = rd.group_of(node_idx);
+                            let hidden = rd.hidden_blocks(&self.ast, &self.folded);
+                            let target_entry = match motion {
+                                edit::Motion::Right
+                                | edit::Motion::Down
+                                | edit::Motion::PageDown => {
+                                    let is_last_in_group =
+                                        node_idx + 1 >= rd.groups[b].start + rd.groups[b].nodes;
+                                    is_last_in_group
+                                        .then(|| b + 1)
+                                        .filter(|&nb| nb < rd.groups.len())
+                                        .and_then(|nb| {
+                                            (nb..rd.groups.len())
+                                                .find(|&g| rd.groups[g].entries > 0)
+                                                .map(|g| rd.entry_start(g))
+                                        })
+                                }
+                                edit::Motion::Left | edit::Motion::Up | edit::Motion::PageUp => {
+                                    let is_first_in_group = node_idx == rd.groups[b].start;
+                                    (is_first_in_group && b > 0)
+                                        .then(|| {
+                                            (0..b)
+                                                .rev()
+                                                .find(|&g| rd.groups[g].entries > 0)
+                                                .map(|g| rd.entry_start(g))
+                                        })
+                                        .flatten()
+                                }
+                                _ => None,
+                            };
+                            if let Some(entry) =
+                                target_entry.filter(|&e| hidden.get(e) == Some(&true))
+                            {
+                                Self::unfold_to_reveal_in(&self.ast, &mut self.folded, entry);
+                                rd.sync_rows(0..0, &self.ast, &self.folded);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let req = rd.view.apply(action);
         let task = match req {
             None => {
@@ -1161,12 +1244,31 @@ impl App {
             }
             Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
+            Some(Request::ToggleFold(key)) => {
+                let id = rd
+                    .doc
+                    .index_of(NodeId(key))
+                    .map(|i| rd.group_of(i))
+                    .map(|b| rd.entry_start(b))
+                    .and_then(|e| self.ast.get(e))
+                    .map(|(id, _)| *id);
+                if let Some(id) = id {
+                    let task = self.toggle_fold_id(id);
+                    if let Some(rd) = self.rich.doc.as_mut() {
+                        rd.sync_rows(0..0, &self.ast, &self.folded);
+                        if !rd.view.editing() && rd.doc.selection().is_some() {
+                            rd.take_selection();
+                        }
+                    }
+                    return task;
+                }
+                Task::none()
+            }
             Some(
                 Request::Copy(_)
                 | Request::Release
                 | Request::RightPress(_)
-                | Request::OpenBlockMenu(_)
-                | Request::ToggleFold(_),
+                | Request::OpenBlockMenu(_),
             ) => Task::none(),
         };
         if scrolls {
@@ -1355,6 +1457,14 @@ impl App {
             rd.rebuild_embeds(&self.ast);
         }
         let touched = rd.labels_touched(&change, touched);
+        if !self.folded.is_empty() {
+            if let Some(sel) = rd.doc.selection() {
+                if let Some(i) = rd.doc.index_of(sel.head.node) {
+                    let entry = rd.entry_start(rd.group_of(i));
+                    Self::unfold_to_reveal_in(&self.ast, &mut self.folded, entry);
+                }
+            }
+        }
         rd.sync_rows(touched, &self.ast, &self.folded);
         rd.show_selection();
         rd.unsettled = true;

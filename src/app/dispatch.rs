@@ -900,36 +900,7 @@ impl App {
                 self.rebuild_virt_here();
                 self.measure_window_heights()
             }
-            Message::ToggleFold(id) => {
-                if self.folded.contains(&id) {
-                    self.folded.remove(&id);
-                    self.rebuild_virt_here();
-                    return self.measure_window_heights();
-                }
-                let mut parent_level: Option<u8> = None;
-                let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
-                for (bid, b) in &self.ast {
-                    if let Block::Heading { level, .. } = b {
-                        let lvl = *level as u8;
-                        if let Some(pl) = parent_level {
-                            if lvl <= pl {
-                                break;
-                            }
-                            new_folds.push(*bid);
-                        } else if *bid == id {
-                            parent_level = Some(lvl);
-                        }
-                    }
-                }
-                if parent_level.is_some() {
-                    self.folded.insert(id);
-                    for bid in new_folds {
-                        self.folded.insert(bid);
-                    }
-                }
-                self.rebuild_virt_here();
-                self.measure_window_heights()
-            }
+            Message::ToggleFold(id) => self.toggle_fold_id(id),
             Message::HeadingHoverEnter(id) => {
                 self.hovered_heading = Some(id);
                 Task::none()

@@ -1991,3 +1991,50 @@ fn rich_text_structure_app_mode_switch_closes_link_field_and_restores_keys() {
     assert!(h.app.rich_shown());
     assert_eq!(h.app.rich_link_field(), None);
 }
+
+#[test]
+fn rich_block_ops_app_fold_chevron_and_arrow_auto_unfold() {
+    let mut h = H::new("# Alpha\n\nHidden line\n\n# Beta\n\nVisible after\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_hidden = row_with(&h.app, "Hidden line");
+    let k_beta = row_with(&h.app, "Beta");
+    let visible_keys = |app: &App| rd(app).view.keys();
+    assert!(visible_keys(&h.app).contains(&k_hidden));
+
+    // Clicking Alpha's fold chevron in reading state folds Hidden line without entering editing state.
+    let chev = rd(&h.app).view.row_chevron_rect(k_alpha).unwrap();
+    h.click(chev.center() + h.origin);
+    assert!(
+        !rd(&h.app).view.editing(),
+        "fold chevron click must stay in reading state"
+    );
+    assert!(rd(&h.app).view.is_folded_row(k_alpha));
+    assert!(
+        !visible_keys(&h.app).contains(&k_hidden),
+        "Hidden line must leave View when Alpha is folded: {:?}",
+        visible_keys(&h.app)
+    );
+
+    // ArrowDown from folded Alpha auto-unfolds Alpha and lands in Hidden line.
+    h.click_row(k_alpha, 4.0);
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_alpha));
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert!(
+        visible_keys(&h.app).contains(&k_hidden),
+        "ArrowDown from folded heading must unfold hidden rows"
+    );
+    assert!(!rd(&h.app).view.is_folded_row(k_alpha));
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_hidden));
+
+    // Refold Alpha, click start of Beta, press ArrowLeft -> auto-unfolds Alpha and lands in Hidden line.
+    let chev = rd(&h.app).view.row_chevron_rect(k_alpha).unwrap();
+    h.click(chev.center() + h.origin);
+    assert!(!visible_keys(&h.app).contains(&k_hidden));
+    h.click_row(k_beta, 0.0);
+    h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert!(
+        visible_keys(&h.app).contains(&k_hidden),
+        "ArrowLeft across folded section boundary must unfold hidden rows"
+    );
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_hidden));
+}
