@@ -631,3 +631,29 @@ fn rich_text_structure_doc_block_input_rules() {
     type_str(&mut d, "1. ");
     assert_eq!(d.markdown(), "1. a\n2. b\n");
 }
+
+#[test]
+fn rich_text_structure_doc_lists_stay_apart_when_the_paragraph_between_goes() {
+    // decisions line 38: two lists with one marker and a paragraph between.
+    // With the paragraph gone they must not read back as one list.
+    for src in [
+        "- a\n\nmid\n\n- b\n",
+        "1. a\n\nmid\n\n1. b\n",
+        "- a\n- x\n\nmid\n\n- b\n",
+    ] {
+        // Delete the text of the paragraph.
+        let mut d = doc(src);
+        let i = d.nodes().iter().position(|n| n.path().is_empty()).unwrap();
+        let id = d.nodes()[i].id();
+        select(&mut d, (id, 0), (id, 3));
+        d.delete(None);
+        super::tests::assert_model_matches_file(&d);
+        assert_reparses(&d, src);
+        // Remove the paragraph node, as a block selection delete does.
+        let mut d = doc(src);
+        let i = d.nodes().iter().position(|n| n.path().is_empty()).unwrap();
+        d.replace(i..i + 1, Vec::new(), None, EditKind::Delete);
+        super::tests::assert_model_matches_file(&d);
+        assert_reparses(&d, src);
+    }
+}
