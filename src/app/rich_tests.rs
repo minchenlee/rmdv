@@ -2302,6 +2302,7 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     let _ = h.app.update(Message::Rich(Action::DropUnit {
         source: k_alpha,
         before: Some(k_item2),
+        depth: None,
     }));
     assert_eq!(
         rd(&h.app).doc.markdown(),
@@ -2312,6 +2313,7 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     let _ = h.app.update(Message::Rich(Action::DropUnit {
         source: k_heading,
         before: None,
+        depth: None,
     }));
     assert_eq!(
         rd(&h.app).doc.markdown(),
@@ -2949,6 +2951,145 @@ fn rich_block_ops_app_drop_between_container_and_outside_uses_x() {
         rd(&h.app).doc.markdown(),
         "- b\n\na\n",
         "dropping at EOF after list item with x in gutter must leave list"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drag_below_container_up_into_container() {
+    // 1. List immediately above Para: dragging Para up between b and Para with x on b's text.
+    let mut h = H::new("- a\n- b\n\nPara\n");
+    let k_b = row_with(&h.app, "b");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_para, 4.0);
+
+    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
+    let b_rect = h.row_rect(k_b);
+    let para_rect = h.row_rect(k_para);
+    let drop_pt = Point::new(
+        b_rect.x + 12.0,
+        (b_rect.y + b_rect.height + para_rect.y) * 0.5,
+    );
+    h.send(
+        hr_para.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_para.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- a\n- b\n- Para\n",
+        "dragging Para up into list above it must append Para as a list item"
+    );
+
+    // 2. Quote immediately above Para: dragging Para up into the quote.
+    let mut h = H::new("> q\n\nPara\n");
+    let k_q = row_with(&h.app, "q");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_para, 4.0);
+
+    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
+    let q_rect = h.row_rect(k_q);
+    let para_rect = h.row_rect(k_para);
+    let drop_pt = Point::new(
+        q_rect.x + 12.0,
+        (q_rect.y + q_rect.height + para_rect.y) * 0.5,
+    );
+    h.send(
+        hr_para.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_para.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "> q\n>\n> Para\n",
+        "dragging Para up into quote above it must move Para into the quote"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drop_into_item_before_continuation_paragraph() {
+    let mut h = H::new("- a\n  - a1\n\n  more\n\nZ\n");
+    let k_a = row_with(&h.app, "a");
+    let k_a1 = row_with(&h.app, "a1");
+    let k_more = row_with(&h.app, "more");
+    let k_z = row_with(&h.app, "Z");
+    h.click_row(k_z, 4.0);
+
+    let hr_z = rd(&h.app).view.row_handle_rect(k_z).unwrap();
+    let a_rect = h.row_rect(k_a);
+    let a1_rect = h.row_rect(k_a1);
+    let more_rect = h.row_rect(k_more);
+    // Depth 1 (left of nested item a1's marker column, line_x aligns with `a` text left edge).
+    let drop_pt = Point::new(
+        a_rect.x - 4.0,
+        (a1_rect.y + a1_rect.height + more_rect.y) * 0.5,
+    );
+    h.send(
+        hr_z.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_z.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        !md.contains("- Z"),
+        "dropping between sub-item a1 and continuation `more` at depth 1 must stay inside item `a`, not create `- Z`: {md:?}"
+    );
+    let z_pos = md.find("Z").expect("Z in markdown");
+    let more_pos = md.find("more").expect("more in markdown");
+    assert!(
+        z_pos < more_pos,
+        "Z must be placed inside item `a` before `more`: {md:?}"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drop_unit_carries_depth() {
+    // Action::DropUnit carries depth directly without side-channel view state,
+    // and outdenting the last sub-item when `prev == source` falls back to `before`.
+    let mut h = H::new("- a\n  - a1\n  - a2\n\nZ\n");
+    let k_a2 = row_with(&h.app, "a2");
+    let k_z = row_with(&h.app, "Z");
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_a2,
+        before: Some(k_z),
+        depth: Some(1),
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- a\n  - a1\n- a2\n\nZ\n",
+        "DropUnit depth=Some(1) must apply directly without view side-channel state"
     );
 }
 

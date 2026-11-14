@@ -2248,7 +2248,7 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
     assert!(
         drop_acts
             .iter()
-            .any(|a| matches!(a, Action::DropUnit { source, before } if *source == k_code && *before == Some(k0))),
+            .any(|a| matches!(a, Action::DropUnit { source, before, .. } if *source == k_code && *before == Some(k0))),
         "dragging embed handle to top must emit DropUnit: {drop_acts:?}"
     );
 }

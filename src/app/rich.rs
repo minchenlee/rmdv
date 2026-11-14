@@ -2550,7 +2550,40 @@ fn union(a: Change, b: Change) -> Change {
     }
 }
 
-fn container_path_at_level_depth(path: &[Container], depth: usize) -> Vec<Container> {
+fn source_unit_contains(doc: &Document, source: NodeId, candidate: NodeId) -> bool {
+    if candidate == source {
+        return true;
+    }
+    let Some(src_idx) = doc.index_of(source) else {
+        return false;
+    };
+    let Some(cand_idx) = doc.index_of(candidate) else {
+        return false;
+    };
+    if cand_idx < src_idx {
+        return false;
+    }
+    let src_path = doc.nodes()[src_idx].path();
+    let prev_path = src_idx
+        .checked_sub(1)
+        .and_then(|i| doc.nodes().get(i))
+        .map(|n| n.path());
+    let Some(d) = (0..src_path.len()).rev().find(|&d| {
+        matches!(src_path[d], Container::Item { .. })
+            && prev_path.and_then(|p| p.get(d)) != Some(&src_path[d])
+    }) else {
+        return false;
+    };
+    doc.nodes()[src_idx..=cand_idx]
+        .iter()
+        .all(|n| n.path().get(d) == Some(&src_path[d]))
+}
+
+fn container_path_at_level_depth(
+    path: &[Container],
+    next_path: Option<&[Container]>,
+    depth: usize,
+) -> Vec<Container> {
     if depth == 0 {
         return Vec::new();
     }
@@ -2566,7 +2599,15 @@ fn container_path_at_level_depth(path: &[Container], depth: usize) -> Vec<Contai
             Container::Item { .. } => {
                 seen += 1;
                 if seen == depth {
-                    return path[..idx].to_vec();
+                    // If the following block is still inside this same Item
+                    // (e.g. a continuation paragraph), stay inside the Item.
+                    let same_item =
+                        next_path.is_some_and(|np| np.get(..=idx) == Some(&path[..=idx]));
+                    return if same_item {
+                        path[..=idx].to_vec()
+                    } else {
+                        path[..idx].to_vec()
+                    };
                 }
             }
             Container::List { .. } => {}
@@ -2584,11 +2625,29 @@ fn drop_target_for(
     if let Some(d) = depth {
         if d == 0 {
             return match before {
-                Some(key) => Some(doc::DropTarget {
-                    node: NodeId(key),
-                    before: true,
-                    path: Vec::new(),
-                }),
+                Some(key) => {
+                    let next_node = doc.node(NodeId(key))?;
+                    let prev_node = doc
+                        .index_of(NodeId(key))
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| doc.nodes().get(i));
+                    if source_unit_contains(doc, source, next_node.id()) {
+                        if let Some(prev) =
+                            prev_node.filter(|p| !source_unit_contains(doc, source, p.id()))
+                        {
+                            return Some(doc::DropTarget {
+                                node: prev.id(),
+                                before: false,
+                                path: Vec::new(),
+                            });
+                        }
+                    }
+                    Some(doc::DropTarget {
+                        node: NodeId(key),
+                        before: true,
+                        path: Vec::new(),
+                    })
+                }
                 None => doc.nodes().last().map(|last| doc::DropTarget {
                     node: last.id(),
                     before: false,
@@ -2603,25 +2662,30 @@ fn drop_target_for(
             }
             None => doc.nodes().last()?,
         };
-        let path = container_path_at_level_depth(prev.path(), d);
+        let next_node = before.and_then(|key| doc.node(NodeId(key)));
+        let path = container_path_at_level_depth(prev.path(), next_node.map(|n| n.path()), d);
         if matches!(
             doc.node(source).and_then(|s| s.path().last()),
             Some(c @ Container::Item { .. }) if path.contains(c)
         ) {
             return None;
         }
-        return match before {
-            Some(key) => Some(doc::DropTarget {
-                node: NodeId(key),
-                before: true,
-                path,
-            }),
-            None => Some(doc::DropTarget {
-                node: prev.id(),
-                before: false,
-                path,
-            }),
-        };
+        if let Some(key) = before {
+            if source_unit_contains(doc, source, prev.id())
+                && next_node.is_some_and(|n| !source_unit_contains(doc, source, n.id()))
+            {
+                return Some(doc::DropTarget {
+                    node: NodeId(key),
+                    before: true,
+                    path,
+                });
+            }
+        }
+        return Some(doc::DropTarget {
+            node: prev.id(),
+            before: false,
+            path,
+        });
     }
     if let Some(key) = before {
         let node = doc.node(NodeId(key))?;

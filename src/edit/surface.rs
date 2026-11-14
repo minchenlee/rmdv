@@ -498,16 +498,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             .cursor_pos
                             .map(|lp| self.view.drop_slot_at(lp))
                             .map_or((drag.before, drag.depth), |s| (s.before, s.depth));
-                        self.view.set_pending_drop_depth(depth);
                         publish(
                             shell,
                             Action::DropUnit {
                                 source: drag.source,
                                 before,
+                                depth,
                             },
                         );
                     } else {
-                        self.view.set_pending_drop_depth(None);
                         publish(
                             shell,
                             Action::OpenBlockMenu {
@@ -603,7 +602,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 if state.handle_drag.take().is_some() {
-                    self.view.set_pending_drop_depth(None);
                     shell.request_redraw();
                 }
                 state.dragging = false;

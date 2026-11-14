@@ -205,10 +205,12 @@ pub enum Action {
         key: RowKey,
         at: Point,
     },
-    /// Drag handle dropped at slot `before` (or end when `None`).
+    /// Drag handle dropped at slot `before` (or end when `None`), with optional
+    /// cursor-x container `depth` when dropping across a container boundary.
     DropUnit {
         source: RowKey,
         before: Option<RowKey>,
+        depth: Option<usize>,
     },
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
@@ -288,8 +290,6 @@ pub(crate) struct Inner {
     highlights: HashMap<RowKey, Vec<(Range<usize>, bool)>>,
     /// Visible heading rows currently folded (to paint their chevron in rest state).
     pub folded_rows: HashSet<RowKey>,
-    /// Container depth chosen by cursor x when `Surface` emits `Action::DropUnit`.
-    pending_drop_depth: Option<usize>,
     /// Bumped whenever the caret or the selection changes; the widget
     /// restarts the caret blink on a change.
     pub epoch: u64,
@@ -332,7 +332,6 @@ impl Inner {
             origin: None,
             highlights: HashMap::new(),
             folded_rows: HashSet::new(),
-            pending_drop_depth: None,
             epoch: 0,
         };
         inner.rows = rows.into_iter().map(Self::row).collect();
@@ -1455,9 +1454,12 @@ impl Inner {
                 follow = false;
                 Some(Request::OpenBlockMenu(key))
             }
-            Action::DropUnit { source, before } => {
+            Action::DropUnit {
+                source,
+                before,
+                depth,
+            } => {
                 follow = false;
-                let depth = self.pending_drop_depth.take();
                 Some(Request::Edit {
                     edit: Edit::MoveUnitTo {
                         source,
@@ -2117,10 +2119,6 @@ impl View {
     /// Drop slot geometry at widget-local `local`.
     pub fn drop_slot_at(&self, local: Point) -> DropSlot {
         self.0.borrow().drop_slot_at(local)
-    }
-
-    pub(crate) fn set_pending_drop_depth(&self, depth: Option<usize>) {
-        self.0.borrow_mut().pending_drop_depth = depth;
     }
 
     /// Sets which visible heading rows are currently folded.
