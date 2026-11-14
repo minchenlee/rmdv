@@ -1582,8 +1582,18 @@ impl App {
                 }
                 Task::none()
             }
-            Some(Request::Copy(_)) => {
-                self.rich.copied_fragment = rd.doc.copy_fragment();
+            Some(Request::Copy(target)) => {
+                self.rich.copied_fragment = match target {
+                    Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(key)),
+                    Target::Range { start, end } => {
+                        rd.doc.set_selection(Some(Selection {
+                            anchor: pos(start),
+                            head: pos(end),
+                        }));
+                        rd.doc.copy_fragment()
+                    }
+                    Target::Caret(_) => None,
+                };
                 Task::none()
             }
             Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
@@ -1679,7 +1689,17 @@ impl App {
 
     fn rich_edit(&mut self, edit: Edit, target: Target) -> Task<Message> {
         let cut_frag = if matches!(edit, Edit::Cut) {
-            self.rich.doc.as_ref().and_then(|rd| rd.doc.copy_fragment())
+            self.rich.doc.as_mut().and_then(|rd| match &target {
+                Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(*key)),
+                Target::Range { start, end } => {
+                    rd.doc.set_selection(Some(Selection {
+                        anchor: pos(*start),
+                        head: pos(*end),
+                    }));
+                    rd.doc.copy_fragment()
+                }
+                Target::Caret(_) => None,
+            })
         } else {
             None
         };
@@ -1690,27 +1710,79 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        let sync_target = |doc: &mut Document, target: &Target| {
+            let sel = match target {
+                Target::Caret(p) => Selection::caret(pos(*p)),
+                Target::Block(key) => Selection::caret(Pos {
+                    node: NodeId(*key),
+                    byte: 0,
+                }),
+                Target::Range { start, end } => Selection {
+                    anchor: pos(*start),
+                    head: pos(*end),
+                },
+            };
+            if doc.selection() != Some(sel) {
+                doc.set_selection(Some(sel));
+            }
+        };
+        let reveal_after_move = matches!(edit, Edit::MoveUnitUp | Edit::MoveUnitDown);
         let change = match (&edit, &target) {
             (Edit::Undo, _) => rd.doc.undo(),
             (Edit::Redo, _) => rd.doc.redo(),
+            (Edit::MoveUnitUp, _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.move_unit(-1)
+            }
+            (Edit::MoveUnitDown, _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.move_unit(1)
+            }
+            (Edit::MoveUnitTo { source, before }, _) => drop_target_for(&rd.doc, *before)
+                .and_then(|dt| rd.doc.move_unit_to(NodeId(*source), dt)),
+            (Edit::Convert(kind), _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.convert(to_doc_block_kind(*kind))
+            }
+            (Edit::InsertBlock(kind), _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.insert_block(to_doc_block_kind(*kind))
+            }
+            (Edit::DuplicateUnit, _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.duplicate_unit()
+            }
+            (Edit::DeleteUnit, _) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc.delete_unit()
+            }
             (Edit::Paste(s), Target::Caret(p)) => {
                 let caret = Some(Selection::caret(pos(*p)));
                 if rd.doc.selection() != caret {
                     rd.doc.set_selection(caret);
                 }
-                rd.doc.paste(s, copied).or_else(|| paste(rd, s))
+                rd.doc.paste(s, copied)
             }
             (Edit::Paste(s), Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
-                if opaque(start) || opaque(end) {
-                    range_with_embeds(rd, *start, *end, &edit)
+                let is_opaque = opaque(start) || opaque(end);
+                rd.doc.set_selection(Some(Selection {
+                    anchor: pos(*start),
+                    head: pos(*end),
+                }));
+                if is_opaque {
+                    rd.doc
+                        .paste(s, copied)
+                        .or_else(|| range_with_embeds(rd, *start, *end, &edit))
                 } else {
-                    rd.doc.set_selection(Some(Selection {
-                        anchor: pos(*start),
-                        head: pos(*end),
-                    }));
-                    rd.doc.paste(s, copied).or_else(|| paste(rd, s))
+                    rd.doc.paste(s, copied)
                 }
+            }
+            (Edit::Paste(s), Target::Block(key)) => {
+                sync_target(&mut rd.doc, &target);
+                rd.doc
+                    .paste(s, copied)
+                    .or_else(|| block_edit(rd, *key, &edit))
             }
             (_, Target::Block(key)) => block_edit(rd, *key, &edit),
             (_, Target::Range { start, end }) => {
@@ -1737,7 +1809,16 @@ impl App {
             rd.show_selection();
             return Task::none();
         };
-        self.rich_apply_change(change)
+        let task = self.rich_apply_change(change);
+        if reveal_after_move {
+            if let Some(rd) = self.rich.doc.as_ref() {
+                if let Some(sel) = rd.doc.selection() {
+                    reveal_row_in_view(&rd.view, sel.head.node.0);
+                }
+            }
+            return Task::batch([task, self.update_outline_spy(true)]);
+        }
+        task
     }
 
     /// Updates the rows and `ast` entries a change touched, and schedules
@@ -2124,6 +2205,45 @@ fn union(a: Change, b: Change) -> Change {
         range: a.range.start.min(b.range.start)..a.range.end.max(b.range.end),
         removed,
         inserted: b.inserted,
+    }
+}
+
+fn drop_target_for(doc: &Document, before: Option<RowKey>) -> Option<doc::DropTarget> {
+    if let Some(key) = before {
+        let node = doc.node(NodeId(key))?;
+        let path = if matches!(node.path().last(), Some(Container::Item { .. })) {
+            node.path()[..node.path().len() - 1].to_vec()
+        } else {
+            node.path().to_vec()
+        };
+        Some(doc::DropTarget {
+            node: NodeId(key),
+            before: true,
+            path,
+        })
+    } else {
+        let last = doc.nodes().last()?;
+        Some(doc::DropTarget {
+            node: last.id(),
+            before: false,
+            path: Vec::new(),
+        })
+    }
+}
+
+fn reveal_row_in_view(view: &edit::View, key: RowKey) {
+    let vh = view.viewport_height();
+    if vh <= 0.0 {
+        return;
+    }
+    if let Some((top, h)) = view.row_extent(key) {
+        let scroll = view.scroll();
+        let margin = 16.0_f32.min(vh * 0.25);
+        if top < scroll + margin {
+            view.scroll_to((top - margin).max(0.0));
+        } else if h <= vh && top + h > scroll + vh - margin {
+            view.scroll_to(top + h - vh + margin);
+        }
     }
 }
 

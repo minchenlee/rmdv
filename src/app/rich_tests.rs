@@ -2127,3 +2127,192 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
     }
     let _ = h.app.update(Message::ContextMenuClose);
 }
+
+#[test]
+fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
+    use crate::app::message::RichBlockOp;
+    use crate::edit::{BlockKind, Edit};
+
+    // 1. ⌥↑ / ⌥↓ movement, boundary no-op, 1× Undo, and offscreen scroll-into-view.
+    let mut lines = String::from("# One\n\nTwo\n\n- a\n- b\n\n");
+    for i in 0..40 {
+        lines.push_str(&format!("Filler {i}\n\n"));
+    }
+    lines.push_str("TailA\n\nTailB\n");
+    let mut h = H::new(&lines);
+    let k_one = row_with(&h.app, "One");
+    let k_a = row_with(&h.app, "a");
+    let k_tail_b = row_with(&h.app, "TailB");
+
+    // Place caret in `One` and move down past `Two`.
+    h.click_row(k_one, 4.0);
+    h.key(press(
+        Key::Named(key::Named::ArrowDown),
+        key::Code::ArrowDown,
+        Modifiers::ALT,
+        None,
+    ));
+    let md_after_down = rd(&h.app).doc.markdown();
+    assert!(
+        md_after_down.starts_with("Two\n\n# One\n"),
+        "⌥↓ must move # One below Two: {md_after_down:?}"
+    );
+    // 1× ⌘Z restores original order.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(
+        rd(&h.app).doc.markdown().starts_with("# One\n\nTwo\n"),
+        "1× ⌘Z must undo ⌥↓"
+    );
+
+    // List boundary no-op: first item `a` + ⌥↑ does nothing.
+    h.click_row(k_a, 4.0);
+    let before_boundary = rd(&h.app).doc.markdown();
+    h.key(press(
+        Key::Named(key::Named::ArrowUp),
+        key::Code::ArrowUp,
+        Modifiers::ALT,
+        None,
+    ));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        before_boundary,
+        "⌥↑ at start of list must be a no-op"
+    );
+
+    // Offscreen caret move via ⌥↑ reveals the caret row in viewport.
+    let vh = rd(&h.app).view.viewport_height();
+    let max_s = rd(&h.app).view.total_height();
+    assert!(
+        max_s > vh * 1.5,
+        "test doc must exceed viewport: total={max_s}, vh={vh}"
+    );
+    rd(&h.app).view.scroll_to_row(k_tail_b);
+    h.click_row(k_tail_b, 4.0);
+    // Scroll to top while caret stays at bottom row `TailB`, then ⌥↑.
+    rd(&h.app).view.scroll_to(0.0);
+    assert!(rd(&h.app).view.scroll() < 1.0);
+    h.key(press(
+        Key::Named(key::Named::ArrowUp),
+        key::Code::ArrowUp,
+        Modifiers::ALT,
+        None,
+    ));
+    let md_tail = rd(&h.app).doc.markdown();
+    assert!(
+        md_tail.ends_with("TailB\n\nTailA\n"),
+        "⌥↑ must move TailB above TailA: {:?}",
+        &md_tail[md_tail.len().saturating_sub(40)..]
+    );
+    let (top, h_row) = rd(&h.app).view.row_extent(k_tail_b).unwrap();
+    let scroll = rd(&h.app).view.scroll();
+    assert!(
+        top >= scroll && top + h_row <= scroll + vh,
+        "caret row must scroll into view after ⌥↑: top={top}, h={h_row}, scroll={scroll}, vh={vh}"
+    );
+
+    // 2. Drag-handle MoveUnitTo (before row AND to end when before: None) + BlockOp.
+    let mut h = H::new("# Heading\n\nAlpha\n\n- item1\n- item2\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_heading = row_with(&h.app, "Heading");
+    let k_item2 = row_with(&h.app, "item2");
+
+    // Drag Alpha into list before item2 via Action::DropUnit -> MoveUnitTo.
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_alpha,
+        before: Some(k_item2),
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "# Heading\n\n- item1\n- Alpha\n- item2\n"
+    );
+
+    // Drag Heading to the very end (before: None).
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_heading,
+        before: None,
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\n# Heading\n"
+    );
+
+    // BlockOp::Convert Heading -> Paragraph, Duplicate, Delete.
+    let k_heading = row_with(&h.app, "Heading");
+    let _ = h.app.update(Message::RichBlockOp(RichBlockOp::Convert(
+        k_heading,
+        BlockKind::Paragraph,
+    )));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n"
+    );
+    let _ = h
+        .app
+        .update(Message::RichBlockOp(RichBlockOp::Duplicate(k_heading)));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n\nHeading\n"
+    );
+    let _ = h
+        .app
+        .update(Message::RichBlockOp(RichBlockOp::Delete(k_heading)));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n"
+    );
+
+    // 3. Internal clipboard Copy/Cut/Paste vs external Markdown vs single-line literal.
+    let mut h = H::new("This is **bold** and *em*.\n\nTarget:");
+    select_in(&mut h, "bold", 8, 12);
+    let _ = h.app.update(Message::Rich(Action::Copy));
+    let k_target = row_with(&h.app, "Target:");
+    let target_len = rd(&h.app).view.row_text(k_target).len();
+    h.click_row(k_target, 200.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::Paste("bold".into()))));
+    assert!(
+        rd(&h.app).doc.markdown().contains("Target:**bold**"),
+        "internal copy+paste must preserve inline marks: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    assert_eq!(target_len, "Target:".len());
+
+    // Cut *em* and paste it after Target:**bold**.
+    select_in(&mut h, "em", 17, 19);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Cut)));
+    h.click_row(k_target, 200.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::Paste("em".into()))));
+    assert!(
+        rd(&h.app).doc.markdown().contains("Target:**bold**_em_")
+            || rd(&h.app).doc.markdown().contains("Target:**bold***em*"),
+        "internal cut+paste must preserve inline marks: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // External Markdown block paste vs single-line literal inline syntax.
+    let mut h = H::new("Start\n\nEnd\n");
+    let k_start = row_with(&h.app, "Start");
+    h.click_row(k_start, 200.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Paste(
+        "**literal**".into(),
+    ))));
+    let md_lit = rd(&h.app).doc.markdown();
+    assert!(
+        md_lit.contains(r"\*\*literal\*\*"),
+        "single-line inline markers from external clipboard must stay literal text, not become bold: {md_lit:?}"
+    );
+
+    let k_end = row_with(&h.app, "End");
+    h.click_row(k_end, 200.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Paste(
+        "\n\n## Pasted\n\n- one".into(),
+    ))));
+    let md_blk = rd(&h.app).doc.markdown();
+    assert!(
+        md_blk.contains("## Pasted") && md_blk.contains("- one"),
+        "external Markdown block paste must parse heading and list: {md_blk:?}"
+    );
+}
