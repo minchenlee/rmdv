@@ -2316,6 +2316,7 @@ impl App {
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
             Message::WindowUnfocused(id) => {
                 self.context_menu = None;
+                self.rich_dismiss_popups();
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;

@@ -14,7 +14,7 @@
 //! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
 
 use super::*;
-use crate::app::message::RichBlockOp;
+use crate::app::message::{RichBlockOp, RichSelectionOp};
 use crate::doc::{
     self, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos, Role,
     Selection,
@@ -29,6 +29,8 @@ use std::time::Duration;
 
 /// Debounce of the derived views after the last edit (spec 4.3).
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
+/// Debounce before showing the selection toolbar after keyboard selection.
+const SEL_TOOLBAR_DELAY: Duration = Duration::from_millis(300);
 /// Space below the top line the scroll spy looks at (as the reader's).
 const SPY_SLACK: f32 = 8.0;
 
@@ -68,6 +70,17 @@ pub(crate) struct Rich {
     pending_menu: Option<RichPendingMenu>,
     /// Floating `/` block-insert menu state when open in editing mode.
     slash: Option<SlashMenu>,
+    /// Floating selection toolbar state when open above a non-empty selection.
+    sel_bar: Option<SelectionToolbar>,
+    /// Generation counter for the 300 ms keyboard-selection debounce timer.
+    sel_bar_gen: u64,
+}
+
+#[derive(Clone, Debug)]
+struct SelectionToolbar {
+    anchor: iced::Rectangle,
+    inline_enabled: bool,
+    turn_into_open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +121,8 @@ impl Default for Rich {
             pending_markdown: None,
             pending_menu: None,
             slash: None,
+            sel_bar: None,
+            sel_bar_gen: 0,
         }
     }
 }
@@ -858,7 +873,7 @@ impl App {
                 && !self.is_data_doc
         }) else {
             self.rich.doc = None;
-            self.rich.slash = None;
+            self.rich_dismiss_popups();
             return;
         };
         let style = self.rich_style();
@@ -872,12 +887,12 @@ impl App {
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
-                self.rich.slash = None;
+                self.rich_dismiss_popups();
             } else {
                 fresh_rows = false;
             }
         } else {
-            self.rich.slash = None;
+            self.rich_dismiss_popups();
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
                 .with_column(self.reading_max_width(), self.rich_column());
@@ -1021,6 +1036,8 @@ impl App {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
         } else if let Some(slash) = &self.rich.slash {
             surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
+        } else if let Some(sel_bar) = &self.rich.sel_bar {
+            surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -1138,11 +1155,125 @@ impl App {
                 }
                 Some(Task::none())
             }
+            Message::RichSelectionToolbarShow(gen) => {
+                if *gen == self.rich.sel_bar_gen {
+                    self.rich_open_sel_toolbar_now();
+                }
+                Some(Task::none())
+            }
+            Message::RichSelectionOp(op) => Some(self.rich_selection_op(*op)),
             _ => None,
         }
     }
 
+    pub(super) fn rich_dismiss_popups(&mut self) {
+        self.rich.slash = None;
+        self.rich.sel_bar = None;
+        self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+    }
+
+    fn rich_open_sel_toolbar_now(&mut self) {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            self.rich.sel_bar = None;
+            return;
+        };
+        if rd.link.is_some()
+            || self.rich.slash.is_some()
+            || self.context_menu.is_some()
+            || self.overlay != Overlay::None
+            || !rd.view.editing()
+        {
+            self.rich.sel_bar = None;
+            return;
+        }
+        let has_range = matches!(rd.view.target(), Some(Target::Range { .. }))
+            && rd.view.selection_text().is_some_and(|s| !s.is_empty());
+        if !has_range {
+            self.rich.sel_bar = None;
+            return;
+        }
+        let Some(anchor) = rd.view.selection_rect() else {
+            self.rich.sel_bar = None;
+            return;
+        };
+        self.rich.sel_bar = Some(SelectionToolbar {
+            anchor,
+            inline_enabled: !rd.view.selection_crosses_embed(),
+            turn_into_open: false,
+        });
+    }
+
+    fn rich_selection_op(&mut self, op: RichSelectionOp) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            self.rich.sel_bar = None;
+            return Task::none();
+        };
+        let inline_allowed = !rd.view.selection_crosses_embed();
+        let Some(target) = rd.view.target() else {
+            self.rich.sel_bar = None;
+            return Task::none();
+        };
+        match op {
+            RichSelectionOp::Bold => {
+                if !inline_allowed {
+                    return Task::none();
+                }
+                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Bold), target);
+                self.rich_open_sel_toolbar_now();
+                t
+            }
+            RichSelectionOp::Italic => {
+                if !inline_allowed {
+                    return Task::none();
+                }
+                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Italic), target);
+                self.rich_open_sel_toolbar_now();
+                t
+            }
+            RichSelectionOp::Strike => {
+                if !inline_allowed {
+                    return Task::none();
+                }
+                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Strike), target);
+                self.rich_open_sel_toolbar_now();
+                t
+            }
+            RichSelectionOp::Code => {
+                if !inline_allowed {
+                    return Task::none();
+                }
+                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Code), target);
+                self.rich_open_sel_toolbar_now();
+                t
+            }
+            RichSelectionOp::Link => {
+                if !inline_allowed {
+                    return Task::none();
+                }
+                self.rich.sel_bar = None;
+                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+                let url = rd.view.apply(Action::EditLink).and_then(|req| match req {
+                    Request::EditLink { url, .. } => url,
+                    _ => None,
+                });
+                self.rich_open_link(target, url)
+            }
+            RichSelectionOp::ToggleTurnInto => {
+                if let Some(sb) = self.rich.sel_bar.as_mut() {
+                    sb.turn_into_open = !sb.turn_into_open;
+                }
+                Task::none()
+            }
+            RichSelectionOp::TurnInto(kind) => {
+                self.rich.sel_bar = None;
+                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+                self.rich_edit(Edit::Convert(kind), target)
+            }
+        }
+    }
+
     pub(super) fn rich_capture_palette_markdown(&mut self) {
+        self.rich_dismiss_popups();
         if !self.rich.enabled {
             self.rich.pending_markdown = None;
             return;
@@ -1189,7 +1320,7 @@ impl App {
     }
 
     fn rich_open_block_menu(&mut self, key: RowKey) -> Task<Message> {
-        self.rich.slash = None;
+        self.rich_dismiss_popups();
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
@@ -1239,7 +1370,7 @@ impl App {
     }
 
     fn rich_open_context_menu(&mut self, row_key: Option<RowKey>) -> Task<Message> {
-        self.rich.slash = None;
+        self.rich_dismiss_popups();
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
@@ -1530,6 +1661,26 @@ impl App {
                 _ => {}
             }
         }
+        let kbd_selecting = matches!(
+            action,
+            Action::Move { select: true, .. } | Action::SelectAll
+        );
+        if kbd_selecting
+            || matches!(
+                action,
+                Action::Escape
+                    | Action::Edit(_)
+                    | Action::Move { select: false, .. }
+                    | Action::Press { .. }
+                    | Action::RightPress { .. }
+                    | Action::OpenBlockMenu { .. }
+                    | Action::Scroll(_)
+                    | Action::ScrollTo(_)
+            )
+        {
+            self.rich.sel_bar = None;
+            self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+        }
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
@@ -1697,13 +1848,42 @@ impl App {
             }
             Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
             Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
-            Some(Request::Release) => Task::none(),
+            Some(Request::Release) => {
+                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+                self.rich_open_sel_toolbar_now();
+                Task::none()
+            }
         };
         self.rich_sync_slash_after_action(trigger_slash_row);
-        if scrolls {
-            Task::batch([task, self.update_outline_spy(false)])
+        let sel_timer = if kbd_selecting {
+            let has_range = self.rich.doc.as_ref().is_some_and(|rd| {
+                matches!(rd.view.target(), Some(Target::Range { .. }))
+                    && rd.view.selection_text().is_some_and(|s| !s.is_empty())
+            });
+            if has_range {
+                let gen = self.rich.sel_bar_gen;
+                Some(Task::perform(
+                    async { tokio::time::sleep(SEL_TOOLBAR_DELAY).await },
+                    move |_| Message::RichSelectionToolbarShow(gen),
+                ))
+            } else {
+                None
+            }
         } else {
-            task
+            None
+        };
+        let mut tasks = Vec::new();
+        tasks.push(task);
+        if scrolls {
+            tasks.push(self.update_outline_spy(false));
+        }
+        if let Some(t) = sel_timer {
+            tasks.push(t);
+        }
+        if tasks.len() == 1 {
+            tasks.pop().unwrap()
+        } else {
+            Task::batch(tasks)
         }
     }
 
@@ -1758,7 +1938,7 @@ impl App {
     /// ⌘K: opens the link field below the caret. The caret leaves while the
     /// field has the keys and comes back when it closes.
     fn rich_open_link(&mut self, target: Target, url: Option<Arc<str>>) -> Task<Message> {
-        self.rich.slash = None;
+        self.rich_dismiss_popups();
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
@@ -2752,6 +2932,145 @@ impl App {
             .as_ref()
             .map(|sm| (sm.filtered(), sm.selected))
     }
+
+    /// Open floating selection toolbar `(anchor, inline_enabled, turn_into_open)`.
+    pub(super) fn rich_selection_toolbar(&self) -> Option<(iced::Rectangle, bool, bool)> {
+        self.rich
+            .sel_bar
+            .as_ref()
+            .map(|sb| (sb.anchor, sb.inline_enabled, sb.turn_into_open))
+    }
+
+    pub(super) fn rich_sel_bar_gen(&self) -> u64 {
+        self.rich.sel_bar_gen
+    }
+}
+
+/// Floating selection toolbar dimensions.
+const SEL_TOOLBAR_W: f32 = 276.0;
+const SEL_TOOLBAR_H: f32 = 34.0;
+const SEL_TURN_INTO_W: f32 = 168.0;
+
+fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
+    let anchor = sb.anchor;
+    let inline_enabled = sb.inline_enabled;
+    let turn_into_open = sb.turn_into_open;
+    iced::widget::responsive(move |window| {
+        let mut row = iced::widget::row![]
+            .spacing(4)
+            .align_y(iced::Alignment::Center);
+        for (label, op) in [
+            ("B", RichSelectionOp::Bold),
+            ("I", RichSelectionOp::Italic),
+            ("S", RichSelectionOp::Strike),
+            ("</>", RichSelectionOp::Code),
+            ("Link", RichSelectionOp::Link),
+        ] {
+            let fg = if inline_enabled { pal.fg } else { pal.subtle };
+            let chip = container(text(label).size(12).color(fg))
+                .padding(Padding::from([4, 7]))
+                .style(move |_| container::Style {
+                    border: iced::Border {
+                        radius: crate::theme::radius::SM.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            let cell: Element<'_, Message> = if inline_enabled {
+                iced::widget::mouse_area(chip)
+                    .on_press(Message::RichSelectionOp(op))
+                    .into()
+            } else {
+                chip.into()
+            };
+            row = row.push(cell);
+        }
+        let divider = container(iced::widget::Space::new().width(1).height(16)).style(move |_| {
+            container::Style {
+                background: Some(pal.border().into()),
+                ..Default::default()
+            }
+        });
+        let turn_btn = iced::widget::mouse_area(
+            container(text("Turn into ▾").size(12).color(pal.fg))
+                .padding(Padding::from([4, 8]))
+                .style(move |_| container::Style {
+                    background: turn_into_open.then_some(pal.hover().into()),
+                    border: iced::Border {
+                        radius: crate::theme::radius::SM.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+        row = row.push(divider).push(turn_btn);
+        let bar = container(row)
+            .padding(Padding::from([3, 6]))
+            .style(move |_| container::Style {
+                background: Some(pal.bg.into()),
+                border: iced::Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: crate::theme::radius::MD.into(),
+                },
+                shadow: crate::theme::shadow::MENU,
+                ..Default::default()
+            });
+        let left = anchor
+            .x
+            .clamp(8.0, (window.width - SEL_TOOLBAR_W - 8.0).max(8.0));
+        let above = anchor.y - SEL_TOOLBAR_H - 6.0;
+        let top = if above >= 8.0 {
+            above
+        } else {
+            (anchor.y + anchor.height + 6.0)
+                .clamp(8.0, (window.height - SEL_TOOLBAR_H - 8.0).max(8.0))
+        };
+        let main_pin = iced::widget::pin(iced::widget::opaque(bar)).x(left).y(top);
+        if turn_into_open {
+            let mut drop_col = iced::widget::column![].spacing(2);
+            for &kind in &edit::BlockKind::CONVERTIBLE {
+                let item = container(text(kind.label()).size(13).color(pal.fg))
+                    .padding(Padding::from([4, 8]))
+                    .width(Length::Fill);
+                drop_col = drop_col.push(
+                    iced::widget::mouse_area(item)
+                        .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind))),
+                );
+            }
+            let drop_card = container(drop_col)
+                .padding(4)
+                .width(Length::Fixed(SEL_TURN_INTO_W))
+                .style(move |_| container::Style {
+                    background: Some(pal.bg.into()),
+                    border: iced::Border {
+                        color: pal.border(),
+                        width: 1.0,
+                        radius: crate::theme::radius::MD.into(),
+                    },
+                    shadow: crate::theme::shadow::MENU,
+                    ..Default::default()
+                });
+            let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32) * 26.0 + 10.0;
+            let drop_x = (left + SEL_TOOLBAR_W - SEL_TURN_INTO_W)
+                .clamp(8.0, (window.width - SEL_TURN_INTO_W - 8.0).max(8.0));
+            let drop_below = top + SEL_TOOLBAR_H + 4.0;
+            let drop_y =
+                if drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0 {
+                    top - drop_est_h - 4.0
+                } else {
+                    drop_below.clamp(8.0, (window.height - drop_est_h - 8.0).max(8.0))
+                };
+            let drop_pin = iced::widget::pin(iced::widget::opaque(drop_card))
+                .x(drop_x)
+                .y(drop_y);
+            iced::widget::stack![main_pin, drop_pin].into()
+        } else {
+            main_pin.into()
+        }
+    })
+    .into()
 }
 
 /// Width of the `/` block-insert menu.

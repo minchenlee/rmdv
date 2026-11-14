@@ -2467,3 +2467,183 @@ fn rich_block_ops_app_slash_menu() {
         rd(&h.app).doc.markdown()
     );
 }
+
+#[test]
+fn rich_block_ops_app_selection_toolbar() {
+    use crate::app::message::RichSelectionOp;
+    use crate::edit::BlockKind;
+
+    // 1. Mouse drag-release opens toolbar immediately above selection.
+    let mut h = H::new("hello world\n");
+    let k_row = row_with(&h.app, "hello");
+    let r = h.row_rect(k_row);
+    let p_start = Point::new(r.x + 2.0, r.y + r.height * 0.5);
+    let p_end = Point::new(r.x + 120.0, r.y + r.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (_anchor, inline_enabled, turn_into_open) = h
+        .app
+        .rich_selection_toolbar()
+        .expect("mouse drag-release must open selection toolbar immediately");
+    assert!(inline_enabled);
+    assert!(!turn_into_open);
+
+    // Build view with toolbar open + Turn into dropdown open.
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+    assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
+    let _ = h.raw(Point::ORIGIN, vec![]);
+
+    // Clicking B / I / S / </> toggles inline marks.
+    select_in(&mut h, "world", 6, 11);
+    let g_after_select = h.app.rich_sel_bar_gen();
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(g_after_select));
+    assert!(h.app.rich_selection_toolbar().is_some());
+
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Bold));
+    assert!(
+        rd(&h.app).doc.markdown().contains("**world**"),
+        "Bold button must wrap selection in **: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Italic));
+    assert!(
+        rd(&h.app).doc.markdown().contains("***world***")
+            || rd(&h.app).doc.markdown().contains("**_world_**")
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Strike));
+    assert!(rd(&h.app).doc.markdown().contains("~~"));
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Code));
+    assert!(rd(&h.app).doc.markdown().contains('`'));
+
+    // Link button hides toolbar and opens ⌘K link field.
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Link));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h.app.update(Message::RichLinkCancel);
+
+    // Re-open toolbar via 300ms debounce and use TurnInto(Heading(2)).
+    let g = h.app.rich_sel_bar_gen();
+    let _ = h.app.update(Message::RichSelectionToolbarShow(g));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::TurnInto(
+            BlockKind::Heading(2),
+        )));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    assert!(rd(&h.app).doc.markdown().starts_with("## "));
+
+    // 2. Keyboard selection (Shift+Arrow / ⌘A): does not open synchronously, respects generation.
+    let mut h = H::new("alpha beta\n");
+    let k_row = row_with(&h.app, "alpha");
+    h.click_row(k_row, 2.0);
+    assert!(h.app.rich_selection_toolbar().is_none());
+    h.key(cmd("a", key::Code::KeyA));
+    assert!(
+        h.app.rich_selection_toolbar().is_none(),
+        "keyboard selection must wait for 300ms debounce"
+    );
+    let g_cur = h.app.rich_sel_bar_gen();
+    // Stale generation ignored.
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(g_cur.wrapping_sub(1)));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    // Current generation opens toolbar.
+    let _ = h.app.update(Message::RichSelectionToolbarShow(g_cur));
+    assert!(h.app.rich_selection_toolbar().is_some());
+
+    // Hides on WindowUnfocused.
+    let _ = h
+        .app
+        .update(Message::WindowUnfocused(iced::window::Id::unique()));
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // Re-show, then hide on Esc.
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // Selection collapse hides toolbar; typing hides toolbar.
+    h.click_row(k_row, 2.0);
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.type_text("z");
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.click_row(k_row, 4.0);
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // 3. Cross-embed selection disables inline buttons while keeping Turn into enabled.
+    let mut h = H::new("before\n\n```rs\ncode\n```\n\nafter\n");
+    let k_before = row_with(&h.app, "before");
+    h.click_row(k_before, 2.0);
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    let (_rect, inline_enabled, _) = h
+        .app
+        .rich_selection_toolbar()
+        .expect("cross-embed selection still opens toolbar");
+    assert!(
+        !inline_enabled,
+        "inline format buttons must be disabled when selection crosses an embed"
+    );
+    let md_before_bold = rd(&h.app).doc.markdown();
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Bold));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        md_before_bold,
+        "Bold must be ignored when inline buttons are disabled"
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::TurnInto(
+            BlockKind::Quote,
+        )));
+    assert!(
+        rd(&h.app).doc.markdown().contains('>'),
+        "Turn into must remain enabled across embeds: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+}
