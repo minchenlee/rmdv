@@ -9,7 +9,7 @@
 //! owner to turn into a transaction, after which the owner calls
 //! [`View::splice`] and [`View::set_caret`].
 
-use super::rows::{BlockKind, Level, RowContent, RowKey, RowSpec, TextRole};
+use super::rows::{BlockKind, Lead, Level, RowContent, RowKey, RowSpec, TextRole};
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
@@ -65,6 +65,22 @@ pub enum Mark {
     Strike,
 }
 
+/// Drop target geometry computed from widget-local cursor coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropSlot {
+    pub before: Option<RowKey>,
+    pub line_x: f32,
+    pub line_y: f32,
+    pub depth: Option<usize>,
+}
+
+fn same_level_kind(a: &Level, b: &Level) -> bool {
+    matches!(
+        (a, b),
+        (Level::Quote, Level::Quote) | (Level::Item { .. }, Level::Item { .. })
+    )
+}
+
 /// An edit the owner turns into a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
@@ -99,10 +115,12 @@ pub enum Edit {
     DuplicateUnit,
     /// Delete the current unit.
     DeleteUnit,
-    /// Move `source` before `before` (or to the end when `None`).
+    /// Move `source` before `before` (or to the end when `None`), targeting
+    /// `depth` container levels when specified by cursor-x drag placement.
     MoveUnitTo {
         source: RowKey,
         before: Option<RowKey>,
+        depth: Option<usize>,
     },
 }
 
@@ -270,6 +288,8 @@ pub(crate) struct Inner {
     highlights: HashMap<RowKey, Vec<(Range<usize>, bool)>>,
     /// Visible heading rows currently folded (to paint their chevron in rest state).
     pub folded_rows: HashSet<RowKey>,
+    /// Container depth chosen by cursor x when `Surface` emits `Action::DropUnit`.
+    pending_drop_depth: Option<usize>,
     /// Bumped whenever the caret or the selection changes; the widget
     /// restarts the caret blink on a change.
     pub epoch: u64,
@@ -312,6 +332,7 @@ impl Inner {
             origin: None,
             highlights: HashMap::new(),
             folded_rows: HashSet::new(),
+            pending_drop_depth: None,
             epoch: 0,
         };
         inner.rows = rows.into_iter().map(Self::row).collect();
@@ -486,12 +507,18 @@ impl Inner {
         Some(self.rows[i].spec.key)
     }
 
-    /// Drop target (`before` row key, drop line y in widget coordinates) for `local_y`.
-    pub fn drop_slot_at(&self, local_y: f32) -> (Option<RowKey>, f32) {
+    /// Drop target geometry at widget-local `local`.
+    pub fn drop_slot_at(&self, local: Point) -> DropSlot {
         if self.rows.is_empty() {
-            return (None, self.padding.top - self.scroll);
+            return DropSlot {
+                before: None,
+                line_x: self.column_x,
+                line_y: self.padding.top - self.scroll,
+                depth: Some(0),
+            };
         }
-        let doc_y = local_y + self.scroll;
+        let doc_y = local.y + self.scroll;
+        let mut slot = None;
         for (i, row) in self.rows.iter().enumerate() {
             let mid = row.top + row.height * 0.5;
             if doc_y < mid {
@@ -501,11 +528,82 @@ impl Inner {
                     let prev = &self.rows[i - 1];
                     (prev.top + prev.height + row.top) * 0.5
                 };
-                return (Some(row.spec.key), line_y - self.scroll);
+                slot = Some((
+                    i.checked_sub(1),
+                    Some(i),
+                    Some(row.spec.key),
+                    line_y - self.scroll,
+                ));
+                break;
             }
         }
-        let last = self.rows.last().unwrap();
-        (None, last.top + last.height + 2.0 - self.scroll)
+        let (prev_idx, next_idx, before, line_y) = slot.unwrap_or_else(|| {
+            let last_idx = self.rows.len() - 1;
+            let last = &self.rows[last_idx];
+            (
+                Some(last_idx),
+                None,
+                None,
+                last.top + last.height + 2.0 - self.scroll,
+            )
+        });
+        let Some(pi) = prev_idx else {
+            return DropSlot {
+                before,
+                line_x: self.row_x(0),
+                line_y,
+                depth: None,
+            };
+        };
+        let prev = &self.rows[pi];
+        let max_depth = prev.spec.levels.len();
+        let min_depth = match next_idx.map(|ni| &self.rows[ni]) {
+            Some(next) if next.spec.lead != Lead::Block => {
+                let shared = prev
+                    .spec
+                    .levels
+                    .iter()
+                    .zip(&next.spec.levels)
+                    .take_while(|(a, b)| same_level_kind(a, b))
+                    .count();
+                shared.min(next.spec.levels.len())
+            }
+            _ => 0,
+        };
+        if min_depth < max_depth {
+            let mut x = self.column_x;
+            let mut chosen = min_depth;
+            for (d, level) in prev.spec.levels.iter().enumerate() {
+                let step = self.level_indent(pi, d);
+                if d >= min_depth {
+                    // For list items, the container owns its marker column as well
+                    // as its text; for blockquotes, text begins inside the rule pad.
+                    let threshold = match level {
+                        Level::Item { .. } => x,
+                        Level::Quote => x + step,
+                    };
+                    if local.x >= threshold {
+                        chosen = d + 1;
+                    } else {
+                        break;
+                    }
+                }
+                x += step;
+            }
+            let line_x = self.column_x + (0..chosen).map(|k| self.level_indent(pi, k)).sum::<f32>();
+            return DropSlot {
+                before,
+                line_x,
+                line_y,
+                depth: Some(chosen),
+            };
+        }
+        DropSlot {
+            before,
+            line_x: next_idx.map_or(self.column_x, |ni| self.row_x(ni)),
+            line_y,
+            depth: None,
+        }
     }
 
     fn selection_rect(&mut self, fs: &mut ct::FontSystem) -> Option<Rectangle> {
@@ -1359,8 +1457,13 @@ impl Inner {
             }
             Action::DropUnit { source, before } => {
                 follow = false;
+                let depth = self.pending_drop_depth.take();
                 Some(Request::Edit {
-                    edit: Edit::MoveUnitTo { source, before },
+                    edit: Edit::MoveUnitTo {
+                        source,
+                        before,
+                        depth,
+                    },
                     target: Target::Block(source),
                 })
             }
@@ -2011,9 +2114,13 @@ impl View {
         inner.chevron_rect(inner.find(key)?)
     }
 
-    /// Drop slot `(before, drop_line_y)` at widget-local `local_y`.
-    pub fn drop_slot_at(&self, local_y: f32) -> (Option<RowKey>, f32) {
-        self.0.borrow().drop_slot_at(local_y)
+    /// Drop slot geometry at widget-local `local`.
+    pub fn drop_slot_at(&self, local: Point) -> DropSlot {
+        self.0.borrow().drop_slot_at(local)
+    }
+
+    pub(crate) fn set_pending_drop_depth(&self, depth: Option<usize>) {
+        self.0.borrow_mut().pending_drop_depth = depth;
     }
 
     /// Sets which visible heading rows are currently folded.

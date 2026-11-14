@@ -2346,3 +2346,171 @@ fn rich_block_ops_edit_copy_release_and_right_press() {
         .iter()
         .any(|a| matches!(a, Action::RightPress { .. })));
 }
+
+#[test]
+fn rich_block_ops_edit_autoscroll_recomputes_drop_slot() {
+    let mut src = String::new();
+    for i in 0..50 {
+        src.push_str(&format!("Paragraph {i}\n\n"));
+    }
+    let mut h = Harness::new(&src);
+    let keys = h.m.view.keys();
+    let k0 = keys[0];
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+
+    let hr = h.m.view.row_handle_rect(k0).expect("row 0 handle rect");
+    let edge_pt = Point::new(h.m.view.column_x() + 10.0, SIZE.height - 10.0);
+    let initial_before = {
+        let mut acts = h.mouse(
+            hr.center(),
+            mouse::Event::CursorMoved {
+                position: hr.center(),
+            },
+        );
+        acts.extend(h.mouse(
+            hr.center(),
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        ));
+        acts.extend(h.mouse(edge_pt, mouse::Event::CursorMoved { position: edge_pt }));
+        let _ = acts;
+        // Target row before scroll: whichever row was around `edge_pt.y`.
+        let mut before_key = None;
+        for &k in &keys {
+            if let Some((top, height)) = h.m.view.row_extent(k) {
+                if edge_pt.y < top + height * 0.5 {
+                    before_key = Some(k);
+                    break;
+                }
+            }
+        }
+        before_key
+    };
+    let initial_before = initial_before.expect("initial slot must be before some visible row");
+
+    // RedrawRequested near bottom edge must request auto-scroll, then after applying
+    // Action::Scroll on View, the next RedrawRequested must recompute drop_slot_at.
+    let now = Instant::now();
+    let scroll_acts = h.send(
+        edge_pt,
+        vec![Event::Window(iced::window::Event::RedrawRequested(now))],
+    );
+    let mut scrolled = false;
+    for a in scroll_acts {
+        if let Action::Scroll(dy) = a {
+            let _ = h.m.view.apply(Action::Scroll(dy));
+            scrolled = true;
+        }
+    }
+    assert!(
+        scrolled,
+        "dragging near bottom edge must emit Action::Scroll"
+    );
+    let _ = h.send(
+        edge_pt,
+        vec![Event::Window(iced::window::Event::RedrawRequested(
+            now + Duration::from_millis(16),
+        ))],
+    );
+    let drop_acts = h.mouse(edge_pt, mouse::Event::ButtonReleased(mouse::Button::Left));
+    let dropped_before = drop_acts
+        .iter()
+        .find_map(|a| match a {
+            Action::DropUnit { before, .. } => *before,
+            _ => None,
+        })
+        .expect("drop after auto-scroll must emit DropUnit");
+    assert_ne!(
+        dropped_before, initial_before,
+        "DropUnit before must advance after auto-scroll: still {dropped_before}"
+    );
+}
+
+#[test]
+fn rich_block_ops_edit_window_unfocused_cancels_handle_drag() {
+    let mut h = Harness::new("Alpha\n\nBeta\n\nGamma\n");
+    let keys = h.m.view.keys();
+    let k0 = keys[0];
+    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+    let k2 = keys[2];
+
+    let hr = h.m.view.row_handle_rect(k0).expect("row 0 handle rect");
+    let (top2, _) = h.m.view.row_extent(k2).unwrap();
+    let drag_pt = Point::new(hr.center_x(), top2 + 2.0);
+    let _ = h.mouse(
+        hr.center(),
+        mouse::Event::CursorMoved {
+            position: hr.center(),
+        },
+    );
+    let _ = h.mouse(
+        hr.center(),
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    );
+    let _ = h.mouse(drag_pt, mouse::Event::CursorMoved { position: drag_pt });
+
+    // WindowUnfocused must abort active handle drag so subsequent release/clicks cannot DropUnit.
+    let mut after_acts = h.send(drag_pt, vec![Event::Window(iced::window::Event::Unfocused)]);
+    after_acts.extend(h.mouse(drag_pt, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    after_acts.extend(h.send(
+        Point::new(h.m.view.column_x() + 10.0, top2 + 4.0),
+        vec![
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    ));
+    assert!(
+        !after_acts
+            .iter()
+            .any(|a| matches!(a, Action::DropUnit { .. } | Action::OpenBlockMenu { .. })),
+        "WindowUnfocused must cancel handle drag without emitting DropUnit: {after_acts:?}"
+    );
+}
+
+#[test]
+fn rich_block_ops_edit_drop_depth_by_cursor_x() {
+    // 1. Between last item of a list and a following top-level paragraph.
+    let h = Harness::new("- a\n- b\n\nPara\n");
+    let keys = h.m.view.keys();
+    let k_b = keys[1];
+    let k_para = keys[2];
+    let col_x = h.m.view.column_x();
+    let (top_b, h_b) = h.m.view.row_extent(k_b).unwrap();
+    let (top_p, _) = h.m.view.row_extent(k_para).unwrap();
+    let mid_y = (top_b + h_b + top_p) * 0.5;
+
+    let in_text = h.m.view.drop_slot_at(Point::new(col_x + 48.0, mid_y));
+    assert_eq!(in_text.before, Some(k_para));
+    assert_eq!(in_text.depth, Some(1));
+    assert!(
+        in_text.line_x > col_x + 20.0,
+        "drop line in list depth must indent left edge: line_x={}, col_x={col_x}",
+        in_text.line_x
+    );
+
+    let on_marker = h.m.view.drop_slot_at(Point::new(col_x + 8.0, mid_y));
+    assert_eq!(on_marker.before, Some(k_para));
+    assert_eq!(on_marker.depth, Some(1));
+    assert!((on_marker.line_x - in_text.line_x).abs() < 0.1);
+
+    let in_gutter = h.m.view.drop_slot_at(Point::new(col_x - 12.0, mid_y));
+    assert_eq!(in_gutter.before, Some(k_para));
+    assert_eq!(in_gutter.depth, Some(0));
+    assert!((in_gutter.line_x - col_x).abs() < 0.1);
+
+    // 2. At EOF (`before: None`) below a list item.
+    let h_eof = Harness::new("- a\n- b\n");
+    let k_b_eof = h_eof.m.view.keys()[1];
+    let col_eof = h_eof.m.view.column_x();
+    let (top_be, h_be) = h_eof.m.view.row_extent(k_b_eof).unwrap();
+    let eof_y = top_be + h_be + 10.0;
+
+    let eof_in = h_eof.m.view.drop_slot_at(Point::new(col_eof + 48.0, eof_y));
+    assert_eq!(eof_in.before, None);
+    assert_eq!(eof_in.depth, Some(1));
+    assert!(eof_in.line_x > col_eof + 20.0);
+
+    let eof_out = h_eof.m.view.drop_slot_at(Point::new(col_eof - 12.0, eof_y));
+    assert_eq!(eof_out.before, None);
+    assert_eq!(eof_out.depth, Some(0));
+    assert!((eof_out.line_x - col_eof).abs() < 0.1);
+}

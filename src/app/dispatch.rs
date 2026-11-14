@@ -20,6 +20,7 @@ impl App {
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
             self.context_menu = None;
+            self.rich_clear_pending_menu();
         }
         // An inline rename ends with the file tree that shows it; a tree
         // shown again has the keys again.
@@ -2288,6 +2289,7 @@ impl App {
             Message::WindowResized(id, size) => {
                 self.window_size = Some(size);
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 // The preview viewport height can change without a scroll
                 // event (for example when a window is tiled). Re-window and
                 // remeasure its retained layout deterministically.
@@ -2316,6 +2318,7 @@ impl App {
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
             Message::WindowUnfocused(id) => {
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 self.rich_dismiss_popups();
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.

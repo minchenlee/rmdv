@@ -106,6 +106,42 @@ fn outputs(task: Task<Message>) -> Vec<Message> {
     out
 }
 
+fn clipboard_writes(task: Task<Message>) -> Vec<String> {
+    use iced::futures::task::{noop_waker, Context, Poll};
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio test runtime");
+    let _guard = runtime.enter();
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let mut out = Vec::new();
+    let mut pending = 0u8;
+    for _ in 0..64 {
+        match stream.poll_next_unpin(&mut cx) {
+            Poll::Ready(Some(iced_runtime::Action::Clipboard(
+                iced_runtime::clipboard::Action::Write { contents, .. },
+            ))) => {
+                pending = 0;
+                out.push(contents);
+            }
+            Poll::Ready(Some(_)) => pending = 0,
+            Poll::Pending => {
+                pending += 1;
+                if pending >= 2 {
+                    break;
+                }
+            }
+            Poll::Ready(None) => break,
+        }
+    }
+    out
+}
+
 fn rd(app: &App) -> &rich::RichDoc {
     app.rich.doc.as_ref().expect("a WYSIWYG document")
 }
@@ -2058,8 +2094,13 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
         "command palette must offer Copy as Markdown in rich mode"
     );
     let _ = h.app.update(Message::OpenCommandPalette);
-    let _ = h.app.update(Message::RichCopyAsMarkdown);
+    let palette_writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
     assert_eq!(h.app.overlay, Overlay::None);
+    assert_eq!(
+        palette_writes,
+        vec![String::from("# Title\n\nAlpha **bold** beta\n")],
+        "palette Copy as Markdown without selection must copy whole document markdown"
+    );
 
     // Block menu from gutter drag handle click.
     let k_title = row_with(&h.app, "Title");
@@ -2126,6 +2167,47 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
         );
     }
     let _ = h.app.update(Message::ContextMenuClose);
+
+    // Block menu "Copy as Markdown" writes exact block markdown to clipboard.
+    let block_writes = clipboard_writes(h.app.update(Message::RichBlockOp(
+        crate::app::message::RichBlockOp::CopyMarkdown(k_title),
+    )));
+    assert_eq!(
+        block_writes,
+        vec![String::from("# Title")],
+        "block menu Copy as Markdown must write exact block markdown"
+    );
+
+    // Editing context menu "Copy as Markdown" writes exact selection markdown.
+    select_in(&mut h, "bold", 6, 10);
+    let r = h.row_rect(k_alpha);
+    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
+        .unwrap();
+    let msgs = outputs(h.app.update(Message::ContextMenuChoose(ctx_idx)));
+    let mut ctx_writes = Vec::new();
+    for m in msgs {
+        ctx_writes.extend(clipboard_writes(h.app.update(m)));
+    }
+    assert_eq!(
+        ctx_writes,
+        vec![String::from("**bold**")],
+        "editing context menu Copy as Markdown must write selected markdown"
+    );
 }
 
 #[test]
@@ -2646,4 +2728,286 @@ fn rich_block_ops_app_selection_toolbar() {
         "Turn into must remain enabled across embeds: {:?}",
         rd(&h.app).doc.markdown()
     );
+}
+
+#[test]
+fn rich_block_ops_app_block_menu_targets_handle_row_not_selection() {
+    let mut h = H::new("Alpha\n\nBeta\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_beta = row_with(&h.app, "Beta");
+
+    // Select Alpha 0..5, then open Beta's handle menu and choose "Turn into" -> "Heading 1".
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let _ = h.app.update(Message::ContextMenuMove(1));
+    let _ = h.app.update(Message::ContextMenuSubOpen);
+    let h1_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .and_then(|m| m.submenu_entries())
+        .and_then(|items| {
+            items.iter().position(
+                |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Heading 1"),
+            )
+        })
+        .expect("Turn into submenu must contain Heading 1");
+    for msg in outputs(h.app.update(Message::ContextMenuSubChoose(h1_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Alpha\n\n# Beta\n",
+        "block menu Turn into must convert the handle row Beta, not selected Alpha"
+    );
+
+    // Keep Alpha selected and verify Duplicate, Copy as Markdown, and Delete also target Beta.
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let copy_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
+        .unwrap();
+    let mut block_md = Vec::new();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(copy_idx))) {
+        block_md.extend(clipboard_writes(h.app.update(msg)));
+    }
+    assert_eq!(block_md, vec![String::from("# Beta")]);
+
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let dup_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(
+            |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate"),
+        )
+        .unwrap();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(dup_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n# Beta\n\n# Beta\n");
+
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let del_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete"))
+        .unwrap();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(del_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n# Beta\n");
+    let _ = k_alpha;
+}
+
+#[test]
+fn rich_block_ops_app_drop_between_container_and_outside_uses_x() {
+    // 1. Between last list item `b` and outside paragraph `Para`.
+    let mut h = H::new("- a\n- b\n\nPara\n");
+    let k_a = row_with(&h.app, "a");
+    let k_b = row_with(&h.app, "b");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_a, 4.0);
+
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    let (top_b, h_b) = rd(&h.app).view.row_extent(k_b).unwrap();
+    let (top_p, _) = rd(&h.app).view.row_extent(k_para).unwrap();
+    let slot_y = h.origin.y + (top_b + h_b + top_p) * 0.5;
+    let b_rect = h.row_rect(k_b);
+    let on_item_text = Point::new(b_rect.x + 10.0, slot_y);
+    let in_gutter = Point::new(h.origin.x + hr_a.x, slot_y);
+
+    // Drag with x over item text -> stays inside list after `b`.
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        on_item_text,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: on_item_text,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n- a\n\nPara\n",
+        "dropping between list end and outside paragraph with x on item text must stay in list"
+    );
+
+    // Undo and drag with x at gutter left edge -> leaves list.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "- a\n- b\n\nPara\n");
+    let k_a = row_with(&h.app, "a");
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        in_gutter,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: in_gutter,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n\na\n\nPara\n",
+        "dropping between list end and outside paragraph with x in gutter must leave list"
+    );
+
+    // 2. End of document (`before: None`) follows the same cursor-x rule.
+    let mut h = H::new("- a\n- b\n");
+    let k_a = row_with(&h.app, "a");
+    let k_b = row_with(&h.app, "b");
+    h.click_row(k_a, 4.0);
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    let (top_b, h_b) = rd(&h.app).view.row_extent(k_b).unwrap();
+    let eof_y = h.origin.y + top_b + h_b + 8.0;
+    let b_rect = h.row_rect(k_b);
+    let eof_text = Point::new(b_rect.x + 10.0, eof_y);
+    let eof_gutter = Point::new(h.origin.x + hr_a.x, eof_y);
+
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        eof_text,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: eof_text }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n- a\n",
+        "dropping at EOF after list item with x on text must stay in list"
+    );
+
+    h.key(cmd("z", key::Code::KeyZ));
+    let k_a = row_with(&h.app, "a");
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        eof_gutter,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: eof_gutter,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n\na\n",
+        "dropping at EOF after list item with x in gutter must leave list"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_closing_context_menu_clears_pending_menu() {
+    let mut h = H::new("Alpha **first**\n\nBeta **second**\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 4.0);
+
+    // Right-click row A, then close the menu with ContextMenuClose (Esc / click outside).
+    let r_a = h.row_rect(k_alpha);
+    let right_pt = Point::new(r_a.x + 10.0, r_a.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    assert!(h.app.context_menu.is_some());
+    let _ = h.app.update(Message::ContextMenuClose);
+    assert!(h.app.context_menu.is_none());
+
+    // Select `second` in row B, open Command Palette, and invoke Copy as Markdown.
+    select_in(&mut h, "second", 5, 11);
+    let _ = h.app.update(Message::OpenCommandPalette);
+    let writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
+    assert_eq!(
+        writes,
+        vec![String::from("**second**")],
+        "stale pending_menu from closed row-A menu must not override row-B selection"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_fullwidth_slash_menu() {
+    let mut h = H::new("Alpha\n");
+    // Place caret in an empty paragraph block (append an empty paragraph via Enter at end of Alpha).
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+
+    // Simulate Zhuyin/IME committing fullwidth `／`.
+    h.key(Event::InputMethod(
+        iced::advanced::input_method::Event::Commit("／".into()),
+    ));
+    assert!(
+        h.app.rich_slash_items().is_some(),
+        "fullwidth `／` on empty line must open slash menu"
+    );
+
+    // Filter with `h2` and apply Heading 2.
+    h.type_text("h2");
+    assert_eq!(
+        h.app.rich_slash_items(),
+        Some((vec![crate::edit::BlockKind::Heading(2)], 0))
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n##\n");
 }

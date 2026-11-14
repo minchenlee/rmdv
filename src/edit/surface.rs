@@ -82,7 +82,9 @@ struct HandleDrag {
     start: Point,
     moved: bool,
     before: Option<RowKey>,
+    line_x: f32,
     line_y: f32,
+    depth: Option<usize>,
 }
 
 pub(crate) struct State {
@@ -322,7 +324,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         start: lp,
                         moved: false,
                         before: None,
+                        line_x: self.view.column_x(),
                         line_y: lp.y,
+                        depth: None,
                     });
                     shell.capture_event();
                     return;
@@ -441,22 +445,25 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     }
                 }
                 let lp = local(*position);
-                state.cursor_pos = bounds.contains(*position).then_some(lp);
+                state.cursor_pos =
+                    (bounds.contains(*position) || state.handle_drag.is_some()).then_some(lp);
                 if let Some(grab) = state.bar_grab {
                     if let Some(t) = thumb(self.view, bounds) {
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
                 } else if state.handle_drag.is_some() {
-                    let (before, line_y) = self.view.drop_slot_at(lp.y);
+                    let slot = self.view.drop_slot_at(lp);
                     let drag = state.handle_drag.as_mut().unwrap();
                     let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
                     if dist >= DRAG_THRESHOLD {
                         drag.moved = true;
                     }
                     if drag.moved {
-                        drag.before = before;
-                        drag.line_y = line_y;
+                        drag.before = slot.before;
+                        drag.line_x = slot.line_x;
+                        drag.line_y = slot.line_y;
+                        drag.depth = slot.depth;
                         shell.request_redraw();
                     }
                 } else if state.dragging {
@@ -487,14 +494,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 state.bar_grab = None;
                 if let Some(drag) = state.handle_drag.take() {
                     if drag.moved {
+                        let (before, depth) = state
+                            .cursor_pos
+                            .map(|lp| self.view.drop_slot_at(lp))
+                            .map_or((drag.before, drag.depth), |s| (s.before, s.depth));
+                        self.view.set_pending_drop_depth(depth);
                         publish(
                             shell,
                             Action::DropUnit {
                                 source: drag.source,
-                                before: drag.before,
+                                before,
                             },
                         );
                     } else {
+                        self.view.set_pending_drop_depth(None);
                         publish(
                             shell,
                             Action::OpenBlockMenu {
@@ -588,9 +601,32 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 shell.request_redraw();
                 shell.capture_event();
             }
+            Event::Window(iced::window::Event::Unfocused) => {
+                if state.handle_drag.take().is_some() {
+                    self.view.set_pending_drop_depth(None);
+                    shell.request_redraw();
+                }
+                state.dragging = false;
+                state.bar_grab = None;
+                state.preedit = None;
+            }
             Event::Window(iced::window::Event::RedrawRequested(now)) => {
                 if state.handle_drag.as_ref().is_some_and(|d| d.moved) {
                     if let Some(lp) = state.cursor_pos {
+                        let slot = self.view.drop_slot_at(lp);
+                        if let Some(drag) = state.handle_drag.as_mut() {
+                            if drag.before != slot.before
+                                || (drag.line_x - slot.line_x).abs() > 0.01
+                                || (drag.line_y - slot.line_y).abs() > 0.01
+                                || drag.depth != slot.depth
+                            {
+                                drag.before = slot.before;
+                                drag.line_x = slot.line_x;
+                                drag.line_y = slot.line_y;
+                                drag.depth = slot.depth;
+                                shell.request_redraw();
+                            }
+                        }
                         let max_scroll = self.view.0.borrow().max_scroll();
                         let cur_scroll = self.view.scroll();
                         if lp.y < AUTO_SCROLL_EDGE && cur_scroll > 0.0 {
@@ -918,9 +954,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     }
                 }
                 if let Some(drag) = state.handle_drag.as_ref().filter(|d| d.moved) {
+                    let right = inner.column_x + inner.column_w;
                     let line = Rectangle::new(
-                        Point::new(bounds.x + inner.column_x, bounds.y + drag.line_y - 1.0),
-                        Size::new(inner.column_w, 2.0),
+                        Point::new(bounds.x + drag.line_x, bounds.y + drag.line_y - 1.0),
+                        Size::new((right - drag.line_x).max(0.0), 2.0),
                     );
                     quad(renderer, line, 1.0, st.accent);
                 }

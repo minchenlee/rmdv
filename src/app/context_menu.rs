@@ -373,6 +373,7 @@ impl App {
                     // menu.
                     None => {
                         self.context_menu = None;
+                        self.rich_clear_pending_menu();
                         Task::none()
                     }
                 }
@@ -381,6 +382,7 @@ impl App {
             Message::ContextMenuSubChoose(index) => self.choose_submenu_item(*index),
             Message::ContextMenuClose => {
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 Task::none()
             }
             _ => return None,

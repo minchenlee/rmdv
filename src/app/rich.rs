@@ -1172,6 +1172,10 @@ impl App {
         self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
     }
 
+    pub(super) fn rich_clear_pending_menu(&mut self) {
+        self.rich.pending_menu = None;
+    }
+
     fn rich_open_sel_toolbar_now(&mut self) {
         let Some(rd) = self.rich.doc.as_ref() else {
             self.rich.sel_bar = None;
@@ -1274,11 +1278,18 @@ impl App {
 
     pub(super) fn rich_capture_palette_markdown(&mut self) {
         self.rich_dismiss_popups();
+        self.rich.pending_menu = None;
         if !self.rich.enabled {
             self.rich.pending_markdown = None;
             return;
         }
-        let md = self.rich.doc.as_ref().map(|rd| {
+        let md = self.rich.doc.as_mut().map(|rd| {
+            if matches!(
+                rd.view.target(),
+                Some(Target::Range { .. } | Target::Caret(_))
+            ) {
+                rd.take_selection();
+            }
             rd.doc
                 .copy_fragment()
                 .or_else(|| {
@@ -1336,7 +1347,7 @@ impl App {
         self.rich.pending_menu = Some(RichPendingMenu {
             fragment,
             plain: None,
-            target: rd.view.target(),
+            target: Some(Target::Block(key)),
             caret: Some(Pos {
                 node: NodeId(key),
                 byte: 0,
@@ -1371,9 +1382,15 @@ impl App {
 
     fn rich_open_context_menu(&mut self, row_key: Option<RowKey>) -> Task<Message> {
         self.rich_dismiss_popups();
-        let Some(rd) = self.rich.doc.as_ref() else {
+        let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        if matches!(
+            rd.view.target(),
+            Some(Target::Range { .. } | Target::Caret(_))
+        ) {
+            rd.take_selection();
+        }
         let plain = rd.view.selection_text().filter(|s| !s.is_empty());
         let target = rd.view.target();
         let fragment = rd.doc.copy_fragment().or_else(|| {
@@ -1417,6 +1434,7 @@ impl App {
         match op {
             RichBlockOp::CopyMarkdown(key) => {
                 let md = menu
+                    .filter(|m| m.target == Some(Target::Block(key)))
                     .and_then(|m| m.fragment)
                     .or_else(|| rd.doc.copy_unit_fragment(NodeId(key)))
                     .map(|f| f.to_markdown())
@@ -1429,23 +1447,10 @@ impl App {
                 iced::clipboard::write(md)
             }
             RichBlockOp::Convert(key, kind) => {
-                let sel = menu
-                    .as_ref()
-                    .and_then(|m| m.target.as_ref())
-                    .and_then(|t| match t {
-                        Target::Range { start, end } => Some(Selection {
-                            anchor: pos(*start),
-                            head: pos(*end),
-                        }),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        Selection::caret(Pos {
-                            node: NodeId(key),
-                            byte: 0,
-                        })
-                    });
-                rd.doc.set_selection(Some(sel));
+                rd.doc.set_selection(Some(Selection::caret(Pos {
+                    node: NodeId(key),
+                    byte: 0,
+                })));
                 match rd.doc.convert(to_doc_block_kind(kind)) {
                     Some(change) => self.rich_apply_change(change),
                     None => {
@@ -1685,7 +1690,7 @@ impl App {
             return Task::none();
         };
         let trigger_slash_row = if self.rich.slash.is_none()
-            && matches!(&action, Action::Edit(Edit::Insert(s)) if s == "/")
+            && matches!(&action, Action::Edit(Edit::Insert(s)) if s == "/" || s == "／")
         {
             rd.view.caret().and_then(|c| {
                 (c.byte == 0
@@ -1893,7 +1898,8 @@ impl App {
             return;
         };
         if let Some(row) = trigger_row {
-            if rd.view.caret().is_some_and(|c| c.key == row) && rd.view.row_text(row) == "/" {
+            let text = rd.view.row_text(row);
+            if rd.view.caret().is_some_and(|c| c.key == row) && (text == "/" || text == "／") {
                 self.rich.slash = Some(SlashMenu {
                     row,
                     query: String::new(),
@@ -1906,7 +1912,7 @@ impl App {
         if let Some(mut sm) = self.rich.slash.take() {
             if let Some(c) = rd.view.caret().filter(|c| c.key == sm.row) {
                 let text = rd.view.row_text(c.key);
-                if let Some(query) = text.strip_prefix('/') {
+                if let Some(query) = text.strip_prefix('/').or_else(|| text.strip_prefix('／')) {
                     sm.query = query.to_string();
                     let matches = sm.filtered();
                     if !matches.is_empty() {
@@ -2067,7 +2073,14 @@ impl App {
                 sync_target(&mut rd.doc, &target);
                 rd.doc.move_unit(1)
             }
-            (Edit::MoveUnitTo { source, before }, _) => drop_target_for(&rd.doc, *before)
+            (
+                Edit::MoveUnitTo {
+                    source,
+                    before,
+                    depth,
+                },
+                _,
+            ) => drop_target_for(&rd.doc, NodeId(*source), *before, *depth)
                 .and_then(|dt| rd.doc.move_unit_to(NodeId(*source), dt)),
             (Edit::Convert(kind), _) => {
                 sync_target(&mut rd.doc, &target);
@@ -2537,7 +2550,79 @@ fn union(a: Change, b: Change) -> Change {
     }
 }
 
-fn drop_target_for(doc: &Document, before: Option<RowKey>) -> Option<doc::DropTarget> {
+fn container_path_at_level_depth(path: &[Container], depth: usize) -> Vec<Container> {
+    if depth == 0 {
+        return Vec::new();
+    }
+    let mut seen = 0usize;
+    for (idx, c) in path.iter().enumerate() {
+        match c {
+            Container::Quote { .. } => {
+                seen += 1;
+                if seen == depth {
+                    return path[..=idx].to_vec();
+                }
+            }
+            Container::Item { .. } => {
+                seen += 1;
+                if seen == depth {
+                    return path[..idx].to_vec();
+                }
+            }
+            Container::List { .. } => {}
+        }
+    }
+    Vec::new()
+}
+
+fn drop_target_for(
+    doc: &Document,
+    source: NodeId,
+    before: Option<RowKey>,
+    depth: Option<usize>,
+) -> Option<doc::DropTarget> {
+    if let Some(d) = depth {
+        if d == 0 {
+            return match before {
+                Some(key) => Some(doc::DropTarget {
+                    node: NodeId(key),
+                    before: true,
+                    path: Vec::new(),
+                }),
+                None => doc.nodes().last().map(|last| doc::DropTarget {
+                    node: last.id(),
+                    before: false,
+                    path: Vec::new(),
+                }),
+            };
+        }
+        let prev = match before {
+            Some(key) => {
+                let next_idx = doc.index_of(NodeId(key))?;
+                next_idx.checked_sub(1).and_then(|i| doc.nodes().get(i))?
+            }
+            None => doc.nodes().last()?,
+        };
+        let path = container_path_at_level_depth(prev.path(), d);
+        if matches!(
+            doc.node(source).and_then(|s| s.path().last()),
+            Some(c @ Container::Item { .. }) if path.contains(c)
+        ) {
+            return None;
+        }
+        return match before {
+            Some(key) => Some(doc::DropTarget {
+                node: NodeId(key),
+                before: true,
+                path,
+            }),
+            None => Some(doc::DropTarget {
+                node: prev.id(),
+                before: false,
+                path,
+            }),
+        };
+    }
     if let Some(key) = before {
         let node = doc.node(NodeId(key))?;
         let path = if matches!(node.path().last(), Some(Container::Item { .. })) {
