@@ -596,7 +596,24 @@ impl Document {
         });
 
         let (range, combined) = if insert_at >= unit.range.start && insert_at <= unit.range.end {
-            (unit.range.clone(), moved)
+            if let Some((sd, orig_start)) = src_first_surviving.filter(|&(sd, _)| {
+                moved
+                    .first()
+                    .and_then(|n| n.path.get(sd - 1).map(Container::key))
+                    != self.nodes[unit.range.start]
+                        .path
+                        .get(sd - 1)
+                        .map(Container::key)
+            }) {
+                let surv_end = self.item_leaf_end(unit.range.end, sd);
+                let mut surv = self.nodes[unit.range.end..surv_end].to_vec();
+                self.set_item_start_number(&mut surv, sd, orig_start);
+                let mut out = moved;
+                out.extend(surv);
+                (unit.range.start..surv_end, out)
+            } else {
+                (unit.range.clone(), moved)
+            }
         } else if insert_at < unit.range.start {
             let mut middle = self.nodes[insert_at..unit.range.start].to_vec();
             let between_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
@@ -1333,26 +1350,40 @@ impl Document {
         }
 
         // If deleting from the start of a sequentially numbered ordered list,
-        // update the surviving new first item to the list's original start number.
+        // update the surviving new first item at each qualifying list depth
+        // (outer item takeover and/or inner list new index 0) to the original start.
         if let Some(next_node) = self.nodes.get(range.end) {
             let deleted_start = &self.nodes[range.start];
             let max_d = deleted_start.path.len().min(next_node.path.len());
-            if let Some(d) = (1..max_d).find(|&d| {
-                matches!(
-                    deleted_start.path[d - 1],
-                    Container::List { ordered: true, .. }
-                ) && deleted_start.path[d - 1].key() == next_node.path[d - 1].key()
-                    && matches!(deleted_start.path[d], Container::Item { .. })
-                    && matches!(next_node.path[d], Container::Item { .. })
-                    && self.is_first_item_of_list(range.start, deleted_start.path[d - 1].key(), d)
-                    && !self.ordered_list_uses_all_ones(deleted_start.path[d - 1].key(), d)
-            }) {
-                let orig_start = self.format.list_start(deleted_start, d).unwrap_or(1);
-                let surv_end = self.item_leaf_end(range.end, d);
-                let mut surv = self.nodes[range.end..surv_end].to_vec();
-                self.set_item_start_number(&mut surv, d, orig_start);
+            let depths: Vec<(usize, u64)> = (1..max_d)
+                .filter(|&d| {
+                    matches!(
+                        deleted_start.path[d - 1],
+                        Container::List { ordered: true, .. }
+                    ) && deleted_start.path[d - 1].key() == next_node.path[d - 1].key()
+                        && matches!(deleted_start.path[d], Container::Item { .. })
+                        && matches!(next_node.path[d], Container::Item { .. })
+                        && self.is_first_item_of_list(
+                            range.start,
+                            deleted_start.path[d - 1].key(),
+                            d,
+                        )
+                        && !self.ordered_list_uses_all_ones(deleted_start.path[d - 1].key(), d)
+                })
+                .map(|d| (d, self.format.list_start(deleted_start, d).unwrap_or(1)))
+                .collect();
+            if let Some(max_surv_end) = depths
+                .iter()
+                .map(|&(d, _)| self.item_leaf_end(range.end, d))
+                .max()
+            {
+                let mut surv = self.nodes[range.end..max_surv_end].to_vec();
+                for (d, orig_start) in depths {
+                    let d_len = self.item_leaf_end(range.end, d) - range.end;
+                    self.set_item_start_number(&mut surv[..d_len], d, orig_start);
+                }
                 replacement.extend(surv);
-                del_range.end = surv_end;
+                del_range.end = max_surv_end;
             }
         }
 

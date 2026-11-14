@@ -1112,3 +1112,64 @@ fn rich_block_ops_doc_duplicate_unit_empty_doc_returns_none() {
     assert_eq!(one.markdown(), "");
     assert!(one.duplicate_unit().is_none());
 }
+
+#[test]
+fn rich_block_ops_doc_move_unit_to_in_place_out_of_ordered_list_preserves_start() {
+    let mut d = doc("1. a\n2. b\n");
+    let ids = text_ids(&d);
+    let id_a = ids[0];
+    let id_b = ids[1];
+
+    assert!(d
+        .move_unit_to(
+            id_a,
+            DropTarget {
+                node: id_b,
+                before: true,
+                path: Vec::new(),
+            },
+        )
+        .is_some());
+    assert_eq!(d.markdown(), "a\n\n1. b\n");
+    assert_reparse_shape(&d);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "1. a\n2. b\n");
+
+    let mut d2 = doc("5. a\n6. b\n7. c\n");
+    let ids2 = text_ids(&d2);
+    assert!(d2
+        .move_unit_to(
+            ids2[0],
+            DropTarget {
+                node: ids2[1],
+                before: true,
+                path: Vec::new(),
+            },
+        )
+        .is_some());
+    assert_eq!(d2.markdown(), "a\n\n5. b\n7. c\n");
+    assert!(
+        !d2.nodes()[2].dirty,
+        "surviving sibling c should stay untouched/clean"
+    );
+    assert_reparse_shape(&d2);
+}
+
+#[test]
+fn rich_block_ops_doc_delete_unit_nested_ordered_list_preserves_start() {
+    let mut d = doc("1. 1. a\n   2. b\n2. x\n");
+    let ids = text_ids(&d);
+    d.set_selection(Some(Selection::caret(Pos {
+        node: ids[0],
+        byte: 0,
+    })));
+    assert!(d.delete_unit().is_some());
+    assert_eq!(d.markdown(), "1. 1. b\n2. x\n");
+    assert!(
+        !d.nodes()[1].dirty,
+        "outer sibling x should stay untouched/clean"
+    );
+    assert_reparse_shape(&d);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "1. 1. a\n   2. b\n2. x\n");
+}
