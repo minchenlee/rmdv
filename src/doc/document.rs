@@ -55,14 +55,14 @@ impl Change {
     }
 }
 
-fn text_node(node: &Node) -> Option<(Role, &Rich)> {
+pub(super) fn text_node(node: &Node) -> Option<(Role, &Rich)> {
     match &node.kind {
         Kind::Text { role, rich } => Some((*role, rich)),
         Kind::Opaque => None,
     }
 }
 
-fn with_rich(node: &Node, rich: Rich) -> Node {
+pub(super) fn with_rich(node: &Node, rich: Rich) -> Node {
     let role = node.role().unwrap_or(Role::Paragraph);
     let mut n = node.clone();
     n.kind = Kind::Text { role, rich };
@@ -71,13 +71,13 @@ fn with_rich(node: &Node, rich: Rich) -> Node {
 }
 
 /// An empty paragraph outside a list: it writes nothing.
-fn is_void(n: &Node) -> bool {
+pub(super) fn is_void(n: &Node) -> bool {
     !n.is_item() && n.role() == Some(Role::Paragraph) && n.rich().is_some_and(Rich::is_empty)
 }
 
 /// The gaps of `nodes` that hold text (link reference definitions), in
 /// order, so deleting or merging across them keeps that text.
-fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
+pub(super) fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
     nodes
         .iter()
         .filter(|n| !format.blank_gap(&n.gap))
@@ -140,7 +140,7 @@ fn item_place<'a>(
 }
 
 /// Largest char boundary of `s` at or below `at`.
-fn floor_boundary(s: &str, at: usize) -> usize {
+pub(super) fn floor_boundary(s: &str, at: usize) -> usize {
     let mut at = at.min(s.len());
     while !s.is_char_boundary(at) {
         at -= 1;
@@ -316,7 +316,7 @@ impl Document {
                     let to = if i == ib { b.byte } else { rich.len() };
                     parts.push(rich.text().get(from..to)?.to_string());
                 }
-                None => parts.push(node.raw.trim_end().to_string()),
+                None => parts.push(self.format.opaque_plain(node)),
             }
         }
         Some(parts.join("\n"))
@@ -479,7 +479,17 @@ impl Document {
                 .last(),
             Some((Container::Item { .. }, _))
         );
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && !same_item {
+        let common = a
+            .path
+            .iter()
+            .zip(&b.path)
+            .take_while(|(x, y)| x.key() == y.key())
+            .count();
+        let empty_item_head = same_item
+            && a.path.len() == common
+            && a.is_text()
+            && a.rich().is_some_and(Rich::is_empty);
+        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && (!same_item || empty_item_head) {
             a.gap.clear();
             return;
         }
@@ -531,7 +541,7 @@ impl Document {
     /// nothing, so gaps are repaired between the nodes around it. The
     /// range grows by one to the left when the previous node's gap must
     /// change.
-    fn build(
+    pub(super) fn build(
         &self,
         mut range: Range<usize>,
         mut nodes: Vec<Node>,
@@ -801,7 +811,18 @@ impl Document {
             for j in 1..written.len() {
                 let ((p, text), (q, _)) = (written[j - 1], written[j]);
                 let touches = q >= r.start && p < r.start + n_in;
-                if !touches || text || !self.format.lists_join(all[p], all[q]) {
+                let pk = key_of(all[p]);
+                let joins = !text
+                    && touches
+                    && (self.format.lists_join(all[p], all[q])
+                        || pk.is_some()
+                            && pk != key_of(all[q])
+                            && written[..j]
+                                .iter()
+                                .rev()
+                                .take_while(|&&(u, _)| key_of(all[u]) == pk)
+                                .any(|&(u, _)| self.format.lists_join(all[u], all[q])));
+                if !joins {
                     continue;
                 }
                 let members = |v: usize| -> Vec<usize> {
@@ -820,7 +841,18 @@ impl Document {
                     let till = written.iter().position(|w| w.0 == last).unwrap();
                     let mut avoid: Vec<Node> = Vec::new();
                     if at > 0 {
-                        avoid.push(all[written[at - 1].0].clone());
+                        let prev_u = written[at - 1].0;
+                        if let Some(prev_k) = key_of(all[prev_u]) {
+                            for &(u, _) in written[..at]
+                                .iter()
+                                .rev()
+                                .take_while(|&&(u, _)| key_of(all[u]) == Some(prev_k))
+                            {
+                                avoid.push(all[u].clone());
+                            }
+                        } else {
+                            avoid.push(all[prev_u].clone());
+                        }
                     }
                     if let Some(w) = written.get(till + 1) {
                         avoid.push(all[w.0].clone());
@@ -851,13 +883,13 @@ impl Document {
         }
     }
 
-    fn caret_pos(&self) -> Option<(usize, usize)> {
+    pub(super) fn caret_pos(&self) -> Option<(usize, usize)> {
         let sel = self.selection?;
         let i = self.index_of(sel.head.node)?;
         Some((i, sel.head.byte))
     }
 
-    fn caret_at(&self, id: NodeId, byte: usize) -> Option<Selection> {
+    pub(super) fn caret_at(&self, id: NodeId, byte: usize) -> Option<Selection> {
         Some(Selection::caret(Pos { node: id, byte }))
     }
 
@@ -958,7 +990,7 @@ impl Document {
         self.reshape_after(prev, i, node, to)
     }
 
-    fn reshape_after(
+    pub(super) fn reshape_after(
         &mut self,
         prev: Option<Node>,
         i: usize,
@@ -1092,7 +1124,7 @@ impl Document {
         };
     }
 
-    fn delete_selection(&mut self, now: Instant) -> Option<Change> {
+    pub(super) fn delete_selection(&mut self, now: Instant) -> Option<Change> {
         let sel = self.selection?;
         let (a, b) = self.ordered(sel);
         self.delete_between(a, b, now)
