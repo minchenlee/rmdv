@@ -66,6 +66,26 @@ pub(crate) struct Rich {
     pending_markdown: Option<String>,
     /// Selection/unit captured before opening a WYSIWYG context or block menu.
     pending_menu: Option<RichPendingMenu>,
+    /// Floating `/` block-insert menu state when open in editing mode.
+    slash: Option<SlashMenu>,
+}
+
+#[derive(Clone, Debug)]
+struct SlashMenu {
+    row: RowKey,
+    query: String,
+    selected: usize,
+    anchor: iced::Rectangle,
+}
+
+impl SlashMenu {
+    fn filtered(&self) -> Vec<edit::BlockKind> {
+        edit::BlockKind::ALL_SLASH
+            .iter()
+            .copied()
+            .filter(|k| k.matches(&self.query))
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +107,7 @@ impl Default for Rich {
             copied_fragment: None,
             pending_markdown: None,
             pending_menu: None,
+            slash: None,
         }
     }
 }
@@ -837,6 +858,7 @@ impl App {
                 && !self.is_data_doc
         }) else {
             self.rich.doc = None;
+            self.rich.slash = None;
             return;
         };
         let style = self.rich_style();
@@ -850,10 +872,12 @@ impl App {
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
+                self.rich.slash = None;
             } else {
                 fresh_rows = false;
             }
         } else {
+            self.rich.slash = None;
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
                 .with_column(self.reading_max_width(), self.rich_column());
@@ -995,6 +1019,8 @@ impl App {
             .into();
         if let Some(link) = &rd.link {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
+        } else if let Some(slash) = &self.rich.slash {
+            surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -1099,6 +1125,19 @@ impl App {
             }
             Message::RichPasteText(text) => Some(self.rich_paste_from_menu(text.clone())),
             Message::RichContextSelectAll => Some(self.rich_context_select_all()),
+            Message::RichSlashSelect(kind) => {
+                self.rich.slash = None;
+                Some(self.rich_apply_slash(*kind))
+            }
+            Message::RichSlashHover(idx) => {
+                if let Some(sm) = self.rich.slash.as_mut() {
+                    let count = sm.filtered().len();
+                    if *idx < count {
+                        sm.selected = *idx;
+                    }
+                }
+                Some(Task::none())
+            }
             _ => None,
         }
     }
@@ -1150,6 +1189,7 @@ impl App {
     }
 
     fn rich_open_block_menu(&mut self, key: RowKey) -> Task<Message> {
+        self.rich.slash = None;
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
@@ -1199,6 +1239,7 @@ impl App {
     }
 
     fn rich_open_context_menu(&mut self, row_key: Option<RowKey>) -> Task<Message> {
+        self.rich.slash = None;
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
@@ -1445,8 +1486,66 @@ impl App {
         {
             let _ = self.rich_close_link();
         }
+        // Intercept `/` menu keys (↑↓, Enter, Esc) before `View::apply`.
+        if let Some(sm) = self.rich.slash.as_mut() {
+            match &action {
+                Action::Escape => {
+                    self.rich.slash = None;
+                    return Task::none();
+                }
+                Action::Move {
+                    motion: edit::Motion::Up,
+                    select: false,
+                } => {
+                    let n = sm.filtered().len();
+                    if n > 0 {
+                        sm.selected = (sm.selected + n - 1) % n;
+                    }
+                    return Task::none();
+                }
+                Action::Move {
+                    motion: edit::Motion::Down,
+                    select: false,
+                } => {
+                    let n = sm.filtered().len();
+                    if n > 0 {
+                        sm.selected = (sm.selected + 1) % n;
+                    }
+                    return Task::none();
+                }
+                Action::Edit(Edit::Enter) => {
+                    let sm = self.rich.slash.take().unwrap();
+                    let matches = sm.filtered();
+                    if let Some(&kind) = matches.get(sm.selected) {
+                        return self.rich_apply_slash(kind);
+                    }
+                }
+                Action::Press { .. }
+                | Action::RightPress { .. }
+                | Action::OpenBlockMenu { .. }
+                | Action::Scroll(_)
+                | Action::ScrollTo(_) => {
+                    self.rich.slash = None;
+                }
+                _ => {}
+            }
+        }
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
+        };
+        let trigger_slash_row = if self.rich.slash.is_none()
+            && matches!(&action, Action::Edit(Edit::Insert(s)) if s == "/")
+        {
+            rd.view.caret().and_then(|c| {
+                (c.byte == 0
+                    && rd
+                        .doc
+                        .node(NodeId(c.key))
+                        .is_some_and(|n| n.is_text() && n.rich().is_some_and(|r| r.is_empty())))
+                .then_some(c.key)
+            })
+        } else {
+            None
         };
         let scrolls = matches!(
             action,
@@ -1600,6 +1699,7 @@ impl App {
             Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
             Some(Request::Release) => Task::none(),
         };
+        self.rich_sync_slash_after_action(trigger_slash_row);
         if scrolls {
             Task::batch([task, self.update_outline_spy(false)])
         } else {
@@ -1607,9 +1707,58 @@ impl App {
         }
     }
 
+    fn rich_sync_slash_after_action(&mut self, trigger_row: Option<RowKey>) {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            self.rich.slash = None;
+            return;
+        };
+        if let Some(row) = trigger_row {
+            if rd.view.caret().is_some_and(|c| c.key == row) && rd.view.row_text(row) == "/" {
+                self.rich.slash = Some(SlashMenu {
+                    row,
+                    query: String::new(),
+                    selected: 0,
+                    anchor: rd.view.caret_rect().unwrap_or_default(),
+                });
+            }
+            return;
+        }
+        if let Some(mut sm) = self.rich.slash.take() {
+            if let Some(c) = rd.view.caret().filter(|c| c.key == sm.row) {
+                let text = rd.view.row_text(c.key);
+                if let Some(query) = text.strip_prefix('/') {
+                    sm.query = query.to_string();
+                    let matches = sm.filtered();
+                    if !matches.is_empty() {
+                        sm.selected = sm.selected.min(matches.len() - 1);
+                        sm.anchor = rd.view.caret_rect().unwrap_or(sm.anchor);
+                        self.rich.slash = Some(sm);
+                    }
+                }
+            }
+        }
+    }
+
+    fn rich_apply_slash(&mut self, kind: edit::BlockKind) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        if let Some(caret) = rd.view.caret() {
+            rd.doc.set_selection(Some(Selection::caret(pos(caret))));
+        }
+        match rd.doc.insert_block(to_doc_block_kind(kind)) {
+            Some(change) => self.rich_apply_change(change),
+            None => {
+                rd.show_selection();
+                Task::none()
+            }
+        }
+    }
+
     /// ⌘K: opens the link field below the caret. The caret leaves while the
     /// field has the keys and comes back when it closes.
     fn rich_open_link(&mut self, target: Target, url: Option<Arc<str>>) -> Task<Message> {
+        self.rich.slash = None;
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
@@ -2595,6 +2744,77 @@ impl App {
             EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
         }
     }
+
+    /// Open `/` menu state `(filtered items, selected index)`, for tests.
+    pub(super) fn rich_slash_items(&self) -> Option<(Vec<edit::BlockKind>, usize)> {
+        self.rich
+            .slash
+            .as_ref()
+            .map(|sm| (sm.filtered(), sm.selected))
+    }
+}
+
+/// Width of the `/` block-insert menu.
+const SLASH_MENU_W: f32 = 232.0;
+
+fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
+    let items = slash.filtered();
+    let selected_idx = slash.selected;
+    let anchor = slash.anchor;
+    let est_h = (items.len() as f32) * 28.0 + 10.0;
+    iced::widget::responsive(move |window| {
+        let mut col = iced::widget::column![].spacing(2);
+        for (idx, &kind) in items.iter().enumerate() {
+            let selected = idx == selected_idx;
+            let label_row = iced::widget::row![
+                text(kind.label()).size(13).color(pal.fg),
+                iced::widget::Space::new().width(Length::Fill),
+                text(kind.chinese_label()).size(11).color(pal.subtle),
+            ]
+            .align_y(iced::Alignment::Center);
+            let item = container(label_row)
+                .padding(Padding::from([4, 8]))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: selected.then_some(pal.hover().into()),
+                    border: iced::Border {
+                        radius: crate::theme::radius::SM.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            col = col.push(
+                iced::widget::mouse_area(item)
+                    .on_press(Message::RichSlashSelect(kind))
+                    .on_enter(Message::RichSlashHover(idx)),
+            );
+        }
+        let card = container(col)
+            .padding(4)
+            .width(Length::Fixed(SLASH_MENU_W))
+            .style(move |_| container::Style {
+                background: Some(pal.bg.into()),
+                border: iced::Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: crate::theme::radius::MD.into(),
+                },
+                shadow: crate::theme::shadow::MENU,
+                ..Default::default()
+            });
+        let left = (anchor.x - 4.0).clamp(8.0, (window.width - SLASH_MENU_W - 8.0).max(8.0));
+        let below = anchor.y + anchor.height + 4.0;
+        let top = if below + est_h > window.height - 8.0 && anchor.y - est_h - 4.0 >= 8.0 {
+            anchor.y - est_h - 4.0
+        } else {
+            below.clamp(8.0, (window.height - est_h - 8.0).max(8.0))
+        };
+        iced::widget::pin(iced::widget::opaque(card))
+            .x(left)
+            .y(top)
+            .into()
+    })
+    .into()
 }
 
 /// Width of the ⌘K link field.

@@ -2316,3 +2316,154 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
         "external Markdown block paste must parse heading and list: {md_blk:?}"
     );
 }
+
+#[test]
+fn rich_block_ops_app_slash_menu() {
+    use crate::edit::BlockKind;
+
+    // 1. Reading state: '/' must NOT open slash menu.
+    let mut h = H::new("");
+    h.key(ch("/", key::Code::Slash));
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "slash menu must not open in reading state"
+    );
+
+    // 2. Mid-paragraph: typing '/' in "abc" must NOT open slash menu.
+    let mut h = H::new("abc\n");
+    let k_abc = row_with(&h.app, "abc");
+    h.click_row(k_abc, 200.0);
+    h.type_text("/");
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "slash menu must not open mid-paragraph"
+    );
+
+    // 3. Empty row at byte 0: '/' opens menu with 10 items in exact order.
+    let mut h = H::new("before\n");
+    let k_before = row_with(&h.app, "before");
+    h.click_row(k_before, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let keys = rd(&h.app).view.keys();
+    let empty_key = *keys.last().unwrap();
+    assert_eq!(rd(&h.app).view.row_text(empty_key), "");
+    h.key(ch("/", key::Code::Slash));
+    let (items, sel) = h
+        .app
+        .rich_slash_items()
+        .expect("slash menu must open on empty row at byte 0");
+    assert_eq!(items.as_slice(), &BlockKind::ALL_SLASH);
+    assert_eq!(sel, 0);
+
+    // Filter with uppercase/lowercase "H2" -> [Heading(2)].
+    h.type_text("H2");
+    let (items, sel) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items, vec![BlockKind::Heading(2)]);
+    assert_eq!(sel, 0);
+
+    // Enter converts to empty Heading(2), closes menu; 1× ⌘Z restores "/H2".
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(rd(&h.app).view.editing());
+    assert!(
+        rd(&h.app).doc.markdown().contains("##")
+            && rd(&h.app).doc.nodes().last().and_then(|n| n.role())
+                == Some(crate::doc::Role::Heading(2)),
+        "Enter on slash Heading(2) must insert H2: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(
+        rd(&h.app).doc.markdown().contains("/H2"),
+        "1× ⌘Z after slash insert must restore /H2: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 4. Keyboard ↑/↓ wrap, Chinese filter "標題 2", Esc closes keeping "/..." and editing.
+    let mut h = H::new("Intro\n");
+    let k_intro = row_with(&h.app, "Intro");
+    h.click_row(k_intro, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    let (items, sel) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items.len(), 10);
+    assert_eq!(sel, 0);
+
+    // ↑ at index 0 wraps to last (index 9); ↓ wraps back to 0.
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 9);
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 0);
+
+    // Esc closes slash menu leaving "/" and stays editing.
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(rd(&h.app).view.editing());
+    assert!(rd(&h.app).doc.markdown().contains('/'));
+
+    // Reset: filter by Chinese label "標題 2".
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text("標題 2");
+    let (items, _) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items, vec![BlockKind::Heading(2)]);
+
+    // 5. 0 matches ("/zzzz") closes menu leaving text intact.
+    for _ in 0.."標題 2".chars().count() {
+        h.key(named(key::Named::Backspace, key::Code::Backspace));
+    }
+    h.type_text("zzzz");
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "0 matches must close slash menu"
+    );
+    assert!(
+        rd(&h.app).doc.markdown().contains("/zzzz"),
+        "0 matches must leave /zzzz text intact: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 6. Divider "/div" + Enter creates `---` + trailing empty paragraph with caret inside it.
+    let mut h = H::new("Top\n");
+    let k_top = row_with(&h.app, "Top");
+    h.click_row(k_top, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text("div");
+    assert_eq!(
+        h.app.rich_slash_items().unwrap().0,
+        vec![BlockKind::Divider]
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    let md_div = rd(&h.app).doc.markdown();
+    assert!(
+        md_div.contains("---"),
+        "slash Divider must insert ---: {md_div:?}"
+    );
+    let caret = rd(&h.app)
+        .view
+        .caret()
+        .expect("caret must sit in trailing empty paragraph after ---");
+    assert_eq!(rd(&h.app).view.row_text(caret.key), "");
+
+    // 7. Clicking an item in the floating slash card applies it (and renders inside view).
+    h.key(ch("/", key::Code::Slash));
+    assert!(h.app.rich_slash_items().is_some());
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    let _ = h.app.update(Message::RichSlashSelect(BlockKind::Quote));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(
+        rd(&h.app).doc.nodes().last().is_some_and(|n| n
+            .path()
+            .iter()
+            .any(|c| matches!(c, crate::doc::Container::Quote { .. }))),
+        "clicking slash Quote must convert node path to Quote"
+    );
+    h.type_text("hello");
+    assert!(
+        rd(&h.app).doc.markdown().contains("> hello"),
+        "clicking slash Quote and typing must write > quote: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+}
