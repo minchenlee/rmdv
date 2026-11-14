@@ -5,7 +5,7 @@
      完成改成 - [x]；被硬停止卡住在行尾加 ⏸ <票號>。縮排的行算上一項的補充。 -->
 
 - owner：gh-rmdv-orch　parent：gh-alfred-orch　票號：rmdv-wysiwyg
-- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M3。M1 已驗收（使用者 2026-11-13 試用兩輪，修正合進 970881d）。
+- 驗收點：M1、M3、M5 做完各一次，中間不停（第 6 題）。下一個驗收點：M3（2026-11-14 交報告，等使用者試用）。M1 已驗收（使用者 2026-11-13 試用兩輪，修正合進 970881d）。
 - 決策紀錄：同資料夾的 `decisions.md`
 - 分支：`feat/wysiwyg`（worktree `.codex/worktrees/wysiwyg`）
 - 目標：不需要編輯模式，在閱讀畫面直接編輯，手感接近 Notion 和 Claude Docs。
@@ -48,7 +48,7 @@ Spike 沒有驗證：把閱讀畫面現有的元件（圖表、表格、圖片�
 - [x] M2 完整文字結構 — 完成條件：`cargo test --release --lib rich_text_structure` 全過（f77eb64，2026-11-14：lib 1241 過、--tests 全過；WP5 審 3 輪、WP6 審 2 輪）
   巢狀清單、編號清單、待辦清單、引言、刪除線、連結編輯（⌘K）、
   保留段落的手動斷行、特殊字元跳脫。
-- [ ] M3 區塊操作 — 完成條件：`cargo test --release --lib rich_block_ops` 全過
+- [x] M3 區塊操作 — 完成條件：`cargo test --release --lib rich_block_ops` 全過（70b1695，2026-11-14：lib 1280 過、整合測試 87 過、gate 3 單獨 0.48 ms；WP7 審 3 輪、WP8 審 2 輪）
   `/` 選單、拖曳把手、轉換類型、選取工具列、⌥↑↓ 移動區塊、貼上 Markdown。
 - [ ] M4 富區塊 — 完成條件：`cargo test --release --lib rich_blocks` 全過
   程式碼區塊（上色、語言選擇）、表格儲存格、圖片貼上和拖入、
