@@ -2560,13 +2560,17 @@ impl App {
     /// at `block_idx`, so a search/nav target under (possibly nested) folds is
     /// actually rendered. Mirrors the fold logic in `render::render`: a folded
     /// heading hides following blocks until a heading of level ≤ its own.
-    fn unfold_to_reveal(&mut self, block_idx: usize) {
-        if self.folded.is_empty() || block_idx >= self.ast.len() {
+    pub(super) fn unfold_to_reveal_in(
+        ast: &[(crate::ast::BlockId, Block)],
+        folded: &mut HashSet<crate::ast::BlockId>,
+        block_idx: usize,
+    ) {
+        if folded.is_empty() || block_idx >= ast.len() {
             return;
         }
         // Stack of (heading_level, heading_id, is_folded) enclosing block_idx.
         let mut ancestors: Vec<(u8, crate::ast::BlockId, bool)> = Vec::new();
-        for (i, (id, b)) in self.ast.iter().enumerate() {
+        for (i, (id, b)) in ast.iter().enumerate() {
             if i == block_idx {
                 break;
             }
@@ -2575,15 +2579,53 @@ impl App {
                 while ancestors.last().is_some_and(|(l, _, _)| *l >= lvl) {
                     ancestors.pop();
                 }
-                ancestors.push((lvl, *id, self.folded.contains(id)));
+                ancestors.push((lvl, *id, folded.contains(id)));
             }
         }
         // Any folded heading on the ancestor path hides block_idx; reveal them.
-        for (_, id, folded) in ancestors {
-            if folded {
-                self.folded.remove(&id);
+        for (_, id, is_folded) in ancestors {
+            if is_folded {
+                folded.remove(&id);
             }
         }
+    }
+
+    fn unfold_to_reveal(&mut self, block_idx: usize) {
+        Self::unfold_to_reveal_in(&self.ast, &mut self.folded, block_idx);
+    }
+
+    pub(super) fn toggle_fold_id(&mut self, id: crate::ast::BlockId) -> Task<Message> {
+        if self.folded.contains(&id) {
+            self.folded.remove(&id);
+        } else {
+            let mut parent_level: Option<u8> = None;
+            let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
+            for (bid, b) in &self.ast {
+                if let Block::Heading { level, .. } = b {
+                    let lvl = *level as u8;
+                    if let Some(pl) = parent_level {
+                        if lvl <= pl {
+                            break;
+                        }
+                        new_folds.push(*bid);
+                    } else if *bid == id {
+                        parent_level = Some(lvl);
+                    }
+                }
+            }
+            if parent_level.is_some() {
+                self.folded.insert(id);
+                for bid in new_folds {
+                    self.folded.insert(bid);
+                }
+            }
+        }
+        if self.rich_shown() {
+            self.rich.virt_stale = true;
+            return Task::none();
+        }
+        self.rebuild_virt_here();
+        self.measure_window_heights()
     }
 
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
@@ -3248,6 +3290,9 @@ impl App {
                 ("Mindmap: Show 5 Node Levels  ⌘K 5", Message::FoldToLevel(5)),
                 ("Mindmap: Show 6 Node Levels  ⌘K 6", Message::FoldToLevel(6)),
             ]);
+        }
+        if self.rich.enabled {
+            items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if crate::cli_install::should_offer() {

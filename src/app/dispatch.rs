@@ -20,6 +20,7 @@ impl App {
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
             self.context_menu = None;
+            self.rich_clear_pending_menu();
         }
         // An inline rename ends with the file tree that shows it; a tree
         // shown again has the keys again.
@@ -255,6 +256,7 @@ impl App {
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
             Message::OpenCommandPalette => {
+                self.rich_capture_palette_markdown();
                 self.open_overlay(Overlay::Command);
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
@@ -900,36 +902,7 @@ impl App {
                 self.rebuild_virt_here();
                 self.measure_window_heights()
             }
-            Message::ToggleFold(id) => {
-                if self.folded.contains(&id) {
-                    self.folded.remove(&id);
-                    self.rebuild_virt_here();
-                    return self.measure_window_heights();
-                }
-                let mut parent_level: Option<u8> = None;
-                let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
-                for (bid, b) in &self.ast {
-                    if let Block::Heading { level, .. } = b {
-                        let lvl = *level as u8;
-                        if let Some(pl) = parent_level {
-                            if lvl <= pl {
-                                break;
-                            }
-                            new_folds.push(*bid);
-                        } else if *bid == id {
-                            parent_level = Some(lvl);
-                        }
-                    }
-                }
-                if parent_level.is_some() {
-                    self.folded.insert(id);
-                    for bid in new_folds {
-                        self.folded.insert(bid);
-                    }
-                }
-                self.rebuild_virt_here();
-                self.measure_window_heights()
-            }
+            Message::ToggleFold(id) => self.toggle_fold_id(id),
             Message::HeadingHoverEnter(id) => {
                 self.hovered_heading = Some(id);
                 Task::none()
@@ -2316,6 +2289,7 @@ impl App {
             Message::WindowResized(id, size) => {
                 self.window_size = Some(size);
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 // The preview viewport height can change without a scroll
                 // event (for example when a window is tiled). Re-window and
                 // remeasure its retained layout deterministically.
@@ -2344,6 +2318,8 @@ impl App {
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
             Message::WindowUnfocused(id) => {
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
+                self.rich_dismiss_popups();
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;
@@ -4367,10 +4343,25 @@ impl App {
             | Message::RichKeepMine
             | Message::RichLoadDisk
             | Message::RichDiskLoaded(_)
-            | Message::RichDiskRead(..) => Task::none(),
+            | Message::RichDiskRead(..)
+            | Message::RichCopyAsMarkdown
+            | Message::RichBlockOp(_)
+            | Message::RichContextCopy
+            | Message::RichContextCut
+            | Message::RichContextPaste
+            | Message::RichPasteText(_)
+            | Message::RichContextSelectAll
+            | Message::RichSlashSelect(_)
+            | Message::RichSlashHover(_)
+            | Message::RichSelectionToolbarShow(_)
+            | Message::RichSelectionOp(_) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)
+            | Message::ContextMenuSubOpen
+            | Message::ContextMenuSubClose
+            | Message::ContextMenuSubHover(..)
+            | Message::ContextMenuSubChoose(_)
             | Message::ContextMenuMove(_)
             | Message::ContextMenuActivate
             | Message::ContextMenuChoose(_)

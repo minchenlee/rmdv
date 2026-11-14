@@ -12,10 +12,12 @@ pub mod surface;
 pub mod text_layout;
 pub mod view;
 
-pub use rows::{InlineStyle, Lead, Level, Marker, RowContent, RowKey, RowSpec, TextRole};
+pub use rows::{
+    BlockKind, InlineStyle, Lead, Level, Marker, RowContent, RowKey, RowSpec, TextRole,
+};
 pub use surface::Surface;
 pub use text_layout::SurfaceStyle;
-pub use view::{Action, Edit, Mark, Motion, Request, Target, TextPos, View};
+pub use view::{Action, DropSlot, Edit, Mark, Motion, Request, Target, TextPos, View};
 
 #[cfg(test)]
 mod tests;

@@ -106,6 +106,14 @@ pub enum Message {
     /// in the menu; it highlights the item only after real pointer motion
     /// (a changed position, see [`Message::ListPointerMoved`]).
     ContextMenuHover(usize, iced::Point),
+    /// Move into an open submenu on the highlighted item (`ArrowRight`).
+    ContextMenuSubOpen,
+    /// Close an open submenu (`ArrowLeft`).
+    ContextMenuSubClose,
+    /// Pointer motion over a submenu item.
+    ContextMenuSubHover(usize, iced::Point),
+    /// A click on a submenu item: close the menu, then run the item.
+    ContextMenuSubChoose(usize),
     /// Up or Down in the open context menu: the next enabled item.
     ContextMenuMove(isize),
     /// Enter in the open context menu: choose the highlighted item.
@@ -633,6 +641,28 @@ pub enum Message {
     /// [`Message::RichDiskLoaded`] from a read started at disk-read
     /// generation `.0`; a write of ours since then makes it stale.
     RichDiskRead(u64, Result<(PathBuf, String), String>),
+    /// Copy current WYSIWYG selection, caret unit, or document as Markdown.
+    RichCopyAsMarkdown,
+    /// Gutter block menu action for row key `.0`.
+    RichBlockOp(RichBlockOp),
+    /// WYSIWYG right-click menu: Copy.
+    RichContextCopy,
+    /// WYSIWYG right-click menu: Cut.
+    RichContextCut,
+    /// WYSIWYG right-click menu: Paste (reads system clipboard asynchronously).
+    RichContextPaste,
+    /// Clipboard text arrived for WYSIWYG context-menu paste.
+    RichPasteText(String),
+    /// WYSIWYG right-click menu: Select All.
+    RichContextSelectAll,
+    /// `/` slash menu clicked on an item.
+    RichSlashSelect(crate::edit::BlockKind),
+    /// `/` slash menu hovered on an item.
+    RichSlashHover(usize),
+    /// 300 ms debounce expired for keyboard-selection toolbar display.
+    RichSelectionToolbarShow(u64),
+    /// Floating selection toolbar button or "Turn into" choice.
+    RichSelectionOp(RichSelectionOp),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
     /// IPC request from the listener subscription. The sender is wrapped in
@@ -645,4 +675,25 @@ pub enum Message {
             std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
         >,
     ),
+}
+
+/// Operations triggered from the WYSIWYG gutter block menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichBlockOp {
+    Convert(crate::edit::RowKey, crate::edit::BlockKind),
+    Duplicate(crate::edit::RowKey),
+    CopyMarkdown(crate::edit::RowKey),
+    Delete(crate::edit::RowKey),
+}
+
+/// Operations triggered from the WYSIWYG floating selection toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichSelectionOp {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link,
+    ToggleTurnInto,
+    TurnInto(crate::edit::BlockKind),
 }

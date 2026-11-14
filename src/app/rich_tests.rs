@@ -106,6 +106,42 @@ fn outputs(task: Task<Message>) -> Vec<Message> {
     out
 }
 
+fn clipboard_writes(task: Task<Message>) -> Vec<String> {
+    use iced::futures::task::{noop_waker, Context, Poll};
+    use iced::futures::StreamExt;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio test runtime");
+    let _guard = runtime.enter();
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let mut out = Vec::new();
+    let mut pending = 0u8;
+    for _ in 0..64 {
+        match stream.poll_next_unpin(&mut cx) {
+            Poll::Ready(Some(iced_runtime::Action::Clipboard(
+                iced_runtime::clipboard::Action::Write { contents, .. },
+            ))) => {
+                pending = 0;
+                out.push(contents);
+            }
+            Poll::Ready(Some(_)) => pending = 0,
+            Poll::Pending => {
+                pending += 1;
+                if pending >= 2 {
+                    break;
+                }
+            }
+            Poll::Ready(None) => break,
+        }
+    }
+    out
+}
+
 fn rd(app: &App) -> &rich::RichDoc {
     app.rich.doc.as_ref().expect("a WYSIWYG document")
 }
@@ -1990,4 +2026,1129 @@ fn rich_text_structure_app_mode_switch_closes_link_field_and_restores_keys() {
     let _ = h.app.update(Message::ToggleMindmap);
     assert!(h.app.rich_shown());
     assert_eq!(h.app.rich_link_field(), None);
+}
+
+#[test]
+fn rich_block_ops_app_fold_chevron_and_arrow_auto_unfold() {
+    let mut h = H::new("# Alpha\n\nHidden line\n\n# Beta\n\nVisible after\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_hidden = row_with(&h.app, "Hidden line");
+    let k_beta = row_with(&h.app, "Beta");
+    let visible_keys = |app: &App| rd(app).view.keys();
+    assert!(visible_keys(&h.app).contains(&k_hidden));
+
+    // Clicking Alpha's fold chevron in reading state folds Hidden line without entering editing state.
+    let chev = rd(&h.app).view.row_chevron_rect(k_alpha).unwrap();
+    h.click(chev.center() + h.origin);
+    assert!(
+        !rd(&h.app).view.editing(),
+        "fold chevron click must stay in reading state"
+    );
+    assert!(rd(&h.app).view.is_folded_row(k_alpha));
+    assert!(
+        !visible_keys(&h.app).contains(&k_hidden),
+        "Hidden line must leave View when Alpha is folded: {:?}",
+        visible_keys(&h.app)
+    );
+
+    // ArrowDown from folded Alpha auto-unfolds Alpha and lands in Hidden line.
+    h.click_row(k_alpha, 4.0);
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_alpha));
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert!(
+        visible_keys(&h.app).contains(&k_hidden),
+        "ArrowDown from folded heading must unfold hidden rows"
+    );
+    assert!(!rd(&h.app).view.is_folded_row(k_alpha));
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_hidden));
+
+    // Refold Alpha, click start of Beta, press ArrowLeft -> auto-unfolds Alpha and lands in Hidden line.
+    let chev = rd(&h.app).view.row_chevron_rect(k_alpha).unwrap();
+    h.click(chev.center() + h.origin);
+    assert!(!visible_keys(&h.app).contains(&k_hidden));
+    h.click_row(k_beta, 0.0);
+    h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert!(
+        visible_keys(&h.app).contains(&k_hidden),
+        "ArrowLeft across folded section boundary must unfold hidden rows"
+    );
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_hidden));
+}
+
+#[test]
+fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
+    let off = App::default();
+    assert!(
+        !off.command_items()
+            .iter()
+            .any(|(label, _)| *label == "Copy as Markdown"),
+        "D13: Copy as Markdown must stay hidden when RMDV_WYSIWYG is off"
+    );
+
+    let mut h = H::new("# Title\n\nAlpha **bold** beta\n");
+    assert!(
+        h.app
+            .command_items()
+            .iter()
+            .any(|(label, _)| *label == "Copy as Markdown"),
+        "command palette must offer Copy as Markdown in rich mode"
+    );
+    let _ = h.app.update(Message::OpenCommandPalette);
+    let palette_writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
+    assert_eq!(h.app.overlay, Overlay::None);
+    assert_eq!(
+        palette_writes,
+        vec![String::from("# Title\n\nAlpha **bold** beta\n")],
+        "palette Copy as Markdown without selection must copy whole document markdown"
+    );
+
+    // Block menu from gutter drag handle click.
+    let k_title = row_with(&h.app, "Title");
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_title, 4.0);
+    let hr = rd(&h.app).view.row_handle_rect(k_title).unwrap();
+    h.click(hr.center() + h.origin);
+    let menu = h.app.context_menu.as_ref().expect("block menu open");
+    assert!(
+        matches!(menu.entries.first(), Some(context_menu::MenuEntry::Submenu { label, items }) if label == "Turn into" && items.len() == 9),
+        "block menu must start with Turn into submenu of 9 convertible kinds: {:?}",
+        menu.entries
+    );
+    assert!(menu
+        .entries
+        .iter()
+        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate")));
+    assert!(menu.entries.iter().any(
+        |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown")
+    ));
+    assert!(menu
+        .entries
+        .iter()
+        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete")));
+
+    // Keyboard submenu open/close navigation.
+    let _ = h.app.update(Message::ContextMenuMove(1));
+    let _ = h.app.update(Message::ContextMenuSubOpen);
+    assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, Some(0));
+    assert!(h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .submenu_highlighted
+        .is_some());
+    let _ = h.app.update(Message::ContextMenuSubClose);
+    assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, None);
+    let _ = h.app.update(Message::ContextMenuClose);
+
+    // Editing right-click context menu.
+    select_in(&mut h, "Alpha", 0, 5);
+    let r = h.row_rect(k_alpha);
+    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx = h
+        .app
+        .context_menu
+        .as_ref()
+        .expect("editing context menu open");
+    for label in ["Copy", "Cut", "Copy as Markdown", "Paste", "Select All"] {
+        assert!(
+            ctx.entries
+                .iter()
+                .any(|e| matches!(e, context_menu::MenuEntry::Item { label: l, .. } if l == label)),
+            "missing {label:?} in editing context menu: {:?}",
+            ctx.entries
+        );
+    }
+    let _ = h.app.update(Message::ContextMenuClose);
+
+    // Block menu "Copy as Markdown" writes exact block markdown to clipboard.
+    let block_writes = clipboard_writes(h.app.update(Message::RichBlockOp(
+        crate::app::message::RichBlockOp::CopyMarkdown(k_title),
+    )));
+    assert_eq!(
+        block_writes,
+        vec![String::from("# Title")],
+        "block menu Copy as Markdown must write exact block markdown"
+    );
+
+    // Editing context menu "Copy as Markdown" writes exact selection markdown.
+    select_in(&mut h, "bold", 6, 10);
+    let r = h.row_rect(k_alpha);
+    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
+        .unwrap();
+    let msgs = outputs(h.app.update(Message::ContextMenuChoose(ctx_idx)));
+    let mut ctx_writes = Vec::new();
+    for m in msgs {
+        ctx_writes.extend(clipboard_writes(h.app.update(m)));
+    }
+    assert_eq!(
+        ctx_writes,
+        vec![String::from("**bold**")],
+        "editing context menu Copy as Markdown must write selected markdown"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
+    use crate::app::message::RichBlockOp;
+    use crate::edit::{BlockKind, Edit};
+
+    // 1. ⌥↑ / ⌥↓ movement, boundary no-op, 1× Undo, and offscreen scroll-into-view.
+    let mut lines = String::from("# One\n\nTwo\n\n- a\n- b\n\n");
+    for i in 0..40 {
+        lines.push_str(&format!("Filler {i}\n\n"));
+    }
+    lines.push_str("TailA\n\nTailB\n");
+    let mut h = H::new(&lines);
+    let k_one = row_with(&h.app, "One");
+    let k_a = row_with(&h.app, "a");
+    let k_tail_b = row_with(&h.app, "TailB");
+
+    // Place caret in `One` and move down past `Two`.
+    h.click_row(k_one, 4.0);
+    h.key(press(
+        Key::Named(key::Named::ArrowDown),
+        key::Code::ArrowDown,
+        Modifiers::ALT,
+        None,
+    ));
+    let md_after_down = rd(&h.app).doc.markdown();
+    assert!(
+        md_after_down.starts_with("Two\n\n# One\n"),
+        "⌥↓ must move # One below Two: {md_after_down:?}"
+    );
+    // 1× ⌘Z restores original order.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(
+        rd(&h.app).doc.markdown().starts_with("# One\n\nTwo\n"),
+        "1× ⌘Z must undo ⌥↓"
+    );
+
+    // List boundary no-op: first item `a` + ⌥↑ does nothing.
+    h.click_row(k_a, 4.0);
+    let before_boundary = rd(&h.app).doc.markdown();
+    h.key(press(
+        Key::Named(key::Named::ArrowUp),
+        key::Code::ArrowUp,
+        Modifiers::ALT,
+        None,
+    ));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        before_boundary,
+        "⌥↑ at start of list must be a no-op"
+    );
+
+    // Offscreen caret move via ⌥↑ reveals the caret row in viewport.
+    let vh = rd(&h.app).view.viewport_height();
+    let max_s = rd(&h.app).view.total_height();
+    assert!(
+        max_s > vh * 1.5,
+        "test doc must exceed viewport: total={max_s}, vh={vh}"
+    );
+    rd(&h.app).view.scroll_to_row(k_tail_b);
+    h.click_row(k_tail_b, 4.0);
+    // Scroll to top while caret stays at bottom row `TailB`, then ⌥↑.
+    rd(&h.app).view.scroll_to(0.0);
+    assert!(rd(&h.app).view.scroll() < 1.0);
+    h.key(press(
+        Key::Named(key::Named::ArrowUp),
+        key::Code::ArrowUp,
+        Modifiers::ALT,
+        None,
+    ));
+    let md_tail = rd(&h.app).doc.markdown();
+    assert!(
+        md_tail.ends_with("TailB\n\nTailA\n"),
+        "⌥↑ must move TailB above TailA: {:?}",
+        &md_tail[md_tail.len().saturating_sub(40)..]
+    );
+    let (top, h_row) = rd(&h.app).view.row_extent(k_tail_b).unwrap();
+    let scroll = rd(&h.app).view.scroll();
+    assert!(
+        top >= scroll && top + h_row <= scroll + vh,
+        "caret row must scroll into view after ⌥↑: top={top}, h={h_row}, scroll={scroll}, vh={vh}"
+    );
+
+    // 2. Drag-handle MoveUnitTo (before row AND to end when before: None) + BlockOp.
+    let mut h = H::new("# Heading\n\nAlpha\n\n- item1\n- item2\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_heading = row_with(&h.app, "Heading");
+    let k_item2 = row_with(&h.app, "item2");
+
+    // Drag Alpha into list before item2 via Action::DropUnit -> MoveUnitTo.
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_alpha,
+        before: Some(k_item2),
+        depth: None,
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "# Heading\n\n- item1\n- Alpha\n- item2\n"
+    );
+
+    // Drag Heading to the very end (before: None).
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_heading,
+        before: None,
+        depth: None,
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\n# Heading\n"
+    );
+
+    // BlockOp::Convert Heading -> Paragraph, Duplicate, Delete.
+    let k_heading = row_with(&h.app, "Heading");
+    let _ = h.app.update(Message::RichBlockOp(RichBlockOp::Convert(
+        k_heading,
+        BlockKind::Paragraph,
+    )));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n"
+    );
+    let _ = h
+        .app
+        .update(Message::RichBlockOp(RichBlockOp::Duplicate(k_heading)));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n\nHeading\n"
+    );
+    let _ = h
+        .app
+        .update(Message::RichBlockOp(RichBlockOp::Delete(k_heading)));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- item1\n- Alpha\n- item2\n\nHeading\n"
+    );
+
+    // 3. Internal clipboard Copy/Cut/Paste vs external Markdown vs single-line literal.
+    let mut h = H::new("This is **bold** and *em*.\n\nTarget:");
+    select_in(&mut h, "bold", 8, 12);
+    let _ = h.app.update(Message::Rich(Action::Copy));
+    let k_target = row_with(&h.app, "Target:");
+    let target_len = rd(&h.app).view.row_text(k_target).len();
+    h.click_row(k_target, 200.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::Paste("bold".into()))));
+    assert!(
+        rd(&h.app).doc.markdown().contains("Target:**bold**"),
+        "internal copy+paste must preserve inline marks: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    assert_eq!(target_len, "Target:".len());
+
+    // Cut *em* and paste it after Target:**bold**.
+    select_in(&mut h, "em", 17, 19);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Cut)));
+    h.click_row(k_target, 200.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::Paste("em".into()))));
+    assert!(
+        rd(&h.app).doc.markdown().contains("Target:**bold**_em_")
+            || rd(&h.app).doc.markdown().contains("Target:**bold***em*"),
+        "internal cut+paste must preserve inline marks: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // External Markdown block paste vs single-line literal inline syntax.
+    let mut h = H::new("Start\n\nEnd\n");
+    let k_start = row_with(&h.app, "Start");
+    h.click_row(k_start, 200.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Paste(
+        "**literal**".into(),
+    ))));
+    let md_lit = rd(&h.app).doc.markdown();
+    assert!(
+        md_lit.contains(r"\*\*literal\*\*"),
+        "single-line inline markers from external clipboard must stay literal text, not become bold: {md_lit:?}"
+    );
+
+    let k_end = row_with(&h.app, "End");
+    h.click_row(k_end, 200.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::Paste(
+        "\n\n## Pasted\n\n- one".into(),
+    ))));
+    let md_blk = rd(&h.app).doc.markdown();
+    assert!(
+        md_blk.contains("## Pasted") && md_blk.contains("- one"),
+        "external Markdown block paste must parse heading and list: {md_blk:?}"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_slash_menu() {
+    use crate::edit::BlockKind;
+
+    // 1. Reading state: '/' must NOT open slash menu.
+    let mut h = H::new("");
+    h.key(ch("/", key::Code::Slash));
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "slash menu must not open in reading state"
+    );
+
+    // 2. Mid-paragraph: typing '/' in "abc" must NOT open slash menu.
+    let mut h = H::new("abc\n");
+    let k_abc = row_with(&h.app, "abc");
+    h.click_row(k_abc, 200.0);
+    h.type_text("/");
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "slash menu must not open mid-paragraph"
+    );
+
+    // 3. Empty row at byte 0: '/' opens menu with 10 items in exact order.
+    let mut h = H::new("before\n");
+    let k_before = row_with(&h.app, "before");
+    h.click_row(k_before, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let keys = rd(&h.app).view.keys();
+    let empty_key = *keys.last().unwrap();
+    assert_eq!(rd(&h.app).view.row_text(empty_key), "");
+    h.key(ch("/", key::Code::Slash));
+    let (items, sel) = h
+        .app
+        .rich_slash_items()
+        .expect("slash menu must open on empty row at byte 0");
+    assert_eq!(items.as_slice(), &BlockKind::ALL_SLASH);
+    assert_eq!(sel, 0);
+
+    // Filter with uppercase/lowercase "H2" -> [Heading(2)].
+    h.type_text("H2");
+    let (items, sel) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items, vec![BlockKind::Heading(2)]);
+    assert_eq!(sel, 0);
+
+    // Enter converts to empty Heading(2), closes menu; 1× ⌘Z restores "/H2".
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(rd(&h.app).view.editing());
+    assert!(
+        rd(&h.app).doc.markdown().contains("##")
+            && rd(&h.app).doc.nodes().last().and_then(|n| n.role())
+                == Some(crate::doc::Role::Heading(2)),
+        "Enter on slash Heading(2) must insert H2: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(
+        rd(&h.app).doc.markdown().contains("/H2"),
+        "1× ⌘Z after slash insert must restore /H2: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 4. Keyboard ↑/↓ wrap, Chinese filter "標題 2", Esc closes keeping "/..." and editing.
+    let mut h = H::new("Intro\n");
+    let k_intro = row_with(&h.app, "Intro");
+    h.click_row(k_intro, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    let (items, sel) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items.len(), 10);
+    assert_eq!(sel, 0);
+
+    // ↑ at index 0 wraps to last (index 9); ↓ wraps back to 0.
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 9);
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 0);
+
+    // Esc closes slash menu leaving "/" and stays editing.
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(rd(&h.app).view.editing());
+    assert!(rd(&h.app).doc.markdown().contains('/'));
+
+    // Reset: filter by Chinese label "標題 2".
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text("標題 2");
+    let (items, _) = h.app.rich_slash_items().unwrap();
+    assert_eq!(items, vec![BlockKind::Heading(2)]);
+
+    // 5. 0 matches ("/zzzz") closes menu leaving text intact.
+    for _ in 0.."標題 2".chars().count() {
+        h.key(named(key::Named::Backspace, key::Code::Backspace));
+    }
+    h.type_text("zzzz");
+    assert!(
+        h.app.rich_slash_items().is_none(),
+        "0 matches must close slash menu"
+    );
+    assert!(
+        rd(&h.app).doc.markdown().contains("/zzzz"),
+        "0 matches must leave /zzzz text intact: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 6. Divider "/div" + Enter creates `---` + trailing empty paragraph with caret inside it.
+    let mut h = H::new("Top\n");
+    let k_top = row_with(&h.app, "Top");
+    h.click_row(k_top, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text("div");
+    assert_eq!(
+        h.app.rich_slash_items().unwrap().0,
+        vec![BlockKind::Divider]
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    let md_div = rd(&h.app).doc.markdown();
+    assert!(
+        md_div.contains("---"),
+        "slash Divider must insert ---: {md_div:?}"
+    );
+    let caret = rd(&h.app)
+        .view
+        .caret()
+        .expect("caret must sit in trailing empty paragraph after ---");
+    assert_eq!(rd(&h.app).view.row_text(caret.key), "");
+
+    // 7. Clicking an item in the floating slash card applies it (and renders inside view).
+    h.key(ch("/", key::Code::Slash));
+    assert!(h.app.rich_slash_items().is_some());
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    let _ = h.app.update(Message::RichSlashSelect(BlockKind::Quote));
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(
+        rd(&h.app).doc.nodes().last().is_some_and(|n| n
+            .path()
+            .iter()
+            .any(|c| matches!(c, crate::doc::Container::Quote { .. }))),
+        "clicking slash Quote must convert node path to Quote"
+    );
+    h.type_text("hello");
+    assert!(
+        rd(&h.app).doc.markdown().contains("> hello"),
+        "clicking slash Quote and typing must write > quote: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+}
+
+#[test]
+fn rich_block_ops_app_selection_toolbar() {
+    use crate::app::message::RichSelectionOp;
+    use crate::edit::BlockKind;
+
+    // 1. Mouse drag-release opens toolbar immediately above selection.
+    let mut h = H::new("hello world\n");
+    let k_row = row_with(&h.app, "hello");
+    let r = h.row_rect(k_row);
+    let p_start = Point::new(r.x + 2.0, r.y + r.height * 0.5);
+    let p_end = Point::new(r.x + 120.0, r.y + r.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (_anchor, inline_enabled, turn_into_open) = h
+        .app
+        .rich_selection_toolbar()
+        .expect("mouse drag-release must open selection toolbar immediately");
+    assert!(inline_enabled);
+    assert!(!turn_into_open);
+
+    // Build view with toolbar open + Turn into dropdown open.
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+    assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
+    let _ = h.raw(Point::ORIGIN, vec![]);
+
+    // Clicking B / I / S / </> toggles inline marks.
+    select_in(&mut h, "world", 6, 11);
+    let g_after_select = h.app.rich_sel_bar_gen();
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(g_after_select));
+    assert!(h.app.rich_selection_toolbar().is_some());
+
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Bold));
+    assert!(
+        rd(&h.app).doc.markdown().contains("**world**"),
+        "Bold button must wrap selection in **: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Italic));
+    assert!(
+        rd(&h.app).doc.markdown().contains("***world***")
+            || rd(&h.app).doc.markdown().contains("**_world_**")
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Strike));
+    assert!(rd(&h.app).doc.markdown().contains("~~"));
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Code));
+    assert!(rd(&h.app).doc.markdown().contains('`'));
+
+    // Link button hides toolbar and opens ⌘K link field.
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Link));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    assert!(h.app.rich_link_field().is_some());
+    let _ = h.app.update(Message::RichLinkCancel);
+
+    // Re-open toolbar via 300ms debounce and use TurnInto(Heading(2)).
+    let g = h.app.rich_sel_bar_gen();
+    let _ = h.app.update(Message::RichSelectionToolbarShow(g));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::TurnInto(
+            BlockKind::Heading(2),
+        )));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    assert!(rd(&h.app).doc.markdown().starts_with("## "));
+
+    // 2. Keyboard selection (Shift+Arrow / ⌘A): does not open synchronously, respects generation.
+    let mut h = H::new("alpha beta\n");
+    let k_row = row_with(&h.app, "alpha");
+    h.click_row(k_row, 2.0);
+    assert!(h.app.rich_selection_toolbar().is_none());
+    h.key(cmd("a", key::Code::KeyA));
+    assert!(
+        h.app.rich_selection_toolbar().is_none(),
+        "keyboard selection must wait for 300ms debounce"
+    );
+    let g_cur = h.app.rich_sel_bar_gen();
+    // Stale generation ignored.
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(g_cur.wrapping_sub(1)));
+    assert!(h.app.rich_selection_toolbar().is_none());
+    // Current generation opens toolbar.
+    let _ = h.app.update(Message::RichSelectionToolbarShow(g_cur));
+    assert!(h.app.rich_selection_toolbar().is_some());
+
+    // Hides on WindowUnfocused.
+    let _ = h
+        .app
+        .update(Message::WindowUnfocused(iced::window::Id::unique()));
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // Re-show, then hide on Esc.
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // Selection collapse hides toolbar; typing hides toolbar.
+    h.click_row(k_row, 2.0);
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.type_text("z");
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    assert!(h.app.rich_selection_toolbar().is_some());
+    h.click_row(k_row, 4.0);
+    assert!(h.app.rich_selection_toolbar().is_none());
+
+    // 3. Cross-embed selection disables inline buttons while keeping Turn into enabled.
+    let mut h = H::new("before\n\n```rs\ncode\n```\n\nafter\n");
+    let k_before = row_with(&h.app, "before");
+    h.click_row(k_before, 2.0);
+    h.key(cmd("a", key::Code::KeyA));
+    let _ = h
+        .app
+        .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+    let (_rect, inline_enabled, _) = h
+        .app
+        .rich_selection_toolbar()
+        .expect("cross-embed selection still opens toolbar");
+    assert!(
+        !inline_enabled,
+        "inline format buttons must be disabled when selection crosses an embed"
+    );
+    let md_before_bold = rd(&h.app).doc.markdown();
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::Bold));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        md_before_bold,
+        "Bold must be ignored when inline buttons are disabled"
+    );
+    let _ = h
+        .app
+        .update(Message::RichSelectionOp(RichSelectionOp::TurnInto(
+            BlockKind::Quote,
+        )));
+    assert!(
+        rd(&h.app).doc.markdown().contains('>'),
+        "Turn into must remain enabled across embeds: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+}
+
+#[test]
+fn rich_block_ops_app_block_menu_targets_handle_row_not_selection() {
+    let mut h = H::new("Alpha\n\nBeta\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    let k_beta = row_with(&h.app, "Beta");
+
+    // Select Alpha 0..5, then open Beta's handle menu and choose "Turn into" -> "Heading 1".
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let _ = h.app.update(Message::ContextMenuMove(1));
+    let _ = h.app.update(Message::ContextMenuSubOpen);
+    let h1_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .and_then(|m| m.submenu_entries())
+        .and_then(|items| {
+            items.iter().position(
+                |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Heading 1"),
+            )
+        })
+        .expect("Turn into submenu must contain Heading 1");
+    for msg in outputs(h.app.update(Message::ContextMenuSubChoose(h1_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Alpha\n\n# Beta\n",
+        "block menu Turn into must convert the handle row Beta, not selected Alpha"
+    );
+
+    // Keep Alpha selected and verify Duplicate, Copy as Markdown, and Delete also target Beta.
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let copy_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
+        .unwrap();
+    let mut block_md = Vec::new();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(copy_idx))) {
+        block_md.extend(clipboard_writes(h.app.update(msg)));
+    }
+    assert_eq!(block_md, vec![String::from("# Beta")]);
+
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let dup_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(
+            |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate"),
+        )
+        .unwrap();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(dup_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n# Beta\n\n# Beta\n");
+
+    select_in(&mut h, "Alpha", 0, 5);
+    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
+    h.click(hr.center() + h.origin);
+    let del_idx = h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete"))
+        .unwrap();
+    for msg in outputs(h.app.update(Message::ContextMenuChoose(del_idx))) {
+        let _ = h.app.update(msg);
+    }
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n# Beta\n");
+    let _ = k_alpha;
+}
+
+#[test]
+fn rich_block_ops_app_drop_between_container_and_outside_uses_x() {
+    // 1. Between last list item `b` and outside paragraph `Para`.
+    let mut h = H::new("- a\n- b\n\nPara\n");
+    let k_a = row_with(&h.app, "a");
+    let k_b = row_with(&h.app, "b");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_a, 4.0);
+
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    let (top_b, h_b) = rd(&h.app).view.row_extent(k_b).unwrap();
+    let (top_p, _) = rd(&h.app).view.row_extent(k_para).unwrap();
+    let slot_y = h.origin.y + (top_b + h_b + top_p) * 0.5;
+    let b_rect = h.row_rect(k_b);
+    let on_item_text = Point::new(b_rect.x + 10.0, slot_y);
+    let in_gutter = Point::new(h.origin.x + hr_a.x, slot_y);
+
+    // Drag with x over item text -> stays inside list after `b`.
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        on_item_text,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: on_item_text,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n- a\n\nPara\n",
+        "dropping between list end and outside paragraph with x on item text must stay in list"
+    );
+
+    // Undo and drag with x at gutter left edge -> leaves list.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "- a\n- b\n\nPara\n");
+    let k_a = row_with(&h.app, "a");
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        in_gutter,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: in_gutter,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n\na\n\nPara\n",
+        "dropping between list end and outside paragraph with x in gutter must leave list"
+    );
+
+    // 2. End of document (`before: None`) follows the same cursor-x rule.
+    let mut h = H::new("- a\n- b\n");
+    let k_a = row_with(&h.app, "a");
+    let k_b = row_with(&h.app, "b");
+    h.click_row(k_a, 4.0);
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    let (top_b, h_b) = rd(&h.app).view.row_extent(k_b).unwrap();
+    let eof_y = h.origin.y + top_b + h_b + 8.0;
+    let b_rect = h.row_rect(k_b);
+    let eof_text = Point::new(b_rect.x + 10.0, eof_y);
+    let eof_gutter = Point::new(h.origin.x + hr_a.x, eof_y);
+
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        eof_text,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: eof_text }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n- a\n",
+        "dropping at EOF after list item with x on text must stay in list"
+    );
+
+    h.key(cmd("z", key::Code::KeyZ));
+    let k_a = row_with(&h.app, "a");
+    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
+    h.send(
+        hr_a.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_a.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        eof_gutter,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: eof_gutter,
+            }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- b\n\na\n",
+        "dropping at EOF after list item with x in gutter must leave list"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drag_below_container_up_into_container() {
+    // 1. List immediately above Para: dragging Para up between b and Para with x on b's text.
+    let mut h = H::new("- a\n- b\n\nPara\n");
+    let k_b = row_with(&h.app, "b");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_para, 4.0);
+
+    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
+    let b_rect = h.row_rect(k_b);
+    let para_rect = h.row_rect(k_para);
+    let drop_pt = Point::new(
+        b_rect.x + 12.0,
+        (b_rect.y + b_rect.height + para_rect.y) * 0.5,
+    );
+    h.send(
+        hr_para.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_para.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- a\n- b\n- Para\n",
+        "dragging Para up into list above it must append Para as a list item"
+    );
+
+    // 2. Quote immediately above Para: dragging Para up into the quote.
+    let mut h = H::new("> q\n\nPara\n");
+    let k_q = row_with(&h.app, "q");
+    let k_para = row_with(&h.app, "Para");
+    h.click_row(k_para, 4.0);
+
+    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
+    let q_rect = h.row_rect(k_q);
+    let para_rect = h.row_rect(k_para);
+    let drop_pt = Point::new(
+        q_rect.x + 12.0,
+        (q_rect.y + q_rect.height + para_rect.y) * 0.5,
+    );
+    h.send(
+        hr_para.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_para.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "> q\n>\n> Para\n",
+        "dragging Para up into quote above it must move Para into the quote"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drop_into_item_before_continuation_paragraph() {
+    let mut h = H::new("- a\n  - a1\n\n  more\n\nZ\n");
+    let k_a = row_with(&h.app, "a");
+    let k_a1 = row_with(&h.app, "a1");
+    let k_more = row_with(&h.app, "more");
+    let k_z = row_with(&h.app, "Z");
+    h.click_row(k_z, 4.0);
+
+    let hr_z = rd(&h.app).view.row_handle_rect(k_z).unwrap();
+    let a_rect = h.row_rect(k_a);
+    let a1_rect = h.row_rect(k_a1);
+    let more_rect = h.row_rect(k_more);
+    // Depth 1 (left of nested item a1's marker column, line_x aligns with `a` text left edge).
+    let drop_pt = Point::new(
+        a_rect.x - 4.0,
+        (a1_rect.y + a1_rect.height + more_rect.y) * 0.5,
+    );
+    h.send(
+        hr_z.center() + h.origin,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: hr_z.center() + h.origin,
+            }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        drop_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        !md.contains("- Z"),
+        "dropping between sub-item a1 and continuation `more` at depth 1 must stay inside item `a`, not create `- Z`: {md:?}"
+    );
+    let z_pos = md.find("Z").expect("Z in markdown");
+    let more_pos = md.find("more").expect("more in markdown");
+    assert!(
+        z_pos < more_pos,
+        "Z must be placed inside item `a` before `more`: {md:?}"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_drop_unit_carries_depth() {
+    // Action::DropUnit carries depth directly without side-channel view state,
+    // and outdenting the last sub-item when `prev == source` falls back to `before`.
+    let mut h = H::new("- a\n  - a1\n  - a2\n\nZ\n");
+    let k_a2 = row_with(&h.app, "a2");
+    let k_z = row_with(&h.app, "Z");
+    let _ = h.app.update(Message::Rich(Action::DropUnit {
+        source: k_a2,
+        before: Some(k_z),
+        depth: Some(1),
+    }));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "- a\n  - a1\n- a2\n\nZ\n",
+        "DropUnit depth=Some(1) must apply directly without view side-channel state"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_closing_context_menu_clears_pending_menu() {
+    let mut h = H::new("Alpha **first**\n\nBeta **second**\n");
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 4.0);
+
+    // Right-click row A, then close the menu with ContextMenuClose (Esc / click outside).
+    let r_a = h.row_rect(k_alpha);
+    let right_pt = Point::new(r_a.x + 10.0, r_a.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    assert!(h.app.context_menu.is_some());
+    let _ = h.app.update(Message::ContextMenuClose);
+    assert!(h.app.context_menu.is_none());
+
+    // Select `second` in row B, open Command Palette, and invoke Copy as Markdown.
+    select_in(&mut h, "second", 5, 11);
+    let _ = h.app.update(Message::OpenCommandPalette);
+    let writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
+    assert_eq!(
+        writes,
+        vec![String::from("**second**")],
+        "stale pending_menu from closed row-A menu must not override row-B selection"
+    );
+}
+
+#[test]
+fn rich_block_ops_app_fullwidth_slash_menu() {
+    let mut h = H::new("Alpha\n");
+    // Place caret in an empty paragraph block (append an empty paragraph via Enter at end of Alpha).
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+
+    // Simulate Zhuyin/IME committing fullwidth `／`.
+    h.key(Event::InputMethod(
+        iced::advanced::input_method::Event::Commit("／".into()),
+    ));
+    assert!(
+        h.app.rich_slash_items().is_some(),
+        "fullwidth `／` on empty line must open slash menu"
+    );
+
+    // Filter with `h2` and apply Heading 2.
+    h.type_text("h2");
+    assert_eq!(
+        h.app.rich_slash_items(),
+        Some((vec![crate::edit::BlockKind::Heading(2)], 0))
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n##\n");
 }

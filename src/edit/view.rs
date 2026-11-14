@@ -9,15 +9,22 @@
 //! owner to turn into a transaction, after which the owner calls
 //! [`View::splice`] and [`View::set_caret`].
 
-use super::rows::{Level, RowContent, RowKey, RowSpec};
+use super::rows::{BlockKind, Lead, Level, RowContent, RowKey, RowSpec, TextRole};
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
 use iced::{Padding, Point, Rectangle, Size};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+
+/// Gutter drag handle dimensions and horizontal gap to the reading column.
+pub(crate) const HANDLE_W: f32 = 16.0;
+pub(crate) const HANDLE_H: f32 = 20.0;
+pub(crate) const HANDLE_GAP: f32 = 4.0;
+/// Heading fold chevron hit square matching `crate::render::FOLD_CHEVRON_HIT`.
+pub(crate) const FOLD_CHEVRON_HIT: f32 = 24.0;
 
 /// Rows this far outside the viewport (in viewports) are still shaped and
 /// get their embedded child widget.
@@ -58,6 +65,22 @@ pub enum Mark {
     Strike,
 }
 
+/// Drop target geometry computed from widget-local cursor coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropSlot {
+    pub before: Option<RowKey>,
+    pub line_x: f32,
+    pub line_y: f32,
+    pub depth: Option<usize>,
+}
+
+fn same_level_kind(a: &Level, b: &Level) -> bool {
+    matches!(
+        (a, b),
+        (Level::Quote, Level::Quote) | (Level::Item { .. }, Level::Item { .. })
+    )
+}
+
 /// An edit the owner turns into a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
@@ -80,6 +103,25 @@ pub enum Edit {
     /// Set the link of the target to a URL, or remove it (`None`). On a
     /// caret target the owner inserts the URL as linked text.
     SetLink(Option<String>),
+    /// `⌥↑`: move the current unit up past its previous sibling.
+    MoveUnitUp,
+    /// `⌥↓`: move the current unit down past its next sibling.
+    MoveUnitDown,
+    /// Convert the current block / selection to another block kind.
+    Convert(BlockKind),
+    /// Insert / replace an empty slash row with a block of this kind.
+    InsertBlock(BlockKind),
+    /// Duplicate the current unit.
+    DuplicateUnit,
+    /// Delete the current unit.
+    DeleteUnit,
+    /// Move `source` before `before` (or to the end when `None`), targeting
+    /// `depth` container levels when specified by cursor-x drag placement.
+    MoveUnitTo {
+        source: RowKey,
+        before: Option<RowKey>,
+        depth: Option<usize>,
+    },
 }
 
 /// What [`View::apply`] asks the owner to do.
@@ -97,6 +139,16 @@ pub enum Request {
         target: Target,
         url: Option<Arc<str>>,
     },
+    /// ⌘C: the widget wrote plain text; owner stores internal fragment copy.
+    Copy(Target),
+    /// Left mouse button released after text click/drag in editing state.
+    Release,
+    /// Right mouse button pressed in editing state at optional row under pointer.
+    RightPress(Option<RowKey>),
+    /// Gutter drag handle clicked without dragging.
+    OpenBlockMenu(RowKey),
+    /// Heading fold chevron clicked.
+    ToggleFold(RowKey),
 }
 
 /// Caret motions.
@@ -140,6 +192,28 @@ pub enum Action {
     Edit(Edit),
     /// ⌘K: ask the owner to edit the link at the caret or selection.
     EditLink,
+    /// ⌘C: plain text already copied to clipboard; notify owner for internal fragment.
+    Copy,
+    /// Left mouse button released after text press/drag.
+    Release,
+    /// Right mouse button pressed over the editing surface.
+    RightPress {
+        at: Point,
+    },
+    /// Drag handle clicked (< 4 px movement).
+    OpenBlockMenu {
+        key: RowKey,
+        at: Point,
+    },
+    /// Drag handle dropped at slot `before` (or end when `None`), with optional
+    /// cursor-x container `depth` when dropping across a container boundary.
+    DropUnit {
+        source: RowKey,
+        before: Option<RowKey>,
+        depth: Option<usize>,
+    },
+    /// Heading fold chevron clicked.
+    ToggleFold(RowKey),
 }
 
 impl Action {
@@ -186,6 +260,8 @@ pub(crate) struct Inner {
     /// Left edge and width of the reading column, in widget coordinates.
     pub column_x: f32,
     pub column_w: f32,
+    /// Top-left corner of the surface in window coordinates (updated by `Surface::update`).
+    pub surface_origin: Point,
     pub scroll: f32,
     pub total: f32,
     pub caret: Option<Pos>,
@@ -212,6 +288,8 @@ pub(crate) struct Inner {
     origin: Option<(Pos, Pos)>,
     /// Search highlights per row: byte range, is the current match.
     highlights: HashMap<RowKey, Vec<(Range<usize>, bool)>>,
+    /// Visible heading rows currently folded (to paint their chevron in rest state).
+    pub folded_rows: HashSet<RowKey>,
     /// Bumped whenever the caret or the selection changes; the widget
     /// restarts the caret blink on a change.
     pub epoch: u64,
@@ -240,6 +318,7 @@ impl Inner {
             size: Size::ZERO,
             column_x: 0.0,
             column_w: 0.0,
+            surface_origin: Point::ORIGIN,
             scroll: 0.0,
             total: 0.0,
             caret: None,
@@ -252,6 +331,7 @@ impl Inner {
             granularity: Granularity::Char,
             origin: None,
             highlights: HashMap::new(),
+            folded_rows: HashSet::new(),
             epoch: 0,
         };
         inner.rows = rows.into_iter().map(Self::row).collect();
@@ -327,6 +407,272 @@ impl Inner {
 
     pub fn row_x(&self, i: usize) -> f32 {
         self.column_x + self.row_indent(i)
+    }
+
+    pub fn is_heading_row(&self, i: usize) -> bool {
+        matches!(
+            self.rows.get(i).map(|r| &r.spec.content),
+            Some(RowContent::Text {
+                role: TextRole::Heading(_),
+                ..
+            })
+        )
+    }
+
+    /// Drag handle box in widget coordinates for row `i`.
+    pub fn handle_rect(&self, i: usize) -> Option<Rectangle> {
+        let row = self.rows.get(i)?;
+        let line_h = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or_else(|| row.height.min(HANDLE_H));
+        let y = row.top - self.scroll + (line_h - HANDLE_H) * 0.5;
+        Some(Rectangle::new(
+            Point::new(self.column_x - HANDLE_GAP - HANDLE_W, y),
+            Size::new(HANDLE_W, HANDLE_H),
+        ))
+    }
+
+    /// Heading fold chevron hit box in widget coordinates for row `i`.
+    pub fn chevron_rect(&self, i: usize) -> Option<Rectangle> {
+        if !self.is_heading_row(i) {
+            return None;
+        }
+        let row = self.rows.get(i)?;
+        let x = self.row_x(i) + self.row_width(i) - FOLD_CHEVRON_HIT;
+        let y = row.top - self.scroll + (row.height - FOLD_CHEVRON_HIT) * 0.5;
+        Some(Rectangle::new(
+            Point::new(x, y),
+            Size::new(FOLD_CHEVRON_HIT, FOLD_CHEVRON_HIT),
+        ))
+    }
+
+    /// Handle under widget-local point `p`, if any.
+    pub fn handle_at(&self, p: Point) -> Option<RowKey> {
+        let min_x = self.column_x - HANDLE_GAP - HANDLE_W;
+        if p.x < min_x || p.x > min_x + HANDLE_W {
+            return None;
+        }
+        let doc_y = p.y + self.scroll;
+        let start = self
+            .rows
+            .partition_point(|r| r.top + r.height + HANDLE_H < doc_y);
+        for (i, row) in self.rows.iter().enumerate().skip(start) {
+            if row.top - HANDLE_H > doc_y {
+                break;
+            }
+            if self.handle_rect(i).is_some_and(|r| r.contains(p)) {
+                return Some(row.spec.key);
+            }
+        }
+        None
+    }
+
+    /// Heading chevron under widget-local point `p`, if any.
+    pub fn chevron_at(&self, p: Point) -> Option<RowKey> {
+        let doc_y = p.y + self.scroll;
+        let start = self
+            .rows
+            .partition_point(|r| r.top + r.height + FOLD_CHEVRON_HIT < doc_y);
+        for (i, row) in self.rows.iter().enumerate().skip(start) {
+            if row.top - FOLD_CHEVRON_HIT > doc_y {
+                break;
+            }
+            if self.chevron_rect(i).is_some_and(|r| r.contains(p)) {
+                return Some(row.spec.key);
+            }
+        }
+        None
+    }
+
+    /// Row hovered across gutter + reading column under widget-local point `p`.
+    pub fn gutter_row_at(&self, p: Point) -> Option<RowKey> {
+        if let Some(k) = self.handle_at(p) {
+            return Some(k);
+        }
+        let left = self.column_x - HANDLE_GAP - HANDLE_W - 4.0;
+        let right = self.column_x + self.column_w;
+        if p.x < left || p.x > right {
+            return None;
+        }
+        let doc_y = p.y + self.scroll;
+        let first = self.rows.first()?;
+        let last = self.rows.last()?;
+        if doc_y < first.top - first.gap || doc_y > last.top + last.height + 4.0 {
+            return None;
+        }
+        let i = self.row_at(doc_y)?;
+        Some(self.rows[i].spec.key)
+    }
+
+    /// Drop target geometry at widget-local `local`.
+    pub fn drop_slot_at(&self, local: Point) -> DropSlot {
+        if self.rows.is_empty() {
+            return DropSlot {
+                before: None,
+                line_x: self.column_x,
+                line_y: self.padding.top - self.scroll,
+                depth: Some(0),
+            };
+        }
+        let doc_y = local.y + self.scroll;
+        let mut slot = None;
+        for (i, row) in self.rows.iter().enumerate() {
+            let mid = row.top + row.height * 0.5;
+            if doc_y < mid {
+                let line_y = if i == 0 {
+                    (row.top - 2.0).max(0.0)
+                } else {
+                    let prev = &self.rows[i - 1];
+                    (prev.top + prev.height + row.top) * 0.5
+                };
+                slot = Some((
+                    i.checked_sub(1),
+                    Some(i),
+                    Some(row.spec.key),
+                    line_y - self.scroll,
+                ));
+                break;
+            }
+        }
+        let (prev_idx, next_idx, before, line_y) = slot.unwrap_or_else(|| {
+            let last_idx = self.rows.len() - 1;
+            let last = &self.rows[last_idx];
+            (
+                Some(last_idx),
+                None,
+                None,
+                last.top + last.height + 2.0 - self.scroll,
+            )
+        });
+        let Some(pi) = prev_idx else {
+            return DropSlot {
+                before,
+                line_x: self.row_x(0),
+                line_y,
+                depth: None,
+            };
+        };
+        let prev = &self.rows[pi];
+        let max_depth = prev.spec.levels.len();
+        let min_depth = match next_idx.map(|ni| &self.rows[ni]) {
+            Some(next) if next.spec.lead != Lead::Block => {
+                let shared = prev
+                    .spec
+                    .levels
+                    .iter()
+                    .zip(&next.spec.levels)
+                    .take_while(|(a, b)| same_level_kind(a, b))
+                    .count();
+                shared.min(next.spec.levels.len())
+            }
+            _ => 0,
+        };
+        if min_depth < max_depth {
+            let mut x = self.column_x;
+            let mut chosen = min_depth;
+            for (d, level) in prev.spec.levels.iter().enumerate() {
+                let step = self.level_indent(pi, d);
+                if d >= min_depth {
+                    // For list items, the container owns its marker column as well
+                    // as its text; for blockquotes, text begins inside the rule pad.
+                    let threshold = match level {
+                        Level::Item { .. } => x,
+                        Level::Quote => x + step,
+                    };
+                    if local.x >= threshold {
+                        chosen = d + 1;
+                    } else {
+                        break;
+                    }
+                }
+                x += step;
+            }
+            let line_x = self.column_x + (0..chosen).map(|k| self.level_indent(pi, k)).sum::<f32>();
+            return DropSlot {
+                before,
+                line_x,
+                line_y,
+                depth: Some(chosen),
+            };
+        }
+        DropSlot {
+            before,
+            line_x: next_idx.map_or(self.column_x, |ni| self.row_x(ni)),
+            line_y,
+            depth: None,
+        }
+    }
+
+    fn selection_rect(&mut self, fs: &mut ct::FontSystem) -> Option<Rectangle> {
+        if let Some(b) = self.block {
+            let row = self.rows.get(b)?;
+            return Some(Rectangle::new(
+                Point::new(self.row_x(b), row.top - self.scroll),
+                Size::new(self.row_width(b), row.height),
+            ));
+        }
+        let (a, b) = self.selection()?;
+        let band_top = self.scroll - 100.0;
+        let band_bot = self.scroll + self.size.height + 100.0;
+        let mut rect: Option<Rectangle> = None;
+        for i in a.row..=b.row {
+            let row_top = self.rows[i].top;
+            let row_bot = row_top + self.rows[i].height;
+            if row_bot < band_top || row_top > band_bot {
+                continue;
+            }
+            if !self.is_text(i) {
+                let r = Rectangle::new(
+                    Point::new(self.row_x(i), row_top - self.scroll),
+                    Size::new(self.row_width(i), self.rows[i].height),
+                );
+                rect = Some(match rect {
+                    Some(prev) => prev.union(&r),
+                    None => r,
+                });
+                continue;
+            }
+            self.shape(fs, i);
+            let Some(shaped) = self.rows[i].shaped.as_ref() else {
+                continue;
+            };
+            let from = if i == a.row { a.byte } else { 0 };
+            let to = if i == b.row {
+                b.byte
+            } else {
+                self.rows[i].spec.text_str().len()
+            };
+            let rx = self.row_x(i);
+            let ry = self.rows[i].top - self.scroll;
+            for mut r in super::surface::run_rects(shaped, from, to) {
+                r.x += rx;
+                r.y += ry;
+                rect = Some(match rect {
+                    Some(prev) => prev.union(&r),
+                    None => r,
+                });
+            }
+            if from == to && i < b.row {
+                let r = Rectangle::new(Point::new(rx, ry), Size::new(4.0, shaped.line_height));
+                rect = Some(match rect {
+                    Some(prev) => prev.union(&r),
+                    None => r,
+                });
+            }
+        }
+        rect
+    }
+
+    fn selection_crosses_embed(&self) -> bool {
+        if self.block.is_some() {
+            return true;
+        }
+        let Some((a, b)) = self.selection() else {
+            return false;
+        };
+        (a.row..=b.row).any(|i| !self.is_text(i))
     }
 
     fn set_size(&mut self, size: Size) {
@@ -1091,6 +1437,42 @@ impl Inner {
                 follow = false;
                 self.link_request()
             }
+            Action::Copy => {
+                follow = false;
+                self.target().map(Request::Copy)
+            }
+            Action::Release => {
+                follow = false;
+                self.selection().and(Some(Request::Release))
+            }
+            Action::RightPress { at } => {
+                follow = false;
+                let key = self.locate(at).map(|(i, _)| self.rows[i].spec.key);
+                Some(Request::RightPress(key))
+            }
+            Action::OpenBlockMenu { key, .. } => {
+                follow = false;
+                Some(Request::OpenBlockMenu(key))
+            }
+            Action::DropUnit {
+                source,
+                before,
+                depth,
+            } => {
+                follow = false;
+                Some(Request::Edit {
+                    edit: Edit::MoveUnitTo {
+                        source,
+                        before,
+                        depth,
+                    },
+                    target: Target::Block(source),
+                })
+            }
+            Action::ToggleFold(key) => {
+                follow = false;
+                Some(Request::ToggleFold(key))
+            }
         };
         self.layout_pass(fs);
         if follow && self.reveal_caret(fs) {
@@ -1701,6 +2083,106 @@ impl View {
         let inner = self.0.borrow();
         let i = inner.rows.partition_point(|r| r.top + r.height < y);
         inner.rows.get(i).map(|r| r.spec.key)
+    }
+
+    /// Top-left of the surface widget in window coordinates.
+    pub fn surface_origin(&self) -> Point {
+        self.0.borrow().surface_origin
+    }
+
+    pub(crate) fn set_surface_origin(&self, at: Point) {
+        self.0.borrow_mut().surface_origin = at;
+    }
+
+    /// Left edge of the reading column in widget coordinates.
+    pub fn column_x(&self) -> f32 {
+        self.0.borrow().column_x
+    }
+
+    /// Width of the reading column in widget coordinates.
+    pub fn column_w(&self) -> f32 {
+        self.0.borrow().column_w
+    }
+
+    /// Drag handle box for `key` in widget coordinates.
+    pub fn row_handle_rect(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        inner.handle_rect(inner.find(key)?)
+    }
+
+    /// Heading fold chevron box for `key` in widget coordinates.
+    pub fn row_chevron_rect(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        inner.chevron_rect(inner.find(key)?)
+    }
+
+    /// Drop slot geometry at widget-local `local`.
+    pub fn drop_slot_at(&self, local: Point) -> DropSlot {
+        self.0.borrow().drop_slot_at(local)
+    }
+
+    /// Sets which visible heading rows are currently folded.
+    pub fn set_folded_rows(&self, folded: HashSet<RowKey>) {
+        self.0.borrow_mut().folded_rows = folded;
+    }
+
+    /// Whether `key` is currently marked folded for chevron rendering.
+    pub fn is_folded_row(&self, key: RowKey) -> bool {
+        self.0.borrow().folded_rows.contains(&key)
+    }
+
+    /// Bounding rectangle of the visible selection in widget coordinates.
+    pub fn selection_rect(&self) -> Option<Rectangle> {
+        let mut inner = self.0.borrow_mut();
+        let mut fs = font_system().write().expect("font system");
+        inner.selection_rect(fs.raw())
+    }
+
+    /// True when a selection covers any embedded row (including a whole-block selection).
+    pub fn selection_crosses_embed(&self) -> bool {
+        self.0.borrow().selection_crosses_embed()
+    }
+
+    /// Text content of row `key` (empty string for embedded rows or unknown key).
+    pub fn row_text(&self, key: RowKey) -> String {
+        let inner = self.0.borrow();
+        inner
+            .find(key)
+            .map(|i| inner.rows[i].spec.text_str().to_string())
+            .unwrap_or_default()
+    }
+
+    /// True if the caret sits on the first visual line of its row.
+    pub fn caret_at_first_line(&self) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let Some(pos) = inner.caret else {
+            return false;
+        };
+        let aff = inner.caret_aff;
+        let mut fs = font_system().write().expect("font system");
+        let c = inner.caret_local(fs.raw(), pos, aff);
+        c.y <= 0.5
+    }
+
+    /// True if the caret sits on the last visual line of its row.
+    pub fn caret_at_last_line(&self) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let Some(pos) = inner.caret else {
+            return false;
+        };
+        let aff = inner.caret_aff;
+        let mut fs = font_system().write().expect("font system");
+        let c = inner.caret_local(fs.raw(), pos, aff);
+        c.y + c.height >= inner.rows[pos.row].height - 0.5
+    }
+
+    /// True if the caret is at the end byte of its row.
+    pub fn caret_at_end_of_row(&self) -> bool {
+        let inner = self.0.borrow();
+        let Some(pos) = inner.caret else {
+            return false;
+        };
+        pos.byte >= inner.len(pos.row)
     }
 }
 

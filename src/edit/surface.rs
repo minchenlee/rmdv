@@ -25,6 +25,9 @@ pub const BLINK: Duration = Duration::from_millis(530);
 const SCROLLBAR_HIT: f32 = 12.0;
 const SCROLLBAR_W: f32 = 6.0;
 const SCROLLBAR_MIN: f32 = 24.0;
+const DRAG_THRESHOLD: f32 = 4.0;
+const AUTO_SCROLL_EDGE: f32 = 36.0;
+const AUTO_SCROLL_STEP: f32 = 10.0;
 
 pub struct Surface<'a, Message> {
     view: &'a View,
@@ -73,6 +76,17 @@ impl<'a, Message> Surface<'a, Message> {
     }
 }
 
+#[derive(Clone, Debug)]
+struct HandleDrag {
+    source: RowKey,
+    start: Point,
+    moved: bool,
+    before: Option<RowKey>,
+    line_x: f32,
+    line_y: f32,
+    depth: Option<usize>,
+}
+
 pub(crate) struct State {
     pub focused: bool,
     dragging: bool,
@@ -88,6 +102,11 @@ pub(crate) struct State {
     seen_epoch: u64,
     /// The keyboard modifiers last reported (⌘-click opens a link).
     modifiers: keyboard::Modifiers,
+    hover_row: Option<RowKey>,
+    hover_handle: Option<RowKey>,
+    hover_chevron: Option<RowKey>,
+    handle_drag: Option<HandleDrag>,
+    cursor_pos: Option<Point>,
 }
 
 impl Default for State {
@@ -104,6 +123,11 @@ impl Default for State {
             blink_on: true,
             seen_epoch: 0,
             modifiers: keyboard::Modifiers::empty(),
+            hover_row: None,
+            hover_handle: None,
+            hover_chevron: None,
+            handle_drag: None,
+            cursor_pos: None,
         }
     }
 }
@@ -241,6 +265,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        self.view.set_surface_origin(bounds.position());
         let editing = self.view.editing();
         let keyboard_event = matches!(event, Event::Keyboard(_) | Event::InputMethod(_));
         // A widget before the surface (the find field, an overlay's input)
@@ -248,19 +273,87 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if keyboard_event && shell.is_event_captured() {
             return;
         }
+        let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
+        let publish = |shell: &mut Shell<'_, Message>, action: Action| {
+            shell.publish((self.on_action)(action));
+        };
         let is_press = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)));
-        // The children see the event first, except keys while the surface
-        // has a caret (the caret owns typing), a press on the scroll bar,
-        // and pointer events while the surface drags (a selection or the
-        // thumb). Other pointer events still reach the children, so a
-        // child's own drag that crosses the bar strip goes on.
-        let surface_owns_keys = keyboard_event && editing;
         let on_bar = cursor
             .position_over(bounds)
             .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
+        // Active handle drag captures Escape before children or surface key handling,
+        // and owns pointer events so dragging over embedded widgets stays smooth.
+        if tree.state.downcast_ref::<State>().handle_drag.is_some() {
+            if matches!(
+                event,
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                })
+            ) {
+                tree.state.downcast_mut::<State>().handle_drag = None;
+                shell.request_redraw();
+                shell.capture_event();
+                return;
+            }
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        ) && !on_bar
+        {
+            if let Some(p) = cursor.position_over(bounds) {
+                let lp = local(p);
+                let (chev, handle) = {
+                    let inner = self.view.0.borrow();
+                    (
+                        inner.chevron_at(lp),
+                        if editing { inner.handle_at(lp) } else { None },
+                    )
+                };
+                if let Some(key) = chev {
+                    publish(shell, Action::ToggleFold(key));
+                    shell.capture_event();
+                    return;
+                }
+                if let Some(key) = handle {
+                    let s = tree.state.downcast_mut::<State>();
+                    s.focused = true;
+                    s.handle_drag = Some(HandleDrag {
+                        source: key,
+                        start: lp,
+                        moved: false,
+                        before: None,
+                        line_x: self.view.column_x(),
+                        line_y: lp.y,
+                        depth: None,
+                    });
+                    shell.capture_event();
+                    return;
+                }
+            }
+        }
+        if editing
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+            )
+        {
+            if let Some(p) = cursor.position_over(bounds) {
+                publish(shell, Action::RightPress { at: local(p) });
+                shell.capture_event();
+                return;
+            }
+        }
+        // The children see the event first, except keys while the surface
+        // has a caret (the caret owns typing), a press on the scroll bar,
+        // and pointer events while the surface drags (a selection, handle or
+        // thumb). Other pointer events still reach the children, so a
+        // child's own drag that crosses the bar strip goes on.
+        let surface_owns_keys = keyboard_event && editing;
         let dragging = {
             let s = tree.state.downcast_ref::<State>();
-            s.dragging || s.bar_grab.is_some()
+            s.dragging || s.bar_grab.is_some() || s.handle_drag.is_some()
         };
         let surface_owns_pointer =
             matches!(event, Event::Mouse(_)) && ((on_bar && is_press) || dragging);
@@ -300,10 +393,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         }
 
         let state = tree.state.downcast_mut::<State>();
-        let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
-        let publish = |shell: &mut Shell<'_, Message>, action: Action| {
-            shell.publish((self.on_action)(action));
-        };
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(p) = cursor.position_over(bounds) else {
@@ -355,18 +444,85 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         shell.request_redraw();
                     }
                 }
+                let lp = local(*position);
+                state.cursor_pos =
+                    (bounds.contains(*position) || state.handle_drag.is_some()).then_some(lp);
                 if let Some(grab) = state.bar_grab {
                     if let Some(t) = thumb(self.view, bounds) {
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
+                } else if state.handle_drag.is_some() {
+                    let slot = self.view.drop_slot_at(lp);
+                    let drag = state.handle_drag.as_mut().unwrap();
+                    let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
+                    if dist >= DRAG_THRESHOLD {
+                        drag.moved = true;
+                    }
+                    if drag.moved {
+                        drag.before = slot.before;
+                        drag.line_x = slot.line_x;
+                        drag.line_y = slot.line_y;
+                        drag.depth = slot.depth;
+                        shell.request_redraw();
+                    }
                 } else if state.dragging {
-                    publish(shell, Action::Drag(local(*position)));
+                    publish(shell, Action::Drag(lp));
+                } else {
+                    let (new_row, new_handle, new_chevron) =
+                        if bounds.contains(*position) && !on_bar {
+                            let inner = self.view.0.borrow();
+                            let chev = inner.chevron_at(lp);
+                            let row = inner.gutter_row_at(lp);
+                            let handle = if editing { inner.handle_at(lp) } else { None };
+                            (row, handle, chev)
+                        } else {
+                            (None, None, None)
+                        };
+                    if state.hover_row != new_row
+                        || state.hover_handle != new_handle
+                        || state.hover_chevron != new_chevron
+                    {
+                        state.hover_row = new_row;
+                        state.hover_handle = new_handle;
+                        state.hover_chevron = new_chevron;
+                        shell.request_redraw();
+                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragging = false;
                 state.bar_grab = None;
+                if let Some(drag) = state.handle_drag.take() {
+                    if drag.moved {
+                        let (before, depth) = state
+                            .cursor_pos
+                            .map(|lp| self.view.drop_slot_at(lp))
+                            .map_or((drag.before, drag.depth), |s| (s.before, s.depth));
+                        publish(
+                            shell,
+                            Action::DropUnit {
+                                source: drag.source,
+                                before,
+                                depth,
+                            },
+                        );
+                    } else {
+                        publish(
+                            shell,
+                            Action::OpenBlockMenu {
+                                key: drag.source,
+                                at: drag.start,
+                            },
+                        );
+                    }
+                    shell.request_redraw();
+                    shell.capture_event();
+                    return;
+                }
+                if state.dragging {
+                    state.dragging = false;
+                    publish(shell, Action::Release);
+                }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let dy = match delta {
@@ -401,6 +557,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     KeyOutcome::Copy => {
                         if let Some(text) = self.view.selection_text() {
                             clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
+                            publish(shell, Action::Copy);
                         }
                         shell.capture_event();
                     }
@@ -443,7 +600,43 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 shell.request_redraw();
                 shell.capture_event();
             }
+            Event::Window(iced::window::Event::Unfocused) => {
+                if state.handle_drag.take().is_some() {
+                    shell.request_redraw();
+                }
+                state.dragging = false;
+                state.bar_grab = None;
+                state.preedit = None;
+            }
             Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if state.handle_drag.as_ref().is_some_and(|d| d.moved) {
+                    if let Some(lp) = state.cursor_pos {
+                        let slot = self.view.drop_slot_at(lp);
+                        if let Some(drag) = state.handle_drag.as_mut() {
+                            if drag.before != slot.before
+                                || (drag.line_x - slot.line_x).abs() > 0.01
+                                || (drag.line_y - slot.line_y).abs() > 0.01
+                                || drag.depth != slot.depth
+                            {
+                                drag.before = slot.before;
+                                drag.line_x = slot.line_x;
+                                drag.line_y = slot.line_y;
+                                drag.depth = slot.depth;
+                                shell.request_redraw();
+                            }
+                        }
+                        let max_scroll = self.view.0.borrow().max_scroll();
+                        let cur_scroll = self.view.scroll();
+                        if lp.y < AUTO_SCROLL_EDGE && cur_scroll > 0.0 {
+                            publish(shell, Action::Scroll(-AUTO_SCROLL_STEP));
+                            shell.request_redraw();
+                        } else if lp.y > bounds.height - AUTO_SCROLL_EDGE && cur_scroll < max_scroll
+                        {
+                            publish(shell, Action::Scroll(AUTO_SCROLL_STEP));
+                            shell.request_redraw();
+                        }
+                    }
+                }
                 let epoch = self.view.0.borrow().epoch;
                 if state.blink_start.is_none() || epoch != state.seen_epoch {
                     state.blink_start = Some(*now);
@@ -646,6 +839,41 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     };
                     quad(renderer, *r + Vector::new(at.x, at.y), 0.0, color);
                 }
+                if inner.is_heading_row(i) {
+                    let key = row.spec.key;
+                    let is_folded = inner.folded_rows.contains(&key);
+                    let show_chev = is_folded
+                        || state.hover_chevron == Some(key)
+                        || state.hover_row == Some(key);
+                    if show_chev {
+                        if let Some(chev) = inner.chevron_rect(i) {
+                            use iced::advanced::text::{
+                                Alignment, LineHeight, Shaping, Text, Wrapping,
+                            };
+                            let icon_char = if is_folded {
+                                crate::icon::ic::CHEVRON_RIGHT
+                            } else {
+                                crate::icon::ic::CHEVRON_DOWN
+                            };
+                            renderer.fill_text(
+                                Text {
+                                    content: icon_char.to_string(),
+                                    bounds: Size::INFINITE,
+                                    size: iced::Pixels(14.0),
+                                    line_height: LineHeight::default(),
+                                    font: crate::icon::font(),
+                                    align_x: Alignment::Center,
+                                    align_y: iced::alignment::Vertical::Center,
+                                    shaping: Shaping::Advanced,
+                                    wrapping: Wrapping::None,
+                                },
+                                Point::new(bounds.x + chev.center_x(), bounds.y + chev.center_y()),
+                                st.muted,
+                                clip,
+                            );
+                        }
+                    }
+                }
             }
         });
         drop(inner);
@@ -685,6 +913,53 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     );
                 }
             }
+            if self.view.editing() {
+                let inner = self.view.0.borrow();
+                let handle_key = state
+                    .handle_drag
+                    .as_ref()
+                    .map(|d| d.source)
+                    .or(state.hover_handle)
+                    .or(state.hover_row);
+                if let Some(key) = handle_key {
+                    if let Some(hr) = inner.find(key).and_then(|i| inner.handle_rect(i)) {
+                        let win_hr =
+                            Rectangle::new(Point::new(bounds.x + hr.x, bounds.y + hr.y), hr.size());
+                        if state.hover_handle == Some(key) || state.handle_drag.is_some() {
+                            quad(renderer, win_hr, 4.0, st.embed_tint);
+                        }
+                        let dot_color =
+                            if state.hover_handle == Some(key) || state.handle_drag.is_some() {
+                                st.fg
+                            } else {
+                                st.muted
+                            };
+                        let dx0 = win_hr.x + (win_hr.width - 7.0) * 0.5;
+                        let dy0 = win_hr.y + (win_hr.height - 10.0) * 0.5;
+                        for r in 0..3 {
+                            for c in 0..2 {
+                                quad(
+                                    renderer,
+                                    Rectangle::new(
+                                        Point::new(dx0 + c as f32 * 5.0, dy0 + r as f32 * 4.0),
+                                        Size::new(2.0, 2.0),
+                                    ),
+                                    1.0,
+                                    dot_color,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(drag) = state.handle_drag.as_ref().filter(|d| d.moved) {
+                    let right = inner.column_x + inner.column_w;
+                    let line = Rectangle::new(
+                        Point::new(bounds.x + drag.line_x, bounds.y + drag.line_y - 1.0),
+                        Size::new((right - drag.line_x).max(0.0), 2.0),
+                    );
+                    quad(renderer, line, 1.0, st.accent);
+                }
+            }
             let bar_shown = self
                 .bar_recent
                 .is_none_or(|recent| recent || state.bar_hover || state.bar_grab.is_some());
@@ -704,12 +979,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<State>();
+        if state.handle_drag.as_ref().is_some_and(|d| d.moved) {
+            return mouse::Interaction::Grabbing;
+        }
         let bounds = layout.bounds();
         let Some(p) = cursor.position_over(bounds) else {
             return mouse::Interaction::default();
         };
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
             return mouse::Interaction::default();
+        }
+        if state.hover_chevron.is_some() {
+            return mouse::Interaction::Pointer;
+        }
+        if self.view.editing() && state.hover_handle.is_some() {
+            return mouse::Interaction::Grab;
         }
         for ((child, state), child_layout) in self
             .children
