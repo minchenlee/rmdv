@@ -215,6 +215,8 @@ pub(super) fn context_menu_key_message(key: &iced::keyboard::Key) -> Message {
     match key {
         Key::Named(Named::ArrowUp) => Message::ContextMenuMove(-1),
         Key::Named(Named::ArrowDown) => Message::ContextMenuMove(1),
+        Key::Named(Named::ArrowRight) => Message::ContextMenuSubOpen,
+        Key::Named(Named::ArrowLeft) => Message::ContextMenuSubClose,
         Key::Named(Named::Enter) => Message::ContextMenuActivate,
         Key::Named(Named::Escape) => Message::ContextMenuClose,
         _ => Message::Noop,

@@ -263,6 +263,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        self.view.set_surface_origin(bounds.position());
         let editing = self.view.editing();
         let keyboard_event = matches!(event, Event::Keyboard(_) | Event::InputMethod(_));
         // A widget before the surface (the find field, an overlay's input)

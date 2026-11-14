@@ -255,6 +255,7 @@ impl App {
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
             Message::OpenCommandPalette => {
+                self.rich_capture_palette_markdown();
                 self.open_overlay(Overlay::Command);
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
@@ -4338,10 +4339,25 @@ impl App {
             | Message::RichKeepMine
             | Message::RichLoadDisk
             | Message::RichDiskLoaded(_)
-            | Message::RichDiskRead(..) => Task::none(),
+            | Message::RichDiskRead(..)
+            | Message::RichCopyAsMarkdown
+            | Message::RichBlockOp(_)
+            | Message::RichContextCopy
+            | Message::RichContextCut
+            | Message::RichContextPaste
+            | Message::RichPasteText(_)
+            | Message::RichContextSelectAll
+            | Message::RichSlashSelect(_)
+            | Message::RichSlashHover(_)
+            | Message::RichSelectionToolbarShow(_)
+            | Message::RichSelectionOp(_) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)
+            | Message::ContextMenuSubOpen
+            | Message::ContextMenuSubClose
+            | Message::ContextMenuSubHover(..)
+            | Message::ContextMenuSubChoose(_)
             | Message::ContextMenuMove(_)
             | Message::ContextMenuActivate
             | Message::ContextMenuChoose(_)

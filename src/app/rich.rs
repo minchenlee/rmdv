@@ -14,6 +14,7 @@
 //! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
 
 use super::*;
+use crate::app::message::RichBlockOp;
 use crate::doc::{
     self, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos, Role,
     Selection,
@@ -59,6 +60,20 @@ pub(crate) struct Rich {
     /// Bumped per disk read for the conflict bar and per write of ours: a
     /// read from before a write would offer text the file no longer has.
     disk_reads: u64,
+    /// Last fragment copied/cut inside this window for internal rich paste (decisions #94).
+    copied_fragment: Option<doc::Fragment>,
+    /// Markdown captured before opening Command Palette (whose overlay clears selection).
+    pending_markdown: Option<String>,
+    /// Selection/unit captured before opening a WYSIWYG context or block menu.
+    pending_menu: Option<RichPendingMenu>,
+}
+
+#[derive(Clone, Debug)]
+struct RichPendingMenu {
+    fragment: Option<doc::Fragment>,
+    plain: Option<String>,
+    target: Option<Target>,
+    caret: Option<Pos>,
 }
 
 impl Default for Rich {
@@ -69,6 +84,9 @@ impl Default for Rich {
             zen_stale: false,
             virt_stale: false,
             disk_reads: 0,
+            copied_fragment: None,
+            pending_markdown: None,
+            pending_menu: None,
         }
     }
 }
@@ -392,6 +410,19 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
         strike: m.strike,
         code: m.code,
         link: m.link.clone(),
+    }
+}
+
+fn to_doc_block_kind(kind: edit::BlockKind) -> doc::BlockKind {
+    match kind {
+        edit::BlockKind::Paragraph => doc::BlockKind::Paragraph,
+        edit::BlockKind::Heading(l) => doc::BlockKind::Heading(l),
+        edit::BlockKind::BulletList => doc::BlockKind::Bullet,
+        edit::BlockKind::OrderedList => doc::BlockKind::Ordered,
+        edit::BlockKind::TaskList => doc::BlockKind::Task,
+        edit::BlockKind::Quote => doc::BlockKind::Quote,
+        edit::BlockKind::Code => doc::BlockKind::Code,
+        edit::BlockKind::Divider => doc::BlockKind::Rule,
     }
 }
 
@@ -1059,8 +1090,295 @@ impl App {
             }
             Message::ScrollToTop if self.rich_shown() => Some(self.rich_scroll(|_| 0.0)),
             Message::ScrollToBottom if self.rich_shown() => Some(self.rich_scroll(|_| f32::MAX)),
+            Message::RichCopyAsMarkdown => Some(self.rich_copy_as_markdown()),
+            Message::RichBlockOp(op) => Some(self.rich_block_op(*op)),
+            Message::RichContextCopy => Some(self.rich_context_copy()),
+            Message::RichContextCut => Some(self.rich_context_cut()),
+            Message::RichContextPaste => {
+                Some(iced::clipboard::read().map(|t| Message::RichPasteText(t.unwrap_or_default())))
+            }
+            Message::RichPasteText(text) => Some(self.rich_paste_from_menu(text.clone())),
+            Message::RichContextSelectAll => Some(self.rich_context_select_all()),
             _ => None,
         }
+    }
+
+    pub(super) fn rich_capture_palette_markdown(&mut self) {
+        if !self.rich.enabled {
+            self.rich.pending_markdown = None;
+            return;
+        }
+        let md = self.rich.doc.as_ref().map(|rd| {
+            rd.doc
+                .copy_fragment()
+                .or_else(|| {
+                    rd.doc
+                        .selection()
+                        .and_then(|s| rd.doc.copy_unit_fragment(s.head.node))
+                })
+                .map(|f| f.to_markdown())
+                .unwrap_or_else(|| rd.doc.markdown())
+        });
+        self.rich.pending_markdown = md.or_else(|| Some(self.source.clone()));
+    }
+
+    fn rich_copy_as_markdown(&mut self) -> Task<Message> {
+        let md = self
+            .rich
+            .pending_menu
+            .take()
+            .and_then(|m| m.fragment.map(|f| f.to_markdown()))
+            .or_else(|| self.rich.pending_markdown.take())
+            .or_else(|| {
+                self.rich.doc.as_ref().map(|rd| {
+                    rd.doc
+                        .copy_fragment()
+                        .or_else(|| {
+                            rd.doc
+                                .selection()
+                                .and_then(|s| rd.doc.copy_unit_fragment(s.head.node))
+                        })
+                        .map(|f| f.to_markdown())
+                        .unwrap_or_else(|| rd.doc.markdown())
+                })
+            })
+            .unwrap_or_else(|| self.source.clone());
+        if self.overlay != Overlay::None {
+            self.overlay = Overlay::None;
+        }
+        iced::clipboard::write(md)
+    }
+
+    fn rich_open_block_menu(&mut self, key: RowKey) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let at = rd
+            .view
+            .row_handle_rect(key)
+            .map(|r| {
+                let o = rd.view.surface_origin();
+                iced::Point::new(o.x + r.x + r.width + 4.0, o.y + r.y)
+            })
+            .unwrap_or_else(|| self.right_press_at.unwrap_or(iced::Point::ORIGIN));
+        let fragment = rd.doc.copy_unit_fragment(NodeId(key));
+        self.rich.pending_menu = Some(RichPendingMenu {
+            fragment,
+            plain: None,
+            target: rd.view.target(),
+            caret: Some(Pos {
+                node: NodeId(key),
+                byte: 0,
+            }),
+        });
+        let turn_into: Vec<context_menu::MenuEntry> = edit::BlockKind::CONVERTIBLE
+            .iter()
+            .map(|&k| {
+                context_menu::MenuEntry::item(
+                    k.label(),
+                    Message::RichBlockOp(RichBlockOp::Convert(key, k)),
+                )
+            })
+            .collect();
+        let entries = vec![
+            context_menu::MenuEntry::submenu("Turn into", turn_into),
+            context_menu::MenuEntry::Separator,
+            context_menu::MenuEntry::item(
+                "Duplicate",
+                Message::RichBlockOp(RichBlockOp::Duplicate(key)),
+            ),
+            context_menu::MenuEntry::item(
+                "Copy as Markdown",
+                Message::RichBlockOp(RichBlockOp::CopyMarkdown(key)),
+            ),
+            context_menu::MenuEntry::Separator,
+            context_menu::MenuEntry::item("Delete", Message::RichBlockOp(RichBlockOp::Delete(key))),
+        ];
+        self.open_context_menu_at(at, entries, None);
+        Task::none()
+    }
+
+    fn rich_open_context_menu(&mut self, row_key: Option<RowKey>) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let plain = rd.view.selection_text().filter(|s| !s.is_empty());
+        let target = rd.view.target();
+        let fragment = rd.doc.copy_fragment().or_else(|| {
+            row_key
+                .or_else(|| rd.view.caret().map(|c| c.key))
+                .and_then(|k| rd.doc.copy_unit_fragment(NodeId(k)))
+        });
+        let caret = rd.view.caret().map(pos).or_else(|| {
+            row_key.map(|k| Pos {
+                node: NodeId(k),
+                byte: 0,
+            })
+        });
+        let has_sel = plain.is_some();
+        self.rich.pending_menu = Some(RichPendingMenu {
+            fragment,
+            plain,
+            target,
+            caret,
+        });
+        let entries = vec![
+            context_menu::menu_item("Copy", has_sel.then_some(Message::RichContextCopy))
+                .shortcut(Some("⌘C")),
+            context_menu::menu_item("Cut", has_sel.then_some(Message::RichContextCut))
+                .shortcut(Some("⌘X")),
+            context_menu::MenuEntry::item("Copy as Markdown", Message::RichCopyAsMarkdown),
+            context_menu::MenuEntry::item("Paste", Message::RichContextPaste).shortcut(Some("⌘V")),
+            context_menu::MenuEntry::Separator,
+            context_menu::MenuEntry::item("Select All", Message::RichContextSelectAll)
+                .shortcut(Some("⌘A")),
+        ];
+        self.open_context_menu(entries, None);
+        Task::none()
+    }
+
+    fn rich_block_op(&mut self, op: RichBlockOp) -> Task<Message> {
+        let menu = self.rich.pending_menu.take();
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        match op {
+            RichBlockOp::CopyMarkdown(key) => {
+                let md = menu
+                    .and_then(|m| m.fragment)
+                    .or_else(|| rd.doc.copy_unit_fragment(NodeId(key)))
+                    .map(|f| f.to_markdown())
+                    .or_else(|| {
+                        rd.doc
+                            .node(NodeId(key))
+                            .map(|n| n.raw().trim_end().to_string())
+                    })
+                    .unwrap_or_default();
+                iced::clipboard::write(md)
+            }
+            RichBlockOp::Convert(key, kind) => {
+                let sel = menu
+                    .as_ref()
+                    .and_then(|m| m.target.as_ref())
+                    .and_then(|t| match t {
+                        Target::Range { start, end } => Some(Selection {
+                            anchor: pos(*start),
+                            head: pos(*end),
+                        }),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        Selection::caret(Pos {
+                            node: NodeId(key),
+                            byte: 0,
+                        })
+                    });
+                rd.doc.set_selection(Some(sel));
+                match rd.doc.convert(to_doc_block_kind(kind)) {
+                    Some(change) => self.rich_apply_change(change),
+                    None => {
+                        rd.show_selection();
+                        Task::none()
+                    }
+                }
+            }
+            RichBlockOp::Duplicate(key) => {
+                rd.doc.set_selection(Some(Selection::caret(Pos {
+                    node: NodeId(key),
+                    byte: 0,
+                })));
+                match rd.doc.duplicate_unit() {
+                    Some(change) => self.rich_apply_change(change),
+                    None => {
+                        rd.show_selection();
+                        Task::none()
+                    }
+                }
+            }
+            RichBlockOp::Delete(key) => {
+                rd.doc.set_selection(Some(Selection::caret(Pos {
+                    node: NodeId(key),
+                    byte: 0,
+                })));
+                match rd.doc.delete_unit() {
+                    Some(change) => self.rich_apply_change(change),
+                    None => {
+                        rd.show_selection();
+                        Task::none()
+                    }
+                }
+            }
+        }
+    }
+
+    fn rich_context_copy(&mut self) -> Task<Message> {
+        let Some(menu) = self.rich.pending_menu.take() else {
+            return Task::none();
+        };
+        if let Some(frag) = menu.fragment {
+            self.rich.copied_fragment = Some(frag);
+        }
+        if let (Some(rd), Some(target)) = (self.rich.doc.as_mut(), menu.target) {
+            match target {
+                Target::Range { start, end } => rd.view.set_selection(start, end),
+                Target::Caret(p) => rd.view.set_caret(Some(p)),
+                Target::Block(_) => {}
+            }
+            rd.take_selection();
+        }
+        menu.plain
+            .map(iced::clipboard::write)
+            .unwrap_or_else(Task::none)
+    }
+
+    fn rich_context_cut(&mut self) -> Task<Message> {
+        let Some(menu) = self.rich.pending_menu.take() else {
+            return Task::none();
+        };
+        if let Some(frag) = menu.fragment {
+            self.rich.copied_fragment = Some(frag);
+        }
+        let clip_task = menu
+            .plain
+            .map(iced::clipboard::write)
+            .unwrap_or_else(Task::none);
+        let edit_task = match menu.target {
+            Some(target) => self.rich_edit(Edit::Cut, target),
+            None => Task::none(),
+        };
+        Task::batch([clip_task, edit_task])
+    }
+
+    fn rich_paste_from_menu(&mut self, text: String) -> Task<Message> {
+        let menu = self.rich.pending_menu.take();
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let target = menu
+            .and_then(|m| {
+                m.target.or_else(|| {
+                    m.caret.map(|c| {
+                        Target::Caret(TextPos {
+                            key: c.node.get(),
+                            byte: c.byte,
+                        })
+                    })
+                })
+            })
+            .or_else(|| rd.view.target());
+        match target {
+            Some(t) => self.rich_edit(Edit::Paste(text), t),
+            None => Task::none(),
+        }
+    }
+
+    fn rich_context_select_all(&mut self) -> Task<Message> {
+        self.rich.pending_menu = None;
+        if let Some(rd) = self.rich.doc.as_mut() {
+            let _ = rd.view.apply(Action::SelectAll);
+            rd.take_selection();
+        }
+        Task::none()
     }
 
     fn rich_scroll(&mut self, to: impl Fn(&View) -> f32) -> Task<Message> {
@@ -1264,12 +1582,13 @@ impl App {
                 }
                 Task::none()
             }
-            Some(
-                Request::Copy(_)
-                | Request::Release
-                | Request::RightPress(_)
-                | Request::OpenBlockMenu(_),
-            ) => Task::none(),
+            Some(Request::Copy(_)) => {
+                self.rich.copied_fragment = rd.doc.copy_fragment();
+                Task::none()
+            }
+            Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
+            Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
+            Some(Request::Release) => Task::none(),
         };
         if scrolls {
             Task::batch([task, self.update_outline_spy(false)])
@@ -1359,12 +1678,40 @@ impl App {
     }
 
     fn rich_edit(&mut self, edit: Edit, target: Target) -> Task<Message> {
+        let cut_frag = if matches!(edit, Edit::Cut) {
+            self.rich.doc.as_ref().and_then(|rd| rd.doc.copy_fragment())
+        } else {
+            None
+        };
+        if let Some(frag) = cut_frag {
+            self.rich.copied_fragment = Some(frag);
+        }
+        let copied = self.rich.copied_fragment.as_ref();
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
         let change = match (&edit, &target) {
             (Edit::Undo, _) => rd.doc.undo(),
             (Edit::Redo, _) => rd.doc.redo(),
+            (Edit::Paste(s), Target::Caret(p)) => {
+                let caret = Some(Selection::caret(pos(*p)));
+                if rd.doc.selection() != caret {
+                    rd.doc.set_selection(caret);
+                }
+                rd.doc.paste(s, copied).or_else(|| paste(rd, s))
+            }
+            (Edit::Paste(s), Target::Range { start, end }) => {
+                let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
+                if opaque(start) || opaque(end) {
+                    range_with_embeds(rd, *start, *end, &edit)
+                } else {
+                    rd.doc.set_selection(Some(Selection {
+                        anchor: pos(*start),
+                        head: pos(*end),
+                    }));
+                    rd.doc.paste(s, copied).or_else(|| paste(rd, s))
+                }
+            }
             (_, Target::Block(key)) => block_edit(rd, *key, &edit),
             (_, Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());

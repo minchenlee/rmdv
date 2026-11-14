@@ -33,6 +33,11 @@ pub(super) enum MenuEntry {
         shortcut: Option<&'static str>,
         message: Option<Message>,
     },
+    /// A row that reveals a cascaded child menu on hover or `ArrowRight`.
+    Submenu {
+        label: String,
+        items: Vec<MenuEntry>,
+    },
     Separator,
 }
 
@@ -42,6 +47,13 @@ impl MenuEntry {
             label: label.into(),
             shortcut: None,
             message: Some(message),
+        }
+    }
+
+    pub(super) fn submenu(label: impl Into<String>, items: Vec<MenuEntry>) -> Self {
+        MenuEntry::Submenu {
+            label: label.into(),
+            items,
         }
     }
 
@@ -63,18 +75,16 @@ impl MenuEntry {
     }
 
     pub(super) fn enabled(&self) -> bool {
-        matches!(
-            self,
-            MenuEntry::Item {
-                message: Some(_),
-                ..
-            }
-        )
+        match self {
+            MenuEntry::Item { message, .. } => message.is_some(),
+            MenuEntry::Submenu { items, .. } => items.iter().any(MenuEntry::enabled),
+            MenuEntry::Separator => false,
+        }
     }
 
     pub(super) fn height(&self) -> f32 {
         match self {
-            MenuEntry::Item { .. } => MENU_ITEM_H,
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => MENU_ITEM_H,
             MenuEntry::Separator => MENU_SEPARATOR_H,
         }
     }
@@ -92,6 +102,12 @@ pub(super) struct ContextMenu {
     /// Pointer motion over the menu's items, so a still pointer never
     /// highlights.
     pub(super) pointer: ListPointer,
+    /// Open submenu parent index into `entries`, if any.
+    pub(super) submenu_open: Option<usize>,
+    /// Highlighted item inside the open submenu.
+    pub(super) submenu_highlighted: Option<usize>,
+    /// Pointer motion over the submenu panel.
+    pub(super) submenu_pointer: ListPointer,
     /// The file tree row the menu acts on; the row shows a ring while the
     /// menu is open. `None` for the workspace root and other surfaces.
     pub(super) tree_target: Option<PathBuf>,
@@ -100,35 +116,54 @@ pub(super) struct ContextMenu {
 impl ContextMenu {
     /// The menu's size as drawn: fixed item and separator heights.
     pub(super) fn size(&self) -> iced::Size {
-        let rows: f32 = self.entries.iter().map(MenuEntry::height).sum();
-        iced::Size::new(MENU_WIDTH, rows + 2.0 * MENU_PAD)
+        menu_box_size(&self.entries)
+    }
+
+    pub(super) fn submenu_entries(&self) -> Option<&[MenuEntry]> {
+        let idx = self.submenu_open?;
+        match self.entries.get(idx)? {
+            MenuEntry::Submenu { items, .. } => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn submenu_top_offset(&self) -> f32 {
+        let Some(idx) = self.submenu_open else {
+            return 0.0;
+        };
+        self.entries[..idx].iter().map(MenuEntry::height).sum()
     }
 
     /// The enabled item `delta` steps from the highlighted one, wrapping
     /// around; separators and disabled items are skipped. With nothing
     /// highlighted, Down goes to the first item and Up to the last.
     fn step(&self, delta: isize) -> Option<usize> {
-        let enabled: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.enabled())
-            .map(|(i, _)| i)
-            .collect();
-        if enabled.is_empty() {
-            return None;
-        }
-        let len = enabled.len() as isize;
-        let next = match self
-            .highlighted
-            .and_then(|current| enabled.iter().position(|&i| i == current))
-        {
-            Some(at) => (at as isize + delta).rem_euclid(len),
-            None if delta < 0 => len - 1,
-            None => 0,
-        };
-        Some(enabled[next as usize])
+        step_entries(&self.entries, self.highlighted, delta)
     }
+}
+
+pub(super) fn menu_box_size(entries: &[MenuEntry]) -> iced::Size {
+    let rows: f32 = entries.iter().map(MenuEntry::height).sum();
+    iced::Size::new(MENU_WIDTH, rows + 2.0 * MENU_PAD)
+}
+
+fn step_entries(entries: &[MenuEntry], highlighted: Option<usize>, delta: isize) -> Option<usize> {
+    let enabled: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.enabled())
+        .map(|(i, _)| i)
+        .collect();
+    if enabled.is_empty() {
+        return None;
+    }
+    let len = enabled.len() as isize;
+    let next = match highlighted.and_then(|current| enabled.iter().position(|&i| i == current)) {
+        Some(at) => (at as isize + delta).rem_euclid(len),
+        None if delta < 0 => len - 1,
+        None => 0,
+    };
+    Some(enabled[next as usize])
 }
 
 /// `sections` joined by separators; empty sections are left out.
@@ -203,11 +238,23 @@ impl App {
         tree_target: Option<PathBuf>,
     ) {
         let at = self.right_press_at.unwrap_or(iced::Point::ORIGIN);
+        self.open_context_menu_at(at, entries, tree_target);
+    }
+
+    pub(super) fn open_context_menu_at(
+        &mut self,
+        at: iced::Point,
+        entries: Vec<MenuEntry>,
+        tree_target: Option<PathBuf>,
+    ) {
         self.context_menu = Some(ContextMenu {
             at,
             entries,
             highlighted: None,
             pointer: ListPointer::default(),
+            submenu_open: None,
+            submenu_highlighted: None,
+            submenu_pointer: ListPointer::default(),
             tree_target,
         });
     }
@@ -249,18 +296,76 @@ impl App {
                     let enabled = menu.entries.get(*index).is_some_and(MenuEntry::enabled);
                     if menu.pointer.take_motion() && enabled {
                         menu.highlighted = Some(*index);
+                        if matches!(menu.entries.get(*index), Some(MenuEntry::Submenu { .. })) {
+                            menu.submenu_open = Some(*index);
+                            menu.submenu_highlighted = None;
+                            menu.submenu_pointer = ListPointer::default();
+                        } else {
+                            menu.submenu_open = None;
+                            menu.submenu_highlighted = None;
+                        }
                     }
+                }
+                Task::none()
+            }
+            Message::ContextMenuSubHover(index, at) => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.submenu_pointer.moved(*at);
+                    let enabled = menu
+                        .submenu_entries()
+                        .and_then(|items| items.get(*index))
+                        .is_some_and(MenuEntry::enabled);
+                    if menu.submenu_pointer.take_motion() && enabled {
+                        menu.submenu_highlighted = Some(*index);
+                    }
+                }
+                Task::none()
+            }
+            Message::ContextMenuSubOpen => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    if let Some(idx) = menu.highlighted {
+                        if let Some(MenuEntry::Submenu { items, .. }) = menu.entries.get(idx) {
+                            menu.submenu_open = Some(idx);
+                            menu.submenu_highlighted = step_entries(items, None, 1);
+                            menu.submenu_pointer.settle();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ContextMenuSubClose => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.submenu_open = None;
+                    menu.submenu_highlighted = None;
                 }
                 Task::none()
             }
             Message::ContextMenuMove(delta) => {
                 if let Some(menu) = self.context_menu.as_mut() {
-                    menu.highlighted = menu.step(*delta).or(menu.highlighted);
-                    menu.pointer.settle();
+                    if menu.submenu_highlighted.is_some() {
+                        if let Some(items) = menu.submenu_entries() {
+                            menu.submenu_highlighted =
+                                step_entries(items, menu.submenu_highlighted, *delta)
+                                    .or(menu.submenu_highlighted);
+                            menu.submenu_pointer.settle();
+                        }
+                    } else {
+                        menu.highlighted = menu.step(*delta).or(menu.highlighted);
+                        menu.submenu_open = None;
+                        menu.submenu_highlighted = None;
+                        menu.pointer.settle();
+                    }
                 }
                 Task::none()
             }
             Message::ContextMenuActivate => {
+                let sub = self
+                    .context_menu
+                    .as_ref()
+                    .and_then(|menu| menu.submenu_open.zip(menu.submenu_highlighted));
+                if let Some((_, child)) = sub {
+                    return Some(self.choose_submenu_item(child));
+                }
                 let index = self.context_menu.as_ref().and_then(|menu| menu.highlighted);
                 match index {
                     Some(index) => self.choose_context_menu_item(index),
@@ -273,6 +378,7 @@ impl App {
                 }
             }
             Message::ContextMenuChoose(index) => self.choose_context_menu_item(*index),
+            Message::ContextMenuSubChoose(index) => self.choose_submenu_item(*index),
             Message::ContextMenuClose => {
                 self.context_menu = None;
                 Task::none()
@@ -285,10 +391,36 @@ impl App {
     /// Close the menu and run item `index`. A disabled item, a separator, or
     /// a stale index does nothing and leaves the menu open.
     fn choose_context_menu_item(&mut self, index: usize) -> Task<Message> {
-        let message = self
+        let entry = self
             .context_menu
             .as_ref()
             .and_then(|menu| menu.entries.get(index))
+            .cloned();
+        let message = match entry {
+            Some(MenuEntry::Item {
+                message: Some(message),
+                ..
+            }) => message,
+            Some(MenuEntry::Submenu { ref items, .. }) if !items.is_empty() => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.highlighted = Some(index);
+                    menu.submenu_open = Some(index);
+                    menu.submenu_highlighted = step_entries(items, None, 1);
+                }
+                return Task::none();
+            }
+            _ => return Task::none(),
+        };
+        self.context_menu = None;
+        Task::done(message)
+    }
+
+    fn choose_submenu_item(&mut self, child_index: usize) -> Task<Message> {
+        let message = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| menu.submenu_entries())
+            .and_then(|items| items.get(child_index))
             .and_then(|entry| match entry {
                 MenuEntry::Item {
                     message: Some(message),

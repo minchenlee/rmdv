@@ -2038,3 +2038,92 @@ fn rich_block_ops_app_fold_chevron_and_arrow_auto_unfold() {
     );
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(k_hidden));
 }
+
+#[test]
+fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
+    let off = App::default();
+    assert!(
+        !off.command_items()
+            .iter()
+            .any(|(label, _)| *label == "Copy as Markdown"),
+        "D13: Copy as Markdown must stay hidden when RMDV_WYSIWYG is off"
+    );
+
+    let mut h = H::new("# Title\n\nAlpha **bold** beta\n");
+    assert!(
+        h.app
+            .command_items()
+            .iter()
+            .any(|(label, _)| *label == "Copy as Markdown"),
+        "command palette must offer Copy as Markdown in rich mode"
+    );
+    let _ = h.app.update(Message::OpenCommandPalette);
+    let _ = h.app.update(Message::RichCopyAsMarkdown);
+    assert_eq!(h.app.overlay, Overlay::None);
+
+    // Block menu from gutter drag handle click.
+    let k_title = row_with(&h.app, "Title");
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_title, 4.0);
+    let hr = rd(&h.app).view.row_handle_rect(k_title).unwrap();
+    h.click(hr.center() + h.origin);
+    let menu = h.app.context_menu.as_ref().expect("block menu open");
+    assert!(
+        matches!(menu.entries.first(), Some(context_menu::MenuEntry::Submenu { label, items }) if label == "Turn into" && items.len() == 9),
+        "block menu must start with Turn into submenu of 9 convertible kinds: {:?}",
+        menu.entries
+    );
+    assert!(menu
+        .entries
+        .iter()
+        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate")));
+    assert!(menu.entries.iter().any(
+        |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown")
+    ));
+    assert!(menu
+        .entries
+        .iter()
+        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete")));
+
+    // Keyboard submenu open/close navigation.
+    let _ = h.app.update(Message::ContextMenuMove(1));
+    let _ = h.app.update(Message::ContextMenuSubOpen);
+    assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, Some(0));
+    assert!(h
+        .app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .submenu_highlighted
+        .is_some());
+    let _ = h.app.update(Message::ContextMenuSubClose);
+    assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, None);
+    let _ = h.app.update(Message::ContextMenuClose);
+
+    // Editing right-click context menu.
+    select_in(&mut h, "Alpha", 0, 5);
+    let r = h.row_rect(k_alpha);
+    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
+    h.send(
+        right_pt,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: right_pt }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx = h
+        .app
+        .context_menu
+        .as_ref()
+        .expect("editing context menu open");
+    for label in ["Copy", "Cut", "Copy as Markdown", "Paste", "Select All"] {
+        assert!(
+            ctx.entries
+                .iter()
+                .any(|e| matches!(e, context_menu::MenuEntry::Item { label: l, .. } if l == label)),
+            "missing {label:?} in editing context menu: {:?}",
+            ctx.entries
+        );
+    }
+    let _ = h.app.update(Message::ContextMenuClose);
+}

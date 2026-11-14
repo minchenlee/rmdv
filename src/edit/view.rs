@@ -240,6 +240,8 @@ pub(crate) struct Inner {
     /// Left edge and width of the reading column, in widget coordinates.
     pub column_x: f32,
     pub column_w: f32,
+    /// Top-left corner of the surface in window coordinates (updated by `Surface::update`).
+    pub surface_origin: Point,
     pub scroll: f32,
     pub total: f32,
     pub caret: Option<Pos>,
@@ -296,6 +298,7 @@ impl Inner {
             size: Size::ZERO,
             column_x: 0.0,
             column_w: 0.0,
+            surface_origin: Point::ORIGIN,
             scroll: 0.0,
             total: 0.0,
             caret: None,
@@ -1975,6 +1978,15 @@ impl View {
         let inner = self.0.borrow();
         let i = inner.rows.partition_point(|r| r.top + r.height < y);
         inner.rows.get(i).map(|r| r.spec.key)
+    }
+
+    /// Top-left of the surface widget in window coordinates.
+    pub fn surface_origin(&self) -> Point {
+        self.0.borrow().surface_origin
+    }
+
+    pub(crate) fn set_surface_origin(&self, at: Point) {
+        self.0.borrow_mut().surface_origin = at;
     }
 
     /// Left edge of the reading column in widget coordinates.

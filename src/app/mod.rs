@@ -3291,6 +3291,9 @@ impl App {
                 ("Mindmap: Show 6 Node Levels  ⌘K 6", Message::FoldToLevel(6)),
             ]);
         }
+        if self.rich.enabled {
+            items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if crate::cli_install::should_offer() {
             items.push(("Install CLI", Message::InstallCli));
