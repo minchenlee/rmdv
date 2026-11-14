@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::{Around, BlockChange, InputRule, ItemPlace};
-use crate::doc::model::{Container, Kind, Node, Prefix, Role};
+use crate::doc::model::{Container, Kind, Node, NodeId, Prefix, Role, Syntax};
 use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
 pub(super) const INPUT_RULES: &[InputRule] = &[
@@ -110,6 +110,15 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
     let quote = shared
         .iter()
         .rposition(|c| matches!(c, Container::Quote { .. }));
+    // An empty list item's first leaf (e.g. `-\n  - sub`) closes the item
+    // in CommonMark if a blank line separates it from its continuation block.
+    let empty_item_head = matches!(shared.last(), Some(Container::Item { .. }))
+        && a.path.len() == common
+        && a.is_text()
+        && a.rich().is_some_and(Rich::is_empty);
+    if empty_item_head {
+        return String::new();
+    }
     if let Some(l) = list {
         let tight = matches!(shared[l], Container::List { tight: true, .. });
         if tight && quote.is_none_or(|q| q < l) && !cannot_interrupt(a, b, common) {
@@ -464,15 +473,7 @@ fn indented_code_lines(node: &Node) -> Option<(usize, Vec<String>)> {
     if node.is_text() || node.raw.is_empty() {
         return None;
     }
-    let stripped: Vec<String> = node
-        .raw
-        .lines()
-        .enumerate()
-        .map(|(idx, line)| {
-            let body = line.strip_suffix('\r').unwrap_or(line);
-            strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned()
-        })
-        .collect();
+    let stripped = stripped_opaque_lines(node);
     let first = stripped.first()?;
     let lead = leading_ws_cols(first);
     if lead < 4 {
@@ -520,8 +521,18 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
     if lead < item_cols {
         return;
     }
+    node.raw = format_fenced_code(
+        &code_lines,
+        &node.path,
+        &node.syntax.levels,
+        node.syntax.crlf,
+        !node.raw.ends_with('\n'),
+    );
+}
+
+fn minimal_backtick_fence(lines: &[String]) -> String {
     let mut max_ticks = 2usize;
-    for l in &code_lines {
+    for l in lines {
         let mut run = 0usize;
         for c in l.chars() {
             if c == '`' {
@@ -532,20 +543,151 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
             }
         }
     }
-    let fence = "`".repeat(max_ticks + 1);
-    let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
-    let ends_eol = node.raw.ends_with('\n');
+    "`".repeat(max_ticks + 1)
+}
+
+fn format_fenced_code(
+    code_lines: &[String],
+    path: &[Container],
+    levels: &[Prefix],
+    crlf: bool,
+    no_eol: bool,
+) -> String {
+    let fence = minimal_backtick_fence(code_lines);
+    let eol = if crlf { "\r\n" } else { "\n" };
     let mut fenced = Vec::with_capacity(code_lines.len() + 2);
     fenced.push(fence.clone());
-    fenced.extend(code_lines);
+    fenced.extend(code_lines.iter().cloned());
     fenced.push(fence);
     let mut eols = vec![eol; fenced.len()];
-    if !ends_eol {
+    if no_eol {
         if let Some(last) = eols.last_mut() {
             *last = "";
         }
     }
-    node.raw = format_opaque_lines(&fenced, &eols, &node.path, &node.syntax.levels);
+    format_opaque_lines(&fenced, &eols, path, levels)
+}
+
+fn stripped_opaque_lines(node: &Node) -> Vec<String> {
+    node.raw
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| {
+            let body = line.strip_suffix('\r').unwrap_or(line);
+            strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned()
+        })
+        .collect()
+}
+
+pub(super) fn opaque_plain(node: &Node) -> String {
+    if let Some(lines) = code_lines(node) {
+        return lines.join("\n");
+    }
+    stripped_opaque_lines(node).join("\n")
+}
+
+pub(super) fn code_lines(node: &Node) -> Option<Vec<String>> {
+    if node.is_text() || node.raw.is_empty() {
+        return None;
+    }
+    if let Some((_, lines)) = indented_code_lines(node) {
+        return Some(lines);
+    }
+    let stripped = stripped_opaque_lines(node);
+    let first = stripped.first()?;
+    let open_indent = first.bytes().take_while(|&b| b == b' ').count();
+    if open_indent > 3 {
+        return None;
+    }
+    let after_indent = &first[open_indent..];
+    let fence_ch = after_indent.chars().next()?;
+    if fence_ch != '`' && fence_ch != '~' {
+        return None;
+    }
+    let open_len = after_indent.chars().take_while(|&c| c == fence_ch).count();
+    if open_len < 3 {
+        return None;
+    }
+    let info = &after_indent[open_len..];
+    if fence_ch == '`' && info.contains('`') {
+        return None;
+    }
+    let is_close = |l: &str| {
+        let ind = l.bytes().take_while(|&b| b == b' ').count();
+        if ind > 3 {
+            return false;
+        }
+        let rest = &l[ind..];
+        let run = rest.chars().take_while(|&c| c == fence_ch).count();
+        run >= open_len && rest[run..].chars().all(|c| c == ' ' || c == '\t')
+    };
+    let last_idx = stripped.len().saturating_sub(1);
+    if last_idx > 0 && stripped[1..last_idx].iter().any(|l| is_close(l)) {
+        return None;
+    }
+    let end = if last_idx > 0 && is_close(&stripped[last_idx]) {
+        last_idx
+    } else {
+        stripped.len()
+    };
+    let body = stripped[1..end]
+        .iter()
+        .map(|l| {
+            let drop = l
+                .bytes()
+                .take(open_indent)
+                .take_while(|&b| b == b' ')
+                .count();
+            l[drop..].to_string()
+        })
+        .collect();
+    Some(body)
+}
+
+pub(super) fn make_code(
+    id: NodeId,
+    lines: &[String],
+    path: Vec<Container>,
+    crlf: bool,
+    no_eol: bool,
+) -> Node {
+    let raw = format_fenced_code(lines, &[], &[], crlf, no_eol);
+    Node {
+        id,
+        path,
+        kind: Kind::Opaque,
+        raw,
+        gap: String::new(),
+        dirty: true,
+        syntax: Syntax {
+            crlf,
+            no_eol,
+            ..Syntax::default()
+        },
+    }
+}
+
+pub(super) fn make_rule(id: NodeId, path: Vec<Container>, crlf: bool, no_eol: bool) -> Node {
+    let eol = if no_eol {
+        ""
+    } else if crlf {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    Node {
+        id,
+        path,
+        kind: Kind::Opaque,
+        raw: format!("---{eol}"),
+        gap: String::new(),
+        dirty: true,
+        syntax: Syntax {
+            crlf,
+            no_eol,
+            ..Syntax::default()
+        },
+    }
 }
 
 fn strip_old_prefixes<'a>(
@@ -648,9 +790,17 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         .checked_sub(1)
         .is_some_and(|l| matches!(node.path[l], Container::List { ordered: true, .. }));
     let marker_of = |s: &Node| {
-        level(s, d)
-            .filter(|l| l.first != l.cont && marker_char(&l.first).is_some())
-            .map(|l| l.first.clone())
+        if let Some(l) = level(s, d) {
+            (l.first != l.cont && marker_char(&l.first).is_some()).then(|| l.first.clone())
+        } else if s.path.len() == d + 1 && s.is_text() {
+            let op = item_opener(s);
+            marker_char(&op).is_some().then_some(op)
+        } else if d == 1 && !s.is_text() {
+            let line = s.raw.lines().next().unwrap_or("");
+            marker_char(line).map(|(at, _)| line[..at + 1].to_string())
+        } else {
+            None
+        }
     };
     let prev = place
         .before
@@ -673,16 +823,7 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         } else {
             next.as_deref().and_then(marker_number).unwrap_or(1)
         };
-        match template
-            .as_deref()
-            .and_then(|t| marker_char(t).map(|m| (t, m)))
-        {
-            Some((t, (at, delim))) if matches!(delim, '.' | ')') && n < 1_000_000_000 => {
-                let lead = &t[..t.len() - t.trim_start_matches([' ', '\t']).len()];
-                format!("{lead}{n}{}", &t[at..])
-            }
-            _ => format!("{n}. "),
-        }
+        format_ordered_marker(template.as_deref(), n)
     } else {
         template
             .filter(|t| marker_char(t).is_some_and(|m| matches!(m.1, '-' | '*' | '+')))
@@ -697,6 +838,68 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         first: marker,
         cont,
     }
+}
+
+fn format_ordered_marker(template: Option<&str>, n: u64) -> String {
+    let mut marker = match template.and_then(|t| marker_char(t).map(|m| (t, m))) {
+        Some((t, (at, delim))) if matches!(delim, '.' | ')') && n < 1_000_000_000 => {
+            let lead = &t[..t.len() - t.trim_start_matches([' ', '\t']).len()];
+            format!("{lead}{n}{}", &t[at..])
+        }
+        _ => format!("{n}. "),
+    };
+    if !marker.ends_with([' ', '\t']) {
+        marker.push(' ');
+    }
+    marker
+}
+
+pub(super) fn set_list_number(node: &mut Node, d: usize, num: u64) {
+    let Some(item_c) = node.path.get(d) else {
+        return;
+    };
+    let Some(list_d) = d.checked_sub(1) else {
+        return;
+    };
+    if !matches!(item_c, Container::Item { .. })
+        || !matches!(
+            node.path.get(list_d),
+            Some(Container::List { ordered: true, .. })
+        )
+    {
+        return;
+    }
+    let item_key = item_c.key();
+    let list_key = node.path[list_d].key();
+    let template = level(node, d)
+        .map(|l| l.first.clone())
+        .or_else(|| (d + 1 == node.path.len() && node.is_text()).then(|| item_opener(node)))
+        .or_else(|| (!node.is_text()).then(|| node.raw.lines().next().unwrap_or("").to_string()));
+    let marker = format_ordered_marker(template.as_deref(), num);
+    let cont = " ".repeat(super::markdown_parse::columns(&marker).max(2));
+    let old_levels = node.syntax.levels.clone();
+    if let Some(l) = node.syntax.levels.get_mut(d).filter(|l| l.key == item_key) {
+        l.first = marker.clone();
+        l.cont = cont.clone();
+    } else if node.syntax.levels.is_empty() && d == 1 {
+        node.syntax.levels.push(Prefix {
+            key: list_key,
+            ..Prefix::default()
+        });
+        node.syntax.levels.push(Prefix {
+            key: item_key,
+            first: marker.clone(),
+            cont: cont.clone(),
+        });
+    }
+    if d + 1 == node.path.len() {
+        node.syntax.opener = marker;
+        node.syntax.indent = cont;
+    }
+    if !node.is_text() && old_levels != node.syntax.levels {
+        rewrite_opaque_prefixes(&mut node.raw, &old_levels, &node.path, &node.syntax.levels);
+    }
+    node.dirty = true;
 }
 
 /// The list marker a rewritten item uses: its own, else `- `.

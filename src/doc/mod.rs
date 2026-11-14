@@ -16,6 +16,8 @@ mod rich;
 mod transaction;
 
 #[cfg(test)]
+mod block_ops_tests;
+#[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
 mod structure_tests;

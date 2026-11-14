@@ -1,7 +1,7 @@
 //! The Markdown format adapter.
 
 use super::{Around, Format, InputRule, Parsed};
-use crate::doc::model::{Ids, Node};
+use crate::doc::model::{Container, Ids, Node, NodeId};
 
 /// CommonMark plus the reader's extensions (tables, strikethrough, task
 /// lists, math), without smart punctuation.
@@ -55,5 +55,40 @@ impl Format for Markdown {
 
     fn list_start(&self, first: &Node, d: usize) -> Option<u64> {
         super::markdown_write::list_start(first, d)
+    }
+
+    fn code_lines(&self, node: &Node) -> Option<Vec<String>> {
+        super::markdown_write::code_lines(node)
+    }
+
+    fn make_code(
+        &self,
+        id: NodeId,
+        lines: &[String],
+        path: Vec<Container>,
+        crlf: bool,
+        no_eol: bool,
+    ) -> Option<Node> {
+        Some(super::markdown_write::make_code(
+            id, lines, path, crlf, no_eol,
+        ))
+    }
+
+    fn make_rule(
+        &self,
+        id: NodeId,
+        path: Vec<Container>,
+        crlf: bool,
+        no_eol: bool,
+    ) -> Option<Node> {
+        Some(super::markdown_write::make_rule(id, path, crlf, no_eol))
+    }
+
+    fn opaque_plain(&self, node: &Node) -> String {
+        super::markdown_write::opaque_plain(node)
+    }
+
+    fn set_list_number(&self, node: &mut Node, item_depth: usize, num: u64) {
+        super::markdown_write::set_list_number(node, item_depth, num);
     }
 }
