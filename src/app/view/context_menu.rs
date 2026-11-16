@@ -49,16 +49,7 @@ pub(in crate::app) fn floating_menu_item_colors(
     }
 }
 
-/// Button style for a floating menu row or toolbar control, using accent fill
-/// when keyboard-highlighted or hovered.
-pub(in crate::app) fn floating_menu_button_style(
-    enabled: bool,
-    highlighted: bool,
-    status: button::Status,
-    pal: Palette,
-) -> button::Style {
-    let active = enabled
-        && (highlighted || matches!(status, button::Status::Hovered | button::Status::Pressed));
+fn floating_menu_style_for_active(enabled: bool, active: bool, pal: Palette) -> button::Style {
     let (fg, _) = floating_menu_item_colors(enabled, active, pal);
     button::Style {
         background: active.then(|| Background::Color(pal.accent)),
@@ -69,6 +60,31 @@ pub(in crate::app) fn floating_menu_button_style(
         },
         ..Default::default()
     }
+}
+
+/// Button style for a keyboard-selectable floating menu row (context menu,
+/// block menu, submenu, or `/` menu): hover updates `highlighted` via app
+/// state, so widget hover never lights a second row alongside keyboard focus.
+pub(in crate::app) fn floating_menu_item_style(
+    enabled: bool,
+    highlighted: bool,
+    pal: Palette,
+) -> button::Style {
+    floating_menu_style_for_active(enabled, enabled && highlighted, pal)
+}
+
+/// Button style for a floating toolbar button without keyboard selection,
+/// lighting on pointer hover/press as well as active state while keeping
+/// `text_color` synced.
+pub(in crate::app) fn floating_menu_hover_button_style(
+    enabled: bool,
+    active: bool,
+    status: button::Status,
+    pal: Palette,
+) -> button::Style {
+    let lit =
+        enabled && (active || matches!(status, button::Status::Hovered | button::Status::Pressed));
+    floating_menu_style_for_active(enabled, lit, pal)
 }
 
 /// The open menu over the whole window. A press outside the menu (left,
@@ -221,7 +237,7 @@ fn menu_item<'a>(
         .padding(MENU_ITEM_PADDING)
         .width(Length::Fill)
         .height(Length::Fixed(context_menu::MENU_ITEM_H))
-        .style(move |_, status| floating_menu_button_style(enabled, highlighted, status, pal))
+        .style(move |_, _| floating_menu_item_style(enabled, highlighted, pal))
         .on_press_maybe(enabled.then_some(choose_msg));
     if !enabled {
         return item.into();

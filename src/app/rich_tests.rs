@@ -297,16 +297,30 @@ impl H {
     }
 
     fn pixels(&mut self) -> Vec<u8> {
+        self.pixels_with_cursor(mouse::Cursor::Unavailable)
+    }
+
+    fn pixels_with_cursor(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let cache = self.cache.take().unwrap_or_default();
+        let mut msgs = Vec::new();
         let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        let _ = ui.update(
+            &[Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            cursor,
+            &mut self.renderer,
+            &mut self.clip,
+            &mut msgs,
+        );
         ui.draw(
             &mut self.renderer,
             &iced::Theme::Light,
             &iced::advanced::renderer::Style {
                 text_color: self.app.palette.fg,
             },
-            mouse::Cursor::Unavailable,
+            cursor,
         );
         self.cache = Some(ui.into_cache());
         self.renderer.screenshot(
@@ -3581,4 +3595,181 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         );
         assert!(!h.app.fold_chord_pending);
     }
+}
+
+#[test]
+fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
+    // 1. Context / block menu: pointer sits over row 0, then ArrowDown moves keyboard
+    //    highlight to row 1 without moving pointer. Only row 1 may show accent fill.
+    let mut app = App::rich_for_test("Alpha\n\nBeta\n");
+    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
+    app.palette = crate::theme::palette_for(crate::theme::ThemePreset::OneLight);
+    let mut h = H::with(app);
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 4.0);
+    let hr = rd(&h.app).view.row_handle_rect(k_alpha).unwrap();
+    let press_at = hr.center() + h.origin;
+    h.send(
+        press_at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: press_at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(h.app.context_menu.is_some());
+    let menu_origin = crate::app::context_menu::context_menu_origin(
+        press_at,
+        h.app.context_menu.as_ref().unwrap().size(),
+        SIZE,
+    );
+    let row0_pt = Point::new(
+        menu_origin.x + 160.0,
+        menu_origin.y
+            + crate::app::context_menu::MENU_PAD
+            + crate::app::context_menu::MENU_ITEM_H * 0.5,
+    );
+    let row1_pt = Point::new(
+        menu_origin.x + 160.0,
+        menu_origin.y
+            + crate::app::context_menu::MENU_PAD
+            + crate::app::context_menu::MENU_SEPARATOR_H
+            + crate::app::context_menu::MENU_ITEM_H * 1.5,
+    );
+    // Hover row 0 ("Turn into") with two small moves so ListPointer registers motion,
+    // then move keyboard selection to row 1 ("Duplicate").
+    h.send(
+        row0_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: row0_pt,
+        })],
+    );
+    let row0_pt2 = row0_pt + Vector::new(2.0, 0.0);
+    h.send(
+        row0_pt2,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: row0_pt2,
+        })],
+    );
+    assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(0));
+    h.send(
+        row0_pt,
+        vec![named(key::Named::ArrowDown, key::Code::ArrowDown)],
+    );
+    assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(2));
+
+    let px = h.pixels_with_cursor(mouse::Cursor::Available(row0_pt));
+    let acc = h.app.palette.accent;
+    let expected_acc = [
+        (acc.r * 255.0).round() as u8,
+        (acc.g * 255.0).round() as u8,
+        (acc.b * 255.0).round() as u8,
+        255,
+    ];
+    let row0_px = pixel_at(&px, row0_pt.x as u32, row0_pt.y as u32);
+    let row1_px = pixel_at(&px, row1_pt.x as u32, row1_pt.y as u32);
+    assert!(
+        max_channel_diff(row1_px, expected_acc) <= 35,
+        "keyboard-selected context menu row must show accent fill: {row1_px:?}"
+    );
+    assert!(
+        max_channel_diff(row0_px, expected_acc) >= 60,
+        "hovered context menu row must not stay accent-lit after ArrowDown: {row0_px:?}"
+    );
+    let _ = h.app.update(Message::ContextMenuClose);
+
+    // 2. `/` menu: pointer sits over row 0, then ArrowDown moves keyboard highlight to row 1.
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let k_blank = {
+        let view = &rd(&h.app).view;
+        (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .find(|s| matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty()))
+            .expect("blank row")
+            .key
+    };
+    let r_blank = h.row_rect(k_blank);
+    h.key(ch("/", key::Code::Slash));
+    let menu_left = (r_blank.x - 4.0).max(8.0);
+    let row0_top = r_blank.y + r_blank.height + 4.0 + crate::app::context_menu::MENU_PAD;
+    let slash_row0_pt = Point::new(
+        menu_left + 160.0,
+        row0_top + crate::app::context_menu::MENU_ITEM_H * 0.5,
+    );
+    let slash_row1_pt = Point::new(
+        menu_left + 160.0,
+        row0_top + crate::app::context_menu::MENU_ITEM_H * 1.5,
+    );
+    h.send(
+        slash_row0_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: slash_row0_pt,
+        })],
+    );
+    h.send(
+        slash_row0_pt,
+        vec![named(key::Named::ArrowDown, key::Code::ArrowDown)],
+    );
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 1);
+
+    let slash_px = h.pixels_with_cursor(mouse::Cursor::Available(slash_row0_pt));
+    let slash_row0_px = pixel_at(&slash_px, slash_row0_pt.x as u32, slash_row0_pt.y as u32);
+    let slash_row1_px = pixel_at(&slash_px, slash_row1_pt.x as u32, slash_row1_pt.y as u32);
+    assert!(
+        max_channel_diff(slash_row1_px, expected_acc) <= 35,
+        "keyboard-selected slash menu row 1 must show accent fill: {slash_row1_px:?}"
+    );
+    assert!(
+        max_channel_diff(slash_row0_px, expected_acc) >= 60,
+        "hovered slash menu row 0 must not stay accent-lit after ArrowDown: {slash_row0_px:?}"
+    );
+
+    // 3. Selection toolbar buttons have no keyboard selection, so hovering B still lights accent.
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    let k_alpha = row_with(&h.app, "Alpha");
+    let r_alpha = h.row_rect(k_alpha);
+    let p_start = Point::new(r_alpha.x + 8.0, r_alpha.y + r_alpha.height * 0.5);
+    let p_end = Point::new(r_alpha.x + 48.0, r_alpha.y + r_alpha.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+    let bar_left = anchor
+        .x
+        .clamp(8.0, (SIZE.width - h.origin.x - 262.0 - 8.0).max(8.0));
+    let bar_h = crate::app::context_menu::MENU_ITEM_H + 2.0 * crate::app::context_menu::MENU_PAD;
+    let above = anchor.y - bar_h - 6.0;
+    let bar_top = if above >= 8.0 {
+        above
+    } else {
+        (anchor.y + anchor.height + 6.0)
+            .clamp(8.0, (SIZE.height - h.origin.y - bar_h - 8.0).max(8.0))
+    };
+    let b_pt = Point::new(
+        bar_left + crate::app::context_menu::MENU_PAD + 3.0,
+        bar_top + crate::app::context_menu::MENU_PAD + 3.0,
+    ) + h.origin;
+    h.send(
+        b_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: b_pt })],
+    );
+    let sel_px = h.pixels_with_cursor(mouse::Cursor::Available(b_pt));
+    let b_px = pixel_at(&sel_px, b_pt.x as u32, b_pt.y as u32);
+    assert!(
+        max_channel_diff(b_px, expected_acc) <= 35,
+        "hovered selection toolbar button must still show accent fill: {b_px:?}"
+    );
 }

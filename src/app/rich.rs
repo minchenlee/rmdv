@@ -3135,7 +3135,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             .padding(Padding::from([3, 8]))
             .height(Length::Fixed(context_menu::MENU_ITEM_H))
             .style(move |_, status| {
-                view::floating_menu_button_style(inline_enabled, false, status, pal)
+                view::floating_menu_hover_button_style(inline_enabled, false, status, pal)
             })
             .on_press_maybe(inline_enabled.then_some(Message::RichSelectionOp(op)));
             row = row.push(cell);
@@ -3153,7 +3153,9 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         )
         .padding(Padding::from([3, 8]))
         .height(Length::Fixed(context_menu::MENU_ITEM_H))
-        .style(move |_, status| view::floating_menu_button_style(true, turn_into_open, status, pal))
+        .style(move |_, status| {
+            view::floating_menu_hover_button_style(true, turn_into_open, status, pal)
+        })
         .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         row = row.push(divider).push(turn_btn);
         let bar = container(row)
@@ -3181,7 +3183,9 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 .padding(view::MENU_ITEM_PADDING)
                 .width(Length::Fill)
                 .height(Length::Fixed(context_menu::MENU_ITEM_H))
-                .style(move |_, status| view::floating_menu_button_style(true, false, status, pal))
+                .style(move |_, status| {
+                    view::floating_menu_hover_button_style(true, false, status, pal)
+                })
                 .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
                 drop_col = drop_col.push(item);
             }
@@ -3230,7 +3234,7 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
             .padding(view::MENU_ITEM_PADDING)
             .width(Length::Fill)
             .height(Length::Fixed(context_menu::MENU_ITEM_H))
-            .style(move |_, status| view::floating_menu_button_style(true, selected, status, pal))
+            .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
             .on_press(Message::RichSlashSelect(kind));
             col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
