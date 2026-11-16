@@ -64,7 +64,7 @@ pub fn key_outcome(
             Named::Space if !cmd => A(Action::Edit(Edit::Insert(" ".into()))),
             _ => Ignore,
         },
-        _ if cmd => match latin {
+        _ if cmd => match latin.map(|c| c.to_ascii_lowercase()) {
             Some('a') => A(Action::SelectAll),
             Some('b') => A(Action::Edit(Edit::ToggleMark(Mark::Bold))),
             Some('i') => A(Action::Edit(Edit::ToggleMark(Mark::Italic))),

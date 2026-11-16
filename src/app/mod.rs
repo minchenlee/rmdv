@@ -3440,6 +3440,7 @@ impl App {
         KeyContext {
             rich_editing: !full_mindmap && self.rich_editing(),
             rich_reading: !full_mindmap && self.rich_reading(),
+            rich_selection_or_caret: !full_mindmap && self.rich_selection_or_caret(),
             ..base
         }
     }
@@ -3483,6 +3484,7 @@ impl App {
             rich_reading: false,
             rich_link_open: self.rich_shown()
                 && self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some()),
+            rich_selection_or_caret: false,
         }
     }
 

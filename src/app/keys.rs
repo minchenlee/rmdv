@@ -589,6 +589,8 @@ pub(super) struct KeyContext {
     pub rich_reading: bool,
     /// The ⌘K link field of the WYSIWYG surface is open.
     pub rich_link_open: bool,
+    /// The WYSIWYG document or surface holds any active selection or caret.
+    pub rich_selection_or_caret: bool,
 }
 
 impl KeyContext {
@@ -700,6 +702,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         rich_editing,
         rich_reading,
         rich_link_open,
+        rich_selection_or_caret,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -807,6 +810,19 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // ⌘E); only these app commands and ⌘\ pass.
     if rich_editing {
         return rich_editing_key_message(&key, &modified_key, physical, mods);
+    }
+    // Any remaining rich caret/selection must still route ⌘K to link edit,
+    // never to FoldChordStart.
+    if rich_selection_or_caret
+        && cmd
+        && !mods.shift()
+        && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("k"))
+    {
+        return if context.layer_owns_keys() {
+            Message::Noop
+        } else {
+            Message::Rich(crate::edit::Action::EditLink)
+        };
     }
     // The Settings page owns the keyboard like the vault page. A
     // few global commands still pass; they change state the page
@@ -940,7 +956,16 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             "p" if cmd && mods.shift() => return Message::OpenCommandPalette,
             "P" if cmd => return Message::OpenCommandPalette,
             "p" if cmd => return Message::OpenFileFinder,
-            "k" if cmd && !editing => return Message::FoldChordStart,
+            "k" | "K"
+                if cmd
+                    && !mods.shift()
+                    && !editing
+                    && !rich_selection_or_caret
+                    && !overlay_open
+                    && !focused =>
+            {
+                return Message::FoldChordStart
+            }
             "o" if cmd => return Message::OpenFolderPicker,
             "b" if cmd => return Message::ToggleSidebar,
             // ⌘⇧. — toggle hidden files. Match both '.' and '>'

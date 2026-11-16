@@ -840,6 +840,13 @@ impl App {
         self.rich_shown() && self.rich.doc.as_ref().is_some_and(|rd| !rd.view.editing())
     }
 
+    pub(super) fn rich_selection_or_caret(&self) -> bool {
+        self.rich_shown()
+            && self.rich.doc.as_ref().is_some_and(|rd| {
+                rd.view.editing() || rd.view.target().is_some() || rd.doc.selection().is_some()
+            })
+    }
+
     fn rich_style(&self) -> SurfaceStyle {
         SurfaceStyle::of(&self.palette, &self.typography)
     }
@@ -1789,6 +1796,10 @@ impl App {
                     }
                 }
             }
+        }
+        if matches!(action, Action::EditLink) && !rd.view.editing() && rd.doc.selection().is_some()
+        {
+            rd.show_selection();
         }
         let req = rd.view.apply(action);
         let task = match req {
