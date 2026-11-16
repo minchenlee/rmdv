@@ -2246,7 +2246,8 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
         "1× ⌘Z must undo ⌥↓"
     );
 
-    // List boundary no-op: first item `a` + ⌥↑ does nothing.
+    // Top-level list boundary hops over preceding unit `Two` (leaving `- b` below),
+    // and ⌥↓ hops back to rejoin `- b`.
     h.click_row(k_a, 4.0);
     let before_boundary = rd(&h.app).doc.markdown();
     h.key(press(
@@ -2255,10 +2256,24 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
         Modifiers::ALT,
         None,
     ));
+    assert!(
+        rd(&h.app)
+            .doc
+            .markdown()
+            .starts_with("# One\n\n- a\n\nTwo\n\n- b\n"),
+        "⌥↑ at start of top-level list must hop over Two: {:?}",
+        &rd(&h.app).doc.markdown()[..40.min(rd(&h.app).doc.markdown().len())]
+    );
+    h.key(press(
+        Key::Named(key::Named::ArrowDown),
+        key::Code::ArrowDown,
+        Modifiers::ALT,
+        None,
+    ));
     assert_eq!(
         rd(&h.app).doc.markdown(),
         before_boundary,
-        "⌥↑ at start of list must be a no-op"
+        "⌥↓ must hop back over Two and rejoin same-kind list"
     );
 
     // Offscreen caret move via ⌥↑ reveals the caret row in viewport.
@@ -3151,4 +3166,82 @@ fn rich_block_ops_app_fullwidth_slash_menu() {
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert!(h.app.rich_slash_items().is_none());
     assert_eq!(rd(&h.app).doc.markdown(), "Alpha\n\n##\n");
+}
+
+#[test]
+fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
+    use crate::app::keys::KeyContext;
+
+    let alt_up = press(
+        Key::Named(key::Named::ArrowUp),
+        key::Code::ArrowUp,
+        Modifiers::ALT,
+        Some("\u{F700}"),
+    );
+    let alt_down = press(
+        Key::Named(key::Named::ArrowDown),
+        key::Code::ArrowDown,
+        Modifiers::ALT,
+        Some("\u{F701}"),
+    );
+
+    // 1. Verify `app::keys::key_message` never intercepts ⌥↑/⌥↓ while rich_editing is active.
+    let ctx = KeyContext {
+        rich_editing: true,
+        quick_slots_allowed: true,
+        ..KeyContext::default()
+    };
+    assert!(matches!(
+        key_message(ctx, alt_up.clone(), false),
+        Message::Noop
+    ));
+    assert!(matches!(
+        key_message(ctx, alt_down.clone(), false),
+        Message::Noop
+    ));
+
+    // 2. Two+ item bullet and ordered lists move middle items cleanly via real key events.
+    let mut h_bul = H::new("- one\n- two\n- three\n");
+    let k_two = row_with(&h_bul.app, "two");
+    h_bul.click_row(k_two, 4.0);
+    h_bul.key(alt_up.clone());
+    assert_eq!(rd(&h_bul.app).doc.markdown(), "- two\n- one\n- three\n");
+    h_bul.key(alt_down.clone());
+    assert_eq!(rd(&h_bul.app).doc.markdown(), "- one\n- two\n- three\n");
+
+    let mut h_ord = H::new("1. alpha\n2. beta\n3. gamma\n");
+    let k_beta = row_with(&h_ord.app, "beta");
+    h_ord.click_row(k_beta, 4.0);
+    h_ord.key(alt_down.clone());
+    assert_eq!(
+        rd(&h_ord.app).doc.markdown(),
+        "1. alpha\n3. gamma\n4. beta\n"
+    );
+    h_ord.key(alt_up.clone());
+    assert_eq!(
+        rd(&h_ord.app).doc.markdown(),
+        "1. alpha\n2. beta\n3. gamma\n"
+    );
+
+    // 3. Single-item-per-level nested list (`1. a` > `1. b` > `1. c`): ⌥↑ climbs out step by step,
+    //    ⌥↓ climbs out below parent, and 1× ⌘Z undoes each move cleanly.
+    let mut h_nest = H::new("1. a\n   1. b\n      1. c\n");
+    let k_c = row_with(&h_nest.app, "c");
+    h_nest.click_row(k_c, 4.0);
+
+    h_nest.key(alt_up.clone());
+    assert_eq!(rd(&h_nest.app).doc.markdown(), "1. a\n   1. c\n   1. b\n");
+    h_nest.key(alt_up.clone());
+    assert_eq!(rd(&h_nest.app).doc.markdown(), "1. c\n1. a\n   1. b\n");
+    // At top of document, ⌥↑ has nowhere left to go -> stays no-op.
+    h_nest.key(alt_up.clone());
+    assert_eq!(rd(&h_nest.app).doc.markdown(), "1. c\n1. a\n   1. b\n");
+
+    h_nest.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h_nest.app).doc.markdown(), "1. a\n   1. c\n   1. b\n");
+    h_nest.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(
+        rd(&h_nest.app).doc.markdown(),
+        "1. a\n   1. b\n      1. c\n"
+    );
 }
