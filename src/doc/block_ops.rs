@@ -585,6 +585,11 @@ impl Document {
             }
         }
 
+        let preserve_start_override = if ordered && !self.ordered_list_uses_all_ones(list_key, d) {
+            self.format.list_start(&self.nodes[unit.range.start], d)
+        } else {
+            None
+        };
         let mut target_path = prefix;
         target_path.push(Container::List {
             key: self.ids.key(),
@@ -595,7 +600,7 @@ impl Document {
             insert_at,
             target_path,
             task_override: None,
-            preserve_start_override: None,
+            preserve_start_override,
             tight_join: TightJoin::None,
         })
     }
@@ -780,9 +785,20 @@ impl Document {
                     if let Some(start_num) = preserve_start_override {
                         let d_t = target_path.len();
                         if let Some(head) = moved.first_mut() {
-                            if head.syntax.levels.len() > d && d > d_t {
-                                head.syntax.levels.drain(d_t + 1..=d);
-                                head.syntax.levels[d_t].key = head.path[d_t].key();
+                            if head.syntax.levels.len() > d {
+                                if d == d_t {
+                                    head.syntax.levels[d_t - 1].key = head.path[d_t - 1].key();
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else if d == d_t + 1 {
+                                    head.syntax.levels.remove(d_t - 1);
+                                    head.syntax.levels[d_t - 1].key = head.path[d_t - 1].key();
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else if d > d_t + 1 {
+                                    head.syntax.levels.drain(d_t + 1..=d);
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else {
+                                    head.syntax.levels.clear();
+                                }
                             } else {
                                 head.syntax.levels.clear();
                             }

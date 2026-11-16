@@ -1257,7 +1257,7 @@ fn rich_block_ops_doc_move_unit_top_level_list_cross_and_merge() {
         byte: 0,
     })));
     assert!(ord.move_unit(-1).is_some());
-    assert_eq!(ord.markdown(), "1. a\n\npara\n\n5. b\n7. c\n");
+    assert_eq!(ord.markdown(), "5. a\n\npara\n\n5. b\n7. c\n");
     assert!(!ord.nodes()[3].dirty, "7. c must stay untouched/clean");
     assert_reparse_shape(&ord);
 
@@ -1453,4 +1453,68 @@ fn rich_block_ops_doc_delete_unit_nested_ordered_list_preserves_start() {
     assert_reparse_shape(&d);
     assert!(d.undo().is_some());
     assert_eq!(d.markdown(), "1. 1. a\n   2. b\n2. x\n");
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_ordered_new_list_preserves_item_number() {
+    // 1. Single non-1 ordered item hopping back and forth across a paragraph keeps `5.` byte-for-byte.
+    let mut single = doc("para\n\n5. a\n");
+    let a = text_ids(&single)[1];
+    single.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    assert!(single.move_unit(-1).is_some());
+    assert_eq!(single.markdown(), "5. a\n\npara\n");
+    assert_reparse_shape(&single);
+    assert!(single.move_unit(1).is_some());
+    assert_eq!(single.markdown(), "para\n\n5. a\n");
+    assert_reparse_shape(&single);
+    assert!(single.undo().is_some());
+    assert_eq!(single.markdown(), "5. a\n\npara\n");
+    assert!(single.undo().is_some());
+    assert_eq!(single.markdown(), "para\n\n5. a\n");
+
+    // 2. Index 0 leaving sequential list keeps `5.` on the moved item while surviving index 0 keeps list start `5.`.
+    let mut seq = doc("para\n\n5. a\n6. b\n");
+    let a_seq = text_ids(&seq)[1];
+    seq.set_selection(Some(Selection::caret(Pos {
+        node: a_seq,
+        byte: 0,
+    })));
+    assert!(seq.move_unit(-1).is_some());
+    assert_eq!(seq.markdown(), "5. a\n\npara\n\n5. b\n");
+    assert_reparse_shape(&seq);
+
+    // 3. Trailing item `6. b` hopping down then back up round-trips byte-for-byte!
+    let mut tail_hop = doc("para\n\n5. a\n6. b\n\ntail\n");
+    let b_tail = text_ids(&tail_hop)[2];
+    tail_hop.set_selection(Some(Selection::caret(Pos {
+        node: b_tail,
+        byte: 0,
+    })));
+    assert!(tail_hop.move_unit(1).is_some());
+    assert_eq!(tail_hop.markdown(), "para\n\n5. a\n\ntail\n\n6. b\n");
+    assert!(tail_hop.move_unit(-1).is_some());
+    assert_eq!(tail_hop.markdown(), "para\n\n5. a\n6. b\n\ntail\n");
+
+    // 4. Non-`.` delimiter (`)`) and escaping quote preserve both start number and delimiter.
+    let mut paren = doc("para\n\n5) a\n");
+    let a_p = text_ids(&paren)[1];
+    paren.set_selection(Some(Selection::caret(Pos { node: a_p, byte: 0 })));
+    assert!(paren.move_unit(-1).is_some());
+    assert_eq!(paren.markdown(), "5) a\n\npara\n");
+    assert!(paren.move_unit(1).is_some());
+    assert_eq!(paren.markdown(), "para\n\n5) a\n");
+
+    let mut q_ord = doc("para\n\n> 5) a\n");
+    let a_q = text_ids(&q_ord)[1];
+    q_ord.set_selection(Some(Selection::caret(Pos { node: a_q, byte: 0 })));
+    assert!(q_ord.move_unit(-1).is_some());
+    assert_eq!(q_ord.markdown(), "para\n\n5) a\n");
+    assert_reparse_shape(&q_ord);
+
+    // 5. All-1. ordered list keeps `1.` instead of numbering from index.
+    let mut ones = doc("para\n\n1. a\n1. b\n");
+    let a_1 = text_ids(&ones)[1];
+    ones.set_selection(Some(Selection::caret(Pos { node: a_1, byte: 0 })));
+    assert!(ones.move_unit(-1).is_some());
+    assert_eq!(ones.markdown(), "1. a\n\npara\n\n1. b\n");
 }
