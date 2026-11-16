@@ -3800,3 +3800,74 @@ fn rich_fold_change_clears_hidden_doc_selection() {
     );
     assert!(h.app.rich_link_field().is_none());
 }
+
+#[test]
+fn rich_find_bar_and_palette_focused_cmd_k_starts_no_fold_chord() {
+    // Flag-on rich reading state: neither focused find bar nor open command palette
+    // nor Cmd+Shift+K may arm fold_chord_pending.
+    let mut h = H::new("# Title\n\nBody text\n");
+    let _ = h.app.update(Message::ToggleSearch);
+    assert!(h.app.search_open);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+K while find bar is focused must not start fold chord"
+    );
+    h.key(cmd_shift("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+Shift+K while find bar is focused must not start fold chord"
+    );
+    let _ = h.app.update(Message::ToggleSearch);
+    assert!(!h.app.search_open);
+
+    let _ = h.app.update(Message::OpenCommandPalette);
+    assert!(h.app.key_context().overlay_open);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+K while command palette is open must not start fold chord"
+    );
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(!h.app.key_context().overlay_open);
+
+    h.key(cmd_shift("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+Shift+K in rich reading state must not start fold chord"
+    );
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        h.app.fold_chord_pending,
+        "plain Cmd+K in reading state with overlays closed must start fold chord"
+    );
+    let _ = h.app.update(Message::FoldChordCancel);
+
+    // Flag-off reader mode: find bar focus and overlay also prevent FoldChordStart.
+    let mut off = App::default();
+    let _ = off.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off-fold-guard.md"),
+        "# Title\n\nBody text\n".to_string(),
+    ))));
+    let _ = off.update(Message::ToggleSearch);
+    assert!(off.search_open);
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::Noop
+    ));
+    let _ = off.update(Message::ToggleSearch);
+    let _ = off.update(Message::OpenCommandPalette);
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::Noop
+    ));
+    let _ = off.update(Message::CloseOverlay);
+    assert!(!matches!(
+        key_message(off.key_context(), cmd_shift("k", key::Code::KeyK), false),
+        Message::FoldChordStart
+    ));
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::FoldChordStart
+    ));
+}
