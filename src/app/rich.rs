@@ -3096,17 +3096,18 @@ impl App {
 }
 
 /// Floating selection toolbar dimensions.
-const SEL_TOOLBAR_W: f32 = 276.0;
-const SEL_TOOLBAR_H: f32 = 34.0;
-const SEL_TURN_INTO_W: f32 = 168.0;
+const SEL_TOOLBAR_W: f32 = 262.0;
+const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
+const SEL_TURN_INTO_W: f32 = 180.0;
 
 fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::button;
     let anchor = sb.anchor;
     let inline_enabled = sb.inline_enabled;
     let turn_into_open = sb.turn_into_open;
     iced::widget::responsive(move |window| {
         let mut row = iced::widget::row![]
-            .spacing(4)
+            .spacing(2)
             .align_y(iced::Alignment::Center);
         for (label, op) in [
             ("B", RichSelectionOp::Bold),
@@ -3115,23 +3116,17 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             ("</>", RichSelectionOp::Code),
             ("Link", RichSelectionOp::Link),
         ] {
-            let fg = if inline_enabled { pal.fg } else { pal.subtle };
-            let chip = container(text(label).size(12).color(fg))
-                .padding(Padding::from([4, 7]))
-                .style(move |_| container::Style {
-                    border: iced::Border {
-                        radius: crate::theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-            let cell: Element<'_, Message> = if inline_enabled {
-                iced::widget::mouse_area(chip)
-                    .on_press(Message::RichSelectionOp(op))
-                    .into()
-            } else {
-                chip.into()
-            };
+            let cell = button(
+                text(label)
+                    .size(view::MENU_LABEL_SIZE)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([3, 8]))
+            .height(Length::Fixed(context_menu::MENU_ITEM_H))
+            .style(move |_, status| {
+                view::floating_menu_button_style(inline_enabled, false, status, pal)
+            })
+            .on_press_maybe(inline_enabled.then_some(Message::RichSelectionOp(op)));
             row = row.push(cell);
         }
         let divider = container(iced::widget::Space::new().width(1).height(16)).style(move |_| {
@@ -3140,32 +3135,19 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 ..Default::default()
             }
         });
-        let turn_btn = iced::widget::mouse_area(
-            container(text("Turn into ▾").size(12).color(pal.fg))
-                .padding(Padding::from([4, 8]))
-                .style(move |_| container::Style {
-                    background: turn_into_open.then_some(pal.hover().into()),
-                    border: iced::Border {
-                        radius: crate::theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+        let turn_btn = button(
+            text("Turn into ▾")
+                .size(view::MENU_LABEL_SIZE)
+                .wrapping(iced::widget::text::Wrapping::None),
         )
+        .padding(Padding::from([3, 8]))
+        .height(Length::Fixed(context_menu::MENU_ITEM_H))
+        .style(move |_, status| view::floating_menu_button_style(true, turn_into_open, status, pal))
         .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         row = row.push(divider).push(turn_btn);
         let bar = container(row)
-            .padding(Padding::from([3, 6]))
-            .style(move |_| container::Style {
-                background: Some(pal.bg.into()),
-                border: iced::Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: crate::theme::radius::MD.into(),
-                },
-                shadow: crate::theme::shadow::MENU,
-                ..Default::default()
-            });
+            .padding(context_menu::MENU_PAD)
+            .style(move |_| view::floating_menu_panel_style(pal));
         let left = anchor
             .x
             .clamp(8.0, (window.width - SEL_TOOLBAR_W - 8.0).max(8.0));
@@ -3178,30 +3160,27 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         };
         let main_pin = iced::widget::pin(iced::widget::opaque(bar)).x(left).y(top);
         if turn_into_open {
-            let mut drop_col = iced::widget::column![].spacing(2);
+            let mut drop_col = iced::widget::column![].width(Length::Fill);
             for &kind in &edit::BlockKind::CONVERTIBLE {
-                let item = container(text(kind.label()).size(13).color(pal.fg))
-                    .padding(Padding::from([4, 8]))
-                    .width(Length::Fill);
-                drop_col = drop_col.push(
-                    iced::widget::mouse_area(item)
-                        .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind))),
-                );
+                let item = button(
+                    text(kind.label())
+                        .size(view::MENU_LABEL_SIZE)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .padding(view::MENU_ITEM_PADDING)
+                .width(Length::Fill)
+                .height(Length::Fixed(context_menu::MENU_ITEM_H))
+                .style(move |_, status| view::floating_menu_button_style(true, false, status, pal))
+                .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
+                drop_col = drop_col.push(item);
             }
             let drop_card = container(drop_col)
-                .padding(4)
+                .padding(context_menu::MENU_PAD)
                 .width(Length::Fixed(SEL_TURN_INTO_W))
-                .style(move |_| container::Style {
-                    background: Some(pal.bg.into()),
-                    border: iced::Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: crate::theme::radius::MD.into(),
-                    },
-                    shadow: crate::theme::shadow::MENU,
-                    ..Default::default()
-                });
-            let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32) * 26.0 + 10.0;
+                .style(move |_| view::floating_menu_panel_style(pal));
+            let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32)
+                * context_menu::MENU_ITEM_H
+                + 2.0 * context_menu::MENU_PAD;
             let drop_x = (left + SEL_TOOLBAR_W - SEL_TURN_INTO_W)
                 .clamp(8.0, (window.width - SEL_TURN_INTO_W - 8.0).max(8.0));
             let drop_below = top + SEL_TOOLBAR_H + 4.0;
@@ -3222,55 +3201,45 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
     .into()
 }
 
-/// Width of the `/` block-insert menu.
-const SLASH_MENU_W: f32 = 232.0;
-
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::button;
     let items = slash.filtered();
     let selected_idx = slash.selected;
     let anchor = slash.anchor;
-    let est_h = (items.len() as f32) * 28.0 + 10.0;
+    let est_h = (items.len() as f32) * context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
     iced::widget::responsive(move |window| {
-        let mut col = iced::widget::column![].spacing(2);
+        let mut col = iced::widget::column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
             let selected = idx == selected_idx;
+            let (_, hint) = view::floating_menu_item_colors(true, selected, pal);
             let label_row = iced::widget::row![
-                text(kind.label()).size(13).color(pal.fg),
+                text(kind.label())
+                    .size(view::MENU_LABEL_SIZE)
+                    .wrapping(iced::widget::text::Wrapping::None),
                 iced::widget::Space::new().width(Length::Fill),
-                text(kind.chinese_label()).size(11).color(pal.subtle),
+                text(kind.chinese_label())
+                    .size(view::MENU_HINT_SIZE)
+                    .color(hint),
             ]
             .align_y(iced::Alignment::Center);
-            let item = container(label_row)
-                .padding(Padding::from([4, 8]))
+            let item = button(label_row)
+                .padding(view::MENU_ITEM_PADDING)
                 .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: selected.then_some(pal.hover().into()),
-                    border: iced::Border {
-                        radius: crate::theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-            col = col.push(
-                iced::widget::mouse_area(item)
-                    .on_press(Message::RichSlashSelect(kind))
-                    .on_enter(Message::RichSlashHover(idx)),
-            );
+                .height(Length::Fixed(context_menu::MENU_ITEM_H))
+                .style(move |_, status| {
+                    view::floating_menu_button_style(true, selected, status, pal)
+                })
+                .on_press(Message::RichSlashSelect(kind));
+            col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
         let card = container(col)
-            .padding(4)
-            .width(Length::Fixed(SLASH_MENU_W))
-            .style(move |_| container::Style {
-                background: Some(pal.bg.into()),
-                border: iced::Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: crate::theme::radius::MD.into(),
-                },
-                shadow: crate::theme::shadow::MENU,
-                ..Default::default()
-            });
-        let left = (anchor.x - 4.0).clamp(8.0, (window.width - SLASH_MENU_W - 8.0).max(8.0));
+            .padding(context_menu::MENU_PAD)
+            .width(Length::Fixed(context_menu::MENU_WIDTH))
+            .style(move |_| view::floating_menu_panel_style(pal));
+        let left = (anchor.x - 4.0).clamp(
+            8.0,
+            (window.width - context_menu::MENU_WIDTH - 8.0).max(8.0),
+        );
         let below = anchor.y + anchor.height + 4.0;
         let top = if below + est_h > window.height - 8.0 && anchor.y - est_h - 4.0 >= 8.0 {
             anchor.y - est_h - 4.0
@@ -3297,17 +3266,17 @@ fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
         .on_input(Message::RichLinkInput)
         .on_submit(Message::RichLinkSubmit)
         .padding(Padding::from([6, 10]))
-        .size(13)
+        .size(view::MENU_LABEL_SIZE)
         .style(move |_, _| text_input::Style {
             background: pal.field().into(),
             border: iced::Border {
                 color: pal.border(),
                 width: 1.0,
-                radius: crate::theme::radius::SM.into(),
+                radius: crate::theme::radius::XS.into(),
             },
             icon: pal.muted,
             placeholder: pal.subtle,
-            value: pal.fg,
+            value: pal.floating_menu_fg(),
             selection: pal.selection,
         });
     let hint = if link.had {
@@ -3315,20 +3284,18 @@ fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
     } else {
         "Enter to apply · Esc to cancel"
     };
-    let card =
-        container(iced::widget::column![input, text(hint).size(11).color(pal.subtle)].spacing(6))
-            .padding(8)
-            .width(Length::Fixed(LINK_FIELD_W))
-            .style(move |_| container::Style {
-                background: Some(pal.bg.into()),
-                border: iced::Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: crate::theme::radius::MD.into(),
-                },
-                shadow: crate::theme::shadow::MENU,
-                ..Default::default()
-            });
+    let card = container(
+        iced::widget::column![
+            input,
+            text(hint)
+                .size(view::MENU_HINT_SIZE)
+                .color(pal.floating_menu_muted())
+        ]
+        .spacing(6),
+    )
+    .padding(8)
+    .width(Length::Fixed(LINK_FIELD_W))
+    .style(move |_| view::floating_menu_panel_style(pal));
     let a = link.anchor;
     container(card)
         .padding(Padding {
