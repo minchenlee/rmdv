@@ -522,11 +522,14 @@ impl Document {
         };
 
         let (insert_at, check_prefix_len) = if let Some(adj_pos) = adj_outer {
-            let at = if dir < 0 {
+            let mut at = if dir < 0 {
                 outer_siblings[adj_pos].start
             } else {
                 outer_siblings[adj_pos].end
             };
+            if dir > 0 && outer_c_len == 0 && self.nodes[at..].iter().all(is_void) {
+                at = self.nodes.len();
+            }
             (at, outer_c_len)
         } else {
             // At the start/end of `outer_prefix`: top level cannot move further,
@@ -968,9 +971,7 @@ impl Document {
                 }
             }
             if unit.range.end == self.nodes.len() {
-                if let (Some(old_last), Some(new_last)) =
-                    (moved.last_mut(), mid_tail.map(|k| &mut middle[k]))
-                {
+                if let (Some(old_last), Some(new_last)) = (moved.last_mut(), middle.last_mut()) {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }
@@ -1002,7 +1003,11 @@ impl Document {
                 .rposition(|n| !is_void(n))
                 .or_else(|| middle.len().checked_sub(1));
             let between_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
-            let after_gap = mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default();
+            let after_gap = if insert_at == self.nodes.len() {
+                middle.last().map(|n| n.gap.clone()).unwrap_or_default()
+            } else {
+                mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default()
+            };
             if let Some(k) = mid_tail {
                 middle[k].gap = if self.format.blank_gap(&between_gap) {
                     String::new()
@@ -1023,9 +1028,7 @@ impl Document {
                 };
             }
             if insert_at == self.nodes.len() {
-                if let (Some(old_last), Some(new_last)) =
-                    (mid_tail.map(|k| &mut middle[k]), moved.last_mut())
-                {
+                if let (Some(old_last), Some(new_last)) = (middle.last_mut(), moved.last_mut()) {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }

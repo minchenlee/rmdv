@@ -1681,3 +1681,51 @@ fn rich_block_ops_doc_move_unit_merge_keeps_void_outside_list() {
     assert!(up.undo().is_some());
     assert_eq!(up.markdown(), "- a\n\nP\n\n- b\n");
 }
+
+#[test]
+fn rich_block_ops_doc_move_unit_void_at_eof_receives_no_eol() {
+    // 1. Moving an EOF no-EOL node up past `[X, V]` leaves `V` at EOF with `no_eol`.
+    let mut d = doc("- a\n\nX\n\nmid\n\n- b");
+    let ids = text_ids(&d);
+    let mid = ids[2];
+    let b = ids[3];
+    d.set_selection(Some(Selection {
+        anchor: Pos { node: mid, byte: 0 },
+        head: Pos { node: mid, byte: 3 },
+    }));
+    d.delete(None).unwrap();
+    assert_eq!(d.nodes().len(), 4, "[La, X, V, b(EOF)]");
+    assert_eq!(d.markdown(), "- a\n\nX\n\n- b");
+    let v_id = d.nodes()[2].id();
+
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    // Typing in `V` (now the real EOF node) must preserve no trailing newline!
+    d.set_selection(Some(Selection::caret(Pos {
+        node: v_id,
+        byte: 0,
+    })));
+    d.insert_text("tail").unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n\nX\n\ntail");
+
+    // 2. Symmetric: moving down over `[X, V(EOF)]` transfers `no_eol` from `V` to `moved`.
+    let mut d2 = doc("- a\n\nX\n\nend");
+    let ids2 = text_ids(&d2);
+    let a2 = ids2[0];
+    let end2 = ids2[2];
+    d2.set_selection(Some(Selection {
+        anchor: Pos {
+            node: end2,
+            byte: 0,
+        },
+        head: Pos {
+            node: end2,
+            byte: 3,
+        },
+    }));
+    d2.delete(None).unwrap();
+    assert_eq!(d2.nodes().len(), 3, "[a, X, V(EOF)]");
+    d2.set_selection(Some(Selection::caret(Pos { node: a2, byte: 0 })));
+    assert!(d2.move_unit(1).is_some());
+    assert_eq!(d2.markdown(), "X\n\n- a");
+}
