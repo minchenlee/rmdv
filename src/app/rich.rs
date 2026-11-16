@@ -3112,9 +3112,9 @@ impl App {
 }
 
 /// Floating selection toolbar dimensions.
-const SEL_TOOLBAR_W: f32 = 262.0;
-const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
-const SEL_TURN_INTO_W: f32 = 180.0;
+pub(super) const SEL_TOOLBAR_W: f32 = 262.0;
+pub(super) const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
+pub(super) const SEL_TURN_INTO_W: f32 = 180.0;
 
 fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
     use iced::widget::button;
@@ -3165,6 +3165,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         row = row.push(divider).push(turn_btn);
         let bar = container(row)
             .padding(context_menu::MENU_PAD)
+            .width(Length::Fixed(SEL_TOOLBAR_W))
             .style(move |_| view::floating_menu_panel_style(pal));
         let left = anchor
             .x

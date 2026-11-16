@@ -2599,9 +2599,9 @@ fn rich_block_ops_app_selection_toolbar() {
     assert!(!turn_into_open);
 
     // Build view with toolbar open + Turn into dropdown open.
-    let _ = h
-        .app
-        .update(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+    let _ = h.app.update(Message::RichSelectionOp(
+        crate::app::message::RichSelectionOp::ToggleTurnInto,
+    ));
     assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
     let _ = h.raw(Point::ORIGIN, vec![]);
 
@@ -3437,19 +3437,30 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             ],
         );
         let (anchor, _, _) = h.app.rich_selection_toolbar().expect("3: sel_bar open");
-        let bar_left = anchor
-            .x
-            .clamp(8.0, (SIZE.width - h.origin.x - 262.0 - 8.0).max(8.0));
-        let above = anchor.y - 34.0 - 6.0;
+        let bar_left = anchor.x.clamp(
+            8.0,
+            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+        );
+        let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
         let bar_top = if above >= 8.0 {
             above
         } else {
             anchor.y + anchor.height + 6.0
         };
         // Click `B` on selection toolbar.
-        h.click(Point::new(bar_left + 14.0, bar_top + 17.0) + h.origin);
+        h.click(
+            Point::new(
+                bar_left + 14.0,
+                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+            ) + h.origin,
+        );
         // Click `Turn into ▾` button on selection toolbar to open dropdown.
-        h.click(Point::new(bar_left + 210.0, bar_top + 17.0) + h.origin);
+        h.click(
+            Point::new(
+                bar_left + crate::app::rich::SEL_TOOLBAR_W - 52.0,
+                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+            ) + h.origin,
+        );
         assert!(
             h.app
                 .rich_selection_toolbar()
@@ -3747,10 +3758,11 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
         ],
     );
     let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
-    let bar_left = anchor
-        .x
-        .clamp(8.0, (SIZE.width - h.origin.x - 262.0 - 8.0).max(8.0));
-    let bar_h = crate::app::context_menu::MENU_ITEM_H + 2.0 * crate::app::context_menu::MENU_PAD;
+    let bar_left = anchor.x.clamp(
+        8.0,
+        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+    );
+    let bar_h = crate::app::rich::SEL_TOOLBAR_H;
     let above = anchor.y - bar_h - 6.0;
     let bar_top = if above >= 8.0 {
         above
@@ -3983,4 +3995,71 @@ fn rich_cmd_shift_shortcuts_require_exact_shift_flag() {
             KeyOutcome::Paste
         ));
     }
+}
+
+#[test]
+fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
+    let mut app = App::rich_for_test("Alpha\n\nsee docs here\n");
+    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
+    let mut h = H::with(app);
+    let k = row_with(&h.app, "see docs");
+    let r = h.row_rect(k);
+    let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
+    let p_end = Point::new(r.x + 75.0, r.y + r.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+    let _ = h.app.update(Message::RichSelectionOp(
+        crate::app::message::RichSelectionOp::ToggleTurnInto,
+    ));
+    assert!(
+        h.app
+            .rich_selection_toolbar()
+            .is_some_and(|(_, _, open)| open),
+        "Turn into dropdown must open"
+    );
+
+    let bar_left = anchor.x.clamp(
+        8.0,
+        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+    );
+    let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
+    let bar_top = if above >= 8.0 {
+        above
+    } else {
+        (anchor.y + anchor.height + 6.0).clamp(
+            8.0,
+            (SIZE.height - h.origin.y - crate::app::rich::SEL_TOOLBAR_H - 8.0).max(8.0),
+        )
+    };
+    let drop_top = bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
+    let right_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W - 1.0) as u32;
+    let outside_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W + 24.0) as u32;
+    let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
+    let drop_mid_y = (h.origin.y + drop_top + crate::app::context_menu::MENU_ITEM_H * 0.5) as u32;
+
+    let px = h.pixels();
+    let bar_right_px = pixel_at(&px, right_x, bar_mid_y);
+    let drop_right_px = pixel_at(&px, right_x, drop_mid_y);
+    let bg_px = pixel_at(&px, outside_x, bar_mid_y);
+    assert!(
+        max_channel_diff(bar_right_px, bg_px) >= 8,
+        "selection toolbar right border at SEL_TOOLBAR_W must be drawn (bar={bar_right_px:?}, bg={bg_px:?})"
+    );
+    assert!(
+        max_channel_diff(bar_right_px, drop_right_px) <= 4,
+        "selection toolbar right edge ({bar_right_px:?}) must align with Turn into dropdown ({drop_right_px:?})"
+    );
 }
