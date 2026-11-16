@@ -72,6 +72,19 @@ fn rich_block_ops_doc_move_unit_item_with_subitems_and_escape() {
     let a = ids[1];
     let a1 = ids[2];
 
+    // At top of list: `- a` (with children) hops over `before` as a single-item list.
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(
+        d.markdown(),
+        "- a\n  - a1\n  - a2\n\nbefore\n\n- b\n\nafter\n"
+    );
+    assert!(d.undo().is_some());
+    assert_eq!(
+        d.markdown(),
+        "before\n\n- a\n  - a1\n  - a2\n- b\n\nafter\n"
+    );
+
     // Moving down swaps `- a` together with its children (`- a1`, `- a2`) past `- b`.
     d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
     assert!(d.move_unit(1).is_some());
@@ -97,8 +110,11 @@ fn rich_block_ops_doc_move_unit_item_with_subitems_and_escape() {
         "before\n\n- b\n- a\n  - a1\n  - a2\n\nafter\n"
     );
 
-    // Inside sub-item `- a1`: swaps with `- a2` inside sublist; at sublist boundaries escapes out.
+    // Inside sub-item `- a1`: at top sublist boundary escapes out before `- a`, then undo and test down.
     d.set_selection(Some(Selection::caret(Pos { node: a1, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "before\n\n- b\n- a1\n- a\n  - a2\n\nafter\n");
+    assert!(d.undo().is_some());
     assert!(d.move_unit(1).is_some());
     assert_eq!(
         d.markdown(),
@@ -147,7 +163,13 @@ fn rich_block_ops_doc_move_unit_within_quote_container() {
     let q1 = ids[1];
     let q2 = ids[2];
 
+    // At top boundary of quote, `q1` escapes out just before the quote; undo restores it.
     d.set_selection(Some(Selection::caret(Pos { node: q1, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "out\n\nq1\n\n> q2\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "out\n\n> q1\n>\n> q2\n");
+
     assert!(d.move_unit(1).is_some());
     assert_eq!(d.markdown(), "out\n\n> q2\n>\n> q1\n");
 
