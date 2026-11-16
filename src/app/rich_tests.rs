@@ -297,16 +297,30 @@ impl H {
     }
 
     fn pixels(&mut self) -> Vec<u8> {
+        self.pixels_with_cursor(mouse::Cursor::Unavailable)
+    }
+
+    fn pixels_with_cursor(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let cache = self.cache.take().unwrap_or_default();
+        let mut msgs = Vec::new();
         let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        let _ = ui.update(
+            &[Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            cursor,
+            &mut self.renderer,
+            &mut self.clip,
+            &mut msgs,
+        );
         ui.draw(
             &mut self.renderer,
             &iced::Theme::Light,
             &iced::advanced::renderer::Style {
                 text_color: self.app.palette.fg,
             },
-            mouse::Cursor::Unavailable,
+            cursor,
         );
         self.cache = Some(ui.into_cache());
         self.renderer.screenshot(
@@ -2600,9 +2614,9 @@ fn rich_block_ops_app_selection_toolbar() {
     assert!(!turn_into_open);
 
     // Build view with toolbar open + Turn into dropdown open.
-    let _ = h
-        .app
-        .update(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+    let _ = h.app.update(Message::RichSelectionOp(
+        crate::app::message::RichSelectionOp::ToggleTurnInto,
+    ));
     assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
     let _ = h.raw(Point::ORIGIN, vec![]);
 
@@ -3243,5 +3257,902 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
     assert_eq!(
         rd(&h_nest.app).doc.markdown(),
         "1. a\n   1. b\n      1. c\n"
+    );
+}
+
+fn pixel_at(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * SIZE.width as u32 + x) * 4) as usize;
+    [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+}
+
+fn max_channel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+    (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
+}
+
+#[test]
+fn rich_floating_menus_translucent_and_match_context_menu_style() {
+    // 1. Both light and dark themes render floating menus with translucent (~0.88)
+    //    backgrounds matching right-click context menu and accent highlight.
+    for (name, preset) in [
+        ("light", crate::theme::ThemePreset::OneLight),
+        ("dark", crate::theme::ThemePreset::OneDark),
+    ] {
+        let mut app = App::rich_for_test("anchor\n\nMMMMMMMMMMMMMMMMMMMMMMMMMMMM\n");
+        app.theme_id = crate::theme::ThemeId::Preset(preset);
+        app.palette = crate::theme::palette_for(preset);
+        let mut h = H::with(app);
+
+        // Insert a real empty paragraph between `anchor` and `MMMM...` so `/` menu overlays `M` glyphs.
+        let k_anchor = row_with(&h.app, "anchor");
+        h.click_row(k_anchor, 200.0);
+        h.key(named(key::Named::Enter, key::Code::Enter));
+        let k_blank = {
+            let view = &rd(&h.app).view;
+            (0..view.row_count())
+                .filter_map(|i| view.spec(i))
+                .find(|s| {
+                    matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
+                })
+                .expect("blank row")
+                .key
+        };
+        let k_m = row_with(&h.app, "MMMM");
+        let r_blank = h.row_rect(k_blank);
+        let r_m = h.row_rect(k_m);
+
+        // Baseline pixels before opening any menu: find a glyph pixel on the M row
+        // vs a clean background pixel right next to it (inside menu panel width).
+        let base_px = h.pixels();
+        let text_x = (r_m.x as u32 + 4..r_m.x as u32 + 120)
+            .find(|&x| {
+                max_channel_diff(
+                    pixel_at(&base_px, x, r_m.y as u32 + 10),
+                    pixel_at(&base_px, r_m.x as u32 + 10, r_m.y as u32 + 2),
+                ) >= 40
+            })
+            .expect("must find rendered glyph pixel on M row");
+        let clean_x = r_m.x as u32 + 200;
+
+        // Open `/` menu on blank line above `M` row.
+        h.key(ch("/", key::Code::Slash));
+        assert!(h.app.rich_slash_items().is_some());
+        let slash_px = h.shot(&format!("m3fix-{name}-slash-menu"));
+
+        // Row 0 of `/` menu is selected -> must be tinted with `pal.accent`, not faint `hover()`.
+        let acc = h.app.palette.accent;
+        let expected_acc = [
+            (acc.r * 255.0).round() as u8,
+            (acc.g * 255.0).round() as u8,
+            (acc.b * 255.0).round() as u8,
+            255,
+        ];
+        // Sample inside row 0 middle (between left English label and right hint).
+        let row0_sample = pixel_at(
+            &slash_px,
+            r_m.x as u32 + 120,
+            (r_blank.y + r_blank.height + 16.0) as u32,
+        );
+        assert!(
+            max_channel_diff(row0_sample, expected_acc) <= 35,
+            "{name} slash menu selected item must use accent highlight: got {row0_sample:?}, accent {expected_acc:?}"
+        );
+
+        // Move selection to row 1 so row 0 (over `M` glyphs) shows translucent panel background.
+        h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+        let slash_moved_px = h.pixels();
+        let menu_y_over_m = (r_m.y + 10.0) as u32;
+        let over_glyph = pixel_at(&slash_moved_px, text_x, menu_y_over_m);
+        let over_clean = pixel_at(&slash_moved_px, clean_x, menu_y_over_m);
+        assert!(
+            max_channel_diff(over_glyph, over_clean) >= 3,
+            "{name} slash menu background must be translucent so underlying text bleeds slightly: over_glyph={over_glyph:?}, over_clean={over_clean:?}"
+        );
+
+        // Context menu / block menu at blank line right-press over `M` row must also be translucent.
+        h.key(named(key::Named::Escape, key::Code::Escape));
+        let _ = h.app.update(Message::PointerRightPress(Point::new(
+            r_m.x - 10.0,
+            r_m.y - 25.0,
+        )));
+        h.click_row(k_blank, 2.0);
+        h.send(
+            Point::new(r_m.x - 10.0, r_m.y - 25.0),
+            vec![Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Right,
+            ))],
+        );
+        assert!(h.app.context_menu.is_some());
+        let ctx_px = h.shot(&format!("m3fix-{name}-context-menu"));
+        let ctx_over_glyph = pixel_at(&ctx_px, text_x, menu_y_over_m);
+        let ctx_over_clean = pixel_at(&ctx_px, clean_x, menu_y_over_m);
+        assert!(
+            max_channel_diff(ctx_over_glyph, ctx_over_clean) >= 3,
+            "{name} context menu must also be translucent: glyph={ctx_over_glyph:?}, clean={ctx_over_clean:?}"
+        );
+        let _ = h.app.update(Message::ContextMenuClose);
+
+        // Selection toolbar + Turn into dropdown and Cmd+K link editor screenshots & translucency.
+        select_in(&mut h, "MMMM", 0, 12);
+        let _ = h
+            .app
+            .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+        let _ = h.app.update(Message::RichSelectionOp(
+            crate::app::message::RichSelectionOp::ToggleTurnInto,
+        ));
+        let _ = h.shot(&format!("m3fix-{name}-sel-toolbar-turn-into"));
+
+        h.key(cmd("k", key::Code::KeyK));
+        let _ = h.shot(&format!("m3fix-{name}-link-field"));
+        assert!(h.app.rich_link_field().is_some());
+    }
+}
+
+#[test]
+fn rich_slash_menu_hides_chinese_labels_while_keeping_chinese_filter() {
+    use crate::edit::BlockKind;
+    let mut h = H::new("anchor\n");
+    let k_anchor = row_with(&h.app, "anchor");
+    h.click_row(k_anchor, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let k_blank = {
+        let view = &rd(&h.app).view;
+        (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .find(|s| {
+                matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
+            })
+            .expect("blank row")
+            .key
+    };
+    let r_blank = h.row_rect(k_blank);
+
+    h.key(ch("/", key::Code::Slash));
+    assert!(h.app.rich_slash_items().is_some());
+    let px = h.shot("m3fix-slash-no-chinese");
+
+    let menu_left = (r_blank.x - 4.0).max(8.0);
+    let row1_top = r_blank.y
+        + r_blank.height
+        + 4.0
+        + crate::app::context_menu::MENU_PAD
+        + crate::app::context_menu::MENU_ITEM_H;
+    let ref_px = pixel_at(&px, (menu_left + 120.0) as u32, (row1_top + 12.0) as u32);
+    let right_glyphs = ((menu_left + 140.0) as u32..(menu_left + 218.0) as u32).any(|x| {
+        ((row1_top + 5.0) as u32..(row1_top + 19.0) as u32)
+            .any(|y| max_channel_diff(pixel_at(&px, x, y), ref_px) >= 12)
+    });
+    assert!(
+        !right_glyphs,
+        "`/` menu right side must not display Chinese label hints"
+    );
+
+    // Every displayed BlockKind label in floating menus must remain English.
+    for kind in BlockKind::ALL_SLASH {
+        assert!(
+            kind.label().is_ascii(),
+            "slash menu label must be English/ASCII: {:?}",
+            kind.label()
+        );
+    }
+
+    // Chinese aliases must still match when filtering.
+    h.type_text("標題");
+    assert_eq!(
+        h.app.rich_slash_items(),
+        Some((
+            vec![
+                BlockKind::Heading(1),
+                BlockKind::Heading(2),
+                BlockKind::Heading(3),
+            ],
+            0
+        )),
+        "typing /標題 must still filter Headings via Chinese aliases"
+    );
+}
+
+#[test]
+fn rich_cmd_k_link_vs_fold_all_states() {
+    // 1. After drag-selecting text (including drag release outside surface bounds)
+    {
+        let mut h = H::new("# Title\n\nsee docs here\n");
+        let k = row_with(&h.app, "see docs");
+        let r = h.row_rect(k);
+        let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
+        let p_end = Point::new(SIZE.width - 2.0, r.y + r.height * 0.5);
+        h.send(
+            p_start,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ],
+        );
+        h.send(
+            p_end,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "1: drag select Cmd+K opens link"
+        );
+        assert!(
+            !h.app.fold_chord_pending,
+            "1: drag select must not start fold chord"
+        );
+    }
+
+    // 2. After double-clicking a word (from reading state)
+    {
+        let mut h = H::new("# Title\n\nsee docs here\n");
+        let k = row_with(&h.app, "see docs");
+        let r = h.row_rect(k);
+        let p = Point::new(r.x + 42.0, r.y + r.height * 0.5);
+        h.click(p);
+        h.click(p);
+        assert!(matches!(
+            rd(&h.app).view.target(),
+            Some(crate::edit::Target::Range { .. })
+        ));
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "2: double-click Cmd+K opens link"
+        );
+        assert!(
+            !h.app.fold_chord_pending,
+            "2: double-click must not start fold chord"
+        );
+    }
+
+    // 3. After clicking toolbar buttons (selection toolbar B + Turn into ▾ + window Hover/Always toolbar)
+    {
+        let mut h = H::new("# Title\n\nsee docs here\n");
+        let k = row_with(&h.app, "see docs");
+        let r = h.row_rect(k);
+        let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
+        let p_end = Point::new(r.x + 65.0, r.y + r.height * 0.5);
+        h.send(
+            p_start,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ],
+        );
+        h.send(
+            p_end,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        let (anchor, _, _) = h.app.rich_selection_toolbar().expect("3: sel_bar open");
+        let bar_left = anchor.x.clamp(
+            8.0,
+            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+        );
+        let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
+        let bar_top = if above >= 8.0 {
+            above
+        } else {
+            anchor.y + anchor.height + 6.0
+        };
+        // Click `B` on selection toolbar.
+        h.click(
+            Point::new(
+                bar_left + 14.0,
+                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+            ) + h.origin,
+        );
+        // Click `Turn into ▾` button on selection toolbar to open dropdown.
+        h.click(
+            Point::new(
+                bar_left + crate::app::rich::SEL_TOOLBAR_W - 52.0,
+                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+            ) + h.origin,
+        );
+        assert!(
+            h.app
+                .rich_selection_toolbar()
+                .is_some_and(|(_, _, open)| open),
+            "3: Turn into dropdown must open on click"
+        );
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "3a: Cmd+K after selection toolbar opens link"
+        );
+        assert!(!h.app.fold_chord_pending, "3a: no fold chord");
+
+        // Window toolbar (`Hover` mode revealed -> click top toolbar).
+        h.key(named(key::Named::Escape, key::Code::Escape));
+        let _ = h.app.update(Message::ToolbarHover(true));
+        assert!(h.app.toolbar_revealed);
+        h.click(Point::new(400.0, 16.0));
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "3b: Cmd+K after Hover toolbar click opens link"
+        );
+        assert!(!h.app.fold_chord_pending, "3b: no fold chord");
+    }
+
+    // 4. While selection toolbar is open (keyboard selection + debounce)
+    {
+        let mut h = H::new("# Title\n\nsee docs here\n");
+        let k = row_with(&h.app, "see docs");
+        h.click_row(k, 4.0);
+        h.key(cmd("a", key::Code::KeyA));
+        let _ = h
+            .app
+            .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+        assert!(h.app.rich_selection_toolbar().is_some());
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "4: Cmd+K while sel_bar open opens link"
+        );
+        assert!(!h.app.fold_chord_pending);
+    }
+
+    // 5. When caret is on a link
+    {
+        let mut h = H::new("# Title\n\nsee [docs](https://x.dev) here\n");
+        let k = row_with(&h.app, "docs");
+        h.click_row(k, 2.0);
+        rd(&h.app).view.set_caret(Some(TextPos { key: k, byte: 6 }));
+        h.key(cmd("k", key::Code::KeyK));
+        assert_eq!(h.app.rich_link_field(), Some("https://x.dev"));
+        assert!(!h.app.fold_chord_pending);
+    }
+
+    // 6. Native menu bar does not steal Cmd+K
+    {
+        let has_cmd_k = crate::app::menu_bar::MenuCommand::ALL.iter().any(|c| {
+            c.spec()
+                .shortcut
+                .is_some_and(|s| s.mods.command && s.key == crate::native_menu::Key::Char('k'))
+        });
+        assert!(!has_cmd_k, "6: native menu bar must not bind Cmd+K");
+    }
+
+    // 7. Pressing another key after Cmd+K does not fold
+    {
+        let mut h = H::new("# Title\n\n## Sub\n\nsee docs here\n");
+        select_in(&mut h, "docs", 4, 8);
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(h.app.rich_link_field().is_some());
+        assert!(!h.app.fold_chord_pending);
+        h.key(ch("1", key::Code::Digit1));
+        assert!(
+            h.app.folded.is_empty(),
+            "7: digit after Cmd+K link must not fold"
+        );
+        assert!(!h.app.fold_chord_pending);
+    }
+
+    // 8. Pure reading state (no caret, no selection): Cmd+K -> FoldChordStart, then 1 folds.
+    {
+        let mut h = H::new("# Title\n\n## Sub\n\nsee docs here\n");
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(h.app.rich_link_field().is_none());
+        assert!(h.app.fold_chord_pending);
+        h.key(ch("1", key::Code::Digit1));
+        assert!(!h.app.fold_chord_pending);
+        assert!(!h.app.folded.is_empty());
+    }
+
+    // 9. CapsLock uppercase Cmd+K (`Key::Character("K")` without shift)
+    //    must still open link; doc selection without view caret routes Cmd+K
+    //    to EditLink; overlay/find open must not start fold chord.
+    {
+        let mut h = H::new("# Title\n\nsee docs here\n");
+        select_in(&mut h, "docs", 4, 8);
+        h.key(cmd("K", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "9: CapsLock Cmd+K with selection must still open link"
+        );
+        assert!(!h.app.fold_chord_pending);
+        h.key(named(key::Named::Escape, key::Code::Escape));
+
+        // Document selection present even if view caret was cleared still opens link on Cmd+K.
+        let k = row_with(&h.app, "see docs");
+        rd(&h.app).view.set_caret(None);
+        h.app
+            .rich
+            .doc
+            .as_mut()
+            .unwrap()
+            .doc
+            .set_selection(Some(crate::doc::Selection {
+                anchor: crate::doc::Pos {
+                    node: NodeId(k),
+                    byte: 4,
+                },
+                head: crate::doc::Pos {
+                    node: NodeId(k),
+                    byte: 8,
+                },
+            }));
+        assert!(h.app.key_context().rich_selection_or_caret);
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "doc selection without view caret must still open link on Cmd+K"
+        );
+        assert!(!h.app.fold_chord_pending);
+        h.key(named(key::Named::Escape, key::Code::Escape));
+        h.key(named(key::Named::Escape, key::Code::Escape));
+
+        // Toolbar button toggle (`ToggleSidebar`, `QuickSlotsPopover`) keeps selection + Cmd+K opens link.
+        select_in(&mut h, "docs", 4, 8);
+        let _ = h.app.update(Message::ToggleSidebar);
+        let _ = h.app.update(Message::QuickSlotsPopover(true));
+        h.key(cmd("k", key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "Cmd+K after toolbar toggles must still open link"
+        );
+        assert!(!h.app.fold_chord_pending);
+    }
+}
+
+#[test]
+fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
+    // 1. Context / block menu: pointer sits over row 0, then ArrowDown moves keyboard
+    //    highlight to row 1 without moving pointer. Only row 1 may show accent fill.
+    let mut app = App::rich_for_test("Alpha\n\nBeta\n");
+    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
+    app.palette = crate::theme::palette_for(crate::theme::ThemePreset::OneLight);
+    let mut h = H::with(app);
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 4.0);
+    let hr = rd(&h.app).view.row_handle_rect(k_alpha).unwrap();
+    let press_at = hr.center() + h.origin;
+    h.send(
+        press_at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: press_at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(h.app.context_menu.is_some());
+    let menu_origin = crate::app::context_menu::context_menu_origin(
+        press_at,
+        h.app.context_menu.as_ref().unwrap().size(),
+        SIZE,
+    );
+    let row0_pt = Point::new(
+        menu_origin.x + 160.0,
+        menu_origin.y
+            + crate::app::context_menu::MENU_PAD
+            + crate::app::context_menu::MENU_ITEM_H * 0.5,
+    );
+    let row1_pt = Point::new(
+        menu_origin.x + 160.0,
+        menu_origin.y
+            + crate::app::context_menu::MENU_PAD
+            + crate::app::context_menu::MENU_SEPARATOR_H
+            + crate::app::context_menu::MENU_ITEM_H * 1.5,
+    );
+    // Hover row 0 ("Turn into") with two small moves so ListPointer registers motion,
+    // then move keyboard selection to row 1 ("Duplicate").
+    h.send(
+        row0_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: row0_pt,
+        })],
+    );
+    let row0_pt2 = row0_pt + Vector::new(2.0, 0.0);
+    h.send(
+        row0_pt2,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: row0_pt2,
+        })],
+    );
+    assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(0));
+    h.send(
+        row0_pt,
+        vec![named(key::Named::ArrowDown, key::Code::ArrowDown)],
+    );
+    assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(2));
+
+    let px = h.pixels_with_cursor(mouse::Cursor::Available(row0_pt));
+    let acc = h.app.palette.accent;
+    let expected_acc = [
+        (acc.r * 255.0).round() as u8,
+        (acc.g * 255.0).round() as u8,
+        (acc.b * 255.0).round() as u8,
+        255,
+    ];
+    let row0_px = pixel_at(&px, row0_pt.x as u32, row0_pt.y as u32);
+    let row1_px = pixel_at(&px, row1_pt.x as u32, row1_pt.y as u32);
+    assert!(
+        max_channel_diff(row1_px, expected_acc) <= 35,
+        "keyboard-selected context menu row must show accent fill: {row1_px:?}"
+    );
+    assert!(
+        max_channel_diff(row0_px, expected_acc) >= 60,
+        "hovered context menu row must not stay accent-lit after ArrowDown: {row0_px:?}"
+    );
+    let _ = h.app.update(Message::ContextMenuClose);
+
+    // 2. `/` menu: pointer sits over row 0, then ArrowDown moves keyboard highlight to row 1.
+    let k_alpha = row_with(&h.app, "Alpha");
+    h.click_row(k_alpha, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let k_blank = {
+        let view = &rd(&h.app).view;
+        (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .find(|s| matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty()))
+            .expect("blank row")
+            .key
+    };
+    let r_blank = h.row_rect(k_blank);
+    h.key(ch("/", key::Code::Slash));
+    let menu_left = (r_blank.x - 4.0).max(8.0);
+    let row0_top = r_blank.y + r_blank.height + 4.0 + crate::app::context_menu::MENU_PAD;
+    let slash_row0_pt = Point::new(
+        menu_left + 160.0,
+        row0_top + crate::app::context_menu::MENU_ITEM_H * 0.5,
+    );
+    let slash_row1_pt = Point::new(
+        menu_left + 160.0,
+        row0_top + crate::app::context_menu::MENU_ITEM_H * 1.5,
+    );
+    h.send(
+        slash_row0_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved {
+            position: slash_row0_pt,
+        })],
+    );
+    h.send(
+        slash_row0_pt,
+        vec![named(key::Named::ArrowDown, key::Code::ArrowDown)],
+    );
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 1);
+
+    let slash_px = h.pixels_with_cursor(mouse::Cursor::Available(slash_row0_pt));
+    let slash_row0_px = pixel_at(&slash_px, slash_row0_pt.x as u32, slash_row0_pt.y as u32);
+    let slash_row1_px = pixel_at(&slash_px, slash_row1_pt.x as u32, slash_row1_pt.y as u32);
+    assert!(
+        max_channel_diff(slash_row1_px, expected_acc) <= 35,
+        "keyboard-selected slash menu row 1 must show accent fill: {slash_row1_px:?}"
+    );
+    assert!(
+        max_channel_diff(slash_row0_px, expected_acc) >= 60,
+        "hovered slash menu row 0 must not stay accent-lit after ArrowDown: {slash_row0_px:?}"
+    );
+
+    // 3. Selection toolbar buttons have no keyboard selection, so hovering B still lights accent.
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    let k_alpha = row_with(&h.app, "Alpha");
+    let r_alpha = h.row_rect(k_alpha);
+    let p_start = Point::new(r_alpha.x + 8.0, r_alpha.y + r_alpha.height * 0.5);
+    let p_end = Point::new(r_alpha.x + 48.0, r_alpha.y + r_alpha.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+    let bar_left = anchor.x.clamp(
+        8.0,
+        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+    );
+    let bar_h = crate::app::rich::SEL_TOOLBAR_H;
+    let above = anchor.y - bar_h - 6.0;
+    let bar_top = if above >= 8.0 {
+        above
+    } else {
+        (anchor.y + anchor.height + 6.0)
+            .clamp(8.0, (SIZE.height - h.origin.y - bar_h - 8.0).max(8.0))
+    };
+    let b_pt = Point::new(
+        bar_left + crate::app::context_menu::MENU_PAD + 3.0,
+        bar_top + crate::app::context_menu::MENU_PAD + 3.0,
+    ) + h.origin;
+    h.send(
+        b_pt,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: b_pt })],
+    );
+    let sel_px = h.pixels_with_cursor(mouse::Cursor::Available(b_pt));
+    let b_px = pixel_at(&sel_px, b_pt.x as u32, b_pt.y as u32);
+    assert!(
+        max_channel_diff(b_px, expected_acc) <= 35,
+        "hovered selection toolbar button must still show accent fill: {b_px:?}"
+    );
+}
+
+#[test]
+fn rich_fold_change_clears_hidden_doc_selection() {
+    let mut h = H::new("# Top\n\n## Sub\n\nBody text\n");
+    let k_body = row_with(&h.app, "Body text");
+    h.click_row(k_body, 15.0);
+    assert!(rd(&h.app).view.editing());
+    assert!(rd(&h.app).doc.selection().is_some());
+
+    // Fold heading level 2 so "Body text" disappears from visible rows.
+    let _ = h.app.update(Message::FoldToLevel(1));
+    assert!(!rd(&h.app).view.editing());
+    assert!(
+        rd(&h.app).doc.selection().is_none(),
+        "folding the edited row must clear leftover doc selection"
+    );
+    assert!(
+        !h.app.key_context().rich_selection_or_caret,
+        "key_context must reflect no active rich selection or caret after fold"
+    );
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        h.app.fold_chord_pending,
+        "Cmd+K after folding away the caret should start a fold chord"
+    );
+    assert!(h.app.rich_link_field().is_none());
+}
+
+#[test]
+fn rich_find_bar_and_palette_focused_cmd_k_starts_no_fold_chord() {
+    // Flag-on rich reading state: neither focused find bar nor open command palette
+    // nor Cmd+Shift+K may arm fold_chord_pending.
+    let mut h = H::new("# Title\n\nBody text\n");
+    let _ = h.app.update(Message::ToggleSearch);
+    assert!(h.app.search_open);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+K while find bar is focused must not start fold chord"
+    );
+    h.key(cmd_shift("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+Shift+K while find bar is focused must not start fold chord"
+    );
+    let _ = h.app.update(Message::ToggleSearch);
+    assert!(!h.app.search_open);
+
+    let _ = h.app.update(Message::OpenCommandPalette);
+    assert!(h.app.key_context().overlay_open);
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+K while command palette is open must not start fold chord"
+    );
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(!h.app.key_context().overlay_open);
+
+    h.key(cmd_shift("k", key::Code::KeyK));
+    assert!(
+        !h.app.fold_chord_pending,
+        "Cmd+Shift+K in rich reading state must not start fold chord"
+    );
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        h.app.fold_chord_pending,
+        "plain Cmd+K in reading state with overlays closed must start fold chord"
+    );
+    let _ = h.app.update(Message::FoldChordCancel);
+
+    // Flag-off reader mode: find bar focus and overlay also prevent FoldChordStart.
+    let mut off = App::default();
+    let _ = off.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off-fold-guard.md"),
+        "# Title\n\nBody text\n".to_string(),
+    ))));
+    let _ = off.update(Message::ToggleSearch);
+    assert!(off.search_open);
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::Noop
+    ));
+    let _ = off.update(Message::ToggleSearch);
+    let _ = off.update(Message::OpenCommandPalette);
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::Noop
+    ));
+    let _ = off.update(Message::CloseOverlay);
+    assert!(!matches!(
+        key_message(off.key_context(), cmd_shift("k", key::Code::KeyK), false),
+        Message::FoldChordStart
+    ));
+    assert!(matches!(
+        key_message(off.key_context(), cmd("k", key::Code::KeyK), false),
+        Message::FoldChordStart
+    ));
+}
+
+#[test]
+fn rich_cmd_shift_shortcuts_require_exact_shift_flag() {
+    use crate::edit::input::{from_event, KeyOutcome};
+    use crate::edit::{Edit, Mark};
+
+    let outcome = |ev: Event| match ev {
+        Event::Keyboard(ke) => from_event(&ke),
+        _ => unreachable!(),
+    };
+
+    // Cmd+Shift+A/B/I/E/C/V/K must be ignored (whether Latin reports upper or lowercase).
+    for (ch_s, code) in [
+        ("A", key::Code::KeyA),
+        ("a", key::Code::KeyA),
+        ("B", key::Code::KeyB),
+        ("b", key::Code::KeyB),
+        ("I", key::Code::KeyI),
+        ("i", key::Code::KeyI),
+        ("E", key::Code::KeyE),
+        ("e", key::Code::KeyE),
+        ("C", key::Code::KeyC),
+        ("c", key::Code::KeyC),
+        ("V", key::Code::KeyV),
+        ("v", key::Code::KeyV),
+        ("K", key::Code::KeyK),
+        ("k", key::Code::KeyK),
+    ] {
+        assert!(
+            matches!(outcome(cmd_shift(ch_s, code)), KeyOutcome::Ignore),
+            "Cmd+Shift+{ch_s} must be ignored"
+        );
+    }
+
+    // Cmd+Shift+Z (Redo) and Cmd+Shift+X (Strike) remain active.
+    for ch_s in ["z", "Z"] {
+        assert!(
+            matches!(
+                outcome(cmd_shift(ch_s, key::Code::KeyZ)),
+                KeyOutcome::Action(Action::Edit(Edit::Redo))
+            ),
+            "Cmd+Shift+{ch_s} must trigger Redo"
+        );
+    }
+    for ch_s in ["x", "X"] {
+        assert!(
+            matches!(
+                outcome(cmd_shift(ch_s, key::Code::KeyX)),
+                KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Strike)))
+            ),
+            "Cmd+Shift+{ch_s} must trigger Strike"
+        );
+    }
+
+    // Without Shift (including CapsLock uppercase), all plain Cmd shortcuts work.
+    for ch_k in ["k", "K"] {
+        assert!(
+            matches!(
+                outcome(cmd(ch_k, key::Code::KeyK)),
+                KeyOutcome::Action(Action::EditLink)
+            ),
+            "Cmd+{ch_k} without Shift must trigger EditLink"
+        );
+    }
+    for ch_a in ["a", "A"] {
+        assert!(matches!(
+            outcome(cmd(ch_a, key::Code::KeyA)),
+            KeyOutcome::Action(Action::SelectAll)
+        ));
+    }
+    for ch_b in ["b", "B"] {
+        assert!(matches!(
+            outcome(cmd(ch_b, key::Code::KeyB)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Bold)))
+        ));
+    }
+    for ch_i in ["i", "I"] {
+        assert!(matches!(
+            outcome(cmd(ch_i, key::Code::KeyI)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Italic)))
+        ));
+    }
+    for ch_e in ["e", "E"] {
+        assert!(matches!(
+            outcome(cmd(ch_e, key::Code::KeyE)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Code)))
+        ));
+    }
+    for ch_z in ["z", "Z"] {
+        assert!(matches!(
+            outcome(cmd(ch_z, key::Code::KeyZ)),
+            KeyOutcome::Action(Action::Edit(Edit::Undo))
+        ));
+    }
+    for ch_c in ["c", "C"] {
+        assert!(matches!(
+            outcome(cmd(ch_c, key::Code::KeyC)),
+            KeyOutcome::Copy
+        ));
+    }
+    for ch_x in ["x", "X"] {
+        assert!(matches!(
+            outcome(cmd(ch_x, key::Code::KeyX)),
+            KeyOutcome::Cut
+        ));
+    }
+    for ch_v in ["v", "V"] {
+        assert!(matches!(
+            outcome(cmd(ch_v, key::Code::KeyV)),
+            KeyOutcome::Paste
+        ));
+    }
+}
+
+#[test]
+fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
+    let mut app = App::rich_for_test("Alpha\n\nsee docs here\n");
+    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
+    let mut h = H::with(app);
+    let k = row_with(&h.app, "see docs");
+    let r = h.row_rect(k);
+    let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
+    let p_end = Point::new(r.x + 75.0, r.y + r.height * 0.5);
+    h.send(
+        p_start,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    h.send(
+        p_end,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+    let _ = h.app.update(Message::RichSelectionOp(
+        crate::app::message::RichSelectionOp::ToggleTurnInto,
+    ));
+    assert!(
+        h.app
+            .rich_selection_toolbar()
+            .is_some_and(|(_, _, open)| open),
+        "Turn into dropdown must open"
+    );
+
+    let bar_left = anchor.x.clamp(
+        8.0,
+        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+    );
+    let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
+    let bar_top = if above >= 8.0 {
+        above
+    } else {
+        (anchor.y + anchor.height + 6.0).clamp(
+            8.0,
+            (SIZE.height - h.origin.y - crate::app::rich::SEL_TOOLBAR_H - 8.0).max(8.0),
+        )
+    };
+    let drop_top = bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
+    let right_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W - 1.0) as u32;
+    let outside_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W + 24.0) as u32;
+    let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
+    let drop_mid_y = (h.origin.y + drop_top + crate::app::context_menu::MENU_ITEM_H * 0.5) as u32;
+
+    let px = h.pixels();
+    let bar_right_px = pixel_at(&px, right_x, bar_mid_y);
+    let drop_right_px = pixel_at(&px, right_x, drop_mid_y);
+    let bg_px = pixel_at(&px, outside_x, bar_mid_y);
+    assert!(
+        max_channel_diff(bar_right_px, bg_px) >= 8,
+        "selection toolbar right border at SEL_TOOLBAR_W must be drawn (bar={bar_right_px:?}, bg={bg_px:?})"
+    );
+    assert!(
+        max_channel_diff(bar_right_px, drop_right_px) <= 4,
+        "selection toolbar right edge ({bar_right_px:?}) must align with Turn into dropdown ({drop_right_px:?})"
     );
 }

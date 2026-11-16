@@ -7,6 +7,85 @@ use iced::Vector;
 
 /// Container id of the open context menu's panel.
 pub(in crate::app) const CONTEXT_MENU_ID: &str = "context-menu";
+/// Label font size in floating menus and toolbars.
+pub(in crate::app) const MENU_LABEL_SIZE: f32 = 13.0;
+/// Secondary hint / shortcut font size in floating menus.
+pub(in crate::app) const MENU_HINT_SIZE: f32 = 12.0;
+/// Inner padding of one menu row.
+pub(in crate::app) const MENU_ITEM_PADDING: Padding = Padding {
+    top: 3.0,
+    right: 10.0,
+    bottom: 3.0,
+    left: 10.0,
+};
+
+/// Shared translucent container style for floating menus (context menu,
+/// block menu, `/` menu, selection toolbar, Turn into, and ⌘K link editor).
+pub(in crate::app) fn floating_menu_panel_style(pal: Palette) -> container::Style {
+    container::Style {
+        background: Some(pal.floating_menu_bg().into()),
+        border: Border {
+            color: pal.border(),
+            width: 1.0,
+            radius: theme::radius::MD.into(),
+        },
+        shadow: theme::shadow::MENU,
+        ..Default::default()
+    }
+}
+
+/// Label and right-side hint colors for one floating menu item.
+pub(in crate::app) fn floating_menu_item_colors(
+    enabled: bool,
+    highlighted: bool,
+    pal: Palette,
+) -> (Color, Color) {
+    if highlighted {
+        (pal.accent_fg, pal.accent_fg)
+    } else if enabled {
+        (pal.floating_menu_fg(), pal.floating_menu_muted())
+    } else {
+        (pal.subtle, pal.subtle)
+    }
+}
+
+fn floating_menu_style_for_active(enabled: bool, active: bool, pal: Palette) -> button::Style {
+    let (fg, _) = floating_menu_item_colors(enabled, active, pal);
+    button::Style {
+        background: active.then(|| Background::Color(pal.accent)),
+        text_color: fg,
+        border: Border {
+            radius: theme::radius::XS.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Button style for a keyboard-selectable floating menu row (context menu,
+/// block menu, submenu, or `/` menu): hover updates `highlighted` via app
+/// state, so widget hover never lights a second row alongside keyboard focus.
+pub(in crate::app) fn floating_menu_item_style(
+    enabled: bool,
+    highlighted: bool,
+    pal: Palette,
+) -> button::Style {
+    floating_menu_style_for_active(enabled, enabled && highlighted, pal)
+}
+
+/// Button style for a floating toolbar button without keyboard selection,
+/// lighting on pointer hover/press as well as active state while keeping
+/// `text_color` synced.
+pub(in crate::app) fn floating_menu_hover_button_style(
+    enabled: bool,
+    active: bool,
+    status: button::Status,
+    pal: Palette,
+) -> button::Style {
+    let lit =
+        enabled && (active || matches!(status, button::Status::Hovered | button::Status::Pressed));
+    floating_menu_style_for_active(enabled, lit, pal)
+}
 
 /// The open menu over the whole window. A press outside the menu (left,
 /// right, or middle) closes it and goes no further; the wheel, hover, and
@@ -105,16 +184,7 @@ fn context_menu_panel<'a>(
     let mut panel = container(list)
         .padding(context_menu::MENU_PAD)
         .width(Length::Fixed(context_menu::MENU_WIDTH))
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::MD.into(),
-            },
-            shadow: theme::shadow::MENU,
-            ..Default::default()
-        });
+        .style(move |_| floating_menu_panel_style(pal));
     if let Some(id) = id {
         panel = panel.id(iced::widget::Id::new(id));
     }
@@ -134,16 +204,10 @@ fn menu_item<'a>(
     highlighted: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let (fg, hint) = if highlighted {
-        (pal.accent_fg, pal.accent_fg)
-    } else if enabled {
-        (pal.fg, pal.muted)
-    } else {
-        (pal.subtle, pal.subtle)
-    };
+    let (fg, hint) = floating_menu_item_colors(enabled, highlighted, pal);
     let mut content = irow![
         text(label)
-            .size(13)
+            .size(MENU_LABEL_SIZE)
             .color(fg)
             .wrapping(text::Wrapping::None),
         Space::new().width(Length::Fill),
@@ -153,13 +217,13 @@ fn menu_item<'a>(
         content = content.push(
             text(ic::CHEVRON_RIGHT)
                 .font(crate::icon::font())
-                .size(12)
+                .size(MENU_HINT_SIZE)
                 .color(hint),
         );
     } else if let Some(shortcut) = shortcut {
         content = content.push(
             text(shortcut)
-                .size(12)
+                .size(MENU_HINT_SIZE)
                 .color(hint)
                 .shaping(text::Shaping::Advanced),
         );
@@ -170,18 +234,10 @@ fn menu_item<'a>(
         Message::ContextMenuChoose(index)
     };
     let item = button(content)
-        .padding(Padding::from([3, 10]))
+        .padding(MENU_ITEM_PADDING)
         .width(Length::Fill)
         .height(Length::Fixed(context_menu::MENU_ITEM_H))
-        .style(move |_, _| button::Style {
-            background: highlighted.then(|| Background::Color(pal.accent)),
-            text_color: fg,
-            border: Border {
-                radius: theme::radius::XS.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        .style(move |_, _| floating_menu_item_style(enabled, highlighted, pal))
         .on_press_maybe(enabled.then_some(choose_msg));
     if !enabled {
         return item.into();
