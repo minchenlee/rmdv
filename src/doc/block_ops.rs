@@ -124,7 +124,7 @@ enum ListKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TightJoin {
     None,
-    WithPrevTight(usize),
+    WithPrevTight,
     WithNextTight,
 }
 
@@ -578,15 +578,16 @@ impl Document {
                 if Self::list_kind_at(&self.nodes[far_head], dest_item_depth) == Some(my_kind) {
                     let tight_join = if tight {
                         if dir < 0 {
-                            TightJoin::WithPrevTight(far_idx)
+                            TightJoin::WithPrevTight
                         } else {
                             TightJoin::WithNextTight
                         }
                     } else {
                         TightJoin::None
                     };
+                    let merge_at = if dir < 0 { far_idx + 1 } else { far_idx };
                     return Some(EscapeDest {
-                        insert_at,
+                        insert_at: merge_at,
                         target_path: self.nodes[far_head].path[..dest_item_depth].to_vec(),
                         task_override: None,
                         preserve_start_override: None,
@@ -976,18 +977,13 @@ impl Document {
             let mut start = insert_at;
             let mut end = unit.range.end;
             let mut out = Vec::new();
-            if let TightJoin::WithPrevTight(prev_idx) = tight_join {
-                let mut lead = self.nodes[prev_idx].clone();
-                lead.gap.clear();
-                out.push(lead);
-                for v in &self.nodes[prev_idx + 1..insert_at] {
-                    let mut vn = v.clone();
-                    if self.format.blank_gap(&vn.gap) {
-                        vn.gap.clear();
-                    }
-                    out.push(vn);
+            if matches!(tight_join, TightJoin::WithPrevTight) {
+                if let Some(prev_idx) = insert_at.checked_sub(1) {
+                    let mut lead = self.nodes[prev_idx].clone();
+                    lead.gap.clear();
+                    out.push(lead);
+                    start = prev_idx;
                 }
-                start = prev_idx;
             }
             out.extend(moved);
             out.extend(middle);

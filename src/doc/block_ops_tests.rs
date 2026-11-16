@@ -1622,3 +1622,62 @@ fn rich_block_ops_doc_move_unit_skips_void_empty_paragraphs() {
     })));
     assert!(solo.move_unit(1).is_none());
 }
+
+#[test]
+fn rich_block_ops_doc_move_unit_merge_keeps_void_outside_list() {
+    // 1. Merging downward across `---` + trailing void paragraph must keep the void
+    //    paragraph BEFORE the merged list so `a` and `b` become direct siblings.
+    let mut down = doc("- a\n\n/div\n\n- b\n");
+    let ids = text_ids(&down);
+    let a = ids[0];
+    let mid = ids[1];
+    let b = ids[2];
+    down.set_selection(Some(Selection::caret(Pos { node: mid, byte: 4 })));
+    down.insert_block(BlockKind::Rule).unwrap();
+    assert_eq!(down.markdown(), "- a\n\n---\n\n- b\n");
+
+    down.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+
+    // Next ⌥↓ on `a` must swap `a` and `b` as siblings!
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- b\n- a\n");
+    assert!(down.undo().is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+    assert!(down.undo().is_some());
+    assert_eq!(down.markdown(), "- a\n\n---\n\n- b\n");
+
+    // Repeat downward merge then press ⌥↑ on `b`: must swap `b` and `a` as siblings!
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+    down.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(down.move_unit(-1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- b\n- a\n");
+
+    // 2. Merging upward across `V` + `P` must keep `V` AFTER `[a, b]` so `b` and `a`
+    //    become direct siblings.
+    let mut up = doc("- a\n\nx\n\nP\n\n- b\n");
+    let ids_u = text_ids(&up);
+    let x_u = ids_u[1];
+    let b_u = ids_u[3];
+    up.set_selection(Some(Selection {
+        anchor: Pos { node: x_u, byte: 0 },
+        head: Pos { node: x_u, byte: 1 },
+    }));
+    up.delete(None).unwrap();
+    assert_eq!(up.nodes().len(), 4, "[a, V, P, b]");
+    assert_eq!(up.markdown(), "- a\n\nP\n\n- b\n");
+
+    up.set_selection(Some(Selection::caret(Pos { node: b_u, byte: 0 })));
+    assert!(up.move_unit(-1).is_some());
+    assert_eq!(up.markdown(), "- a\n- b\n\nP\n");
+
+    // Next ⌥↑ on `b` must swap `b` and `a` as siblings!
+    assert!(up.move_unit(-1).is_some());
+    assert_eq!(up.markdown(), "- b\n- a\n\nP\n");
+    assert!(up.undo().is_some());
+    assert_eq!(up.markdown(), "- a\n- b\n\nP\n");
+    assert!(up.undo().is_some());
+    assert_eq!(up.markdown(), "- a\n\nP\n\n- b\n");
+}
