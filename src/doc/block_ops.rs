@@ -124,7 +124,7 @@ enum ListKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TightJoin {
     None,
-    WithPrevTight,
+    WithPrevTight(usize),
     WithNextTight,
 }
 
@@ -206,10 +206,14 @@ impl Document {
                 {
                     end += 1;
                 }
-                units.push(idx..end);
+                if !self.nodes[idx..end].iter().all(is_void) {
+                    units.push(idx..end);
+                }
                 idx = end;
             } else {
-                units.push(idx..idx + 1);
+                if !is_void(n) {
+                    units.push(idx..idx + 1);
+                }
                 idx += 1;
             }
         }
@@ -396,9 +400,12 @@ impl Document {
         } else {
             (unit.range.clone(), siblings[neighbor_pos].clone(), true)
         };
-        if a_range.end != b_range.start {
+        if a_range.end > b_range.start
+            || !self.nodes[a_range.end..b_range.start].iter().all(is_void)
+        {
             return None;
         }
+        let between_void = self.nodes[a_range.end..b_range.start].to_vec();
 
         let ordered_renumber = unit.item_depth.filter(|&d| {
             let list_key = self.nodes[unit.range.start].path[d - 1].key();
@@ -450,6 +457,7 @@ impl Document {
         }
 
         let mut combined = b;
+        combined.extend(between_void);
         combined.extend(a);
 
         let tx = self.build(
@@ -536,9 +544,12 @@ impl Document {
         let prefix = self.nodes[unit.range.start].path[..check_prefix_len].to_vec();
         let dest_item_depth = check_prefix_len + 1;
         let far_idx = if dir < 0 {
-            insert_at.checked_sub(1)
+            self.nodes[..insert_at].iter().rposition(|n| !is_void(n))
         } else {
-            (insert_at < self.nodes.len()).then_some(insert_at)
+            self.nodes[insert_at..]
+                .iter()
+                .position(|n| !is_void(n))
+                .map(|rel| insert_at + rel)
         }
         .filter(|&idx| self.nodes[idx].path.starts_with(&prefix));
 
@@ -567,7 +578,7 @@ impl Document {
                 if Self::list_kind_at(&self.nodes[far_head], dest_item_depth) == Some(my_kind) {
                     let tight_join = if tight {
                         if dir < 0 {
-                            TightJoin::WithPrevTight
+                            TightJoin::WithPrevTight(far_idx)
                         } else {
                             TightJoin::WithNextTight
                         }
@@ -934,7 +945,11 @@ impl Document {
             }
         } else if insert_at < unit.range.start {
             let mut middle = self.nodes[insert_at..unit.range.start].to_vec();
-            let between_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
+            let mid_tail = middle
+                .iter()
+                .rposition(|n| !is_void(n))
+                .or_else(|| middle.len().checked_sub(1));
+            let between_gap = mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default();
             let after_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
             if let Some(last) = moved.last_mut() {
                 last.gap = if self.format.blank_gap(&between_gap) {
@@ -943,24 +958,36 @@ impl Document {
                     between_gap
                 };
             }
-            if let Some(last) = middle.last_mut() {
-                last.gap = after_gap;
+            if let Some(k) = mid_tail {
+                middle[k].gap = after_gap;
+                for v in &mut middle[k + 1..] {
+                    if self.format.blank_gap(&v.gap) {
+                        v.gap.clear();
+                    }
+                }
             }
             if unit.range.end == self.nodes.len() {
-                if let (Some(old_last), Some(new_last)) = (moved.last_mut(), middle.last_mut()) {
+                if let (Some(old_last), Some(new_last)) =
+                    (moved.last_mut(), mid_tail.map(|k| &mut middle[k]))
+                {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }
             let mut start = insert_at;
             let mut end = unit.range.end;
             let mut out = Vec::new();
-            if matches!(tight_join, TightJoin::WithPrevTight) {
-                if let Some(prev_idx) = insert_at.checked_sub(1) {
-                    let mut lead = self.nodes[prev_idx].clone();
-                    lead.gap.clear();
-                    out.push(lead);
-                    start = prev_idx;
+            if let TightJoin::WithPrevTight(prev_idx) = tight_join {
+                let mut lead = self.nodes[prev_idx].clone();
+                lead.gap.clear();
+                out.push(lead);
+                for v in &self.nodes[prev_idx + 1..insert_at] {
+                    let mut vn = v.clone();
+                    if self.format.blank_gap(&vn.gap) {
+                        vn.gap.clear();
+                    }
+                    out.push(vn);
                 }
+                start = prev_idx;
             }
             out.extend(moved);
             out.extend(middle);
@@ -974,14 +1001,23 @@ impl Document {
             (start..end, out)
         } else {
             let mut middle = self.nodes[unit.range.end..insert_at].to_vec();
+            let mid_tail = middle
+                .iter()
+                .rposition(|n| !is_void(n))
+                .or_else(|| middle.len().checked_sub(1));
             let between_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
-            let after_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
-            if let Some(last) = middle.last_mut() {
-                last.gap = if self.format.blank_gap(&between_gap) {
+            let after_gap = mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default();
+            if let Some(k) = mid_tail {
+                middle[k].gap = if self.format.blank_gap(&between_gap) {
                     String::new()
                 } else {
                     between_gap
                 };
+                for v in &mut middle[k + 1..] {
+                    if self.format.blank_gap(&v.gap) {
+                        v.gap.clear();
+                    }
+                }
             }
             if let Some(last) = moved.last_mut() {
                 last.gap = if matches!(tight_join, TightJoin::WithNextTight) {
@@ -991,7 +1027,9 @@ impl Document {
                 };
             }
             if insert_at == self.nodes.len() {
-                if let (Some(old_last), Some(new_last)) = (middle.last_mut(), moved.last_mut()) {
+                if let (Some(old_last), Some(new_last)) =
+                    (mid_tail.map(|k| &mut middle[k]), moved.last_mut())
+                {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }

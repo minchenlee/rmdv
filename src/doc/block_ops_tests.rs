@@ -1540,3 +1540,85 @@ fn rich_block_ops_doc_move_unit_ordered_new_list_preserves_item_number() {
     assert!(ones.move_unit(-1).is_some());
     assert_eq!(ones.markdown(), "1. a\n\npara\n\n1. b\n");
 }
+
+#[test]
+fn rich_block_ops_doc_move_unit_skips_void_empty_paragraphs() {
+    // 1. Divider replacement leaves a void empty paragraph; ⌥↑ on `- b` must skip
+    //    that void node in one step, cross `---`, and merge into `- a`.
+    let mut d = doc("- a\n\n/div\n\n- b\n");
+    let ids = text_ids(&d);
+    let mid = ids[1];
+    let b = ids[2];
+    d.set_selection(Some(Selection::caret(Pos { node: mid, byte: 4 })));
+    d.insert_block(BlockKind::Rule).unwrap();
+    assert_eq!(d.nodes().len(), 4, "- a, ---, void_para, - b");
+    assert_eq!(d.markdown(), "- a\n\n---\n\n- b\n");
+
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(
+        d.markdown(),
+        "- a\n- b\n\n---\n",
+        "single ⌥↑ must skip void empty paragraph, cross `---`, and merge with `- a`"
+    );
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "- a\n\n---\n\n- b\n");
+
+    // 2. Same-level sibling swap skips `void_para` both after `---` and after deletion.
+    let mut d2 = doc("first\n\n/div\n\nsecond\n");
+    let ids2 = text_ids(&d2);
+    let mid2 = ids2[1];
+    let second2 = ids2[2];
+    d2.set_selection(Some(Selection::caret(Pos {
+        node: mid2,
+        byte: 4,
+    })));
+    d2.insert_block(BlockKind::Rule).unwrap();
+    d2.set_selection(Some(Selection::caret(Pos {
+        node: second2,
+        byte: 0,
+    })));
+    assert!(d2.move_unit(-1).is_some());
+    assert_eq!(d2.markdown(), "first\n\nsecond\n\n---\n");
+    assert!(d2.undo().is_some());
+    assert_eq!(d2.markdown(), "first\n\n---\n\nsecond\n");
+
+    let mut d3 = doc("first\n\nreplace\n\nsecond\n");
+    let ids3 = text_ids(&d3);
+    d3.set_selection(Some(Selection {
+        anchor: Pos {
+            node: ids3[1],
+            byte: 0,
+        },
+        head: Pos {
+            node: ids3[1],
+            byte: 7,
+        },
+    }));
+    d3.delete(None).unwrap();
+    d3.set_selection(Some(Selection::caret(Pos {
+        node: ids3[2],
+        byte: 0,
+    })));
+    assert!(d3.move_unit(-1).is_some());
+    assert_eq!(d3.markdown(), "second\n\nfirst\n");
+
+    // 3. Moving from a standalone rule across its trailing void paragraph is a no-op,
+    //    and moving from inside the void paragraph itself is a no-op.
+    let mut solo = doc("");
+    let orig = solo.nodes()[0].id();
+    solo.set_selection(Some(Selection::caret(Pos {
+        node: orig,
+        byte: 0,
+    })));
+    solo.insert_text("---").unwrap();
+    assert_eq!(solo.nodes().len(), 2);
+    // Caret sits on trailing void paragraph.
+    assert!(solo.move_unit(-1).is_none());
+    let rule_id = solo.nodes()[0].id();
+    solo.set_selection(Some(Selection::caret(Pos {
+        node: rule_id,
+        byte: 0,
+    })));
+    assert!(solo.move_unit(1).is_none());
+}
