@@ -3871,3 +3871,116 @@ fn rich_find_bar_and_palette_focused_cmd_k_starts_no_fold_chord() {
         Message::FoldChordStart
     ));
 }
+
+#[test]
+fn rich_cmd_shift_shortcuts_require_exact_shift_flag() {
+    use crate::edit::input::{from_event, KeyOutcome};
+    use crate::edit::{Edit, Mark};
+
+    let outcome = |ev: Event| match ev {
+        Event::Keyboard(ke) => from_event(&ke),
+        _ => unreachable!(),
+    };
+
+    // Cmd+Shift+A/B/I/E/C/V/K must be ignored (whether Latin reports upper or lowercase).
+    for (ch_s, code) in [
+        ("A", key::Code::KeyA),
+        ("a", key::Code::KeyA),
+        ("B", key::Code::KeyB),
+        ("b", key::Code::KeyB),
+        ("I", key::Code::KeyI),
+        ("i", key::Code::KeyI),
+        ("E", key::Code::KeyE),
+        ("e", key::Code::KeyE),
+        ("C", key::Code::KeyC),
+        ("c", key::Code::KeyC),
+        ("V", key::Code::KeyV),
+        ("v", key::Code::KeyV),
+        ("K", key::Code::KeyK),
+        ("k", key::Code::KeyK),
+    ] {
+        assert!(
+            matches!(outcome(cmd_shift(ch_s, code)), KeyOutcome::Ignore),
+            "Cmd+Shift+{ch_s} must be ignored"
+        );
+    }
+
+    // Cmd+Shift+Z (Redo) and Cmd+Shift+X (Strike) remain active.
+    for ch_s in ["z", "Z"] {
+        assert!(
+            matches!(
+                outcome(cmd_shift(ch_s, key::Code::KeyZ)),
+                KeyOutcome::Action(Action::Edit(Edit::Redo))
+            ),
+            "Cmd+Shift+{ch_s} must trigger Redo"
+        );
+    }
+    for ch_s in ["x", "X"] {
+        assert!(
+            matches!(
+                outcome(cmd_shift(ch_s, key::Code::KeyX)),
+                KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Strike)))
+            ),
+            "Cmd+Shift+{ch_s} must trigger Strike"
+        );
+    }
+
+    // Without Shift (including CapsLock uppercase), all plain Cmd shortcuts work.
+    for ch_k in ["k", "K"] {
+        assert!(
+            matches!(
+                outcome(cmd(ch_k, key::Code::KeyK)),
+                KeyOutcome::Action(Action::EditLink)
+            ),
+            "Cmd+{ch_k} without Shift must trigger EditLink"
+        );
+    }
+    for ch_a in ["a", "A"] {
+        assert!(matches!(
+            outcome(cmd(ch_a, key::Code::KeyA)),
+            KeyOutcome::Action(Action::SelectAll)
+        ));
+    }
+    for ch_b in ["b", "B"] {
+        assert!(matches!(
+            outcome(cmd(ch_b, key::Code::KeyB)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Bold)))
+        ));
+    }
+    for ch_i in ["i", "I"] {
+        assert!(matches!(
+            outcome(cmd(ch_i, key::Code::KeyI)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Italic)))
+        ));
+    }
+    for ch_e in ["e", "E"] {
+        assert!(matches!(
+            outcome(cmd(ch_e, key::Code::KeyE)),
+            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Code)))
+        ));
+    }
+    for ch_z in ["z", "Z"] {
+        assert!(matches!(
+            outcome(cmd(ch_z, key::Code::KeyZ)),
+            KeyOutcome::Action(Action::Edit(Edit::Undo))
+        ));
+    }
+    for ch_c in ["c", "C"] {
+        assert!(matches!(
+            outcome(cmd(ch_c, key::Code::KeyC)),
+            KeyOutcome::Copy
+        ));
+    }
+    for ch_x in ["x", "X"] {
+        assert!(matches!(
+            outcome(cmd(ch_x, key::Code::KeyX)),
+            KeyOutcome::Cut
+        ));
+    }
+    for ch_v in ["v", "V"] {
+        assert!(matches!(
+            outcome(cmd(ch_v, key::Code::KeyV)),
+            KeyOutcome::Paste
+        ));
+    }
+}
