@@ -50,11 +50,21 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
     for rule in rules {
         let fired = match *rule {
             InputRule::Block { trigger, to } => {
-                // A task box can also be typed at the start of an item.
-                let plain = *role == Role::Paragraph
-                    && (!node.is_item() || (to == BlockChange::Task && node.syntax.task.is_none()));
-                let norm: String = head.iter().map(|h| h.1).collect();
-                if plain && norm == trigger {
+                let matched = if to == BlockChange::Rule {
+                    *role == Role::Paragraph
+                        && node.path.is_empty()
+                        && caret == text.len()
+                        && text == trigger
+                        && rich.all(0..caret, |m| !m.code)
+                } else {
+                    // A task box can also be typed at the start of an item.
+                    let plain = *role == Role::Paragraph
+                        && (!node.is_item()
+                            || (to == BlockChange::Task && node.syntax.task.is_none()));
+                    let norm: String = head.iter().map(|h| h.1).collect();
+                    plain && norm == trigger
+                };
+                if matched {
                     let mut rich = rich.clone();
                     rich.remove(0..caret);
                     Some(Fired {

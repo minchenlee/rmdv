@@ -843,6 +843,49 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Replaces leaf `i` with a thematic break rule followed by an empty
+    /// trailing paragraph (caret lands in that trailing paragraph).
+    pub(super) fn replace_with_rule(
+        &mut self,
+        i: usize,
+        kind: EditKind,
+        now: Instant,
+    ) -> Option<Change> {
+        let orig = self.nodes.get(i)?;
+        let crlf = orig.syntax.crlf;
+        let no_eol = orig.syntax.no_eol;
+        let orig_gap = orig.gap.clone();
+        let target_path = strip_outer_list_path(&orig.path);
+        let rule_id = self.ids.node();
+        let rule_node = self
+            .format
+            .make_rule(rule_id, target_path.clone(), crlf, false)?;
+        let para_id = self.ids.node();
+        let trailing = Node {
+            id: para_id,
+            path: target_path,
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: orig_gap,
+            dirty: true,
+            syntax: Syntax {
+                crlf,
+                no_eol,
+                ..Syntax::default()
+            },
+        };
+        let tx = self.build(
+            i..i + 1,
+            vec![rule_node, trailing],
+            self.caret_at(para_id, 0),
+            kind,
+        );
+        Some(self.apply_at(tx, now))
+    }
+
     /// `/` menu: replaces the current empty or `/filter` text node with `kind`
     /// in a single transaction (`removed` preserves the original slash node so one
     /// `⌘Z` restores `/filter`). For `Code` and `Rule`, creates the block node and
@@ -883,34 +926,7 @@ impl Document {
         }
 
         if kind == BlockKind::Rule {
-            let target_path = strip_outer_list_path(&orig.path);
-            let rule_node = self
-                .format
-                .make_rule(new_id, target_path.clone(), crlf, false)?;
-            let para_id = self.ids.node();
-            let trailing = Node {
-                id: para_id,
-                path: target_path,
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
-                gap: orig_gap,
-                dirty: true,
-                syntax: Syntax {
-                    crlf,
-                    no_eol,
-                    ..Syntax::default()
-                },
-            };
-            let tx = self.build(
-                i..i + 1,
-                vec![rule_node, trailing],
-                self.caret_at(para_id, 0),
-                EditKind::Structure,
-            );
-            return Some(self.apply_at(tx, Instant::now()));
+            return self.replace_with_rule(i, EditKind::Structure, Instant::now());
         }
 
         let mut blank = orig.clone();

@@ -946,6 +946,10 @@ impl Document {
         let (i, caret) = self.caret_pos()?;
         let node = &self.nodes[i];
         let fired = input_rules::run(self.format.input_rules(), node, caret)?;
+        if fired.block == Some(BlockChange::Rule) {
+            self.pending = None;
+            return self.replace_with_rule(i, EditKind::InputRule, now);
+        }
         let id = node.id;
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
@@ -1040,6 +1044,7 @@ impl Document {
                     key: self.ids.key(),
                 });
             }
+            Some(BlockChange::Rule) => {}
             None => {
                 *role = Role::Paragraph;
                 // The innermost item (with its list) or quote goes. An
