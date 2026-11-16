@@ -3773,3 +3773,30 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
         "hovered selection toolbar button must still show accent fill: {b_px:?}"
     );
 }
+
+#[test]
+fn rich_fold_change_clears_hidden_doc_selection() {
+    let mut h = H::new("# Top\n\n## Sub\n\nBody text\n");
+    let k_body = row_with(&h.app, "Body text");
+    h.click_row(k_body, 15.0);
+    assert!(rd(&h.app).view.editing());
+    assert!(rd(&h.app).doc.selection().is_some());
+
+    // Fold heading level 2 so "Body text" disappears from visible rows.
+    let _ = h.app.update(Message::FoldToLevel(1));
+    assert!(!rd(&h.app).view.editing());
+    assert!(
+        rd(&h.app).doc.selection().is_none(),
+        "folding the edited row must clear leftover doc selection"
+    );
+    assert!(
+        !h.app.key_context().rich_selection_or_caret,
+        "key_context must reflect no active rich selection or caret after fold"
+    );
+    h.key(cmd("k", key::Code::KeyK));
+    assert!(
+        h.app.fold_chord_pending,
+        "Cmd+K after folding away the caret should start a fold chord"
+    );
+    assert!(h.app.rich_link_field().is_none());
+}

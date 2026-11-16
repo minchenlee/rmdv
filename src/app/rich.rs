@@ -842,9 +842,11 @@ impl App {
 
     pub(super) fn rich_selection_or_caret(&self) -> bool {
         self.rich_shown()
-            && self.rich.doc.as_ref().is_some_and(|rd| {
-                rd.view.editing() || rd.view.target().is_some() || rd.doc.selection().is_some()
-            })
+            && self
+                .rich
+                .doc
+                .as_ref()
+                .is_some_and(|rd| rd.view.editing() || rd.doc.selection().is_some())
     }
 
     fn rich_style(&self) -> SurfaceStyle {
@@ -2399,6 +2401,9 @@ impl App {
         }
         if rd.folded != self.folded {
             rd.sync_rows(0..0, &self.ast, &self.folded);
+            if !rd.view.editing() && rd.doc.selection().is_some() {
+                rd.take_selection();
+            }
         }
         if rd.hl_key != hl_key {
             rd.hl_key = hl_key;
