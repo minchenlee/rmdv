@@ -3230,10 +3230,12 @@ fn rich_floating_menus_translucent_and_match_context_menu_style() {
             "{name} slash menu selected item must use accent highlight: got {row0_sample:?}, accent {expected_acc:?}"
         );
 
-        // Unselected row area (over `M` glyphs vs clean right side) must bleed underlying text slightly (translucent).
+        // Move selection to row 1 so row 0 (over `M` glyphs) shows translucent panel background.
+        h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+        let slash_moved_px = h.pixels();
         let menu_y_over_m = (r_m.y + 10.0) as u32;
-        let over_glyph = pixel_at(&slash_px, text_x, menu_y_over_m);
-        let over_clean = pixel_at(&slash_px, clean_x, menu_y_over_m);
+        let over_glyph = pixel_at(&slash_moved_px, text_x, menu_y_over_m);
+        let over_clean = pixel_at(&slash_moved_px, clean_x, menu_y_over_m);
         assert!(
             max_channel_diff(over_glyph, over_clean) >= 3,
             "{name} slash menu background must be translucent so underlying text bleeds slightly: over_glyph={over_glyph:?}, over_clean={over_clean:?}"
@@ -3276,4 +3278,68 @@ fn rich_floating_menus_translucent_and_match_context_menu_style() {
         let _ = h.shot(&format!("m3fix-{name}-link-field"));
         assert!(h.app.rich_link_field().is_some());
     }
+}
+
+#[test]
+fn rich_slash_menu_hides_chinese_labels_while_keeping_chinese_filter() {
+    use crate::edit::BlockKind;
+    let mut h = H::new("anchor\n");
+    let k_anchor = row_with(&h.app, "anchor");
+    h.click_row(k_anchor, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    let k_blank = {
+        let view = &rd(&h.app).view;
+        (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .find(|s| {
+                matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
+            })
+            .expect("blank row")
+            .key
+    };
+    let r_blank = h.row_rect(k_blank);
+
+    h.key(ch("/", key::Code::Slash));
+    assert!(h.app.rich_slash_items().is_some());
+    let px = h.shot("m3fix-slash-no-chinese");
+
+    let menu_left = (r_blank.x - 4.0).max(8.0);
+    let row1_top = r_blank.y
+        + r_blank.height
+        + 4.0
+        + crate::app::context_menu::MENU_PAD
+        + crate::app::context_menu::MENU_ITEM_H;
+    let ref_px = pixel_at(&px, (menu_left + 120.0) as u32, (row1_top + 12.0) as u32);
+    let right_glyphs = ((menu_left + 140.0) as u32..(menu_left + 218.0) as u32).any(|x| {
+        ((row1_top + 5.0) as u32..(row1_top + 19.0) as u32)
+            .any(|y| max_channel_diff(pixel_at(&px, x, y), ref_px) >= 12)
+    });
+    assert!(
+        !right_glyphs,
+        "`/` menu right side must not display Chinese label hints"
+    );
+
+    // Every displayed BlockKind label in floating menus must remain English.
+    for kind in BlockKind::ALL_SLASH {
+        assert!(
+            kind.label().is_ascii(),
+            "slash menu label must be English/ASCII: {:?}",
+            kind.label()
+        );
+    }
+
+    // Chinese aliases must still match when filtering.
+    h.type_text("標題");
+    assert_eq!(
+        h.app.rich_slash_items(),
+        Some((
+            vec![
+                BlockKind::Heading(1),
+                BlockKind::Heading(2),
+                BlockKind::Heading(3),
+            ],
+            0
+        )),
+        "typing /標題 must still filter Headings via Chinese aliases"
+    );
 }

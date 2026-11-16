@@ -3211,25 +3211,16 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
         let mut col = iced::widget::column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
             let selected = idx == selected_idx;
-            let (_, hint) = view::floating_menu_item_colors(true, selected, pal);
-            let label_row = iced::widget::row![
+            let item = button(
                 text(kind.label())
                     .size(view::MENU_LABEL_SIZE)
                     .wrapping(iced::widget::text::Wrapping::None),
-                iced::widget::Space::new().width(Length::Fill),
-                text(kind.chinese_label())
-                    .size(view::MENU_HINT_SIZE)
-                    .color(hint),
-            ]
-            .align_y(iced::Alignment::Center);
-            let item = button(label_row)
-                .padding(view::MENU_ITEM_PADDING)
-                .width(Length::Fill)
-                .height(Length::Fixed(context_menu::MENU_ITEM_H))
-                .style(move |_, status| {
-                    view::floating_menu_button_style(true, selected, status, pal)
-                })
-                .on_press(Message::RichSlashSelect(kind));
+            )
+            .padding(view::MENU_ITEM_PADDING)
+            .width(Length::Fill)
+            .height(Length::Fixed(context_menu::MENU_ITEM_H))
+            .style(move |_, status| view::floating_menu_button_style(true, selected, status, pal))
+            .on_press(Message::RichSlashSelect(kind));
             col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
         let card = container(col)

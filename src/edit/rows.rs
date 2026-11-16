@@ -87,22 +87,6 @@ impl BlockKind {
         }
     }
 
-    pub const fn chinese_label(self) -> &'static str {
-        match self {
-            BlockKind::Paragraph => "內文",
-            BlockKind::Heading(1) => "標題 1",
-            BlockKind::Heading(2) => "標題 2",
-            BlockKind::Heading(3) => "標題 3",
-            BlockKind::Heading(_) => "標題",
-            BlockKind::BulletList => "項目清單",
-            BlockKind::OrderedList => "編號清單",
-            BlockKind::TaskList => "待辦",
-            BlockKind::Quote => "引言",
-            BlockKind::Code => "程式碼",
-            BlockKind::Divider => "分隔線",
-        }
-    }
-
     fn aliases(self) -> &'static [&'static str] {
         match self {
             BlockKind::Paragraph => &["text", "paragraph", "body", "p", "內文", "段落"],
