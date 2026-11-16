@@ -59,6 +59,18 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
         trigger: "> ",
         to: BlockChange::Quote,
     },
+    InputRule::Block {
+        trigger: "---",
+        to: BlockChange::Rule,
+    },
+    InputRule::Block {
+        trigger: "***",
+        to: BlockChange::Rule,
+    },
+    InputRule::Block {
+        trigger: "___",
+        to: BlockChange::Rule,
+    },
     InputRule::Inline {
         open: "**",
         close: "**",

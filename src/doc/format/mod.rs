@@ -49,6 +49,8 @@ pub enum BlockChange {
     Task,
     /// A paragraph in a block quote (one more level).
     Quote,
+    /// A horizontal rule (thematic break).
+    Rule,
 }
 
 /// Typed syntax that turns into structure (spec 6.4). Triggers are ASCII;

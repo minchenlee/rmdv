@@ -66,17 +66,27 @@ fn rich_block_ops_doc_move_unit_top_level_and_boundaries() {
 }
 
 #[test]
-fn rich_block_ops_doc_move_unit_item_with_subitems_no_container_escape() {
+fn rich_block_ops_doc_move_unit_item_with_subitems_and_escape() {
     let mut d = doc("before\n\n- a\n  - a1\n  - a2\n- b\n\nafter\n");
     let ids = text_ids(&d);
     let a = ids[1];
     let a1 = ids[2];
 
-    // Inside `- a`: cannot move up out of list.
+    // At top of list: `- a` (with children) hops over `before` as a single-item list.
     d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
-    assert!(d.move_unit(-1).is_none());
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(
+        d.markdown(),
+        "- a\n  - a1\n  - a2\n\nbefore\n\n- b\n\nafter\n"
+    );
+    assert!(d.undo().is_some());
+    assert_eq!(
+        d.markdown(),
+        "before\n\n- a\n  - a1\n  - a2\n- b\n\nafter\n"
+    );
 
     // Moving down swaps `- a` together with its children (`- a1`, `- a2`) past `- b`.
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
     assert!(d.move_unit(1).is_some());
     assert_eq!(
         d.markdown(),
@@ -87,18 +97,31 @@ fn rich_block_ops_doc_move_unit_item_with_subitems_no_container_escape() {
         Some(Selection::caret(Pos { node: a, byte: 0 }))
     );
 
-    // Now at bottom of list: cannot move down out of list.
-    assert!(d.move_unit(1).is_none());
+    // At bottom of list: `a` (with children) hops over `after` as a single-item list.
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(
+        d.markdown(),
+        "before\n\n- b\n\nafter\n\n- a\n  - a1\n  - a2\n"
+    );
+    // Undo hops back and rejoins `- b`!
+    assert!(d.undo().is_some());
+    assert_eq!(
+        d.markdown(),
+        "before\n\n- b\n- a\n  - a1\n  - a2\n\nafter\n"
+    );
 
-    // Inside sub-item `- a1`: cannot escape sublist, swaps with `- a2` inside sublist.
+    // Inside sub-item `- a1`: at top sublist boundary escapes out before `- a`, then undo and test down.
     d.set_selection(Some(Selection::caret(Pos { node: a1, byte: 0 })));
-    assert!(d.move_unit(-1).is_none());
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "before\n\n- b\n- a1\n- a\n  - a2\n\nafter\n");
+    assert!(d.undo().is_some());
     assert!(d.move_unit(1).is_some());
     assert_eq!(
         d.markdown(),
         "before\n\n- b\n- a\n  - a2\n  - a1\n\nafter\n"
     );
-    assert!(d.move_unit(1).is_none());
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "before\n\n- b\n- a\n  - a2\n- a1\n\nafter\n");
 }
 
 #[test]
@@ -140,13 +163,22 @@ fn rich_block_ops_doc_move_unit_within_quote_container() {
     let q1 = ids[1];
     let q2 = ids[2];
 
+    // At top boundary of quote, `q1` escapes out just before the quote; undo restores it.
     d.set_selection(Some(Selection::caret(Pos { node: q1, byte: 0 })));
-    assert!(d.move_unit(-1).is_none());
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "out\n\nq1\n\n> q2\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "out\n\n> q1\n>\n> q2\n");
+
     assert!(d.move_unit(1).is_some());
     assert_eq!(d.markdown(), "out\n\n> q2\n>\n> q1\n");
 
+    // At top boundary of quote, `q2` escapes out just before the quote.
     d.set_selection(Some(Selection::caret(Pos { node: q2, byte: 0 })));
-    assert!(d.move_unit(-1).is_none());
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "out\n\nq2\n\n> q1\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "out\n\n> q2\n>\n> q1\n");
 }
 
 #[test]
@@ -1114,6 +1146,277 @@ fn rich_block_ops_doc_duplicate_unit_empty_doc_returns_none() {
 }
 
 #[test]
+fn rich_block_ops_doc_move_unit_nested_list_boundary_escapes_and_kinds() {
+    // 1. User repro: nested 1-item-per-level list climbs out step-by-step on ⌥↑ and ⌥↓.
+    let mut d = doc("1. a\n   1. b\n      1. c\n");
+    let ids = text_ids(&d);
+    let c = ids[2];
+    d.set_selection(Some(Selection::caret(Pos { node: c, byte: 1 })));
+
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "1. a\n   1. c\n   1. b\n");
+    assert_eq!(
+        d.selection(),
+        Some(Selection::caret(Pos { node: c, byte: 1 }))
+    );
+    assert_reparse_shape(&d);
+
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "1. c\n1. a\n   1. b\n");
+    assert_reparse_shape(&d);
+
+    // Document top boundary returns None.
+    assert!(d.move_unit(-1).is_none());
+
+    // Undo restores each step cleanly.
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "1. a\n   1. c\n   1. b\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "1. a\n   1. b\n      1. c\n");
+
+    // Moving down on nested boundary puts child right AFTER its parent.
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "1. a\n   1. b\n   2. c\n");
+    assert_reparse_shape(&d);
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "1. a\n   1. b\n2. c\n");
+    assert_reparse_shape(&d);
+    // Document bottom boundary returns None.
+    assert!(d.move_unit(1).is_none());
+
+    // 2. Escaping adopts the new parent container's kind (bullet/ordered/task)
+    //    and carries sub-items along.
+    let mut d_bul_from_ord = doc("- a\n  1. b\n     1. b1\n");
+    let b = text_ids(&d_bul_from_ord)[1];
+    d_bul_from_ord.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(d_bul_from_ord.move_unit(-1).is_some());
+    assert_eq!(d_bul_from_ord.markdown(), "- b\n  1. b1\n- a\n");
+    assert_reparse_shape(&d_bul_from_ord);
+
+    let mut d_ord_from_task = doc("1. a\n   - [ ] b\n2. x\n");
+    let ids_ot = text_ids(&d_ord_from_task);
+    d_ord_from_task.set_selection(Some(Selection::caret(Pos {
+        node: ids_ot[1],
+        byte: 0,
+    })));
+    assert!(d_ord_from_task.move_unit(1).is_some());
+    assert_eq!(d_ord_from_task.markdown(), "1. a\n2. b\n2. x\n");
+    assert!(
+        !d_ord_from_task.nodes()[2].dirty,
+        "untouched sibling 2. x stays clean"
+    );
+    assert_reparse_shape(&d_ord_from_task);
+
+    let mut d_task_from_bul = doc("- [ ] a\n  - b\n");
+    let b_tb = text_ids(&d_task_from_bul)[1];
+    d_task_from_bul.set_selection(Some(Selection::caret(Pos {
+        node: b_tb,
+        byte: 0,
+    })));
+    assert!(d_task_from_bul.move_unit(-1).is_some());
+    assert_eq!(d_task_from_bul.markdown(), "- [ ] b\n- [ ] a\n");
+    assert_reparse_shape(&d_task_from_bul);
+
+    // 3. Nested non-1 start number at outer item head preserves start when child jumps before it.
+    let mut d_num = doc("5. 1. a\n   2. b\n");
+    let a_num = text_ids(&d_num)[0];
+    d_num.set_selection(Some(Selection::caret(Pos {
+        node: a_num,
+        byte: 0,
+    })));
+    assert!(d_num.move_unit(-1).is_some());
+    assert_eq!(d_num.markdown(), "5. a\n6. 1. b\n");
+    assert_reparse_shape(&d_num);
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_top_level_list_cross_and_merge() {
+    // 1. Hop over paragraph above/below while staying a single-item list,
+    //    then merge when reaching a same-kind list across that block.
+    let mut d = doc("- x\n\npara\n\n- a\n- b\n");
+    let ids = text_ids(&d);
+    let a = ids[2];
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "- x\n- a\n\npara\n\n- b\n");
+    assert_eq!(
+        d.selection(),
+        Some(Selection::caret(Pos { node: a, byte: 1 }))
+    );
+    assert_reparse_shape(&d);
+
+    // Move down once (now at bottom of first list -> hops over `para` and merges back into `- b`).
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "- x\n\npara\n\n- a\n- b\n");
+    assert_reparse_shape(&d);
+
+    // 2. Different list kinds (ordered vs bullet, task vs bullet) stay separate instead of merging.
+    let mut diff_kind = doc("1. x\n\npara\n\n- a\n- b\n");
+    let a_dk = text_ids(&diff_kind)[2];
+    diff_kind.set_selection(Some(Selection::caret(Pos {
+        node: a_dk,
+        byte: 0,
+    })));
+    assert!(diff_kind.move_unit(-1).is_some());
+    assert_eq!(diff_kind.markdown(), "1. x\n\n- a\n\npara\n\n- b\n");
+    assert_reparse_shape(&diff_kind);
+
+    let mut diff_task = doc("- x\n\npara\n\n- [ ] t1\n- [ ] t2\n");
+    let t1 = text_ids(&diff_task)[2];
+    diff_task.set_selection(Some(Selection::caret(Pos { node: t1, byte: 0 })));
+    assert!(diff_task.move_unit(-1).is_some());
+    // Must remain separate bullet and task lists without corrupting structure.
+    assert_reparse_shape(&diff_task);
+    assert!(diff_task.nodes()[0].task().is_none());
+    assert!(diff_task.nodes()[1].task().is_some());
+
+    // 3. Ordered list boundary hop preserves start number of surviving index-0 item & keeps untouched sibling clean.
+    let mut ord = doc("para\n\n5. a\n6. b\n7. c\n");
+    let ids_o = text_ids(&ord);
+    ord.set_selection(Some(Selection::caret(Pos {
+        node: ids_o[1],
+        byte: 0,
+    })));
+    assert!(ord.move_unit(-1).is_some());
+    assert_eq!(ord.markdown(), "5. a\n\npara\n\n5. b\n7. c\n");
+    assert!(!ord.nodes()[3].dirty, "7. c must stay untouched/clean");
+    assert_reparse_shape(&ord);
+
+    // Single top-level list with no neighbors returns None at both boundaries.
+    let mut solo = doc("- only\n");
+    let solo_id = text_ids(&solo)[0];
+    solo.set_selection(Some(Selection::caret(Pos {
+        node: solo_id,
+        byte: 0,
+    })));
+    assert!(solo.move_unit(-1).is_none());
+    assert!(solo.move_unit(1).is_none());
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_quote_and_doc_boundaries() {
+    // Escaping a quote at top and bottom boundaries, including nested quotes and lists in quotes.
+    let mut d = doc("top\n\n> q1\n>\n> q2\n\nbot\n");
+    let ids = text_ids(&d);
+    let q1 = ids[1];
+    let q2 = ids[2];
+
+    d.set_selection(Some(Selection::caret(Pos { node: q1, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(d.markdown(), "top\n\nq1\n\n> q2\n\nbot\n");
+    assert_reparse_shape(&d);
+
+    d.set_selection(Some(Selection::caret(Pos { node: q2, byte: 0 })));
+    assert!(d.move_unit(1).is_some());
+    assert_eq!(d.markdown(), "top\n\nq1\n\nq2\n\nbot\n");
+    assert_reparse_shape(&d);
+
+    // Nested quote escapes one layer at a time.
+    let mut nested_q = doc("> > inner\n");
+    let inner = text_ids(&nested_q)[0];
+    nested_q.set_selection(Some(Selection::caret(Pos {
+        node: inner,
+        byte: 0,
+    })));
+    assert!(nested_q.move_unit(-1).is_some());
+    assert_eq!(nested_q.markdown(), "> inner\n");
+    assert!(nested_q.move_unit(-1).is_some());
+    assert_eq!(nested_q.markdown(), "inner\n");
+    assert!(nested_q.move_unit(-1).is_none());
+
+    // List inside quote jumps across sibling paragraph inside quote, then escapes quote keeping list.
+    let mut list_in_q = doc("> intro\n>\n> - item\n");
+    let item = text_ids(&list_in_q)[1];
+    list_in_q.set_selection(Some(Selection::caret(Pos {
+        node: item,
+        byte: 0,
+    })));
+    assert!(list_in_q.move_unit(-1).is_some());
+    assert_eq!(list_in_q.markdown(), "> - item\n>\n> intro\n");
+    assert!(list_in_q.move_unit(-1).is_some());
+    assert_eq!(list_in_q.markdown(), "- item\n\n> intro\n");
+    assert_reparse_shape(&list_in_q);
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_random_boundary_gate1_and_gate2() {
+    struct LocalRng(u64);
+    impl LocalRng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    const STARTS: &[&str] = &[
+        "1. a\n   1. b\n      1. c\n\npara\n\n1. x\n",
+        "- x\n\npara\n\n- a\n  - a1\n- b\n\n> q1\n>\n> q2\n",
+        "5. 1. a\n   2. b\n6. c\n7. d\n\n> - [ ] t1\n> - [ ] t2\n",
+    ];
+    let mut rng = LocalRng(0x517c_c1b7_2722_0a95);
+    for start in STARTS {
+        for round in 0..20 {
+            let mut d = doc(start);
+            let mut snapshots = vec![d.markdown()];
+            let mut log = Vec::new();
+            for step in 0..20 {
+                let n = d.nodes().len();
+                let idx = (rng.next() as usize) % n;
+                let node_id = d.nodes()[idx].id();
+                let dir: i8 = if rng.next() % 2 == 0 { -1 } else { 1 };
+                d.set_selection(Some(Selection::caret(Pos {
+                    node: node_id,
+                    byte: 0,
+                })));
+                log.push(format!("step {step}: move_unit({dir}) @ idx {idx}"));
+                if d.move_unit(dir).is_some() {
+                    // Gate 1: serialized markdown reparses to exact model shape.
+                    let md = d.markdown();
+                    let back = doc(&md);
+                    assert_eq!(
+                        shape(&d),
+                        shape(&back),
+                        "round {round} {log:?} reparse mismatch:\n{md}"
+                    );
+                    snapshots.push(md);
+                }
+            }
+            while snapshots.len() > 1 {
+                snapshots.pop();
+                assert!(d.undo().is_some(), "round {round} undo failed: {log:?}");
+                assert_eq!(
+                    d.markdown(),
+                    *snapshots.last().unwrap(),
+                    "round {round} undo mismatch: {log:?}"
+                );
+            }
+        }
+    }
+
+    // Explicit Gate 2 check: boundary move between nested/top-level blocks leaves unrelated siblings !dirty.
+    let mut g2 = doc("#  Untouched Head\n\n- x\n\npara\n\n- a\n- b\n\n3. **Untouched Tail**\n");
+    let ids = text_ids(&g2);
+    let head_id = ids[0];
+    let tail_id = ids[5];
+    g2.set_selection(Some(Selection::caret(Pos {
+        node: ids[3], // `- a`
+        byte: 0,
+    })));
+    assert!(g2.move_unit(-1).is_some());
+    assert_eq!(
+        g2.markdown(),
+        "#  Untouched Head\n\n- x\n- a\n\npara\n\n- b\n\n3. **Untouched Tail**\n"
+    );
+    assert!(!g2.node(head_id).unwrap().dirty);
+    assert!(!g2.node(tail_id).unwrap().dirty);
+    assert_eq!(g2.node(head_id).unwrap().raw, "#  Untouched Head\n");
+    assert_eq!(g2.node(tail_id).unwrap().raw, "3. **Untouched Tail**\n");
+}
+
+#[test]
 fn rich_block_ops_doc_move_unit_to_in_place_out_of_ordered_list_preserves_start() {
     let mut d = doc("1. a\n2. b\n");
     let ids = text_ids(&d);
@@ -1172,4 +1475,257 @@ fn rich_block_ops_doc_delete_unit_nested_ordered_list_preserves_start() {
     assert_reparse_shape(&d);
     assert!(d.undo().is_some());
     assert_eq!(d.markdown(), "1. 1. a\n   2. b\n2. x\n");
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_ordered_new_list_preserves_item_number() {
+    // 1. Single non-1 ordered item hopping back and forth across a paragraph keeps `5.` byte-for-byte.
+    let mut single = doc("para\n\n5. a\n");
+    let a = text_ids(&single)[1];
+    single.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    assert!(single.move_unit(-1).is_some());
+    assert_eq!(single.markdown(), "5. a\n\npara\n");
+    assert_reparse_shape(&single);
+    assert!(single.move_unit(1).is_some());
+    assert_eq!(single.markdown(), "para\n\n5. a\n");
+    assert_reparse_shape(&single);
+    assert!(single.undo().is_some());
+    assert_eq!(single.markdown(), "5. a\n\npara\n");
+    assert!(single.undo().is_some());
+    assert_eq!(single.markdown(), "para\n\n5. a\n");
+
+    // 2. Index 0 leaving sequential list keeps `5.` on the moved item while surviving index 0 keeps list start `5.`.
+    let mut seq = doc("para\n\n5. a\n6. b\n");
+    let a_seq = text_ids(&seq)[1];
+    seq.set_selection(Some(Selection::caret(Pos {
+        node: a_seq,
+        byte: 0,
+    })));
+    assert!(seq.move_unit(-1).is_some());
+    assert_eq!(seq.markdown(), "5. a\n\npara\n\n5. b\n");
+    assert_reparse_shape(&seq);
+
+    // 3. Trailing item `6. b` hopping down then back up round-trips byte-for-byte!
+    let mut tail_hop = doc("para\n\n5. a\n6. b\n\ntail\n");
+    let b_tail = text_ids(&tail_hop)[2];
+    tail_hop.set_selection(Some(Selection::caret(Pos {
+        node: b_tail,
+        byte: 0,
+    })));
+    assert!(tail_hop.move_unit(1).is_some());
+    assert_eq!(tail_hop.markdown(), "para\n\n5. a\n\ntail\n\n6. b\n");
+    assert!(tail_hop.move_unit(-1).is_some());
+    assert_eq!(tail_hop.markdown(), "para\n\n5. a\n6. b\n\ntail\n");
+
+    // 4. Non-`.` delimiter (`)`) and escaping quote preserve both start number and delimiter.
+    let mut paren = doc("para\n\n5) a\n");
+    let a_p = text_ids(&paren)[1];
+    paren.set_selection(Some(Selection::caret(Pos { node: a_p, byte: 0 })));
+    assert!(paren.move_unit(-1).is_some());
+    assert_eq!(paren.markdown(), "5) a\n\npara\n");
+    assert!(paren.move_unit(1).is_some());
+    assert_eq!(paren.markdown(), "para\n\n5) a\n");
+
+    let mut q_ord = doc("para\n\n> 5) a\n");
+    let a_q = text_ids(&q_ord)[1];
+    q_ord.set_selection(Some(Selection::caret(Pos { node: a_q, byte: 0 })));
+    assert!(q_ord.move_unit(-1).is_some());
+    assert_eq!(q_ord.markdown(), "para\n\n5) a\n");
+    assert_reparse_shape(&q_ord);
+
+    // 5. All-1. ordered list keeps `1.` instead of numbering from index.
+    let mut ones = doc("para\n\n1. a\n1. b\n");
+    let a_1 = text_ids(&ones)[1];
+    ones.set_selection(Some(Selection::caret(Pos { node: a_1, byte: 0 })));
+    assert!(ones.move_unit(-1).is_some());
+    assert_eq!(ones.markdown(), "1. a\n\npara\n\n1. b\n");
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_skips_void_empty_paragraphs() {
+    // 1. Divider replacement leaves a void empty paragraph; ⌥↑ on `- b` must skip
+    //    that void node in one step, cross `---`, and merge into `- a`.
+    let mut d = doc("- a\n\n/div\n\n- b\n");
+    let ids = text_ids(&d);
+    let mid = ids[1];
+    let b = ids[2];
+    d.set_selection(Some(Selection::caret(Pos { node: mid, byte: 4 })));
+    d.insert_block(BlockKind::Rule).unwrap();
+    assert_eq!(d.nodes().len(), 4, "- a, ---, void_para, - b");
+    assert_eq!(d.markdown(), "- a\n\n---\n\n- b\n");
+
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    assert_eq!(
+        d.markdown(),
+        "- a\n- b\n\n---\n",
+        "single ⌥↑ must skip void empty paragraph, cross `---`, and merge with `- a`"
+    );
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "- a\n\n---\n\n- b\n");
+
+    // 2. Same-level sibling swap skips `void_para` both after `---` and after deletion.
+    let mut d2 = doc("first\n\n/div\n\nsecond\n");
+    let ids2 = text_ids(&d2);
+    let mid2 = ids2[1];
+    let second2 = ids2[2];
+    d2.set_selection(Some(Selection::caret(Pos {
+        node: mid2,
+        byte: 4,
+    })));
+    d2.insert_block(BlockKind::Rule).unwrap();
+    d2.set_selection(Some(Selection::caret(Pos {
+        node: second2,
+        byte: 0,
+    })));
+    assert!(d2.move_unit(-1).is_some());
+    assert_eq!(d2.markdown(), "first\n\nsecond\n\n---\n");
+    assert!(d2.undo().is_some());
+    assert_eq!(d2.markdown(), "first\n\n---\n\nsecond\n");
+
+    let mut d3 = doc("first\n\nreplace\n\nsecond\n");
+    let ids3 = text_ids(&d3);
+    d3.set_selection(Some(Selection {
+        anchor: Pos {
+            node: ids3[1],
+            byte: 0,
+        },
+        head: Pos {
+            node: ids3[1],
+            byte: 7,
+        },
+    }));
+    d3.delete(None).unwrap();
+    d3.set_selection(Some(Selection::caret(Pos {
+        node: ids3[2],
+        byte: 0,
+    })));
+    assert!(d3.move_unit(-1).is_some());
+    assert_eq!(d3.markdown(), "second\n\nfirst\n");
+
+    // 3. Moving from a standalone rule across its trailing void paragraph is a no-op,
+    //    and moving from inside the void paragraph itself is a no-op.
+    let mut solo = doc("");
+    let orig = solo.nodes()[0].id();
+    solo.set_selection(Some(Selection::caret(Pos {
+        node: orig,
+        byte: 0,
+    })));
+    solo.insert_text("---").unwrap();
+    assert_eq!(solo.nodes().len(), 2);
+    // Caret sits on trailing void paragraph.
+    assert!(solo.move_unit(-1).is_none());
+    let rule_id = solo.nodes()[0].id();
+    solo.set_selection(Some(Selection::caret(Pos {
+        node: rule_id,
+        byte: 0,
+    })));
+    assert!(solo.move_unit(1).is_none());
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_merge_keeps_void_outside_list() {
+    // 1. Merging downward across `---` + trailing void paragraph must keep the void
+    //    paragraph BEFORE the merged list so `a` and `b` become direct siblings.
+    let mut down = doc("- a\n\n/div\n\n- b\n");
+    let ids = text_ids(&down);
+    let a = ids[0];
+    let mid = ids[1];
+    let b = ids[2];
+    down.set_selection(Some(Selection::caret(Pos { node: mid, byte: 4 })));
+    down.insert_block(BlockKind::Rule).unwrap();
+    assert_eq!(down.markdown(), "- a\n\n---\n\n- b\n");
+
+    down.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+
+    // Next ⌥↓ on `a` must swap `a` and `b` as siblings!
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- b\n- a\n");
+    assert!(down.undo().is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+    assert!(down.undo().is_some());
+    assert_eq!(down.markdown(), "- a\n\n---\n\n- b\n");
+
+    // Repeat downward merge then press ⌥↑ on `b`: must swap `b` and `a` as siblings!
+    assert!(down.move_unit(1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- a\n- b\n");
+    down.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(down.move_unit(-1).is_some());
+    assert_eq!(down.markdown(), "---\n\n- b\n- a\n");
+
+    // 2. Merging upward across `V` + `P` must keep `V` AFTER `[a, b]` so `b` and `a`
+    //    become direct siblings.
+    let mut up = doc("- a\n\nx\n\nP\n\n- b\n");
+    let ids_u = text_ids(&up);
+    let x_u = ids_u[1];
+    let b_u = ids_u[3];
+    up.set_selection(Some(Selection {
+        anchor: Pos { node: x_u, byte: 0 },
+        head: Pos { node: x_u, byte: 1 },
+    }));
+    up.delete(None).unwrap();
+    assert_eq!(up.nodes().len(), 4, "[a, V, P, b]");
+    assert_eq!(up.markdown(), "- a\n\nP\n\n- b\n");
+
+    up.set_selection(Some(Selection::caret(Pos { node: b_u, byte: 0 })));
+    assert!(up.move_unit(-1).is_some());
+    assert_eq!(up.markdown(), "- a\n- b\n\nP\n");
+
+    // Next ⌥↑ on `b` must swap `b` and `a` as siblings!
+    assert!(up.move_unit(-1).is_some());
+    assert_eq!(up.markdown(), "- b\n- a\n\nP\n");
+    assert!(up.undo().is_some());
+    assert_eq!(up.markdown(), "- a\n- b\n\nP\n");
+    assert!(up.undo().is_some());
+    assert_eq!(up.markdown(), "- a\n\nP\n\n- b\n");
+}
+
+#[test]
+fn rich_block_ops_doc_move_unit_void_at_eof_receives_no_eol() {
+    // 1. Moving an EOF no-EOL node up past `[X, V]` leaves `V` at EOF with `no_eol`.
+    let mut d = doc("- a\n\nX\n\nmid\n\n- b");
+    let ids = text_ids(&d);
+    let mid = ids[2];
+    let b = ids[3];
+    d.set_selection(Some(Selection {
+        anchor: Pos { node: mid, byte: 0 },
+        head: Pos { node: mid, byte: 3 },
+    }));
+    d.delete(None).unwrap();
+    assert_eq!(d.nodes().len(), 4, "[La, X, V, b(EOF)]");
+    assert_eq!(d.markdown(), "- a\n\nX\n\n- b");
+    let v_id = d.nodes()[2].id();
+
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 0 })));
+    assert!(d.move_unit(-1).is_some());
+    // Typing in `V` (now the real EOF node) must preserve no trailing newline!
+    d.set_selection(Some(Selection::caret(Pos {
+        node: v_id,
+        byte: 0,
+    })));
+    d.insert_text("tail").unwrap();
+    assert_eq!(d.markdown(), "- a\n- b\n\nX\n\ntail");
+
+    // 2. Symmetric: moving down over `[X, V(EOF)]` transfers `no_eol` from `V` to `moved`.
+    let mut d2 = doc("- a\n\nX\n\nend");
+    let ids2 = text_ids(&d2);
+    let a2 = ids2[0];
+    let end2 = ids2[2];
+    d2.set_selection(Some(Selection {
+        anchor: Pos {
+            node: end2,
+            byte: 0,
+        },
+        head: Pos {
+            node: end2,
+            byte: 3,
+        },
+    }));
+    d2.delete(None).unwrap();
+    assert_eq!(d2.nodes().len(), 3, "[a, X, V(EOF)]");
+    d2.set_selection(Some(Selection::caret(Pos { node: a2, byte: 0 })));
+    assert!(d2.move_unit(1).is_some());
+    assert_eq!(d2.markdown(), "X\n\n- a");
 }

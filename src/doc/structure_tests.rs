@@ -1153,3 +1153,100 @@ fn rich_text_structure_doc_outdent_item_keeps_blank_before_indented_code() {
     d.undo().unwrap();
     assert_eq!(d.markdown(), src);
 }
+
+#[test]
+fn rich_text_structure_doc_horizontal_rule_input_rule() {
+    use super::rich::MarkKind;
+
+    for trigger in ["---", "***", "___"] {
+        let mut d = doc("");
+        let orig_id = d.nodes()[0].id();
+        caret(&mut d, orig_id, 0);
+        type_str(&mut d, trigger);
+
+        assert_eq!(
+            d.markdown(),
+            "---\n",
+            "trigger {trigger:?} must convert to horizontal rule"
+        );
+        assert_eq!(d.nodes().len(), 2, "rule + trailing empty paragraph");
+        assert!(!d.nodes()[0].is_text(), "first node must be Opaque rule");
+        let after = d.selection().expect("caret after rule");
+        assert!(after.is_collapsed());
+        assert_eq!(
+            after.head,
+            Pos {
+                node: d.nodes()[1].id(),
+                byte: 0,
+            }
+        );
+
+        // Typing immediately after continues inside the trailing paragraph.
+        d.insert_text("after").unwrap();
+        assert_eq!(d.markdown(), "---\n\nafter\n");
+        d.undo().unwrap();
+        assert_eq!(d.markdown(), "---\n");
+
+        // 1x Cmd+Z restores literal trigger text with caret at end.
+        d.undo().unwrap();
+        assert_eq!(
+            d.selection(),
+            Some(Selection::caret(Pos {
+                node: orig_id,
+                byte: trigger.len(),
+            }))
+        );
+        assert_eq!(d.nodes()[0].rich().unwrap().text(), trigger);
+    }
+
+    // Typing "---" between two existing blocks keeps surrounding blocks intact.
+    let mut mid = doc("top\n\nbot\n");
+    at(&mut mid, 0, 3);
+    mid.split().unwrap();
+    type_str(&mut mid, "---");
+    assert_eq!(mid.markdown(), "top\n\n---\n\nbot\n");
+    assert_reparses(&mid, "rule input rule between paragraphs");
+
+    // Non-triggers: text before caret, text after caret, setext-like line break + "---",
+    // inside list item, inside quote, inside inline code mark.
+    let mut prefix = doc("hello");
+    at(&mut prefix, 0, 5);
+    type_str(&mut prefix, "---");
+    assert_eq!(prefix.nodes().len(), 1);
+    assert_eq!(prefix.nodes()[0].rich().unwrap().text(), "hello---");
+
+    let mut suffix = doc("world");
+    at(&mut suffix, 0, 0);
+    type_str(&mut suffix, "---");
+    assert_eq!(suffix.nodes().len(), 1);
+    assert_eq!(suffix.nodes()[0].rich().unwrap().text(), "---world");
+
+    let mut setext = doc("text");
+    at(&mut setext, 0, 4);
+    setext.insert_line_break().unwrap();
+    type_str(&mut setext, "---");
+    assert_eq!(setext.nodes().len(), 1);
+    assert_eq!(setext.nodes()[0].role(), Some(Role::Paragraph));
+    assert_eq!(setext.nodes()[0].rich().unwrap().text(), "text\n---");
+
+    let mut in_list = doc("- ");
+    at(&mut in_list, 0, 0);
+    type_str(&mut in_list, "---");
+    assert_eq!(in_list.nodes().len(), 1);
+    assert!(in_list.nodes()[0].is_item());
+    assert_eq!(in_list.nodes()[0].rich().unwrap().text(), "---");
+
+    let mut in_quote = doc("");
+    at(&mut in_quote, 0, 0);
+    type_str(&mut in_quote, "> ---");
+    assert_eq!(in_quote.nodes().len(), 1);
+    assert_eq!(in_quote.nodes()[0].rich().unwrap().text(), "---");
+    assert_eq!(in_quote.markdown(), "> \\---\n");
+
+    let mut in_code = doc("");
+    at(&mut in_code, 0, 0);
+    in_code.toggle_mark(MarkKind::Code);
+    type_str(&mut in_code, "---");
+    assert_eq!(in_code.nodes().len(), 1);
+    assert_eq!(in_code.nodes()[0].rich().unwrap().text(), "---");
+}

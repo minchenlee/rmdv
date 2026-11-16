@@ -114,6 +114,28 @@ struct UnitInfo {
     item_depth: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    Bullet,
+    Ordered,
+    Task,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TightJoin {
+    None,
+    WithPrevTight,
+    WithNextTight,
+}
+
+struct EscapeDest {
+    insert_at: usize,
+    target_path: Vec<Container>,
+    task_override: Option<bool>,
+    preserve_start_override: Option<u64>,
+    tight_join: TightJoin,
+}
+
 impl Document {
     /// Identifies the block unit starting at / containing leaf `i`.
     ///
@@ -156,15 +178,18 @@ impl Document {
     /// siblings are items at depth `container_len`; within a `Quote` or top level,
     /// a contiguous nested `List` or `Quote` counts as one unit for `⌥↑`/`⌥↓`.
     fn container_units(&self, unit: &UnitInfo) -> Vec<Range<usize>> {
-        let lo_bound = unit.range.start;
-        let c_len = unit.container_len;
-        let prefix = &self.nodes[lo_bound].path[..c_len];
+        self.container_units_from(unit.range.start, unit.container_len)
+    }
 
-        let mut c_start = lo_bound;
+    /// Sibling unit ranges around `anchor` sharing `nodes[anchor].path[..c_len]`.
+    fn container_units_from(&self, anchor: usize, c_len: usize) -> Vec<Range<usize>> {
+        let prefix = &self.nodes[anchor].path[..c_len];
+
+        let mut c_start = anchor;
         while c_start > 0 && self.nodes[c_start - 1].path.starts_with(prefix) {
             c_start -= 1;
         }
-        let mut c_end = unit.range.end;
+        let mut c_end = anchor + 1;
         while c_end < self.nodes.len() && self.nodes[c_end].path.starts_with(prefix) {
             c_end += 1;
         }
@@ -181,10 +206,14 @@ impl Document {
                 {
                     end += 1;
                 }
-                units.push(idx..end);
+                if !self.nodes[idx..end].iter().all(is_void) {
+                    units.push(idx..end);
+                }
                 idx = end;
             } else {
-                units.push(idx..idx + 1);
+                if !is_void(n) {
+                    units.push(idx..idx + 1);
+                }
                 idx += 1;
             }
         }
@@ -332,8 +361,11 @@ impl Document {
     }
 
     /// Moves the unit containing the caret up (`dir < 0`) or down (`dir > 0`)
-    /// within its enclosing container (`⌥↑` / `⌥↓`). Returns `None` at container
-    /// boundaries or when no selection exists.
+    /// (`⌥↑` / `⌥↓`). Swaps with the sibling unit inside its container when one
+    /// exists; at a container boundary, escapes one container level or (for a
+    /// list directly in a quote / at top level) hops across the adjacent unit
+    /// and merges into an adjacent list of the same kind. Returns `None` only
+    /// when already at the top or bottom of the document with nowhere to go.
     pub fn move_unit(&mut self, dir: i8) -> Option<Change> {
         if dir == 0 {
             return None;
@@ -344,11 +376,23 @@ impl Document {
         let siblings = self.container_units(&unit);
         let pos = siblings.iter().position(|r| r == &unit.range)?;
         let neighbor_pos = if dir < 0 {
-            pos.checked_sub(1)?
+            pos.checked_sub(1)
         } else if pos + 1 < siblings.len() {
-            pos + 1
+            Some(pos + 1)
         } else {
-            return None;
+            None
+        };
+
+        let Some(neighbor_pos) = neighbor_pos else {
+            let dest = self.escape_move_target(&unit, dir)?;
+            return self.move_unit_into(
+                &unit,
+                dest.insert_at,
+                dest.target_path,
+                dest.task_override,
+                dest.preserve_start_override,
+                dest.tight_join,
+            );
         };
 
         let (a_range, b_range, moving_first_down) = if dir < 0 {
@@ -356,9 +400,12 @@ impl Document {
         } else {
             (unit.range.clone(), siblings[neighbor_pos].clone(), true)
         };
-        if a_range.end != b_range.start {
+        if a_range.end > b_range.start
+            || !self.nodes[a_range.end..b_range.start].iter().all(is_void)
+        {
             return None;
         }
+        let between_void = self.nodes[a_range.end..b_range.start].to_vec();
 
         let ordered_renumber = unit.item_depth.filter(|&d| {
             let list_key = self.nodes[unit.range.start].path[d - 1].key();
@@ -410,6 +457,7 @@ impl Document {
         }
 
         let mut combined = b;
+        combined.extend(between_void);
         combined.extend(a);
 
         let tx = self.build(
@@ -419,6 +467,243 @@ impl Document {
             EditKind::Structure,
         );
         Some(self.apply_at(tx, Instant::now()))
+    }
+
+    fn container_span(&self, anchor: usize, depth: usize, key: u64) -> Range<usize> {
+        let mut start = anchor;
+        while start > 0 && self.nodes[start - 1].path.get(depth).map(Container::key) == Some(key) {
+            start -= 1;
+        }
+        let end = self.item_leaf_end(anchor, depth);
+        start..end
+    }
+
+    fn list_kind_at(node: &Node, item_depth: usize) -> Option<ListKind> {
+        let Container::List { ordered, .. } = node.path.get(item_depth - 1)? else {
+            return None;
+        };
+        if !matches!(node.path.get(item_depth), Some(Container::Item { .. })) {
+            return None;
+        }
+        Some(if *ordered {
+            ListKind::Ordered
+        } else if node.syntax.task.is_some() {
+            ListKind::Task
+        } else {
+            ListKind::Bullet
+        })
+    }
+
+    /// Computes destination for a list item hopping over an adjacent unit or
+    /// escaping a quote directly enclosing the list (`prefix_len == d - 1`).
+    fn escape_list_in_outer(&mut self, unit: &UnitInfo, d: usize, dir: i8) -> Option<EscapeDest> {
+        let outer_c_len = d - 1;
+        let path = &self.nodes[unit.range.start].path;
+        let Container::List { ordered, .. } = path[outer_c_len] else {
+            return None;
+        };
+        let my_kind = Self::list_kind_at(&self.nodes[unit.range.start], d)?;
+        let outer_siblings = self.container_units_from(unit.range.start, outer_c_len);
+        let list_key = path[outer_c_len].key();
+        let outer_pos = outer_siblings.iter().position(|r| {
+            self.nodes[r.start]
+                .path
+                .get(outer_c_len)
+                .map(Container::key)
+                == Some(list_key)
+        })?;
+
+        let adj_outer = if dir < 0 {
+            outer_pos.checked_sub(1)
+        } else if outer_pos + 1 < outer_siblings.len() {
+            Some(outer_pos + 1)
+        } else {
+            None
+        };
+
+        let (insert_at, check_prefix_len) = if let Some(adj_pos) = adj_outer {
+            let mut at = if dir < 0 {
+                outer_siblings[adj_pos].start
+            } else {
+                outer_siblings[adj_pos].end
+            };
+            if dir > 0 && outer_c_len == 0 && self.nodes[at..].iter().all(is_void) {
+                at = self.nodes.len();
+            }
+            (at, outer_c_len)
+        } else {
+            // At the start/end of `outer_prefix`: top level cannot move further,
+            // while inside a Quote it escapes out of that Quote while remaining a list item.
+            if outer_c_len == 0 {
+                return None;
+            }
+            let q_depth = outer_c_len - 1;
+            let q_key = path[q_depth].key();
+            let q_range = self.container_span(unit.range.start, q_depth, q_key);
+            let at = if dir < 0 { q_range.start } else { q_range.end };
+            (at, q_depth)
+        };
+
+        let prefix = self.nodes[unit.range.start].path[..check_prefix_len].to_vec();
+        let dest_item_depth = check_prefix_len + 1;
+        let far_idx = if dir < 0 {
+            self.nodes[..insert_at].iter().rposition(|n| !is_void(n))
+        } else {
+            self.nodes[insert_at..]
+                .iter()
+                .position(|n| !is_void(n))
+                .map(|rel| insert_at + rel)
+        }
+        .filter(|&idx| self.nodes[idx].path.starts_with(&prefix));
+
+        if let Some(far_idx) = far_idx {
+            if let Some(Container::List { tight, .. }) =
+                self.nodes[far_idx].path.get(check_prefix_len).cloned()
+            {
+                let item_key = self.nodes[far_idx]
+                    .path
+                    .get(dest_item_depth)
+                    .map(Container::key);
+                let mut far_head = far_idx;
+                if dir < 0 {
+                    if let Some(ik) = item_key {
+                        while far_head > 0
+                            && self.nodes[far_head - 1]
+                                .path
+                                .get(dest_item_depth)
+                                .map(Container::key)
+                                == Some(ik)
+                        {
+                            far_head -= 1;
+                        }
+                    }
+                }
+                if Self::list_kind_at(&self.nodes[far_head], dest_item_depth) == Some(my_kind) {
+                    let tight_join = if tight {
+                        if dir < 0 {
+                            TightJoin::WithPrevTight
+                        } else {
+                            TightJoin::WithNextTight
+                        }
+                    } else {
+                        TightJoin::None
+                    };
+                    let merge_at = if dir < 0 { far_idx + 1 } else { far_idx };
+                    return Some(EscapeDest {
+                        insert_at: merge_at,
+                        target_path: self.nodes[far_head].path[..dest_item_depth].to_vec(),
+                        task_override: None,
+                        preserve_start_override: None,
+                        tight_join,
+                    });
+                }
+            }
+        }
+
+        let preserve_start_override = if ordered && !self.ordered_list_uses_all_ones(list_key, d) {
+            self.format.list_start(&self.nodes[unit.range.start], d)
+        } else {
+            None
+        };
+        let mut target_path = prefix;
+        target_path.push(Container::List {
+            key: self.ids.key(),
+            ordered,
+            tight: true,
+        });
+        Some(EscapeDest {
+            insert_at,
+            target_path,
+            task_override: None,
+            preserve_start_override,
+            tight_join: TightJoin::None,
+        })
+    }
+
+    fn escape_move_target(&mut self, unit: &UnitInfo, dir: i8) -> Option<EscapeDest> {
+        if unit.container_len == 0 {
+            return None;
+        }
+        if let Some(d) = unit.item_depth {
+            if d >= 2
+                && matches!(
+                    self.nodes[unit.range.start].path[d - 2],
+                    Container::Item { .. }
+                )
+            {
+                let parent_d = d - 2;
+                let parent_key = self.nodes[unit.range.start].path[parent_d].key();
+                let parent_range = self.container_span(unit.range.start, parent_d, parent_key);
+                let target_path = self.nodes[unit.range.start].path[..d - 2].to_vec();
+                let insert_at = if dir < 0 {
+                    parent_range.start
+                } else {
+                    parent_range.end
+                };
+                let task_override = match target_path.last() {
+                    Some(Container::List { ordered: true, .. }) => Some(false),
+                    Some(Container::List { ordered: false, .. }) => {
+                        Some(self.nodes[parent_range.start].syntax.task.is_some())
+                    }
+                    _ => None,
+                };
+                let preserve_start_override = (dir < 0 && parent_range.start == unit.range.start)
+                    .then(|| {
+                        let parent_list_key = target_path.last().map(Container::key)?;
+                        let ordered = matches!(
+                            target_path.last(),
+                            Some(Container::List { ordered: true, .. })
+                        );
+                        if ordered
+                            && self.is_first_item_of_list(
+                                parent_range.start,
+                                parent_list_key,
+                                d - 2,
+                            )
+                            && !self.ordered_list_uses_all_ones(parent_list_key, d - 2)
+                        {
+                            self.format
+                                .list_start(&self.nodes[parent_range.start], d - 2)
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten();
+                return Some(EscapeDest {
+                    insert_at,
+                    target_path,
+                    task_override,
+                    preserve_start_override,
+                    tight_join: TightJoin::None,
+                });
+            }
+            return self.escape_list_in_outer(unit, d, dir);
+        }
+
+        // Non-item unit at boundary of Quote or Item.
+        let inner_d = unit.container_len - 1;
+        let path = &self.nodes[unit.range.start].path;
+        let c_key = path[inner_d].key();
+        let span = self.container_span(unit.range.start, inner_d, c_key);
+        let insert_at = if dir < 0 { span.start } else { span.end };
+        let target_path = path[..inner_d].to_vec();
+        let task_override = match &path[inner_d] {
+            Container::Item { .. } => match target_path.last() {
+                Some(Container::List { ordered: true, .. }) => Some(false),
+                Some(Container::List { ordered: false, .. }) => {
+                    Some(self.nodes[span.start].syntax.task.is_some())
+                }
+                _ => None,
+            },
+            Container::Quote { .. } | Container::List { .. } => None,
+        };
+        Some(EscapeDest {
+            insert_at,
+            target_path,
+            task_override,
+            preserve_start_override: None,
+            tight_join: TightJoin::None,
+        })
     }
 
     /// Drags the unit headed by `id` to `target`, crossing containers when
@@ -457,8 +742,20 @@ impl Document {
             }
         }
 
+        self.move_unit_into(&unit, insert_at, target.path, None, None, TightJoin::None)
+    }
+
+    fn move_unit_into(
+        &mut self,
+        unit: &UnitInfo,
+        insert_at: usize,
+        target_path: Vec<Container>,
+        task_override: Option<bool>,
+        preserve_start_override: Option<u64>,
+        tight_join: TightJoin,
+    ) -> Option<Change> {
         let old_path = &self.nodes[unit.range.start].path[..unit.container_len];
-        if target.path.as_slice() == old_path
+        if target_path.as_slice() == old_path
             && insert_at >= unit.range.start
             && insert_at <= unit.range.end
         {
@@ -466,31 +763,64 @@ impl Document {
         }
 
         let mut moved = self.nodes[unit.range.clone()].to_vec();
-        let target_ordered_list = match target.path.last() {
+        let target_ordered_list = match target_path.last() {
             Some(Container::List {
                 ordered: true, key, ..
-            }) => Some((*key, target.path.len())),
+            }) => Some((*key, target_path.len())),
             _ => None,
         };
         let target_all_ones =
             target_ordered_list.is_some_and(|(k, d)| self.ordered_list_uses_all_ones(k, d));
 
-        // Reparent `moved` into `target.path`.
+        // Reparent `moved` into `target_path`.
         if let Some(d) = unit.item_depth {
             let was_ordered = matches!(moved[0].path[d - 1], Container::List { ordered: true, .. });
-            match target.path.last() {
+            match target_path.last() {
                 Some(Container::List { .. }) => {
-                    let same_container = moved[0].path[..d] == target.path[..];
+                    let same_container = moved[0].path[..d] == target_path[..];
                     for n in &mut moved {
-                        let mut p = target.path.clone();
+                        let mut p = target_path.clone();
                         p.extend_from_slice(&n.path[d..]);
                         if !same_container {
                             n.dirty = true;
                         }
                         n.path = p;
                     }
-                    if target_ordered_list.is_some() && !target_all_ones {
-                        Self::invalidate_item_prefix(&mut moved, target.path.len());
+                    if let Some(want_task) = task_override {
+                        if let Some(head) = moved.first_mut() {
+                            head.syntax.task = want_task.then(|| {
+                                head.syntax.task.clone().unwrap_or(TaskBox {
+                                    checked: false,
+                                    raw: "[ ] ".into(),
+                                })
+                            });
+                            head.dirty = true;
+                        }
+                    }
+                    if let Some(start_num) = preserve_start_override {
+                        let d_t = target_path.len();
+                        if let Some(head) = moved.first_mut() {
+                            if head.syntax.levels.len() > d {
+                                if d == d_t {
+                                    head.syntax.levels[d_t - 1].key = head.path[d_t - 1].key();
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else if d == d_t + 1 {
+                                    head.syntax.levels.remove(d_t - 1);
+                                    head.syntax.levels[d_t - 1].key = head.path[d_t - 1].key();
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else if d > d_t + 1 {
+                                    head.syntax.levels.drain(d_t + 1..=d);
+                                    head.syntax.levels[d_t].key = head.path[d_t].key();
+                                } else {
+                                    head.syntax.levels.clear();
+                                }
+                            } else {
+                                head.syntax.levels.clear();
+                            }
+                        }
+                        self.set_item_start_number(&mut moved, d_t, start_num);
+                    } else if target_ordered_list.is_some() && !target_all_ones {
+                        Self::invalidate_item_prefix(&mut moved, target_path.len());
                     }
                 }
                 Some(Container::Item { .. }) => {
@@ -499,8 +829,8 @@ impl Document {
                         .get(insert_at)
                         .or_else(|| insert_at.checked_sub(1).and_then(|k| self.nodes.get(k)));
                     let existing_sub = neighbor
-                        .filter(|n| n.path.starts_with(&target.path))
-                        .and_then(|n| n.path.get(target.path.len()))
+                        .filter(|n| n.path.starts_with(&target_path))
+                        .and_then(|n| n.path.get(target_path.len()))
                         .filter(|c| matches!(c, Container::List { .. }))
                         .cloned();
                     let sub_list = existing_sub.unwrap_or_else(|| Container::List {
@@ -509,7 +839,7 @@ impl Document {
                         tight: true,
                     });
                     for n in &mut moved {
-                        let mut p = target.path.clone();
+                        let mut p = target_path.clone();
                         p.push(sub_list.clone());
                         p.extend_from_slice(&n.path[d..]);
                         n.path = p;
@@ -519,7 +849,7 @@ impl Document {
                 None | Some(Container::Quote { .. }) => {
                     for n in &mut moved {
                         let was_unit_leaf = n.path.len() == d + 1;
-                        let mut p = target.path.clone();
+                        let mut p = target_path.clone();
                         p.extend_from_slice(&n.path[d + 1..]);
                         n.path = p;
                         n.dirty = true;
@@ -544,17 +874,20 @@ impl Document {
                 }
             }
         } else if let Some(n) = moved.first_mut() {
-            match target.path.last() {
+            match target_path.last() {
                 Some(Container::List { .. }) => {
-                    n.path = target.path.clone();
+                    n.path = target_path.clone();
                     n.path.push(Container::Item {
                         key: self.ids.key(),
                     });
-                    n.syntax.task = None;
+                    n.syntax.task = task_override.unwrap_or(false).then(|| TaskBox {
+                        checked: false,
+                        raw: "[ ] ".into(),
+                    });
                     n.dirty = true;
                 }
                 None | Some(Container::Quote { .. }) | Some(Container::Item { .. }) => {
-                    n.path = target.path.clone();
+                    n.path = target_path.clone();
                     n.syntax.task = None;
                     n.dirty = true;
                     if n.path.is_empty() && n.is_text() {
@@ -616,7 +949,11 @@ impl Document {
             }
         } else if insert_at < unit.range.start {
             let mut middle = self.nodes[insert_at..unit.range.start].to_vec();
-            let between_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
+            let mid_tail = middle
+                .iter()
+                .rposition(|n| !is_void(n))
+                .or_else(|| middle.len().checked_sub(1));
+            let between_gap = mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default();
             let after_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
             if let Some(last) = moved.last_mut() {
                 last.gap = if self.format.blank_gap(&between_gap) {
@@ -625,16 +962,31 @@ impl Document {
                     between_gap
                 };
             }
-            if let Some(last) = middle.last_mut() {
-                last.gap = after_gap;
+            if let Some(k) = mid_tail {
+                middle[k].gap = after_gap;
+                for v in &mut middle[k + 1..] {
+                    if self.format.blank_gap(&v.gap) {
+                        v.gap.clear();
+                    }
+                }
             }
             if unit.range.end == self.nodes.len() {
                 if let (Some(old_last), Some(new_last)) = (moved.last_mut(), middle.last_mut()) {
                     Self::swap_eof_no_eol(old_last, new_last);
                 }
             }
+            let mut start = insert_at;
             let mut end = unit.range.end;
-            let mut out = moved;
+            let mut out = Vec::new();
+            if matches!(tight_join, TightJoin::WithPrevTight) {
+                if let Some(prev_idx) = insert_at.checked_sub(1) {
+                    let mut lead = self.nodes[prev_idx].clone();
+                    lead.gap.clear();
+                    out.push(lead);
+                    start = prev_idx;
+                }
+            }
+            out.extend(moved);
             out.extend(middle);
             if let Some((sd, orig_start)) = src_first_surviving {
                 let surv_end = self.item_leaf_end(unit.range.end, sd);
@@ -643,20 +995,37 @@ impl Document {
                 out.extend(surv);
                 end = surv_end;
             }
-            (insert_at..end, out)
+            (start..end, out)
         } else {
             let mut middle = self.nodes[unit.range.end..insert_at].to_vec();
+            let mid_tail = middle
+                .iter()
+                .rposition(|n| !is_void(n))
+                .or_else(|| middle.len().checked_sub(1));
             let between_gap = moved.last().map(|n| n.gap.clone()).unwrap_or_default();
-            let after_gap = middle.last().map(|n| n.gap.clone()).unwrap_or_default();
-            if let Some(last) = middle.last_mut() {
-                last.gap = if self.format.blank_gap(&between_gap) {
+            let after_gap = if insert_at == self.nodes.len() {
+                middle.last().map(|n| n.gap.clone()).unwrap_or_default()
+            } else {
+                mid_tail.map(|k| middle[k].gap.clone()).unwrap_or_default()
+            };
+            if let Some(k) = mid_tail {
+                middle[k].gap = if self.format.blank_gap(&between_gap) {
                     String::new()
                 } else {
                     between_gap
                 };
+                for v in &mut middle[k + 1..] {
+                    if self.format.blank_gap(&v.gap) {
+                        v.gap.clear();
+                    }
+                }
             }
             if let Some(last) = moved.last_mut() {
-                last.gap = after_gap;
+                last.gap = if matches!(tight_join, TightJoin::WithNextTight) {
+                    String::new()
+                } else {
+                    after_gap
+                };
             }
             if insert_at == self.nodes.len() {
                 if let (Some(old_last), Some(new_last)) = (middle.last_mut(), moved.last_mut()) {
@@ -843,6 +1212,49 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Replaces leaf `i` with a thematic break rule followed by an empty
+    /// trailing paragraph (caret lands in that trailing paragraph).
+    pub(super) fn replace_with_rule(
+        &mut self,
+        i: usize,
+        kind: EditKind,
+        now: Instant,
+    ) -> Option<Change> {
+        let orig = self.nodes.get(i)?;
+        let crlf = orig.syntax.crlf;
+        let no_eol = orig.syntax.no_eol;
+        let orig_gap = orig.gap.clone();
+        let target_path = strip_outer_list_path(&orig.path);
+        let rule_id = self.ids.node();
+        let rule_node = self
+            .format
+            .make_rule(rule_id, target_path.clone(), crlf, false)?;
+        let para_id = self.ids.node();
+        let trailing = Node {
+            id: para_id,
+            path: target_path,
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: orig_gap,
+            dirty: true,
+            syntax: Syntax {
+                crlf,
+                no_eol,
+                ..Syntax::default()
+            },
+        };
+        let tx = self.build(
+            i..i + 1,
+            vec![rule_node, trailing],
+            self.caret_at(para_id, 0),
+            kind,
+        );
+        Some(self.apply_at(tx, now))
+    }
+
     /// `/` menu: replaces the current empty or `/filter` text node with `kind`
     /// in a single transaction (`removed` preserves the original slash node so one
     /// `⌘Z` restores `/filter`). For `Code` and `Rule`, creates the block node and
@@ -883,34 +1295,7 @@ impl Document {
         }
 
         if kind == BlockKind::Rule {
-            let target_path = strip_outer_list_path(&orig.path);
-            let rule_node = self
-                .format
-                .make_rule(new_id, target_path.clone(), crlf, false)?;
-            let para_id = self.ids.node();
-            let trailing = Node {
-                id: para_id,
-                path: target_path,
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
-                gap: orig_gap,
-                dirty: true,
-                syntax: Syntax {
-                    crlf,
-                    no_eol,
-                    ..Syntax::default()
-                },
-            };
-            let tx = self.build(
-                i..i + 1,
-                vec![rule_node, trailing],
-                self.caret_at(para_id, 0),
-                EditKind::Structure,
-            );
-            return Some(self.apply_at(tx, Instant::now()));
+            return self.replace_with_rule(i, EditKind::Structure, Instant::now());
         }
 
         let mut blank = orig.clone();

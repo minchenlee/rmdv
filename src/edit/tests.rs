@@ -2114,6 +2114,34 @@ fn rich_block_ops_edit_option_arrow_key_outcomes() {
             select: true,
         })
     );
+
+    // macOS NSEvent may attach private-use arrow text (`\u{F700}`/`\u{F701}`) on Option+Arrow.
+    let mac_up = keyboard::Event::KeyPressed {
+        key: Key::Named(key::Named::ArrowUp),
+        modified_key: Key::Named(key::Named::ArrowUp),
+        physical_key: key::Physical::Code(key::Code::ArrowUp),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::ALT,
+        text: Some("\u{F700}".into()),
+        repeat: false,
+    };
+    let mac_down = keyboard::Event::KeyPressed {
+        key: Key::Named(key::Named::ArrowDown),
+        modified_key: Key::Named(key::Named::ArrowDown),
+        physical_key: key::Physical::Code(key::Code::ArrowDown),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::ALT,
+        text: Some("\u{F701}".into()),
+        repeat: false,
+    };
+    assert_eq!(
+        input::from_event(&mac_up),
+        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitUp))
+    );
+    assert_eq!(
+        input::from_event(&mac_down),
+        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitDown))
+    );
 }
 
 #[test]

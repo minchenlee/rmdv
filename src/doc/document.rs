@@ -789,95 +789,130 @@ impl Document {
         'again: for _ in 0..8 {
             let r = range.clone();
             let n_in = nodes.len();
-            let all: Vec<&Node> = self.nodes[..r.start]
-                .iter()
-                .chain(nodes.iter())
-                .chain(&self.nodes[r.end..])
-                .collect();
-            // Written leaves, with whether text sits in the gap after them
-            // (their own or that of the empty paragraphs that follow).
-            let mut written: Vec<(usize, bool)> = Vec::new();
-            for (v, n) in all.iter().enumerate() {
-                let text = !self.format.blank_gap(&n.gap);
-                if is_void(n) {
-                    if let Some(last) = written.last_mut() {
-                        last.1 |= text;
+            let action = {
+                let all: Vec<&Node> = self.nodes[..r.start]
+                    .iter()
+                    .chain(nodes.iter())
+                    .chain(&self.nodes[r.end..])
+                    .collect();
+                // Written leaves, with whether text sits in the gap after them
+                // (their own or that of the empty paragraphs that follow).
+                let mut written: Vec<(usize, bool)> = Vec::new();
+                for (v, n) in all.iter().enumerate() {
+                    let text = !self.format.blank_gap(&n.gap);
+                    if is_void(n) {
+                        if let Some(last) = written.last_mut() {
+                            last.1 |= text;
+                        }
+                    } else {
+                        written.push((v, text));
                     }
-                } else {
-                    written.push((v, text));
+                }
+                let inside = |v: usize| v >= r.start && v < r.start + n_in;
+                let mut found = None;
+                for j in 1..written.len() {
+                    let ((p, text), (q, _)) = (written[j - 1], written[j]);
+                    let touches = q >= r.start && p < r.start + n_in;
+                    let pk = key_of(all[p]);
+                    let joins = !text
+                        && touches
+                        && (self.format.lists_join(all[p], all[q])
+                            || pk.is_some()
+                                && pk != key_of(all[q])
+                                && written[..j]
+                                    .iter()
+                                    .rev()
+                                    .take_while(|&&(u, _)| key_of(all[u]) == pk)
+                                    .any(|&(u, _)| self.format.lists_join(all[u], all[q])));
+                    if !joins {
+                        continue;
+                    }
+                    let members = |v: usize| -> Vec<usize> {
+                        let key = key_of(all[v]);
+                        (0..all.len()).filter(|&u| key_of(all[u]) == key).collect()
+                    };
+                    let candidates: Vec<usize> =
+                        [q, p].into_iter().filter(|&v| all[v].is_item()).collect();
+                    let pull_key = candidates
+                        .iter()
+                        .copied()
+                        .find(|&v| !members(v).into_iter().all(inside))
+                        .and_then(|v| key_of(all[v]));
+                    let mut inside_relabel: Vec<(Vec<usize>, Vec<Node>)> = Vec::new();
+                    for &v in &candidates {
+                        if !members(v).into_iter().all(inside) {
+                            continue;
+                        }
+                        let m = members(v);
+                        let (first, last) = (m[0], *m.last().unwrap());
+                        let at = written.iter().position(|w| w.0 == first).unwrap();
+                        let till = written.iter().position(|w| w.0 == last).unwrap();
+                        let mut avoid: Vec<Node> = Vec::new();
+                        if at > 0 {
+                            let prev_u = written[at - 1].0;
+                            if let Some(prev_k) = key_of(all[prev_u]) {
+                                for &(u, _) in written[..at]
+                                    .iter()
+                                    .rev()
+                                    .take_while(|&&(u, _)| key_of(all[u]) == Some(prev_k))
+                                {
+                                    avoid.push(all[u].clone());
+                                }
+                            } else {
+                                avoid.push(all[prev_u].clone());
+                            }
+                        }
+                        if let Some(w) = written.get(till + 1) {
+                            avoid.push(all[w.0].clone());
+                        }
+                        inside_relabel.push((m, avoid));
+                    }
+                    found = Some((inside_relabel, pull_key));
+                    break;
+                }
+                found
+            };
+            let Some((inside_relabel, pull_key)) = action else {
+                return;
+            };
+            let mut relabeled = false;
+            for (m, avoid) in &inside_relabel {
+                let avoid_refs: Vec<&Node> = avoid.iter().collect();
+                let mut changed = false;
+                for &u in m {
+                    let before = nodes[u - r.start].clone();
+                    self.format.relabel(&mut nodes[u - r.start], &avoid_refs);
+                    changed |= nodes[u - r.start] != before;
+                }
+                if changed {
+                    relabeled = true;
+                    break;
                 }
             }
-            let inside = |v: usize| v >= r.start && v < r.start + n_in;
-            for j in 1..written.len() {
-                let ((p, text), (q, _)) = (written[j - 1], written[j]);
-                let touches = q >= r.start && p < r.start + n_in;
-                let pk = key_of(all[p]);
-                let joins = !text
-                    && touches
-                    && (self.format.lists_join(all[p], all[q])
-                        || pk.is_some()
-                            && pk != key_of(all[q])
-                            && written[..j]
-                                .iter()
-                                .rev()
-                                .take_while(|&&(u, _)| key_of(all[u]) == pk)
-                                .any(|&(u, _)| self.format.lists_join(all[u], all[q])));
-                if !joins {
-                    continue;
-                }
-                let members = |v: usize| -> Vec<usize> {
-                    let key = key_of(all[v]);
-                    (0..all.len()).filter(|&u| key_of(all[u]) == key).collect()
-                };
-                let candidates: Vec<usize> =
-                    [q, p].into_iter().filter(|&v| all[v].is_item()).collect();
-                if let Some(&v) = candidates
+            if relabeled {
+                continue 'again;
+            }
+            if let Some(key) = pull_key {
+                // Take the whole list into the transaction.
+                let lo = self
+                    .nodes
                     .iter()
-                    .find(|&&v| members(v).into_iter().all(inside))
-                {
-                    let m = members(v);
-                    let (first, last) = (m[0], *m.last().unwrap());
-                    let at = written.iter().position(|w| w.0 == first).unwrap();
-                    let till = written.iter().position(|w| w.0 == last).unwrap();
-                    let mut avoid: Vec<Node> = Vec::new();
-                    if at > 0 {
-                        let prev_u = written[at - 1].0;
-                        if let Some(prev_k) = key_of(all[prev_u]) {
-                            for &(u, _) in written[..at]
-                                .iter()
-                                .rev()
-                                .take_while(|&&(u, _)| key_of(all[u]) == Some(prev_k))
-                            {
-                                avoid.push(all[u].clone());
-                            }
-                        } else {
-                            avoid.push(all[prev_u].clone());
-                        }
-                    }
-                    if let Some(w) = written.get(till + 1) {
-                        avoid.push(all[w.0].clone());
-                    }
-                    let avoid: Vec<&Node> = avoid.iter().collect();
-                    for u in m {
-                        self.format.relabel(&mut nodes[u - r.start], &avoid);
-                    }
-                    continue 'again;
+                    .position(|n| key_of(n) == Some(key))
+                    .unwrap();
+                let hi = 1 + self
+                    .nodes
+                    .iter()
+                    .rposition(|n| key_of(n) == Some(key))
+                    .unwrap();
+                if lo < r.start {
+                    nodes.splice(0..0, self.nodes[lo..r.start].iter().cloned());
+                    range.start = lo;
                 }
-                if let Some(&v) = candidates.first() {
-                    // Take the whole list into the transaction.
-                    let key = key_of(all[v]);
-                    let lo = self.nodes.iter().position(|n| key_of(n) == key).unwrap();
-                    let hi = 1 + self.nodes.iter().rposition(|n| key_of(n) == key).unwrap();
-                    if lo < r.start {
-                        nodes.splice(0..0, self.nodes[lo..r.start].iter().cloned());
-                        range.start = lo;
-                    }
-                    if hi > r.end {
-                        nodes.extend(self.nodes[r.end..hi].iter().cloned());
-                        range.end = hi;
-                    }
-                    continue 'again;
+                if hi > r.end {
+                    nodes.extend(self.nodes[r.end..hi].iter().cloned());
+                    range.end = hi;
                 }
+                continue 'again;
             }
             return;
         }
@@ -946,6 +981,10 @@ impl Document {
         let (i, caret) = self.caret_pos()?;
         let node = &self.nodes[i];
         let fired = input_rules::run(self.format.input_rules(), node, caret)?;
+        if fired.block == Some(BlockChange::Rule) {
+            self.pending = None;
+            return self.replace_with_rule(i, EditKind::InputRule, now);
+        }
         let id = node.id;
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
@@ -1040,6 +1079,7 @@ impl Document {
                     key: self.ids.key(),
                 });
             }
+            Some(BlockChange::Rule) => {}
             None => {
                 *role = Role::Paragraph;
                 // The innermost item (with its list) or quote goes. An
