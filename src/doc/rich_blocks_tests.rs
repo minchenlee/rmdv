@@ -266,3 +266,283 @@ fn rich_blocks_doc_image_insert_and_pure_asset_paths() {
     assert!(d.undo().is_some());
     assert_eq!(d.markdown(), "hello\n");
 }
+
+#[test]
+fn rich_blocks_doc_table_row_col_delete_edge_cases_and_links() {
+    let src = "| A | B |\n| - | - |\n| 1 | 2 |\n";
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+
+    // Inline code with pipe inside cell escapes `|` as `\|` and round-trips.
+    d.set_table_selection(Some(TableSelection::caret(
+        id,
+        CellPos { row: 1, col: 0 },
+        1,
+    )));
+    assert!(d
+        .edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "x|y")
+        .is_some());
+    d.set_table_selection(Some(TableSelection {
+        node: id,
+        cell: CellPos { row: 1, col: 0 },
+        anchor: 0,
+        head: 3,
+    }));
+    assert_eq!(d.selected_text().as_deref(), Some("x|y"));
+    assert!(d.toggle_mark(MarkKind::Code).is_some());
+    assert_eq!(d.markdown(), "| A | B |\n| - | - |\n| `x\\|y` | 2 |\n");
+    assert_eq!(
+        doc(&d.markdown()).nodes()[0].table().unwrap().rows[0][0].text(),
+        "x|y"
+    );
+
+    // Link insert / update / remove inside table cell.
+    d.set_table_selection(Some(TableSelection::caret(
+        id,
+        CellPos { row: 1, col: 1 },
+        1,
+    )));
+    assert!(d.insert_link(" doc", "https://example.com").is_some());
+    assert!(d.markdown().contains("2[ doc](https://example.com)"));
+    d.set_table_selection(Some(TableSelection::caret(
+        id,
+        CellPos { row: 1, col: 1 },
+        3,
+    )));
+    assert!(d.remove_link().is_some());
+    assert!(!d.markdown().contains("https://example.com"));
+
+    // Deleting row 0 promotes body row 0 to header; deleting the last row removes the table.
+    assert!(d.delete_row(id, 0).is_some());
+    assert_eq!(d.nodes()[0].table().unwrap().rows.len(), 0);
+    assert!(d.delete_row(id, 0).is_some());
+    assert!(d.nodes()[0].is_text());
+
+    assert!(d.undo().is_some());
+    assert!(d.nodes()[0].table().is_some());
+    assert!(d.delete_table(id).is_some());
+    assert!(d.nodes()[0].is_text());
+}
+
+#[test]
+fn rich_blocks_doc_containers_and_fixture_locality() {
+    use super::tests::{changed_lines, node_lines};
+
+    let src = "\
+- list item
+
+  ````rust no_run
+  let s = \"```\";
+  ````
+
+- second item
+
+> ```graphviz
+> digraph G { x -> y }
+> ```
+
+> | H1 | H2 |
+> | :- | -: |
+> | c1 | c2 |
+";
+    let base = doc(src);
+    assert_eq!(base.markdown(), src);
+    assert!(base.nodes()[1].is_item());
+    assert_eq!(
+        base.nodes()[1].code(),
+        Some(("rust no_run", "let s = \"```\";"))
+    );
+    assert_eq!(
+        base.nodes()[3].diagram(),
+        Some((DiagramKind::Dot, "digraph G { x -> y }"))
+    );
+
+    // Edit code block in list item: only its lines change; siblings stay clean.
+    let mut d1 = doc(src);
+    let code_id = d1.nodes()[1].id();
+    assert!(d1.edit_block_text(code_id, 0..0, "// top\n").is_some());
+    assert!(!d1.nodes()[0].dirty());
+    assert!(d1.nodes()[1].dirty());
+    assert!(!d1.nodes()[2].dirty());
+    let lines1 = node_lines(&base, src, 1);
+    let ch1 = changed_lines(src, &d1.markdown());
+    assert!(ch1.start >= lines1.start && ch1.end <= lines1.end);
+    assert_eq!(
+        doc(&d1.markdown()).nodes()[1].code(),
+        Some(("rust no_run", "// top\nlet s = \"```\";"))
+    );
+
+    // Edit graphviz diagram inside quote: preserves `graphviz` fence info string and quote prefix.
+    let mut d2 = doc(src);
+    let dot_id = d2.nodes()[3].id();
+    assert!(d2
+        .edit_block_text(dot_id, 0..20, "digraph H { a -> b }")
+        .is_some());
+    assert!(d2
+        .markdown()
+        .contains("> ```graphviz\n> digraph H { a -> b }\n> ```\n"));
+
+    // Edit quoted table cell: preserves quote prefix and untouched rows.
+    let mut d3 = doc(src);
+    let tbl_id = d3.nodes()[4].id();
+    assert!(d3
+        .edit_cell(tbl_id, CellPos { row: 1, col: 0 }, 0..2, "new")
+        .is_some());
+    assert!(d3
+        .markdown()
+        .contains("> | H1 | H2 |\n> | :- | -: |\n> | new | c2 |\n"));
+}
+
+#[test]
+fn rich_blocks_doc_random_edits_reparse_and_preserve_locality() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (self.0 >> 32) as usize
+        }
+    }
+
+    fn summary(d: &Document) -> Vec<(usize, String)> {
+        d.nodes()
+            .iter()
+            .filter(|n| {
+                !(n.role() == Some(Role::Paragraph)
+                    && !n.is_item()
+                    && n.rich().is_some_and(Rich::is_empty))
+            })
+            .map(|n| {
+                let s = match n.kind() {
+                    Kind::Text { role, rich } => format!("T:{role:?}:{}", rich.text()),
+                    Kind::Code { lang, text } => format!("C:{lang}:{text}"),
+                    Kind::Diagram { kind, source } => format!("D:{kind:?}:{source}"),
+                    Kind::Table(t) => {
+                        let h: Vec<&str> = t.head.iter().map(Rich::text).collect();
+                        let r: Vec<Vec<&str>> = t
+                            .rows
+                            .iter()
+                            .map(|row| row.iter().map(Rich::text).collect())
+                            .collect();
+                        format!("Tbl:{:?}:{h:?}:{r:?}", t.align)
+                    }
+                    Kind::Image {
+                        url,
+                        alt,
+                        title,
+                        link,
+                    } => format!("Img:{url}:{alt}:{title}:{link:?}"),
+                    Kind::Rule => String::from("Rule"),
+                    Kind::Opaque => format!("Op:{}", n.raw()),
+                };
+                (n.list_depth(), s)
+            })
+            .collect()
+    }
+
+    let seed_doc = "\
+# Intro
+
+```rust
+let a = 1;
+```
+
+~~~ts
+const b = 2;
+~~~
+
+```mermaid
+graph LR
+  A --> B
+```
+
+$$
+x + y = z
+$$
+
+| K | V |
+| :- | -: |
+| a | 1 |
+| b | 2 |
+
+![pic](assets/a.png \"title\")
+
+---
+";
+    let mut rng = Rng(0x2026_1117_0409);
+    let langs = ["", "rust", "python", "ts no_run", "c"];
+    let snippets = ["foo", "bar | baz", "```", "~~~", "x_1", "中文"];
+
+    for _round in 0..25 {
+        let mut d = doc(seed_doc);
+        for _step in 0..16 {
+            let before_md = d.markdown();
+            let count = d.nodes().len();
+            let idx = rng.next() % count;
+            let id = d.nodes()[idx].id();
+            let kind = d.nodes()[idx].kind().clone();
+            let did = match kind {
+                Kind::Code { text, .. } => match rng.next() % 3 {
+                    0 => {
+                        let s = snippets[rng.next() % snippets.len()];
+                        let at = if text.is_empty() { 0 } else { text.len() };
+                        d.edit_block_text(id, at..at, &format!("\n{s}")).is_some()
+                    }
+                    1 => d
+                        .set_code_lang(id, langs[rng.next() % langs.len()])
+                        .is_some(),
+                    _ => {
+                        let dir = if rng.next() % 2 == 0 {
+                            Dir::Right
+                        } else {
+                            Dir::Left
+                        };
+                        d.indent_code_lines(id, 0..text.len(), dir).is_some()
+                    }
+                },
+                Kind::Diagram { kind, source } => {
+                    let end = source.len();
+                    let extra = match kind {
+                        DiagramKind::Math => " + 1",
+                        DiagramKind::Mermaid | DiagramKind::Dot => "\n  B --> C",
+                    };
+                    let at = if kind == DiagramKind::Math && source.ends_with('\n') {
+                        end - 1
+                    } else {
+                        end
+                    };
+                    d.edit_block_text(id, at..at, extra).is_some()
+                }
+                Kind::Table(t) => match rng.next() % 5 {
+                    0 => {
+                        let r = rng.next() % t.row_count();
+                        let c = rng.next() % t.cols();
+                        let s = snippets[rng.next() % snippets.len()];
+                        d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
+                            .is_some()
+                    }
+                    1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
+                    2 if t.rows.len() > 1 => {
+                        d.delete_row(id, 1 + (rng.next() % t.rows.len())).is_some()
+                    }
+                    3 if t.cols() < 5 => d.insert_col(id, rng.next() % (t.cols() + 1)).is_some(),
+                    4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
+                    _ => false,
+                },
+                Kind::Image { .. } => d
+                    .set_image(id, "assets/b.png", "alt2", "t2", Some("https://x.io"))
+                    .is_some(),
+                _ => false,
+            };
+            if !did {
+                continue;
+            }
+            let out = d.markdown();
+            let back = doc(&out);
+            assert_eq!(summary(&d), summary(&back), "reparse mismatch on:\n{out}");
+            assert!(d.undo().is_some());
+            assert_eq!(d.markdown(), before_md);
+            assert!(d.redo().is_some());
+            assert_eq!(d.markdown(), out);
+        }
+    }
+}

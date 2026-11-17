@@ -1334,21 +1334,12 @@ fn write_code_block(node: &Node, lang: &str, text: &str, eol: &str) -> String {
 
 fn write_diagram_block(node: &Node, kind: DiagramKind, source: &str, eol: &str) -> String {
     if kind == DiagramKind::Math {
-        if !source.is_empty() && !source.contains('\n') {
-            let lines = [format!("$${source}$$")];
-            return write_prefixed_lines(node, &lines, eol);
-        }
-        let body = source
-            .strip_prefix('\n')
-            .unwrap_or(source)
-            .strip_suffix('\n')
-            .unwrap_or(source);
-        let mut lines = Vec::new();
-        lines.push(String::from("$$"));
-        for l in body.split('\n') {
-            lines.push(l.to_string());
-        }
-        lines.push(String::from("$$"));
+        let framed = if source.is_empty() {
+            String::from("$$\n$$")
+        } else {
+            format!("$${source}$$")
+        };
+        let lines: Vec<String> = framed.split('\n').map(ToString::to_string).collect();
         return write_prefixed_lines(node, &lines, eol);
     }
     let info = if !node.syntax.diagram_info.is_empty() {
