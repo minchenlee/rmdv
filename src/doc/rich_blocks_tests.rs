@@ -145,7 +145,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
 | Col A   |   Col B |
 | :------ | ------: |
 | one     |       2 |
-| a | b   |       4 |
+| a \\| b |       4 |
 ";
     let mut d = doc(src);
     let id = d.nodes()[0].id();
@@ -156,7 +156,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
         .is_some());
     assert_eq!(
         d.markdown(),
-        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a | b   |       4 |\n"
+        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a \\| b |       4 |\n"
     );
 
     // Formatting inside table cell works via TableSelection + toggle_mark.
@@ -467,6 +467,12 @@ $$
 ![pic](assets/a.png \"title\")
 
 ---
+
+- [ ] ![t](u.png)
+
+> $$
+> q
+> $$
 ";
     let mut rng = Rng(0x2026_1117_0409);
     let langs = ["", "rust", "python", "ts no_run", "c"];
@@ -501,8 +507,12 @@ $$
                 },
                 Kind::Diagram { kind, source } => {
                     let end = source.len();
+                    let math = [
+                        " + 1", "\n- x", "\n# h", "\n> q", "\n1. n", "\n===", "\n---", "\n\n",
+                        "$$", "\n| a |", "\n<div>", "\n```",
+                    ];
                     let extra = match kind {
-                        DiagramKind::Math => " + 1",
+                        DiagramKind::Math => math[rng.next() % math.len()],
                         DiagramKind::Mermaid | DiagramKind::Dot => "\n  B --> C",
                     };
                     let at = if kind == DiagramKind::Math && source.ends_with('\n') {
@@ -528,9 +538,12 @@ $$
                     4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
                     _ => false,
                 },
-                Kind::Image { .. } => d
-                    .set_image(id, "assets/b.png", "alt2", "t2", Some("https://x.io"))
-                    .is_some(),
+                Kind::Image { .. } => {
+                    let alts = ["alt2", "*a* `c`", "&copy; <b>", "_x_ [y]"];
+                    let alt = alts[rng.next() % alts.len()];
+                    d.set_image(id, "assets/b.png", alt, "t2", Some("https://x.io"))
+                        .is_some()
+                }
                 _ => false,
             };
             if !did {
@@ -618,8 +631,33 @@ fn rich_blocks_doc_replace_with_source_never_reads_frontmatter() {
     let mut d = doc("Para\n\n<div>x</div>\n");
     let id = d.nodes()[1].id();
     assert!(d.replace_with_source(id, "---\nk: v\n---\npara").is_some());
-    assert_eq!(d.markdown(), "Para\n\n---\nk: v\n---\npara\n");
+    // A rule, a setext heading and a paragraph (`build` may put blank
+    // lines between new blocks), never frontmatter.
     assert_eq!(d.prefix(), "");
+    let back = doc(&d.markdown());
+    assert_eq!(back.prefix(), "");
+    let kinds: Vec<_> = back
+        .nodes()
+        .iter()
+        .map(|n| {
+            (
+                n.kind() == &Kind::Rule,
+                n.role(),
+                n.rich().map(|r| r.text().to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (false, Some(Role::Paragraph), Some("Para".to_string())),
+            (true, None, None),
+            (false, Some(Role::Heading(2)), Some("k: v".to_string())),
+            (false, Some(Role::Paragraph), Some("para".to_string())),
+        ],
+        "{:?}",
+        d.markdown()
+    );
 
     let mut d = doc("Para\n\n<div>x</div>\n");
     let id = d.nodes()[1].id();
@@ -706,6 +744,14 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
     d.set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
     assert!(d.delete(None).is_some());
     assert_eq!(d.nodes()[i].path(), &path[..], "paragraph left the item");
+    // Before typing, the file is still one list.
+    let mid = doc(&d.markdown());
+    let list = mid.nodes()[0].path().first();
+    assert!(
+        list.is_some() && mid.nodes().iter().all(|n| n.path().first() == list),
+        "{:?}",
+        d.markdown()
+    );
     assert!(d.insert_text("x").is_some());
     let back = doc(&d.markdown());
     assert_eq!(back.nodes().len(), 3, "{:?}", d.markdown());

@@ -13,6 +13,10 @@ impl Format for Markdown {
         super::markdown_parse::parse(source, ids)
     }
 
+    fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
+        super::markdown_parse::parse_fragment(source, ids)
+    }
+
     fn write_node(&self, node: &Node) -> String {
         super::markdown_write::write_node(node)
     }

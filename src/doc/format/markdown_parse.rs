@@ -75,7 +75,15 @@ impl Seed {
 type Ev<'a> = (Md<'a>, Range<usize>);
 
 pub(super) fn parse(source: &str, ids: &mut Ids) -> Parsed {
-    let fm = frontmatter_len(source);
+    parse_with(source, ids, frontmatter_len(source))
+}
+
+/// `parse` without frontmatter: the source is a part of a document.
+pub(super) fn parse_fragment(source: &str, ids: &mut Ids) -> Parsed {
+    parse_with(source, ids, 0)
+}
+
+fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
     let body = &source[fm..];
     // The reader's CJK emphasis rewrite (`parser.rs`, issue #6), so the
     // model reads `**粗體（括號）**後面` as bold as the reader does. Ranges
@@ -283,6 +291,27 @@ fn unmark(ev: Md<'_>, m: char) -> Md<'_> {
         }),
         ev => ev,
     }
+}
+
+/// Display math as the model holds it: a line after the first that starts
+/// with `MATH_GUARD` and then reads as block syntax was written with the
+/// guard (`markdown_write::protect_math`), which comes off.
+fn unprotect_math(source: &str) -> String {
+    use super::markdown_write::{reads_as_block_start, MATH_GUARD};
+    let mut out = String::with_capacity(source.len());
+    for (k, line) in source.split('\n').enumerate() {
+        if k > 0 {
+            out.push('\n');
+            if let Some(rest) = line.strip_prefix(MATH_GUARD) {
+                if reads_as_block_start(rest) {
+                    out.push_str(rest);
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 fn eol_trimmed(s: &str) -> &str {
@@ -566,12 +595,11 @@ impl Walk<'_, '_> {
             prefix_end = r.start;
             events = rest;
         }
-        if self.task.is_none() {
-            if let Some((kind, syntax)) = self.try_special_inline(&range, events) {
-                let at = range.start;
-                self.push(range, at, kind, syntax);
-                return;
-            }
+        if let Some((kind, mut syntax)) = self.try_special_inline(events) {
+            // A task item's image or math keeps its box (`- [ ] ![a](u)`).
+            syntax.task = task;
+            self.push(range, prefix_end, kind, syntax);
+            return;
         }
         match inline(self.src, events) {
             Some(rich) => self.push(
@@ -590,11 +618,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn try_special_inline(
-        &self,
-        range: &Range<usize>,
-        events: &[Ev<'_>],
-    ) -> Option<(Kind, Syntax)> {
+    fn try_special_inline(&self, events: &[Ev<'_>]) -> Option<(Kind, Syntax)> {
         let is_ws = |ev: &Md<'_>| match ev {
             Md::Text(t) => t.trim().is_empty(),
             Md::SoftBreak => true,
@@ -604,13 +628,13 @@ impl Walk<'_, '_> {
         let last = events.iter().rposition(|(e, _)| !is_ws(e))?;
         let trimmed = &events[first..=last];
 
-        if let [(Md::DisplayMath(source), _)] = trimmed {
-            let raw = self.src[range.clone()].trim();
+        if let [(Md::DisplayMath(source), r)] = trimmed {
+            let raw = &self.src[r.clone()];
             if raw.starts_with("$$") && raw.ends_with("$$") && raw.len() >= 4 {
                 return Some((
                     Kind::Diagram {
                         kind: DiagramKind::Math,
-                        source: source.to_string(),
+                        source: unprotect_math(source),
                     },
                     Syntax::default(),
                 ));
@@ -770,7 +794,10 @@ impl Walk<'_, '_> {
             self.opaque(range);
             return;
         };
-        if head.is_empty() || rows.iter().any(|r| r.len() != head.len()) {
+        if head.is_empty()
+            || rows.iter().any(|r| r.len() != head.len())
+            || self.has_extra_cells(inner)
+        {
             self.opaque(range);
             return;
         }
@@ -792,15 +819,13 @@ impl Walk<'_, '_> {
         let at = range.start;
         let line_start = self.line_start(range.start);
         let levels = self.levels(line_start, at);
-        let stripped: Vec<String> = eol_trimmed(&self.src[line_start..range.end])
-            .lines()
-            .enumerate()
-            .map(|(idx, line)| {
-                let body = line.strip_suffix('\r').unwrap_or(line);
-                super::markdown_write::strip_old_prefixes(body, &levels, idx == 0).into_owned()
-            })
+        // Each line as written, with its container prefixes and its own
+        // line end (none on the last): a clean row is written back as is.
+        let lines: Vec<String> = eol_trimmed(&self.src[line_start..range.end])
+            .split_inclusive('\n')
+            .map(ToString::to_string)
             .collect();
-        if stripped.len() != 2 + rows.len() {
+        if lines.len() != 2 + rows.len() {
             // Re-using Opaque still needs clean levels without duplicating work.
             self.seeds.push(Seed {
                 range: line_start..range.end,
@@ -814,11 +839,16 @@ impl Walk<'_, '_> {
             return;
         }
         let table_syntax = TableSyntax {
-            head_line: stripped[0].clone(),
+            head_line: lines[0].clone(),
             head_dirty: false,
-            delim_line: stripped[1].clone(),
+            delim_line: lines[1].clone(),
             delim_dirty: false,
-            body_lines: stripped[2..].iter().map(|l| (l.clone(), false)).collect(),
+            body_lines: lines[2..].iter().map(|l| (l.clone(), false)).collect(),
+            levels: if self.stack.is_empty() {
+                Vec::new()
+            } else {
+                levels.clone()
+            },
         };
         let mut syntax = Syntax {
             levels,
@@ -840,6 +870,35 @@ impl Walk<'_, '_> {
             kind: Kind::Table(Table { align, head, rows }),
             syntax,
         });
+    }
+
+    /// A row with more cells than the header: the reader drops the extra
+    /// cells, so the model would lose their text (decision R1-7).
+    fn has_extra_cells(&self, inner: &[Ev<'_>]) -> bool {
+        let mut last_cell_end = None;
+        let mut content_end = 0;
+        for (ev, r) in inner {
+            match ev {
+                Md::Start(Tag::TableHead | Tag::TableRow) => {
+                    content_end = r.start + self.src[r.clone()].trim_end().len();
+                }
+                // A cell the reader adds to a short row is empty, after the row.
+                Md::End(TagEnd::TableCell) if !(r.is_empty() && r.start >= content_end) => {
+                    last_cell_end = Some(r.end);
+                }
+                Md::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                    if let Some(end) = last_cell_end.take() {
+                        let rest = self.src[end..r.end.max(end)].trim();
+                        let rest = rest.strip_prefix('|').unwrap_or(rest);
+                        if !rest.trim().is_empty() {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn parse_table_rows(&self, inner: &[Ev<'_>]) -> Option<(Vec<Rich>, Vec<Vec<Rich>>)> {
