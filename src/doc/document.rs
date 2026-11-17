@@ -11,7 +11,8 @@ use super::history::History;
 use super::identity::match_ids;
 use super::input_rules;
 use super::model::{
-    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox,
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax,
+    TableSelection, TaskBox,
 };
 use super::rich::{HardBreak, MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind, Transaction};
@@ -33,6 +34,7 @@ pub struct Document {
     pub(crate) ids: Ids,
     pub(crate) history: History,
     pub(crate) selection: Option<Selection>,
+    pub(crate) table_selection: Option<TableSelection>,
     /// Marks the next typed text gets (set by a toggle with no selection).
     pub(crate) pending: Option<Marks>,
 }
@@ -58,7 +60,7 @@ impl Change {
 pub(super) fn text_node(node: &Node) -> Option<(Role, &Rich)> {
     match &node.kind {
         Kind::Text { role, rich } => Some((*role, rich)),
-        Kind::Opaque => None,
+        _ => None,
     }
 }
 
@@ -161,6 +163,7 @@ impl Document {
             ids,
             history: History::default(),
             selection: None,
+            table_selection: None,
             pending: None,
         };
         doc.ensure_node();
@@ -281,7 +284,27 @@ impl Document {
             self.history.seal();
             self.pending = None;
         }
+        if selection.is_some() {
+            self.table_selection = None;
+        }
         self.selection = selection;
+    }
+
+    pub fn table_selection(&self) -> Option<TableSelection> {
+        self.table_selection
+    }
+
+    /// Sets or clears the active selection/caret inside a `Kind::Table` cell.
+    /// When `Some`, clears the regular node selection (`selection()`).
+    pub fn set_table_selection(&mut self, selection: Option<TableSelection>) {
+        if selection != self.table_selection {
+            self.history.seal();
+            self.pending = None;
+        }
+        if selection.is_some() {
+            self.selection = None;
+        }
+        self.table_selection = selection;
     }
 
     fn key(&self, pos: Pos) -> (usize, usize) {
@@ -301,6 +324,9 @@ impl Document {
     /// Plain text of the selection, without markers. Leaves are joined by
     /// a line end; an opaque leaf gives its source.
     pub fn selected_text(&self) -> Option<String> {
+        if self.selection.is_none() {
+            return self.table_selected_text();
+        }
         let sel = self.selection?;
         if sel.is_collapsed() {
             return None;
@@ -339,6 +365,7 @@ impl Document {
             inserted: tx.nodes.iter().map(|n| n.id).collect(),
         };
         self.selection = tx.after;
+        self.table_selection = tx.after_table;
         (old, change)
     }
 
@@ -355,6 +382,8 @@ impl Document {
             nodes: old,
             before: tx.after,
             after: tx.before,
+            before_table: tx.after_table,
+            after_table: tx.before_table,
             kind: tx.kind,
         };
         self.history.record(tx, undo, now);
@@ -405,6 +434,7 @@ impl Document {
         self.ensure_node();
         self.history.clear();
         self.pending = None;
+        self.table_selection = None;
         self.selection = self.selection.and_then(|sel| {
             let fix = |p: Pos| -> Option<Pos> {
                 let rich = self.node(p.node)?.rich()?;
@@ -618,6 +648,8 @@ impl Document {
             nodes,
             before: self.selection,
             after,
+            before_table: self.table_selection,
+            after_table: None,
             kind,
         }
     }
@@ -1228,9 +1260,18 @@ impl Document {
 
     fn delete_inner(&mut self, to: Option<Pos>) -> Option<Change> {
         let now = Instant::now();
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_delete();
+        };
         if !sel.is_collapsed() {
             return self.delete_selection(now);
+        }
+        if let Some((i, at)) = self.caret_pos() {
+            let id = self.nodes[i].id;
+            if at == 0 && matches!(&self.nodes[i].kind, Kind::Code { text, .. } if text.is_empty())
+            {
+                return self.unwrap_code_to_paragraph(id);
+            }
         }
         let to = to?;
         let (a, b) = self.ordered(Selection {
@@ -1549,7 +1590,9 @@ impl Document {
     /// Toggles a mark on the selection, or on the pending marks when the
     /// selection is collapsed (then no transaction happens).
     pub fn toggle_mark(&mut self, mark: MarkKind) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_toggle_mark(mark);
+        };
         if sel.is_collapsed() {
             let (i, at) = self.caret_pos()?;
             let (_, rich) = text_node(&self.nodes[i])?;
@@ -1929,7 +1972,9 @@ impl Document {
     /// ⌘K: makes the selection a link to `url`; with a collapsed caret in a
     /// link, changes that link's URL. An empty `url` removes the link.
     pub fn set_link(&mut self, url: &str) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_set_link(url);
+        };
         let url = (!url.is_empty()).then(|| Arc::<str>::from(url));
         if sel.is_collapsed() {
             let (a, b, _) = self.link_at_caret()?;
@@ -1942,7 +1987,9 @@ impl Document {
     /// Removes the links in the selection, or the link at a collapsed
     /// caret.
     pub fn remove_link(&mut self) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_set_link("");
+        };
         if sel.is_collapsed() {
             let (a, b, _) = self.link_at_caret()?;
             return self.link_range(a, b, None);
@@ -1955,7 +2002,9 @@ impl Document {
     /// `url`, in one transaction. With a range selection it is `set_link`.
     /// Typing after it is not part of the link.
     pub fn insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_insert_link(text, url);
+        };
         if !sel.is_collapsed() {
             return self.set_link(url);
         }

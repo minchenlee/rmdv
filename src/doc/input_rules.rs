@@ -95,6 +95,31 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
     None
 }
 
+/// Runs only inline and link input rules (used inside single-line table cells).
+pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Option<Fired> {
+    let text = rich.text();
+    if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
+        return None;
+    }
+    let head: Vec<(usize, char)> = text[..caret]
+        .char_indices()
+        .map(|(j, c)| (j, halfwidth(c)))
+        .collect();
+    for rule in rules {
+        let fired = match *rule {
+            InputRule::Block { .. } => None,
+            InputRule::Inline { open, close, mark } => {
+                inline(rich, &head, caret, open, close, mark)
+            }
+            InputRule::Link => link(rich, &head, caret),
+        };
+        if fired.is_some() {
+            return fired;
+        }
+    }
+    None
+}
+
 fn matches_at(head: &[(usize, char)], at: usize, s: &str) -> bool {
     let n = s.chars().count();
     at + n <= head.len() && head[at..at + n].iter().map(|h| h.1).eq(s.chars())

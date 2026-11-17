@@ -81,6 +81,10 @@ const GATE1_CASES: &[(&str, &str)] = &[
         "mixed",
         "---\nk: v\n---\r\n# H\r\n\r\n- a\r\n\r\n- b\r\n\r\nend",
     ),
+    (
+        "m4 rich blocks",
+        "# M4 Fixture\n\n```rust no_run\nfn main() {}\n```\n\n~~~python\nprint(1)\n~~~\n\n````markdown\n```nested```\n````\n\n- item one\n\n  ```sh\n  echo hi\n  ```\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n```dot\ndigraph G { a -> b }\n```\n\n$$\n\\int_0^1 x^2 dx\n$$\n\n| Left | Center | Right | Plain |\n| :--- | :----: | ----: | ----- |\n| a\\|b | `x\\|y` | **z** | ok    |\n\n![Diagram](assets/d.png \"Title\")\n\n[![CI](https://example.com/ci.svg)](https://example.com)\n\n---\n",
+    ),
 ];
 
 #[test]
@@ -93,8 +97,11 @@ fn rich_gate1_round_trip_extra_cases_with_caret_walk() {
 type Edit = fn(&mut Document, NodeId) -> bool;
 
 /// The table of edits for gate 2. Each returns false when it does not
-/// apply to the node (too short).
+/// apply to the node (wrong kind or too short).
 fn edit_table() -> Vec<(&'static str, Edit)> {
+    fn is_text(d: &Document, id: NodeId) -> bool {
+        d.node(id).is_some_and(Node::is_text)
+    }
     fn len(d: &Document, id: NodeId) -> usize {
         d.node(id).unwrap().rich().unwrap().len()
     }
@@ -107,23 +114,35 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
     }
     vec![
         ("type at start", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             caret(d, id, 0);
             d.insert_text("X");
             true
         }),
         ("type in the middle", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             let at = boundary(d, id, len(d, id) / 2);
             caret(d, id, at);
             d.insert_text("X");
             true
         }),
         ("type at end", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             let at = len(d, id);
             caret(d, id, at);
             d.insert_text("!");
             true
         }),
         ("delete a char", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             // Keep the node non-empty: emptying it is a structural edit.
             if len(d, id) < 2 {
                 return false;
@@ -142,6 +161,9 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             true
         }),
         ("bold the first half", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             let at = boundary(d, id, len(d, id) / 2);
             if at == 0 {
                 return false;
@@ -151,6 +173,9 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             true
         }),
         ("italic the whole node", |d, id| {
+            if !is_text(d, id) {
+                return false;
+            }
             let at = len(d, id);
             if at == 0 {
                 return false;
@@ -171,6 +196,55 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             }
             true
         }),
+        ("code edit text", |d, id| {
+            let Some((_, text)) = d.node(id).and_then(|n| n.code()) else {
+                return false;
+            };
+            let end = text.len();
+            d.edit_block_text(id, end..end, "\nlet m4 = 1;").is_some()
+        }),
+        ("code set lang", |d, id| {
+            let Some((lang, text)) = d.node(id).and_then(|n| n.code()) else {
+                return false;
+            };
+            // Changing an indented code block to a named language fences it; if it
+            // happens to be empty, skip.
+            if text.is_empty() {
+                return false;
+            }
+            let next = if lang == "rust" { "python" } else { "rust" };
+            d.set_code_lang(id, next).is_some()
+        }),
+        ("diagram edit source", |d, id| {
+            let Some((kind, source)) = d.node(id).and_then(|n| n.diagram()) else {
+                return false;
+            };
+            let end = source.len();
+            let extra = match kind {
+                DiagramKind::Math => " + 1",
+                DiagramKind::Mermaid | DiagramKind::Dot => "\n",
+            };
+            d.edit_block_text(id, end..end, extra).is_some()
+        }),
+        ("table edit cell", |d, id| {
+            if d.node(id).and_then(|n| n.table()).is_none() {
+                return false;
+            }
+            d.edit_cell(id, CellPos { row: 0, col: 0 }, 0..0, "M4_")
+                .is_some()
+        }),
+        ("table insert row", |d, id| {
+            if d.node(id).and_then(|n| n.table()).is_none() {
+                return false;
+            }
+            d.insert_row(id, 1).is_some()
+        }),
+        ("table insert col", |d, id| {
+            if d.node(id).and_then(|n| n.table()).is_none() {
+                return false;
+            }
+            d.insert_col(id, 1).is_some()
+        }),
     ]
 }
 
@@ -183,9 +257,6 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
         let base = doc(&src);
         for (name, edit) in edit_table() {
             for i in 0..base.nodes().len() {
-                if !base.nodes()[i].is_text() {
-                    continue;
-                }
                 let mut d = doc(&src);
                 let id = d.nodes()[i].id();
                 if !edit(&mut d, id) {
@@ -216,6 +287,31 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
     );
 }
 
+fn rich_node_summary(n: &Node) -> String {
+    match n.kind() {
+        Kind::Text { role, rich } => format!("Text({role:?}, {:?})", rich.text()),
+        Kind::Code { lang, text } => format!("Code({lang:?}, {text:?})"),
+        Kind::Diagram { kind, source } => format!("Diagram({kind:?}, {source:?})"),
+        Kind::Table(t) => {
+            let head: Vec<&str> = t.head.iter().map(Rich::text).collect();
+            let rows: Vec<Vec<&str>> = t
+                .rows
+                .iter()
+                .map(|r| r.iter().map(Rich::text).collect())
+                .collect();
+            format!("Table({:?}, {head:?}, {rows:?})", t.align)
+        }
+        Kind::Image {
+            url,
+            alt,
+            title,
+            link,
+        } => format!("Image({url:?}, {alt:?}, {title:?}, {link:?})"),
+        Kind::Rule => String::from("Rule"),
+        Kind::Opaque => String::from("Opaque"),
+    }
+}
+
 #[test]
 fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     // Locality alone could hide a wrong file; the written file must also
@@ -226,9 +322,6 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
         let base = doc(&src);
         for (name, edit) in edit_table() {
             for i in 0..base.nodes().len() {
-                if !base.nodes()[i].is_text() {
-                    continue;
-                }
                 let mut d = doc(&src);
                 let id = d.nodes()[i].id();
                 if !edit(&mut d, id) {
@@ -236,7 +329,12 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
                 }
                 let back = doc(&d.markdown());
                 let (m, f) = (shape(&d), shape(&back));
-                if m != f {
+                let summaries_eq = d.nodes().len() == back.nodes().len()
+                    && d.nodes()
+                        .iter()
+                        .zip(back.nodes())
+                        .all(|(a, b)| rich_node_summary(a) == rich_node_summary(b));
+                if m != f || !summaries_eq {
                     let diff =
                         m.0.iter()
                             .zip(&f.0)
