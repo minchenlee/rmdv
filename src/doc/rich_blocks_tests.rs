@@ -473,12 +473,41 @@ $$
 > $$
 > q
 > $$
+
+sep
+
+> | Q | R |
+> | - | - |
+> | 5 | 6 |
+
+sep
+
+- | A | B |
+  | - | - |
+  | 1 | 2 |
+
+sep
+
+- item
+
+  | C | D |
+  | :- | - |
+  | 3 | 4 |
 ";
+    let tables = doc(seed_doc)
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.kind(), Kind::Table(_)))
+        .count();
+    assert_eq!(
+        tables, 4,
+        "every seed table (top, quote, item first leaf, item later leaf) parses as a table"
+    );
     let mut rng = Rng(0x2026_1117_0409);
     let langs = ["", "rust", "python", "ts no_run", "c"];
     let snippets = ["foo", "bar | baz", "```", "~~~", "x_1", "中文"];
 
-    for _round in 0..25 {
+    for _round in 0..60 {
         let mut d = doc(seed_doc);
         for _step in 0..16 {
             let before_md = d.markdown();
@@ -522,7 +551,7 @@ $$
                     };
                     d.edit_block_text(id, at..at, extra).is_some()
                 }
-                Kind::Table(t) => match rng.next() % 5 {
+                Kind::Table(t) => match rng.next() % 6 {
                     0 => {
                         let r = rng.next() % t.row_count();
                         let c = rng.next() % t.cols();
@@ -536,6 +565,7 @@ $$
                     }
                     3 if t.cols() < 5 => d.insert_col(id, rng.next() % (t.cols() + 1)).is_some(),
                     4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
+                    5 if !t.rows.is_empty() => d.delete_row(id, 0).is_some(),
                     _ => false,
                 },
                 Kind::Image { .. } => {
