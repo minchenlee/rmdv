@@ -301,14 +301,23 @@ impl H {
     }
 
     fn pixels_with_cursor(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
+        self.pixels_at_size(SIZE, cursor)
+    }
+
+    fn pixels_at_size(&mut self, size: Size, cursor: mouse::Cursor) -> Vec<u8> {
         use iced::advanced::renderer::Headless;
         let cache = self.cache.take().unwrap_or_default();
         let mut msgs = Vec::new();
-        let mut ui = UserInterface::build(self.app.view(), SIZE, cache, &mut self.renderer);
+        let mut ui = UserInterface::build(self.app.view(), size, cache, &mut self.renderer);
+        let mut events = Vec::new();
+        if let mouse::Cursor::Available(position) = cursor {
+            events.push(Event::Mouse(mouse::Event::CursorMoved { position }));
+        }
+        events.push(Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        )));
         let _ = ui.update(
-            &[Event::Window(iced::window::Event::RedrawRequested(
-                std::time::Instant::now(),
-            ))],
+            &events,
             cursor,
             &mut self.renderer,
             &mut self.clip,
@@ -324,7 +333,7 @@ impl H {
         );
         self.cache = Some(ui.into_cache());
         self.renderer.screenshot(
-            Size::new(SIZE.width as u32, SIZE.height as u32),
+            Size::new(size.width as u32, size.height as u32),
             1.0,
             self.app.palette.bg,
         )
@@ -3260,9 +3269,13 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
     );
 }
 
-fn pixel_at(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let idx = ((y * SIZE.width as u32 + x) * 4) as usize;
+fn pixel_at_w(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
     [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+}
+
+fn pixel_at(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
+    pixel_at_w(rgba, SIZE.width as u32, x, y)
 }
 
 fn max_channel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
@@ -3404,16 +3417,12 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
                 .update(Message::RichSelectionToolbarShow(hh.app.rich_sel_bar_gen()));
         }
         let (sel_anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
-        let bar_left = sel_anchor.x.clamp(
-            8.0,
-            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
-        );
+        let bar_left = sel_anchor.x.max(8.0);
         let bar_top = (sel_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
         let (bar_gx, bar_gy) = find_glyph(
             &base_text_px,
             &base_clean_px,
-            (h.origin.x + bar_left + 28.0) as u32
-                ..(h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W - 8.0) as u32,
+            (h.origin.x + bar_left + 28.0) as u32..(h.origin.x + bar_left + 210.0) as u32,
             (h.origin.y + bar_top + 4.0) as u32
                 ..(h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H - 4.0) as u32,
         )
@@ -3438,28 +3447,18 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
         }
         let (drop_anchor, _, drop_open) = h.app.rich_selection_toolbar().expect("sel toolbar open");
         assert!(drop_open);
-        let drop_bar_left = drop_anchor.x.clamp(
-            8.0,
-            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
-        );
+        let drop_bar_left = drop_anchor.x.max(8.0);
         let drop_bar_above = drop_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
         let drop_bar_top = if drop_bar_above >= 8.0 {
             drop_bar_above
         } else {
             drop_anchor.y + drop_anchor.height + 6.0
         };
-        let drop_left = (drop_bar_left + crate::app::rich::SEL_TOOLBAR_W
-            - crate::app::rich::SEL_TURN_INTO_W)
-            .clamp(
-                8.0,
-                (SIZE.width - h.origin.x - crate::app::rich::SEL_TURN_INTO_W - 8.0).max(8.0),
-            );
         let drop_top = drop_bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
         let (drop_gx, drop_gy) = find_glyph(
             &base_text_px,
             &base_clean_px,
-            (h.origin.x + drop_left + 28.0) as u32
-                ..(h.origin.x + drop_left + crate::app::rich::SEL_TURN_INTO_W - 8.0) as u32,
+            (h.origin.x + drop_bar_left + 80.0) as u32..(h.origin.x + drop_bar_left + 210.0) as u32,
             (h.origin.y + drop_top + 4.0) as u32..(h.origin.y + drop_top + 180.0) as u32,
         )
         .expect("Turn into dropdown must overlap rendered M glyph");
@@ -3620,10 +3619,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             ],
         );
         let (anchor, _, _) = h.app.rich_selection_toolbar().expect("3: sel_bar open");
-        let bar_left = anchor.x.clamp(
-            8.0,
-            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
-        );
+        let bar_left = anchor.x.max(8.0);
         let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
         let bar_top = if above >= 8.0 {
             above
@@ -3638,12 +3634,23 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             ) + h.origin,
         );
         // Click `Turn into ▾` button on selection toolbar to open dropdown.
-        h.click(
-            Point::new(
-                bar_left + crate::app::rich::SEL_TOOLBAR_W - 52.0,
-                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
-            ) + h.origin,
-        );
+        let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
+        let pop_c = h.app.palette.popover();
+        let pop = [
+            (pop_c.r * 255.0).round() as u8,
+            (pop_c.g * 255.0).round() as u8,
+            (pop_c.b * 255.0).round() as u8,
+            255,
+        ];
+        let bar_px = h.pixels();
+        let bar_inner_right = (0..SIZE.width as u32)
+            .rev()
+            .find(|&x| max_channel_diff(pixel_at(&bar_px, x, bar_mid_y), pop) <= 1)
+            .expect("bar right interior");
+        h.click(Point::new(
+            bar_inner_right as f32 - 25.0,
+            h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+        ));
         assert!(
             h.app
                 .rich_selection_toolbar()
@@ -3941,10 +3948,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
         ],
     );
     let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
-    let bar_left = anchor.x.clamp(
-        8.0,
-        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
-    );
+    let bar_left = anchor.x.max(8.0);
     let bar_h = crate::app::rich::SEL_TOOLBAR_H;
     let above = anchor.y - bar_h - 6.0;
     let bar_top = if above >= 8.0 {
@@ -4182,69 +4186,168 @@ fn rich_cmd_shift_shortcuts_require_exact_shift_flag() {
 
 #[test]
 fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
-    let mut app = App::rich_for_test("Alpha\n\nsee docs here\n");
-    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
-    let mut h = H::with(app);
-    let k = row_with(&h.app, "see docs");
-    let r = h.row_rect(k);
-    let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
-    let p_end = Point::new(r.x + 75.0, r.y + r.height * 0.5);
-    h.send(
-        p_start,
-        vec![
-            Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        ],
-    );
-    h.send(
-        p_end,
-        vec![
-            Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-    );
-    let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
-    let _ = h.app.update(Message::RichSelectionOp(
+    let color_rgba = |c: iced::Color| {
+        [
+            (c.r * 255.0).round() as u8,
+            (c.g * 255.0).round() as u8,
+            (c.b * 255.0).round() as u8,
+            255,
+        ]
+    };
+    let check_bar = |h: &mut H, size: Size, bar_top: f32, label: &str| {
+        let w = size.width as u32;
+        let pop = color_rgba(h.app.palette.popover());
+        let acc = color_rgba(h.app.palette.accent);
+        let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
+        let drop_mid_y = (h.origin.y
+            + bar_top
+            + crate::app::rich::SEL_TOOLBAR_H
+            + 4.0
+            + crate::app::context_menu::MENU_PAD
+            + crate::app::context_menu::MENU_ITEM_H * 0.5) as u32;
+        let is_accent = |px: [u8; 4]| max_channel_diff(px, acc) <= 35;
+        let is_pop = |px: [u8; 4]| max_channel_diff(px, pop) <= 1;
+        let is_interior = |px: [u8; 4]| is_pop(px) || is_accent(px);
+
+        // First render once without hover to locate the card's interior band,
+        // then hover `"B"` so both `"B"` and `"Turn into ▾"` fill accent.
+        let base = h.pixels_at_size(size, mouse::Cursor::Unavailable);
+        let bar_hint_left = (0..w)
+            .find(|&x| is_interior(pixel_at_w(&base, w, x, bar_mid_y)))
+            .unwrap_or_else(|| panic!("{label}: bar left interior not found at y={bar_mid_y}"));
+        let bar_hint_right = (bar_hint_left..w)
+            .rev()
+            .find(|&x| is_interior(pixel_at_w(&base, w, x, bar_mid_y)))
+            .expect("bar right interior");
+
+        let b_pt = Point::new(
+            bar_hint_left as f32 + crate::app::context_menu::MENU_PAD + 4.0,
+            bar_mid_y as f32,
+        );
+        let hovered = h.pixels_at_size(size, mouse::Cursor::Available(b_pt));
+        let b_left = (bar_hint_left..=bar_hint_right)
+            .find(|&x| is_accent(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .unwrap_or_else(|| panic!("{label}: hovered B accent not found"));
+        let turn_right = (bar_hint_left..=bar_hint_right)
+            .rev()
+            .find(|&x| is_accent(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .unwrap_or_else(|| panic!("{label}: active Turn into accent not found"));
+        // Walk outward from each button across its contiguous `popover` padding strip
+        // (stopping right before the 1 px card border).
+        let left_pop_end = (0..b_left)
+            .rev()
+            .find(|&x| is_pop(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .expect("bar left popover strip");
+        let bar_inner_left = (0..=left_pop_end)
+            .rev()
+            .take_while(|&x| is_pop(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .last()
+            .expect("bar inner left");
+        let right_pop_start = (turn_right + 1..w)
+            .find(|&x| is_pop(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .expect("bar right popover strip");
+        let bar_inner_right = (right_pop_start..w)
+            .take_while(|&x| is_pop(pixel_at_w(&hovered, w, x, bar_mid_y)))
+            .last()
+            .expect("bar inner right");
+        let left_pad = b_left - bar_inner_left;
+        let right_pad = bar_inner_right - turn_right;
+        assert!(
+            (left_pad as i32 - right_pad as i32).abs() <= 1,
+            "{label}: selection toolbar padding must be symmetric (left_pad={left_pad}, right_pad={right_pad}, bar=[{bar_inner_left}..={bar_inner_right}], b_left={b_left}, turn_right={turn_right})"
+        );
+        assert!(
+            right_pad <= crate::app::context_menu::MENU_PAD as u32 + 1,
+            "{label}: right padding ({right_pad}) must not exceed MENU_PAD"
+        );
+
+        let drop_inner_right = (turn_right.saturating_sub(15)..w)
+            .take_while(|&x| is_pop(pixel_at_w(&hovered, w, x, drop_mid_y)))
+            .last()
+            .unwrap_or_else(|| panic!("{label}: drop right interior not found"));
+        assert!(
+            (bar_inner_right as i32 - drop_inner_right as i32).abs() <= 1,
+            "{label}: bar right ({bar_inner_right}) must align with Turn into dropdown right ({drop_inner_right})"
+        );
+        assert!(
+            bar_inner_right <= w - 8,
+            "{label}: bar right ({bar_inner_right}) must stay within 8 px of window edge ({w})"
+        );
+    };
+
+    for (name, preset) in [
+        ("light", crate::theme::ThemePreset::OneLight),
+        ("dark", crate::theme::ThemePreset::OneDark),
+    ] {
+        let mut app = App::rich_for_test("Alpha\n\n\n\nsee docs here\n");
+        app.theme_id = crate::theme::ThemeId::Preset(preset);
+        app.palette = crate::theme::palette_for(preset);
+        let mut h = H::with(app);
+        let k = row_with(&h.app, "see docs");
+        let r = h.row_rect(k);
+        let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
+        let p_end = Point::new(r.x + 75.0, r.y + r.height * 0.5);
+        h.send(
+            p_start,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_start }),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ],
+        );
+        h.send(
+            p_end,
+            vec![
+                Event::Mouse(mouse::Event::CursorMoved { position: p_end }),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+        );
+        let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+        let _ = h.app.update(Message::RichSelectionOp(
+            crate::app::message::RichSelectionOp::ToggleTurnInto,
+        ));
+        assert!(
+            h.app
+                .rich_selection_toolbar()
+                .is_some_and(|(_, _, open)| open),
+            "{name}: Turn into dropdown must open"
+        );
+        let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
+        let bar_top = if above >= 8.0 {
+            above
+        } else {
+            anchor.y + anchor.height + 6.0
+        };
+        check_bar(&mut h, SIZE, bar_top, name);
+
+        // Font zoom (⌘+) must keep toolbar symmetric and aligned.
+        let _ = h.app.update(Message::ReaderZoomBy(2.0));
+        select_in(&mut h, "see docs", 0, 5);
+        let _ = h
+            .app
+            .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
+        let _ = h.app.update(Message::RichSelectionOp(
+            crate::app::message::RichSelectionOp::ToggleTurnInto,
+        ));
+        let (zoom_anchor, _, _) = h.app.rich_selection_toolbar().expect("zoomed toolbar");
+        let zoom_top = (zoom_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+        check_bar(&mut h, SIZE, zoom_top, &format!("{name}-zoom"));
+    }
+
+    // Window right-edge clamping at narrow viewport width (420 px).
+    let mut narrow_app = App::rich_for_test("Alpha\n\nAlpha beta gamma delta epsilon target\n");
+    narrow_app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneDark);
+    narrow_app.palette = crate::theme::palette_for(crate::theme::ThemePreset::OneDark);
+    let mut nh = H::with(narrow_app);
+    select_in(&mut nh, "target", 31, 37);
+    let _ = nh
+        .app
+        .update(Message::RichSelectionToolbarShow(nh.app.rich_sel_bar_gen()));
+    let _ = nh.app.update(Message::RichSelectionOp(
         crate::app::message::RichSelectionOp::ToggleTurnInto,
     ));
-    assert!(
-        h.app
-            .rich_selection_toolbar()
-            .is_some_and(|(_, _, open)| open),
-        "Turn into dropdown must open"
-    );
-
-    let bar_left = anchor.x.clamp(
-        8.0,
-        (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
-    );
-    let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
-    let bar_top = if above >= 8.0 {
-        above
-    } else {
-        (anchor.y + anchor.height + 6.0).clamp(
-            8.0,
-            (SIZE.height - h.origin.y - crate::app::rich::SEL_TOOLBAR_H - 8.0).max(8.0),
-        )
-    };
-    let drop_top = bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
-    let right_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W - 1.0) as u32;
-    let outside_x = (h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W + 24.0) as u32;
-    let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
-    let drop_mid_y = (h.origin.y + drop_top + crate::app::context_menu::MENU_ITEM_H * 0.5) as u32;
-
-    let px = h.pixels();
-    let bar_right_px = pixel_at(&px, right_x, bar_mid_y);
-    let drop_right_px = pixel_at(&px, right_x, drop_mid_y);
-    let bg_px = pixel_at(&px, outside_x, bar_mid_y);
-    assert!(
-        max_channel_diff(bar_right_px, bg_px) >= 8,
-        "selection toolbar right border at SEL_TOOLBAR_W must be drawn (bar={bar_right_px:?}, bg={bg_px:?})"
-    );
-    assert!(
-        max_channel_diff(bar_right_px, drop_right_px) <= 4,
-        "selection toolbar right edge ({bar_right_px:?}) must align with Turn into dropdown ({drop_right_px:?})"
-    );
+    let (n_anchor, _, _) = nh.app.rich_selection_toolbar().expect("narrow toolbar");
+    let n_top = (n_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+    check_bar(&mut nh, Size::new(420.0, 800.0), n_top, "narrow-clamp");
 }
 
 #[test]
