@@ -3270,55 +3270,81 @@ fn max_channel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
 }
 
 #[test]
-fn rich_floating_menus_translucent_and_match_context_menu_style() {
-    // 1. Both light and dark themes render floating menus with translucent (~0.88)
-    //    backgrounds matching right-click context menu and accent highlight.
+fn rich_floating_menus_opaque_and_match_context_menu_style() {
+    // 1. Both light and dark themes render floating menus with solid opaque
+    //    popover backgrounds (underlying glyphs must not bleed through), while
+    //    keeping accent selection and consistent panel geometry across `/`,
+    //    context/block menu, selection toolbar, and Turn into dropdown.
+    let m_line = "MMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+    let text_doc = format!("anchor\n\n{m_line}\n\n{m_line}\n\n{m_line}\n\ntarget\n");
+    let clean_doc = "anchor\n\n.\n\n.\n\n.\n\ntarget\n";
+    let blank_key = |app: &App| {
+        let view = &rd(app).view;
+        (0..view.row_count())
+            .filter_map(|i| view.spec(i))
+            .find(|s| {
+                matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
+            })
+            .expect("blank row")
+            .key
+    };
+    let find_glyph = |base_text: &[u8],
+                      base_clean: &[u8],
+                      xs: std::ops::Range<u32>,
+                      ys: std::ops::Range<u32>| {
+        for y in ys {
+            for x in xs.clone() {
+                if max_channel_diff(pixel_at(base_text, x, y), pixel_at(base_clean, x, y)) >= 40 {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    };
+
     for (name, preset) in [
         ("light", crate::theme::ThemePreset::OneLight),
         ("dark", crate::theme::ThemePreset::OneDark),
     ] {
-        let mut app = App::rich_for_test("anchor\n\nMMMMMMMMMMMMMMMMMMMMMMMMMMMM\n");
-        app.theme_id = crate::theme::ThemeId::Preset(preset);
-        app.palette = crate::theme::palette_for(preset);
-        let mut h = H::with(app);
-
-        // Insert a real empty paragraph between `anchor` and `MMMM...` so `/` menu overlays `M` glyphs.
-        let k_anchor = row_with(&h.app, "anchor");
-        h.click_row(k_anchor, 200.0);
-        h.key(named(key::Named::Enter, key::Code::Enter));
-        let k_blank = {
-            let view = &rd(&h.app).view;
-            (0..view.row_count())
-                .filter_map(|i| view.spec(i))
-                .find(|s| {
-                    matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
-                })
-                .expect("blank row")
-                .key
+        let make = |src: &str| {
+            let mut app = App::rich_for_test(src);
+            app.theme_id = crate::theme::ThemeId::Preset(preset);
+            app.palette = crate::theme::palette_for(preset);
+            H::with(app)
         };
-        let k_m = row_with(&h.app, "MMMM");
+        let mut h = make(&text_doc);
+        let mut h_clean = make(clean_doc);
+
+        // Insert a real empty paragraph after `anchor` in both harnesses so layout matches.
+        for hh in [&mut h, &mut h_clean] {
+            let k_anchor = row_with(&hh.app, "anchor");
+            hh.click_row(k_anchor, 200.0);
+            hh.key(named(key::Named::Enter, key::Code::Enter));
+        }
+        let k_blank = blank_key(&h.app);
+        let k_blank_clean = blank_key(&h_clean.app);
+        let k_m1 = row_with(&h.app, "MMMM");
         let r_blank = h.row_rect(k_blank);
-        let r_m = h.row_rect(k_m);
+        let r_m1 = h.row_rect(k_m1);
+        let r_target = h.row_rect(row_with(&h.app, "target"));
+        assert_eq!(r_target, h_clean.row_rect(row_with(&h_clean.app, "target")));
 
-        // Baseline pixels before opening any menu: find a glyph pixel on the M row
-        // vs a clean background pixel right next to it (inside menu panel width).
-        let base_px = h.pixels();
-        let text_x = (r_m.x as u32 + 4..r_m.x as u32 + 120)
-            .find(|&x| {
-                max_channel_diff(
-                    pixel_at(&base_px, x, r_m.y as u32 + 10),
-                    pixel_at(&base_px, r_m.x as u32 + 10, r_m.y as u32 + 2),
-                ) >= 40
-            })
-            .expect("must find rendered glyph pixel on M row");
-        let clean_x = r_m.x as u32 + 200;
+        let base_text_px = h.pixels();
+        let base_clean_px = h_clean.pixels();
+        let (text_x, menu_y_over_m) = find_glyph(
+            &base_text_px,
+            &base_clean_px,
+            (r_m1.x as u32 + 100)..(r_m1.x as u32 + 200),
+            (r_m1.y as u32 + 2)..(r_m1.y as u32 + r_m1.height as u32 - 2),
+        )
+        .expect("must find M glyph pixel past `.` column");
 
-        // Open `/` menu on blank line above `M` row.
+        // `/` menu on blank line above `M` row.
         h.key(ch("/", key::Code::Slash));
+        h_clean.key(ch("/", key::Code::Slash));
         assert!(h.app.rich_slash_items().is_some());
-        let slash_px = h.shot(&format!("m3fix-{name}-slash-menu"));
+        let slash_px = h.shot(&format!("m3fix2-{name}-slash-menu"));
 
-        // Row 0 of `/` menu is selected -> must be tinted with `pal.accent`, not faint `hover()`.
         let acc = h.app.palette.accent;
         let expected_acc = [
             (acc.r * 255.0).round() as u8,
@@ -3326,10 +3352,9 @@ fn rich_floating_menus_translucent_and_match_context_menu_style() {
             (acc.b * 255.0).round() as u8,
             255,
         ];
-        // Sample inside row 0 middle (between left English label and right hint).
         let row0_sample = pixel_at(
             &slash_px,
-            r_m.x as u32 + 120,
+            r_m1.x as u32 + 120,
             (r_blank.y + r_blank.height + 16.0) as u32,
         );
         assert!(
@@ -3337,52 +3362,117 @@ fn rich_floating_menus_translucent_and_match_context_menu_style() {
             "{name} slash menu selected item must use accent highlight: got {row0_sample:?}, accent {expected_acc:?}"
         );
 
-        // Move selection to row 1 so row 0 (over `M` glyphs) shows translucent panel background.
+        // Move selection to row 1 so row 0 (over `M` glyphs) shows solid panel background.
         h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
-        let slash_moved_px = h.pixels();
-        let menu_y_over_m = (r_m.y + 10.0) as u32;
-        let over_glyph = pixel_at(&slash_moved_px, text_x, menu_y_over_m);
-        let over_clean = pixel_at(&slash_moved_px, clean_x, menu_y_over_m);
-        assert!(
-            max_channel_diff(over_glyph, over_clean) >= 3,
-            "{name} slash menu background must be translucent so underlying text bleeds slightly: over_glyph={over_glyph:?}, over_clean={over_clean:?}"
+        h_clean.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+        let slash_text_px = h.pixels();
+        let slash_clean_px = h_clean.pixels();
+        assert_eq!(
+            pixel_at(&slash_text_px, text_x, menu_y_over_m),
+            pixel_at(&slash_clean_px, text_x, menu_y_over_m),
+            "{name} slash menu must be opaque so underlying text does not bleed"
         );
 
-        // Context menu / block menu at blank line right-press over `M` row must also be translucent.
-        h.key(named(key::Named::Escape, key::Code::Escape));
-        let _ = h.app.update(Message::PointerRightPress(Point::new(
-            r_m.x - 10.0,
-            r_m.y - 25.0,
-        )));
-        h.click_row(k_blank, 2.0);
-        h.send(
-            Point::new(r_m.x - 10.0, r_m.y - 25.0),
-            vec![Event::Mouse(mouse::Event::ButtonPressed(
-                mouse::Button::Right,
-            ))],
+        // Right-click context menu over `M` row must also be opaque.
+        for (hh, k_b) in [(&mut h, k_blank), (&mut h_clean, k_blank_clean)] {
+            hh.key(named(key::Named::Escape, key::Code::Escape));
+            hh.click_row(k_b, 2.0);
+            hh.send(
+                Point::new(r_m1.x - 10.0, r_m1.y - 25.0),
+                vec![Event::Mouse(mouse::Event::ButtonPressed(
+                    mouse::Button::Right,
+                ))],
+            );
+            assert!(hh.app.context_menu.is_some());
+        }
+        let ctx_text_px = h.shot(&format!("m3fix2-{name}-context-menu"));
+        let ctx_clean_px = h_clean.pixels();
+        assert_eq!(
+            pixel_at(&ctx_text_px, text_x, menu_y_over_m),
+            pixel_at(&ctx_clean_px, text_x, menu_y_over_m),
+            "{name} context menu must be opaque so underlying text does not bleed"
         );
-        assert!(h.app.context_menu.is_some());
-        let ctx_px = h.shot(&format!("m3fix-{name}-context-menu"));
-        let ctx_over_glyph = pixel_at(&ctx_px, text_x, menu_y_over_m);
-        let ctx_over_clean = pixel_at(&ctx_px, clean_x, menu_y_over_m);
-        assert!(
-            max_channel_diff(ctx_over_glyph, ctx_over_clean) >= 3,
-            "{name} context menu must also be translucent: glyph={ctx_over_glyph:?}, clean={ctx_over_clean:?}"
-        );
-        let _ = h.app.update(Message::ContextMenuClose);
+        for hh in [&mut h, &mut h_clean] {
+            let _ = hh.app.update(Message::ContextMenuClose);
+        }
 
-        // Selection toolbar + Turn into dropdown and Cmd+K link editor screenshots & translucency.
-        select_in(&mut h, "MMMM", 0, 12);
-        let _ = h
-            .app
-            .update(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
-        let _ = h.app.update(Message::RichSelectionOp(
-            crate::app::message::RichSelectionOp::ToggleTurnInto,
-        ));
-        let _ = h.shot(&format!("m3fix-{name}-sel-toolbar-turn-into"));
+        // Selection toolbar anchored on `target` opens above `target`, covering the `M` rows.
+        for hh in [&mut h, &mut h_clean] {
+            select_in(hh, "target", 0, 6);
+            let _ = hh
+                .app
+                .update(Message::RichSelectionToolbarShow(hh.app.rich_sel_bar_gen()));
+        }
+        let (sel_anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
+        let bar_left = sel_anchor.x.clamp(
+            8.0,
+            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+        );
+        let bar_top = (sel_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+        let (bar_gx, bar_gy) = find_glyph(
+            &base_text_px,
+            &base_clean_px,
+            (h.origin.x + bar_left + 28.0) as u32
+                ..(h.origin.x + bar_left + crate::app::rich::SEL_TOOLBAR_W - 8.0) as u32,
+            (h.origin.y + bar_top + 4.0) as u32
+                ..(h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H - 4.0) as u32,
+        )
+        .expect("selection toolbar must overlap rendered M glyph");
+        let sel_text_px = h.pixels();
+        let sel_clean_px = h_clean.pixels();
+        assert_eq!(
+            pixel_at(&sel_text_px, bar_gx, bar_gy),
+            pixel_at(&sel_clean_px, bar_gx, bar_gy),
+            "{name} selection toolbar must be opaque so underlying text does not bleed"
+        );
+
+        // Turn into dropdown anchored from `anchor` extends downward over the `M` rows.
+        for hh in [&mut h, &mut h_clean] {
+            select_in(hh, "anchor", 0, 6);
+            let _ = hh
+                .app
+                .update(Message::RichSelectionToolbarShow(hh.app.rich_sel_bar_gen()));
+            let _ = hh.app.update(Message::RichSelectionOp(
+                crate::app::message::RichSelectionOp::ToggleTurnInto,
+            ));
+        }
+        let (drop_anchor, _, drop_open) = h.app.rich_selection_toolbar().expect("sel toolbar open");
+        assert!(drop_open);
+        let drop_bar_left = drop_anchor.x.clamp(
+            8.0,
+            (SIZE.width - h.origin.x - crate::app::rich::SEL_TOOLBAR_W - 8.0).max(8.0),
+        );
+        let drop_bar_above = drop_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
+        let drop_bar_top = if drop_bar_above >= 8.0 {
+            drop_bar_above
+        } else {
+            drop_anchor.y + drop_anchor.height + 6.0
+        };
+        let drop_left = (drop_bar_left + crate::app::rich::SEL_TOOLBAR_W
+            - crate::app::rich::SEL_TURN_INTO_W)
+            .clamp(
+                8.0,
+                (SIZE.width - h.origin.x - crate::app::rich::SEL_TURN_INTO_W - 8.0).max(8.0),
+            );
+        let drop_top = drop_bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
+        let (drop_gx, drop_gy) = find_glyph(
+            &base_text_px,
+            &base_clean_px,
+            (h.origin.x + drop_left + 28.0) as u32
+                ..(h.origin.x + drop_left + crate::app::rich::SEL_TURN_INTO_W - 8.0) as u32,
+            (h.origin.y + drop_top + 4.0) as u32..(h.origin.y + drop_top + 180.0) as u32,
+        )
+        .expect("Turn into dropdown must overlap rendered M glyph");
+        let turn_text_px = h.shot(&format!("m3fix2-{name}-sel-toolbar-turn-into"));
+        let turn_clean_px = h_clean.pixels();
+        assert_eq!(
+            pixel_at(&turn_text_px, drop_gx, drop_gy),
+            pixel_at(&turn_clean_px, drop_gx, drop_gy),
+            "{name} Turn into dropdown must be opaque so underlying text does not bleed"
+        );
 
         h.key(cmd("k", key::Code::KeyK));
-        let _ = h.shot(&format!("m3fix-{name}-link-field"));
+        let _ = h.shot(&format!("m3fix2-{name}-link-field"));
         assert!(h.app.rich_link_field().is_some());
     }
 }

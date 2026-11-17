@@ -19,7 +19,7 @@ pub(in crate::app) const MENU_ITEM_PADDING: Padding = Padding {
     left: 10.0,
 };
 
-/// Shared translucent container style for floating menus (context menu,
+/// Shared opaque container style for floating menus (context menu,
 /// block menu, `/` menu, selection toolbar, Turn into, and ⌘K link editor).
 pub(in crate::app) fn floating_menu_panel_style(pal: Palette) -> container::Style {
     container::Style {
