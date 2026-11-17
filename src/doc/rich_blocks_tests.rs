@@ -507,8 +507,18 @@ sep
     let langs = ["", "rust", "python", "ts no_run", "c"];
     let snippets = ["foo", "bar | baz", "```", "~~~", "x_1", "中文"];
 
+    // Structural ops (rows/cols) that changed each seed table, by table
+    // order, and successful delete_row(0) calls: the run must reach them.
+    let mut struct_ops = [0usize; 4];
+    let mut del_head = 0usize;
     for _round in 0..60 {
         let mut d = doc(seed_doc);
+        let table_ids: Vec<_> = d
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n.kind(), Kind::Table(_)))
+            .map(|n| n.id())
+            .collect();
         for _step in 0..16 {
             let before_md = d.markdown();
             let count = d.nodes().len();
@@ -551,23 +561,37 @@ sep
                     };
                     d.edit_block_text(id, at..at, extra).is_some()
                 }
-                Kind::Table(t) => match rng.next() % 6 {
-                    0 => {
-                        let r = rng.next() % t.row_count();
-                        let c = rng.next() % t.cols();
-                        let s = snippets[rng.next() % snippets.len()];
-                        d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
-                            .is_some()
+                Kind::Table(t) => {
+                    let op = rng.next() % 6;
+                    let ok = match op {
+                        0 => {
+                            let r = rng.next() % t.row_count();
+                            let c = rng.next() % t.cols();
+                            let s = snippets[rng.next() % snippets.len()];
+                            d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
+                                .is_some()
+                        }
+                        1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
+                        2 if t.rows.len() > 1 => {
+                            d.delete_row(id, 1 + (rng.next() % t.rows.len())).is_some()
+                        }
+                        3 if t.cols() < 5 => {
+                            d.insert_col(id, rng.next() % (t.cols() + 1)).is_some()
+                        }
+                        4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
+                        5 if !t.rows.is_empty() => d.delete_row(id, 0).is_some(),
+                        _ => false,
+                    };
+                    if ok && op > 0 {
+                        if let Some(k) = table_ids.iter().position(|x| *x == id) {
+                            struct_ops[k] += 1;
+                        }
+                        if op == 5 {
+                            del_head += 1;
+                        }
                     }
-                    1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
-                    2 if t.rows.len() > 1 => {
-                        d.delete_row(id, 1 + (rng.next() % t.rows.len())).is_some()
-                    }
-                    3 if t.cols() < 5 => d.insert_col(id, rng.next() % (t.cols() + 1)).is_some(),
-                    4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
-                    5 if !t.rows.is_empty() => d.delete_row(id, 0).is_some(),
-                    _ => false,
-                },
+                    ok
+                }
                 Kind::Image { .. } => {
                     let alts = ["alt2", "*a* `c`", "&copy; <b>", "_x_ [y]"];
                     let alt = alts[rng.next() % alts.len()];
@@ -587,6 +611,45 @@ sep
             assert!(d.redo().is_some());
             assert_eq!(d.markdown(), out);
         }
+    }
+    for (k, n) in struct_ops.iter().enumerate() {
+        assert!(
+            *n > 0,
+            "seed table {k} never got a row/col op: {struct_ops:?}"
+        );
+    }
+    assert!(del_head > 0, "delete_row(0) never succeeded");
+}
+
+#[test]
+fn rich_blocks_doc_table_in_container_keeps_other_lines_byte_for_byte() {
+    // The odd spacing in the first body row is what a rewrite would
+    // normalize: it must survive an edit of the second body row.
+    let cases = [
+        "> | Q | R |\n> |-|--|\n> |  5 |   6|\n> | 7 | 8 |\n",
+        "- | A | B |\n  |-|--|\n  |  1 |   2|\n  | 3 | 4 |\n",
+        "- item\n\n  | C | D |\n  |:-|--|\n  |  1 |   2|\n  | 3 | 4 |\n",
+    ];
+    for src in cases {
+        let mut d = doc(src);
+        assert_eq!(d.markdown(), src);
+        let i = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)));
+        let id = d.nodes()[i].id();
+        assert!(
+            d.edit_cell(id, CellPos { row: 2, col: 0 }, 0..0, "z")
+                .is_some(),
+            "{src:?}"
+        );
+        let out = d.markdown();
+        let (a, b): (Vec<&str>, Vec<&str>) = (src.lines().collect(), out.lines().collect());
+        assert_eq!(a.len(), b.len(), "{out:?}");
+        let changed: Vec<usize> = (0..a.len()).filter(|&k| a[k] != b[k]).collect();
+        assert_eq!(
+            changed,
+            vec![a.len() - 1],
+            "only the edited row changes: {out:?}"
+        );
+        assert!(b[a.len() - 1].contains("| z"), "{out:?}");
     }
 }
 
