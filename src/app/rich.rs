@@ -3112,7 +3112,6 @@ impl App {
 }
 
 /// Floating selection toolbar dimensions.
-pub(super) const SEL_TOOLBAR_W: f32 = 262.0;
 pub(super) const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
 pub(super) const SEL_TURN_INTO_W: f32 = 180.0;
 
@@ -3163,13 +3162,11 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         })
         .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         row = row.push(divider).push(turn_btn);
-        let bar = container(row)
-            .padding(context_menu::MENU_PAD)
-            .width(Length::Fixed(SEL_TOOLBAR_W))
-            .style(move |_| view::floating_menu_panel_style(pal));
-        let left = anchor
-            .x
-            .clamp(8.0, (window.width - SEL_TOOLBAR_W - 8.0).max(8.0));
+        let bar = iced::widget::opaque(
+            container(row)
+                .padding(context_menu::MENU_PAD)
+                .style(move |_| view::floating_menu_panel_style(pal)),
+        );
         let above = anchor.y - SEL_TOOLBAR_H - 6.0;
         let top = if above >= 8.0 {
             above
@@ -3177,7 +3174,6 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             (anchor.y + anchor.height + 6.0)
                 .clamp(8.0, (window.height - SEL_TOOLBAR_H - 8.0).max(8.0))
         };
-        let main_pin = iced::widget::pin(iced::widget::opaque(bar)).x(left).y(top);
         if turn_into_open {
             let mut drop_col = iced::widget::column![].width(Length::Fill);
             for &kind in &edit::BlockKind::CONVERTIBLE {
@@ -3195,31 +3191,217 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
                 drop_col = drop_col.push(item);
             }
-            let drop_card = container(drop_col)
-                .padding(context_menu::MENU_PAD)
-                .width(Length::Fixed(SEL_TURN_INTO_W))
-                .style(move |_| view::floating_menu_panel_style(pal));
+            let drop_card = iced::widget::opaque(
+                container(drop_col)
+                    .padding(context_menu::MENU_PAD)
+                    .width(Length::Fixed(SEL_TURN_INTO_W))
+                    .style(move |_| view::floating_menu_panel_style(pal)),
+            );
             let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32)
                 * context_menu::MENU_ITEM_H
                 + 2.0 * context_menu::MENU_PAD;
-            let drop_x = (left + SEL_TOOLBAR_W - SEL_TURN_INTO_W)
-                .clamp(8.0, (window.width - SEL_TURN_INTO_W - 8.0).max(8.0));
             let drop_below = top + SEL_TOOLBAR_H + 4.0;
-            let drop_y =
-                if drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0 {
-                    top - drop_est_h - 4.0
-                } else {
-                    drop_below.clamp(8.0, (window.height - drop_est_h - 8.0).max(8.0))
-                };
-            let drop_pin = iced::widget::pin(iced::widget::opaque(drop_card))
-                .x(drop_x)
-                .y(drop_y);
-            iced::widget::stack![main_pin, drop_pin].into()
+            let flip_above =
+                drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0;
+            let (stacked, pin_y) = if flip_above {
+                (
+                    iced::widget::column![drop_card, bar],
+                    top - drop_est_h - 4.0,
+                )
+            } else {
+                (iced::widget::column![bar, drop_card], top)
+            };
+            clamped_pin(
+                stacked.spacing(4).align_x(iced::Alignment::End),
+                anchor.x,
+                pin_y,
+                8.0,
+            )
         } else {
-            main_pin.into()
+            clamped_pin(bar, anchor.x, top, 8.0)
         }
     })
     .into()
+}
+
+/// Positions `content` at `(anchor_x, y)` clamped inside `[margin, max - size - margin]`
+/// using the child's actual laid-out dimensions rather than a hardcoded width.
+fn clamped_pin<'a>(
+    content: impl Into<Element<'a, Message>>,
+    anchor_x: f32,
+    y: f32,
+    margin: f32,
+) -> Element<'a, Message> {
+    use iced::advanced::{
+        layout, mouse, overlay, renderer, widget, Clipboard, Layout, Shell, Widget,
+    };
+    use iced::{Event, Point, Rectangle, Size, Vector};
+
+    struct ClampedPin<'a, Message> {
+        content: Element<'a, Message>,
+        anchor_x: f32,
+        y: f32,
+        margin: f32,
+    }
+
+    impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ClampedPin<'_, Message> {
+        fn tag(&self) -> widget::tree::Tag {
+            self.content.as_widget().tag()
+        }
+
+        fn state(&self) -> widget::tree::State {
+            self.content.as_widget().state()
+        }
+
+        fn children(&self) -> Vec<widget::Tree> {
+            self.content.as_widget().children()
+        }
+
+        fn diff(&self, tree: &mut widget::Tree) {
+            self.content.as_widget().diff(tree);
+        }
+
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fill, Length::Fill)
+        }
+
+        fn layout(
+            &mut self,
+            tree: &mut widget::Tree,
+            renderer: &iced::Renderer,
+            limits: &layout::Limits,
+        ) -> layout::Node {
+            let max = limits.max();
+            let avail = Size::new((max.width - 2.0 * self.margin).max(0.0), max.height);
+            let child = self.content.as_widget_mut().layout(
+                tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, avail),
+            );
+            let size = child.size();
+            let x = self
+                .anchor_x
+                .clamp(
+                    self.margin,
+                    (max.width - size.width - self.margin)
+                        .floor()
+                        .max(self.margin),
+                )
+                .round();
+            let y = self
+                .y
+                .clamp(
+                    self.margin,
+                    (max.height - size.height - self.margin)
+                        .floor()
+                        .max(self.margin),
+                )
+                .round();
+            layout::Node::with_children(max, vec![child.move_to(Point::new(x, y))])
+        }
+
+        fn operate(
+            &mut self,
+            tree: &mut widget::Tree,
+            layout: Layout<'_>,
+            renderer: &iced::Renderer,
+            operation: &mut dyn widget::Operation,
+        ) {
+            self.content.as_widget_mut().operate(
+                tree,
+                layout.children().next().unwrap(),
+                renderer,
+                operation,
+            );
+        }
+
+        fn update(
+            &mut self,
+            tree: &mut widget::Tree,
+            event: &Event,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            renderer: &iced::Renderer,
+            clipboard: &mut dyn Clipboard,
+            shell: &mut Shell<'_, Message>,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget_mut().update(
+                tree,
+                event,
+                layout.children().next().unwrap(),
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+
+        fn mouse_interaction(
+            &self,
+            tree: &widget::Tree,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+            renderer: &iced::Renderer,
+        ) -> mouse::Interaction {
+            self.content.as_widget().mouse_interaction(
+                tree,
+                layout.children().next().unwrap(),
+                cursor,
+                viewport,
+                renderer,
+            )
+        }
+
+        fn draw(
+            &self,
+            tree: &widget::Tree,
+            renderer: &mut iced::Renderer,
+            theme: &iced::Theme,
+            style: &renderer::Style,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            if let Some(clipped) = layout.bounds().intersection(viewport) {
+                self.content.as_widget().draw(
+                    tree,
+                    renderer,
+                    theme,
+                    style,
+                    layout.children().next().unwrap(),
+                    cursor,
+                    &clipped,
+                );
+            }
+        }
+
+        fn overlay<'b>(
+            &'b mut self,
+            tree: &'b mut widget::Tree,
+            layout: Layout<'b>,
+            renderer: &iced::Renderer,
+            viewport: &Rectangle,
+            translation: Vector,
+        ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+            self.content.as_widget_mut().overlay(
+                tree,
+                layout.children().next().unwrap(),
+                renderer,
+                viewport,
+                translation,
+            )
+        }
+    }
+
+    Element::new(ClampedPin {
+        content: content.into(),
+        anchor_x,
+        y,
+        margin,
+    })
 }
 
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
