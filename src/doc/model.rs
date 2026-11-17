@@ -244,6 +244,11 @@ pub struct Syntax {
     pub indented: bool,
     /// Parsed as a zero-line empty fenced code block (` ```\n``` `).
     pub code_empty_fence: bool,
+    /// Recorded original info string for a `Kind::Diagram` fenced block (for example
+    /// `"graphviz"` vs `"dot"`).
+    pub diagram_info: String,
+    /// Original marker line for a `Kind::Rule` (`"***"`, `"___"`, `"---"`).
+    pub rule_marker: String,
     /// Recorded table source lines and per-row dirty state.
     pub table: Option<TableSyntax>,
     /// Line ends are `\r\n`.

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use super::{Around, BlockChange, InputRule, ItemPlace};
-use crate::doc::model::{Container, Kind, Node, NodeId, Prefix, Role, Syntax};
+use crate::doc::model::{
+    Alignment, Container, DiagramKind, Kind, Node, NodeId, Prefix, Role, Syntax, Table,
+};
 use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
 pub(super) const INPUT_RULES: &[InputRule] = &[
@@ -533,27 +535,41 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
     if lead < item_cols {
         return;
     }
+    if matches!(node.kind, Kind::Code { .. }) {
+        node.syntax.indented = false;
+        if node.syntax.fence.is_empty() {
+            node.syntax.fence = minimal_backtick_fence(&code_lines);
+        }
+    }
     node.raw = format_fenced_code(
         &code_lines,
         &node.path,
         &node.syntax.levels,
         node.syntax.crlf,
-        !node.raw.ends_with('\n'),
+        !node.raw.ends_with('\n') && !node.raw.is_empty(),
     );
+}
+
+fn fence_run_with(text: &str, fence_ch: char) -> usize {
+    let mut max_run = 2usize;
+    for l in text.lines() {
+        let mut run = 0usize;
+        for c in l.chars() {
+            if c == fence_ch {
+                run += 1;
+                max_run = max_run.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    max_run
 }
 
 fn minimal_backtick_fence(lines: &[String]) -> String {
     let mut max_ticks = 2usize;
     for l in lines {
-        let mut run = 0usize;
-        for c in l.chars() {
-            if c == '`' {
-                run += 1;
-                max_ticks = max_ticks.max(run);
-            } else {
-                run = 0;
-            }
-        }
+        max_ticks = max_ticks.max(fence_run_with(l, '`'));
     }
     "`".repeat(max_ticks + 1)
 }
@@ -592,13 +608,49 @@ fn stripped_opaque_lines(node: &Node) -> Vec<String> {
 }
 
 pub(super) fn opaque_plain(node: &Node) -> String {
-    if let Some(lines) = code_lines(node) {
-        return lines.join("\n");
+    match &node.kind {
+        Kind::Text { rich, .. } => rich.text().to_string(),
+        Kind::Code { text, .. } => text.clone(),
+        Kind::Diagram { source, .. } => source.clone(),
+        Kind::Image { alt, url, .. } => {
+            if !alt.is_empty() {
+                alt.clone()
+            } else {
+                url.clone()
+            }
+        }
+        Kind::Table(table) => {
+            let join_row = |cells: &[Rich]| {
+                cells
+                    .iter()
+                    .map(|c| c.text())
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            };
+            let mut rows = Vec::with_capacity(1 + table.rows.len());
+            rows.push(join_row(&table.head));
+            for r in &table.rows {
+                rows.push(join_row(r));
+            }
+            rows.join("\n")
+        }
+        Kind::Rule => String::from("---"),
+        Kind::Opaque => {
+            if let Some(lines) = code_lines(node) {
+                return lines.join("\n");
+            }
+            stripped_opaque_lines(node).join("\n")
+        }
     }
-    stripped_opaque_lines(node).join("\n")
 }
 
 pub(super) fn code_lines(node: &Node) -> Option<Vec<String>> {
+    if let Kind::Code { text, .. } = &node.kind {
+        if text.is_empty() && node.syntax.code_empty_fence {
+            return Some(Vec::new());
+        }
+        return Some(text.split('\n').map(ToString::to_string).collect());
+    }
     if node.is_text() || node.raw.is_empty() {
         return None;
     }
@@ -663,15 +715,22 @@ pub(super) fn make_code(
     crlf: bool,
     no_eol: bool,
 ) -> Node {
+    let fence = minimal_backtick_fence(lines);
+    let text = lines.join("\n");
     let raw = format_fenced_code(lines, &[], &[], crlf, no_eol);
     Node {
         id,
         path,
-        kind: Kind::Opaque,
+        kind: Kind::Code {
+            lang: String::new(),
+            text,
+        },
         raw,
         gap: String::new(),
         dirty: true,
         syntax: Syntax {
+            fence,
+            code_empty_fence: lines.is_empty(),
             crlf,
             no_eol,
             ..Syntax::default()
@@ -690,7 +749,7 @@ pub(super) fn make_rule(id: NodeId, path: Vec<Container>, crlf: bool, no_eol: bo
     Node {
         id,
         path,
-        kind: Kind::Opaque,
+        kind: Kind::Rule,
         raw: format!("---{eol}"),
         gap: String::new(),
         dirty: true,
@@ -702,7 +761,7 @@ pub(super) fn make_rule(id: NodeId, path: Vec<Container>, crlf: bool, no_eol: bo
     }
 }
 
-fn strip_old_prefixes<'a>(
+pub(super) fn strip_old_prefixes<'a>(
     body: &'a str,
     old: &[Prefix],
     first_line: bool,
@@ -1079,16 +1138,21 @@ fn reads_back(node: &Node, written: &str) -> bool {
 }
 
 fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
+    let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let (role, rich) = match &node.kind {
         Kind::Text { role, rich } => (*role, rich),
-        Kind::Code { .. }
-        | Kind::Table(_)
-        | Kind::Image { .. }
-        | Kind::Diagram { .. }
-        | Kind::Rule
-        | Kind::Opaque => return node.raw.clone(),
+        Kind::Code { lang, text } => return write_code_block(node, lang, text, eol),
+        Kind::Diagram { kind, source } => return write_diagram_block(node, *kind, source, eol),
+        Kind::Table(table) => return write_table_block(node, table, eol, refs, skipped),
+        Kind::Image {
+            url,
+            alt,
+            title,
+            link,
+        } => return write_image_block(node, url, alt, title, link.as_deref(), eol),
+        Kind::Rule => return write_rule_block(node, eol),
+        Kind::Opaque => return node.raw.clone(),
     };
-    let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let item = node.is_item();
     let (mut first, cont) = prefixes_to(node, node.path.len());
     // An empty task item cannot be written: `- [ ]` alone reads as the
@@ -1166,6 +1230,248 @@ enum Context {
     Block,
     /// ATX heading: one line, a trailing `#` run must not close it.
     Atx,
+    /// Table cell: single-line, `|` inside inline code is escaped as `\|`.
+    TableCell,
+}
+
+fn write_prefixed_lines(node: &Node, lines: &[String], eol: &str) -> String {
+    if !node.path.is_empty()
+        && node.syntax.levels.len() == node.path.len()
+        && node
+            .path
+            .iter()
+            .zip(&node.syntax.levels)
+            .all(|(c, p)| c.key() == p.key)
+    {
+        let mut eols = vec![eol; lines.len()];
+        if node.syntax.no_eol {
+            if let Some(last) = eols.last_mut() {
+                *last = "";
+            }
+        }
+        return format_opaque_lines(lines, &eols, &node.path, &node.syntax.levels);
+    }
+    let (first, cont) = prefixes_to(node, node.path.len());
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let pref = if idx == 0 { &first } else { &cont };
+        if line.is_empty() && idx > 0 {
+            out.push_str(pref.trim_end_matches([' ', '\t']));
+        } else {
+            out.push_str(pref);
+            out.push_str(line);
+        }
+        if idx + 1 < lines.len() || !node.syntax.no_eol {
+            out.push_str(eol);
+        }
+    }
+    out
+}
+
+fn write_fenced_lines(
+    node: &Node,
+    info: &str,
+    body: &str,
+    empty_zero_lines: bool,
+    eol: &str,
+) -> String {
+    let mut fence_ch = node
+        .syntax
+        .fence
+        .chars()
+        .next()
+        .filter(|&c| c == '`' || c == '~')
+        .unwrap_or('`');
+    if fence_ch == '`' && info.contains('`') {
+        fence_ch = '~';
+    }
+    let min_len = node.syntax.fence.len().max(3);
+    let needed = fence_run_with(body, fence_ch) + 1;
+    let fence = fence_ch.to_string().repeat(min_len.max(needed));
+    let indent = if node.syntax.fence_indent.len() <= 3
+        && node.syntax.fence_indent.bytes().all(|b| b == b' ')
+    {
+        node.syntax.fence_indent.as_str()
+    } else {
+        ""
+    };
+    let ws = if info.is_empty() {
+        ""
+    } else if !node.syntax.fence_ws.is_empty()
+        && node.syntax.fence_ws.chars().all(|c| c == ' ' || c == '\t')
+    {
+        node.syntax.fence_ws.as_str()
+    } else {
+        ""
+    };
+    let mut lines = Vec::new();
+    lines.push(format!("{indent}{fence}{ws}{info}"));
+    if !(body.is_empty() && empty_zero_lines) {
+        for l in body.split('\n') {
+            lines.push(format!("{indent}{l}"));
+        }
+    }
+    lines.push(format!("{indent}{fence}"));
+    write_prefixed_lines(node, &lines, eol)
+}
+
+fn write_code_block(node: &Node, lang: &str, text: &str, eol: &str) -> String {
+    if node.syntax.indented && lang.is_empty() && text.lines().any(|l| !l.trim().is_empty()) {
+        let lines: Vec<String> = text
+            .split('\n')
+            .map(|l| {
+                if l.is_empty() {
+                    String::new()
+                } else {
+                    format!("    {l}")
+                }
+            })
+            .collect();
+        return write_prefixed_lines(node, &lines, eol);
+    }
+    write_fenced_lines(node, lang, text, node.syntax.code_empty_fence, eol)
+}
+
+fn write_diagram_block(node: &Node, kind: DiagramKind, source: &str, eol: &str) -> String {
+    if kind == DiagramKind::Math {
+        if !source.is_empty() && !source.contains('\n') {
+            let lines = [format!("$${source}$$")];
+            return write_prefixed_lines(node, &lines, eol);
+        }
+        let body = source
+            .strip_prefix('\n')
+            .unwrap_or(source)
+            .strip_suffix('\n')
+            .unwrap_or(source);
+        let mut lines = Vec::new();
+        lines.push(String::from("$$"));
+        for l in body.split('\n') {
+            lines.push(l.to_string());
+        }
+        lines.push(String::from("$$"));
+        return write_prefixed_lines(node, &lines, eol);
+    }
+    let info = if !node.syntax.diagram_info.is_empty() {
+        node.syntax.diagram_info.as_str()
+    } else {
+        match kind {
+            DiagramKind::Mermaid => "mermaid",
+            DiagramKind::Dot => "dot",
+            DiagramKind::Math => "math",
+        }
+    };
+    write_fenced_lines(node, info, source, node.syntax.code_empty_fence, eol)
+}
+
+fn write_image_block(
+    node: &Node,
+    url: &str,
+    alt: &str,
+    title: &str,
+    link: Option<&str>,
+    eol: &str,
+) -> String {
+    let mut img = String::from("![");
+    for c in alt.chars() {
+        if matches!(c, '\\' | '[' | ']') {
+            img.push('\\');
+        }
+        img.push(c);
+    }
+    img.push_str("](");
+    write_url(url, &mut img);
+    if !title.is_empty() {
+        img.push_str(" \"");
+        for c in title.chars() {
+            if matches!(c, '\\' | '"') {
+                img.push('\\');
+            }
+            img.push(c);
+        }
+        img.push('"');
+    }
+    img.push(')');
+    let line = match link {
+        Some(href) => {
+            let mut out = format!("[{img}](");
+            write_url(href, &mut out);
+            out.push(')');
+            out
+        }
+        None => img,
+    };
+    write_prefixed_lines(node, &[line], eol)
+}
+
+fn write_rule_block(node: &Node, eol: &str) -> String {
+    let marker = if !node.syntax.rule_marker.is_empty() {
+        node.syntax.rule_marker.as_str()
+    } else {
+        "---"
+    };
+    let indent = if node.syntax.fence_indent.len() <= 3
+        && node.syntax.fence_indent.bytes().all(|b| b == b' ')
+    {
+        node.syntax.fence_indent.as_str()
+    } else {
+        ""
+    };
+    write_prefixed_lines(node, &[format!("{indent}{marker}")], eol)
+}
+
+fn format_table_row(cells: &[Rich], refs: bool, skipped: &mut bool) -> String {
+    let mut out = String::from("|");
+    for cell in cells {
+        out.push(' ');
+        out.push_str(&inline(cell, None, Context::TableCell, refs, skipped));
+        out.push_str(" |");
+    }
+    out
+}
+
+fn format_table_delim(align: &[Alignment]) -> String {
+    let mut out = String::from("|");
+    for a in align {
+        let cell = match a {
+            Alignment::None => "---",
+            Alignment::Left => ":---",
+            Alignment::Center => ":---:",
+            Alignment::Right => "---:",
+        };
+        out.push(' ');
+        out.push_str(cell);
+        out.push_str(" |");
+    }
+    out
+}
+
+fn write_table_block(
+    node: &Node,
+    table: &Table,
+    eol: &str,
+    refs: bool,
+    skipped: &mut bool,
+) -> String {
+    let ts = node.syntax.table.as_ref();
+    let mut lines = Vec::with_capacity(2 + table.rows.len());
+    let head_line = match ts.filter(|t| !t.head_dirty) {
+        Some(t) => t.head_line.clone(),
+        None => format_table_row(&table.head, refs, skipped),
+    };
+    let delim_line = match ts.filter(|t| !t.delim_dirty) {
+        Some(t) => t.delim_line.clone(),
+        None => format_table_delim(&table.align),
+    };
+    lines.push(head_line);
+    lines.push(delim_line);
+    for (idx, row) in table.rows.iter().enumerate() {
+        let line = match ts.and_then(|t| t.body_lines.get(idx)).filter(|(_, d)| !*d) {
+            Some((raw, _)) => raw.clone(),
+            None => format_table_row(row, refs, skipped),
+        };
+        lines.push(line);
+    }
+    write_prefixed_lines(node, &lines, eol)
 }
 
 #[derive(PartialEq, Clone)]
@@ -1491,6 +1797,7 @@ fn inline(
                 range.start,
                 breaks,
                 line_break,
+                ctx == Context::TableCell,
                 &mut out,
             );
             line_start = false;
@@ -1620,7 +1927,14 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
     }
 }
 
-fn write_code(s: &str, base: usize, breaks: &[usize], line_break: Option<&str>, out: &mut String) {
+fn write_code(
+    s: &str,
+    base: usize,
+    breaks: &[usize],
+    line_break: Option<&str>,
+    escape_pipe: bool,
+    out: &mut String,
+) {
     let mut longest = 0;
     let mut run = 0;
     for c in s.chars() {
@@ -1642,6 +1956,7 @@ fn write_code(s: &str, base: usize, breaks: &[usize], line_break: Option<&str>, 
     for (i, c) in s.char_indices() {
         match line_break {
             Some(lb) if breaks.contains(&(base + i)) => out.push_str(lb),
+            _ if escape_pipe && c == '|' => out.push_str("\\|"),
             _ => out.push(c),
         }
     }

@@ -12,7 +12,10 @@ use std::sync::Arc;
 use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::Parsed;
-use crate::doc::model::{Container, Ids, Kind, Node, Prefix, Role, Syntax, TaskBox};
+use crate::doc::model::{
+    Alignment, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table, TableSyntax,
+    TaskBox,
+};
 use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
 
 /// The reader's options without smart punctuation, which would change the
@@ -563,6 +566,13 @@ impl Walk<'_, '_> {
             prefix_end = r.start;
             events = rest;
         }
+        if self.task.is_none() {
+            if let Some((kind, syntax)) = self.try_special_inline(&range, events) {
+                let at = range.start;
+                self.push(range, at, kind, syntax);
+                return;
+            }
+        }
         match inline(self.src, events) {
             Some(rich) => self.push(
                 range,
@@ -578,6 +588,297 @@ impl Walk<'_, '_> {
             ),
             None => self.opaque(range),
         }
+    }
+
+    fn try_special_inline(
+        &self,
+        range: &Range<usize>,
+        events: &[Ev<'_>],
+    ) -> Option<(Kind, Syntax)> {
+        let is_ws = |ev: &Md<'_>| match ev {
+            Md::Text(t) => t.trim().is_empty(),
+            Md::SoftBreak => true,
+            _ => false,
+        };
+        let first = events.iter().position(|(e, _)| !is_ws(e))?;
+        let last = events.iter().rposition(|(e, _)| !is_ws(e))?;
+        let trimmed = &events[first..=last];
+
+        if let [(Md::DisplayMath(source), _)] = trimmed {
+            let raw = self.src[range.clone()].trim();
+            if raw.starts_with("$$") && raw.ends_with("$$") && raw.len() >= 4 {
+                return Some((
+                    Kind::Diagram {
+                        kind: DiagramKind::Math,
+                        source: source.to_string(),
+                    },
+                    Syntax::default(),
+                ));
+            }
+            return None;
+        }
+
+        let (link, img_slice) = match trimmed {
+            [(
+                Md::Start(Tag::Link {
+                    link_type: LinkType::Inline,
+                    dest_url,
+                    title,
+                    ..
+                }),
+                _,
+            ), inner @ .., (Md::End(TagEnd::Link), _)]
+                if title.is_empty() =>
+            {
+                (Some(dest_url.to_string()), inner)
+            }
+            other => (None, other),
+        };
+
+        let [(
+            Md::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                title,
+                ..
+            }),
+            _,
+        ), alt_events @ .., (Md::End(TagEnd::Image), _)] = img_slice
+        else {
+            return None;
+        };
+
+        let mut alt = String::new();
+        for (ev, _) in alt_events {
+            match ev {
+                Md::Text(t) if !t.contains(['\n', '\r']) => alt.push_str(t),
+                _ => return None,
+            }
+        }
+        Some((
+            Kind::Image {
+                url: dest_url.to_string(),
+                alt,
+                title: title.to_string(),
+                link,
+            },
+            Syntax::default(),
+        ))
+    }
+
+    fn code_block(
+        &mut self,
+        range: Range<usize>,
+        cb_kind: &pulldown_cmark::CodeBlockKind<'_>,
+        inner: &[Ev<'_>],
+    ) {
+        let mut body = String::new();
+        for (ev, _) in inner {
+            match ev {
+                Md::Text(t) => body.push_str(t),
+                _ => {
+                    self.opaque(range);
+                    return;
+                }
+            }
+        }
+        let text = body.strip_suffix('\n').unwrap_or(&body).to_string();
+        match cb_kind {
+            pulldown_cmark::CodeBlockKind::Indented => {
+                let at = self.indented_code_prefix_end(&range);
+                self.push(
+                    range,
+                    at,
+                    Kind::Code {
+                        lang: String::new(),
+                        text,
+                    },
+                    Syntax {
+                        indented: true,
+                        ..Syntax::default()
+                    },
+                );
+            }
+            pulldown_cmark::CodeBlockKind::Fenced(info) => {
+                let first_line = eol_trimmed(self.src[range.clone()].lines().next().unwrap_or(""));
+                let indent_len = first_line.len() - first_line.trim_start_matches(' ').len();
+                let after = &first_line[indent_len..];
+                let Some(fence_ch) = after.chars().next().filter(|&c| c == '`' || c == '~') else {
+                    self.opaque(range);
+                    return;
+                };
+                let run = after.bytes().take_while(|&b| b == fence_ch as u8).count();
+                if indent_len > 3 || run < 3 {
+                    self.opaque(range);
+                    return;
+                }
+                let after_fence = &after[run..];
+                let ws_len = after_fence.len() - after_fence.trim_start_matches([' ', '\t']).len();
+                let fence_indent = first_line[..indent_len].to_string();
+                let fence = after[..run].to_string();
+                let fence_ws = after_fence[..ws_len].to_string();
+                let code_empty_fence = inner.is_empty();
+                let info_str = info.as_ref();
+                let (kind, diagram_info) = match info_str {
+                    "mermaid" => (
+                        Kind::Diagram {
+                            kind: DiagramKind::Mermaid,
+                            source: text,
+                        },
+                        String::from("mermaid"),
+                    ),
+                    "dot" | "graphviz" => (
+                        Kind::Diagram {
+                            kind: DiagramKind::Dot,
+                            source: text,
+                        },
+                        info_str.to_string(),
+                    ),
+                    _ => (
+                        Kind::Code {
+                            lang: info_str.to_string(),
+                            text,
+                        },
+                        String::new(),
+                    ),
+                };
+                let at = range.start;
+                self.push(
+                    range,
+                    at,
+                    kind,
+                    Syntax {
+                        fence,
+                        fence_indent,
+                        fence_ws,
+                        code_empty_fence,
+                        diagram_info,
+                        ..Syntax::default()
+                    },
+                );
+            }
+        }
+    }
+
+    fn table_block(
+        &mut self,
+        range: Range<usize>,
+        aligns: &[pulldown_cmark::Alignment],
+        inner: &[Ev<'_>],
+    ) {
+        let Some((head, rows)) = self.parse_table_rows(inner) else {
+            self.opaque(range);
+            return;
+        };
+        if head.is_empty() || rows.iter().any(|r| r.len() != head.len()) {
+            self.opaque(range);
+            return;
+        }
+        let align = aligns
+            .iter()
+            .map(|a| match a {
+                pulldown_cmark::Alignment::None => Alignment::None,
+                pulldown_cmark::Alignment::Left => Alignment::Left,
+                pulldown_cmark::Alignment::Center => Alignment::Center,
+                pulldown_cmark::Alignment::Right => Alignment::Right,
+            })
+            .collect::<Vec<_>>();
+        let align = if align.len() == head.len() {
+            align
+        } else {
+            vec![Alignment::None; head.len()]
+        };
+
+        let at = range.start;
+        let line_start = self.line_start(range.start);
+        let levels = self.levels(line_start, at);
+        let stripped: Vec<String> = eol_trimmed(&self.src[line_start..range.end])
+            .lines()
+            .enumerate()
+            .map(|(idx, line)| {
+                let body = line.strip_suffix('\r').unwrap_or(line);
+                super::markdown_write::strip_old_prefixes(body, &levels, idx == 0).into_owned()
+            })
+            .collect();
+        if stripped.len() != 2 + rows.len() {
+            // Re-using Opaque still needs clean levels without duplicating work.
+            self.seeds.push(Seed {
+                range: line_start..range.end,
+                path: self.path(),
+                kind: Kind::Opaque,
+                syntax: Syntax {
+                    levels,
+                    ..Syntax::default()
+                },
+            });
+            return;
+        }
+        let table_syntax = TableSyntax {
+            head_line: stripped[0].clone(),
+            head_dirty: false,
+            delim_line: stripped[1].clone(),
+            delim_dirty: false,
+            body_lines: stripped[2..].iter().map(|l| (l.clone(), false)).collect(),
+        };
+        let mut syntax = Syntax {
+            levels,
+            table: Some(table_syntax),
+            ..Syntax::default()
+        };
+        if let (Some(Container::Item { .. }), Some(last)) =
+            (self.stack.last().map(|o| &o.c), syntax.levels.last())
+        {
+            syntax.opener = last.first.clone();
+            syntax.indent = last.cont.clone();
+        }
+        if self.stack.is_empty() {
+            syntax.levels.clear();
+        }
+        self.seeds.push(Seed {
+            range: line_start..range.end,
+            path: self.path(),
+            kind: Kind::Table(Table { align, head, rows }),
+            syntax,
+        });
+    }
+
+    fn parse_table_rows(&self, inner: &[Ev<'_>]) -> Option<(Vec<Rich>, Vec<Vec<Rich>>)> {
+        let mut head: Option<Vec<Rich>> = None;
+        let mut rows: Vec<Vec<Rich>> = Vec::new();
+        let mut k = 0;
+        while k < inner.len() {
+            let (ev, _) = &inner[k];
+            match ev {
+                Md::Start(Tag::TableHead) => {
+                    let close = k + matching_end(&inner[k..], 0);
+                    let cells = self.parse_table_cells(&inner[k + 1..close])?;
+                    head = Some(cells);
+                    k = close + 1;
+                }
+                Md::Start(Tag::TableRow) => {
+                    let close = k + matching_end(&inner[k..], 0);
+                    let cells = self.parse_table_cells(&inner[k + 1..close])?;
+                    rows.push(cells);
+                    k = close + 1;
+                }
+                _ => return None,
+            }
+        }
+        Some((head?, rows))
+    }
+
+    fn parse_table_cells(&self, row_events: &[Ev<'_>]) -> Option<Vec<Rich>> {
+        let mut cells = Vec::new();
+        let mut k = 0;
+        while k < row_events.len() {
+            let Md::Start(Tag::TableCell) = &row_events[k].0 else {
+                return None;
+            };
+            let close = k + matching_end(&row_events[k..], 0);
+            cells.push(inline(self.src, &row_events[k + 1..close])?);
+            k = close + 1;
+        }
+        Some(cells)
     }
 
     fn blocks(&mut self, events: &[Ev<'_>]) {
@@ -602,6 +903,18 @@ impl Walk<'_, '_> {
                 let r = events[i].1.start..events[i..j].iter().map(|e| e.1.end).max().unwrap();
                 self.text(r, &events[i..j]);
                 i = j;
+                continue;
+            }
+            if matches!(event, Md::Rule) {
+                let raw = eol_trimmed(&self.src[range.clone()]);
+                let indent_len = raw.len() - raw.trim_start_matches(' ').len();
+                let syntax = Syntax {
+                    fence_indent: raw[..indent_len].to_string(),
+                    rule_marker: raw[indent_len..].to_string(),
+                    ..Syntax::default()
+                };
+                self.push(range.clone(), range.start, Kind::Rule, syntax);
+                i += 1;
                 continue;
             }
             let Md::Start(tag) = event else {
@@ -632,10 +945,8 @@ impl Walk<'_, '_> {
                     self.stack.pop();
                 }
                 Tag::List(start) => self.list(range.clone(), start.is_some(), inner),
-                Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Indented) => {
-                    let at = self.indented_code_prefix_end(range);
-                    self.push(range.clone(), at, Kind::Opaque, Syntax::default());
-                }
+                Tag::CodeBlock(kind) => self.code_block(range.clone(), kind, inner),
+                Tag::Table(aligns) => self.table_block(range.clone(), aligns, inner),
                 _ => self.opaque(range.clone()),
             }
             i = end + 1;
