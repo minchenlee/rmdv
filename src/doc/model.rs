@@ -1,6 +1,8 @@
 //! Nodes of the document model. No format syntax lives here except the
 //! recorded `Syntax`, which only format adapters read.
 
+use std::path::PathBuf;
+
 use super::rich::Rich;
 
 /// Identity of a leaf node. Handed out by a counter; never derived from
@@ -66,17 +68,156 @@ pub enum Role {
     Heading(u8),
 }
 
-/// What a leaf is. M1 parses paragraphs, headings and flat bullet items as
-/// `Text`; everything else is `Opaque` and shown by the reader. Code,
-/// tables, images, diagrams and rules get their own variants in M4.
+/// Kind of a rendered diagram or display math block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DiagramKind {
+    Mermaid,
+    Dot,
+    Math,
+}
+
+/// Column alignment in a GFM table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Alignment {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// Coordinates of a cell inside `Kind::Table`: `row == 0` is the header row;
+/// `row >= 1` indexes body row `row - 1`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub struct CellPos {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// Selection (or collapsed caret when `anchor == head`) inside one table cell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct TableSelection {
+    pub node: NodeId,
+    pub cell: CellPos,
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl TableSelection {
+    pub fn caret(node: NodeId, cell: CellPos, byte: usize) -> Self {
+        Self {
+            node,
+            cell,
+            anchor: byte,
+            head: byte,
+        }
+    }
+
+    pub fn is_collapsed(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// A parsed/editable GFM table. Each cell holds inline `Rich` text.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Table {
+    pub align: Vec<Alignment>,
+    pub head: Vec<Rich>,
+    pub rows: Vec<Vec<Rich>>,
+}
+
+impl Table {
+    /// Number of columns.
+    pub fn cols(&self) -> usize {
+        self.head.len()
+    }
+
+    /// Total row count including the header row (`1 + self.rows.len()`).
+    pub fn row_count(&self) -> usize {
+        1 + self.rows.len()
+    }
+
+    /// Returns a reference to the cell at `pos` (`row == 0` is the header).
+    pub fn cell(&self, pos: CellPos) -> Option<&Rich> {
+        if pos.row == 0 {
+            self.head.get(pos.col)
+        } else {
+            self.rows.get(pos.row - 1).and_then(|r| r.get(pos.col))
+        }
+    }
+
+    /// Returns a mutable reference to the cell at `pos` (`row == 0` is the header).
+    pub fn cell_mut(&mut self, pos: CellPos) -> Option<&mut Rich> {
+        if pos.row == 0 {
+            self.head.get_mut(pos.col)
+        } else {
+            self.rows
+                .get_mut(pos.row - 1)
+                .and_then(|r| r.get_mut(pos.col))
+        }
+    }
+}
+
+/// Timestamp used to name pasted image assets (`image-YYYYMMDD-HHMMSS.png`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct ImageTimestamp {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// Resolution result when dropping an image file into an editable document.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub struct DroppedImage {
+    /// Markdown link URL (relative path with forward slashes).
+    pub url: String,
+    /// Destination under `assets/` when the dropped file sits outside the
+    /// document's directory tree and needs to be copied by the app layer.
+    pub copy_to: Option<PathBuf>,
+}
+
+/// What a leaf is. Code, tables, standalone images, diagrams/math and thematic
+/// rules have their own editable variants; unsupported constructs fall back to
+/// `Opaque` per leaf (D10).
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
     Text {
         role: Role,
         rich: Rich,
     },
+    Code {
+        lang: String,
+        text: String,
+    },
+    Table(Table),
+    Image {
+        url: String,
+        alt: String,
+        title: String,
+        link: Option<String>,
+    },
+    Diagram {
+        kind: DiagramKind,
+        source: String,
+    },
+    Rule,
     /// Written back from `raw` always; edited only as source (D10).
     Opaque,
+}
+
+/// Recorded raw Markdown lines and per-row dirty flags for `Kind::Table`, so
+/// editing one cell only rewrites that row (delimiter row is rewritten only
+/// when columns are inserted or deleted).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct TableSyntax {
+    pub head_line: String,
+    pub head_dirty: bool,
+    pub delim_line: String,
+    pub delim_dirty: bool,
+    pub body_lines: Vec<(String, bool)>,
 }
 
 /// How a node was written in the source, so a rewritten node keeps the
@@ -92,6 +233,19 @@ pub struct Syntax {
     /// underline line without its line end (`"====="`).
     pub closer: String,
     pub setext: bool,
+    /// Opening fence characters (for example `"```"`, `"~~~~"`) for fenced code
+    /// or diagram blocks.
+    pub fence: String,
+    /// Leading spaces (up to 3) before an opening fence or rule.
+    pub fence_indent: String,
+    /// Whitespace between fence and info string (`" "` or `""`).
+    pub fence_ws: String,
+    /// Parsed as a 4-space indented code block rather than fenced.
+    pub indented: bool,
+    /// Parsed as a zero-line empty fenced code block (` ```\n``` `).
+    pub code_empty_fence: bool,
+    /// Recorded table source lines and per-row dirty state.
+    pub table: Option<TableSyntax>,
     /// Line ends are `\r\n`.
     pub crlf: bool,
     /// The node has no line end of its own (the last line of a file
@@ -199,19 +353,60 @@ impl Node {
     pub fn rich(&self) -> Option<&Rich> {
         match &self.kind {
             Kind::Text { rich, .. } => Some(rich),
-            Kind::Opaque => None,
+            _ => None,
         }
     }
 
     pub fn role(&self) -> Option<Role> {
         match &self.kind {
             Kind::Text { role, .. } => Some(*role),
-            Kind::Opaque => None,
+            _ => None,
+        }
+    }
+
+    pub fn code(&self) -> Option<(&str, &str)> {
+        match &self.kind {
+            Kind::Code { lang, text } => Some((lang.as_str(), text.as_str())),
+            _ => None,
+        }
+    }
+
+    pub fn table(&self) -> Option<&Table> {
+        match &self.kind {
+            Kind::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    pub fn image(&self) -> Option<(&str, &str, &str, Option<&str>)> {
+        match &self.kind {
+            Kind::Image {
+                url,
+                alt,
+                title,
+                link,
+            } => Some((url.as_str(), alt.as_str(), title.as_str(), link.as_deref())),
+            _ => None,
+        }
+    }
+
+    pub fn diagram(&self) -> Option<(DiagramKind, &str)> {
+        match &self.kind {
+            Kind::Diagram { kind, source } => Some((*kind, source.as_str())),
+            _ => None,
         }
     }
 
     pub fn is_text(&self) -> bool {
         matches!(self.kind, Kind::Text { .. })
+    }
+
+    pub fn is_rule(&self) -> bool {
+        matches!(self.kind, Kind::Rule)
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.kind, Kind::Opaque)
     }
 
     /// `Some(checked)` when the leaf is the first leaf of a task item.
@@ -236,11 +431,26 @@ impl Node {
 
     /// Bytes this node holds; used for the history cap.
     pub fn weight(&self) -> usize {
-        let rich = match &self.kind {
-            Kind::Text { rich, .. } => rich.len() * 2 + rich.runs().count() * 48,
-            Kind::Opaque => 0,
+        let rich_weight = |r: &Rich| r.len() * 2 + r.runs().count() * 48;
+        let extra = match &self.kind {
+            Kind::Text { rich, .. } => rich_weight(rich),
+            Kind::Code { lang, text } => lang.len() + text.len(),
+            Kind::Table(t) => t
+                .head
+                .iter()
+                .chain(t.rows.iter().flat_map(|r| r.iter()))
+                .map(rich_weight)
+                .sum(),
+            Kind::Image {
+                url,
+                alt,
+                title,
+                link,
+            } => url.len() + alt.len() + title.len() + link.as_ref().map_or(0, String::len),
+            Kind::Diagram { source, .. } => source.len(),
+            Kind::Rule | Kind::Opaque => 0,
         };
-        std::mem::size_of::<Node>() + self.raw.len() + self.gap.len() + rich
+        std::mem::size_of::<Node>() + self.raw.len() + self.gap.len() + extra
     }
 }
 

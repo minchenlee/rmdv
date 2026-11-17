@@ -665,7 +665,13 @@ impl RichDoc {
                     .collect(),
                 breaks: rich.breaks().to_vec(),
             },
-            Kind::Opaque => {
+            // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
+            Kind::Opaque
+            | Kind::Code { .. }
+            | Kind::Table(_)
+            | Kind::Image { .. }
+            | Kind::Diagram { .. }
+            | Kind::Rule => {
                 let plain = match self.embeds.get(&key) {
                     Some(EmbedAst::Top(s, c)) if *c > 0 => {
                         crate::plain_text::document(&ast[*s..*s + *c])

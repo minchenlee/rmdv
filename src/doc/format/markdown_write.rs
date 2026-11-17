@@ -228,7 +228,7 @@ fn list_char(n: &Node) -> Option<char> {
     let src = match (level(n, 1), &n.kind) {
         (Some(l), _) if l.first == l.cont => return None,
         (Some(l), _) => l.first.as_str(),
-        (None, Kind::Opaque) => n.raw.as_str(),
+        (None, k) if !matches!(k, Kind::Text { .. }) => n.raw.as_str(),
         (None, _) if n.path.len() == 2 => {
             opener = item_opener(n);
             opener.as_str()
@@ -1081,7 +1081,12 @@ fn reads_back(node: &Node, written: &str) -> bool {
 fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
     let (role, rich) = match &node.kind {
         Kind::Text { role, rich } => (*role, rich),
-        Kind::Opaque => return node.raw.clone(),
+        Kind::Code { .. }
+        | Kind::Table(_)
+        | Kind::Image { .. }
+        | Kind::Diagram { .. }
+        | Kind::Rule
+        | Kind::Opaque => return node.raw.clone(),
     };
     let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let item = node.is_item();

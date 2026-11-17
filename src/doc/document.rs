@@ -11,7 +11,8 @@ use super::history::History;
 use super::identity::match_ids;
 use super::input_rules;
 use super::model::{
-    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax, TaskBox,
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax,
+    TableSelection, TaskBox,
 };
 use super::rich::{HardBreak, MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind, Transaction};
@@ -33,6 +34,7 @@ pub struct Document {
     pub(crate) ids: Ids,
     pub(crate) history: History,
     pub(crate) selection: Option<Selection>,
+    pub(crate) table_selection: Option<TableSelection>,
     /// Marks the next typed text gets (set by a toggle with no selection).
     pub(crate) pending: Option<Marks>,
 }
@@ -58,7 +60,7 @@ impl Change {
 pub(super) fn text_node(node: &Node) -> Option<(Role, &Rich)> {
     match &node.kind {
         Kind::Text { role, rich } => Some((*role, rich)),
-        Kind::Opaque => None,
+        _ => None,
     }
 }
 
@@ -161,6 +163,7 @@ impl Document {
             ids,
             history: History::default(),
             selection: None,
+            table_selection: None,
             pending: None,
         };
         doc.ensure_node();
@@ -281,7 +284,27 @@ impl Document {
             self.history.seal();
             self.pending = None;
         }
+        if selection.is_some() {
+            self.table_selection = None;
+        }
         self.selection = selection;
+    }
+
+    pub fn table_selection(&self) -> Option<TableSelection> {
+        self.table_selection
+    }
+
+    /// Sets or clears the active selection/caret inside a `Kind::Table` cell.
+    /// When `Some`, clears the regular node selection (`selection()`).
+    pub fn set_table_selection(&mut self, selection: Option<TableSelection>) {
+        if selection != self.table_selection {
+            self.history.seal();
+            self.pending = None;
+        }
+        if selection.is_some() {
+            self.selection = None;
+        }
+        self.table_selection = selection;
     }
 
     fn key(&self, pos: Pos) -> (usize, usize) {
@@ -339,6 +362,7 @@ impl Document {
             inserted: tx.nodes.iter().map(|n| n.id).collect(),
         };
         self.selection = tx.after;
+        self.table_selection = tx.after_table;
         (old, change)
     }
 
@@ -355,6 +379,8 @@ impl Document {
             nodes: old,
             before: tx.after,
             after: tx.before,
+            before_table: tx.after_table,
+            after_table: tx.before_table,
             kind: tx.kind,
         };
         self.history.record(tx, undo, now);
@@ -405,6 +431,7 @@ impl Document {
         self.ensure_node();
         self.history.clear();
         self.pending = None;
+        self.table_selection = None;
         self.selection = self.selection.and_then(|sel| {
             let fix = |p: Pos| -> Option<Pos> {
                 let rich = self.node(p.node)?.rich()?;
@@ -618,6 +645,8 @@ impl Document {
             nodes,
             before: self.selection,
             after,
+            before_table: self.table_selection,
+            after_table: None,
             kind,
         }
     }

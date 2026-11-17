@@ -76,10 +76,12 @@ impl History {
                 && last.redo.nodes.len() == 1
                 && last.redo.range.start == redo.range.start
                 && last.redo.nodes[0].id == redo.nodes[0].id
-                && last.redo.after == redo.before;
+                && last.redo.after == redo.before
+                && last.redo.after_table == redo.before_table;
             if mergeable {
                 last.redo.nodes = redo.nodes;
                 last.redo.after = redo.after;
+                last.redo.after_table = redo.after_table;
                 last.at = now;
                 last.after_version = self.next_version;
                 self.version = self.next_version;
