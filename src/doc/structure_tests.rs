@@ -1123,13 +1123,14 @@ fn rich_text_structure_doc_untouched_indented_code_after_edited_list() {
 
 #[test]
 fn rich_text_structure_doc_block_rule_noop_keeps_text() {
-    // When a block input rule would not change the node's block shape, keep the
-    // literal characters instead of eating the trigger (matches BlockChange::Task).
-    let mut d = doc("# Heading\n");
+    // Non-heading block input rules do not fire when the node already has that
+    // block shape, keeping literal characters. (Heading `# `..`###### ` is
+    // exempt: even same-level `# ` eats the prefix without leaving literal `#`.)
+    let mut d = doc("- [ ] Item\n");
     at(&mut d, 0, 0);
-    type_str(&mut d, "# ");
-    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(1)));
-    assert_eq!(d.nodes()[0].rich().unwrap().text(), "# Heading");
+    type_str(&mut d, "[] ");
+    assert_eq!(d.nodes()[0].task(), Some(false));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "[] Item");
 }
 
 #[test]
@@ -1249,4 +1250,165 @@ fn rich_text_structure_doc_horizontal_rule_input_rule() {
     type_str(&mut in_code, "---");
     assert_eq!(in_code.nodes().len(), 1);
     assert_eq!(in_code.nodes()[0].rich().unwrap().text(), "---");
+}
+
+#[test]
+fn rich_text_structure_doc_heading_input_rules_change_level() {
+    // Changing heading level from the very start of the heading, plus undo/redo.
+    let mut d = doc("## Title\n");
+    let id = d.nodes()[0].id();
+    at(&mut d, 0, 0);
+    type_str(&mut d, "### ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(
+        d.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+    assert_eq!(d.markdown(), "### Title\n");
+
+    // 1x undo restores the typed prefix text and the original heading level.
+    assert!(d.undo().is_some());
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "### Title");
+    assert_eq!(
+        d.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 4 })
+    );
+    assert_eq!(d.markdown(), "## ### Title\n");
+
+    assert!(d.redo().is_some());
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(
+        d.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+
+    // Down to H1 and all the way to H6.
+    type_str(&mut d, "# ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(
+        d.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+    assert_eq!(d.markdown(), "# Title\n");
+
+    type_str(&mut d, "###### ");
+    assert_eq!(d.nodes()[0].role(), Some(Role::Heading(6)));
+    assert_eq!(d.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(d.markdown(), "###### Title\n");
+
+    // Same-level `# ` / `## ` still consumes the prefix cleanly (and undo restores it).
+    let mut same = doc("## Title\n");
+    let same_id = same.nodes()[0].id();
+    at(&mut same, 0, 0);
+    type_str(&mut same, "## ");
+    assert_eq!(same.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(same.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(
+        same.selection().map(|s| s.head),
+        Some(Pos {
+            node: same_id,
+            byte: 0
+        })
+    );
+    assert_eq!(same.markdown(), "## Title\n");
+    assert!(same.undo().is_some());
+    assert_eq!(same.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(same.nodes()[0].rich().unwrap().text(), "## Title");
+    assert_eq!(
+        same.selection().map(|s| s.head),
+        Some(Pos {
+            node: same_id,
+            byte: 3
+        })
+    );
+
+    // Fullwidth hashes + ideographic space also trigger at heading start.
+    let mut fw = doc("# Title\n");
+    let fw_id = fw.nodes()[0].id();
+    at(&mut fw, 0, 0);
+    type_str(&mut fw, "＃＃　");
+    assert_eq!(fw.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(fw.nodes()[0].rich().unwrap().text(), "Title");
+    assert_eq!(
+        fw.selection().map(|s| s.head),
+        Some(Pos {
+            node: fw_id,
+            byte: 0
+        })
+    );
+    assert_eq!(fw.markdown(), "## Title\n");
+    assert!(fw.undo().is_some());
+    assert_eq!(fw.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(fw.nodes()[0].rich().unwrap().text(), "＃＃　Title");
+
+    // Setext headings switch cleanly to ATX on trigger (undo restores setext).
+    let mut setext1 = doc("Title\n===\n");
+    at(&mut setext1, 0, 0);
+    type_str(&mut setext1, "### ");
+    assert_eq!(setext1.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(setext1.markdown(), "### Title\n");
+    assert!(setext1.undo().is_some());
+    assert_eq!(setext1.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(setext1.nodes()[0].rich().unwrap().text(), "### Title");
+    assert_eq!(setext1.markdown(), "\\### Title\n===\n");
+
+    let mut setext2 = doc("Title\n---\n");
+    at(&mut setext2, 0, 0);
+    type_str(&mut setext2, "# ");
+    assert_eq!(setext2.nodes()[0].role(), Some(Role::Heading(1)));
+    assert_eq!(setext2.markdown(), "# Title\n");
+
+    // Headings inside blockquotes keep their quote container.
+    let mut quoted = doc("> ## Title\n");
+    at(&mut quoted, 0, 0);
+    type_str(&mut quoted, "### ");
+    assert_eq!(quoted.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(quoted.markdown(), "> ### Title\n");
+
+    // Neighboring headings remain untouched / clean (locality).
+    let mut multi = doc("# First\n\n## Second\n\n### Third\n");
+    at(&mut multi, 1, 0);
+    type_str(&mut multi, "#### ");
+    assert!(!multi.nodes()[0].dirty);
+    assert!(multi.nodes()[1].dirty);
+    assert!(!multi.nodes()[2].dirty);
+    assert_eq!(multi.markdown(), "# First\n\n#### Second\n\n### Third\n");
+
+    // Non-triggers in headings: middle of text, missing trailing space, inline code,
+    // and non-heading block triggers (- , 1. , > , [] , ---).
+    let mut mid = doc("## Title\n");
+    at(&mut mid, 0, 1);
+    type_str(&mut mid, "### ");
+    assert_eq!(mid.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(mid.nodes()[0].rich().unwrap().text(), "T### itle");
+
+    let mut no_space = doc("## Title\n");
+    at(&mut no_space, 0, 0);
+    type_str(&mut no_space, "###");
+    assert_eq!(no_space.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(no_space.nodes()[0].rich().unwrap().text(), "###Title");
+
+    let mut coded = doc("## Title\n");
+    at(&mut coded, 0, 0);
+    coded.toggle_mark(MarkKind::Code);
+    type_str(&mut coded, "### ");
+    assert_eq!(coded.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(coded.nodes()[0].rich().unwrap().text(), "### Title");
+
+    for other in ["- ", "1. ", "> ", "[] ", "---"] {
+        let mut h = doc("## Title\n");
+        at(&mut h, 0, 0);
+        type_str(&mut h, other);
+        assert_eq!(
+            h.nodes()[0].role(),
+            Some(Role::Heading(2)),
+            "block rule {other:?} must not trigger inside heading"
+        );
+        assert!(h.nodes()[0].path.is_empty());
+        assert_eq!(h.nodes()[0].rich().unwrap().text(), format!("{other}Title"));
+    }
 }

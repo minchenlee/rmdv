@@ -159,6 +159,18 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             d.toggle_mark(MarkKind::Italic);
             true
         }),
+        ("heading prefix", |d, id| {
+            let Some(Role::Heading(level)) = d.node(id).and_then(|n| n.role()) else {
+                return false;
+            };
+            let next = if level == 3 { "# " } else { "### " };
+            caret(d, id, 0);
+            for ch in next.chars() {
+                let mut buf = [0u8; 4];
+                d.insert_text(ch.encode_utf8(&mut buf));
+            }
+            true
+        }),
     ]
 }
 

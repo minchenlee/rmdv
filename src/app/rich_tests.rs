@@ -4156,3 +4156,55 @@ fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
         "selection toolbar right edge ({bar_right_px:?}) must align with Turn into dropdown ({drop_right_px:?})"
     );
 }
+
+#[test]
+fn rich_block_ops_app_heading_prefix_changes_level() {
+    use crate::doc::{Pos, Role};
+
+    let mut h = H::new("## Title\n");
+    let id = ids(&h.app)[0];
+    let k = row_with(&h.app, "Title");
+    h.click_row(k, 0.0);
+    h.key(named(key::Named::Home, key::Code::Home));
+    assert_eq!(
+        rd(&h.app).doc.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+
+    h.type_text("### ");
+    assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(rd(&h.app).doc.markdown(), "### Title\n");
+    assert_eq!(
+        rd(&h.app).doc.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+
+    // Same-level `### ` consumes the prefix cleanly without leaving literal `#`.
+    h.type_text("### ");
+    assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(rd(&h.app).doc.markdown(), "### Title\n");
+    assert_eq!(
+        rd(&h.app).doc.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 0 })
+    );
+
+    // 1x Cmd+Z restores literal `### Title` (at H3 from the previous step) with caret right after `### `.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
+    assert_eq!(rd(&h.app).doc.markdown(), "### ### Title\n");
+    assert_eq!(
+        rd(&h.app).doc.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 4 })
+    );
+
+    // Undo the typing of `### `, leaving H3 `Title`, then another undo returns to H2 `### Title`.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "### Title\n");
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(2)));
+    assert_eq!(rd(&h.app).doc.markdown(), "## ### Title\n");
+    assert_eq!(
+        rd(&h.app).doc.selection().map(|s| s.head),
+        Some(Pos { node: id, byte: 4 })
+    );
+}

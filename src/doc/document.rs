@@ -990,7 +990,8 @@ impl Document {
         if let Some(to) = fired.block {
             self.reshape(i, &mut new, Some(to));
             let old = &self.nodes[i];
-            if new.role() == old.role()
+            if !matches!(to, BlockChange::Heading(_))
+                && new.role() == old.role()
                 && new.path == old.path
                 && new.syntax.task == old.syntax.task
             {
@@ -1044,6 +1045,8 @@ impl Document {
         match to {
             Some(BlockChange::Heading(n)) => {
                 *role = Role::Heading(n.clamp(1, 6));
+                node.syntax.setext = false;
+                node.syntax.closer.clear();
                 if node.is_item() {
                     node.path.clear();
                     node.syntax = Syntax::default();

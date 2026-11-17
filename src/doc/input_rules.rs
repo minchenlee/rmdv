@@ -57,8 +57,13 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
                         && text == trigger
                         && rich.all(0..caret, |m| !m.code)
                 } else {
+                    // Heading `# `..`###### ` also triggers at the start of an existing
+                    // heading (outside inline code); other block rules stay paragraph-only.
                     // A task box can also be typed at the start of an item.
-                    let plain = *role == Role::Paragraph
+                    let plain = (*role == Role::Paragraph
+                        || (matches!(to, BlockChange::Heading(_))
+                            && matches!(*role, Role::Heading(_))
+                            && rich.all(0..caret, |m| !m.code)))
                         && (!node.is_item()
                             || (to == BlockChange::Task && node.syntax.task.is_none()));
                     let norm: String = head.iter().map(|h| h.1).collect();
