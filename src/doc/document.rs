@@ -324,6 +324,9 @@ impl Document {
     /// Plain text of the selection, without markers. Leaves are joined by
     /// a line end; an opaque leaf gives its source.
     pub fn selected_text(&self) -> Option<String> {
+        if self.selection.is_none() {
+            return self.table_selected_text();
+        }
         let sel = self.selection?;
         if sel.is_collapsed() {
             return None;
@@ -1257,9 +1260,18 @@ impl Document {
 
     fn delete_inner(&mut self, to: Option<Pos>) -> Option<Change> {
         let now = Instant::now();
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_delete();
+        };
         if !sel.is_collapsed() {
             return self.delete_selection(now);
+        }
+        if let Some((i, at)) = self.caret_pos() {
+            let id = self.nodes[i].id;
+            if at == 0 && matches!(&self.nodes[i].kind, Kind::Code { text, .. } if text.is_empty())
+            {
+                return self.unwrap_code_to_paragraph(id);
+            }
         }
         let to = to?;
         let (a, b) = self.ordered(Selection {
@@ -1578,7 +1590,9 @@ impl Document {
     /// Toggles a mark on the selection, or on the pending marks when the
     /// selection is collapsed (then no transaction happens).
     pub fn toggle_mark(&mut self, mark: MarkKind) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_toggle_mark(mark);
+        };
         if sel.is_collapsed() {
             let (i, at) = self.caret_pos()?;
             let (_, rich) = text_node(&self.nodes[i])?;
@@ -1958,7 +1972,9 @@ impl Document {
     /// ⌘K: makes the selection a link to `url`; with a collapsed caret in a
     /// link, changes that link's URL. An empty `url` removes the link.
     pub fn set_link(&mut self, url: &str) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_set_link(url);
+        };
         let url = (!url.is_empty()).then(|| Arc::<str>::from(url));
         if sel.is_collapsed() {
             let (a, b, _) = self.link_at_caret()?;
@@ -1971,7 +1987,9 @@ impl Document {
     /// Removes the links in the selection, or the link at a collapsed
     /// caret.
     pub fn remove_link(&mut self) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_set_link("");
+        };
         if sel.is_collapsed() {
             let (a, b, _) = self.link_at_caret()?;
             return self.link_range(a, b, None);
@@ -1984,7 +2002,9 @@ impl Document {
     /// `url`, in one transaction. With a range selection it is `set_link`.
     /// Typing after it is not part of the link.
     pub fn insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
-        let sel = self.selection?;
+        let Some(sel) = self.selection else {
+            return self.table_insert_link(text, url);
+        };
         if !sel.is_collapsed() {
             return self.set_link(url);
         }
