@@ -1266,9 +1266,14 @@ impl Document {
         if !sel.is_collapsed() {
             return self.delete_selection(now);
         }
+        // Backspace (`to` before the caret, or none) in an empty code block
+        // makes it a paragraph; Delete (`to` after it) does not.
         if let Some((i, at)) = self.caret_pos() {
             let id = self.nodes[i].id;
-            if at == 0 && matches!(&self.nodes[i].kind, Kind::Code { text, .. } if text.is_empty())
+            let backward = to.is_none_or(|p| self.index_of(p.node).is_some_and(|j| j < i));
+            if at == 0
+                && backward
+                && matches!(&self.nodes[i].kind, Kind::Code { text, .. } if text.is_empty())
             {
                 return self.unwrap_code_to_paragraph(id);
             }
@@ -1421,6 +1426,9 @@ impl Document {
             return None;
         }
         let node = self.nodes[i].clone();
+        if matches!(&node.kind, Kind::Code { text, .. } if text.is_empty()) {
+            return self.unwrap_code_to_paragraph(node.id);
+        }
         let (role, _) = text_node(&node)?;
         // A later leaf of an item merges with the leaf before it: the
         // caret is not at the start of the item.

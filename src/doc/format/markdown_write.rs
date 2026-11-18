@@ -1332,14 +1332,51 @@ fn write_code_block(node: &Node, lang: &str, text: &str, eol: &str) -> String {
     write_fenced_lines(node, lang, text, node.syntax.code_empty_fence, eol)
 }
 
+/// A line that would read as block syntax (a list item, heading, quote,
+/// setext underline, rule, fence, HTML or table) where a paragraph goes on.
+/// In display math such a line is written behind `MATH_GUARD`: four
+/// spaces are a paragraph continuation, never a block.
+pub(super) fn reads_as_block_start(line: &str) -> bool {
+    let t = line.trim_start_matches([' ', '\t']);
+    let Some(c) = t.chars().next() else {
+        return false;
+    };
+    if "-+*#>=_<~`|".contains(c) {
+        return true;
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && matches!(t.as_bytes().get(digits), Some(b'.' | b')'))
+}
+
+pub(super) const MATH_GUARD: &str = "    ";
+
+/// The math source as written: every line after the first that would read
+/// as block syntax gets `MATH_GUARD` (`unprotect_math` takes it off).
+fn protect_math(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for (k, line) in source.split('\n').enumerate() {
+        if k > 0 {
+            out.push('\n');
+            if reads_as_block_start(line) {
+                out.push_str(MATH_GUARD);
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn write_diagram_block(node: &Node, kind: DiagramKind, source: &str, eol: &str) -> String {
     if kind == DiagramKind::Math {
         let framed = if source.is_empty() {
             String::from("$$\n$$")
         } else {
-            format!("$${source}$$")
+            format!("$${}$$", protect_math(source))
         };
-        let lines: Vec<String> = framed.split('\n').map(ToString::to_string).collect();
+        let mut lines: Vec<String> = framed.split('\n').map(ToString::to_string).collect();
+        if let Some(b) = task_box(node) {
+            lines[0].insert_str(0, &b);
+        }
         return write_prefixed_lines(node, &lines, eol);
     }
     let info = if !node.syntax.diagram_info.is_empty() {
@@ -1363,14 +1400,19 @@ fn write_image_block(
     eol: &str,
 ) -> String {
     let mut img = String::from("![");
-    for c in alt.chars() {
-        if matches!(c, '\\' | '[' | ']') {
-            img.push('\\');
-        }
-        img.push(c);
-    }
+    // Not at a line start: only the inline escapes apply.
+    let mut line_start = false;
+    escape(
+        alt,
+        0..alt.len(),
+        (&[], &[]),
+        None,
+        Context::Block,
+        &mut line_start,
+        &mut img,
+    );
     img.push_str("](");
-    write_url(url, &mut img);
+    write_url(url, false, &mut img);
     if !title.is_empty() {
         img.push_str(" \"");
         for c in title.chars() {
@@ -1385,12 +1427,13 @@ fn write_image_block(
     let line = match link {
         Some(href) => {
             let mut out = format!("[{img}](");
-            write_url(href, &mut out);
+            write_url(href, false, &mut out);
             out.push(')');
             out
         }
         None => img,
     };
+    let line = task_box(node).unwrap_or_default() + &line;
     write_prefixed_lines(node, &[line], eol)
 }
 
@@ -1444,25 +1487,87 @@ fn write_table_block(
     skipped: &mut bool,
 ) -> String {
     let ts = node.syntax.table.as_ref();
+    let old_levels = ts.map_or(&[][..], |t| t.levels.as_slice());
+    // A clean line read from the file: its row without the old prefixes.
+    let unprefixed = |raw: &str, first: bool| {
+        let (body, _) = split_eol(raw);
+        strip_old_prefixes(body, old_levels, first).into_owned()
+    };
     let mut lines = Vec::with_capacity(2 + table.rows.len());
-    let head_line = match ts.filter(|t| !t.head_dirty) {
-        Some(t) => t.head_line.clone(),
-        None => format_table_row(&table.head, refs, skipped),
-    };
-    let delim_line = match ts.filter(|t| !t.delim_dirty) {
-        Some(t) => t.delim_line.clone(),
-        None => format_table_delim(&table.align),
-    };
-    lines.push(head_line);
-    lines.push(delim_line);
-    for (idx, row) in table.rows.iter().enumerate() {
-        let line = match ts.and_then(|t| t.body_lines.get(idx)).filter(|(_, d)| !*d) {
-            Some((raw, _)) => raw.clone(),
-            None => format_table_row(row, refs, skipped),
-        };
-        lines.push(line);
+    let mut raws: Vec<Option<&str>> = Vec::with_capacity(2 + table.rows.len());
+    match ts.filter(|t| !t.head_dirty) {
+        Some(t) => {
+            lines.push(unprefixed(&t.head_line, true));
+            raws.push(Some(&t.head_line));
+        }
+        None => {
+            lines.push(format_table_row(&table.head, refs, skipped));
+            raws.push(None);
+        }
     }
-    write_prefixed_lines(node, &lines, eol)
+    match ts.filter(|t| !t.delim_dirty) {
+        Some(t) => {
+            lines.push(unprefixed(&t.delim_line, false));
+            raws.push(Some(&t.delim_line));
+        }
+        None => {
+            lines.push(format_table_delim(&table.align));
+            raws.push(None);
+        }
+    }
+    for (idx, row) in table.rows.iter().enumerate() {
+        match ts.and_then(|t| t.body_lines.get(idx)).filter(|(_, d)| !*d) {
+            Some((raw, _)) => {
+                lines.push(unprefixed(raw, false));
+                raws.push(Some(raw));
+            }
+            None => {
+                lines.push(format_table_row(row, refs, skipped));
+                raws.push(None);
+            }
+        }
+    }
+    let written = write_prefixed_lines(node, &lines, eol);
+    // While the recorded prefixes still fit the node, a clean line is
+    // written back byte for byte (a lazy `>`, a CRLF among LF lines).
+    let fits = ts.is_some_and(|t| {
+        t.levels == node.syntax.levels
+            && node.path.len() == t.levels.len()
+            && node
+                .path
+                .iter()
+                .zip(&t.levels)
+                .all(|(c, p)| c.key() == p.key)
+    });
+    if !fits {
+        return written;
+    }
+    let n = lines.len();
+    let mut out = String::with_capacity(written.len());
+    for (k, line) in written.split_inclusive('\n').enumerate() {
+        match raws.get(k).copied().flatten() {
+            Some(raw) => {
+                let (body, own) = split_eol(raw);
+                out.push_str(body);
+                if k + 1 < n || !node.syntax.no_eol {
+                    out.push_str(if own.is_empty() { eol } else { own });
+                }
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// A line and its line end (`""` when it has none).
+fn split_eol(line: &str) -> (&str, &str) {
+    if let Some(b) = line.strip_suffix("\r\n") {
+        (b, "\r\n")
+    } else if let Some(b) = line.strip_suffix('\n') {
+        (b, "\n")
+    } else {
+        (line, "")
+    }
 }
 
 #[derive(PartialEq, Clone)]
@@ -1522,18 +1627,20 @@ fn open_str(tag: &Open) -> &'static str {
     }
 }
 
-fn close_into(tag: &Open, out: &mut String) {
+fn close_into(tag: &Open, ctx: Context, out: &mut String) {
     match tag {
         Open::Link(url) => {
             out.push_str("](");
-            write_url(url, out);
+            write_url(url, ctx == Context::TableCell, out);
             out.push(')');
         }
         other => out.push_str(open_str(other)),
     }
 }
 
-fn write_url(url: &str, out: &mut String) {
+/// In a table cell (`in_cell`) a `|` is written `\|`: the row is split
+/// into cells before the link is read.
+fn write_url(url: &str, in_cell: bool, out: &mut String) {
     let mut depth = 0i32;
     let balanced = url.chars().all(|c| {
         match c {
@@ -1549,11 +1656,16 @@ fn write_url(url: &str, out: &mut String) {
             .chars()
             .any(|c| c.is_whitespace() || c == '<' || c == '>' || c == '\\');
     if plain {
-        out.push_str(url);
+        for c in url.chars() {
+            if in_cell && c == '|' {
+                out.push('\\');
+            }
+            out.push(c);
+        }
     } else {
         out.push('<');
         for c in url.chars() {
-            if matches!(c, '<' | '>' | '\\') {
+            if matches!(c, '<' | '>' | '\\') || (in_cell && c == '|') {
                 out.push('\\');
             }
             out.push(c);
@@ -1706,7 +1818,7 @@ fn inline(
             stack.pop();
             let tag = written.pop().unwrap();
             let at = out.len();
-            close_into(&tag, &mut out);
+            close_into(&tag, ctx, &mut out);
             if !matches!(tag, Open::Link(_)) {
                 delims.push((at, out.len() - at, true));
             }
@@ -1816,7 +1928,7 @@ fn inline(
     }
     while let Some(tag) = written.pop() {
         let at = out.len();
-        close_into(&tag, &mut out);
+        close_into(&tag, ctx, &mut out);
         if !matches!(tag, Open::Link(_)) {
             delims.push((at, out.len() - at, true));
         }

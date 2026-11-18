@@ -213,11 +213,16 @@ pub enum Kind {
 /// when columns are inserted or deleted).
 #[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct TableSyntax {
+    /// Each line as written: container prefixes, the row, and the line's
+    /// own line end (none on the table's last line). A clean line is
+    /// written back as is while `levels` still fit the node.
     pub head_line: String,
     pub head_dirty: bool,
     pub delim_line: String,
     pub delim_dirty: bool,
     pub body_lines: Vec<(String, bool)>,
+    /// The node's container prefixes when the lines were read.
+    pub levels: Vec<Prefix>,
 }
 
 /// How a node was written in the source, so a rewritten node keeps the

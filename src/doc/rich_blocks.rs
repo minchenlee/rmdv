@@ -10,8 +10,8 @@ use std::time::Instant;
 use super::document::{text_node, Dir, Document};
 use super::input_rules;
 use super::model::{
-    Alignment, CellPos, Container, DroppedImage, ImageTimestamp, Kind, Node, NodeId, Pos, Role,
-    Selection, Syntax, Table, TableSelection, TableSyntax,
+    Alignment, CellPos, Container, DiagramKind, DroppedImage, Ids, ImageTimestamp, Kind, Node,
+    NodeId, Pos, Role, Selection, Syntax, Table, TableSelection, TableSyntax,
 };
 use super::rich::{MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind};
@@ -85,12 +85,19 @@ pub fn dropped_image_asset(
     }
     doc_path.file_name()?;
     let doc_dir = doc_path.parent()?;
+    // The reader joins a relative URL to the document folder as written
+    // (`app::paths::resolve_image_path`, no percent-decoding), so a name
+    // is linked in place only when it is UTF-8 without `#`, `?` or `%`;
+    // `write_url` takes care of spaces and parentheses (decision R1-11).
+    let portable = |s: &str| !s.contains(['#', '?', '%']);
     if let Ok(rel) = image_path.strip_prefix(doc_dir) {
         let mut parts = Vec::new();
         let mut clean = true;
         for comp in rel.components() {
             match comp {
-                Component::Normal(os) => parts.push(os.to_string_lossy().into_owned()),
+                Component::Normal(os) if os.to_str().is_some_and(portable) => {
+                    parts.push(os.to_str().unwrap_or_default());
+                }
                 Component::CurDir => {}
                 _ => {
                     clean = false;
@@ -105,16 +112,40 @@ pub fn dropped_image_asset(
             });
         }
     }
-    let stem = image_path.file_stem()?.to_str()?;
     let ext = image_path.extension()?.to_str()?;
+    let stem = image_path.file_stem()?;
+    let stem: Cow<'_, str> = match stem.to_str() {
+        Some(s) if portable(s) => Cow::Borrowed(s),
+        _ => Cow::Owned(safe_file_stem(&stem.to_string_lossy())),
+    };
     if stem.is_empty() || ext.is_empty() {
         return None;
     }
-    let (dest, url) = unique_asset_path(&doc_dir.join("assets"), stem, ext, exists);
+    let (dest, url) = unique_asset_path(&doc_dir.join("assets"), &stem, ext, exists);
     Some(DroppedImage {
         url,
         copy_to: Some(dest),
     })
+}
+
+/// A copied file's stem with only letters, digits, `-`, `_` and `.`:
+/// anything else becomes `-`; an empty stem becomes `image`.
+fn safe_file_stem(stem: &str) -> String {
+    let s: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if s.is_empty() {
+        "image".to_string()
+    } else {
+        s
+    }
 }
 
 fn strip_outer_list(path: &[Container]) -> Vec<Container> {
@@ -144,6 +175,7 @@ fn ensure_table_syntax(syntax: &mut Syntax, rows_len: usize) -> &mut TableSyntax
         delim_line: String::new(),
         delim_dirty: true,
         body_lines: vec![(String::new(), true); rows_len],
+        levels: Vec::new(),
     });
     if ts.body_lines.len() < rows_len {
         ts.body_lines.resize(rows_len, (String::new(), true));
@@ -185,6 +217,21 @@ fn link_span_at(rich: &Rich, at: usize) -> Option<(Range<usize>, Arc<str>)> {
 }
 
 impl Document {
+    /// Math that the format writes and reads back as the same math, alone
+    /// (decision R1-4): a blank line, a `$$` inside, or a `$` or `\\`
+    /// at an edge would end it or make it text.
+    fn math_reads_back(&self, node: &Node) -> bool {
+        let mut alone = node.clone();
+        alone.path.clear();
+        alone.syntax.levels.clear();
+        alone.syntax.task = None;
+        alone.syntax.no_eol = false;
+        alone.dirty = true;
+        let written = self.format.write_node(&alone);
+        let parsed = self.format.parse_fragment(&written, &mut Ids::default());
+        parsed.prefix.is_empty() && matches!(&parsed.nodes[..], [n] if n.kind == alone.kind)
+    }
+
     fn caret_in_any(&self, id: NodeId, byte: usize) -> Option<Selection> {
         let node = self.node(id)?;
         let len = match &node.kind {
@@ -227,6 +274,15 @@ impl Document {
             return None;
         }
         body.replace_range(range.clone(), &norm);
+        if matches!(&node.kind, Kind::Diagram { kind: DiagramKind::Math, source } if !source.is_empty())
+            && !self.math_reads_back(&node)
+        {
+            return None;
+        }
+        let (Kind::Code { text: body, .. } | Kind::Diagram { source: body, .. }) = &node.kind
+        else {
+            return None;
+        };
         let empty_or_ws = body.lines().all(|l| l.trim().is_empty());
         if is_code {
             node.syntax.code_empty_fence = false;
@@ -418,7 +474,8 @@ impl Document {
         let para_id = self.ids.node();
         let para = Node {
             id: para_id,
-            path: strip_outer_list(&code_node.path),
+            // Stays in the code block's item: leaving it would split the list.
+            path: code_node.path.clone(),
             kind: Kind::Text {
                 role: Role::Paragraph,
                 rich: Rich::default(),
@@ -456,23 +513,9 @@ impl Document {
         if !text.is_empty() {
             return None;
         }
-        let starts_item = orig.is_item()
-            && (i == 0 || {
-                let d = orig
-                    .path
-                    .iter()
-                    .rposition(|c| matches!(c, Container::Item { .. }))
-                    .unwrap();
-                self.nodes[i - 1].path.get(d).map(Container::key) != Some(orig.path[d].key())
-            });
-        let target_path = if orig.is_item() && !starts_item {
-            strip_outer_list(&orig.path)
-        } else {
-            orig.path.clone()
-        };
         let para = Node {
             id: orig.id,
-            path: target_path,
+            path: orig.path.clone(),
             kind: Kind::Text {
                 role: Role::Paragraph,
                 rich: Rich::default(),
@@ -632,7 +675,9 @@ impl Document {
             let old_head = std::mem::replace(&mut table.head, blank_row);
             table.rows.insert(0, old_head);
             if let Some(ts) = node.syntax.table.as_mut() {
-                let prev_head = (ts.head_line.clone(), ts.head_dirty);
+                // The old header moves to the body: its first-line prefix
+                // does not fit there.
+                let prev_head = (ts.head_line.clone(), true);
                 ts.head_line.clear();
                 ts.head_dirty = true;
                 ts.body_lines.insert(0, prev_head);
@@ -714,9 +759,11 @@ impl Document {
         if row == 0 {
             table.head = table.rows.remove(0);
             if let Some(ts) = node.syntax.table.as_mut() {
-                let (line, dirty) = ts.body_lines.remove(0);
+                // The row moves to the header: it is written again, since
+                // its cell count and first-line prefix may not fit there.
+                let (line, _) = ts.body_lines.remove(0);
                 ts.head_line = line;
-                ts.head_dirty = dirty;
+                ts.head_dirty = true;
             }
         } else {
             let bidx = row - 1;
@@ -1032,15 +1079,24 @@ impl Document {
             return self.remove_single_block_node(i);
         }
         let orig = &self.nodes[i];
+        let orig_id = orig.id;
         let orig_gap = orig.gap.clone();
         let orig_no_eol = orig.syntax.no_eol;
         let orig_crlf = orig.syntax.crlf;
         let orig_path = orig.path.clone();
+        // The source ends as the node did, with its line end or without:
+        // the blank lines that separate it from the next node stay in the
+        // gap, and an HTML block cannot swallow the next line.
+        let mut source = source.trim_end_matches(['\r', '\n']).to_string();
+        if !orig_no_eol {
+            source.push_str(if orig_crlf { "\r\n" } else { "\n" });
+        }
 
-        let mut parsed = self.format.parse(source, &mut self.ids);
+        // A fragment: `---` at its start is a rule, not frontmatter.
+        let mut parsed = self.format.parse_fragment(&source, &mut self.ids);
         let mut nodes = if parsed.nodes.is_empty() {
             vec![Node {
-                id: orig.id,
+                id: orig_id,
                 path: orig_path,
                 kind: Kind::Opaque,
                 raw: source.to_string(),
@@ -1053,7 +1109,7 @@ impl Document {
                 },
             }]
         } else {
-            parsed.nodes[0].id = orig.id;
+            parsed.nodes[0].id = orig_id;
             if !orig_path.is_empty() {
                 for n in &mut parsed.nodes {
                     let mut combined = orig_path.clone();
@@ -1082,8 +1138,21 @@ impl Document {
                 }))),
         };
         let is_table = matches!(nodes[0].kind, Kind::Table(_));
+        // Blank lines before the source go to the gap of the node before,
+        // outside containers only (decision R1-3).
+        let mut start = i;
+        if i > 0
+            && self.nodes[i].path.is_empty()
+            && !parsed.prefix.is_empty()
+            && self.format.blank_gap(&parsed.prefix)
+        {
+            let mut prev = self.nodes[i - 1].clone();
+            prev.gap.push_str(&parsed.prefix);
+            nodes.insert(0, prev);
+            start = i - 1;
+        }
         let mut tx = self.build(
-            i..i + 1,
+            start..i + 1,
             std::mem::take(&mut nodes),
             after,
             EditKind::Structure,

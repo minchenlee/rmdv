@@ -145,7 +145,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
 | Col A   |   Col B |
 | :------ | ------: |
 | one     |       2 |
-| a | b   |       4 |
+| a \\| b |       4 |
 ";
     let mut d = doc(src);
     let id = d.nodes()[0].id();
@@ -156,7 +156,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
         .is_some());
     assert_eq!(
         d.markdown(),
-        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a | b   |       4 |\n"
+        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a \\| b |       4 |\n"
     );
 
     // Formatting inside table cell works via TableSelection + toggle_mark.
@@ -467,13 +467,58 @@ $$
 ![pic](assets/a.png \"title\")
 
 ---
+
+- [ ] ![t](u.png)
+
+> $$
+> q
+> $$
+
+sep
+
+> | Q | R |
+> | - | - |
+> | 5 | 6 |
+
+sep
+
+- | A | B |
+  | - | - |
+  | 1 | 2 |
+
+sep
+
+- item
+
+  | C | D |
+  | :- | - |
+  | 3 | 4 |
 ";
+    let tables = doc(seed_doc)
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.kind(), Kind::Table(_)))
+        .count();
+    assert_eq!(
+        tables, 4,
+        "every seed table (top, quote, item first leaf, item later leaf) parses as a table"
+    );
     let mut rng = Rng(0x2026_1117_0409);
     let langs = ["", "rust", "python", "ts no_run", "c"];
     let snippets = ["foo", "bar | baz", "```", "~~~", "x_1", "中文"];
 
-    for _round in 0..25 {
+    // Structural ops (rows/cols) that changed each seed table, by table
+    // order, and successful delete_row(0) calls: the run must reach them.
+    let mut struct_ops = [0usize; 4];
+    let mut del_head = 0usize;
+    for _round in 0..60 {
         let mut d = doc(seed_doc);
+        let table_ids: Vec<_> = d
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n.kind(), Kind::Table(_)))
+            .map(|n| n.id())
+            .collect();
         for _step in 0..16 {
             let before_md = d.markdown();
             let count = d.nodes().len();
@@ -501,8 +546,12 @@ $$
                 },
                 Kind::Diagram { kind, source } => {
                     let end = source.len();
+                    let math = [
+                        " + 1", "\n- x", "\n# h", "\n> q", "\n1. n", "\n===", "\n---", "\n\n",
+                        "$$", "\n| a |", "\n<div>", "\n```",
+                    ];
                     let extra = match kind {
-                        DiagramKind::Math => " + 1",
+                        DiagramKind::Math => math[rng.next() % math.len()],
                         DiagramKind::Mermaid | DiagramKind::Dot => "\n  B --> C",
                     };
                     let at = if kind == DiagramKind::Math && source.ends_with('\n') {
@@ -512,25 +561,43 @@ $$
                     };
                     d.edit_block_text(id, at..at, extra).is_some()
                 }
-                Kind::Table(t) => match rng.next() % 5 {
-                    0 => {
-                        let r = rng.next() % t.row_count();
-                        let c = rng.next() % t.cols();
-                        let s = snippets[rng.next() % snippets.len()];
-                        d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
-                            .is_some()
+                Kind::Table(t) => {
+                    let op = rng.next() % 6;
+                    let ok = match op {
+                        0 => {
+                            let r = rng.next() % t.row_count();
+                            let c = rng.next() % t.cols();
+                            let s = snippets[rng.next() % snippets.len()];
+                            d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
+                                .is_some()
+                        }
+                        1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
+                        2 if t.rows.len() > 1 => {
+                            d.delete_row(id, 1 + (rng.next() % t.rows.len())).is_some()
+                        }
+                        3 if t.cols() < 5 => {
+                            d.insert_col(id, rng.next() % (t.cols() + 1)).is_some()
+                        }
+                        4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
+                        5 if !t.rows.is_empty() => d.delete_row(id, 0).is_some(),
+                        _ => false,
+                    };
+                    if ok && op > 0 {
+                        if let Some(k) = table_ids.iter().position(|x| *x == id) {
+                            struct_ops[k] += 1;
+                        }
+                        if op == 5 {
+                            del_head += 1;
+                        }
                     }
-                    1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
-                    2 if t.rows.len() > 1 => {
-                        d.delete_row(id, 1 + (rng.next() % t.rows.len())).is_some()
-                    }
-                    3 if t.cols() < 5 => d.insert_col(id, rng.next() % (t.cols() + 1)).is_some(),
-                    4 if t.cols() > 2 => d.delete_col(id, rng.next() % t.cols()).is_some(),
-                    _ => false,
-                },
-                Kind::Image { .. } => d
-                    .set_image(id, "assets/b.png", "alt2", "t2", Some("https://x.io"))
-                    .is_some(),
+                    ok
+                }
+                Kind::Image { .. } => {
+                    let alts = ["alt2", "*a* `c`", "&copy; <b>", "_x_ [y]"];
+                    let alt = alts[rng.next() % alts.len()];
+                    d.set_image(id, "assets/b.png", alt, "t2", Some("https://x.io"))
+                        .is_some()
+                }
                 _ => false,
             };
             if !did {
@@ -544,5 +611,441 @@ $$
             assert!(d.redo().is_some());
             assert_eq!(d.markdown(), out);
         }
+    }
+    for (k, n) in struct_ops.iter().enumerate() {
+        assert!(
+            *n > 0,
+            "seed table {k} never got a row/col op: {struct_ops:?}"
+        );
+    }
+    assert!(del_head > 0, "delete_row(0) never succeeded");
+}
+
+#[test]
+fn rich_blocks_doc_table_in_container_keeps_other_lines_byte_for_byte() {
+    // The odd spacing in the first body row is what a rewrite would
+    // normalize: it must survive an edit of the second body row.
+    let cases = [
+        "> | Q | R |\n> |-|--|\n> |  5 |   6|\n> | 7 | 8 |\n",
+        "- | A | B |\n  |-|--|\n  |  1 |   2|\n  | 3 | 4 |\n",
+        "- item\n\n  | C | D |\n  |:-|--|\n  |  1 |   2|\n  | 3 | 4 |\n",
+    ];
+    for src in cases {
+        let mut d = doc(src);
+        assert_eq!(d.markdown(), src);
+        let i = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)));
+        let id = d.nodes()[i].id();
+        assert!(
+            d.edit_cell(id, CellPos { row: 2, col: 0 }, 0..0, "z")
+                .is_some(),
+            "{src:?}"
+        );
+        let out = d.markdown();
+        let (a, b): (Vec<&str>, Vec<&str>) = (src.lines().collect(), out.lines().collect());
+        assert_eq!(a.len(), b.len(), "{out:?}");
+        let changed: Vec<usize> = (0..a.len()).filter(|&k| a[k] != b[k]).collect();
+        assert_eq!(
+            changed,
+            vec![a.len() - 1],
+            "only the edited row changes: {out:?}"
+        );
+        assert!(b[a.len() - 1].contains("| z"), "{out:?}");
+    }
+}
+
+// ---- M4 WP9 review round 1 ----
+
+fn first_with<'a>(d: &'a Document, f: impl Fn(&Node) -> bool) -> usize {
+    d.nodes()
+        .iter()
+        .position(f)
+        .unwrap_or_else(|| panic!("no matching node in {:?}", d.markdown()))
+}
+
+#[test]
+fn rich_blocks_doc_task_item_image_and_math_keep_task_box() {
+    let cases = [
+        ("- [ ] ![a](u)\n", "- [ ] ![a](u2)\n"),
+        ("- [ ] ![a](u)\n\n- [x] b\n", "- [ ] ![a](u2)\n\n- [x] b\n"),
+        ("- [x] $$x$$\n", "- [x] $$x+1$$\n"),
+        ("- [ ] a\n\n- [x] $$x$$\n", "- [ ] a\n\n- [x] $$x+1$$\n"),
+    ];
+    for (src, want) in cases {
+        let mut d = doc(src);
+        let i = first_with(&d, |n| n.image().is_some() || n.diagram().is_some());
+        assert!(
+            d.nodes()[i].task().is_some(),
+            "task box lost on parse: {src:?}"
+        );
+        assert_eq!(d.markdown(), src);
+        let id = d.nodes()[i].id();
+        let changed = if d.nodes()[i].image().is_some() {
+            d.set_image(id, "u2", "a", "", None)
+        } else {
+            let len = d.nodes()[i].diagram().unwrap().1.len();
+            d.edit_block_text(id, len..len, "+1")
+        };
+        assert!(changed.is_some(), "{src:?}");
+        assert_eq!(d.markdown(), want, "{src:?}");
+        let back = doc(want);
+        assert_eq!(back.nodes()[i].task(), d.nodes()[i].task(), "{want:?}");
+    }
+}
+
+#[test]
+fn rich_blocks_doc_replace_with_source_keeps_line_end_and_blank_line() {
+    for (src, source, want) in [
+        (
+            "<div>x</div>\n\nNext\n",
+            "<div>y</div>",
+            "<div>y</div>\n\nNext\n",
+        ),
+        (
+            "<div>x</div>\r\n\r\nNext\r\n",
+            "<div>y</div>",
+            "<div>y</div>\r\n\r\nNext\r\n",
+        ),
+        ("<div>x</div>\n\nNext\n", "para", "para\n\nNext\n"),
+        ("A\n\n<div>x</div>\n", "<div>y</div>", "A\n\n<div>y</div>\n"),
+        ("A\n\n<div>x</div>", "<div>y</div>", "A\n\n<div>y</div>"),
+    ] {
+        let mut d = doc(src);
+        let i = first_with(&d, Node::is_opaque);
+        let id = d.nodes()[i].id();
+        assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
+        assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
+        assert!(d.undo().is_some());
+        assert_eq!(d.markdown(), src);
+    }
+}
+
+#[test]
+fn rich_blocks_doc_replace_with_source_never_reads_frontmatter() {
+    let mut d = doc("Para\n\n<div>x</div>\n");
+    let id = d.nodes()[1].id();
+    assert!(d.replace_with_source(id, "---\nk: v\n---\npara").is_some());
+    // A rule, a setext heading and a paragraph (`build` may put blank
+    // lines between new blocks), never frontmatter.
+    assert_eq!(d.prefix(), "");
+    let back = doc(&d.markdown());
+    assert_eq!(back.prefix(), "");
+    let kinds: Vec<_> = back
+        .nodes()
+        .iter()
+        .map(|n| {
+            (
+                n.kind() == &Kind::Rule,
+                n.role(),
+                n.rich().map(|r| r.text().to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (false, Some(Role::Paragraph), Some("Para".to_string())),
+            (true, None, None),
+            (false, Some(Role::Heading(2)), Some("k: v".to_string())),
+            (false, Some(Role::Paragraph), Some("para".to_string())),
+        ],
+        "{:?}",
+        d.markdown()
+    );
+
+    let mut d = doc("Para\n\n<div>x</div>\n");
+    let id = d.nodes()[1].id();
+    assert!(d.replace_with_source(id, "\n\n<div>y</div>").is_some());
+    assert_eq!(d.markdown(), "Para\n\n\n\n<div>y</div>\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), "Para\n\n<div>x</div>\n");
+}
+
+#[test]
+fn rich_blocks_doc_math_edits_reparse_to_the_same_math() {
+    // Line starts that read as block syntax must stay inside the math.
+    let must_accept = [
+        "\n- x", "\n# x", "\n> x", "\n1. x", "\n===", "\n---", "\n+ y", "\n* z",
+    ];
+    let maybe = [
+        "\n\n", "\n  \n", "$$", "\n    z", "\n| a |", "\\", "$", "\n```", "\n<div>",
+    ];
+    for base in [
+        "$$\nx\n$$\n",
+        "- a\n\n  $$\n  x\n  $$\n",
+        "> $$\n> x\n> $$\n",
+        "Intro\n\n$$x$$\n\nOutro\n",
+    ] {
+        for (ins, required) in must_accept
+            .iter()
+            .map(|s| (*s, true))
+            .chain(maybe.iter().map(|s| (*s, false)))
+        {
+            let mut d = doc(base);
+            let i = first_with(&d, |n| n.diagram().is_some());
+            let id = d.nodes()[i].id();
+            let source = d.nodes()[i].diagram().unwrap().1.to_string();
+            let at = source.find('x').unwrap() + 1;
+            let r = d.edit_block_text(id, at..at, ins);
+            if r.is_none() {
+                assert!(!required, "rejected {ins:?} in {base:?}");
+                assert_eq!(d.markdown(), base);
+                continue;
+            }
+            let out = d.markdown();
+            let back = doc(&out);
+            assert_eq!(back.nodes().len(), d.nodes().len(), "{ins:?} -> {out:?}");
+            assert_eq!(
+                back.nodes()[i].diagram(),
+                d.nodes()[i].diagram(),
+                "{ins:?} -> {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rich_blocks_doc_image_alt_escapes_round_trip() {
+    let d = doc("![\\*a\\* \\`c\\`](u)\n");
+    assert_eq!(d.nodes()[0].image().unwrap().1, "*a* `c`");
+    let mut d = doc("![x](u)\n");
+    let id = d.nodes()[0].id();
+    for (k, alt) in [
+        "*a* `c`", "&copy;", "_x_", "<b>", "a\\b", "[x]", "!#~|$", "&#32;", "a  b", "1. x",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let url = format!("u{k}");
+        assert!(d.set_image(id, &url, alt, "", None).is_some());
+        let out = d.markdown();
+        let back = doc(&out);
+        assert_eq!(
+            back.nodes()[0].image(),
+            Some((url.as_str(), alt, "", None)),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
+    let src = "- a\n\n  ```\n  ```\n- b\n";
+    let mut d = doc(src);
+    let i = first_with(&d, |n| n.code().is_some());
+    let path = d.nodes()[i].path().to_vec();
+    let id = d.nodes()[i].id();
+    d.set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
+    assert!(d.delete(None).is_some());
+    assert_eq!(d.nodes()[i].path(), &path[..], "paragraph left the item");
+    // Before typing, the file is still one list.
+    let mid = doc(&d.markdown());
+    let list = mid.nodes()[0].path().first();
+    assert!(
+        list.is_some() && mid.nodes().iter().all(|n| n.path().first() == list),
+        "{:?}",
+        d.markdown()
+    );
+    assert!(d.insert_text("x").is_some());
+    let back = doc(&d.markdown());
+    assert_eq!(back.nodes().len(), 3, "{:?}", d.markdown());
+    assert_eq!(
+        back.nodes()[1].path(),
+        back.nodes()[0].path(),
+        "{:?}",
+        d.markdown()
+    );
+    assert_eq!(back.nodes()[1].rich().unwrap().text(), "x");
+    assert_eq!(
+        back.nodes()[2].path()[0],
+        back.nodes()[0].path()[0],
+        "one list"
+    );
+
+    let src = "- a\n\n  ```\n  x\n  ```\n- b\n";
+    let mut d = doc(src);
+    let i = first_with(&d, |n| n.code().is_some());
+    let path = d.nodes()[i].path().to_vec();
+    let id = d.nodes()[i].id();
+    assert!(d.exit_code_block(id, false).is_some());
+    assert_eq!(d.nodes()[i + 1].path(), &path[..], "exit left the item");
+    assert!(d.insert_text("y").is_some());
+    let back = doc(&d.markdown());
+    assert_eq!(back.nodes().len(), 4, "{:?}", d.markdown());
+    assert_eq!(
+        back.nodes()[2].path(),
+        back.nodes()[0].path(),
+        "{:?}",
+        d.markdown()
+    );
+    assert_eq!(back.nodes()[2].rich().unwrap().text(), "y");
+    assert_eq!(
+        back.nodes()[3].path()[0],
+        back.nodes()[0].path()[0],
+        "one list"
+    );
+}
+
+#[test]
+fn rich_blocks_doc_ragged_table_delete_header_and_extra_cells() {
+    let mut d = doc("| a | b |\n|---|---|\n| c |\n");
+    let id = d.nodes()[0].id();
+    assert!(d.delete_row(id, 0).is_some());
+    let out = d.markdown();
+    let back = doc(&out);
+    let t = back.nodes()[0]
+        .table()
+        .unwrap_or_else(|| panic!("not a table: {out:?}"));
+    assert_eq!(t.cols(), 2, "{out:?}");
+    assert_eq!(t.head[0].text(), "c");
+    assert!(t.rows.is_empty());
+
+    // A row with more cells than the header: editing must not drop text.
+    let src = "| a | b |\n|---|---|\n| c | d | e |\n";
+    let mut d = doc(src);
+    let id = d.nodes()[0].id();
+    if d.nodes()[0].table().is_some() {
+        let _ = d.edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "C");
+        let _ = d.insert_col(id, 0);
+        let _ = d.delete_row(id, 0);
+    }
+    assert!(d.markdown().contains('e'), "{:?}", d.markdown());
+}
+
+#[test]
+fn rich_blocks_doc_table_edit_keeps_other_rows_byte_for_byte() {
+    for src in [
+        "> | a | b |\n>|---|---|\n> | c | d |\n>| e | f |\n",
+        "| a | b |\r\n|---|---|\n| c | d |\r\n| e | f |\n",
+        "- x\n\n  | a | b |\n  |---|---|\n  | c | d |\n   | e | f |\n",
+    ] {
+        let mut d = doc(src);
+        let i = first_with(&d, |n| n.table().is_some());
+        let id = d.nodes()[i].id();
+        assert!(d
+            .edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "C")
+            .is_some());
+        let out = d.markdown();
+        let old: Vec<&str> = src.split_inclusive('\n').collect();
+        let new: Vec<&str> = out.split_inclusive('\n').collect();
+        assert_eq!(old.len(), new.len(), "{out:?}");
+        let row = old.iter().position(|l| l.contains("| c |")).unwrap();
+        for (k, (a, b)) in old.iter().zip(&new).enumerate() {
+            if k != row {
+                assert_eq!(a, b, "line {k} changed: {out:?}");
+            }
+        }
+        assert!(new[row].contains("C"), "{out:?}");
+        let back = doc(&out);
+        assert_eq!(back.nodes()[i].table().unwrap().rows[0][0].text(), "C");
+    }
+}
+
+#[test]
+fn rich_blocks_doc_table_cell_link_url_pipe_is_escaped() {
+    let mut d = doc("| a | b |\n|---|---|\n| x | y |\n");
+    let id = d.nodes()[0].id();
+    d.set_table_selection(Some(TableSelection {
+        node: id,
+        cell: CellPos { row: 1, col: 0 },
+        anchor: 0,
+        head: 1,
+    }));
+    assert!(d.set_link("a|b").is_some());
+    let out = d.markdown();
+    let back = doc(&out);
+    let t = back.nodes()[0].table().unwrap_or_else(|| panic!("{out:?}"));
+    assert_eq!(t.rows[0].len(), 2, "{out:?}");
+    assert_eq!(t.rows[0][1].text(), "y", "{out:?}");
+    let link = t.rows[0][0].runs().find_map(|(_, m)| m.link.clone());
+    assert_eq!(link.as_deref(), Some("a|b"), "{out:?}");
+}
+
+#[test]
+fn rich_blocks_doc_forward_delete_keeps_empty_code_block() {
+    let mut d = doc("```\n```\n\nNext\n");
+    let code = d.nodes()[0].id();
+    let next = d.nodes()[1].id();
+    d.set_selection(Some(Selection::caret(Pos {
+        node: code,
+        byte: 0,
+    })));
+    let _ = d.delete(Some(Pos {
+        node: next,
+        byte: 0,
+    }));
+    assert!(
+        d.nodes()[0].code().is_some(),
+        "Delete turned code into {:?}",
+        d.nodes()[0].kind()
+    );
+    // Backspace (a position before the caret, or none) still unwraps.
+    d.set_selection(Some(Selection::caret(Pos {
+        node: code,
+        byte: 0,
+    })));
+    assert!(d.delete(None).is_some());
+    assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
+}
+
+/// The reader joins a relative image URL to the document folder as is
+/// (`src/app/paths.rs` `resolve_image_path`).
+fn reader_image_path(url: &str, doc_path: &Path) -> PathBuf {
+    let p = Path::new(url);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    doc_path.parent().unwrap().join(url)
+}
+
+#[test]
+fn rich_blocks_doc_dropped_image_url_resolves_to_same_file() {
+    let doc_path = Path::new("/vault/notes/a.md");
+    let names = [
+        "my pic.png",
+        "p(1).png",
+        "un)bal.png",
+        "中文 圖.png",
+        "a#1.png",
+        "q?.png",
+        "50%.png",
+    ];
+    for name in names {
+        let img = Path::new("/vault/notes/img").join(name);
+        let r = dropped_image_asset(doc_path, &img, |_| false).unwrap();
+        let target = r.copy_to.clone().unwrap_or_else(|| img.clone());
+        if name.contains(['#', '?', '%']) {
+            assert!(r.copy_to.is_some(), "{name}: not portable, must be copied");
+            assert!(!r.url.contains(['#', '?', '%']), "{}", r.url);
+        }
+        let mut d = doc("Para\n");
+        let id = d.nodes()[0].id();
+        assert!(d
+            .insert_image(Some(Pos { node: id, byte: 4 }), &r.url, "")
+            .is_some());
+        let out = d.markdown();
+        let back = doc(&out);
+        let url = back
+            .nodes()
+            .iter()
+            .find_map(|n| n.image())
+            .unwrap_or_else(|| panic!("{out:?}"))
+            .0;
+        assert_eq!(reader_image_path(url, doc_path), target, "{name}: {out:?}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"bad\xff name.png");
+        let img = Path::new("/vault/notes/img").join(name);
+        let r = dropped_image_asset(doc_path, &img, |_| false).expect("non-UTF-8 name");
+        let dest = r.copy_to.clone().expect("non-UTF-8 name is copied");
+        assert!(dest.starts_with("/vault/notes/assets"));
+        let file = dest.file_name().unwrap().to_str().expect("safe UTF-8 name");
+        assert!(
+            file.chars()
+                .all(|c| c.is_alphanumeric() || "-_.".contains(c)),
+            "{file}"
+        );
+        assert_eq!(reader_image_path(&r.url, doc_path), dest);
     }
 }
