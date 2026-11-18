@@ -888,9 +888,10 @@ impl Walk<'_, '_> {
                 }
                 Md::End(TagEnd::TableHead | TagEnd::TableRow) => {
                     if let Some(end) = last_cell_end.take() {
-                        let rest = self.src[end..r.end.max(end)].trim();
-                        let rest = rest.strip_prefix('|').unwrap_or(rest);
-                        if !rest.trim().is_empty() {
+                        // Only `|` and spaces after the last cell: empty
+                        // extra cells, no text to lose; still a table.
+                        let rest = &self.src[end..r.end.max(end)];
+                        if !rest.chars().all(|c| c == '|' || c.is_whitespace()) {
                             return true;
                         }
                     }
