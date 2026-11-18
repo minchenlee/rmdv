@@ -1049,3 +1049,87 @@ fn rich_blocks_doc_dropped_image_url_resolves_to_same_file() {
         assert_eq!(reader_image_path(&r.url, doc_path), dest);
     }
 }
+
+// ---- M4 WP9 review round 2 ----
+
+#[test]
+fn rich_blocks_doc_replace_with_source_keeps_leading_definition() {
+    // Top level after a node, the first node, and inside a quote: a link
+    // definition before the first block of the source is never dropped.
+    for (src, source, want) in [
+        (
+            "Para\n\n<div>x</div>\n",
+            "[a]: http://u\n\n[t][a]",
+            Some("Para\n\n[a]: http://u\n\n[t][a]\n"),
+        ),
+        (
+            "<div>x</div>\n",
+            "[a]: http://u\n\n[t][a]",
+            Some("[a]: http://u\n\n[t][a]\n"),
+        ),
+        ("Para\n\n<div>x</div>\n", "\n[a]: http://u\n[t][a]", None),
+        ("> <div>x</div>\n", "[a]: http://u\n\n[t][a]", None),
+    ] {
+        let mut d = doc(src);
+        let i = first_with(&d, Node::is_opaque);
+        let id = d.nodes()[i].id();
+        assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
+        let out = d.markdown();
+        if let Some(want) = want {
+            assert_eq!(out, want, "{src:?} <- {source:?}");
+        }
+        assert!(out.contains("[a]: http://u"), "definition lost: {out:?}");
+        assert!(out.contains("[t][a]"), "{out:?}");
+        if src.starts_with('>') {
+            assert!(
+                out.lines().all(|l| l.starts_with('>')),
+                "left the quote: {out:?}"
+            );
+        }
+        assert!(d.undo().is_some());
+        assert_eq!(d.markdown(), src);
+    }
+}
+
+#[test]
+fn rich_blocks_doc_table_blank_extra_cells_stay_a_table() {
+    // Only `|` and spaces after the last cell (decision R1-7): still a table.
+    for src in [
+        "| a | b |\n|-|-|\n| 1 | 2 | |\n| 3 | 4 |\n",
+        "| a | b |\n|-|-|\n| 1 | 2 |  |   |\n| 3 | 4 |\n",
+    ] {
+        let mut d = doc(src);
+        let i = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)) || n.is_opaque());
+        assert!(
+            matches!(d.nodes()[i].kind(), Kind::Table(_)),
+            "{src:?} is not a table"
+        );
+        assert_eq!(d.markdown(), src);
+        let id = d.nodes()[i].id();
+        // Editing another row keeps the blank extra cells as written.
+        assert!(d
+            .edit_cell(id, CellPos { row: 2, col: 0 }, 0..0, "z")
+            .is_some());
+        let out = d.markdown();
+        let (a, b): (Vec<&str>, Vec<&str>) = (src.lines().collect(), out.lines().collect());
+        assert_eq!(&a[..3], &b[..3], "{out:?}");
+        // Editing that row loses no text, and the table reads back the same.
+        let row = if src.lines().nth(2).unwrap().matches('|').count() > 3 {
+            1
+        } else {
+            0
+        };
+        assert!(d
+            .edit_cell(id, CellPos { row, col: 1 }, 0..0, "y")
+            .is_some());
+        let out = d.markdown();
+        let back = doc(&out);
+        let j = first_with(&back, |n| {
+            matches!(n.kind(), Kind::Table(_)) || n.is_opaque()
+        });
+        assert_eq!(back.nodes()[j].kind(), d.nodes()[i].kind(), "{out:?}");
+    }
+    // A cell with text past the header still makes the table opaque.
+    let d = doc("| a | b |\n|-|-|\n| 1 | 2 | x |\n");
+    assert!(d.nodes()[0].is_opaque());
+}
