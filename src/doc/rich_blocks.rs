@@ -1094,12 +1094,27 @@ impl Document {
 
         // A fragment: `---` at its start is a rule, not frontmatter.
         let mut parsed = self.format.parse_fragment(&source, &mut self.ids);
-        let mut nodes = if parsed.nodes.is_empty() {
+        // Text before the first block that is not blank (a link
+        // definition makes no node) must not be lost: the source, from
+        // its first non-blank line, becomes one opaque node (decision
+        // R2-1). Blank lines before it follow the R1-3 rule below.
+        let keeps_text = !parsed.prefix.is_empty() && !self.format.blank_gap(&parsed.prefix);
+        let lead_len = if keeps_text {
+            source
+                .split_inclusive('\n')
+                .take_while(|l| l.trim().is_empty())
+                .map(str::len)
+                .sum()
+        } else {
+            parsed.prefix.len()
+        };
+        let lead = source[..lead_len].to_string();
+        let mut nodes = if parsed.nodes.is_empty() || keeps_text {
             vec![Node {
                 id: orig_id,
                 path: orig_path,
                 kind: Kind::Opaque,
-                raw: source.to_string(),
+                raw: source[lead_len..].to_string(),
                 gap: orig_gap,
                 dirty: true,
                 syntax: Syntax {
@@ -1143,11 +1158,11 @@ impl Document {
         let mut start = i;
         if i > 0
             && self.nodes[i].path.is_empty()
-            && !parsed.prefix.is_empty()
-            && self.format.blank_gap(&parsed.prefix)
+            && !lead.is_empty()
+            && self.format.blank_gap(&lead)
         {
             let mut prev = self.nodes[i - 1].clone();
-            prev.gap.push_str(&parsed.prefix);
+            prev.gap.push_str(&lead);
             nodes.insert(0, prev);
             start = i - 1;
         }
