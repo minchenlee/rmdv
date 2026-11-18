@@ -4401,3 +4401,128 @@ fn rich_block_ops_app_heading_prefix_changes_level() {
         Some(Pos { node: id, byte: 4 })
     );
 }
+
+// ---- M4 WP10: code blocks (names start with rich_blocks_app_) ----
+
+fn code_key(app: &App) -> u64 {
+    rd(app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Code { .. }))
+        .expect("a code node")
+        .id()
+        .get()
+}
+
+#[test]
+fn rich_blocks_app_code_block_is_an_editable_monospace_row() {
+    let mut h = H::new("Intro.\n\n```rust\nfn a() {}\nlet b = 1;\n```\n\nAfter.\n");
+    let key = code_key(&h.app);
+    let view = &rd(&h.app).view;
+    let spec = view.spec(view.index_of(key).unwrap()).unwrap();
+    assert!(spec.is_code(), "{spec:?}");
+    assert_eq!(spec.text_str(), "fn a() {}\nlet b = 1;");
+    // Coloured from the highlight: the keyword `fn` has a syntax style.
+    let crate::edit::RowContent::Text { runs, .. } = &spec.content else {
+        unreachable!()
+    };
+    assert!(runs.iter().any(|(_, st)| st.syntax.is_some()), "{runs:?}");
+    // A click in the block puts the caret in it.
+    h.click_row(key, 30.0);
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(key));
+}
+
+#[test]
+fn rich_blocks_app_code_keys_edit_the_block_text() {
+    let mut h = H::new("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let key = code_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.type_text("x");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```rust\nfn ax() {}\n```\n\nAfter.\n"
+    );
+    // Markdown input rules and escaping do not apply: `# `, `*` stay.
+    h.type_text("*# ");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```rust\nfn ax*# () {}\n```\n\nAfter.\n"
+    );
+    // Enter is a new line in the block; Tab indents to the next multiple
+    // of 4.
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```rust\nfn ax*# \n    () {}\n```\n\nAfter.\n"
+    );
+    // ⌘B does nothing in code; `/` does not open the menu.
+    h.key(cmd("b", key::Code::KeyB));
+    h.type_text("/");
+    assert!(h.app.rich_slash_items().is_none());
+    assert!(rd(&h.app).doc.markdown().contains("    /() {}"));
+    // Backspace deletes one character.
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert!(rd(&h.app).doc.markdown().contains("\n    () {}\n"));
+    // ⌘Z undoes in steps; the block keeps its row.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(rd(&h.app).view.index_of(key).is_some());
+}
+
+#[test]
+fn rich_blocks_app_code_enter_twice_on_the_last_line_leaves_the_block() {
+    let mut h = H::new("```\ncode\n```\n");
+    let key = code_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).doc.markdown(), "```\ncode\n\n```\n");
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    // The extra line is gone and the caret is in a new paragraph after it.
+    let caret = rd(&h.app).view.caret().expect("caret");
+    assert_ne!(caret.key, key);
+    h.type_text("next");
+    assert_eq!(rd(&h.app).doc.markdown(), "```\ncode\n```\n\nnext\n");
+}
+
+#[test]
+fn rich_blocks_app_code_backspace_in_an_empty_block_makes_a_paragraph() {
+    let mut h = H::new("Intro.\n\n```\nx\n```\n");
+    let key = code_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 1 }));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    // Empty now; Backspace at its start does not join the paragraph above.
+    assert!(rd(&h.app).doc.node(NodeId(key)).is_some_and(
+        |n| matches!(n.kind(), crate::doc::Kind::Code { text, .. } if text.is_empty())
+    ));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    let n = rd(&h.app).doc.node(NodeId(key)).expect("same node");
+    assert!(
+        n.is_text(),
+        "the empty block is a paragraph: {:?}",
+        n.kind()
+    );
+    h.type_text("p");
+    assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\np\n");
+}
+
+#[test]
+fn rich_blocks_app_code_arrows_leave_at_the_first_and_last_line() {
+    let mut h = H::new("Above.\n\n```\none\ntwo\n```\n\nBelow.\n");
+    let key = code_key(&h.app);
+    let above = row_with(&h.app, "Above");
+    let below = row_with(&h.app, "Below");
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 1 }));
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert_eq!(
+        rd(&h.app).view.caret().map(|c| c.key),
+        Some(key),
+        "line two"
+    );
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(below));
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(above));
+}

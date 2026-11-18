@@ -20,6 +20,8 @@ pub struct InlineStyle {
     pub strike: bool,
     pub code: bool,
     pub link: Option<Arc<str>>,
+    /// Syntax colour of a run in a code block row (`TextRole::Code`).
+    pub syntax: Option<crate::ast::HlStyle>,
 }
 
 /// The role of a text row.
@@ -27,6 +29,9 @@ pub struct InlineStyle {
 pub enum TextRole {
     Paragraph,
     Heading(u8),
+    /// A code block: monospace text in the reader's code box. Its `'\n'`
+    /// bytes start lines; it has no marks, links or inline code.
+    Code,
 }
 
 /// Block types offered by the `/` menu, block menu ("Turn into"), and
@@ -260,6 +265,11 @@ impl RowSpec {
         self.levels = levels;
         self.lead = lead;
         self
+    }
+
+    /// A code block row.
+    pub fn is_code(&self) -> bool {
+        self.role() == Some(TextRole::Code)
     }
 
     pub fn is_text(&self) -> bool {

@@ -232,6 +232,9 @@ pub(crate) struct Pos {
 pub(crate) struct Row {
     pub spec: RowSpec,
     pub shaped: Option<Shaped>,
+    /// The last shaping of a code row whose text changed: the next shaping
+    /// keeps its unchanged lines.
+    pub stale: Option<Shaped>,
     /// Content height (shaped, measured, or estimated).
     pub height: f32,
     /// The height came from shaping or from the child widget's layout.
@@ -297,6 +300,14 @@ pub(crate) struct Inner {
 
 fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
     match &spec.content {
+        RowContent::Text {
+            role: TextRole::Code,
+            text,
+            ..
+        } => {
+            let m = text_layout::metrics(TextRole::Code, text, &style.typ);
+            text.split('\n').count() as f32 * m.line_height
+        }
         RowContent::Text { role, text, .. } => {
             let m = text_layout::metrics(*role, text, &style.typ);
             let per_line = (width.max(200.0) / (m.font_size * 0.5)).max(1.0);
@@ -343,6 +354,7 @@ impl Inner {
         Row {
             spec,
             shaped: None,
+            stale: None,
             height: 0.0,
             measured: false,
             gap: 0.0,
@@ -402,11 +414,37 @@ impl Inner {
     /// Content width of row `i`.
     pub fn row_width(&self, i: usize) -> f32 {
         let levels = &self.rows[i].spec.levels;
-        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels)).max(40.0)
+        let code = if self.rows[i].spec.is_code() {
+            text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT
+        } else {
+            0.0
+        };
+        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels) - code).max(40.0)
     }
 
+    /// Left edge of row `i`'s text (inside the box of a code row).
     pub fn row_x(&self, i: usize) -> f32 {
-        self.column_x + self.row_indent(i)
+        let code = if self.rows[i].spec.is_code() {
+            text_layout::CODE_PAD_X
+        } else {
+            0.0
+        };
+        self.column_x + self.row_indent(i) + code
+    }
+
+    /// The reader's code box around code row `i`, in document coordinates.
+    pub fn code_box(&self, i: usize) -> Option<Rectangle> {
+        let row = self.rows.get(i).filter(|r| r.spec.is_code())?;
+        Some(Rectangle::new(
+            Point::new(
+                self.row_x(i) - text_layout::CODE_PAD_X,
+                row.top - text_layout::CODE_PAD_Y,
+            ),
+            Size::new(
+                self.row_width(i) + text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT,
+                row.height + 2.0 * text_layout::CODE_PAD_Y,
+            ),
+        ))
     }
 
     pub fn is_heading_row(&self, i: usize) -> bool {
@@ -672,7 +710,8 @@ impl Inner {
         let Some((a, b)) = self.selection() else {
             return false;
         };
-        (a.row..=b.row).any(|i| !self.is_text(i))
+        // A code block is a block for the inline buttons (§4.5).
+        (a.row..=b.row).any(|i| !self.is_text(i) || self.rows[i].spec.is_code())
     }
 
     fn set_size(&mut self, size: Size) {
@@ -696,7 +735,8 @@ impl Inner {
             return;
         }
         let width = self.row_width(i);
-        let shaped = text_layout::shape(fs, &self.rows[i].spec, width, &self.style);
+        let prev = self.rows[i].stale.take();
+        let shaped = text_layout::shape_with(fs, &self.rows[i].spec, width, &self.style, prev);
         let row = &mut self.rows[i];
         if let Some(s) = shaped {
             row.height = s.height;
@@ -1702,6 +1742,11 @@ impl Inner {
                     // estimate so rows below do not jump before it is
                     // shaped again.
                     height: row.height,
+                    stale: if row.spec.is_code() && spec.is_code() {
+                        row.shaped.or(row.stale)
+                    } else {
+                        None
+                    },
                     ..Self::row(spec)
                 },
                 None => Self::row(spec),

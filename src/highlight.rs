@@ -96,7 +96,11 @@ pub struct Incremental {
 fn point_at(text: &str, byte: usize) -> tree_sitter::Point {
     let before = &text.as_bytes()[..byte];
     let row = before.iter().filter(|&&b| b == b'\n').count();
-    let col = byte - before.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+    let col = byte
+        - before
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |p| p + 1);
     tree_sitter::Point::new(row, col)
 }
 
@@ -386,15 +390,22 @@ mod incremental_tests {
     fn rich_blocks_highlight_incremental_matches_a_full_highlight() {
         let mut code = String::new();
         for i in 0..40 {
-            code.push_str(&format!("fn f{i}(x: u32) -> u32 {{ let s = \"a{i}\"; x * {i} }}\n"));
+            code.push_str(&format!(
+                "fn f{i}(x: u32) -> u32 {{ let s = \"a{i}\"; x * {i} }}\n"
+            ));
         }
         let mut inc = Incremental::default();
-        assert_eq!(paint(&code, inc.update("rust", &code)), paint(&code, &highlight("rust", &code)));
+        assert_eq!(
+            paint(&code, inc.update("rust", &code)),
+            paint(&code, &highlight("rust", &code))
+        );
         // Inserts and deletes, including ones that open and close a string
         // or a block comment across many lines.
         let mut seed = 7u64;
         let mut next = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (seed >> 33) as usize
         };
         let pieces = ["x", "\"", "/*", "*/", "\n", "{", "}", "let ", "é", "中"];
@@ -417,6 +428,9 @@ mod incremental_tests {
             assert_eq!(got, want, "step {step}: {code:?}");
         }
         // Another language starts over.
-        assert_eq!(paint(&code, inc.update("python", &code)), paint(&code, &highlight("python", &code)));
+        assert_eq!(
+            paint(&code, inc.update("python", &code)),
+            paint(&code, &highlight("python", &code))
+        );
     }
 }

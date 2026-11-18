@@ -2129,7 +2129,7 @@ impl<'a> From<HoverReveal<'a>> for Element<'a, Message> {
 /// Room the copy button keeps free at the right of a code block's text,
 /// so no line runs under it: the button (25 px) and its 8 px inset, plus
 /// a gap.
-const COPY_BUTTON_CLEARANCE: f32 = 40.0;
+pub(crate) const COPY_BUTTON_CLEARANCE: f32 = 40.0;
 
 /// Which block a copy button belongs to: the address of its source text
 /// in the document. Blocks with the same text stay apart; a reparse moves

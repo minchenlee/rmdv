@@ -773,6 +773,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     }
                     continue;
                 };
+                if let Some(b) = inner.code_box(i) {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: b + Vector::new(origin.x, origin.y),
+                            border: iced::Border {
+                                color: st.code_border,
+                                width: 1.0,
+                                radius: crate::theme::radius::MD.into(),
+                            },
+                            ..renderer::Quad::default()
+                        },
+                        st.code_bg,
+                    );
+                }
                 let Some(shaped) = row.shaped.as_ref() else {
                     continue;
                 };

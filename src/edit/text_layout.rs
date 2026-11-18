@@ -33,6 +33,13 @@ pub const QUOTE_GAP: f32 = 8.0;
 pub const QUOTE_RULE: f32 = 1.5;
 /// `task_checkbox`.
 pub const TASK_BOX: f32 = 14.0;
+/// `render_block` CodeBlock: the box's padding inside its 1 px border.
+pub const CODE_PAD_X: f32 = 12.0;
+pub const CODE_PAD_Y: f32 = 10.0;
+/// The right padding keeps every line clear of the copy button.
+pub const CODE_PAD_RIGHT: f32 = render::COPY_BUTTON_CLEARANCE;
+/// Iced's default line height, which the reader's code text uses.
+pub const CODE_LINE_HEIGHT: f32 = 1.3;
 /// `render.rs` CJK_LINE_HEIGHT_SCALE.
 const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 
@@ -49,6 +56,10 @@ pub struct SurfaceStyle {
     pub match_current_bg: Color,
     pub embed_tint: Color,
     pub scrollbar: Color,
+    pub code_bg: Color,
+    pub code_border: Color,
+    /// For the syntax colours of code rows (`render::style_color`).
+    pub pal: Palette,
     pub typ: Typography,
 }
 
@@ -69,6 +80,9 @@ impl SurfaceStyle {
             },
             // The reader's scroller colour while it shows.
             scrollbar: pal.scroller_hover,
+            code_bg: pal.code_bg,
+            code_border: pal.code_border,
+            pal: *pal,
             typ: *typ,
         }
     }
@@ -86,6 +100,7 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
             let size = typ.heading_size(level);
             ct::Metrics::new(size, size * crate::theme::HEADING_LINE_HEIGHT)
         }
+        TextRole::Code => ct::Metrics::new(typ.code_size, typ.code_size * CODE_LINE_HEIGHT),
         TextRole::Paragraph => {
             let scale = if text.chars().any(render::is_cjk_fallback_char) {
                 CJK_LINE_HEIGHT_SCALE
@@ -128,10 +143,14 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
 /// can associate `heading_space_above` with `row.height` in `f32`, matching how
 /// Iced's `Container` + `Column` accumulate vertical positions.
 pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
+    // A code row's text sits inside its box: the box's padding is part
+    // of the space above it and below it.
+    let pad_in = if row.is_code() { CODE_PAD_Y } else { 0.0 };
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y, 0.0);
+        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + pad_in, 0.0);
     };
+    let pad_in = pad_in + if prev.is_code() { CODE_PAD_Y } else { 0.0 };
     // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
     let common = prev
         .levels
@@ -157,7 +176,7 @@ pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) 
         (Lead::Block, Some(TextRole::Heading(level))) => typ.heading_space_above(level),
         _ => 0.0,
     };
-    (base + pad, heading)
+    (base + pad + pad_in, heading)
 }
 
 /// A decoration of a shaped span, in row-local coordinates.
@@ -182,6 +201,8 @@ pub struct Shaped {
     pub line_starts: Vec<usize>,
     /// The gaps beside inline code, in shown order.
     pub pads: Vec<Pad>,
+    /// Buffer lines kept from the previous shaping (code rows).
+    pub reused: usize,
 }
 
 /// A gap beside an inline code span (M1 trial, 2026-11-13). The shaped
@@ -311,6 +332,160 @@ struct SpanDeco {
     strike: bool,
 }
 
+/// Shapes a text row at `width`. `prev` is the row's last shaping: a
+/// code row keeps its unchanged lines, so a key in a long block shapes one
+/// line (gate 3).
+pub fn shape_with(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    prev: Option<Shaped>,
+) -> Option<Shaped> {
+    if row.is_code() {
+        return shape_code(fs, row, width, style, prev);
+    }
+    shape(fs, row, width, style)
+}
+
+/// The family the reader's `Font::MONOSPACE` resolves to, by name. A
+/// generic family query costs about 0.7 ms per line in cosmic-text; a
+/// named one does not, and draws the same face.
+fn mono_family(fs: &ct::FontSystem) -> ct::Family<'static> {
+    static NAME: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        let db = fs.db();
+        let name = db.family_name(&ct::Family::Monospace).to_string();
+        let known = db
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| *n == name));
+        known.then(|| &*Box::leak(name.into_boxed_str()))
+    });
+    match name {
+        Some(n) => ct::Family::Name(n),
+        None => ct::Family::Monospace,
+    }
+}
+
+/// The buffer line of code line `line` (`start` is its first byte in the
+/// row), coloured from the row's runs as `render_block` colours a code
+/// block: syntax colour per run, the CJK face for CJK text.
+fn code_line(
+    line: &str,
+    start: usize,
+    last: bool,
+    runs: &[(usize, InlineStyle)],
+    base: &ct::Attrs<'static>,
+    style: &SurfaceStyle,
+) -> ct::BufferLine {
+    let mut attrs = ct::AttrsList::new(base);
+    let end = start + line.len();
+    let mut at = 0;
+    for (len, st) in runs {
+        let (rs, re) = (at, at + len);
+        at = re;
+        if re <= start || rs >= end {
+            continue;
+        }
+        let (s, e) = (rs.max(start) - start, re.min(end) - start);
+        let color = st
+            .syntax
+            .map_or(style.fg, |h| render::style_color(h, &style.pal));
+        let mut off = s;
+        render::for_text_runs(&line[s..e], |part, cjk| {
+            let range = off..off + part.len();
+            off = range.end;
+            let mut a = base.clone().color(ct_color(color));
+            if cjk {
+                a = a.family(ct::Family::Name(fonts::CJK_FAMILY));
+            }
+            if a != *base {
+                attrs.add_span(range, &a);
+            }
+        });
+    }
+    let ending = if last {
+        ct::LineEnding::None
+    } else {
+        ct::LineEnding::Lf
+    };
+    ct::BufferLine::new(line, ending, attrs, ct::Shaping::Advanced)
+}
+
+/// Shapes a code row: one buffer line per code line, the unchanged ones
+/// taken from `prev` with their shaping and layout.
+fn shape_code(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    prev: Option<Shaped>,
+) -> Option<Shaped> {
+    let RowContent::Text { text, runs, .. } = &row.content else {
+        return None;
+    };
+    let m = metrics(TextRole::Code, text, &style.typ);
+    let base = ct::Attrs::new()
+        .family(mono_family(fs))
+        .metrics(m)
+        .color(ct_color(style.fg));
+    let width = width.max(40.0);
+    let mut line_starts = vec![0];
+    let mut new: Vec<ct::BufferLine> = Vec::new();
+    let count = text.split('\n').count();
+    let mut start = 0;
+    for (k, line) in text.split('\n').enumerate() {
+        if k > 0 {
+            line_starts.push(start);
+        }
+        new.push(code_line(line, start, k + 1 == count, runs, &base, style));
+        start += line.len() + 1;
+    }
+    // Lines equal at the start and at the end keep their shaping, if the
+    // old buffer was laid out at the same width and size.
+    let mut old: Vec<ct::BufferLine> = prev
+        .and_then(|p| {
+            let b = Arc::try_unwrap(p.buffer).unwrap_or_else(|a| (*a).clone());
+            (b.size().0 == Some(width) && b.metrics() == m).then_some(b.lines)
+        })
+        .unwrap_or_default();
+    let same = |a: &ct::BufferLine, b: &ct::BufferLine| {
+        a.text() == b.text() && a.attrs_list() == b.attrs_list() && a.ending() == b.ending()
+    };
+    let max = new.len().min(old.len());
+    let head = (0..max).take_while(|&k| same(&new[k], &old[k])).count();
+    let tail = (0..max - head)
+        .take_while(|&k| same(&new[new.len() - 1 - k], &old[old.len() - 1 - k]))
+        .count();
+    let (nl, ol) = (new.len(), old.len());
+    for k in 0..head {
+        std::mem::swap(&mut new[k], &mut old[k]);
+    }
+    for k in 0..tail {
+        std::mem::swap(&mut new[nl - 1 - k], &mut old[ol - 1 - k]);
+    }
+    let mut buffer = ct::Buffer::new_empty(m);
+    buffer.set_wrap(fs, ct::Wrap::WordOrGlyph);
+    buffer.set_size(fs, Some(width), None);
+    buffer.lines = new;
+    buffer.shape_until_scroll(fs, false);
+    let height = buffer
+        .layout_runs()
+        .map(|r| r.line_height)
+        .sum::<f32>()
+        .max(m.line_height);
+    Some(Shaped {
+        buffer: Arc::new(buffer),
+        height,
+        line_height: m.line_height,
+        decos: Vec::new(),
+        links: Vec::new(),
+        line_starts,
+        pads: Vec::new(),
+        reused: head + tail,
+    })
+}
+
 /// Shapes a text row at `width`.
 pub fn shape(
     fs: &mut ct::FontSystem,
@@ -431,6 +606,7 @@ pub fn shape(
         links,
         line_starts,
         pads,
+        reused: 0,
     })
 }
 

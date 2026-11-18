@@ -389,6 +389,9 @@ pub(crate) struct RichDoc {
     lines_len: usize,
     /// The open ⌘K link field.
     pub link: Option<LinkEdit>,
+    /// The highlight of each code block edited since the document opened;
+    /// the others take their spans from the reader's parse.
+    code_hl: std::cell::RefCell<HashMap<NodeId, crate::highlight::Incremental>>,
 }
 
 /// The ⌘K link field: what it edits and what is typed in it.
@@ -439,6 +442,56 @@ fn block_text(doc: &Document, r: Range<usize>) -> String {
     block_text_with_spans(doc, r).0
 }
 
+/// Visits `block` and every block inside it, in document order.
+fn walk_blocks_mut(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
+    visit(block);
+    match block {
+        Block::Blockquote(inner) => inner.iter_mut().for_each(|b| walk_blocks_mut(b, visit)),
+        Block::List { items, .. } => items
+            .iter_mut()
+            .flat_map(|it| it.blocks.iter_mut())
+            .for_each(|b| walk_blocks_mut(b, visit)),
+        _ => {}
+    }
+}
+
+/// The highlight language of a fence info string, as the reader reads it.
+fn code_lang(info: &str) -> &str {
+    info.split_whitespace().next().unwrap_or("")
+}
+
+/// The runs of a code row: the reader's cursor walk over the spans (an
+/// overlapping span loses to the one before it).
+fn code_runs(text: &str, spans: &[crate::ast::HlSpan]) -> Vec<(usize, InlineStyle)> {
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    let mut push = |len: usize, syntax| {
+        if len > 0 {
+            out.push((
+                len,
+                InlineStyle {
+                    syntax,
+                    ..InlineStyle::default()
+                },
+            ));
+        }
+    };
+    for s in spans {
+        if s.range.start < cursor
+            || s.range.end > text.len()
+            || !text.is_char_boundary(s.range.start)
+            || !text.is_char_boundary(s.range.end)
+        {
+            continue;
+        }
+        push(s.range.start - cursor, None);
+        push(s.range.len(), Some(s.style));
+        cursor = s.range.end;
+    }
+    push(text.len() - cursor, None);
+    out
+}
+
 fn inline_style(m: &doc::Marks) -> InlineStyle {
     InlineStyle {
         bold: m.bold,
@@ -446,6 +499,7 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
         strike: m.strike,
         code: m.code,
         link: m.link.clone(),
+        syntax: None,
     }
 }
 
@@ -632,6 +686,33 @@ impl RichDoc {
             .collect()
     }
 
+    /// The highlight of code node `i`: its incremental highlight once it
+    /// was edited, else the reader's spans for it (no second highlight).
+    fn code_spans(&self, i: usize, ast: &[(BlockId, Block)]) -> Vec<crate::ast::HlSpan> {
+        let n = &self.doc.nodes()[i];
+        let Kind::Code { lang, text } = n.kind() else {
+            return Vec::new();
+        };
+        if let Some(inc) = self.code_hl.borrow_mut().get_mut(&n.id()) {
+            return inc.update(code_lang(lang), text).to_vec();
+        }
+        let blocks: &[(BlockId, Block)] = match self.embeds.get(&n.id().get()) {
+            Some(EmbedAst::Top(s, c)) => &ast[*s..*s + *c],
+            Some(EmbedAst::Inner(_, _, blocks)) => blocks,
+            None => &[],
+        };
+        match blocks {
+            [(_, Block::CodeBlock { code, spans, .. })] if code == text => spans.clone(),
+            _ => self
+                .code_hl
+                .borrow_mut()
+                .entry(n.id())
+                .or_default()
+                .update(code_lang(lang), text)
+                .to_vec(),
+        }
+    }
+
     /// The row of node `i`.
     fn spec(&self, i: usize, ast: &[(BlockId, Block)]) -> RowSpec {
         let nodes = self.doc.nodes();
@@ -665,9 +746,14 @@ impl RichDoc {
                     .collect(),
                 breaks: rich.breaks().to_vec(),
             },
+            Kind::Code { text, .. } => RowContent::Text {
+                role: TextRole::Code,
+                text: text.clone(),
+                runs: code_runs(text, &self.code_spans(i, ast)),
+                breaks: Vec::new(),
+            },
             // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
             Kind::Opaque
-            | Kind::Code { .. }
             | Kind::Table(_)
             | Kind::Image { .. }
             | Kind::Diagram { .. }
@@ -928,6 +1014,7 @@ impl App {
                 lines: Default::default(),
                 lines_len: usize::MAX,
                 link: None,
+                code_hl: Default::default(),
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
@@ -1619,7 +1706,8 @@ impl App {
         let key = (start..n)
             .chain(0..start)
             .filter_map(|i| rd.view.spec(i))
-            .find(|s| s.is_text())
+            // Not into a code block: Enter starts editing the prose.
+            .find(|s| s.is_text() && !s.is_code())
             .map(|s| s.key);
         if let Some(key) = key {
             rd.view.set_caret(Some(TextPos { key, byte: 0 }));
@@ -1834,6 +1922,10 @@ impl App {
                     None => Task::none(),
                 }
             }
+            // No links in code: ⌘K does nothing there.
+            Some(Request::EditLink { target, .. }) if target_in_code(&rd.doc, &target) => {
+                Task::none()
+            }
             Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
             Some(Request::ToggleFold(key)) => {
@@ -1918,7 +2010,10 @@ impl App {
         };
         if let Some(row) = trigger_row {
             let text = rd.view.row_text(row);
-            if rd.view.caret().is_some_and(|c| c.key == row) && (text == "/" || text == "／") {
+            if rd.view.caret().is_some_and(|c| c.key == row)
+                && (text == "/" || text == "／")
+                && !is_code(&rd.doc, row)
+            {
                 self.rich.slash = Some(SlashMenu {
                     row,
                     query: String::new(),
@@ -2116,6 +2211,17 @@ impl App {
             (Edit::DeleteUnit, _) => {
                 sync_target(&mut rd.doc, &target);
                 rd.doc.delete_unit()
+            }
+            // Inside one code block: the code block's own edits, no input
+            // rules or Markdown escaping (M4 lead decision 2026-11-17).
+            (_, Target::Caret(p)) if is_code(&rd.doc, p.key) => {
+                code_edit(rd, &edit, NodeId(p.key), p.byte..p.byte, Some(*p))
+            }
+            (_, Target::Range { start, end })
+                if start.key == end.key && is_code(&rd.doc, start.key) =>
+            {
+                let r = start.byte.min(end.byte)..start.byte.max(end.byte);
+                code_edit(rd, &edit, NodeId(start.key), r, None)
             }
             (Edit::Paste(s), Target::Caret(p)) => {
                 let caret = Some(Selection::caret(pos(*p)));
@@ -2501,6 +2607,75 @@ fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
 
 /// Edits of text with a caret or a text-to-text range (the document's
 /// selection is set).
+fn target_in_code(doc: &Document, target: &Target) -> bool {
+    match target {
+        Target::Caret(p) => is_code(doc, p.key),
+        Target::Range { start, end } => is_code(doc, start.key) || is_code(doc, end.key),
+        Target::Block(key) => is_code(doc, *key),
+    }
+}
+
+fn is_code(doc: &Document, key: RowKey) -> bool {
+    doc.node(NodeId(key))
+        .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+/// An edit of `range` inside code node `id` (`caret`: the range is a
+/// caret there). Marks, links and the `/` menu do nothing in code.
+fn code_edit(
+    rd: &mut RichDoc,
+    edit: &Edit,
+    id: NodeId,
+    range: Range<usize>,
+    caret: Option<TextPos>,
+) -> Option<Change> {
+    let text = match rd.doc.node(id)?.kind() {
+        Kind::Code { text, .. } => text.clone(),
+        _ => return None,
+    };
+    let range = range.start.min(text.len())..range.end.min(text.len());
+    let doc = &mut rd.doc;
+    match edit {
+        Edit::Insert(s) | Edit::Paste(s) => doc.edit_block_text(id, range, s),
+        Edit::Enter | Edit::LineBreak => {
+            // A second Enter on the empty last line leaves the block and
+            // drops that line.
+            let on_empty_last = range.is_empty()
+                && range.start == text.len()
+                && text.ends_with('\n')
+                && matches!(edit, Edit::Enter);
+            if on_empty_last {
+                doc.exit_code_block(id, true)
+            } else {
+                doc.edit_block_text(id, range, "\n")
+            }
+        }
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            if !range.is_empty() {
+                return doc.edit_block_text(id, range, "");
+            }
+            let p = caret?;
+            if matches!(edit, Edit::Cut) {
+                return None;
+            }
+            let forward = matches!(edit, Edit::Delete);
+            match rd.view.grapheme_step(p, forward) {
+                Some(to) => {
+                    let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
+                    rd.doc.edit_block_text(id, a..b, "")
+                }
+                // Backspace in an empty block makes it an empty paragraph;
+                // at the start of a block with text it does nothing.
+                None if !forward && text.is_empty() => rd.doc.unwrap_code_to_paragraph(id),
+                None => None,
+            }
+        }
+        Edit::Indent => doc.indent_code_lines(id, range, doc::Dir::Right),
+        Edit::Outdent => doc.indent_code_lines(id, range, doc::Dir::Left),
+        _ => None,
+    }
+}
+
 fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Change> {
     match edit {
         Edit::Insert(s) => rd.doc.insert_text(s),
@@ -3007,17 +3182,32 @@ fn derive_block(
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
     let defs = collect_defs(&rd.doc);
     let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
-    for (_, block) in parsed.iter_mut() {
-        if let Block::CodeBlock {
-            lang: Some(l),
-            code,
-            spans,
-        } = block
-        {
-            if spans.is_empty() {
-                *spans = hl.highlight(l, code);
+    // A code block of the document keeps one incremental highlight, which
+    // its row uses too (gate 3: no full highlight per key).
+    let mut codes = rd.doc.nodes()[g.start..g.start + g.nodes]
+        .iter()
+        .filter_map(|n| match n.kind() {
+            Kind::Code { text, .. } => Some((n.id(), text.as_str())),
+            _ => None,
+        })
+        .peekable();
+    let mut store = rd.code_hl.borrow_mut();
+    let mut visit = |block: &mut Block| {
+        if let Block::CodeBlock { lang, code, spans } = block {
+            let node = codes
+                .next_if(|(_, t)| *t == code.as_str())
+                .map(|(id, _)| id);
+            match (lang.as_deref(), node) {
+                (Some(l), Some(id)) => {
+                    *spans = store.entry(id).or_default().update(l, code).to_vec()
+                }
+                (Some(l), None) if spans.is_empty() => *spans = hl.highlight(l, code),
+                _ => {}
             }
         }
+    };
+    for (_, block) in parsed.iter_mut() {
+        walk_blocks_mut(block, &mut visit);
     }
     let first = rd.doc.nodes()[g.start].id();
     let entries = parsed
@@ -3045,13 +3235,17 @@ fn rich_highlights(
     for (b, g) in rd.groups.iter().enumerate() {
         let mut nth = 0;
         for n in &rd.doc.nodes()[g.start..g.start + g.nodes] {
-            let Some(rich) = n.rich() else {
-                continue;
+            // Code rows are text rows too; the search counts their hits in
+            // document order like the reader does.
+            let text = match (n.kind(), n.rich()) {
+                (Kind::Code { text, .. }, _) => text.as_str(),
+                (_, Some(rich)) => rich.text(),
+                _ => continue,
             };
-            for at in crate::search::find_all(rich.text(), query) {
-                let end = (at + query.len()).min(rich.len());
+            for at in crate::search::find_all(text, query) {
+                let end = (at + query.len()).min(text.len());
                 let mut end = end;
-                while !rich.text().is_char_boundary(end) {
+                while !text.is_char_boundary(end) {
                     end -= 1;
                 }
                 let is_current = current_group == Some((b, nth));
