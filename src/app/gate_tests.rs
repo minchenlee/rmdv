@@ -109,11 +109,18 @@ fn node_lines(app: &App, src: &str, i: usize) -> std::ops::Range<usize> {
 fn assert_app_round_trip(name: &str, src: &str) {
     let mut app = App::rich_for_test(src);
     assert_eq!(rd(&app).doc.markdown(), src, "{name}: open");
-    let ids = text_ids(&app);
-    let Some(&first) = ids.first() else {
+    // The caret stops: the rows the surface lets the caret into (its
+    // `Inner::is_text` test, `RowSpec::is_text`), text and code alike.
+    let view = &rd(&app).view;
+    let ids: Vec<(u64, usize)> = (0..view.row_count())
+        .filter_map(|i| view.spec(i))
+        .filter(|s| s.is_text())
+        .map(|s| (s.key, s.text_str().len()))
+        .collect();
+    let Some(&(first, _)) = ids.first() else {
         return;
     };
-    set_caret(&app, first, 0);
+    set_caret(&app, NodeId(first), 0);
     // Every grapheme boundary is one Right. At an inline-code edge one
     // Right can also move the caret from outside the code to inside it
     // with the same byte (owner decision 2026-11-13), so the walk ends
@@ -143,12 +150,12 @@ fn assert_app_round_trip(name: &str, src: &str) {
     }
     // The walk still covers the whole file: it ends at the end of the last
     // text row.
-    let end = *ids.last().unwrap();
+    let (end, end_len) = *ids.last().unwrap();
     assert_eq!(
         last.0,
         Some(TextPos {
-            key: end.get(),
-            byte: node_text(&app, end).len(),
+            key: end,
+            byte: end_len,
         }),
         "{name}: the walk stopped before the end of the file"
     );
