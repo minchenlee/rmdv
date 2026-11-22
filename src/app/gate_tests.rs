@@ -435,7 +435,10 @@ fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
     {
         let inner = rd(&app).view.0.borrow();
         let i = inner.find(id.get()).expect("code row");
-        let shaped = inner.rows[i].shaped.as_ref().expect("the code row is shaped");
+        let shaped = inner.rows[i]
+            .shaped
+            .as_ref()
+            .expect("the code row is shaped");
         assert!(shaped.reused >= 199, "reused {} lines", shaped.reused);
     }
     let text = match rd(&app).doc.node(id).unwrap().kind() {

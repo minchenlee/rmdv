@@ -3194,12 +3194,14 @@ fn derive_block(
     let mut store = rd.code_hl.borrow_mut();
     let mut visit = |block: &mut Block| {
         if let Block::CodeBlock { lang, code, spans } = block {
-            let node = codes
-                .next_if(|(_, t)| *t == code.as_str())
-                .map(|(id, _)| id);
+            // The parsed code ends with the fence's newline; the node's
+            // text does not. The node's text is highlighted, so the row
+            // and this block share one update per key.
+            let body = code.strip_suffix('\n').unwrap_or(code);
+            let node = codes.next_if(|(_, t)| *t == body);
             match (lang.as_deref(), node) {
-                (Some(l), Some(id)) => {
-                    *spans = store.entry(id).or_default().update(l, code).to_vec()
+                (Some(l), Some((id, t))) => {
+                    *spans = store.entry(id).or_default().update(l, t).to_vec()
                 }
                 (Some(l), None) if spans.is_empty() => *spans = hl.highlight(l, code),
                 _ => {}

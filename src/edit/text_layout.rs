@@ -203,6 +203,8 @@ pub struct Shaped {
     pub pads: Vec<Pad>,
     /// Buffer lines kept from the previous shaping (code rows).
     pub reused: usize,
+    /// Code rows: each buffer line's signature (`code_line_sig`).
+    pub line_sigs: Vec<u64>,
 }
 
 /// A gap beside an inline code span (M1 trial, 2026-11-13). The shaped
@@ -348,18 +350,29 @@ pub fn shape_with(
     shape(fs, row, width, style)
 }
 
-/// The family the reader's `Font::MONOSPACE` resolves to, by name. A
-/// generic family query costs about 0.7 ms per line in cosmic-text; a
-/// named one does not, and draws the same face.
-fn mono_family(fs: &ct::FontSystem) -> ct::Family<'static> {
+/// The family the reader's `Font::MONOSPACE` resolves to, by name. The
+/// generic family can name a face that is not installed (fontdb's default
+/// is "Noto Sans Mono"); cosmic-text then runs its fallback for every word,
+/// about 60 µs each. The face that fallback picks for ASCII is found once
+/// by shaping a probe, and named: the same face, without the fallback.
+fn mono_family(fs: &mut ct::FontSystem) -> ct::Family<'static> {
     static NAME: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     let name = NAME.get_or_init(|| {
-        let db = fs.db();
-        let name = db.family_name(&ct::Family::Monospace).to_string();
-        let known = db
-            .faces()
-            .any(|f| f.families.iter().any(|(n, _)| *n == name));
-        known.then(|| &*Box::leak(name.into_boxed_str()))
+        let attrs = ct::Attrs::new().family(ct::Family::Monospace);
+        let mut probe = ct::BufferLine::new(
+            "x",
+            ct::LineEnding::None,
+            ct::AttrsList::new(&attrs),
+            ct::Shaping::Advanced,
+        );
+        let id = probe
+            .layout(fs, 13.0, None, ct::Wrap::None, None, 8)
+            .first()?
+            .glyphs
+            .first()?
+            .font_id;
+        let name = fs.db().face(id)?.families.first()?.0.clone();
+        Some(&*Box::leak(name.into_boxed_str()))
     });
     match name {
         Some(n) => ct::Family::Name(n),
@@ -375,16 +388,20 @@ fn code_line(
     start: usize,
     last: bool,
     runs: &[(usize, InlineStyle)],
+    runs_at: usize,
     base: &ct::Attrs<'static>,
     style: &SurfaceStyle,
 ) -> ct::BufferLine {
     let mut attrs = ct::AttrsList::new(base);
     let end = start + line.len();
-    let mut at = 0;
+    let mut at = runs_at;
     for (len, st) in runs {
         let (rs, re) = (at, at + len);
         at = re;
-        if re <= start || rs >= end {
+        if rs >= end {
+            break;
+        }
+        if re <= start {
             continue;
         }
         let (s, e) = (rs.max(start) - start, re.min(end) - start);
@@ -412,6 +429,42 @@ fn code_line(
     ct::BufferLine::new(line, ending, attrs, ct::Shaping::Advanced)
 }
 
+/// The signature of code line `line`: what `code_line` builds it from.
+fn code_line_sig(
+    line: &str,
+    start: usize,
+    last: bool,
+    runs: &[(usize, InlineStyle)],
+    runs_at: usize,
+    style: &SurfaceStyle,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.hash(&mut h);
+    last.hash(&mut h);
+    let end = start + line.len();
+    let mut at = runs_at;
+    for (len, st) in runs {
+        let (rs, re) = (at, at + len);
+        at = re;
+        if rs >= end {
+            break;
+        }
+        if re <= start {
+            continue;
+        }
+        let color = st
+            .syntax
+            .map_or(style.fg, |h| render::style_color(h, &style.pal));
+        (rs.max(start) - start, re.min(end) - start).hash(&mut h);
+        color.r.to_bits().hash(&mut h);
+        color.g.to_bits().hash(&mut h);
+        color.b.to_bits().hash(&mut h);
+        color.a.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Shapes a code row: one buffer line per code line, the unchanged ones
 /// taken from `prev` with their shaping and layout.
 fn shape_code(
@@ -430,40 +483,54 @@ fn shape_code(
         .metrics(m)
         .color(ct_color(style.fg));
     let width = width.max(40.0);
-    let mut line_starts = vec![0];
-    let mut new: Vec<ct::BufferLine> = Vec::new();
+    // Each line's signature: its text, its ending and its colour runs. A
+    // line whose signature matches the old line at the same place from the
+    // start or from the end keeps the old buffer line with its shaping and
+    // layout; only the lines between are built (gate 3).
     let count = text.split('\n').count();
-    let mut start = 0;
+    let mut lines: Vec<(&str, usize, usize, usize, u64)> = Vec::with_capacity(count);
+    let (mut start, mut ri, mut rat) = (0, 0, 0);
     for (k, line) in text.split('\n').enumerate() {
-        if k > 0 {
-            line_starts.push(start);
+        while ri < runs.len() && rat + runs[ri].0 <= start {
+            rat += runs[ri].0;
+            ri += 1;
         }
-        new.push(code_line(line, start, k + 1 == count, runs, &base, style));
+        let sig = code_line_sig(line, start, k + 1 == count, &runs[ri..], rat, style);
+        lines.push((line, start, ri, rat, sig));
         start += line.len() + 1;
     }
-    // Lines equal at the start and at the end keep their shaping, if the
-    // old buffer was laid out at the same width and size.
-    let mut old: Vec<ct::BufferLine> = prev
+    let line_starts: Vec<usize> = lines.iter().map(|l| l.1).collect();
+    let sigs: Vec<u64> = lines.iter().map(|l| l.4).collect();
+    let (mut old, old_sigs) = prev
         .and_then(|p| {
             let b = Arc::try_unwrap(p.buffer).unwrap_or_else(|a| (*a).clone());
-            (b.size().0 == Some(width) && b.metrics() == m).then_some(b.lines)
+            (b.size().0 == Some(width) && b.metrics() == m && p.line_sigs.len() == b.lines.len())
+                .then_some((b.lines, p.line_sigs))
         })
         .unwrap_or_default();
-    let same = |a: &ct::BufferLine, b: &ct::BufferLine| {
-        a.text() == b.text() && a.attrs_list() == b.attrs_list() && a.ending() == b.ending()
-    };
-    let max = new.len().min(old.len());
-    let head = (0..max).take_while(|&k| same(&new[k], &old[k])).count();
+    let same = |k: usize, o: usize| sigs[k] == old_sigs[o] && old[o].text() == lines[k].0;
+    let max = lines.len().min(old.len());
+    let head = (0..max).take_while(|&k| same(k, k)).count();
     let tail = (0..max - head)
-        .take_while(|&k| same(&new[new.len() - 1 - k], &old[old.len() - 1 - k]))
+        .take_while(|&k| same(lines.len() - 1 - k, old.len() - 1 - k))
         .count();
-    let (nl, ol) = (new.len(), old.len());
-    for k in 0..head {
-        std::mem::swap(&mut new[k], &mut old[k]);
+    let ol = old.len();
+    let mut new: Vec<ct::BufferLine> = Vec::with_capacity(lines.len());
+    new.extend(old.drain(..head));
+    for (k, &(line, start, ri, rat, _)) in
+        lines.iter().enumerate().take(lines.len() - tail).skip(head)
+    {
+        new.push(code_line(
+            line,
+            start,
+            k + 1 == count,
+            &runs[ri..],
+            rat,
+            &base,
+            style,
+        ));
     }
-    for k in 0..tail {
-        std::mem::swap(&mut new[nl - 1 - k], &mut old[ol - 1 - k]);
-    }
+    new.extend(old.drain(ol - head - tail..));
     let mut buffer = ct::Buffer::new_empty(m);
     buffer.set_wrap(fs, ct::Wrap::WordOrGlyph);
     buffer.set_size(fs, Some(width), None);
@@ -483,6 +550,7 @@ fn shape_code(
         line_starts,
         pads: Vec::new(),
         reused: head + tail,
+        line_sigs: sigs,
     })
 }
 
@@ -607,6 +675,7 @@ pub fn shape(
         line_starts,
         pads,
         reused: 0,
+        line_sigs: Vec::new(),
     })
 }
 
