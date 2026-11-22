@@ -1845,9 +1845,22 @@ fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
     let mut h = H::new("- item\n\n  ```\n  code\n  ```\n\ntop\n");
     let _ = h.shot("m2-embed-in-item");
     let item = h.row_rect(row_with(&h.app, "item"));
-    let code = h.row_rect(row_with(&h.app, "code"));
+    let code_key = row_with(&h.app, "code");
+    let code = h.row_rect(code_key);
     let top = h.row_rect(row_with(&h.app, "top"));
-    assert!((code.x - item.x).abs() < 0.5, "{code:?} vs {item:?}");
+    // The code block's box lines up with the item's text (lead-approved
+    // change: code blocks are text rows with the reader's box, 2026-11-23).
+    let code_box = rd(&h.app)
+        .view
+        .code_box_on_screen(code_key)
+        .expect("code box");
+    let box_x = code_box.x + h.origin.x;
+    assert!((box_x - item.x).abs() < 0.5, "{code_box:?} vs {item:?}");
+    // The code text sits inside the box by the box padding.
+    assert!(
+        (code.x - (box_x + crate::edit::text_layout::CODE_PAD_X)).abs() < 0.5,
+        "{code:?} vs {code_box:?}"
+    );
     assert!(
         code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
         "{code:?} vs {top:?}"
