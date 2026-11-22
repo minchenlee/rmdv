@@ -1888,6 +1888,11 @@ impl View {
         self.0.borrow().rows.len()
     }
 
+    /// The widget size of the last layout.
+    pub fn size(&self) -> Size {
+        self.0.borrow().size
+    }
+
     pub fn spec(&self, i: usize) -> Option<RowSpec> {
         self.0.borrow().rows.get(i).map(|r| r.spec.clone())
     }

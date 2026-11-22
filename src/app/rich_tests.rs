@@ -4671,3 +4671,31 @@ fn rich_blocks_app_code_lang_button_only_with_the_caret_in_the_block() {
         "{msgs:?}"
     );
 }
+
+#[test]
+fn rich_blocks_app_code_unedited_blocks_use_the_reader_highlight() {
+    let mut h = H::new("Intro.\n\n```rust\nfn a() {}\nlet b = 1;\n```\n\nAfter.\n");
+    let _ = h.pixels();
+    // No second highlight on open: the row takes the reader's spans.
+    assert!(rd(&h.app).code_hl.borrow().is_empty());
+    let key = code_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 2 }));
+    h.type_text("x");
+    assert_eq!(rd(&h.app).code_hl.borrow().len(), 1);
+}
+
+#[test]
+fn rich_blocks_app_code_lang_button_stays_in_view() {
+    let bx = Rectangle::new(Point::new(10.0, -500.0), Size::new(400.0, 900.0));
+    // The box's top is scrolled out: the button stays at the surface top.
+    assert_eq!(super::rich::lang_button_y(bx, 600.0), 4.0);
+    // The box is in view: its top right.
+    let bx = Rectangle::new(Point::new(10.0, 100.0), Size::new(400.0, 200.0));
+    assert_eq!(super::rich::lang_button_y(bx, 600.0), 104.0);
+    // Only the box's last 20 px are in view: the button stays at the top.
+    let bx = Rectangle::new(Point::new(10.0, -180.0), Size::new(400.0, 200.0));
+    assert_eq!(super::rich::lang_button_y(bx, 600.0), 4.0);
+    // Near the surface bottom: the button stays above it.
+    let bx = Rectangle::new(Point::new(10.0, 590.0), Size::new(400.0, 200.0));
+    assert_eq!(super::rich::lang_button_y(bx, 600.0), 600.0 - 24.0 - 4.0);
+}

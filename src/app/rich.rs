@@ -473,7 +473,7 @@ pub(crate) struct RichDoc {
     pub link: Option<LinkEdit>,
     /// The highlight of each code block edited since the document opened;
     /// the others take their spans from the reader's parse.
-    code_hl: std::cell::RefCell<HashMap<NodeId, crate::highlight::Incremental>>,
+    pub(super) code_hl: std::cell::RefCell<HashMap<NodeId, crate::highlight::Incremental>>,
 }
 
 /// The ⌘K link field: what it edits and what is typed in it.
@@ -784,7 +784,13 @@ impl RichDoc {
             None => &[],
         };
         match blocks {
-            [(_, Block::CodeBlock { code, spans, .. })] if code == text => spans.clone(),
+            // The parsed code ends with the fence's newline; the node's
+            // text does not.
+            [(_, Block::CodeBlock { code, spans, .. })]
+                if code.strip_suffix('\n').unwrap_or(code) == text.as_str() =>
+            {
+                spans.clone()
+            }
             _ => self
                 .code_hl
                 .borrow_mut()
@@ -1219,7 +1225,8 @@ impl App {
         if let Some(link) = &rd.link {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
         } else if let Some(menu) = &self.rich.lang {
-            surface = iced::widget::stack![surface, lang_menu_overlay(menu, pal)].into();
+            let height = rd.view.size().height;
+            surface = iced::widget::stack![surface, lang_menu_overlay(menu, height, pal)].into();
         } else if let Some(slash) = &self.rich.slash {
             surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
         } else if let Some(sel_bar) = &self.rich.sel_bar {
@@ -1232,9 +1239,11 @@ impl App {
                     Some(Kind::Code { lang, .. }) => lang.as_str(),
                     _ => "",
                 };
-                surface =
-                    iced::widget::stack![surface, code_lang_button(lang_label(info), bx, pal)]
-                        .into();
+                surface = iced::widget::stack![
+                    surface,
+                    code_lang_button(lang_label(info), bx, rd.view.size().height, pal)
+                ]
+                .into();
             }
         }
         if rd.disk.is_none() {
@@ -3839,7 +3848,12 @@ fn clamped_pin<'a>(
 }
 
 /// The language button at the top right of the code box `bx`.
-fn code_lang_button(label: String, bx: iced::Rectangle, pal: Palette) -> Element<'static, Message> {
+fn code_lang_button(
+    label: String,
+    bx: iced::Rectangle,
+    height: f32,
+    pal: Palette,
+) -> Element<'static, Message> {
     use iced::widget::button;
     let b = button(
         text(label)
@@ -3854,12 +3868,27 @@ fn code_lang_button(label: String, bx: iced::Rectangle, pal: Palette) -> Element
     let row = container(iced::widget::opaque(b))
         .width(Length::Fixed((bx.width - 8.0).max(0.0)))
         .align_x(iced::Alignment::End);
-    iced::widget::pin(row).x(bx.x + 4.0).y(bx.y + 4.0).into()
+    iced::widget::pin(row)
+        .x(bx.x + 4.0)
+        .y(lang_button_y(bx, height))
+        .into()
+}
+
+/// Height of the language button.
+const LANG_BUTTON_H: f32 = 24.0;
+
+/// Top of the language button of code box `bx` in a surface `height`
+/// tall: the box's top right, kept in view while the box is (a long block
+/// scrolled past its top keeps the button at the surface's top).
+pub(super) fn lang_button_y(bx: iced::Rectangle, height: f32) -> f32 {
+    let lo = 4.0_f32;
+    let hi = (bx.y + bx.height - LANG_BUTTON_H - 4.0).min(height - LANG_BUTTON_H - 4.0);
+    (bx.y + 4.0).max(lo).min(hi.max(lo))
 }
 
 /// The language menu below the language button, right-aligned to the
 /// code box: a filter field, then the items.
-fn lang_menu_overlay(menu: &LangMenu, pal: Palette) -> Element<'_, Message> {
+fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, Message> {
     use iced::widget::{button, text_input};
     let input = text_input("Filter languages", &menu.query)
         .id(App::rich_lang_input_id())
@@ -3903,9 +3932,18 @@ fn lang_menu_overlay(menu: &LangMenu, pal: Palette) -> Element<'_, Message> {
         .style(move |_| view::floating_menu_panel_style(pal));
     let a = menu.anchor;
     let left = (a.x + a.width - 4.0 - context_menu::MENU_WIDTH).max(8.0);
+    // Below the button; above it when there is no room below.
+    let est_h = 2.0 * context_menu::MENU_PAD + 34.0 + 4.0 + list_h;
+    let button = lang_button_y(a, height);
+    let below = button + LANG_BUTTON_H + 4.0;
+    let top = if below + est_h > height - 8.0 && button - est_h - 4.0 >= 8.0 {
+        button - est_h - 4.0
+    } else {
+        below.min((height - est_h - 8.0).max(8.0))
+    };
     iced::widget::pin(iced::widget::opaque(card))
         .x(left)
-        .y(a.y + 30.0)
+        .y(top)
         .into()
 }
 
