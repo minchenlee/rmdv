@@ -5076,3 +5076,195 @@ fn rich_blocks_app_table_slash_in_a_cell_opens_no_menu() {
     assert!(h.app.rich_slash_items().is_none());
     assert_eq!(rd(&h.app).view.row_text(key), "/");
 }
+
+// ---- M4 WP10: diagram and math source editor (decision row 114) ----
+
+const MATH: &str = "Intro.\n\n$$\nx^2\n$$\n\nEnd.\n";
+
+fn diagram_key(app: &App) -> u64 {
+    rd(app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Diagram { .. }))
+        .expect("a diagram node")
+        .id()
+        .get()
+}
+
+/// Clicks the middle of embedded row `key`.
+fn click_embed(h: &mut H, key: u64) {
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5));
+}
+
+/// Clicks into the open source editor (the bottom of the block's row),
+/// after a layout so the row has its new height.
+fn click_src_field(h: &mut H, key: u64) {
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + r.width * 0.5, r.y + r.height - 14.0));
+}
+
+fn src_flush(h: &mut H) {
+    let (_, _, _, gen) = h.app.rich_src_state().expect("editor open");
+    let _ = h.app.update(Message::RichSrcFlush(gen));
+}
+
+#[test]
+fn rich_blocks_app_diagram_click_on_math_opens_the_source_editor() {
+    let mut h = H::new(MATH);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    let (node, text, error, _) = h.app.rich_src_state().expect("editor open");
+    assert_eq!(node, key);
+    assert_eq!(text, "x^2");
+    assert!(error.is_none());
+    assert!(h.app.key_context().rich_src_open);
+}
+
+#[test]
+fn rich_blocks_app_diagram_typing_writes_after_the_timer_and_undoes() {
+    let mut h = H::new(MATH);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    click_src_field(&mut h, key);
+    assert!(
+        h.app.rich_src_state().is_some(),
+        "a click in the field keeps it open"
+    );
+    h.type_text("+1");
+    assert_eq!(h.app.rich_src_state().unwrap().1, "x^2+1");
+    // The document waits for the preview timer.
+    assert_eq!(rd(&h.app).doc.markdown(), MATH);
+    src_flush(&mut h);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n$$\nx^2+1\n$$\n\nEnd.\n"
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), MATH);
+    assert_eq!(h.app.rich_src_state().unwrap().1, "x^2");
+    h.key(press(
+        Key::Character("z".into()),
+        key::Code::KeyZ,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        None,
+    ));
+    assert_eq!(h.app.rich_src_state().unwrap().1, "x^2+1");
+}
+
+#[test]
+fn rich_blocks_app_diagram_esc_commits_and_closes() {
+    let mut h = H::new(MATH);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    click_src_field(&mut h, key);
+    h.type_text("y");
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_src_state().is_none());
+    assert!(!h.app.key_context().rich_src_open);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n$$\nx^2y\n$$\n\nEnd.\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_diagram_click_outside_commits_and_closes() {
+    let mut h = H::new(MATH);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    click_src_field(&mut h, key);
+    h.type_text("z");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let end = row_with(&h.app, "End");
+    h.click_row(end, 10.0);
+    assert!(h.app.rich_src_state().is_none());
+    assert!(rd(&h.app).doc.markdown().contains("x^2z"));
+}
+
+#[test]
+fn rich_blocks_app_diagram_math_that_does_not_read_back_stays_in_the_field() {
+    let mut h = H::new(MATH);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    click_src_field(&mut h, key);
+    h.type_text("$$");
+    src_flush(&mut h);
+    assert_eq!(rd(&h.app).doc.markdown(), MATH);
+    let (_, text, error, _) = h.app.rich_src_state().expect("still open");
+    assert_eq!(text, "x^2$$");
+    assert!(error.is_some());
+}
+
+#[test]
+fn rich_blocks_app_diagram_render_error_keeps_the_last_good_preview() {
+    let src = "Intro.\n\n```mermaid\ngraph TD; A-->B\n```\n\nEnd.\n";
+    let mut h = H::new(src);
+    let key = diagram_key(&h.app);
+    let first = h
+        .app
+        .rich_embed_blocks(key)
+        .and_then(|b| {
+            b.iter().find_map(|(_, b)| match b {
+                crate::ast::Block::Diagram { hash, .. } => Some(*hash),
+                _ => None,
+            })
+        })
+        .expect("a diagram hash");
+    // A click on a drawn diagram sends this.
+    let _ = h.app.update(Message::DiagramZoom(first));
+    assert_eq!(h.app.rich_src_state().map(|s| s.0), Some(key));
+    click_src_field(&mut h, key);
+    h.type_text(" bad");
+    src_flush(&mut h);
+    assert!(rd(&h.app).doc.markdown().contains("A-->B bad"));
+    let now = h
+        .app
+        .rich_embed_blocks(key)
+        .and_then(|b| {
+            b.iter().find_map(|(_, b)| match b {
+                crate::ast::Block::Diagram { hash, .. } => Some(*hash),
+                _ => None,
+            })
+        })
+        .unwrap();
+    assert_ne!(now, first);
+    let _ = h.app.update(Message::DiagramRendered {
+        hash: now,
+        theme_id: h.app.diagram_theme_id,
+        result: Err("Parse error on line 1".into()),
+    });
+    let (_, _, error, _) = h.app.rich_src_state().expect("open");
+    assert_eq!(error.as_deref(), Some("Parse error on line 1"));
+    assert_eq!(h.app.rich_src_preview_hash(), Some(first));
+}
+
+#[test]
+fn rich_blocks_app_diagram_opaque_block_opens_on_double_click() {
+    let src = "Intro.\n\n<div>\nhi\n</div>\n\nEnd.\n";
+    let mut h = H::new(src);
+    let key = rd(&h.app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Opaque))
+        .expect("an opaque node")
+        .id()
+        .get();
+    let r = h.row_rect(key);
+    let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
+    h.click(at);
+    assert!(
+        h.app.rich_src_state().is_none(),
+        "one click does not open it"
+    );
+    h.click(at);
+    let (node, text, _, _) = h.app.rich_src_state().expect("open on a double click");
+    assert_eq!(node, key);
+    assert_eq!(text, "<div>\nhi\n</div>");
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+}

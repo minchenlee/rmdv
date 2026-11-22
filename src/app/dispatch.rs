@@ -4345,6 +4345,10 @@ impl App {
             | Message::RichLangPick(_)
             | Message::RichLangSubmit
             | Message::RichLangCancel
+            | Message::RichSrcAction(_)
+            | Message::RichSrcFlush(_)
+            | Message::RichSrcClose
+            | Message::RichSrcUndo(_)
             | Message::RichSettle(_)
             | Message::RichEnter
             | Message::RichKeepMine

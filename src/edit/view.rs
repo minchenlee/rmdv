@@ -2363,6 +2363,13 @@ impl View {
         self.0.borrow().selection_crosses_embed()
     }
 
+    /// The embedded row under surface point `at`, if any.
+    pub fn embed_at(&self, at: Point) -> Option<RowKey> {
+        let inner = self.0.borrow();
+        let (i, local) = inner.locate(at)?;
+        (!inner.is_text(i) && local.y >= 0.0).then(|| inner.rows[i].spec.key)
+    }
+
     /// Text content of row `key` (empty string for embedded rows or unknown key).
     pub fn row_text(&self, key: RowKey) -> String {
         let inner = self.0.borrow();

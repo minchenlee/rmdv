@@ -72,11 +72,38 @@ pub(crate) struct Rich {
     slash: Option<SlashMenu>,
     /// The language menu of a code block, when open.
     pub(super) lang: Option<LangMenu>,
+    /// The source editor of a diagram, math or opaque block, when open.
+    pub(super) src: Option<SrcEditor>,
     /// Floating selection toolbar state when open above a non-empty selection.
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
     sel_bar_gen: u64,
 }
+
+/// The source editor of a diagram, math or opaque block (decision row
+/// 114), below the block's preview.
+pub(super) struct SrcEditor {
+    pub(super) node: NodeId,
+    content: iced::widget::text_editor::Content,
+    /// The source the document has; a flush writes the field's text when
+    /// it differs.
+    applied: String,
+    /// Bumped per edit: only the last edit's timer flushes.
+    gen: u64,
+    /// An opaque block: written back (and parsed again) on close only.
+    opaque: bool,
+    /// The newlines before and after the source the field leaves out
+    /// (`$$` math keeps its source on its own lines).
+    pad: (String, String),
+    pub(super) error: Option<String>,
+    /// The blocks of the last preview that drew: shown while a newer
+    /// source renders, and when it fails.
+    good: Option<Vec<(BlockId, Block)>>,
+    caret: Option<TextPos>,
+}
+
+/// Time from the last key in a source editor to the preview's redraw.
+const SRC_PREVIEW_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug)]
 struct SelectionToolbar {
@@ -203,6 +230,7 @@ impl Default for Rich {
             pending_menu: None,
             slash: None,
             lang: None,
+            src: None,
             sel_bar: None,
             sel_bar_gen: 0,
         }
@@ -1252,10 +1280,14 @@ impl App {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let slice = match embed {
+            let mut slice = match embed {
                 EmbedAst::Top(start, count) => &self.ast[*start..*start + *count],
                 EmbedAst::Inner(_, _, blocks) => blocks.as_slice(),
             };
+            let src = self.rich.src.as_ref().filter(|s| s.node.get() == key);
+            if let Some(s) = src {
+                slice = self.rich_src_preview(s).unwrap_or(slice);
+            }
             let local = embed_highlight(&self.ast, embed, hl);
             let el = crate::render::render(
                 slice,
@@ -1275,6 +1307,10 @@ impl App {
                 crate::render::ReadingWidth::Fill,
                 self.copy_flash.map(|(_, key)| key),
             );
+            let el = match src {
+                Some(s) => src_editor(el, s, &pal, &self.typography),
+                None => el,
+            };
             surface = surface.embed(key, el);
         }
         if let Some(link) = &rd.link {
@@ -1346,6 +1382,26 @@ impl App {
             }
             Message::RichLinkSubmit => Some(self.rich_submit_link()),
             Message::RichLangOpen => Some(self.rich_open_lang()),
+            Message::RichSrcAction(a) => Some(self.rich_src_action(a.clone())),
+            Message::RichSrcFlush(g) => {
+                if self.rich.src.as_ref().is_some_and(|s| s.gen == *g) {
+                    return Some(self.rich_src_apply());
+                }
+                Some(Task::none())
+            }
+            Message::RichSrcClose => Some(self.rich_close_src()),
+            Message::RichSrcUndo(redo) => Some(self.rich_src_undo(*redo)),
+            // A click on a drawn diagram edits its source (decision row
+            // 114) instead of zooming.
+            Message::DiagramZoom(hash) if self.rich_shown() => {
+                let node = self.rich_diagram_node(*hash)?;
+                Some(self.rich_open_src(node))
+            }
+            // Seen, not taken: the preview follows the renders that worked.
+            Message::DiagramRendered { hash, result, .. } => {
+                self.rich_src_rendered(*hash, result.as_ref().err().cloned());
+                None
+            }
             Message::RichLangInput(q) => {
                 if let Some(m) = self.rich.lang.as_mut() {
                     m.query = q.clone();
@@ -1987,6 +2043,30 @@ impl App {
         {
             self.rich.lang = None;
         }
+        // A press on a diagram or math block (on an opaque block: a double
+        // press) opens its source editor; a press elsewhere commits and
+        // closes it (decision row 114).
+        if let Action::Press { at, clicks, .. } = action {
+            let open = self.rich.src.as_ref().map(|s| s.node);
+            let hit = self.rich.doc.as_ref().and_then(|rd| {
+                let key = rd.view.embed_at(at)?;
+                match rd.doc.node(NodeId(key))?.kind() {
+                    Kind::Diagram { .. } if clicks == 1 => Some(NodeId(key)),
+                    Kind::Opaque if clicks == 2 => Some(NodeId(key)),
+                    _ => None,
+                }
+            });
+            if let Some(node) = hit {
+                if open == Some(node) {
+                    return Task::none();
+                }
+                return self.rich_open_src(node);
+            }
+            if open.is_some() {
+                let close = self.rich_close_src();
+                return Task::batch([close, self.rich_action(action)]);
+            }
+        }
         // Intercept `/` menu keys (↑↓, Enter, Esc) before `View::apply`.
         if let Some(sm) = self.rich.slash.as_mut() {
             match &action {
@@ -2329,6 +2409,242 @@ impl App {
 
     /// Opens the language menu of the code block with the caret; the
     /// caret stays.
+    /// The AST blocks drawn for embedded row `key`.
+    fn rich_embed_slice(&self, key: u64) -> Option<&[(BlockId, Block)]> {
+        let rd = self.rich.doc.as_ref()?;
+        match rd.embeds.get(&key)? {
+            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
+            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
+        }
+    }
+
+    pub(super) fn rich_src_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-src-input")
+    }
+
+    /// The node of the diagram drawn with hash `hash`.
+    fn rich_diagram_node(&self, hash: u64) -> Option<NodeId> {
+        let rd = self.rich.doc.as_ref()?;
+        rd.embeds.keys().copied().find_map(|key| {
+            let blocks = self.rich_embed_slice(key)?;
+            (diagram_hash(blocks) == Some(hash)).then_some(NodeId(key))
+        })
+    }
+
+    /// Opens the source editor of block `node` (a diagram or math block,
+    /// or an opaque one).
+    pub(super) fn rich_open_src(&mut self, node: NodeId) -> Task<Message> {
+        let close = self.rich_close_src();
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return close;
+        };
+        let Some(n) = rd.doc.node(node) else {
+            return close;
+        };
+        let (source, opaque) = match n.kind() {
+            Kind::Diagram { source, .. } => (source.clone(), false),
+            Kind::Opaque => (n.raw().trim_end().to_string(), true),
+            _ => return close,
+        };
+        let caret = rd.view.caret();
+        self.rich_dismiss_popups();
+        let good = self.rich_embed_slice(node.get()).map(<[_]>::to_vec);
+        let (field, pad) = split_pad(&source);
+        self.rich.src = Some(SrcEditor {
+            node,
+            content: iced::widget::text_editor::Content::with_text(field),
+            pad,
+            applied: source,
+            gen: 0,
+            opaque,
+            error: None,
+            good,
+            caret,
+        });
+        Task::batch([
+            close,
+            iced::widget::operation::focus(App::rich_src_input_id()),
+        ])
+    }
+
+    fn rich_src_action(&mut self, action: iced::widget::text_editor::Action) -> Task<Message> {
+        let Some(src) = self.rich.src.as_mut() else {
+            return Task::none();
+        };
+        let edit = action.is_edit();
+        src.content.perform(action);
+        if !edit || src.opaque {
+            return Task::none();
+        }
+        src.gen += 1;
+        let g = src.gen;
+        Task::perform(
+            async { tokio::time::sleep(SRC_PREVIEW_DELAY).await },
+            move |_| Message::RichSrcFlush(g),
+        )
+    }
+
+    /// Writes the source editor's text to its block when it changed: one
+    /// transaction. Math the parser would not read back stays in the
+    /// field only (decision row 122).
+    fn rich_src_apply(&mut self) -> Task<Message> {
+        let Some(src) = self.rich.src.as_mut() else {
+            return Task::none();
+        };
+        let text = format!("{}{}{}", src.pad.0, src.content.text(), src.pad.1);
+        if text == src.applied {
+            return Task::none();
+        }
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let change = if src.opaque {
+            rd.doc.replace_with_source(src.node, &text)
+        } else {
+            let len = match rd.doc.node(src.node).map(|n| n.kind()) {
+                Some(Kind::Diagram { source, .. }) => source.len(),
+                _ => return Task::none(),
+            };
+            rd.doc.edit_block_text(src.node, 0..len, &text)
+        };
+        let Some(change) = change else {
+            src.error = Some("Not a whole block yet: the source stays in the editor.".into());
+            return Task::none();
+        };
+        src.applied = text;
+        src.error = None;
+        let task = self.rich_apply_change(change);
+        let prime = self.prime_diagram_cache();
+        self.rich_src_follow();
+        Task::batch([task, prime])
+    }
+
+    /// The preview shows the block when its diagram drew.
+    fn rich_src_follow(&mut self) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let Some(blocks) = self.rich_embed_slice(src.node.get()) else {
+            return;
+        };
+        let ready = diagram_hash(blocks).is_some_and(|h| {
+            matches!(
+                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
+                Some(crate::diagram::DiagramState::Ready { .. })
+            )
+        });
+        if ready {
+            let blocks = blocks.to_vec();
+            if let Some(src) = self.rich.src.as_mut() {
+                src.good = Some(blocks);
+            }
+        }
+    }
+
+    /// A render finished: the editor's block keeps its last good preview
+    /// and shows the error, or follows the new drawing.
+    fn rich_src_rendered(&mut self, hash: u64, error: Option<String>) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let current = self.rich_embed_slice(src.node.get()).and_then(diagram_hash);
+        if current != Some(hash) {
+            return;
+        }
+        match error {
+            Some(e) => {
+                if let Some(src) = self.rich.src.as_mut() {
+                    src.error = Some(e);
+                }
+            }
+            None => {
+                // The cache has it once the app stored the result.
+                let blocks = self.rich_embed_slice(src.node.get()).map(<[_]>::to_vec);
+                if let Some(src) = self.rich.src.as_mut() {
+                    src.good = blocks;
+                    src.error = None;
+                }
+            }
+        }
+    }
+
+    /// Commits the source editor and closes it.
+    pub(super) fn rich_close_src(&mut self) -> Task<Message> {
+        if self.rich.src.is_none() {
+            return Task::none();
+        }
+        let task = self.rich_src_apply();
+        if let Some(src) = self.rich.src.take() {
+            if let (Some(rd), Some(c)) = (self.rich.doc.as_ref(), src.caret) {
+                if rd.doc.node(NodeId(c.key)).is_some() {
+                    rd.view.set_caret(Some(c));
+                }
+            }
+        }
+        task
+    }
+
+    /// ⌘Z or ⇧⌘Z in the source editor: the document's undo, and the field
+    /// shows the block's source again.
+    fn rich_src_undo(&mut self, redo: bool) -> Task<Message> {
+        let flush = self.rich_src_apply();
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return flush;
+        };
+        let change = if redo { rd.doc.redo() } else { rd.doc.undo() };
+        let Some(change) = change else {
+            return flush;
+        };
+        let task = self.rich_apply_change(change);
+        let prime = self.prime_diagram_cache();
+        let source = self.rich.src.as_ref().and_then(|s| {
+            match self.rich.doc.as_ref()?.doc.node(s.node)?.kind() {
+                Kind::Diagram { source, .. } => Some(source.clone()),
+                _ => None,
+            }
+        });
+        if let (Some(src), Some(source)) = (self.rich.src.as_mut(), source) {
+            let (field, pad) = split_pad(&source);
+            src.content = iced::widget::text_editor::Content::with_text(field);
+            src.pad = pad;
+            src.applied = source;
+            src.error = None;
+        }
+        self.rich_src_follow();
+        Task::batch([flush, task, prime])
+    }
+
+    /// Test access: the open source editor's node, text and error.
+    #[cfg(test)]
+    pub(super) fn rich_src_state(&self) -> Option<(u64, String, Option<String>, u64)> {
+        let s = self.rich.src.as_ref()?;
+        Some((s.node.get(), s.content.text(), s.error.clone(), s.gen))
+    }
+
+    /// Test access: the hash of the diagram the source editor's preview
+    /// draws.
+    #[cfg(test)]
+    pub(super) fn rich_src_preview_hash(&self) -> Option<u64> {
+        let s = self.rich.src.as_ref()?;
+        self.rich_src_preview(s).and_then(diagram_hash)
+    }
+
+    /// The blocks the source editor's preview draws: the block's own when
+    /// its diagram drew (or has no last good one), else the last good.
+    fn rich_src_preview<'a>(&'a self, s: &'a SrcEditor) -> Option<&'a [(BlockId, Block)]> {
+        let now = self.rich_embed_slice(s.node.get())?;
+        let drew = diagram_hash(now).is_none_or(|h| {
+            matches!(
+                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
+                Some(crate::diagram::DiagramState::Ready { .. })
+            )
+        });
+        match &s.good {
+            Some(good) if !drew => Some(good.as_slice()),
+            _ => Some(now),
+        }
+    }
+
     fn rich_open_lang(&mut self) -> Task<Message> {
         let Some((node, anchor)) = self.rich_caret_code() else {
             return Task::none();
@@ -2979,6 +3295,53 @@ fn target_in_code(doc: &Document, target: &Target) -> bool {
 fn is_code(doc: &Document, key: RowKey) -> bool {
     doc.node(NodeId(key))
         .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+/// A block source without the newlines before and after it, and those.
+fn split_pad(source: &str) -> (&str, (String, String)) {
+    let body = source.trim_matches('\n');
+    if body.is_empty() {
+        return ("", (String::new(), String::new()));
+    }
+    let lead = source.len() - source.trim_start_matches('\n').len();
+    let trail = source.len() - source.trim_end_matches('\n').len();
+    (
+        body,
+        (
+            source[..lead].to_string(),
+            source[source.len() - trail..].to_string(),
+        ),
+    )
+}
+
+/// The hash of the first diagram among `blocks`.
+fn diagram_hash(blocks: &[(BlockId, Block)]) -> Option<u64> {
+    blocks.iter().find_map(|(_, b)| match b {
+        Block::Diagram { hash, .. } => Some(*hash),
+        _ => None,
+    })
+}
+
+/// A diagram block's preview with its source editor below, and the
+/// error of the last render under that.
+fn src_editor<'a>(
+    preview: Element<'a, Message>,
+    s: &'a SrcEditor,
+    pal: &Palette,
+    typ: &crate::theme::Typography,
+) -> Element<'a, Message> {
+    let field = iced::widget::text_editor(&s.content)
+        .id(App::rich_src_input_id())
+        .on_action(Message::RichSrcAction)
+        .font(iced::Font::MONOSPACE)
+        .size(typ.code_size)
+        .padding(Padding::from([8, 12]))
+        .height(Length::Shrink);
+    let mut col = iced::widget::column![preview, field].spacing(6);
+    if let Some(e) = &s.error {
+        col = col.push(iced::widget::text(format!("⚠ {e}")).size(12).color(pal.fg));
+    }
+    col.into()
 }
 
 fn is_table(doc: &Document, key: RowKey) -> bool {

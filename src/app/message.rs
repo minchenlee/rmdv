@@ -641,6 +641,13 @@ pub enum Message {
     RichLangSubmit,
     /// Esc in the language menu: close it, nothing changes.
     RichLangCancel,
+    /// The source editor of a diagram, math or opaque block (decision
+    /// row 114): an edit, the 200 ms preview timer, close (and commit),
+    /// undo or redo (`true`).
+    RichSrcAction(iced::widget::text_editor::Action),
+    RichSrcFlush(u64),
+    RichSrcClose,
+    RichSrcUndo(bool),
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),
     /// Enter in the WYSIWYG reading state: place a caret.

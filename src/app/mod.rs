@@ -3485,6 +3485,7 @@ impl App {
             rich_link_open: self.rich_shown()
                 && self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some()),
             rich_lang_open: self.rich_shown() && self.rich.lang.is_some(),
+            rich_src_open: self.rich_shown() && self.rich.src.is_some(),
             rich_selection_or_caret: false,
         }
     }
