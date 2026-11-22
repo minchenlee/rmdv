@@ -1872,6 +1872,18 @@ impl View {
         self.0.borrow().find(key)
     }
 
+    /// The code box of code row `key` in widget coordinates; `None` for
+    /// other rows.
+    pub fn code_box_on_screen(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        let i = inner.find(key)?;
+        let b = inner.code_box(i)?;
+        Some(Rectangle::new(
+            Point::new(b.x, b.y - inner.scroll),
+            b.size(),
+        ))
+    }
+
     pub fn row_count(&self) -> usize {
         self.0.borrow().rows.len()
     }

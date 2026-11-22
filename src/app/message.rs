@@ -627,6 +627,20 @@ pub enum Message {
     RichLinkSubmit,
     /// Esc in the ⌘K link field: close it, nothing changes.
     RichLinkCancel,
+    /// The language button of the code block with the caret: open its menu.
+    RichLangOpen,
+    /// The language menu's filter text changed.
+    RichLangInput(String),
+    /// ↑ (-1) or ↓ (+1) in the language menu.
+    RichLangMove(i32),
+    /// The pointer is over item `n` of the language menu.
+    RichLangHover(usize),
+    /// Item `n` of the language menu was clicked.
+    RichLangPick(usize),
+    /// Enter in the language menu: pick the highlighted item.
+    RichLangSubmit,
+    /// Esc in the language menu: close it, nothing changes.
+    RichLangCancel,
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),
     /// Enter in the WYSIWYG reading state: place a caret.

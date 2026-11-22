@@ -4338,6 +4338,13 @@ impl App {
             | Message::RichLinkInput(_)
             | Message::RichLinkSubmit
             | Message::RichLinkCancel
+            | Message::RichLangOpen
+            | Message::RichLangInput(_)
+            | Message::RichLangMove(_)
+            | Message::RichLangHover(_)
+            | Message::RichLangPick(_)
+            | Message::RichLangSubmit
+            | Message::RichLangCancel
             | Message::RichSettle(_)
             | Message::RichEnter
             | Message::RichKeepMine

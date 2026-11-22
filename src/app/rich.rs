@@ -70,6 +70,8 @@ pub(crate) struct Rich {
     pending_menu: Option<RichPendingMenu>,
     /// Floating `/` block-insert menu state when open in editing mode.
     slash: Option<SlashMenu>,
+    /// The language menu of a code block, when open.
+    pub(super) lang: Option<LangMenu>,
     /// Floating selection toolbar state when open above a non-empty selection.
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
@@ -101,6 +103,85 @@ impl SlashMenu {
     }
 }
 
+/// The language menu of a code block (decisions row 112): a filter field
+/// and the languages, the current one highlighted.
+#[derive(Clone, Debug)]
+pub(super) struct LangMenu {
+    node: NodeId,
+    query: String,
+    selected: usize,
+    /// The code box, in surface coordinates.
+    anchor: iced::Rectangle,
+    /// The caret, which leaves while the menu has the keys (spec 6.1) and
+    /// comes back when it closes.
+    caret: TextPos,
+}
+
+/// The languages of the menu: label, fence info string, filter aliases.
+/// "Plain text" writes no info string.
+const CODE_LANGS: &[(&str, &str, &[&str])] = &[
+    (
+        "Plain text",
+        "",
+        &["text", "plain", "txt", "純文字", "文字"],
+    ),
+    ("Bash", "bash", &["sh", "shell", "zsh"]),
+    ("C", "c", &["h"]),
+    ("C++", "cpp", &["c++", "cc", "cxx", "hpp"]),
+    ("Go", "go", &["golang"]),
+    ("HTML", "html", &["htm"]),
+    ("Java", "java", &[]),
+    ("JavaScript", "javascript", &["js", "jsx", "mjs", "cjs"]),
+    ("JSON", "json", &[]),
+    ("Markdown", "markdown", &["md"]),
+    ("Python", "python", &["py"]),
+    ("Rust", "rust", &["rs"]),
+    ("SQL", "sql", &[]),
+    ("TOML", "toml", &[]),
+    ("TypeScript", "typescript", &["ts", "tsx"]),
+    ("YAML", "yaml", &["yml"]),
+];
+
+/// The menu items for `query`: (label, info string). A typed language
+/// that is no item's name is offered last, as typed.
+fn lang_items(query: &str) -> Vec<(String, String)> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<(String, String)> = CODE_LANGS
+        .iter()
+        .filter(|(label, info, aliases)| {
+            q.is_empty()
+                || label.to_lowercase().contains(&q)
+                || info.starts_with(q.as_str())
+                || aliases.iter().any(|a| a.starts_with(q.as_str()))
+        })
+        .map(|(label, info, _)| (label.to_string(), info.to_string()))
+        .collect();
+    let named = CODE_LANGS.iter().any(|(label, info, aliases)| {
+        label.to_lowercase() == q || *info == q || aliases.contains(&q.as_str())
+    });
+    let typed = query.trim();
+    if !typed.is_empty() && !named && !typed.contains(char::is_whitespace) && !typed.contains('`') {
+        out.push((typed.to_string(), typed.to_string()));
+    }
+    out
+}
+
+/// The item of info string `info` (its first word), if it has one.
+fn lang_item_of(info: &str) -> Option<usize> {
+    let word = code_lang(info).to_lowercase();
+    CODE_LANGS
+        .iter()
+        .position(|(_, i, aliases)| *i == word || aliases.contains(&word.as_str()))
+}
+
+/// The label of the language button for info string `info`.
+fn lang_label(info: &str) -> String {
+    match lang_item_of(info) {
+        Some(k) => CODE_LANGS[k].0.to_string(),
+        None => code_lang(info).to_string(),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct RichPendingMenu {
     fragment: Option<doc::Fragment>,
@@ -121,6 +202,7 @@ impl Default for Rich {
             pending_markdown: None,
             pending_menu: None,
             slash: None,
+            lang: None,
             sel_bar: None,
             sel_bar_gen: 0,
         }
@@ -1136,10 +1218,24 @@ impl App {
             .into();
         if let Some(link) = &rd.link {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
+        } else if let Some(menu) = &self.rich.lang {
+            surface = iced::widget::stack![surface, lang_menu_overlay(menu, pal)].into();
         } else if let Some(slash) = &self.rich.slash {
             surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
         } else if let Some(sel_bar) = &self.rich.sel_bar {
             surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
+        }
+        // The language button of the code block with the caret.
+        if self.rich.lang.is_none() && rd.link.is_none() {
+            if let Some((node, bx)) = self.rich_caret_code() {
+                let info = match rd.doc.node(node).map(|n| n.kind()) {
+                    Some(Kind::Code { lang, .. }) => lang.as_str(),
+                    _ => "",
+                };
+                surface =
+                    iced::widget::stack![surface, code_lang_button(lang_label(info), bx, pal)]
+                        .into();
+            }
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -1176,6 +1272,40 @@ impl App {
                 Some(Task::none())
             }
             Message::RichLinkSubmit => Some(self.rich_submit_link()),
+            Message::RichLangOpen => Some(self.rich_open_lang()),
+            Message::RichLangInput(q) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    m.query = q.clone();
+                    m.selected = 0;
+                }
+                Some(Task::none())
+            }
+            Message::RichLangMove(d) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    let n = lang_items(&m.query).len() as i64;
+                    if n > 0 {
+                        m.selected = (m.selected as i64 + *d as i64).rem_euclid(n) as usize;
+                    }
+                }
+                Some(Task::none())
+            }
+            Message::RichLangHover(k) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    m.selected = *k;
+                }
+                Some(Task::none())
+            }
+            Message::RichLangPick(k) => Some(self.rich_pick_lang(*k)),
+            Message::RichLangSubmit => {
+                let k = self.rich.lang.as_ref().map_or(0, |m| m.selected);
+                Some(self.rich_pick_lang(k))
+            }
+            Message::RichLangCancel => {
+                if let (Some(m), Some(rd)) = (self.rich.lang.take(), self.rich.doc.as_ref()) {
+                    rd.view.set_caret(Some(m.caret));
+                }
+                Some(Task::none())
+            }
             Message::RichLinkCancel => {
                 self.rich_close_link();
                 Some(Task::none())
@@ -1270,6 +1400,7 @@ impl App {
 
     pub(super) fn rich_dismiss_popups(&mut self) {
         self.rich.slash = None;
+        self.rich.lang = None;
         self.rich.sel_bar = None;
         self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
     }
@@ -1725,6 +1856,19 @@ impl App {
         {
             let _ = self.rich_close_link();
         }
+        // A press, a scroll or a menu elsewhere closes the language menu.
+        if self.rich.lang.is_some()
+            && matches!(
+                action,
+                Action::Press { .. }
+                    | Action::RightPress { .. }
+                    | Action::OpenBlockMenu { .. }
+                    | Action::Scroll(_)
+                    | Action::ScrollTo(_)
+            )
+        {
+            self.rich.lang = None;
+        }
         // Intercept `/` menu keys (↑↓, Enter, Esc) before `View::apply`.
         if let Some(sm) = self.rich.slash.as_mut() {
             match &action {
@@ -2053,6 +2197,94 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// The code row with the caret: its node and its code box (surface
+    /// coordinates).
+    fn rich_caret_code(&self) -> Option<(NodeId, iced::Rectangle)> {
+        let rd = self.rich.doc.as_ref()?;
+        let key = rd.view.caret()?.key;
+        let b = rd.view.code_box_on_screen(key)?;
+        Some((NodeId(key), b))
+    }
+
+    /// Opens the language menu of the code block with the caret; the
+    /// caret stays.
+    fn rich_open_lang(&mut self) -> Task<Message> {
+        let Some((node, anchor)) = self.rich_caret_code() else {
+            return Task::none();
+        };
+        let Some(caret) = self.rich.doc.as_ref().and_then(|rd| rd.view.caret()) else {
+            return Task::none();
+        };
+        self.rich_dismiss_popups();
+        let info = self
+            .rich
+            .doc
+            .as_ref()
+            .and_then(|rd| match rd.doc.node(node)?.kind() {
+                Kind::Code { lang, .. } => Some(lang.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let selected = lang_item_of(&info).unwrap_or(0);
+        self.rich.lang = Some(LangMenu {
+            node,
+            query: String::new(),
+            selected,
+            anchor,
+            caret,
+        });
+        iced::widget::operation::focus(App::rich_lang_input_id())
+    }
+
+    /// Writes item `k` of the language menu as the block's fence info
+    /// string (the words after the language stay) and closes the menu.
+    fn rich_pick_lang(&mut self, k: usize) -> Task<Message> {
+        let Some(menu) = self.rich.lang.take() else {
+            return Task::none();
+        };
+        let Some((_, info)) = lang_items(&menu.query).into_iter().nth(k) else {
+            if let Some(rd) = self.rich.doc.as_ref() {
+                rd.view.set_caret(Some(menu.caret));
+            }
+            return Task::none();
+        };
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let old = match rd.doc.node(menu.node).map(|n| n.kind()) {
+            Some(Kind::Code { lang, .. }) => lang.clone(),
+            _ => return Task::none(),
+        };
+        let rest = old.trim_start();
+        let rest = rest[code_lang(rest).len()..].trim();
+        let new = if info.is_empty() || rest.is_empty() {
+            info
+        } else {
+            format!("{info} {rest}")
+        };
+        rd.doc
+            .set_selection(Some(Selection::caret(pos(menu.caret))));
+        match rd.doc.set_code_lang(menu.node, &new) {
+            Some(change) => self.rich_apply_change(change),
+            None => {
+                rd.view.set_caret(Some(menu.caret));
+                Task::none()
+            }
+        }
+    }
+
+    pub(super) fn rich_lang_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-lang-input")
+    }
+
+    /// The open language menu: its filter, item labels and highlight.
+    #[cfg(test)]
+    pub(super) fn rich_lang_menu(&self) -> Option<(String, Vec<String>, usize)> {
+        let m = self.rich.lang.as_ref()?;
+        let items = lang_items(&m.query).into_iter().map(|(l, _)| l).collect();
+        Some((m.query.clone(), items, m.selected))
     }
 
     /// ⌘K: opens the link field below the caret. The caret leaves while the
@@ -3604,6 +3836,77 @@ fn clamped_pin<'a>(
         y,
         margin,
     })
+}
+
+/// The language button at the top right of the code box `bx`.
+fn code_lang_button(label: String, bx: iced::Rectangle, pal: Palette) -> Element<'static, Message> {
+    use iced::widget::button;
+    let b = button(
+        text(label)
+            .size(view::MENU_LABEL_SIZE)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding(Padding::from([2, 8]))
+    .style(move |_, status| {
+        view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
+    })
+    .on_press(Message::RichLangOpen);
+    let row = container(iced::widget::opaque(b))
+        .width(Length::Fixed((bx.width - 8.0).max(0.0)))
+        .align_x(iced::Alignment::End);
+    iced::widget::pin(row).x(bx.x + 4.0).y(bx.y + 4.0).into()
+}
+
+/// The language menu below the language button, right-aligned to the
+/// code box: a filter field, then the items.
+fn lang_menu_overlay(menu: &LangMenu, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::{button, text_input};
+    let input = text_input("Filter languages", &menu.query)
+        .id(App::rich_lang_input_id())
+        .on_input(Message::RichLangInput)
+        .padding(Padding::from([6, 10]))
+        .size(view::MENU_LABEL_SIZE)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::XS.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.floating_menu_fg(),
+            selection: pal.selection,
+        });
+    let items = lang_items(&menu.query);
+    let n = items.len();
+    let mut list = iced::widget::column![].width(Length::Fill);
+    for (idx, (label, _)) in items.into_iter().enumerate() {
+        let selected = idx == menu.selected;
+        let item = button(
+            text(label)
+                .size(view::MENU_LABEL_SIZE)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(view::MENU_ITEM_PADDING)
+        .width(Length::Fill)
+        .height(Length::Fixed(context_menu::MENU_ITEM_H))
+        .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
+        .on_press(Message::RichLangPick(idx));
+        list = list.push(iced::widget::mouse_area(item).on_enter(Message::RichLangHover(idx)));
+    }
+    let list_h = (n.min(8) as f32) * context_menu::MENU_ITEM_H;
+    let list = iced::widget::scrollable(list).height(Length::Fixed(list_h));
+    let card = container(iced::widget::column![input, list].spacing(4))
+        .padding(context_menu::MENU_PAD)
+        .width(Length::Fixed(context_menu::MENU_WIDTH))
+        .style(move |_| view::floating_menu_panel_style(pal));
+    let a = menu.anchor;
+    let left = (a.x + a.width - 4.0 - context_menu::MENU_WIDTH).max(8.0);
+    iced::widget::pin(iced::widget::opaque(card))
+        .x(left)
+        .y(a.y + 30.0)
+        .into()
 }
 
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {

@@ -4526,3 +4526,135 @@ fn rich_blocks_app_code_arrows_leave_at_the_first_and_last_line() {
     h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(above));
 }
+
+/// The screen point of the language button of code row `key`.
+fn lang_button(h: &H, key: u64) -> Point {
+    let r = rd(&h.app).view.code_box_on_screen(key).expect("code box");
+    Point::new(r.x + r.width - 24.0, r.y + 14.0) + h.origin
+}
+
+fn open_lang_menu(src: &str) -> (H, u64) {
+    let mut h = H::new(src);
+    let key = code_key(&h.app);
+    h.click_row(key, 30.0);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let at = lang_button(&h, key);
+    let msgs = h.click(at);
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::RichLangOpen)),
+        "{msgs:?}"
+    );
+    (h, key)
+}
+
+#[test]
+fn rich_blocks_app_code_lang_menu_opens_from_the_block_button() {
+    let (h, key) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let (query, items, selected) = h.app.rich_lang_menu().expect("menu open");
+    assert_eq!(query, "");
+    assert_eq!(items[0], "Plain text");
+    assert_eq!(items[selected], "Rust");
+    // The menu has the keys and the caret leaves (spec 6.1); Esc puts it
+    // back where it was.
+    assert!(h.app.key_context().rich_lang_open);
+    assert!(h.app.key_context().layer_owns_keys());
+    let mut h = h;
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 4 }));
+}
+
+#[test]
+fn rich_blocks_app_code_lang_menu_filter_and_enter_set_the_language() {
+    let (mut h, _) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let _ = h.app.update(Message::RichLangInput("py".into()));
+    assert_eq!(
+        h.app.rich_lang_menu().unwrap().1,
+        vec!["Python".to_string()]
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_lang_menu().is_none());
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```python\nfn a() {}\n```\n\nAfter.\n"
+    );
+    // The surface has the keys again and typing goes into the block.
+    assert!(!h.app.key_context().rich_lang_open);
+    h.type_text("x");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```python\nfn ax() {}\n```\n\nAfter.\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_code_lang_menu_arrows_move_and_esc_closes() {
+    let (mut h, _) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let before = rd(&h.app).doc.markdown();
+    let (_, items, start) = h.app.rich_lang_menu().unwrap();
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    assert_eq!(h.app.rich_lang_menu().unwrap().2, (start + 1) % items.len());
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    assert_eq!(h.app.rich_lang_menu().unwrap().2, start - 1);
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.rich_lang_menu().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), before);
+}
+
+#[test]
+fn rich_blocks_app_code_lang_menu_plain_text_and_a_typed_language() {
+    let (mut h, key) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let _ = h.app.update(Message::RichLangInput("純文字".into()));
+    assert_eq!(
+        h.app.rich_lang_menu().unwrap().1,
+        vec!["Plain text".to_string()]
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```\nfn a() {}\n```\n\nAfter.\n"
+    );
+    // A language that is not in the list is written as typed.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let at = lang_button(&h, key);
+    let _ = h.click(at);
+    let _ = h.app.update(Message::RichLangInput("zig".into()));
+    assert_eq!(h.app.rich_lang_menu().unwrap().1, vec!["zig".to_string()]);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n```zig\nfn a() {}\n```\n\nAfter.\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_code_lang_menu_click_outside_closes_without_change() {
+    let (mut h, _) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let before = rd(&h.app).doc.markdown();
+    let first = rd(&h.app).doc.nodes()[0].id().get();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.click_row(first, 10.0);
+    assert!(h.app.rich_lang_menu().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), before);
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(first));
+}
+
+#[test]
+fn rich_blocks_app_code_lang_button_only_with_the_caret_in_the_block() {
+    let mut h = H::new("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let key = code_key(&h.app);
+    // Reading: a click where the button would be opens no menu.
+    let at = lang_button(&h, key);
+    let msgs = h.raw(
+        at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(
+        !msgs.iter().any(|m| matches!(m, Message::RichLangOpen)),
+        "{msgs:?}"
+    );
+}
