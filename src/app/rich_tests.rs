@@ -5003,3 +5003,76 @@ fn rich_blocks_app_table_shift_selection_stays_in_the_cell() {
     h.type_text("Q");
     assert_eq!(rd(&h.app).doc.markdown().lines().nth(4), Some("| c | Q |"));
 }
+
+#[test]
+fn rich_blocks_app_table_copy_text_keeps_the_rows() {
+    let h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key, byte: 0 }, TextPos { key, byte: 11 });
+    assert_eq!(
+        rd(&h.app).view.selection_text().as_deref(),
+        Some("a\tb\nc\td\ne\tf")
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_select_all_then_type_or_delete() {
+    for (ev, want) in [
+        (ch("x", key::Code::KeyX), "x\n"),
+        (named(key::Named::Backspace, key::Code::Backspace), ""),
+    ] {
+        let mut h = H::new(TABLE);
+        let key = table_key(&h.app);
+        rd(&h.app).view.set_caret(Some(TextPos { key, byte: 3 }));
+        h.key(cmd("a", key::Code::KeyA));
+        h.key(cmd("c", key::Code::KeyC));
+        h.key(ev);
+        let md = rd(&h.app).doc.markdown();
+        assert!(!md.contains('|'), "{md:?}");
+        assert!(md.trim() == want.trim(), "{md:?}");
+    }
+}
+
+#[test]
+fn rich_blocks_app_table_range_from_a_paragraph_into_the_table() {
+    for ev in [
+        named(key::Named::Backspace, key::Code::Backspace),
+        ch("x", key::Code::KeyX),
+        cmd("x", key::Code::KeyX),
+        cmd("c", key::Code::KeyC),
+    ] {
+        let mut h = H::new(TABLE);
+        let intro = row_with(&h.app, "Intro");
+        rd(&h.app).view.set_caret(Some(TextPos {
+            key: intro,
+            byte: 3,
+        }));
+        h.key(press(
+            Key::Named(key::Named::ArrowDown),
+            key::Code::ArrowDown,
+            Modifiers::SHIFT,
+            None,
+        ));
+        h.key(ev);
+        // Whatever the edit did, every table line left is whole.
+        let md = rd(&h.app).doc.markdown();
+        for line in md.lines().filter(|l| l.contains('|')) {
+            assert!(line.starts_with('|') && line.ends_with('|'), "{md:?}");
+        }
+        let again = rd(&h.app).doc.markdown();
+        assert_eq!(md, again);
+    }
+}
+
+#[test]
+fn rich_blocks_app_table_slash_in_a_cell_opens_no_menu() {
+    // A one-cell table: its row's text is the "/" alone.
+    let mut h = H::new("Intro.\n\n|  |\n|---|\n");
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 0 }));
+    h.type_text("/");
+    assert!(h.app.rich_slash_items().is_none());
+    assert_eq!(rd(&h.app).view.row_text(key), "/");
+}

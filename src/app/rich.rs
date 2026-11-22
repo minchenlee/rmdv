@@ -1039,7 +1039,7 @@ impl RichDoc {
             // A range stays in one cell: the view shows it kept there.
             if let Some(Target::Range { .. }) = self.view.target() {
                 let shown = self.view.selection_text().unwrap_or_default();
-                if shown.contains(edit::rows::TABLE_SEP as char) {
+                if shown.contains([edit::rows::TABLE_SEP as char, '\n']) {
                     self.show_selection();
                 }
             }
@@ -2275,6 +2275,7 @@ impl App {
             if rd.view.caret().is_some_and(|c| c.key == row)
                 && (text == "/" || text == "／")
                 && !is_code(&rd.doc, row)
+                && !is_table(&rd.doc, row)
             {
                 self.rich.slash = Some(SlashMenu {
                     row,

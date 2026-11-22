@@ -1011,3 +1011,63 @@ fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
         );
     }
 }
+
+/// Gate 3 inside a table: a 40×5 table in the 9,468-line document, the
+/// caret in one cell, keys through the real route; the caret rectangle
+/// is asked for after each key, so the table row is shaped again.
+#[test]
+fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
+    let base = big_doc(4000);
+    let mut table = String::from("| A | B | C | D | E |\n|---|---|---|---|---|\n");
+    for r in 0..40 {
+        table.push_str(&format!(
+            "| row {r} one | row {r} two words | row {r} three | row {r} four | row {r} five |\n"
+        ));
+    }
+    table.push('\n');
+    let mid = base.len() / 2;
+    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
+    let mut src = format!("{}{}{}", &base[..at], table, &base[at..]);
+    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
+    src.truncate(keep);
+    assert_eq!(src.lines().count(), 9468);
+    let mut app = App::rich_for_test(&src);
+    let mut h = Shots::new();
+    let _ = h.shot(&app);
+    let id = rd(&app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Table(_)))
+        .expect("the table")
+        .id();
+    // The end of "row 20 two words".
+    let key = id.get();
+    let text = rd(&app).view.row_text(key);
+    let byte = text.find("row 20 two words").unwrap() + "row 20 two words".len();
+    set_caret(&app, id, byte);
+    let _ = rd(&app).view.caret_rect();
+    let (mut action, mut settle) = (Vec::new(), Vec::new());
+    for _ in 0..300 {
+        let t = Instant::now();
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        let _ = rd(&app).view.caret_rect();
+        action.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        app.rich_settle();
+        settle.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    assert!(rd(&app)
+        .doc
+        .markdown()
+        .contains(&format!("row 20 two words{}", "x".repeat(300))));
+    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
+    let (am, ax) = median(action);
+    let (sm, sx) = median(settle);
+    let (bm, bx) = median(both);
+    eprintln!(
+        "rich_blocks_gate3 table: per key: rich_action median {am:.3} ms (max {ax:.2}), \
+         rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
+    );
+    assert!(bm < 1.0, "a key in a table cell takes {bm:.3} ms (median)");
+}

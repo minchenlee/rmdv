@@ -1797,7 +1797,27 @@ impl Inner {
                 RowContent::Text { text, .. } => {
                     let from = if i == a.row { a.byte } else { 0 };
                     let to = if i == b.row { b.byte } else { text.len() };
-                    out.push_str(&text[from.min(text.len())..to.min(text.len())]);
+                    let (from, to) = (from.min(text.len()), to.min(text.len()));
+                    match self.rows[i].spec.table_cols() {
+                        // A table: a line a table row, its cells
+                        // tab-separated.
+                        Some(cols) => {
+                            let sep = super::rows::TABLE_SEP;
+                            let mut n = text.as_bytes()[..from]
+                                .iter()
+                                .filter(|&&c| c == sep)
+                                .count();
+                            for ch in text[from..to].chars() {
+                                if ch == sep as char {
+                                    n += 1;
+                                    out.push(if n % cols == 0 { '\n' } else { ch });
+                                } else {
+                                    out.push(ch);
+                                }
+                            }
+                        }
+                        None => out.push_str(&text[from..to]),
+                    }
                 }
                 RowContent::Embed { plain } => out.push_str(plain),
             }
@@ -1878,7 +1898,9 @@ impl Inner {
                     // estimate so rows below do not jump before it is
                     // shaped again.
                     height: row.height,
-                    stale: if row.spec.is_code() && spec.is_code() {
+                    stale: if (row.spec.is_code() && spec.is_code())
+                        || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
+                    {
                         row.shaped.or(row.stale)
                     } else {
                         None

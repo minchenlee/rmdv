@@ -227,6 +227,12 @@ pub struct CellShape {
     /// Its first byte in the row's text, and its length.
     pub start: usize,
     pub len: usize,
+    /// Its content's signature, its natural width (padding included,
+    /// capped) and the width its text was wrapped at: a reshape keeps a
+    /// cell whose three are unchanged.
+    pub sig: u64,
+    pub natural: f32,
+    pub wrap: f32,
     /// Its text's top left, relative to the row's.
     pub origin: Point,
     pub row: usize,
@@ -429,7 +435,7 @@ pub fn shape_with(
         return shape_code(fs, row, width, style, prev);
     }
     if let Some(cols) = row.table_cols() {
-        return shape_table(fs, row, width, style, cols);
+        return shape_table(fs, row, width, style, cols, prev);
     }
     shape(fs, row, width, style)
 }
@@ -443,6 +449,7 @@ fn shape_table(
     width: f32,
     style: &SurfaceStyle,
     cols: usize,
+    prev: Option<Shaped>,
 ) -> Option<Shaped> {
     let RowContent::Text { text, runs, .. } = &row.content else {
         return None;
@@ -482,11 +489,30 @@ fn shape_table(
             }
         })
         .collect();
+    // The previous shaping's cells by signature: a key shapes only the
+    // cell it changed (gate 3).
+    let mut pool: std::collections::HashMap<u64, Vec<CellShape>> = Default::default();
+    for c in prev.map(|p| p.cells).unwrap_or_default() {
+        pool.entry(c.sig).or_default().push(c);
+    }
+    let sigs: Vec<u64> = specs.iter().map(|sp| cell_sig(sp, style)).collect();
+    let mut kept: Vec<Option<CellShape>> = sigs
+        .iter()
+        .map(|s| pool.get_mut(s).and_then(|v| v.pop()))
+        .collect();
+    let mut cell_natural = Vec::with_capacity(specs.len());
     let mut natural = vec![0.0f32; cols];
     for (k, sp) in specs.iter().enumerate() {
-        let s = shape(fs, sp, 1.0e6, style)?;
-        let w = s.buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) + 2.0 * pad_x;
-        natural[k % cols] = natural[k % cols].max(w.min(render::TABLE_MAX_COLUMN));
+        let w = match &kept[k] {
+            Some(c) => c.natural,
+            None => {
+                let s = shape(fs, sp, 1.0e6, style)?;
+                let w = s.buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+                (w + 2.0 * pad_x).min(render::TABLE_MAX_COLUMN)
+            }
+        };
+        cell_natural.push(w);
+        natural[k % cols] = natural[k % cols].max(w);
     }
     for w in &mut natural {
         *w = w
@@ -497,9 +523,16 @@ fn shape_table(
     let nrows = specs.len().div_ceil(cols);
     let mut row_h = vec![0.0f32; nrows];
     let mut shaped = Vec::with_capacity(specs.len());
+    let mut reused = 0;
     for (k, sp) in specs.iter().enumerate() {
-        let c = k % cols;
-        let s = shape(fs, sp, (col_w[c] - 2.0 * pad_x).max(1.0), style)?;
+        let wrap = (col_w[k % cols] - 2.0 * pad_x).max(1.0);
+        let s = match kept[k].take().filter(|c| c.wrap == wrap) {
+            Some(c) => {
+                reused += 1;
+                c.shaped
+            }
+            None => shape(fs, sp, wrap, style)?,
+        };
         row_h[k / cols] = row_h[k / cols].max(s.height + 2.0 * pad_y);
         shaped.push(s);
     }
@@ -526,6 +559,9 @@ fn shape_table(
             shaped: s,
             start,
             len: bounds[k].1 - start,
+            sig: sigs[k],
+            natural: cell_natural[k],
+            wrap: (col_w[c] - 2.0 * pad_x).max(1.0),
             origin: Point::new(x, y),
             row: r,
             col: c,
@@ -544,7 +580,7 @@ fn shape_table(
         links,
         line_starts: vec![0],
         pads: Vec::new(),
-        reused: 0,
+        reused,
         line_sigs: Vec::new(),
         cells,
         grid: Some(TableGrid {
@@ -885,6 +921,22 @@ pub fn shape(
         cells: Vec::new(),
         grid: None,
     })
+}
+
+/// The signature of a table cell's content: its text, its runs' styles
+/// and the body size.
+fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let RowContent::Text { text, runs, .. } = &sp.content {
+        text.hash(&mut h);
+        for (len, st) in runs {
+            (len, st.bold, st.italic, st.strike, st.code).hash(&mut h);
+            st.link.as_deref().hash(&mut h);
+        }
+    }
+    style.typ.body_size.to_bits().hash(&mut h);
+    h.finish()
 }
 
 /// Splits one styled run by script, as `render::push_styled_runs` does.
