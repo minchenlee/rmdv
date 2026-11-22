@@ -13,7 +13,7 @@ use super::rows::{BlockKind, Lead, Level, RowContent, RowKey, RowSpec, TextRole}
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
-use iced::{Padding, Point, Rectangle, Size};
+use iced::{Padding, Point, Rectangle, Size, Vector};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -307,6 +307,18 @@ fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
         } => {
             let m = text_layout::metrics(TextRole::Code, text, &style.typ);
             text.split('\n').count() as f32 * m.line_height
+        }
+        RowContent::Text {
+            role: TextRole::Table { cols },
+            text,
+            ..
+        } => {
+            let cells = text
+                .bytes()
+                .filter(|&b| b == super::rows::TABLE_SEP)
+                .count()
+                + 1;
+            cells.div_ceil((*cols).max(1) as usize) as f32 * 44.0
         }
         RowContent::Text { role, text, .. } => {
             let m = text_layout::metrics(*role, text, &style.typ);
@@ -848,6 +860,55 @@ impl Inner {
         if y >= row.height {
             return (len, ct::Affinity::Before);
         }
+        // A table: the cell under the point, its text's lines only.
+        let (byte, aff, inside) = match shaped.cell_under(Point::new(x, y)) {
+            Some(cell) => {
+                let ly = (y - cell.origin.y).clamp(0.0, (cell.shaped.height - 0.5).max(0.0));
+                let (b, a, s) = hit_shaped(&cell.shaped, cell.len, x - cell.origin.x, ly);
+                (cell.start + b, a, s)
+            }
+            None => hit_shaped(shaped, len, x, y),
+        };
+        self.next_inside = inside;
+        (byte, aff)
+    }
+
+    /// Caret rectangle relative to row `pos.row`'s content origin. The
+    /// caret is placed as cosmic-text's `layout_cursor` places it: with
+    /// `After` at the left edge of the glyph that starts at the byte, with
+    /// `Before` at the right edge of the glyph that ends there.
+    fn caret_local(&mut self, fs: &mut ct::FontSystem, pos: Pos, aff: ct::Affinity) -> Rectangle {
+        self.shape(fs, pos.row);
+        let row = &self.rows[pos.row];
+        let lh = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or(row.height);
+        let Some(shaped) = row.shaped.as_ref() else {
+            return Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
+        };
+        let inside = self.caret == Some(pos) && self.caret_inside;
+        match shaped.cell_at(pos.byte) {
+            Some(cell) => {
+                let r = caret_shaped(
+                    &cell.shaped,
+                    pos.byte - cell.start,
+                    aff,
+                    inside,
+                    cell.shaped.line_height,
+                );
+                r + Vector::new(cell.origin.x, cell.origin.y)
+            }
+            None => caret_shaped(shaped, pos.byte, aff, inside, lh),
+        }
+    }
+}
+
+/// The position under shaped-local point (x, y) of a shaping whose text is
+/// `len` bytes: byte, side of a soft wrap, inside a code gap.
+fn hit_shaped(shaped: &Shaped, len: usize, x: f32, y: f32) -> (usize, ct::Affinity, bool) {
+    {
         // A press on a code gap: the part the box covers is inside, the
         // rest outside, whichever edge the gap glyph's halves give.
         let on_pad = shaped.pads.iter().find_map(|pad| {
@@ -868,7 +929,7 @@ impl Inner {
             };
             Some((pad.row.min(len), aff, in_box))
         });
-        let (byte, aff, inside) = on_pad
+        on_pad
             .or_else(|| {
                 shaped.buffer.hit(x, y).map(|c| {
                     (
@@ -878,32 +939,26 @@ impl Inner {
                     )
                 })
             })
-            .unwrap_or((0, ct::Affinity::After, false));
-        self.next_inside = inside;
-        (byte, aff)
+            .unwrap_or((0, ct::Affinity::After, false))
     }
+}
 
-    /// Caret rectangle relative to row `pos.row`'s content origin. The
-    /// caret is placed as cosmic-text's `layout_cursor` places it: with
-    /// `After` at the left edge of the glyph that starts at the byte, with
-    /// `Before` at the right edge of the glyph that ends there.
-    fn caret_local(&mut self, fs: &mut ct::FontSystem, pos: Pos, aff: ct::Affinity) -> Rectangle {
-        self.shape(fs, pos.row);
-        let row = &self.rows[pos.row];
-        let lh = row
-            .shaped
-            .as_ref()
-            .map(|s| s.line_height)
-            .unwrap_or(row.height);
-        let mut found = Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
-        let Some(shaped) = row.shaped.as_ref() else {
-            return found;
-        };
+/// The caret rectangle at `byte` of a shaping, relative to its origin
+/// (`inside`: the caret is on the inner side of a code edge).
+fn caret_shaped(
+    shaped: &Shaped,
+    byte: usize,
+    aff: ct::Affinity,
+    inside: bool,
+    lh: f32,
+) -> Rectangle {
+    let pos = Pos { row: 0, byte };
+    let mut found = Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
+    {
         // At a code edge: in the box's inner padding, or in the gap
         // outside the box.
         if let Some(pad) = shaped.pad_at(pos.byte) {
             if let Some((top, gx, gw, lh)) = shaped.pad_glyph(pad) {
-                let inside = self.caret == Some(pos) && self.caret_inside;
                 let inner = gw * text_layout::CODE_INNER_EM / text_layout::CODE_GAP_EM;
                 let near = (inner - CARET_W) / 2.0;
                 let far = inner + (gw - inner - CARET_W) / 2.0;
@@ -942,7 +997,9 @@ impl Inner {
         }
         found
     }
+}
 
+impl Inner {
     /// Caret rectangle in widget coordinates.
     pub fn caret_rect(&mut self, fs: &mut ct::FontSystem) -> Option<Rectangle> {
         let pos = self.caret?;
@@ -966,6 +1023,47 @@ impl Inner {
         let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
             return (pos.byte, aff);
         };
+        // A table: the motion in the caret's cell; → at a cell's end and ←
+        // at its start step to the next and the previous cell.
+        if !shaped.cells.is_empty() {
+            let k = shaped
+                .cells
+                .partition_point(|c| c.start <= pos.byte)
+                .saturating_sub(1);
+            let (start, len) = (shaped.cells[k].start, shaped.cells[k].len);
+            let local = pos.byte - start;
+            let out = motion_shaped(fs, &mut shaped.cells[k].shaped, local, aff, inside, motion);
+            let fwd = matches!(motion, ct::Motion::Next | ct::Motion::NextWord);
+            let back = matches!(motion, ct::Motion::Previous | ct::Motion::PreviousWord);
+            self.next_inside = false;
+            if out.0 == local && fwd && local == len && k + 1 < shaped.cells.len() {
+                return (shaped.cells[k + 1].start, ct::Affinity::After);
+            }
+            if out.0 == local && back && local == 0 && k > 0 {
+                let p = &shaped.cells[k - 1];
+                return (p.start + p.len, ct::Affinity::Before);
+            }
+            self.next_inside = out.2;
+            return (start + out.0, out.1);
+        }
+        let out = motion_shaped(fs, shaped, pos.byte, aff, inside, motion);
+        self.next_inside = out.2;
+        (out.0, out.1)
+    }
+}
+
+/// A cosmic-text motion from `byte` in a shaping: the byte, its side and
+/// whether it is inside a code edge.
+fn motion_shaped(
+    fs: &mut ct::FontSystem,
+    shaped: &mut Shaped,
+    byte: usize,
+    aff: ct::Affinity,
+    inside: bool,
+    motion: ct::Motion,
+) -> (usize, ct::Affinity, bool) {
+    let pos = Pos { row: 0, byte };
+    {
         let aff = resolve_aff(shaped, pos.byte, aff);
         let mut cursor = shaped.cursor_side(pos.byte, aff, inside);
         let horizontal = !matches!(
@@ -988,10 +1086,11 @@ impl Inner {
             }
             break;
         }
-        self.next_inside = out.2;
-        (out.0, out.1)
+        out
     }
+}
 
+impl Inner {
     fn is_text(&self, i: usize) -> bool {
         self.rows[i].spec.is_text()
     }
@@ -1043,6 +1142,38 @@ impl Inner {
             })
     }
 
+    /// The row-local y a step up and a step down from caret rectangle `c`
+    /// at `byte` of row `i` aims at, while it stays in the row: the line
+    /// above or below; in a table, the cell above or below at its edge.
+    fn vertical_targets(&self, i: usize, byte: usize, c: Rectangle) -> (Option<f32>, Option<f32>) {
+        let height = self.rows[i].height;
+        let cell = self.rows[i].shaped.as_ref().and_then(|s| {
+            let cell = s.cell_at(byte)?;
+            Some((s, cell))
+        });
+        let Some((s, cell)) = cell else {
+            return (
+                (c.y > 0.5).then(|| c.y - 1.0),
+                (c.y + c.height < height - 0.5).then(|| c.y + c.height + 1.0),
+            );
+        };
+        let (top, bottom) = (cell.origin.y, cell.origin.y + cell.shaped.height);
+        let up = if c.y > top + 0.5 {
+            Some(c.y - 1.0)
+        } else {
+            cell.row
+                .checked_sub(1)
+                .and_then(|r| s.cell(r, cell.col))
+                .map(|a| a.origin.y + a.shaped.height - 1.0)
+        };
+        let down = if c.y + c.height < bottom - 0.5 {
+            Some(c.y + c.height + 1.0)
+        } else {
+            s.cell(cell.row + 1, cell.col).map(|b| b.origin.y + 1.0)
+        };
+        (up, down)
+    }
+
     /// Row `i`'s position under widget x `x`, at row-local y `y`.
     fn hit_at_x(
         &mut self,
@@ -1070,9 +1201,10 @@ impl Inner {
                 let c = self.caret_local(fs, from, from_aff);
                 let row_x = self.row_x(i);
                 let x = *self.want_x.get_or_insert(row_x + c.x);
+                let (up_y, down_y) = self.vertical_targets(i, from.byte, c);
                 if motion == Motion::Up {
-                    if c.y > 0.5 {
-                        self.hit_at_x(fs, i, x, c.y - 1.0)
+                    if let Some(y) = up_y {
+                        self.hit_at_x(fs, i, x, y)
                     } else if let Some(p) = self.prev_text(i) {
                         self.shape(fs, p);
                         let h = self.rows[p].height;
@@ -1080,8 +1212,8 @@ impl Inner {
                     } else {
                         (Pos { row: i, byte: 0 }, ct::Affinity::After)
                     }
-                } else if c.y + c.height < self.rows[i].height - 0.5 {
-                    self.hit_at_x(fs, i, x, c.y + c.height + 1.0)
+                } else if let Some(y) = down_y {
+                    self.hit_at_x(fs, i, x, y)
                 } else if let Some(n) = self.next_text(i) {
                     self.hit_at_x(fs, n, x, 1.0)
                 } else {
@@ -1310,6 +1442,10 @@ impl Inner {
     /// The link of the glyph under row-local point `local`, if any.
     fn link_at(&self, i: usize, local: Point) -> Option<Arc<str>> {
         let shaped = self.rows[i].shaped.as_ref()?;
+        let (shaped, local) = match shaped.cell_under(local) {
+            Some(c) => (&c.shaped, local - Vector::new(c.origin.x, c.origin.y)),
+            None => (shaped, local),
+        };
         let start = shaped.buffer.layout_runs().find_map(|run| {
             if local.y < run.line_top || local.y >= run.line_top + run.line_height {
                 return None;

@@ -32,7 +32,15 @@ pub enum TextRole {
     /// A code block: monospace text in the reader's code box. Its `'\n'`
     /// bytes start lines; it has no marks, links or inline code.
     Code,
+    /// A table: its cells in reading order (the header row first), each
+    /// ended by [`TABLE_SEP`] but the last; `cols` cells a row.
+    Table {
+        cols: u16,
+    },
 }
+
+/// The byte between two cells of a table row's text.
+pub const TABLE_SEP: u8 = b'\t';
 
 /// Block types offered by the `/` menu, block menu ("Turn into"), and
 /// selection toolbar.
@@ -270,6 +278,14 @@ impl RowSpec {
     /// A code block row.
     pub fn is_code(&self) -> bool {
         self.role() == Some(TextRole::Code)
+    }
+
+    /// The column count of a table row.
+    pub fn table_cols(&self) -> Option<usize> {
+        match self.role() {
+            Some(TextRole::Table { cols }) => Some(cols.max(1) as usize),
+            _ => None,
+        }
     }
 
     pub fn is_text(&self) -> bool {

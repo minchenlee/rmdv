@@ -698,6 +698,45 @@ pub enum RichBlockOp {
     Duplicate(crate::edit::RowKey),
     CopyMarkdown(crate::edit::RowKey),
     Delete(crate::edit::RowKey),
+    /// A table item of the right-click menu, on cell (row, column) of a
+    /// table (row 0 is the header).
+    Table(crate::edit::RowKey, (usize, usize), TableOp),
+}
+
+/// The table items of the right-click menu (decision row 113).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableOp {
+    RowAbove,
+    RowBelow,
+    ColumnLeft,
+    ColumnRight,
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+}
+
+impl TableOp {
+    pub const ALL: [TableOp; 7] = [
+        TableOp::RowAbove,
+        TableOp::RowBelow,
+        TableOp::ColumnLeft,
+        TableOp::ColumnRight,
+        TableOp::DeleteRow,
+        TableOp::DeleteColumn,
+        TableOp::DeleteTable,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            TableOp::RowAbove => "Insert row above",
+            TableOp::RowBelow => "Insert row below",
+            TableOp::ColumnLeft => "Insert column left",
+            TableOp::ColumnRight => "Insert column right",
+            TableOp::DeleteRow => "Delete row",
+            TableOp::DeleteColumn => "Delete column",
+            TableOp::DeleteTable => "Delete table",
+        }
+    }
 }
 
 /// Operations triggered from the WYSIWYG floating selection toolbar.

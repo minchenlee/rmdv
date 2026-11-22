@@ -2198,7 +2198,7 @@ impl<'a, Message, Theme, Renderer> AdaptiveTableCell<'a, Message, Theme, Rendere
     fn new(content: Element<'a, Message, Theme, Renderer>) -> Self {
         Self {
             content,
-            padding: Padding::from([11, 16]),
+            padding: Padding::from([TABLE_CELL_PAD.0, TABLE_CELL_PAD.1]),
             clip: true,
         }
     }
@@ -2382,7 +2382,12 @@ where
 /// to fill it, wide tables shrink (widest columns first, never below
 /// `min_column`), and a table whose columns cannot fit at `min_column` keeps
 /// its natural widths so the horizontal scroll takes over.
-fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column: f32) -> Vec<f32> {
+pub(crate) fn fit_table_columns(
+    natural: &[f32],
+    viewport: f32,
+    separators: f32,
+    min_column: f32,
+) -> Vec<f32> {
     let columns = natural.len();
     let available = viewport - separators;
     if columns == 0
@@ -2424,6 +2429,13 @@ fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column
 /// from exposing its intrinsic width. This layout measures every column,
 /// fills the available document width when it can, and grows beyond it only
 /// when the content actually needs more room.
+/// Column width bounds of a table (the WYSIWYG surface lays tables out
+/// the same way).
+pub(crate) const TABLE_MIN_COLUMN: f32 = 128.0;
+pub(crate) const TABLE_MAX_COLUMN: f32 = 320.0;
+/// Cell padding of a table: vertical, horizontal.
+pub(crate) const TABLE_CELL_PAD: (f32, f32) = (11.0, 16.0);
+
 struct AdaptiveTable<'a, Message, Theme, Renderer> {
     columns: usize,
     cells: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -2482,8 +2494,8 @@ struct AdaptiveTableMetrics {
 }
 
 impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
-    const MIN_COLUMN_WIDTH: f32 = 128.0;
-    const MAX_COLUMN_WIDTH: f32 = 320.0;
+    const MIN_COLUMN_WIDTH: f32 = TABLE_MIN_COLUMN;
+    const MAX_COLUMN_WIDTH: f32 = TABLE_MAX_COLUMN;
 
     fn new(
         columns: usize,

@@ -14,10 +14,10 @@
 //! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
 
 use super::*;
-use crate::app::message::{RichBlockOp, RichSelectionOp};
+use crate::app::message::{RichBlockOp, RichSelectionOp, TableOp};
 use crate::doc::{
-    self, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos, Role,
-    Selection,
+    self, CellPos, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos,
+    Role, Selection, TableSelection,
 };
 use crate::edit::{
     self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
@@ -840,12 +840,9 @@ impl RichDoc {
                 runs: code_runs(text, &self.code_spans(i, ast)),
                 breaks: Vec::new(),
             },
+            Kind::Table(t) => table_content(t),
             // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
-            Kind::Opaque
-            | Kind::Table(_)
-            | Kind::Image { .. }
-            | Kind::Diagram { .. }
-            | Kind::Rule => {
+            Kind::Opaque | Kind::Image { .. } | Kind::Diagram { .. } | Kind::Rule => {
                 let plain = match self.embeds.get(&key) {
                     Some(EmbedAst::Top(s, c)) if *c > 0 => {
                         crate::plain_text::document(&ast[*s..*s + *c])
@@ -964,6 +961,18 @@ impl RichDoc {
 
     /// The view's caret and selection from the document's.
     fn show_selection(&self) {
+        if let Some(ts) = self.doc.table_selection() {
+            let at = |b: usize| TextPos {
+                key: ts.node.get(),
+                byte: self.table_flat(ts.node, ts.cell, b),
+            };
+            if ts.anchor == ts.head {
+                self.view.set_caret(Some(at(ts.head)));
+            } else {
+                self.view.set_selection(at(ts.anchor), at(ts.head));
+            }
+            return;
+        }
         match self.doc.selection() {
             None => self.view.set_caret(None),
             Some(sel) if sel.is_collapsed() => {
@@ -976,6 +985,39 @@ impl RichDoc {
         }
     }
 
+    /// Row byte of byte `byte` of cell `cell` of table `id`.
+    fn table_flat(&self, id: NodeId, cell: CellPos, byte: usize) -> usize {
+        let Some(Kind::Table(t)) = self.doc.node(id).map(|n| n.kind()) else {
+            return 0;
+        };
+        let cols = t.cols().max(1);
+        table_starts(t)
+            .get(cell.row * cols + cell.col)
+            .map_or(0, |&(s, l)| s + byte.min(l))
+    }
+
+    /// The table selection of row range `a`..`b` when it is in a table;
+    /// `b` is kept in `a`'s cell.
+    fn table_sel(&self, a: TextPos, b: TextPos) -> Option<TableSelection> {
+        if a.key != b.key {
+            return None;
+        }
+        let Kind::Table(t) = self.doc.node(NodeId(a.key))?.kind() else {
+            return None;
+        };
+        let (k, s, l) = table_cell_of(t, a.byte)?;
+        let cols = t.cols().max(1);
+        Some(TableSelection {
+            node: NodeId(a.key),
+            cell: CellPos {
+                row: k / cols,
+                col: k % cols,
+            },
+            anchor: a.byte - s,
+            head: b.byte.clamp(s, s + l) - s,
+        })
+    }
+
     /// The caret is drawn inside or outside the code at a code edge, as
     /// the document has it (M1 trial, 2026-11-13).
     fn show_code_side(&self) {
@@ -984,6 +1026,28 @@ impl RichDoc {
 
     /// The document's selection from the view's (after a caret move).
     fn take_selection(&mut self) {
+        // In a table: the caret's cell, the range kept inside it.
+        let in_table = match self.view.target() {
+            Some(Target::Caret(p)) => self.table_sel(p, p),
+            Some(Target::Range { start, end }) => self.table_sel(start, end),
+            _ => None,
+        };
+        if let Some(ts) = in_table {
+            if self.doc.table_selection() != Some(ts) {
+                self.doc.set_table_selection(Some(ts));
+            }
+            // A range stays in one cell: the view shows it kept there.
+            if let Some(Target::Range { .. }) = self.view.target() {
+                let shown = self.view.selection_text().unwrap_or_default();
+                if shown.contains(edit::rows::TABLE_SEP as char) {
+                    self.show_selection();
+                }
+            }
+            return;
+        }
+        if self.doc.table_selection().is_some() {
+            self.doc.set_table_selection(None);
+        }
         let sel = match self.view.target() {
             Some(Target::Caret(p)) => Some(Selection::caret(pos(p))),
             Some(Target::Range { start, end }) => Some(Selection {
@@ -1647,6 +1711,7 @@ impl App {
             })
         });
         let has_sel = plain.is_some();
+        let table = rd.doc.table_selection();
         self.rich.pending_menu = Some(RichPendingMenu {
             fragment,
             plain,
@@ -1664,6 +1729,19 @@ impl App {
             context_menu::MenuEntry::item("Select All", Message::RichContextSelectAll)
                 .shortcut(Some("⌘A")),
         ];
+        let mut entries = entries;
+        if let Some(ts) = table {
+            let at = (ts.cell.row, ts.cell.col);
+            for (k, op) in TableOp::ALL.into_iter().enumerate() {
+                if k == 0 || op == TableOp::DeleteRow {
+                    entries.push(context_menu::MenuEntry::Separator);
+                }
+                entries.push(context_menu::MenuEntry::item(
+                    op.label(),
+                    Message::RichBlockOp(RichBlockOp::Table(ts.node.get(), at, op)),
+                ));
+            }
+        }
         self.open_context_menu(entries, None);
         Task::none()
     }
@@ -1713,6 +1791,37 @@ impl App {
                         Task::none()
                     }
                 }
+            }
+            RichBlockOp::Table(key, (row, col), op) => {
+                let id = NodeId(key);
+                let change = match op {
+                    TableOp::RowAbove => rd.doc.insert_row(id, row),
+                    TableOp::RowBelow => rd.doc.insert_row(id, row + 1),
+                    TableOp::ColumnLeft => rd.doc.insert_col(id, col),
+                    TableOp::ColumnRight => rd.doc.insert_col(id, col + 1),
+                    TableOp::DeleteRow => rd.doc.delete_row(id, row),
+                    TableOp::DeleteColumn => rd.doc.delete_col(id, col),
+                    TableOp::DeleteTable => rd.doc.delete_table(id),
+                };
+                let Some(change) = change else {
+                    rd.show_selection();
+                    return Task::none();
+                };
+                // The caret: in the new row or column, else where it was.
+                let (row, col) = match op {
+                    TableOp::RowBelow => (row + 1, col),
+                    TableOp::ColumnRight => (row, col + 1),
+                    _ => (row, col),
+                };
+                if let Some(Kind::Table(t)) = rd.doc.node(id).map(|n| n.kind()) {
+                    let cell = CellPos {
+                        row: row.min(t.row_count().saturating_sub(1)),
+                        col: col.min(t.cols().saturating_sub(1)),
+                    };
+                    rd.doc
+                        .set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+                }
+                self.rich_apply_change(change)
             }
             RichBlockOp::Delete(key) => {
                 rd.doc.set_selection(Some(Selection::caret(Pos {
@@ -2453,6 +2562,16 @@ impl App {
                 sync_target(&mut rd.doc, &target);
                 rd.doc.delete_unit()
             }
+            // Inside one table cell (M4 lead decision row 113).
+            (_, Target::Caret(p)) if is_table(&rd.doc, p.key) => {
+                table_edit(rd, &edit, NodeId(p.key), p.byte..p.byte, Some(*p))
+            }
+            (_, Target::Range { start, end })
+                if start.key == end.key && is_table(&rd.doc, start.key) =>
+            {
+                let r = start.byte.min(end.byte)..start.byte.max(end.byte);
+                table_edit(rd, &edit, NodeId(start.key), r, None)
+            }
             // Inside one code block: the code block's own edits, no input
             // rules or Markdown escaping (M4 lead decision 2026-11-17).
             (_, Target::Caret(p)) if is_code(&rd.doc, p.key) => {
@@ -2859,6 +2978,163 @@ fn target_in_code(doc: &Document, target: &Target) -> bool {
 fn is_code(doc: &Document, key: RowKey) -> bool {
     doc.node(NodeId(key))
         .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+fn is_table(doc: &Document, key: RowKey) -> bool {
+    doc.node(NodeId(key))
+        .is_some_and(|n| matches!(n.kind(), Kind::Table(_)))
+}
+
+/// Each cell of table `t` in reading order (the header first), `cols`
+/// a row; a short row gets empty cells, as the reader draws it.
+fn table_cells(t: &doc::Table) -> impl Iterator<Item = Option<&doc::Rich>> + '_ {
+    let cols = t.cols().max(1);
+    (0..t.row_count()).flat_map(move |row| (0..cols).map(move |col| t.cell(CellPos { row, col })))
+}
+
+/// The start and length of each cell in a table row's text.
+fn table_starts(t: &doc::Table) -> Vec<(usize, usize)> {
+    let mut at = 0;
+    table_cells(t)
+        .map(|c| {
+            let len = c.map_or(0, |c| c.len());
+            let out = (at, len);
+            at += len + 1;
+            out
+        })
+        .collect()
+}
+
+/// The cell holding row byte `byte`: its index, start and length.
+fn table_cell_of(t: &doc::Table, byte: usize) -> Option<(usize, usize, usize)> {
+    table_starts(t)
+        .into_iter()
+        .enumerate()
+        .find(|(_, (s, l))| byte >= *s && byte <= s + l)
+        .map(|(k, (s, l))| (k, s, l))
+}
+
+/// The surface row of a table: its cells joined by `TABLE_SEP` (a tab in a
+/// cell shows as a space), the header bold.
+fn table_content(t: &doc::Table) -> RowContent {
+    let cols = t.cols().max(1);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for (k, cell) in table_cells(t).enumerate() {
+        if k > 0 {
+            text.push(edit::rows::TABLE_SEP as char);
+            runs.push((1, InlineStyle::default()));
+        }
+        let Some(cell) = cell else { continue };
+        for (r, m) in cell.runs() {
+            let mut st = inline_style(m);
+            st.bold |= k < cols;
+            text.push_str(&cell.text()[r.clone()].replace('\t', " "));
+            runs.push((r.len(), st));
+        }
+    }
+    RowContent::Text {
+        role: TextRole::Table {
+            cols: cols.min(u16::MAX as usize) as u16,
+        },
+        text,
+        runs,
+        breaks: Vec::new(),
+    }
+}
+
+/// An edit of `range` (row bytes) inside table `id` (`caret`: the range
+/// is a caret there). Tab, ⇧Tab and Enter move between cells; Tab in the
+/// last cell and Enter in the last row add a row (decision row 113).
+fn table_edit(
+    rd: &mut RichDoc,
+    edit: &Edit,
+    id: NodeId,
+    range: Range<usize>,
+    caret: Option<TextPos>,
+) -> Option<Change> {
+    let t = match rd.doc.node(id)?.kind() {
+        Kind::Table(t) => t.clone(),
+        _ => return None,
+    };
+    let cols = t.cols().max(1);
+    let rows = t.row_count();
+    let starts = table_starts(&t);
+    let (k, start, len) = table_cell_of(&t, range.start)?;
+    if range.end > start + len {
+        return None;
+    }
+    let cell = CellPos {
+        row: k / cols,
+        col: k % cols,
+    };
+    let local = range.start - start..range.end - start;
+    let target = TableSelection {
+        node: id,
+        cell,
+        anchor: local.start,
+        head: local.end,
+    };
+    if rd.doc.table_selection() != Some(target) {
+        rd.doc.set_table_selection(Some(target));
+    }
+    let to_cell = |doc: &mut Document, k: usize, at_end: bool| {
+        let cell = CellPos {
+            row: k / cols,
+            col: k % cols,
+        };
+        let byte = if at_end {
+            starts.get(k).map_or(0, |c| c.1)
+        } else {
+            0
+        };
+        doc.set_table_selection(Some(TableSelection::caret(id, cell, byte)));
+    };
+    let add_row = |doc: &mut Document, col: usize| {
+        let change = doc.insert_row(id, rows)?;
+        let cell = CellPos { row: rows, col };
+        doc.set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+        Some(change)
+    };
+    let doc = &mut rd.doc;
+    match edit {
+        Edit::Insert(s) | Edit::Paste(s) => {
+            doc.edit_cell(id, cell, local, &s.replace(['\t', '\n', '\r'], " "))
+        }
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            if !local.is_empty() {
+                return doc.edit_cell(id, cell, local, "");
+            }
+            let p = caret?;
+            if matches!(edit, Edit::Cut) {
+                return None;
+            }
+            let to = rd.view.grapheme_step(p, matches!(edit, Edit::Delete))?;
+            if to.key != p.key || to.byte < start || to.byte > start + len {
+                return None;
+            }
+            let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
+            rd.doc.edit_cell(id, cell, a - start..b - start, "")
+        }
+        Edit::Indent if k + 1 < starts.len() => {
+            to_cell(doc, k + 1, true);
+            None
+        }
+        Edit::Indent => add_row(doc, 0),
+        Edit::Outdent => {
+            if k > 0 {
+                to_cell(doc, k - 1, true);
+            }
+            None
+        }
+        Edit::Enter if cell.row + 1 < rows => {
+            to_cell(doc, k + cols, true);
+            None
+        }
+        Edit::Enter => add_row(doc, cell.col),
+        Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),
+        _ => None,
+    }
 }
 
 /// An edit of `range` inside code node `id` (`caret`: the range is a

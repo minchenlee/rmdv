@@ -11,7 +11,7 @@ use crate::fonts;
 use crate::render;
 use crate::theme::{Palette, Typography};
 use iced::advanced::graphics::text::cosmic_text as ct;
-use iced::{Color, Point, Rectangle, Size};
+use iced::{Color, Point, Rectangle, Size, Vector};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -58,6 +58,10 @@ pub struct SurfaceStyle {
     pub scrollbar: Color,
     pub code_bg: Color,
     pub code_border: Color,
+    /// The reader's table frame and rules, header fill and body fill.
+    pub table_border: Color,
+    pub table_header_bg: Color,
+    pub table_bg: Color,
     /// For the syntax colours of code rows (`render::style_color`).
     pub pal: Palette,
     pub typ: Typography,
@@ -82,6 +86,9 @@ impl SurfaceStyle {
             scrollbar: pal.scroller_hover,
             code_bg: pal.code_bg,
             code_border: pal.code_border,
+            table_border: pal.rule,
+            table_header_bg: pal.surface_alt,
+            table_bg: pal.surface,
             pal: *pal,
             typ: *typ,
         }
@@ -101,6 +108,10 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
             ct::Metrics::new(size, size * crate::theme::HEADING_LINE_HEIGHT)
         }
         TextRole::Code => ct::Metrics::new(typ.code_size, typ.code_size * CODE_LINE_HEIGHT),
+        // The reader's table cells keep Iced's default line height.
+        TextRole::Table { .. } => {
+            ct::Metrics::new(typ.body_size, typ.body_size * TABLE_LINE_HEIGHT)
+        }
         TextRole::Paragraph => {
             let scale = if text.chars().any(render::is_cjk_fallback_char) {
                 CJK_LINE_HEIGHT_SCALE
@@ -205,6 +216,76 @@ pub struct Shaped {
     pub reused: usize,
     /// Code rows: each buffer line's signature (`code_line_sig`).
     pub line_sigs: Vec<u64>,
+    /// Table rows: the cells (`buffer` is then empty), and the grid.
+    pub cells: Vec<CellShape>,
+    pub grid: Option<TableGrid>,
+}
+
+/// One cell of a shaped table row.
+pub struct CellShape {
+    pub shaped: Shaped,
+    /// Its first byte in the row's text, and its length.
+    pub start: usize,
+    pub len: usize,
+    /// Its text's top left, relative to the row's.
+    pub origin: Point,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// The grid of a shaped table row: column widths and row heights (the
+/// reader's `AdaptiveTable` layout), without the 1 px rules.
+#[derive(Clone, Debug, Default)]
+pub struct TableGrid {
+    pub cols: Vec<f32>,
+    pub rows: Vec<f32>,
+}
+
+/// Line height of table cell text, as a share of its size (Iced's
+/// default `LineHeight`, which the reader's cells keep).
+pub const TABLE_LINE_HEIGHT: f32 = 1.3;
+
+/// Width of the rule between two table rows.
+pub const TABLE_RULE: f32 = 1.0;
+
+impl Shaped {
+    /// The cell holding row byte `byte` (a table row), if any.
+    pub fn cell_at(&self, byte: usize) -> Option<&CellShape> {
+        let k = self
+            .cells
+            .partition_point(|c| c.start <= byte)
+            .checked_sub(1)?;
+        self.cells.get(k)
+    }
+
+    /// The cell under row-local point `p` (a table row), if any.
+    pub fn cell_under(&self, p: Point) -> Option<&CellShape> {
+        let grid = self.grid.as_ref()?;
+        let mut x = 0.0;
+        let col = grid
+            .cols
+            .iter()
+            .position(|w| {
+                x += w;
+                p.x < x
+            })
+            .unwrap_or(grid.cols.len().saturating_sub(1));
+        let mut y = 0.0;
+        let row = grid
+            .rows
+            .iter()
+            .position(|h| {
+                y += h + TABLE_RULE;
+                p.y < y
+            })
+            .unwrap_or(grid.rows.len().saturating_sub(1));
+        self.cells.iter().find(|c| c.row == row && c.col == col)
+    }
+
+    /// The cell in grid place (`row`, `col`).
+    pub fn cell(&self, row: usize, col: usize) -> Option<&CellShape> {
+        self.cells.iter().find(|c| c.row == row && c.col == col)
+    }
 }
 
 /// A gap beside an inline code span (M1 trial, 2026-11-13). The shaped
@@ -347,7 +428,130 @@ pub fn shape_with(
     if row.is_code() {
         return shape_code(fs, row, width, style, prev);
     }
+    if let Some(cols) = row.table_cols() {
+        return shape_table(fs, row, width, style, cols);
+    }
     shape(fs, row, width, style)
+}
+
+/// Shapes a table row as the reader lays a table out: each cell's natural
+/// width (capped), the column bounds, the columns fitted to `width`, each
+/// cell wrapped in its column, a row as tall as its tallest cell.
+fn shape_table(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    cols: usize,
+) -> Option<Shaped> {
+    let RowContent::Text { text, runs, .. } = &row.content else {
+        return None;
+    };
+    let (pad_y, pad_x) = render::TABLE_CELL_PAD;
+    let mut bounds = Vec::new();
+    let mut s = 0;
+    for (k, b) in text.bytes().enumerate() {
+        if b == super::rows::TABLE_SEP {
+            bounds.push((s, k));
+            s = k + 1;
+        }
+    }
+    bounds.push((s, text.len()));
+    let specs: Vec<RowSpec> = bounds
+        .iter()
+        .map(|&(a, b)| {
+            let mut out = Vec::new();
+            let mut at = 0;
+            for (len, st) in runs {
+                let (x, y) = (at.max(a), (at + len).min(b));
+                at += len;
+                if x < y {
+                    out.push((y - x, st.clone()));
+                }
+            }
+            RowSpec {
+                key: row.key,
+                levels: Vec::new(),
+                lead: Lead::Block,
+                content: RowContent::Text {
+                    role: TextRole::Table { cols: 1 },
+                    text: text[a..b].to_string(),
+                    runs: out,
+                    breaks: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    let mut natural = vec![0.0f32; cols];
+    for (k, sp) in specs.iter().enumerate() {
+        let s = shape(fs, sp, 1.0e6, style)?;
+        let w = s.buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) + 2.0 * pad_x;
+        natural[k % cols] = natural[k % cols].max(w.min(render::TABLE_MAX_COLUMN));
+    }
+    for w in &mut natural {
+        *w = w
+            .max(render::TABLE_MIN_COLUMN)
+            .min(render::TABLE_MAX_COLUMN);
+    }
+    let col_w = render::fit_table_columns(&natural, width, 0.0, render::TABLE_MIN_COLUMN);
+    let nrows = specs.len().div_ceil(cols);
+    let mut row_h = vec![0.0f32; nrows];
+    let mut shaped = Vec::with_capacity(specs.len());
+    for (k, sp) in specs.iter().enumerate() {
+        let c = k % cols;
+        let s = shape(fs, sp, (col_w[c] - 2.0 * pad_x).max(1.0), style)?;
+        row_h[k / cols] = row_h[k / cols].max(s.height + 2.0 * pad_y);
+        shaped.push(s);
+    }
+    let mut decos = Vec::new();
+    let mut links = Vec::new();
+    let mut cells = Vec::with_capacity(shaped.len());
+    for (k, s) in shaped.into_iter().enumerate() {
+        let (r, c) = (k / cols, k % cols);
+        let x = col_w[..c].iter().sum::<f32>() + pad_x;
+        let y = row_h[..r].iter().sum::<f32>() + r as f32 * TABLE_RULE + pad_y;
+        let off = Vector::new(x, y);
+        let start = bounds[k].0;
+        decos.extend(s.decos.iter().map(|d| match *d {
+            Deco::Chip(b) => Deco::Chip(b + off),
+            Deco::Underline(b) => Deco::Underline(b + off),
+            Deco::Strike(b) => Deco::Strike(b + off),
+        }));
+        links.extend(
+            s.links
+                .iter()
+                .map(|(rg, url)| (rg.start + start..rg.end + start, url.clone())),
+        );
+        cells.push(CellShape {
+            shaped: s,
+            start,
+            len: bounds[k].1 - start,
+            origin: Point::new(x, y),
+            row: r,
+            col: c,
+        });
+    }
+    let m = metrics(TextRole::Table { cols: 1 }, "", &style.typ);
+    let height = row_h.iter().sum::<f32>() + nrows.saturating_sub(1) as f32 * TABLE_RULE;
+    let line_height = cells
+        .first()
+        .map_or(m.line_height, |c| c.shaped.line_height);
+    Some(Shaped {
+        buffer: Arc::new(ct::Buffer::new_empty(m)),
+        height,
+        line_height,
+        decos,
+        links,
+        line_starts: vec![0],
+        pads: Vec::new(),
+        reused: 0,
+        line_sigs: Vec::new(),
+        cells,
+        grid: Some(TableGrid {
+            cols: col_w,
+            rows: row_h,
+        }),
+    })
 }
 
 /// The family the reader's `Font::MONOSPACE` resolves to, by name. The
@@ -551,6 +755,8 @@ fn shape_code(
         pads: Vec::new(),
         reused: head + tail,
         line_sigs: sigs,
+        cells: Vec::new(),
+        grid: None,
     })
 }
 
@@ -676,6 +882,8 @@ pub fn shape(
         pads,
         reused: 0,
         line_sigs: Vec::new(),
+        cells: Vec::new(),
+        grid: None,
     })
 }
 

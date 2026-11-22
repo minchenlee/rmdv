@@ -790,6 +790,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 let Some(shaped) = row.shaped.as_ref() else {
                     continue;
                 };
+                if let Some(grid) = &shaped.grid {
+                    draw_table_back(renderer, grid, at, &st);
+                }
                 if let Some(marker) = row.spec.marker() {
                     draw_marker(renderer, marker, at, shaped.line_height, &st, clip);
                 }
@@ -842,6 +845,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     color: st.fg,
                     clip_bounds: clip,
                 });
+                for cell in &shaped.cells {
+                    renderer.fill_raw(Raw {
+                        buffer: std::sync::Arc::downgrade(&cell.shaped.buffer),
+                        position: at + Vector::new(cell.origin.x, cell.origin.y),
+                        color: st.fg,
+                        clip_bounds: clip,
+                    });
+                }
+                if let Some(grid) = &shaped.grid {
+                    draw_table_front(renderer, grid, at, &st);
+                }
                 for d in &shaped.decos {
                     let (Deco::Underline(r) | Deco::Strike(r)) = d else {
                         continue;
@@ -1064,6 +1078,21 @@ pub(crate) fn run_rects(shaped: &text_layout::Shaped, from: usize, to: usize) ->
     if from >= to {
         return out;
     }
+    // A table: each cell's part of the range, where the cell sits.
+    if !shaped.cells.is_empty() {
+        for cell in &shaped.cells {
+            let (a, b) = (from.max(cell.start), to.min(cell.start + cell.len));
+            if a < b {
+                let off = Vector::new(cell.origin.x, cell.origin.y);
+                out.extend(
+                    run_rects(&cell.shaped, a - cell.start, b - cell.start)
+                        .into_iter()
+                        .map(|r| r + off),
+                );
+            }
+        }
+        return out;
+    }
     // A code gap at either end stays out of the range: from the gap's
     // right edge, to its left edge.
     let at = |byte: usize, right: bool| {
@@ -1083,6 +1112,99 @@ pub(crate) fn run_rects(shaped: &text_layout::Shaped, from: usize, to: usize) ->
         }
     }
     out
+}
+
+/// A table row's frame fills, as the reader's `AdaptiveTable` draws them:
+/// the body, then the header.
+fn draw_table_back(
+    renderer: &mut iced::Renderer,
+    grid: &text_layout::TableGrid,
+    at: Point,
+    st: &text_layout::SurfaceStyle,
+) {
+    use iced::advanced::Renderer as _;
+    let size = table_size(grid);
+    let radius = crate::theme::radius::TABLE;
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds: Rectangle::new(at, size),
+            border: iced::Border {
+                radius: radius.into(),
+                ..Default::default()
+            },
+            snap: true,
+            ..renderer::Quad::default()
+        },
+        st.table_bg,
+    );
+    if let Some(&h) = grid.rows.first() {
+        let bottom = if grid.rows.len() <= 1 { radius } else { 0.0 };
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle::new(at, Size::new(size.width, h)),
+                border: iced::Border {
+                    radius: iced::border::Radius {
+                        top_left: radius,
+                        top_right: radius,
+                        bottom_right: bottom,
+                        bottom_left: bottom,
+                    },
+                    ..Default::default()
+                },
+                snap: true,
+                ..renderer::Quad::default()
+            },
+            st.table_header_bg,
+        );
+    }
+}
+
+/// A table row's rules between rows, then its frame stroke.
+fn draw_table_front(
+    renderer: &mut iced::Renderer,
+    grid: &text_layout::TableGrid,
+    at: Point,
+    st: &text_layout::SurfaceStyle,
+) {
+    use iced::advanced::Renderer as _;
+    let size = table_size(grid);
+    let mut y = at.y;
+    for h in grid.rows.iter().take(grid.rows.len().saturating_sub(1)) {
+        y += h;
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle::new(
+                    Point::new(at.x + 1.0, y),
+                    Size::new((size.width - 2.0).max(0.0), text_layout::TABLE_RULE),
+                ),
+                snap: true,
+                ..renderer::Quad::default()
+            },
+            st.table_border,
+        );
+        y += text_layout::TABLE_RULE;
+    }
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds: Rectangle::new(at, size),
+            border: iced::Border {
+                color: st.table_border,
+                width: 1.0,
+                radius: crate::theme::radius::TABLE.into(),
+            },
+            snap: true,
+            ..renderer::Quad::default()
+        },
+        iced::Color::TRANSPARENT,
+    );
+}
+
+fn table_size(grid: &text_layout::TableGrid) -> Size {
+    let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
+    Size::new(
+        grid.cols.iter().sum(),
+        grid.rows.iter().sum::<f32>() + rules,
+    )
 }
 
 fn draw_marker(

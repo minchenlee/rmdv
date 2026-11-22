@@ -4699,3 +4699,307 @@ fn rich_blocks_app_code_lang_button_stays_in_view() {
     let bx = Rectangle::new(Point::new(10.0, 590.0), Size::new(400.0, 200.0));
     assert_eq!(super::rich::lang_button_y(bx, 600.0), 600.0 - 24.0 - 4.0);
 }
+
+// ---- M4 WP10: table cells (decision row 113) ----
+
+const TABLE: &str = "Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n";
+
+fn table_key(app: &App) -> u64 {
+    rd(app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Table(_)))
+        .expect("a table node")
+        .id()
+        .get()
+}
+
+fn shift_tab() -> Event {
+    press(
+        Key::Named(key::Named::Tab),
+        key::Code::Tab,
+        Modifiers::SHIFT,
+        None,
+    )
+}
+
+#[test]
+fn rich_blocks_app_table_is_one_text_row_of_its_cells() {
+    let h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let view = &rd(&h.app).view;
+    let spec = (0..)
+        .map_while(|i| view.spec(i))
+        .find(|s| s.key == key)
+        .expect("row");
+    assert!(spec.is_text(), "a table is a text row");
+    assert_eq!(spec.table_cols(), Some(2));
+    assert_eq!(spec.text_str(), "a\tb\tc\td\te\tf");
+    // The header is bold, the body is not.
+    assert!(spec.style_at(1).is_some_and(|s| s.bold));
+    assert!(spec.style_at(5).is_some_and(|s| !s.bold));
+}
+
+#[test]
+fn rich_blocks_app_table_click_puts_the_caret_in_the_cell() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    // The middle row's right cell holds "d".
+    h.click(Point::new(r.x + r.width * 0.75, r.y + r.height * 0.5));
+    let caret = rd(&h.app).view.caret().expect("caret");
+    assert_eq!(caret.key, key);
+    assert!((6..=7).contains(&caret.byte), "caret in d: {caret:?}");
+    let ts = rd(&h.app).doc.table_selection().expect("table selection");
+    assert_eq!(ts.cell, crate::doc::CellPos { row: 1, col: 1 });
+}
+
+#[test]
+fn rich_blocks_app_table_typing_rewrites_only_its_row() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + r.width * 0.75, r.y + r.height * 0.5));
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 7 }));
+    h.type_text("X");
+    let md = rd(&h.app).doc.markdown();
+    let lines: Vec<&str> = md.lines().collect();
+    assert_eq!(lines[2], "| a | b |");
+    assert_eq!(lines[3], "|---|---|");
+    assert!(lines[4].contains("dX"), "{md}");
+    assert_eq!(lines[5], "| e | f |");
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 8 }));
+    // Backspace stays in the cell.
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown().lines().nth(4), Some("| c | d |"));
+}
+
+#[test]
+fn rich_blocks_app_table_backspace_at_a_cell_start_does_nothing() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let before = rd(&h.app).doc.markdown();
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 6 }));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), before);
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 6 }));
+}
+
+#[test]
+fn rich_blocks_app_table_tab_and_shift_tab_move_between_cells() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 7 }));
+    h.key(shift_tab());
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 5 }));
+    h.type_text("Y");
+    assert_eq!(rd(&h.app).doc.markdown().lines().nth(4), Some("| cY | d |"));
+}
+
+#[test]
+fn rich_blocks_app_table_tab_in_the_last_cell_adds_a_row() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 11 }));
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    h.type_text("g");
+    let md = rd(&h.app).doc.markdown();
+    let lines: Vec<&str> = md.lines().collect();
+    assert_eq!(lines.len(), 7, "{md}");
+    assert!(lines[6].starts_with("| g"), "{md}");
+    assert_eq!(
+        &lines[2..6],
+        &["| a | b |", "|---|---|", "| c | d |", "| e | f |"]
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_enter_moves_down_and_adds_a_row_at_the_end() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 3 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 7 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 11 }));
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("h");
+    let md = rd(&h.app).doc.markdown();
+    let last = md.lines().last().expect("a line");
+    assert!(last.contains('h') && !last.starts_with("| h"), "{md}");
+}
+
+#[test]
+fn rich_blocks_app_table_arrows_cross_cells() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 5 }));
+    h.key(named(key::Named::ArrowRight, key::Code::ArrowRight));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 6 }));
+    h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 5 }));
+    // Down goes to the cell below in the same column, up to the one above.
+    h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    let c = rd(&h.app).view.caret().expect("caret");
+    assert!((8..=9).contains(&c.byte), "{c:?}");
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
+    let c = rd(&h.app).view.caret().expect("caret");
+    assert_eq!(c.key, key);
+    assert!(c.byte <= 1, "{c:?}");
+}
+
+#[test]
+fn rich_blocks_app_table_bold_in_a_cell() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 7 }));
+    h.key(press(
+        Key::Named(key::Named::ArrowLeft),
+        key::Code::ArrowLeft,
+        Modifiers::SHIFT,
+        None,
+    ));
+    h.key(cmd("b", key::Code::KeyB));
+    assert_eq!(
+        rd(&h.app).doc.markdown().lines().nth(4),
+        Some("| c | **d** |")
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_undo_restores_the_cell() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 9 }));
+    h.type_text("zz");
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), TABLE);
+}
+
+fn table_menu_message(h: &mut H, label: &str) -> Option<Message> {
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    let at = Point::new(r.x + r.width * 0.75, r.y + r.height * 0.5);
+    h.click(at);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.send(
+        at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx = h.app.context_menu.as_ref().expect("context menu open");
+    let m = ctx.entries.iter().find_map(|e| match e {
+        context_menu::MenuEntry::Item {
+            label: l, message, ..
+        } if l == label => message.clone(),
+        _ => None,
+    });
+    // As `choose_context_menu_item` does: the menu closes, then the item runs.
+    h.app.context_menu = None;
+    m
+}
+
+#[test]
+fn rich_blocks_app_table_context_menu_has_the_table_items() {
+    let mut h = H::new(TABLE);
+    for label in [
+        "Insert row above",
+        "Insert row below",
+        "Insert column left",
+        "Insert column right",
+        "Delete row",
+        "Delete column",
+        "Delete table",
+    ] {
+        assert!(table_menu_message(&mut h, label).is_some(), "{label}");
+        let _ = h.app.update(Message::ContextMenuClose);
+    }
+    // Not on a paragraph.
+    let intro = row_with(&h.app, "Intro");
+    let r = h.row_rect(intro);
+    let at = Point::new(r.x + 12.0, r.y + 8.0);
+    h.click(at);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.send(
+        at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx = h.app.context_menu.as_ref().expect("context menu open");
+    assert!(!ctx.entries.iter().any(
+        |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete row")
+    ));
+}
+
+#[test]
+fn rich_blocks_app_table_context_menu_row_and_column_items() {
+    let mut h = H::new(TABLE);
+    let m = table_menu_message(&mut h, "Insert row below").expect("item");
+    let _ = h.app.update(m);
+    let md = rd(&h.app).doc.markdown();
+    let lines: Vec<&str> = md.lines().collect();
+    assert_eq!(lines.len(), 7, "{md}");
+    assert_eq!(lines[4], "| c | d |");
+    assert_eq!(lines[6], "| e | f |");
+    // The caret is in the new row, same column.
+    h.type_text("n");
+    let md = rd(&h.app).doc.markdown();
+    let row = md.lines().nth(5).expect("new row");
+    assert!(row.contains('n') && !row.starts_with("| n"), "{md}");
+
+    let mut h = H::new(TABLE);
+    let m = table_menu_message(&mut h, "Delete column").expect("item");
+    let _ = h.app.update(m);
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        !md.contains('b') && !md.contains('d') && !md.contains('f'),
+        "{md}"
+    );
+    assert!(
+        md.contains('a') && md.contains('c') && md.contains('e'),
+        "{md}"
+    );
+
+    let mut h = H::new(TABLE);
+    let m = table_menu_message(&mut h, "Delete row").expect("item");
+    let _ = h.app.update(m);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| e | f |\n"
+    );
+
+    let mut h = H::new(TABLE);
+    let m = table_menu_message(&mut h, "Delete table").expect("item");
+    let _ = h.app.update(m);
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.starts_with("Intro.\n") && !md.contains('|'), "{md:?}");
+}
+
+#[test]
+fn rich_blocks_app_table_shift_selection_stays_in_the_cell() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 6 }));
+    let shift_right = || {
+        press(
+            Key::Named(key::Named::ArrowRight),
+            key::Code::ArrowRight,
+            Modifiers::SHIFT,
+            None,
+        )
+    };
+    h.key(shift_right());
+    h.key(shift_right());
+    h.key(shift_right());
+    assert_eq!(rd(&h.app).view.selection_text().as_deref(), Some("d"));
+    h.type_text("Q");
+    assert_eq!(rd(&h.app).doc.markdown().lines().nth(4), Some("| c | Q |"));
+}
