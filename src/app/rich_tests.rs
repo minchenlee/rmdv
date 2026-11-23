@@ -2521,12 +2521,12 @@ fn rich_block_ops_app_slash_menu() {
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.key(ch("/", key::Code::Slash));
     let (items, sel) = h.app.rich_slash_items().unwrap();
-    assert_eq!(items.len(), 10);
+    assert_eq!(items.len(), 13);
     assert_eq!(sel, 0);
 
-    // ↑ at index 0 wraps to last (index 9); ↓ wraps back to 0.
+    // ↑ at index 0 wraps to last (index 12); ↓ wraps back to 0.
     h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
-    assert_eq!(h.app.rich_slash_items().unwrap().1, 9);
+    assert_eq!(h.app.rich_slash_items().unwrap().1, 12);
     h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
     assert_eq!(h.app.rich_slash_items().unwrap().1, 0);
 
@@ -5376,4 +5376,91 @@ fn rich_blocks_app_image_drop_of_a_markdown_file_does_not_edit() {
     let _ = h.app.update(Message::FileDropped(dir.join("other.md")));
     assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\nEnd.\n");
     assert!(assets(&dir).is_empty());
+}
+
+// ---- M4 WP10: `/` menu Table, Math and Mermaid (brief item 5) ----
+
+/// Opens the `/` menu on a new empty row after "Top", types `query`
+/// and presses Enter.
+fn slash_pick(query: &str) -> H {
+    let mut h = H::new("Top\n");
+    let k_top = row_with(&h.app, "Top");
+    h.click_row(k_top, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text(query);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(h.app.rich_slash_items().is_none());
+    h
+}
+
+#[test]
+fn rich_blocks_app_slash_menu_lists_table_math_and_mermaid() {
+    use crate::edit::BlockKind;
+    let mut h = H::new("Top\n");
+    let k_top = row_with(&h.app, "Top");
+    h.click_row(k_top, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    let (items, _) = h.app.rich_slash_items().unwrap();
+    let tail: Vec<_> = items[items.len() - 5..].to_vec();
+    assert_eq!(
+        tail,
+        vec![
+            BlockKind::Code,
+            BlockKind::Table,
+            BlockKind::Divider,
+            BlockKind::Math,
+            BlockKind::Mermaid
+        ]
+    );
+    for k in [BlockKind::Table, BlockKind::Math, BlockKind::Mermaid] {
+        assert!(k.label().is_ascii());
+    }
+    h.type_text("表格");
+    assert_eq!(h.app.rich_slash_items().unwrap().0, vec![BlockKind::Table]);
+}
+
+#[test]
+fn rich_blocks_app_slash_table_inserts_a_table_with_the_caret_in_it() {
+    let mut h = slash_pick("table");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Top\n\n|  |  |\n| --- | --- |\n|  |  |\n"
+    );
+    assert!(rd(&h.app).doc.table_selection().is_some());
+    h.type_text("a");
+    assert!(
+        rd(&h.app).doc.markdown().starts_with("Top\n\n| a |"),
+        "{}",
+        rd(&h.app).doc.markdown()
+    );
+    // One ⌘Z takes the table away again.
+    h.key(cmd("z", key::Code::KeyZ));
+    h.key(cmd("z", key::Code::KeyZ));
+    assert!(!rd(&h.app).doc.markdown().contains('|'));
+}
+
+#[test]
+fn rich_blocks_app_slash_math_inserts_math_and_opens_its_editor() {
+    let h = slash_pick("math");
+    let key = diagram_key(&h.app);
+    let (node, text, _, _) = h.app.rich_src_state().expect("the source editor opens");
+    assert_eq!(node, key);
+    assert_eq!(text, "E = mc^2");
+    assert_eq!(rd(&h.app).doc.markdown(), "Top\n\n$$\nE = mc^2\n$$\n");
+}
+
+#[test]
+fn rich_blocks_app_slash_mermaid_inserts_a_diagram_and_opens_its_editor() {
+    let mut h = slash_pick("mermaid");
+    let key = diagram_key(&h.app);
+    assert_eq!(h.app.rich_src_state().map(|s| s.0), Some(key));
+    click_src_field(&mut h, key);
+    h.type_text("graph TD; A-->B");
+    src_flush(&mut h);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Top\n\n```mermaid\ngraph TD; A-->B\n```\n"
+    );
 }

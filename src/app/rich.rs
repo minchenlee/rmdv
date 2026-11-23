@@ -616,8 +616,10 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
     }
 }
 
-fn to_doc_block_kind(kind: edit::BlockKind) -> doc::BlockKind {
-    match kind {
+/// The document's block kind for `kind`; `None` for the rich blocks the
+/// `/` menu inserts from Markdown source.
+fn to_doc_block_kind(kind: edit::BlockKind) -> Option<doc::BlockKind> {
+    Some(match kind {
         edit::BlockKind::Paragraph => doc::BlockKind::Paragraph,
         edit::BlockKind::Heading(l) => doc::BlockKind::Heading(l),
         edit::BlockKind::BulletList => doc::BlockKind::Bullet,
@@ -626,7 +628,8 @@ fn to_doc_block_kind(kind: edit::BlockKind) -> doc::BlockKind {
         edit::BlockKind::Quote => doc::BlockKind::Quote,
         edit::BlockKind::Code => doc::BlockKind::Code,
         edit::BlockKind::Divider => doc::BlockKind::Rule,
-    }
+        edit::BlockKind::Table | edit::BlockKind::Math | edit::BlockKind::Mermaid => return None,
+    })
 }
 
 fn mark_kind(m: edit::Mark) -> MarkKind {
@@ -1837,7 +1840,7 @@ impl App {
                     node: NodeId(key),
                     byte: 0,
                 })));
-                match rd.doc.convert(to_doc_block_kind(kind)) {
+                match to_doc_block_kind(kind).and_then(|k| rd.doc.convert(k)) {
                     Some(change) => self.rich_apply_change(change),
                     None => {
                         rd.show_selection();
@@ -2402,13 +2405,67 @@ impl App {
         if let Some(caret) = rd.view.caret() {
             rd.doc.set_selection(Some(Selection::caret(pos(caret))));
         }
-        match rd.doc.insert_block(to_doc_block_kind(kind)) {
+        let Some(kind_doc) = to_doc_block_kind(kind) else {
+            return self.rich_slash_rich_block(kind);
+        };
+        match rd.doc.insert_block(kind_doc) {
             Some(change) => self.rich_apply_change(change),
             None => {
                 rd.show_selection();
                 Task::none()
             }
         }
+    }
+
+    /// `/` Table, Math or Mermaid: the `/` paragraph becomes the block,
+    /// one transaction. The caret goes into the table's first cell; math
+    /// and diagrams open their source editor.
+    fn rich_slash_rich_block(&mut self, kind: edit::BlockKind) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let Some(caret) = rd.view.caret() else {
+            return Task::none();
+        };
+        let source = match kind {
+            edit::BlockKind::Table => "|  |  |\n| --- | --- |\n|  |  |",
+            // Empty `$$ $$` is not read as math: a sample, selected.
+            edit::BlockKind::Math => "$$\nE = mc^2\n$$",
+            edit::BlockKind::Mermaid => "```mermaid\n```",
+            _ => return Task::none(),
+        };
+        let node = NodeId(caret.key);
+        let Some(i) = rd.doc.nodes().iter().position(|n| n.id() == node) else {
+            return Task::none();
+        };
+        let Some(change) = rd.doc.replace_with_source(node, source) else {
+            rd.show_selection();
+            return Task::none();
+        };
+        let Some(new) = rd.doc.nodes().get(i).map(|n| n.id()) else {
+            return Task::none();
+        };
+        let task = self.rich_apply_change(change);
+        let next = if kind == edit::BlockKind::Table {
+            if let Some(rd) = self.rich.doc.as_mut() {
+                rd.doc.set_table_selection(Some(TableSelection::caret(
+                    new,
+                    CellPos { row: 0, col: 0 },
+                    0,
+                )));
+                rd.show_selection();
+            }
+            Task::none()
+        } else {
+            let prime = self.prime_diagram_cache();
+            let open = self.rich_open_src(new);
+            if let Some(src) = self.rich.src.as_mut() {
+                src.content
+                    .perform(iced::widget::text_editor::Action::SelectAll);
+            }
+            Task::batch([prime, open])
+        };
+        Task::batch([task, next])
     }
 
     /// The code row with the caret: its node and its code box (surface
@@ -2950,11 +3007,11 @@ impl App {
                 .and_then(|dt| rd.doc.move_unit_to(NodeId(*source), dt)),
             (Edit::Convert(kind), _) => {
                 sync_target(&mut rd.doc, &target);
-                rd.doc.convert(to_doc_block_kind(*kind))
+                to_doc_block_kind(*kind).and_then(|k| rd.doc.convert(k))
             }
             (Edit::InsertBlock(kind), _) => {
                 sync_target(&mut rd.doc, &target);
-                rd.doc.insert_block(to_doc_block_kind(*kind))
+                to_doc_block_kind(*kind).and_then(|k| rd.doc.insert_block(k))
             }
             (Edit::DuplicateUnit, _) => {
                 sync_target(&mut rd.doc, &target);

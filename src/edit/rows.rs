@@ -54,11 +54,17 @@ pub enum BlockKind {
     Quote,
     Code,
     Divider,
+    /// A new 2×2 table (`/` menu only).
+    Table,
+    /// A new `$$` math block (`/` menu only).
+    Math,
+    /// A new mermaid diagram (`/` menu only).
+    Mermaid,
 }
 
 impl BlockKind {
     /// Order in the `/` menu (MDV-051 decisions, 2026-11-14).
-    pub const ALL_SLASH: [BlockKind; 10] = [
+    pub const ALL_SLASH: [BlockKind; 13] = [
         BlockKind::Paragraph,
         BlockKind::Heading(1),
         BlockKind::Heading(2),
@@ -68,7 +74,10 @@ impl BlockKind {
         BlockKind::TaskList,
         BlockKind::Quote,
         BlockKind::Code,
+        BlockKind::Table,
         BlockKind::Divider,
+        BlockKind::Math,
+        BlockKind::Mermaid,
     ];
 
     /// Convertible block targets ("Turn into..." submenu & toolbar).
@@ -97,6 +106,9 @@ impl BlockKind {
             BlockKind::Quote => "Quote",
             BlockKind::Code => "Code",
             BlockKind::Divider => "Divider",
+            BlockKind::Table => "Table",
+            BlockKind::Math => "Math",
+            BlockKind::Mermaid => "Mermaid",
         }
     }
 
@@ -138,6 +150,17 @@ impl BlockKind {
             BlockKind::Quote => &["quote", "blockquote", "引言", "引用"],
             BlockKind::Code => &["code", "code block", "codeblock", "程式碼"],
             BlockKind::Divider => &["divider", "horizontal rule", "rule", "hr", "分隔線"],
+            BlockKind::Table => &["table", "grid", "表格"],
+            BlockKind::Math => &[
+                "math",
+                "equation",
+                "formula",
+                "latex",
+                "數學",
+                "公式",
+                "方程式",
+            ],
+            BlockKind::Mermaid => &["mermaid", "diagram", "flowchart", "chart", "圖表", "流程圖"],
         }
     }
 
