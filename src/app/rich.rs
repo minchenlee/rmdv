@@ -1819,7 +1819,12 @@ impl App {
             })
         });
         let has_sel = plain.is_some();
-        let table = rd.doc.table_selection();
+        // Table commands only for a press on the table (review r2 #4): the
+        // press moved the caret to the cell under it.
+        let table = rd
+            .doc
+            .table_selection()
+            .filter(|ts| row_key == Some(ts.node.get()));
         self.rich.pending_menu = Some(RichPendingMenu {
             fragment,
             plain,
@@ -2705,8 +2710,14 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
-        let same = |a: &str, b: &str| a.trim_end_matches(['\r', '\n']) == b.trim_end_matches(['\r', '\n']);
-        if src.opaque && rd.doc.block_source(src.node).is_some_and(|s| same(&s, &text)) {
+        let same =
+            |a: &str, b: &str| a.trim_end_matches(['\r', '\n']) == b.trim_end_matches(['\r', '\n']);
+        if src.opaque
+            && rd
+                .doc
+                .block_source(src.node)
+                .is_some_and(|s| same(&s, &text))
+        {
             // The block already has this source.
             src.applied = text;
             src.error = None;
@@ -2785,6 +2796,16 @@ impl App {
     /// Commits the source editor and closes it. A draft the document would
     /// not take stays open once, with the hint; the next close gives it up
     /// (decision row 141).
+    /// Before the document is left (another file, a reload, the window
+    /// closes): the source editor's draft goes into the document, so the
+    /// unsaved-edits guards see it (review r2 #1). `Some`: a draft the
+    /// document would not take stays open, and the caller stops.
+    pub(super) fn rich_resolve_src(&mut self) -> Option<Task<Message>> {
+        self.rich.src.as_ref()?;
+        let commit = self.rich_close_src();
+        self.rich.src.is_some().then_some(commit)
+    }
+
     pub(super) fn rich_close_src(&mut self) -> Task<Message> {
         let Some(caret) = self.rich.src.as_ref().map(|s| s.caret) else {
             return Task::none();
@@ -3170,16 +3191,16 @@ impl App {
                     anchor: pos(*start),
                     head: pos(*end),
                 }));
-                let span = node_span(&rd.doc, *start, *end);
-                one_entry(rd, span, |rd| {
-                    if is_opaque {
-                        rd.doc
-                            .paste(s, copied)
-                            .or_else(|| range_with_embeds(rd, *start, *end, &edit))
-                    } else {
-                        rd.doc.paste(s, copied)
-                    }
-                })
+                if is_opaque {
+                    // The endpoint-aware delete first, then the paste at
+                    // its caret (review r2 #3).
+                    let span = node_span(&rd.doc, *start, *end);
+                    one_entry(rd, span, |rd| {
+                        range_with_embeds(rd, *start, *end, &edit, copied)
+                    })
+                } else {
+                    rd.doc.paste(s, copied)
+                }
             }
             (Edit::Paste(s), Target::Block(key)) => {
                 sync_target(&mut rd.doc, &target);
@@ -3190,15 +3211,25 @@ impl App {
             (_, Target::Block(key)) => block_edit(rd, *key, &edit),
             (_, Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
-                let span = node_span(&rd.doc, *start, *end);
                 if opaque(start) || opaque(end) {
-                    one_entry(rd, span, |rd| range_with_embeds(rd, *start, *end, &edit))
+                    let span = node_span(&rd.doc, *start, *end);
+                    one_entry(rd, span, |rd| {
+                        range_with_embeds(rd, *start, *end, &edit, None)
+                    })
                 } else {
                     rd.doc.set_selection(Some(Selection {
                         anchor: pos(*start),
                         head: pos(*end),
                     }));
-                    one_entry(rd, span, |rd| text_edit(rd, &edit, None))
+                    if start.key == end.key {
+                        // In one node: the document's own edit, its input
+                        // rules kept as their own undo step (review r2 #8,
+                        // spec 6.4).
+                        text_edit(rd, &edit, None)
+                    } else {
+                        let span = node_span(&rd.doc, *start, *end);
+                        one_entry(rd, span, |rd| text_edit(rd, &edit, None))
+                    }
                 }
             }
             (_, Target::Caret(p)) => {
@@ -4248,6 +4279,7 @@ fn range_with_embeds(
     start: TextPos,
     end: TextPos,
     edit: &Edit,
+    copied: Option<&doc::Fragment>,
 ) -> Option<Change> {
     if !matches!(
         edit,
@@ -4276,7 +4308,10 @@ fn range_with_embeds(
                 text: text[..at].to_string(),
             };
             n.dirty = true;
-            caret = Some(Pos { node: n.id, byte: at });
+            caret = Some(Pos {
+                node: n.id,
+                byte: at,
+            });
             keep.push(n);
         }
     }
@@ -4308,7 +4343,10 @@ fn range_with_embeds(
                     text: text[at..].to_string(),
                 };
                 n.dirty = true;
-                caret = caret.or(Some(Pos { node: n.id, byte: 0 }));
+                caret = caret.or(Some(Pos {
+                    node: n.id,
+                    byte: 0,
+                }));
                 keep.push(n);
             }
         }
@@ -4345,10 +4383,30 @@ fn range_with_embeds(
             last.gap = nodes[ib].gap().to_string();
         }
     }
-    let typed = match edit {
+    let mut typed = match edit {
         Edit::Insert(s) | Edit::Paste(s) => Some(s.clone()),
         _ => None,
     };
+    // The caret in kept code: the text goes into the code, as plain text,
+    // in the same transaction (review r2 #3).
+    if let (Some(s), Some(c)) = (typed.as_ref(), caret) {
+        if let Some(n) = keep.iter_mut().find(|n| n.id == c.node) {
+            if let Kind::Code { lang, text } = &n.kind {
+                let s = s.replace("\r\n", "\n").replace('\r', "\n");
+                let mut t = text.clone();
+                t.insert_str(c.byte, &s);
+                n.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: t,
+                };
+                caret = Some(Pos {
+                    node: c.node,
+                    byte: c.byte + s.len(),
+                });
+                typed = None;
+            }
+        }
+    }
     if keep.is_empty() {
         let mut p = empty_paragraph(rd, "");
         p.gap = rd.doc.nodes()[ib].gap().to_string();
@@ -4364,16 +4422,16 @@ fn range_with_embeds(
         caret.map(Selection::caret),
         EditKind::Delete,
     );
-    match typed {
-        Some(s) => {
-            let more = paste(rd, &s);
-            Some(match more {
-                Some(m) => union(c, m),
-                None => c,
-            })
-        }
-        None => Some(c),
-    }
+    let more = match (typed, edit) {
+        (None, _) => None,
+        // A paste is the document's paste at the caret (Markdown blocks).
+        (Some(s), Edit::Paste(_)) => rd.doc.paste(&s, copied).or_else(|| paste(rd, &s)),
+        (Some(s), _) => paste(rd, &s),
+    };
+    Some(match more {
+        Some(m) => union(c, m),
+        None => c,
+    })
 }
 
 /// The nodes from the node of `a` to the node of `b`, either order.
@@ -4419,11 +4477,12 @@ fn one_entry(
     Some(rd.doc.replace(span, result, after, EditKind::Delete))
 }
 
-/// Saves a new file in the document's `assets` folder (review r1 #2):
+/// Saves a new file in the document's `assets` folder (review r1/r2 #2):
 /// `pick` names it, with a test for names already taken; the file is
 /// created exclusively, so a name taken after the check moves to the next
-/// one, and `fill` writes it. `Ok(None)`: `pick` found no name.
-fn save_new_asset(
+/// one, and `fill` writes it. A failed write removes the file it made,
+/// and only that file. `Ok(None)`: `pick` found no name.
+pub(super) fn save_new_asset(
     mut pick: impl FnMut(&mut dyn FnMut(&Path) -> bool) -> Option<(PathBuf, String)>,
     exists: fn(&Path) -> bool,
     mut fill: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
@@ -4434,11 +4493,10 @@ fn save_new_asset(
         else {
             return Ok(None);
         };
-        match create_asset(&dest) {
-            Ok(mut f) => {
-                if let Err(e) = fill(&mut f) {
-                    drop(f);
-                    let _ = std::fs::remove_file(&dest);
+        match NewAsset::create(&dest) {
+            Ok(mut asset) => {
+                if let Err(e) = fill(&mut asset.file) {
+                    asset.remove();
                     return Err(e);
                 }
                 return Ok(Some((dest, url)));
@@ -4450,75 +4508,143 @@ fn save_new_asset(
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
-/// Creates `<doc folder>/assets/<name>` for writing, made from the
-/// document's folder: `assets` is made when missing and is not followed
-/// when it is a symlink, and the file must not exist.
-#[cfg(unix)]
-fn create_asset(dest: &Path) -> std::io::Result<std::fs::File> {
-    use std::ffi::CString;
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
-    let dir = dest.parent().ok_or_else(bad)?;
-    let (doc_dir, sub, name) = (
-        dir.parent().ok_or_else(bad)?,
-        dir.file_name().ok_or_else(bad)?,
-        dest.file_name().ok_or_else(bad)?,
-    );
-    let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
-    let (doc_c, sub_c, name_c) = (c(doc_dir.as_os_str())?, c(sub)?, c(name)?);
-    let open = |fd: libc::c_int| {
-        if fd < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            // SAFETY: a new descriptor this function owns.
-            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-        }
-    };
-    // SAFETY: valid C strings and descriptors; each result is checked.
-    let doc_fd = open(unsafe {
-        libc::open(doc_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
-    })?;
-    use std::os::fd::AsRawFd;
-    if unsafe { libc::mkdirat(doc_fd.as_raw_fd(), sub_c.as_ptr(), 0o755) } < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(e);
-        }
-    }
-    let dir_fd = open(unsafe {
-        libc::openat(
-            doc_fd.as_raw_fd(),
-            sub_c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    })?;
-    let fd = open(unsafe {
-        libc::openat(
-            dir_fd.as_raw_fd(),
-            name_c.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o644 as libc::c_uint,
-        )
-    })?;
-    Ok(std::fs::File::from(fd))
+/// A file just made in a document's `assets` folder.
+struct NewAsset {
+    file: std::fs::File,
+    /// The `assets` folder it was made in, and its name there.
+    #[cfg(unix)]
+    dir: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    name: std::ffi::CString,
+    #[cfg(not(unix))]
+    path: PathBuf,
 }
 
-#[cfg(not(unix))]
-fn create_asset(dest: &Path) -> std::io::Result<std::fs::File> {
-    let dir = dest
-        .parent()
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    if std::fs::symlink_metadata(dir).is_err() {
-        std::fs::create_dir(dir)?;
+impl NewAsset {
+    /// Creates `<doc folder>/assets/<name>` for writing, made from the
+    /// document's folder: `assets` is made when missing and is not followed
+    /// when it is a symlink, and the file must not exist.
+    #[cfg(unix)]
+    fn create(dest: &Path) -> std::io::Result<Self> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let dir = dest.parent().ok_or_else(bad)?;
+        let (doc_dir, sub, name) = (
+            dir.parent().ok_or_else(bad)?,
+            dir.file_name().ok_or_else(bad)?,
+            dest.file_name().ok_or_else(bad)?,
+        );
+        let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
+        let (doc_c, sub_c, name_c) = (c(doc_dir.as_os_str())?, c(sub)?, c(name)?);
+        let open = |fd: libc::c_int| {
+            if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                // SAFETY: a new descriptor this function owns.
+                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+            }
+        };
+        // SAFETY (this block): valid C strings and descriptors; each
+        // result is checked.
+        let doc_fd = open(unsafe {
+            libc::open(
+                doc_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?;
+        if unsafe { libc::mkdirat(doc_fd.as_raw_fd(), sub_c.as_ptr(), 0o755) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+        let dir_fd = open(unsafe {
+            libc::openat(
+                doc_fd.as_raw_fd(),
+                sub_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })?;
+        let fd = open(unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        })?;
+        Ok(NewAsset {
+            file: std::fs::File::from(fd),
+            dir: dir_fd,
+            name: name_c,
+        })
     }
-    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
+
+    /// Removes the file from the folder it was made in, when the entry
+    /// there is still this file (same device and inode).
+    #[cfg(unix)]
+    fn remove(self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: zeroed `stat` buffers filled by the calls; valid
+        // descriptors and C string.
+        unsafe {
+            let mut ours: libc::stat = std::mem::zeroed();
+            let mut there: libc::stat = std::mem::zeroed();
+            if libc::fstat(self.file.as_raw_fd(), &mut ours) != 0
+                || libc::fstatat(
+                    self.dir.as_raw_fd(),
+                    self.name.as_ptr(),
+                    &mut there,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) != 0
+                || (ours.st_dev, ours.st_ino) != (there.st_dev, there.st_ino)
+            {
+                return;
+            }
+            libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+        }
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)
+
+    /// Off Unix: the folder is checked by path, then the file is created
+    /// exclusively (`create_new`). Known limit (decisions.md): the folder
+    /// can be replaced between the check and the create.
+    #[cfg(not(unix))]
+    fn create(dest: &Path) -> std::io::Result<Self> {
+        let dir = dest
+            .parent()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        if std::fs::symlink_metadata(dir).is_err() {
+            std::fs::create_dir(dir)?;
+        }
+        if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        Ok(NewAsset {
+            file,
+            path: dest.to_path_buf(),
+        })
+    }
+
+    /// Off Unix: removes the path it made while the folder is still no
+    /// symlink. Known limit: no check that the entry is still this file.
+    #[cfg(not(unix))]
+    fn remove(self) {
+        let dir_ok = self
+            .path
+            .parent()
+            .and_then(|d| std::fs::symlink_metadata(d).ok())
+            .is_some_and(|m| !m.file_type().is_symlink());
+        drop(self.file);
+        if dir_ok {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// `byte` moved back to a char boundary of `s`.
@@ -4617,7 +4743,11 @@ fn derive_block(
                 // The row's language token, so the row and this block
                 // share one highlighter (review r1 #9).
                 (Some(l), Some((id, t))) => {
-                    *spans = store.entry(id).or_default().update(code_lang(l), t).to_vec()
+                    *spans = store
+                        .entry(id)
+                        .or_default()
+                        .update(code_lang(l), t)
+                        .to_vec()
                 }
                 (Some(l), None) if spans.is_empty() => *spans = hl.highlight(l, code),
                 _ => {}

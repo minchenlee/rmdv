@@ -1657,10 +1657,9 @@ impl Inner {
                 // In a table the menu acts on the cell under the pointer:
                 // the caret goes there unless the press is in the
                 // selection (review r1 #4).
-                if let Some((p, aff)) = self.point(fs, at).filter(|(p, _)| self.is_table_row(p.row)) {
-                    let inside = self
-                        .selection()
-                        .is_some_and(|(lo, hi)| lo <= p && p <= hi);
+                if let Some((p, aff)) = self.point(fs, at).filter(|(p, _)| self.is_table_row(p.row))
+                {
+                    let inside = self.selection().is_some_and(|(lo, hi)| lo <= p && p <= hi);
                     if !inside {
                         self.set_caret_aff(p, aff, None);
                     }

@@ -1217,6 +1217,9 @@ impl App {
     /// edits, so leaving it (Full Mindmap, vault search, a picker) is never a
     /// dead end. Any other file stays blocked until the edits are saved.
     fn block_file_open_if_dirty(&mut self, target: &Path) -> Option<Task<Message>> {
+        if let Some(held) = self.rich_resolve_src() {
+            return Some(held);
+        }
         if !self.dirty {
             return None;
         }
@@ -1265,18 +1268,12 @@ impl App {
 
     fn load_file_unless_dirty(&mut self, path: PathBuf) -> Task<Message> {
         self.cancel_refresh_tracking();
-        // A source editor's draft goes into the document first, so the
-        // unsaved-edits guard sees it; a draft it would not take stays.
-        let commit = self.rich_close_src();
-        if self.rich.src.is_some() {
-            return commit;
-        }
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
-            return Task::batch([commit, blocked]);
+            return blocked;
         }
         let checkpoint = self.checkpoint_active_quick_slot();
         self.invalidate_pending_quick_slot_restore();
-        Task::batch([commit, checkpoint, self.begin_generic_file_load(path)])
+        Task::batch([checkpoint, self.begin_generic_file_load(path)])
     }
 
     fn begin_generic_file_load(&mut self, path: PathBuf) -> Task<Message> {

@@ -220,6 +220,9 @@ impl App {
         if self.window_closing {
             return Task::none();
         }
+        if let Some(held) = self.rich_resolve_src() {
+            return held;
+        }
         if self.dirty {
             self.close_confirm = Some(CloseConfirm { window });
             return Task::none();

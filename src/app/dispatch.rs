@@ -3028,6 +3028,12 @@ impl App {
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
+                if let Some(held) = self.rich_resolve_src() {
+                    return Task::batch([
+                        held,
+                        self.show_toast("External change ignored (unsaved edits)".into()),
+                    ]);
+                }
                 if self.dirty {
                     // WYSIWYG: offer the conflict bar instead (D9).
                     if let Some(task) = self.rich_external_change(&p) {
@@ -3049,6 +3055,12 @@ impl App {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                if let Some(held) = self.rich_resolve_src() {
+                    return Task::batch([
+                        held,
+                        self.show_toast("External change ignored (unsaved edits)".into()),
+                    ]);
+                }
                 if self.dirty {
                     // Edits began while the file was read: the WYSIWYG
                     // conflict bar decides, as for a later change (D9).

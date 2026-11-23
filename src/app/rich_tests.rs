@@ -5068,8 +5068,14 @@ fn rich_blocks_app_table_range_from_a_paragraph_into_the_table() {
         assert_eq!(
             rd(&h.app).view.target(),
             Some(Target::Range {
-                start: TextPos { key: intro, byte: 3 },
-                end: TextPos { key: table, byte: len },
+                start: TextPos {
+                    key: intro,
+                    byte: 3
+                },
+                end: TextPos {
+                    key: table,
+                    byte: len
+                },
             }),
             "the selection takes the whole table"
         );
@@ -5537,14 +5543,19 @@ fn drag_handle(h: &mut H, key: u64, onto: u64) {
     }
     let mid = Point::new(at.x, (at.y + to.y) * 0.5);
     for p in [mid, to] {
-        let msgs = h.raw(p, vec![Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+        let msgs = h.raw(
+            p,
+            vec![Event::Mouse(mouse::Event::CursorMoved { position: p })],
+        );
         for m in msgs {
             let _ = h.app.update(m);
         }
     }
     let msgs = h.raw(
         to,
-        vec![Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))],
+        vec![Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))],
     );
     for m in msgs {
         let _ = h.app.update(m);
@@ -5554,7 +5565,10 @@ fn drag_handle(h: &mut H, key: u64, onto: u64) {
 #[test]
 fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
     for (ev, want) in [
-        (named(key::Named::Backspace, key::Code::Backspace), "Intd.\n"),
+        (
+            named(key::Named::Backspace, key::Code::Backspace),
+            "Intd.\n",
+        ),
         (ch("x", key::Code::KeyX), "Intxd.\n"),
     ] {
         let mut h = H::new(BLOCKS);
@@ -5562,7 +5576,10 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
         let end = row_with(&h.app, "End");
         h.click_row(intro, 4.0);
         rd(&h.app).view.set_selection(
-            TextPos { key: intro, byte: 3 },
+            TextPos {
+                key: intro,
+                byte: 3,
+            },
             TextPos { key: end, byte: 2 },
         );
         use crate::edit::Target;
@@ -5573,7 +5590,10 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
         assert_eq!(
             rd(&h.app).view.target(),
             Some(Target::Range {
-                start: TextPos { key: intro, byte: 3 },
+                start: TextPos {
+                    key: intro,
+                    byte: 3
+                },
                 end: TextPos { key: end, byte: 2 },
             }),
             "the undo puts the selection back"
@@ -5585,10 +5605,15 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
 fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     let mut h = H::new(BLOCKS);
     let code = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
-    rd(&h.app).view.set_caret(Some(TextPos { key: code, byte: 2 }));
+    rd(&h.app)
+        .view
+        .set_caret(Some(TextPos { key: code, byte: 2 }));
     alt_arrow(&mut h, false);
     let md = rd(&h.app).doc.markdown();
-    assert!(md.find("| a |").unwrap() < md.find("```rust").unwrap(), "{md:?}");
+    assert!(
+        md.find("| a |").unwrap() < md.find("```rust").unwrap(),
+        "{md:?}"
+    );
     assert!(md.contains("fn a() {}"));
     // The caret stays in the moved code block.
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(code));
@@ -5601,7 +5626,10 @@ fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     assert!(rd(&h.app).doc.table_selection().is_some());
     alt_arrow(&mut h, true);
     let md = rd(&h.app).doc.markdown();
-    assert!(md.find("| a |").unwrap() < md.find("```rust").unwrap(), "{md:?}");
+    assert!(
+        md.find("| a |").unwrap() < md.find("```rust").unwrap(),
+        "{md:?}"
+    );
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(table));
 }
 
@@ -5614,7 +5642,10 @@ fn rich_blocks_app_image_block_selection_moves_and_deletes() {
     click_embed(&mut h, image);
     alt_arrow(&mut h, true);
     let md = rd(&h.app).doc.markdown();
-    assert!(md.find("![](p.png)").unwrap() < md.find("$$").unwrap(), "{md:?}");
+    assert!(
+        md.find("![](p.png)").unwrap() < md.find("$$").unwrap(),
+        "{md:?}"
+    );
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert!(!rd(&h.app).doc.markdown().contains("p.png"));
 }
@@ -5622,7 +5653,11 @@ fn rich_blocks_app_image_block_selection_moves_and_deletes() {
 #[test]
 fn rich_blocks_app_drag_handle_moves_rich_blocks() {
     for (name, f) in [
-        ("code", (|k: &crate::doc::Kind| matches!(k, crate::doc::Kind::Code { .. })) as fn(&crate::doc::Kind) -> bool),
+        (
+            "code",
+            (|k: &crate::doc::Kind| matches!(k, crate::doc::Kind::Code { .. }))
+                as fn(&crate::doc::Kind) -> bool,
+        ),
         ("table", |k| matches!(k, crate::doc::Kind::Table(_))),
         ("math", |k| matches!(k, crate::doc::Kind::Diagram { .. })),
         ("image", |k| matches!(k, crate::doc::Kind::Image { .. })),
@@ -5650,17 +5685,19 @@ fn open_opaque(h: &mut H, key: u64) {
     let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
     h.click(at);
     h.click(at);
-    assert_eq!(h.app.rich_src_state().map(|s| s.0), Some(key), "editor open");
+    assert_eq!(
+        h.app.rich_src_state().map(|s| s.0),
+        Some(key),
+        "editor open"
+    );
 }
 
 fn src_replace_all(h: &mut H, text: &str) {
     use iced::widget::text_editor::{Action as TA, Edit as TE};
     let _ = h.app.update(Message::RichSrcAction(TA::SelectAll));
-    let _ = h
-        .app
-        .update(Message::RichSrcAction(TA::Edit(TE::Paste(std::sync::Arc::new(
-            text.to_string(),
-        )))));
+    let _ = h.app.update(Message::RichSrcAction(TA::Edit(TE::Paste(
+        std::sync::Arc::new(text.to_string()),
+    ))));
 }
 
 /// Review r1 #1: an editor's draft never reaches another document.
@@ -5675,7 +5712,9 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
     let key = opaque_key(&h.app);
     open_opaque(&mut h, key);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
-    let _ = h.app.update(Message::FileLoaded(Ok((b_path.clone(), b.into()))));
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((b_path.clone(), b.into()))));
     assert!(h.app.rich_src_state().is_none(), "the editor closes");
     h.key(named(key::Named::Escape, key::Code::Escape));
     assert_eq!(rd(&h.app).doc.markdown(), b);
@@ -5813,7 +5852,10 @@ fn rich_blocks_app_src_undo_of_the_insert_closes_the_editor() {
     assert!(h.app.rich_src_state().is_none());
     assert!(!h.app.key_context().rich_src_open);
     h.type_text("k");
-    assert!(rd(&h.app).doc.markdown().contains('k'), "the keys reach the document");
+    assert!(
+        rd(&h.app).doc.markdown().contains('k'),
+        "the keys reach the document"
+    );
 }
 
 /// Review r1 #3: a range from inside a code block keeps the code before it.
@@ -5825,15 +5867,15 @@ fn rich_blocks_app_range_from_code_into_a_paragraph_keeps_the_rest() {
     let para = row_with(&h.app, "Para");
     h.click_row(para, 4.0);
     rd(&h.app).view.set_selection(
-        TextPos { key: code, byte: "保留 ".len() },
+        TextPos {
+            key: code,
+            byte: "保留 ".len(),
+        },
         TextPos { key: para, byte: 4 },
     );
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     // The paragraph keeps its leading space (written as `&#32;`).
-    assert_eq!(
-        rd(&h.app).doc.markdown(),
-        "```\n保留 \n```\n\n&#32;text.\n"
-    );
+    assert_eq!(rd(&h.app).doc.markdown(), "```\n保留 \n```\n\n&#32;text.\n");
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.markdown(), src);
     // And into a code block: the code after the end stays.
@@ -5904,7 +5946,10 @@ fn rich_blocks_app_table_cmd_k_links_in_the_cell() {
     let mut h = H::new(src);
     let key = table_key(&h.app);
     h.click(byte_point(&h, key, 4));
-    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 + "中文".len() }));
+    rd(&h.app).view.set_caret(Some(TextPos {
+        key,
+        byte: 4 + "中文".len(),
+    }));
     h.key(cmd("k", key::Code::KeyK));
     let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
     let _ = h.app.update(Message::RichLinkSubmit);
@@ -5918,7 +5963,10 @@ fn rich_blocks_app_table_cmd_k_links_in_the_cell() {
     h.click(byte_point(&h, key, 4));
     rd(&h.app).view.set_selection(
         TextPos { key, byte: 4 },
-        TextPos { key, byte: 4 + "中文".len() },
+        TextPos {
+            key,
+            byte: 4 + "中文".len(),
+        },
     );
     h.key(cmd("k", key::Code::KeyK));
     let _ = h.app.update(Message::RichLinkInput("https://x.dev".into()));
@@ -6011,5 +6059,196 @@ fn rich_blocks_app_image_paste_never_overwrites_a_file() {
         std::fs::read(dir.join("assets").join(new)).unwrap(),
         b"\x89PNG fake"
     );
-    assert!(rd(&h.app).doc.markdown().contains(&format!("](assets/{new})")));
+    assert!(rd(&h.app)
+        .doc
+        .markdown()
+        .contains(&format!("](assets/{new})")));
+}
+
+/// Review r2 #1: closing the window, the file picker and a change on disk
+/// commit the draft first, so the unsaved-edits guards see it.
+#[test]
+fn rich_blocks_app_src_draft_is_committed_before_close_picker_and_reload() {
+    let a = "Intro.\n\n<div>\nA\n</div>\n\nEnd.\n";
+    let want = "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n";
+    let draft = |name: &str| {
+        let (mut h, dir) = image_doc(name, a);
+        let key = opaque_key(&h.app);
+        open_opaque(&mut h, key);
+        src_replace_all(&mut h, "<div>\nA2\n</div>");
+        (h, dir)
+    };
+    // The window closes (⌘Q): the close asks first.
+    let (mut h, _dir) = draft("src-close");
+    let _ = h.app.update(Message::QuitRequested);
+    assert!(h.app.rich_src_state().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    assert!(h.app.dirty);
+    assert!(h.app.close_confirm.is_some(), "the close asks first");
+    // The file picker opens another file: blocked by the edits.
+    let (mut h, dir) = draft("src-picker");
+    let b_path = dir.join("b.md");
+    std::fs::write(&b_path, "B\n").unwrap();
+    let _ = h.app.update(Message::PickerOpenFile(b_path));
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    assert!(h.app.dirty);
+    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    // The file changes on disk: the edits stay.
+    let (mut h, _dir) = draft("src-reload");
+    let path = h.app.file.clone().unwrap();
+    std::fs::write(&path, "Changed.\n").unwrap();
+    let _ = h.app.update(Message::FileChanged(path));
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    assert!(h.app.dirty);
+}
+
+/// Review r2 #2: a failed write removes only the file it made, even when
+/// `assets` was replaced during the write.
+#[cfg(unix)]
+#[test]
+fn rich_blocks_app_image_failed_write_removes_only_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("rmdv-asset-clean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("assets").join("image.png");
+    let pick_dest = dest.clone();
+    let swap_dir = dir.clone();
+    let out = super::rich::save_new_asset(
+        |taken| (!taken(&pick_dest)).then(|| (pick_dest.clone(), "assets/image.png".into())),
+        |_| false,
+        |_| {
+            // Another program swaps the folder and puts a file of the
+            // same name in it.
+            std::fs::rename(swap_dir.join("assets"), swap_dir.join("assets-old")).unwrap();
+            std::fs::create_dir(swap_dir.join("assets")).unwrap();
+            std::fs::write(swap_dir.join("assets/image.png"), "theirs").unwrap();
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
+    assert!(out.is_err());
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
+    // Its own file, in the folder it was made in, is gone.
+    assert!(!dir.join("assets-old/image.png").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review r2 #4: with the caret in a table, a right-click on the paragraph
+/// before it offers no table commands.
+#[test]
+fn rich_blocks_app_table_right_click_beside_the_table_has_no_table_items() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    h.click(byte_point(&h, key, 4));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let intro = rd(&h.app).doc.nodes()[0].id().get();
+    let r = h.row_rect(intro);
+    let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
+    h.send(
+        at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        ],
+    );
+    let ctx = h.app.context_menu.as_ref().expect("context menu open");
+    let labels: Vec<&str> = ctx
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            context_menu::MenuEntry::Item { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"Paste"), "{labels:?}");
+    assert!(!labels.contains(&"Delete row"), "{labels:?}");
+    assert!(!labels.contains(&"Delete table"), "{labels:?}");
+}
+
+/// Review r2 #3: typing and pasting over a range out of a code block keep
+/// the code before it, and the text goes into the code.
+#[test]
+fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
+    let src = "```\n保留 abc\n```\n\nPara text.\n";
+    let select = |h: &mut H| {
+        let code = code_key(&h.app);
+        let para = row_with(&h.app, "Para");
+        h.click_row(para, 4.0);
+        rd(&h.app).view.set_selection(
+            TextPos {
+                key: code,
+                byte: "保留 ".len(),
+            },
+            TextPos { key: para, byte: 4 },
+        );
+    };
+    let mut h = H::new(src);
+    select(&mut h);
+    h.type_text("x");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "```\n保留 x\n```\n\n&#32;text.\n"
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src, "one undo");
+    // A Markdown paste: plain text in the code.
+    let mut h = H::new(src);
+    select(&mut h);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            "# H\n\nmore".into(),
+        ))));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "```\n保留 # H\n\nmore\n```\n\n&#32;text.\n"
+    );
+    // Into a code block from a paragraph: the paste is the document's, at
+    // the paragraph's caret, and the code after the end stays.
+    let src = "Para.\n\n```\nabc def\n```\n";
+    let mut h = H::new(src);
+    let code = code_key(&h.app);
+    let para = row_with(&h.app, "Para");
+    h.click_row(para, 4.0);
+    rd(&h.app).view.set_selection(
+        TextPos { key: para, byte: 2 },
+        TextPos { key: code, byte: 4 },
+    );
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            "X".into(),
+        ))));
+    assert_eq!(rd(&h.app).doc.markdown(), "PaX\n\n```\ndef\n```\n");
+}
+
+/// Review r2 #8: a range in one paragraph keeps the input rule's own undo
+/// step (spec 6.4): select x in "##x", type a space.
+#[test]
+fn rich_blocks_app_range_typing_keeps_the_input_rule_undo() {
+    let mut h = H::new("##x\n");
+    let para = row_with(&h.app, "##x");
+    h.click_row(para, 4.0);
+    rd(&h.app).view.set_selection(
+        TextPos { key: para, byte: 2 },
+        TextPos { key: para, byte: 3 },
+    );
+    h.type_text(" ");
+    assert_eq!(
+        rd(&h.app).doc.nodes()[0].role(),
+        Some(crate::doc::Role::Heading(2))
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "\\##&#32;\n",
+        "the typed text, literal"
+    );
+    // Then back to the text before (the typing's own steps).
+    for _ in 0..3 {
+        if rd(&h.app).doc.markdown() == "##x\n" {
+            break;
+        }
+        h.key(cmd("z", key::Code::KeyZ));
+    }
+    assert_eq!(rd(&h.app).doc.markdown(), "##x\n");
 }
