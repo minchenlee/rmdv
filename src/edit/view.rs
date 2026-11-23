@@ -1873,6 +1873,38 @@ impl Inner {
     }
 
     fn splice(&mut self, range: Range<usize>, specs: Vec<RowSpec>) {
+        // The rows of a key: the same keys in place. Nothing moves and no
+        // position changes row (gate 3: thousands of rows sit below).
+        if specs.len() == range.len()
+            && specs
+                .iter()
+                .zip(&self.rows[range.clone()])
+                .all(|(s, r)| s.key == r.spec.key)
+        {
+            for (row, spec) in self.rows[range].iter_mut().zip(specs) {
+                if row.spec == spec {
+                    row.spec = spec;
+                } else if !spec.is_text() && !row.spec.is_text() {
+                    row.spec = spec;
+                    row.shaped = None;
+                } else {
+                    let stale = if (row.spec.is_code() && spec.is_code())
+                        || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
+                    {
+                        row.shaped.take().or(row.stale.take())
+                    } else {
+                        None
+                    };
+                    *row = Row {
+                        height: row.height,
+                        stale,
+                        ..Self::row(spec)
+                    };
+                }
+            }
+            self.clamp_positions();
+            return;
+        }
         let added = specs.len();
         let removed = range.len();
         let start = range.start;
@@ -1916,9 +1948,8 @@ impl Inner {
                 None => Self::row(spec),
             })
             .collect();
-        let tail: Vec<Row> = self.rows.split_off(start);
-        self.rows.extend(new_rows);
-        self.rows.extend(tail);
+        // One move of the rows below (gate 3: the document has thousands).
+        self.rows.splice(start..start, new_rows);
         // Keys that left (a 1-for-1 splice can change the key) must not
         // resolve any more.
         if added != removed || !old.is_empty() || self.index.len() != self.rows.len() {
@@ -1960,6 +1991,11 @@ impl Inner {
             let (a, b) = (fix(a)?, fix(b)?);
             (a.row < n && b.row < n).then_some((a, b))
         });
+        self.clamp_positions();
+    }
+
+    /// The caret, the anchor and a drag's unit inside their rows' text.
+    fn clamp_positions(&mut self) {
         let clamp = |inner: &Self, p: Option<Pos>| {
             p.map(|p| Pos {
                 byte: inner.clamp_byte(p.row, p.byte),

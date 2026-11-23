@@ -181,22 +181,18 @@ impl Incremental {
         let lo = code[..lo.min(code.len())].rfind('\n').map_or(0, |p| p + 1);
         let hi = code[hi..].find('\n').map_or(code.len(), |p| hi + p);
         let delta = new_end as isize - old_end as isize;
-        let mut out: Vec<HlSpan> = self
-            .spans
-            .drain(..)
-            .filter_map(|s| {
-                let r = if s.range.end <= start {
-                    s.range
-                } else if s.range.start >= old_end {
-                    let a = (s.range.start as isize + delta) as usize;
-                    let b = (s.range.end as isize + delta) as usize;
-                    a..b
-                } else {
-                    return None;
-                };
-                (r.end <= lo || r.start >= hi).then_some(HlSpan { range: r, ..s })
-            })
-            .collect();
+        // In place: a long block has thousands of spans and this runs per
+        // key (gate 3).
+        let mut out = std::mem::take(&mut self.spans);
+        out.retain_mut(|s| {
+            if s.range.start >= old_end {
+                s.range = (s.range.start as isize + delta) as usize
+                    ..(s.range.end as isize + delta) as usize;
+            } else if s.range.end > start {
+                return false;
+            }
+            s.range.end <= lo || s.range.start >= hi
+        });
         captures(query, &new_tree, code, Some(lo..hi), &mut out);
         sort_spans(&mut out);
         out.dedup_by(|a, b| a.range == b.range && a.style == b.style);

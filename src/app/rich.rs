@@ -3122,15 +3122,28 @@ impl App {
         if same_shape {
             let lo = rd.group_of(touched.start.min(rd.doc.nodes().len().saturating_sub(1)));
             let hi = rd.group_of(touched.end.saturating_sub(1).max(touched.start));
+            // The embed map holds entry offsets, and copies of the blocks
+            // inside a container: it changes only when a touched group's
+            // entry count changes, a node becomes or stops being embedded,
+            // or the group has such an inner embed.
+            let mut embeds_stale = false;
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
                 let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
+                let g = rd.groups[b];
+                embeds_stale |= entries.len() != old
+                    || rd.doc.nodes()[g.start..g.start + g.nodes].iter().any(|n| {
+                        n.is_text() == rd.embeds.contains_key(&n.id().get())
+                            || (!n.is_text() && !n.path().is_empty())
+                    });
                 rd.groups[b].entries = entries.len();
                 self.ast.splice(at..at + old, entries);
                 rd.rel.splice(at..at + old, rels);
             }
-            rd.rebuild_embeds(&self.ast);
+            if embeds_stale {
+                rd.rebuild_embeds(&self.ast);
+            }
         } else {
             // Structure changed: keep the entries of untouched blocks (by
             // the id of their first node), derive the others.

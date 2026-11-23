@@ -678,10 +678,11 @@ fn code_line_sig(
     runs_at: usize,
     style: &SurfaceStyle,
 ) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    line.hash(&mut h);
-    last.hash(&mut h);
+    // The text is compared on its own (`shape_code`'s `same`), so the
+    // signature covers the ending and the colour runs, with a fast mix:
+    // it runs for every line of the block on every key (gate 3).
+    let mut h = LineSig(line.len() as u64);
+    h.add(u64::from(last));
     let end = start + line.len();
     let mut at = runs_at;
     for (len, st) in runs {
@@ -696,13 +697,20 @@ fn code_line_sig(
         let color = st
             .syntax
             .map_or(style.fg, |h| render::style_color(h, &style.pal));
-        (rs.max(start) - start, re.min(end) - start).hash(&mut h);
-        color.r.to_bits().hash(&mut h);
-        color.g.to_bits().hash(&mut h);
-        color.b.to_bits().hash(&mut h);
-        color.a.to_bits().hash(&mut h);
+        h.add(((rs.max(start) - start) as u64) << 32 | (re.min(end) - start) as u64);
+        h.add(u64::from(color.r.to_bits()) << 32 | u64::from(color.g.to_bits()));
+        h.add(u64::from(color.b.to_bits()) << 32 | u64::from(color.a.to_bits()));
     }
-    h.finish()
+    h.0
+}
+
+/// An FxHash-style mix for code line signatures: fast, not strong.
+struct LineSig(u64);
+
+impl LineSig {
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
 }
 
 /// Shapes a code row: one buffer line per code line, the unchanged ones
