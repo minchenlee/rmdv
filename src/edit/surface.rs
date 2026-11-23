@@ -573,6 +573,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             clipboard.read(iced::advanced::clipboard::Kind::Standard)
                         {
                             publish(shell, Action::Edit(Edit::Paste(text)));
+                        } else {
+                            publish(shell, Action::PasteImage);
                         }
                         shell.capture_event();
                     }

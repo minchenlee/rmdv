@@ -194,6 +194,8 @@ pub enum Action {
     EditLink,
     /// ⌘C: plain text already copied to clipboard; notify owner for internal fragment.
     Copy,
+    /// ⌘V with no text on the clipboard: the owner looks for an image.
+    PasteImage,
     /// Left mouse button released after text press/drag.
     Release,
     /// Right mouse button pressed over the editing surface.
@@ -1616,6 +1618,10 @@ impl Inner {
             Action::Copy => {
                 follow = false;
                 self.target().map(Request::Copy)
+            }
+            Action::PasteImage => {
+                follow = false;
+                None
             }
             Action::Release => {
                 follow = false;

@@ -74,6 +74,8 @@ pub(crate) struct Rich {
     pub(super) lang: Option<LangMenu>,
     /// The source editor of a diagram, math or opaque block, when open.
     pub(super) src: Option<SrcEditor>,
+    /// Reads a PNG from the clipboard (tests swap it).
+    pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
     /// Floating selection toolbar state when open above a non-empty selection.
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
@@ -231,6 +233,7 @@ impl Default for Rich {
             slash: None,
             lang: None,
             src: None,
+            clipboard_image: clipboard_png,
             sel_bar: None,
             sel_bar_gen: 0,
         }
@@ -1390,6 +1393,13 @@ impl App {
                 Some(Task::none())
             }
             Message::RichSrcClose => Some(self.rich_close_src()),
+            // An image file dropped on the surface goes into the document
+            // (decision rows 115, 129); other files open as before.
+            Message::FileDropped(path)
+                if self.rich_shown() && crate::doc::is_supported_image_ext(path) =>
+            {
+                Some(self.rich_drop_image(path))
+            }
             Message::RichSrcUndo(redo) => Some(self.rich_src_undo(*redo)),
             // A click on a drawn diagram edits its source (decision row
             // 114) instead of zooming.
@@ -2023,6 +2033,9 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(action, Action::PasteImage) {
+            return self.rich_paste_image();
+        }
         // Clicking the surface or receiving a text edit cancels an open ⌘K
         // link field before the view moves the caret or edits the text.
         if self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some())
@@ -2416,6 +2429,78 @@ impl App {
             EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
             EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
         }
+    }
+
+    /// ⌘V with an image on the clipboard: saves it as
+    /// `assets/image-YYYYMMDD-HHMMSS.png` beside the document and inserts
+    /// it as its own paragraph (decision row 115).
+    fn rich_paste_image(&mut self) -> Task<Message> {
+        let Some(png) = (self.rich.clipboard_image)() else {
+            return Task::none();
+        };
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let Some((dest, url)) =
+            crate::doc::pasted_image_asset(&rd.path, local_timestamp(), |p| p.exists())
+        else {
+            return self.show_toast("Save the document before you paste an image.".into());
+        };
+        let written = dest
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&dest, &png));
+        if let Err(e) = written {
+            return self.show_toast(format!("Could not save the image: {e}"));
+        }
+        self.rich_insert_image(&url)
+    }
+
+    /// An image file dropped on the surface: linked where it is when it
+    /// sits in the document's folder, else copied into `assets/`
+    /// (decision rows 115, 129).
+    fn rich_drop_image(&mut self, path: &Path) -> Task<Message> {
+        self.drop_hover = false;
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let Some(dropped) = crate::doc::dropped_image_asset(&rd.path, path, |p| p.exists()) else {
+            return self.show_toast("Save the document before you add an image.".into());
+        };
+        if let Some(dest) = &dropped.copy_to {
+            let copied = dest
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::copy(path, dest).map(|_| ()));
+            if let Err(e) = copied {
+                return self.show_toast(format!("Could not copy the image: {e}"));
+            }
+        }
+        self.rich_insert_image(&dropped.url)
+    }
+
+    /// Inserts `![](url)` as its own paragraph after the caret's block (or
+    /// the last block, with no caret).
+    fn rich_insert_image(&mut self, url: &str) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let after = match rd.view.target() {
+            Some(Target::Caret(p)) => Some(pos(p)),
+            Some(Target::Range { end, .. }) => Some(pos(end)),
+            Some(Target::Block(key)) => Some(Pos {
+                node: NodeId(key),
+                byte: 0,
+            }),
+            None => rd.doc.nodes().last().map(|n| Pos {
+                node: n.id(),
+                byte: 0,
+            }),
+        };
+        let Some(change) = rd.doc.insert_image(after, url, "") else {
+            return Task::none();
+        };
+        self.rich_apply_change(change)
     }
 
     pub(super) fn rich_src_input_id() -> iced::widget::Id {
@@ -3295,6 +3380,80 @@ fn target_in_code(doc: &Document, target: &Target) -> bool {
 fn is_code(doc: &Document, key: RowKey) -> bool {
     doc.node(NodeId(key))
         .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+/// The PNG on the macOS clipboard (a TIFF one converted), if any.
+#[cfg(target_os = "macos")]
+fn clipboard_png() -> Option<Vec<u8>> {
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+        NSPasteboardTypeTIFF,
+    };
+    let board = NSPasteboard::generalPasteboard();
+    // SAFETY: AppKit's pasteboard type constants are immutable statics.
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    if let Some(data) = board.dataForType(png) {
+        return Some(data.to_vec());
+    }
+    let data = board.dataForType(tiff)?;
+    let rep = NSBitmapImageRep::imageRepWithData(&data)?;
+    // SAFETY: an empty property dictionary is valid for PNG output.
+    let out = unsafe {
+        rep.representationUsingType_properties(
+            NSBitmapImageFileType::PNG,
+            &objc2_foundation::NSDictionary::new(),
+        )
+    }?;
+    Some(out.to_vec())
+}
+
+/// Reading clipboard images is macOS-only for now.
+#[cfg(not(target_os = "macos"))]
+fn clipboard_png() -> Option<Vec<u8>> {
+    None
+}
+
+/// The local wall-clock time, for pasted image names (UTC off Unix).
+fn local_timestamp() -> doc::ImageTimestamp {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    #[cfg(unix)]
+    {
+        let t = secs as libc::time_t;
+        // SAFETY: `localtime_r` writes only into `tm`.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return doc::ImageTimestamp {
+                year: tm.tm_year + 1900,
+                month: (tm.tm_mon + 1) as u8,
+                day: tm.tm_mday as u8,
+                hour: tm.tm_hour as u8,
+                minute: tm.tm_min as u8,
+                second: tm.tm_sec as u8,
+            };
+        }
+    }
+    // Civil date from days (Howard Hinnant's algorithm), in UTC.
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    doc::ImageTimestamp {
+        year,
+        month,
+        day,
+        hour: (rem / 3600) as u8,
+        minute: (rem / 60 % 60) as u8,
+        second: (rem % 60) as u8,
+    }
 }
 
 /// A block source without the newlines before and after it, and those.

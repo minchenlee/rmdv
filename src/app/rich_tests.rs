@@ -5268,3 +5268,112 @@ fn rich_blocks_app_diagram_opaque_block_opens_on_double_click() {
     h.key(named(key::Named::Escape, key::Code::Escape));
     assert_eq!(rd(&h.app).doc.markdown(), src);
 }
+
+// ---- M4 WP10: image paste and drop (decision rows 115, 129) ----
+
+/// A document `doc.md` in a new folder of its own, opened in the surface.
+fn image_doc(tag: &str, source: &str) -> (H, PathBuf) {
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("rmdv-img-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("doc.md");
+    std::fs::write(&path, source).unwrap();
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(Ok((path, source.to_string()))));
+    (H::with(app), dir)
+}
+
+fn fake_png() -> Option<Vec<u8>> {
+    Some(b"\x89PNG fake".to_vec())
+}
+
+fn assets(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir.join("assets"))
+        .map(|r| {
+            r.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn rich_blocks_app_image_paste_saves_the_png_and_inserts_it() {
+    let (mut h, dir) = image_doc("paste", "Intro.\n\nEnd.\n");
+    h.app.rich.clipboard_image = fake_png;
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    h.key(cmd("v", key::Code::KeyV));
+    let files = assets(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].starts_with("image-") && files[0].ends_with(".png"));
+    assert_eq!(
+        std::fs::read(dir.join("assets").join(&files[0])).unwrap(),
+        b"\x89PNG fake"
+    );
+    let md = rd(&h.app).doc.markdown();
+    assert_eq!(md, format!("Intro.\n\n![](assets/{})\n\nEnd.\n", files[0]));
+    // A second paste in the same second gets a new name.
+    h.key(cmd("v", key::Code::KeyV));
+    assert_eq!(assets(&dir).len(), 2);
+}
+
+#[test]
+fn rich_blocks_app_image_paste_of_text_stays_text() {
+    let (mut h, dir) = image_doc("text", "Intro.\n\nEnd.\n");
+    h.app.rich.clipboard_image = fake_png;
+    h.clip = Clip(Some(" more".into()));
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    h.key(cmd("v", key::Code::KeyV));
+    assert_eq!(rd(&h.app).doc.markdown(), "Intro. more\n\nEnd.\n");
+    assert!(assets(&dir).is_empty());
+}
+
+#[test]
+fn rich_blocks_app_image_drop_inside_the_folder_links_in_place() {
+    let (mut h, dir) = image_doc("in", "Intro.\n\nEnd.\n");
+    std::fs::create_dir_all(dir.join("pics")).unwrap();
+    std::fs::write(dir.join("pics/a.png"), b"x").unwrap();
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    let _ = h.app.update(Message::FileDropped(dir.join("pics/a.png")));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n![](pics/a.png)\n\nEnd.\n"
+    );
+    assert!(assets(&dir).is_empty());
+    assert!(!h.app.drop_hover);
+}
+
+#[test]
+fn rich_blocks_app_image_drop_from_elsewhere_copies_into_assets() {
+    let (mut h, dir) = image_doc("out", "Intro.\n\nEnd.\n");
+    let (_, other) = image_doc("out-src", "x\n");
+    std::fs::write(other.join("b.jpg"), b"jpeg").unwrap();
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    let _ = h.app.update(Message::FileDropped(other.join("b.jpg")));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n![](assets/b.jpg)\n\nEnd.\n"
+    );
+    assert_eq!(std::fs::read(dir.join("assets/b.jpg")).unwrap(), b"jpeg");
+}
+
+#[test]
+fn rich_blocks_app_image_drop_of_a_markdown_file_does_not_edit() {
+    let (mut h, dir) = image_doc("md", "Intro.\n\nEnd.\n");
+    std::fs::write(dir.join("other.md"), "# Other\n").unwrap();
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    let _ = h.app.update(Message::FileDropped(dir.join("other.md")));
+    assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\nEnd.\n");
+    assert!(assets(&dir).is_empty());
+}
