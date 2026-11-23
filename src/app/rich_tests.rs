@@ -5464,3 +5464,146 @@ fn rich_blocks_app_slash_mermaid_inserts_a_diagram_and_opens_its_editor() {
         "Top\n\n```mermaid\ngraph TD; A-->B\n```\n"
     );
 }
+
+// ---- M4 WP10: selection, ⌥↑↓ and the drag handle over rich blocks (§4.5) ----
+
+const BLOCKS: &str = "Intro.\n\n```rust\nfn a() {}\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n$$\nx^2\n$$\n\n![](p.png)\n\nEnd.\n";
+
+fn kind_key(app: &App, f: impl Fn(&crate::doc::Kind) -> bool) -> u64 {
+    rd(app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| f(n.kind()))
+        .expect("a node of that kind")
+        .id()
+        .get()
+}
+
+fn alt_arrow(h: &mut H, up: bool) {
+    let (k, c) = if up {
+        (key::Named::ArrowUp, key::Code::ArrowUp)
+    } else {
+        (key::Named::ArrowDown, key::Code::ArrowDown)
+    };
+    h.key(press(Key::Named(k), c, Modifiers::ALT, None));
+}
+
+/// Drags the handle of row `key` to the top half of row `onto`.
+fn drag_handle(h: &mut H, key: u64, onto: u64) {
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    let r = {
+        let inner = rd(&h.app).view.0.borrow();
+        let i = inner.find(key).expect("row");
+        inner.handle_rect(i).expect("a handle")
+    };
+    let at = Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5) + h.origin;
+    let to_r = h.row_rect(onto);
+    let to = Point::new(to_r.x + 20.0, to_r.y + 2.0);
+    let msgs = h.raw(
+        at,
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+    );
+    for m in msgs {
+        let _ = h.app.update(m);
+    }
+    let mid = Point::new(at.x, (at.y + to.y) * 0.5);
+    for p in [mid, to] {
+        let msgs = h.raw(p, vec![Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+        for m in msgs {
+            let _ = h.app.update(m);
+        }
+    }
+    let msgs = h.raw(
+        to,
+        vec![Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))],
+    );
+    for m in msgs {
+        let _ = h.app.update(m);
+    }
+}
+
+#[test]
+fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
+    for (ev, want) in [
+        (named(key::Named::Backspace, key::Code::Backspace), "Intd.\n"),
+        (ch("x", key::Code::KeyX), "Intxd.\n"),
+    ] {
+        let mut h = H::new(BLOCKS);
+        let intro = row_with(&h.app, "Intro");
+        let end = row_with(&h.app, "End");
+        h.click_row(intro, 4.0);
+        rd(&h.app).view.set_selection(
+            TextPos { key: intro, byte: 3 },
+            TextPos { key: end, byte: 2 },
+        );
+        h.key(ev);
+        assert_eq!(rd(&h.app).doc.markdown(), want);
+        h.key(cmd("z", key::Code::KeyZ));
+        if want == "Intxd.\n" {
+            h.key(cmd("z", key::Code::KeyZ));
+        }
+        assert_eq!(rd(&h.app).doc.markdown(), BLOCKS, "one undo step per edit");
+    }
+}
+
+#[test]
+fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
+    let mut h = H::new(BLOCKS);
+    let code = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
+    rd(&h.app).view.set_caret(Some(TextPos { key: code, byte: 2 }));
+    alt_arrow(&mut h, false);
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.find("| a |").unwrap() < md.find("```rust").unwrap(), "{md:?}");
+    assert!(md.contains("fn a() {}"));
+    // The caret stays in the moved code block.
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(code));
+    alt_arrow(&mut h, true);
+    assert_eq!(rd(&h.app).doc.markdown(), BLOCKS);
+    // In a table cell.
+    let table = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Table(_)));
+    let table_row = row_with(&h.app, "a\tb");
+    h.click_row(table_row, 30.0);
+    assert!(rd(&h.app).doc.table_selection().is_some());
+    alt_arrow(&mut h, true);
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.find("| a |").unwrap() < md.find("```rust").unwrap(), "{md:?}");
+    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(table));
+}
+
+#[test]
+fn rich_blocks_app_image_block_selection_moves_and_deletes() {
+    let mut h = H::new(BLOCKS);
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 4.0);
+    let image = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Image { .. }));
+    click_embed(&mut h, image);
+    alt_arrow(&mut h, true);
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.find("![](p.png)").unwrap() < md.find("$$").unwrap(), "{md:?}");
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert!(!rd(&h.app).doc.markdown().contains("p.png"));
+}
+
+#[test]
+fn rich_blocks_app_drag_handle_moves_rich_blocks() {
+    for (name, f) in [
+        ("code", (|k: &crate::doc::Kind| matches!(k, crate::doc::Kind::Code { .. })) as fn(&crate::doc::Kind) -> bool),
+        ("table", |k| matches!(k, crate::doc::Kind::Table(_))),
+        ("math", |k| matches!(k, crate::doc::Kind::Diagram { .. })),
+        ("image", |k| matches!(k, crate::doc::Kind::Image { .. })),
+    ] {
+        let mut h = H::new(BLOCKS);
+        let intro = row_with(&h.app, "Intro");
+        h.click_row(intro, 4.0);
+        let key = kind_key(&h.app, f);
+        drag_handle(&mut h, key, intro);
+        let md = rd(&h.app).doc.markdown();
+        assert!(!md.starts_with("Intro."), "{name}: {md:?}");
+        assert!(md.contains("\n\nIntro.\n\n"), "{name}: {md:?}");
+        assert_eq!(md.len(), BLOCKS.len(), "{name}: nothing lost: {md:?}");
+    }
+}

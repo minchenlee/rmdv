@@ -2107,6 +2107,16 @@ impl View {
     /// Places the caret (`None` leaves the editing state).
     pub fn set_caret(&self, pos: Option<TextPos>) {
         let mut inner = self.0.borrow_mut();
+        // A caret on an embedded row is that row's block selection (§4.5),
+        // e.g. after a block-selected image moved with ⌥↑↓.
+        if let Some(i) = pos.and_then(|p| inner.find(p.key)) {
+            if !inner.is_text(i) {
+                inner.set_caret_pos(None, None);
+                inner.block = Some(i);
+                inner.epoch += 1;
+                return;
+            }
+        }
         let p = pos.and_then(|p| {
             let row = inner.find(p.key)?;
             Some(Pos {
