@@ -1133,3 +1133,89 @@ fn rich_blocks_doc_table_blank_extra_cells_stay_a_table() {
     let d = doc("| a | b |\n|-|-|\n| 1 | 2 | x |\n");
     assert!(d.nodes()[0].is_opaque());
 }
+
+// ---- M4 WP10 review r1 #6: block_source ----
+
+fn md_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            md_files(&p, out);
+        } else if p.extension().is_some_and(|e| e == "md") {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn rich_blocks_edit_block_source_round_trips_every_fixture_node() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    md_files(&root.join("demo"), &mut files);
+    md_files(&root.join("tests/fixtures"), &mut files);
+    assert!(files.len() > 5, "{files:?}");
+    let mut checked = 0;
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let mut d = doc(&text);
+        let ids: Vec<NodeId> = d.nodes().iter().map(|n| n.id()).collect();
+        for id in ids {
+            let s = d.block_source(id).expect("node");
+            let _ = d.replace_with_source(id, &s);
+            assert_eq!(d.markdown(), text, "{f:?} node {id:?} source {s:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+#[test]
+fn rich_blocks_edit_block_source_strips_container_prefixes() {
+    for (src, want) in [
+        // A lazy continuation line keeps no prefix to strip.
+        ("> a\nlazy\n", "a\nlazy"),
+        // The first line of an item and its continuation.
+        ("- foo\n  bar\n", "foo\nbar"),
+        ("1. foo\n   bar\n", "foo\nbar"),
+        // Tab indentation.
+        ("-\tfoo\n\tbar\n", "foo\nbar"),
+        // A list inside a quote.
+        ("> - a\n>   b\n", "a\nb"),
+        ("> <div>\n> old\n> </div>\n", "<div>\nold\n</div>"),
+        ("Top\n", "Top"),
+    ] {
+        let d = doc(src);
+        let id = d.nodes()[0].id();
+        assert_eq!(d.block_source(id).as_deref(), Some(want), "{src:?}");
+    }
+}
+
+#[test]
+fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
+    for (src, source, want) in [
+        ("> <div>\n> old\n> </div>\n", "<div>\nnew\n</div>", "> <div>\n> new\n> </div>\n"),
+        ("> a\nlazy\n", "a\nb", "> a\n> b\n"),
+        ("- foo\n  bar\n", "foo\nbaz", "- foo\n  baz\n"),
+        ("> - a\n>   b\n", "a\nc", "> - a\n>   c\n"),
+    ] {
+        let mut d = doc(src);
+        let id = d.nodes()[0].id();
+        assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
+        assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
+        assert!(d.undo().is_some());
+        assert_eq!(d.markdown(), src);
+    }
+}
+
+#[test]
+fn rich_blocks_edit_block_source_unchanged_is_no_edit() {
+    let mut d = doc("> <div>\n> old\n> </div>\n");
+    let id = d.nodes()[0].id();
+    let len = d.history().len();
+    assert!(d.replace_with_source(id, "<div>\nold\n</div>\n").is_none());
+    assert_eq!(d.history().len(), len);
+}

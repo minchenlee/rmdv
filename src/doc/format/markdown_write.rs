@@ -1234,6 +1234,42 @@ enum Context {
     TableCell,
 }
 
+/// The inverse of [`write_prefixed_lines`]: `text`, the written Markdown
+/// of `node`, without the node's container prefixes (quote markers, item
+/// markers and item indentation), lines joined by `\n`. A line without the
+/// prefix (a lazy continuation line) is kept as it is.
+pub(super) fn strip_prefixed_lines(node: &Node, text: &str) -> String {
+    let levels_ok = node.syntax.levels.len() == node.path.len()
+        && node
+            .path
+            .iter()
+            .zip(&node.syntax.levels)
+            .all(|(c, p)| c.key() == p.key);
+    let (first, cont) = if node.path.is_empty() || levels_ok {
+        (String::new(), String::new())
+    } else {
+        prefixes_to(node, node.path.len())
+    };
+    text.lines()
+        .enumerate()
+        .map(|(idx, line)| {
+            let body = line.strip_suffix('\r').unwrap_or(line);
+            if node.path.is_empty() {
+                return body.to_string();
+            }
+            if levels_ok {
+                return strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned();
+            }
+            let pref = if idx == 0 { &first } else { &cont };
+            body.strip_prefix(pref.as_str())
+                .or_else(|| (body == pref.trim_end_matches([' ', '\t'])).then_some(""))
+                .unwrap_or(body)
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn write_prefixed_lines(node: &Node, lines: &[String], eol: &str) -> String {
     if !node.path.is_empty()
         && node.syntax.levels.len() == node.path.len()

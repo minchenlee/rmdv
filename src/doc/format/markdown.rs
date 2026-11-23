@@ -92,6 +92,10 @@ impl Format for Markdown {
         super::markdown_write::opaque_plain(node)
     }
 
+    fn block_source(&self, node: &Node, written: &str) -> String {
+        super::markdown_write::strip_prefixed_lines(node, written)
+    }
+
     fn set_list_number(&self, node: &mut Node, item_depth: usize, num: u64) {
         super::markdown_write::set_list_number(node, item_depth, num);
     }

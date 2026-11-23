@@ -2639,7 +2639,7 @@ impl App {
         };
         let (source, opaque) = match n.kind() {
             Kind::Diagram { source, .. } => (source.clone(), false),
-            Kind::Opaque => (n.raw().trim_end().to_string(), true),
+            Kind::Opaque => (rd.doc.block_source(n.id()).unwrap_or_default(), true),
             _ => return close,
         };
         let caret = rd.view.caret();
@@ -2705,6 +2705,13 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        let same = |a: &str, b: &str| a.trim_end_matches(['\r', '\n']) == b.trim_end_matches(['\r', '\n']);
+        if src.opaque && rd.doc.block_source(src.node).is_some_and(|s| same(&s, &text)) {
+            // The block already has this source.
+            src.applied = text;
+            src.error = None;
+            return Task::none();
+        }
         let change = if src.opaque {
             rd.doc.replace_with_source(src.node, &text)
         } else {
@@ -2838,7 +2845,7 @@ impl App {
             let n = self.rich.doc.as_ref()?.doc.node(s.node)?;
             match n.kind() {
                 Kind::Diagram { source, .. } => Some(source.clone()),
-                Kind::Opaque => Some(n.raw().trim_end().to_string()),
+                Kind::Opaque => self.rich.doc.as_ref()?.doc.block_source(n.id()),
                 _ => None,
             }
         });

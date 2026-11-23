@@ -169,6 +169,12 @@ pub trait Format: Send + Sync + std::fmt::Debug {
         node.raw.trim_end().to_string()
     }
 
+    /// `written`, the text of `node`, without its container prefixes:
+    /// the source a block editor shows (see `Document::block_source`).
+    fn block_source(&self, _node: &Node, written: &str) -> String {
+        written.trim_end_matches(['\r', '\n']).to_string()
+    }
+
     /// Sets the item start marker at `item_depth` to ordered number `num` and
     /// marks the node dirty so display numbering stays intact when item 0 changes.
     fn set_list_number(&self, _node: &mut Node, _item_depth: usize, _num: u64) {}

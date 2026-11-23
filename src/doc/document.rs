@@ -189,7 +189,7 @@ impl Document {
         }
     }
 
-    fn written<'a>(&self, node: &'a Node) -> Cow<'a, str> {
+    pub(super) fn written<'a>(&self, node: &'a Node) -> Cow<'a, str> {
         if node.dirty {
             Cow::Owned(self.format.write_node(node))
         } else {

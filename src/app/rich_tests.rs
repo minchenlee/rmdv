@@ -5766,7 +5766,6 @@ fn rich_blocks_app_diagram_click_edits_the_clicked_copy() {
 
 /// Review r1 #6: editing quoted opaque source keeps one quote level.
 #[test]
-#[ignore = "review r1 #6: needs Document::block_source in src/doc (waiting for permission)"]
 fn rich_blocks_app_src_quoted_opaque_keeps_its_quote() {
     let src = "Intro.\n\n> <div>\n> old\n> </div>\n\nEnd.\n";
     let mut h = H::new(src);

@@ -1071,12 +1071,28 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// The Markdown of node `id` without its container prefixes (quote
+    /// markers, item markers and indentation): the source a block editor
+    /// shows, and what [`Self::replace_with_source`] takes back.
+    pub fn block_source(&self, id: NodeId) -> Option<String> {
+        let node = self.node(id)?;
+        Some(self.format.block_source(node, &self.written(node)))
+    }
+
     /// Re-parses raw Markdown `source` to replace node `id` (D10 `Opaque` editing),
     /// returning nodes to the model in a single undoable transaction.
     pub fn replace_with_source(&mut self, id: NodeId, source: &str) -> Option<Change> {
         let i = self.index_of(id)?;
         if source.trim().is_empty() {
             return self.remove_single_block_node(i);
+        }
+        // The node's own source (see `block_source`) is no edit.
+        let eol = ['\r', '\n'];
+        if self
+            .block_source(id)
+            .is_some_and(|s| s.trim_end_matches(eol) == source.trim_end_matches(eol))
+        {
+            return None;
         }
         let orig = &self.nodes[i];
         let orig_id = orig.id;
