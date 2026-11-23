@@ -647,6 +647,9 @@ pub enum Message {
     RichSrcAction(iced::widget::text_editor::Action),
     RichSrcFlush(u64),
     RichSrcClose,
+    /// A click on the drawn diagram of embedded row `key` in the surface
+    /// (the reader's zoom click): edits that row's block.
+    RichSrcOpen(u64),
     RichSrcUndo(bool),
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),

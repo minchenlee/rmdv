@@ -91,6 +91,8 @@ pub struct Incremental {
     state: Option<(Parser, tree_sitter::Tree, std::sync::Arc<Query>)>,
     text: String,
     spans: Vec<HlSpan>,
+    /// Parses from scratch (a new language or the first text).
+    full_parses: u32,
 }
 
 fn point_at(text: &str, byte: usize) -> tree_sitter::Point {
@@ -107,6 +109,11 @@ fn point_at(text: &str, byte: usize) -> tree_sitter::Point {
 impl Incremental {
     /// The spans of `code` in `lang`, the same as `highlight(lang, code)`
     /// gives, up to spans that the renderer's cursor walk drops.
+    /// How many times this highlighter parsed from scratch.
+    pub fn full_parses(&self) -> u32 {
+        self.full_parses
+    }
+
     pub fn update(&mut self, lang: &str, code: &str) -> &[HlSpan] {
         let key = lang.trim().to_ascii_lowercase();
         if key != self.lang {
@@ -114,6 +121,7 @@ impl Incremental {
             self.state = None;
             self.text.clear();
             self.spans.clear();
+            self.full_parses += 1;
             self.state = entry(&key).and_then(|(language, query)| {
                 let mut parser = Parser::new();
                 parser.set_language(&language).ok()?;

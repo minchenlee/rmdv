@@ -4348,6 +4348,7 @@ impl App {
             | Message::RichSrcAction(_)
             | Message::RichSrcFlush(_)
             | Message::RichSrcClose
+            | Message::RichSrcOpen(_)
             | Message::RichSrcUndo(_)
             | Message::RichSettle(_)
             | Message::RichEnter

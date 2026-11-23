@@ -1302,7 +1302,31 @@ impl Inner {
     pub fn selection(&self) -> Option<(Pos, Pos)> {
         let a = self.anchor?;
         let c = self.caret?;
-        (a != c).then(|| (a.min(c), a.max(c)))
+        if a == c {
+            return None;
+        }
+        let (mut lo, mut hi) = (a.min(c), a.max(c));
+        // A range out of a table takes the whole table, as its edit and
+        // its copy do (review r1 #3).
+        if lo.row != hi.row {
+            if self.is_table_row(lo.row) {
+                lo.byte = 0;
+            }
+            if self.is_table_row(hi.row) {
+                hi.byte = self.len(hi.row);
+            }
+        }
+        Some((lo, hi))
+    }
+
+    fn is_table_row(&self, i: usize) -> bool {
+        matches!(
+            &self.rows[i].spec.content,
+            RowContent::Text {
+                role: TextRole::Table { .. },
+                ..
+            }
+        )
     }
 
     fn text_pos(&self, p: Pos) -> TextPos {
@@ -1630,6 +1654,17 @@ impl Inner {
             Action::RightPress { at } => {
                 follow = false;
                 let key = self.locate(at).map(|(i, _)| self.rows[i].spec.key);
+                // In a table the menu acts on the cell under the pointer:
+                // the caret goes there unless the press is in the
+                // selection (review r1 #4).
+                if let Some((p, aff)) = self.point(fs, at).filter(|(p, _)| self.is_table_row(p.row)) {
+                    let inside = self
+                        .selection()
+                        .is_some_and(|(lo, hi)| lo <= p && p <= hi);
+                    if !inside {
+                        self.set_caret_aff(p, aff, None);
+                    }
+                }
                 Some(Request::RightPress(key))
             }
             Action::OpenBlockMenu { key, .. } => {

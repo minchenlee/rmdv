@@ -47,6 +47,9 @@ fn flag_on() -> bool {
 }
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
+/// Source editor edits, across editors: a timer of an editor that closed
+/// never matches the next one.
+static SRC_GEN: AtomicU64 = AtomicU64::new(1);
 
 /// WYSIWYG state of the app.
 pub(crate) struct Rich {
@@ -76,6 +79,11 @@ pub(crate) struct Rich {
     pub(super) src: Option<SrcEditor>,
     /// Reads a PNG from the clipboard (tests swap it).
     pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
+    /// The time an image paste is named after (tests swap it).
+    pub(super) now: fn() -> doc::ImageTimestamp,
+    /// Whether an asset name is taken (tests swap it to stand for a file
+    /// that appears after the check).
+    pub(super) asset_exists: fn(&Path) -> bool,
     /// Floating selection toolbar state when open above a non-empty selection.
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
@@ -102,6 +110,18 @@ pub(super) struct SrcEditor {
     /// source renders, and when it fails.
     good: Option<Vec<(BlockId, Block)>>,
     caret: Option<TextPos>,
+    /// The document the editor belongs to (`RichDoc::epoch`).
+    epoch: u64,
+    /// A close found a draft the document would not take and kept it; the
+    /// next close gives it up (decision row 141).
+    held: bool,
+}
+
+impl SrcEditor {
+    /// The field's text with the newlines it leaves out.
+    fn source(&self) -> String {
+        format!("{}{}{}", self.pad.0, self.content.text(), self.pad.1)
+    }
 }
 
 /// Time from the last key in a source editor to the preview's redraw.
@@ -234,6 +254,8 @@ impl Default for Rich {
             lang: None,
             src: None,
             clipboard_image: clipboard_png,
+            now: local_timestamp,
+            asset_exists: |p| p.exists(),
             sel_bar: None,
             sel_bar_gen: 0,
         }
@@ -1174,11 +1196,15 @@ impl App {
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
+                // The file changed under the editor: its draft goes.
+                self.rich.src = None;
                 self.rich_dismiss_popups();
             } else {
                 fresh_rows = false;
             }
         } else {
+            // Another document: an editor of the old one goes with it.
+            self.rich.src = None;
             self.rich_dismiss_popups();
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
@@ -1317,6 +1343,12 @@ impl App {
                 Some(s) => src_editor(el, s, &pal, &self.typography),
                 None => el,
             };
+            // A click on a drawn diagram edits this row's block: equal
+            // diagrams share a hash, so the row says which one.
+            let el = el.map(move |m| match m {
+                Message::DiagramZoom(_) => Message::RichSrcOpen(key),
+                m => m,
+            });
             surface = surface.embed(key, el);
         }
         if let Some(link) = &rd.link {
@@ -1396,6 +1428,13 @@ impl App {
                 Some(Task::none())
             }
             Message::RichSrcClose => Some(self.rich_close_src()),
+            Message::RichSrcOpen(key) => {
+                let node = NodeId(*key);
+                if self.rich.src.as_ref().is_some_and(|s| s.node == node) {
+                    return Some(Task::none());
+                }
+                Some(self.rich_open_src(node))
+            }
             // An image file dropped on the surface goes into the document
             // (decision rows 115, 129); other files open as before.
             Message::FileDropped(path)
@@ -2080,6 +2119,11 @@ impl App {
             }
             if open.is_some() {
                 let close = self.rich_close_src();
+                if self.rich.src.is_some() {
+                    // A draft the document would not take: this press
+                    // shows why; the next one gives the draft up.
+                    return close;
+                }
                 return Task::batch([close, self.rich_action(action)]);
             }
         }
@@ -2498,19 +2542,17 @@ impl App {
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
-        let Some((dest, url)) =
-            crate::doc::pasted_image_asset(&rd.path, local_timestamp(), |p| p.exists())
-        else {
-            return self.show_toast("Save the document before you paste an image.".into());
-        };
-        let written = dest
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&dest, &png));
-        if let Err(e) = written {
-            return self.show_toast(format!("Could not save the image: {e}"));
+        let (path, now, exists) = (rd.path.clone(), (self.rich.now)(), self.rich.asset_exists);
+        let saved = save_new_asset(
+            |taken| crate::doc::pasted_image_asset(&path, now, taken),
+            exists,
+            |f| std::io::Write::write_all(f, &png),
+        );
+        match saved {
+            Ok(Some((_, url))) => self.rich_insert_image(&url),
+            Ok(None) => self.show_toast("Save the document before you paste an image.".into()),
+            Err(e) => self.show_toast(format!("Could not save the image: {e}")),
         }
-        self.rich_insert_image(&url)
     }
 
     /// An image file dropped on the surface: linked where it is when it
@@ -2521,19 +2563,27 @@ impl App {
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
-        let Some(dropped) = crate::doc::dropped_image_asset(&rd.path, path, |p| p.exists()) else {
+        let Some(dropped) = crate::doc::dropped_image_asset(&rd.path, path, self.rich.asset_exists)
+        else {
             return self.show_toast("Save the document before you add an image.".into());
         };
-        if let Some(dest) = &dropped.copy_to {
-            let copied = dest
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::copy(path, dest).map(|_| ()));
-            if let Err(e) = copied {
-                return self.show_toast(format!("Could not copy the image: {e}"));
-            }
+        if dropped.copy_to.is_none() {
+            return self.rich_insert_image(&dropped.url);
         }
-        self.rich_insert_image(&dropped.url)
+        let (doc_path, exists) = (rd.path.clone(), self.rich.asset_exists);
+        let saved = save_new_asset(
+            |taken| {
+                crate::doc::dropped_image_asset(&doc_path, path, taken)
+                    .and_then(|d| Some((d.copy_to?, d.url)))
+            },
+            exists,
+            |f| std::io::copy(&mut std::fs::File::open(path)?, f).map(|_| ()),
+        );
+        match saved {
+            Ok(Some((_, url))) => self.rich_insert_image(&url),
+            Ok(None) => self.show_toast("Save the document before you add an image.".into()),
+            Err(e) => self.show_toast(format!("Could not copy the image: {e}")),
+        }
     }
 
     /// Inserts `![](url)` as its own paragraph after the caret's block (or
@@ -2577,9 +2627,13 @@ impl App {
     /// or an opaque one).
     pub(super) fn rich_open_src(&mut self, node: NodeId) -> Task<Message> {
         let close = self.rich_close_src();
+        if self.rich.src.is_some() {
+            return close;
+        }
         let Some(rd) = self.rich.doc.as_ref() else {
             return close;
         };
+        let epoch = rd.epoch;
         let Some(n) = rd.doc.node(node) else {
             return close;
         };
@@ -2602,6 +2656,8 @@ impl App {
             error: None,
             good,
             caret,
+            epoch,
+            held: false,
         });
         Task::batch([
             close,
@@ -2615,10 +2671,13 @@ impl App {
         };
         let edit = action.is_edit();
         src.content.perform(action);
+        if edit {
+            src.held = false;
+        }
         if !edit || src.opaque {
             return Task::none();
         }
-        src.gen += 1;
+        src.gen = SRC_GEN.fetch_add(1, Ordering::Relaxed);
         let g = src.gen;
         Task::perform(
             async { tokio::time::sleep(SRC_PREVIEW_DELAY).await },
@@ -2630,10 +2689,16 @@ impl App {
     /// transaction. Math the parser would not read back stays in the
     /// field only (decision row 122).
     fn rich_src_apply(&mut self) -> Task<Message> {
+        let epoch = self.rich.doc.as_ref().map(|rd| rd.epoch);
         let Some(src) = self.rich.src.as_mut() else {
             return Task::none();
         };
-        let text = format!("{}{}{}", src.pad.0, src.content.text(), src.pad.1);
+        if epoch != Some(src.epoch) {
+            // Another document: the draft is not this one's.
+            self.rich.src = None;
+            return Task::none();
+        }
+        let text = src.source();
         if text == src.applied {
             return Task::none();
         }
@@ -2710,20 +2775,50 @@ impl App {
         }
     }
 
-    /// Commits the source editor and closes it.
+    /// Commits the source editor and closes it. A draft the document would
+    /// not take stays open once, with the hint; the next close gives it up
+    /// (decision row 141).
     pub(super) fn rich_close_src(&mut self) -> Task<Message> {
-        if self.rich.src.is_none() {
+        let Some(caret) = self.rich.src.as_ref().map(|s| s.caret) else {
             return Task::none();
-        }
+        };
         let task = self.rich_src_apply();
-        if let Some(src) = self.rich.src.take() {
-            if let (Some(rd), Some(c)) = (self.rich.doc.as_ref(), src.caret) {
-                if rd.doc.node(NodeId(c.key)).is_some() {
-                    rd.view.set_caret(Some(c));
-                }
+        if let Some(src) = self.rich.src.as_mut() {
+            if src.source() != src.applied && !src.held {
+                src.held = true;
+                return task;
+            }
+        }
+        self.rich.src = None;
+        if let (Some(rd), Some(c)) = (self.rich.doc.as_ref(), caret) {
+            if rd.doc.node(NodeId(c.key)).is_some() {
+                rd.view.set_caret(Some(c));
             }
         }
         task
+    }
+
+    /// Closes the source editor without writing when its block is gone,
+    /// belongs to another document or is no longer a block it edits (an
+    /// undo took it away).
+    fn rich_src_check(&mut self) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let ok = self
+            .rich
+            .doc
+            .as_ref()
+            .filter(|rd| rd.epoch == src.epoch)
+            .and_then(|rd| rd.doc.node(src.node))
+            .is_some_and(|n| match n.kind() {
+                Kind::Diagram { .. } => !src.opaque,
+                Kind::Opaque => src.opaque,
+                _ => false,
+            });
+        if !ok {
+            self.rich.src = None;
+        }
     }
 
     /// ⌘Z or ⇧⌘Z in the source editor: the document's undo, and the field
@@ -2740,8 +2835,10 @@ impl App {
         let task = self.rich_apply_change(change);
         let prime = self.prime_diagram_cache();
         let source = self.rich.src.as_ref().and_then(|s| {
-            match self.rich.doc.as_ref()?.doc.node(s.node)?.kind() {
+            let n = self.rich.doc.as_ref()?.doc.node(s.node)?;
+            match n.kind() {
                 Kind::Diagram { source, .. } => Some(source.clone()),
+                Kind::Opaque => Some(n.raw().trim_end().to_string()),
                 _ => None,
             }
         });
@@ -2761,6 +2858,12 @@ impl App {
     pub(super) fn rich_src_state(&self) -> Option<(u64, String, Option<String>, u64)> {
         let s = self.rich.src.as_ref()?;
         Some((s.node.get(), s.content.text(), s.error.clone(), s.gen))
+    }
+
+    /// Test access: the Markdown of the last copied or cut fragment.
+    #[cfg(test)]
+    pub(super) fn rich_copied_markdown(&self) -> Option<String> {
+        self.rich.copied_fragment.as_ref().map(|f| f.to_markdown())
     }
 
     /// Test access: the hash of the diagram the source editor's preview
@@ -2926,7 +3029,11 @@ impl App {
                 let Some(rd) = self.rich.doc.as_mut() else {
                     return Task::none();
                 };
-                rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                // In a table cell the cell selection stays: the document
+                // links in the cell (review r1 #10).
+                if rd.doc.table_selection().is_none() {
+                    rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                }
                 let Some(change) = rd.doc.insert_link(&url, &url) else {
                     rd.show_selection();
                     return Task::none();
@@ -3056,13 +3163,16 @@ impl App {
                     anchor: pos(*start),
                     head: pos(*end),
                 }));
-                if is_opaque {
-                    rd.doc
-                        .paste(s, copied)
-                        .or_else(|| range_with_embeds(rd, *start, *end, &edit))
-                } else {
-                    rd.doc.paste(s, copied)
-                }
+                let span = node_span(&rd.doc, *start, *end);
+                one_entry(rd, span, |rd| {
+                    if is_opaque {
+                        rd.doc
+                            .paste(s, copied)
+                            .or_else(|| range_with_embeds(rd, *start, *end, &edit))
+                    } else {
+                        rd.doc.paste(s, copied)
+                    }
+                })
             }
             (Edit::Paste(s), Target::Block(key)) => {
                 sync_target(&mut rd.doc, &target);
@@ -3073,14 +3183,15 @@ impl App {
             (_, Target::Block(key)) => block_edit(rd, *key, &edit),
             (_, Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
+                let span = node_span(&rd.doc, *start, *end);
                 if opaque(start) || opaque(end) {
-                    range_with_embeds(rd, *start, *end, &edit)
+                    one_entry(rd, span, |rd| range_with_embeds(rd, *start, *end, &edit))
                 } else {
                     rd.doc.set_selection(Some(Selection {
                         anchor: pos(*start),
                         head: pos(*end),
                     }));
-                    text_edit(rd, &edit, None)
+                    one_entry(rd, span, |rd| text_edit(rd, &edit, None))
                 }
             }
             (_, Target::Caret(p)) => {
@@ -3200,6 +3311,7 @@ impl App {
         let generation = rd.generation;
         self.dirty = true;
         self.bump_file_refresh_generation();
+        self.rich_src_check();
         Task::perform(async { tokio::time::sleep(SETTLE).await }, move |_| {
             Message::RichSettle(generation)
         })
@@ -4147,6 +4259,20 @@ fn range_with_embeds(
     let mut keep: Vec<doc::Node> = Vec::new();
     let mut caret: Option<Pos> = None;
     let head = &nodes[ia];
+    // The code before the start of the range stays (review r1 #3).
+    if let Kind::Code { lang, text } = head.kind() {
+        let at = floor_char(text, start.byte);
+        if at > 0 {
+            let mut n = head.clone();
+            n.kind = Kind::Code {
+                lang: lang.clone(),
+                text: text[..at].to_string(),
+            };
+            n.dirty = true;
+            caret = Some(Pos { node: n.id, byte: at });
+            keep.push(n);
+        }
+    }
     if let Some(rich) = head.rich() {
         let mut rich = rich.clone();
         let at = start.byte.min(rich.len());
@@ -4165,6 +4291,20 @@ fn range_with_embeds(
     }
     let tail = &nodes[ib];
     if ib != ia {
+        // The code after the end of the range stays.
+        if let Kind::Code { lang, text } = tail.kind() {
+            let at = floor_char(text, end.byte);
+            if at < text.len() {
+                let mut n = tail.clone();
+                n.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: text[at..].to_string(),
+                };
+                n.dirty = true;
+                caret = caret.or(Some(Pos { node: n.id, byte: 0 }));
+                keep.push(n);
+            }
+        }
         if let Some(rich) = tail.rich() {
             let mut rich = rich.clone();
             let at = end.byte.min(rich.len());
@@ -4188,10 +4328,13 @@ fn range_with_embeds(
         .filter(|n| !n.gap().trim().is_empty())
         .map(|n| n.gap().to_string())
         .collect();
+    // The range's last node gone: the node kept before it takes the gap
+    // after the range, not its own blank line to the removed node.
+    let tail_kept = keep.last().is_some_and(|n| n.id == nodes[ib].id);
     if let Some(last) = keep.last_mut() {
         if !kept_gap.is_empty() && last.gap.trim().is_empty() {
             last.gap = kept_gap;
-        } else if last.gap.is_empty() {
+        } else if last.gap.is_empty() || (!tail_kept && last.gap.trim().is_empty()) {
             last.gap = nodes[ib].gap().to_string();
         }
     }
@@ -4224,6 +4367,160 @@ fn range_with_embeds(
         }
         None => Some(c),
     }
+}
+
+/// The nodes from the node of `a` to the node of `b`, either order.
+fn node_span(doc: &Document, a: TextPos, b: TextPos) -> Option<std::ops::Range<usize>> {
+    let ia = doc.index_of(NodeId(a.key))?;
+    let ib = doc.index_of(NodeId(b.key))?;
+    Some(ia.min(ib)..ia.max(ib) + 1)
+}
+
+/// Runs `f`, an edit of the nodes in `span`, and keeps what it did as one
+/// history entry (review r1 #8): when it recorded more than one (delete
+/// the range, then insert), the result is taken, they are undone, and
+/// `span` is replaced by the result in one transaction.
+fn one_entry(
+    rd: &mut RichDoc,
+    span: Option<std::ops::Range<usize>>,
+    f: impl FnOnce(&mut RichDoc) -> Option<Change>,
+) -> Option<Change> {
+    let (len0, hist0, before) = (
+        rd.doc.nodes().len(),
+        rd.doc.history().len(),
+        rd.doc.selection(),
+    );
+    let change = f(rd)?;
+    let Some(span) = span.filter(|_| rd.doc.history().len() > hist0 + 1) else {
+        return Some(change);
+    };
+    let len1 = rd.doc.nodes().len();
+    let Some(end1) = (len1 + span.end)
+        .checked_sub(len0)
+        .filter(|&e| e > span.start && e <= len1)
+    else {
+        return Some(change);
+    };
+    let result: Vec<doc::Node> = rd.doc.nodes()[span.start..end1].to_vec();
+    let after = rd.doc.selection();
+    while rd.doc.history().len() > hist0 {
+        if rd.doc.undo().is_none() {
+            break;
+        }
+    }
+    rd.doc.set_selection(before);
+    Some(rd.doc.replace(span, result, after, EditKind::Delete))
+}
+
+/// Saves a new file in the document's `assets` folder (review r1 #2):
+/// `pick` names it, with a test for names already taken; the file is
+/// created exclusively, so a name taken after the check moves to the next
+/// one, and `fill` writes it. `Ok(None)`: `pick` found no name.
+fn save_new_asset(
+    mut pick: impl FnMut(&mut dyn FnMut(&Path) -> bool) -> Option<(PathBuf, String)>,
+    exists: fn(&Path) -> bool,
+    mut fill: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<Option<(PathBuf, String)>> {
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for _ in 0..100 {
+        let Some((dest, url)) = pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p))
+        else {
+            return Ok(None);
+        };
+        match create_asset(&dest) {
+            Ok(mut f) => {
+                if let Err(e) = fill(&mut f) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&dest);
+                    return Err(e);
+                }
+                return Ok(Some((dest, url)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken.push(dest),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Creates `<doc folder>/assets/<name>` for writing, made from the
+/// document's folder: `assets` is made when missing and is not followed
+/// when it is a symlink, and the file must not exist.
+#[cfg(unix)]
+fn create_asset(dest: &Path) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let dir = dest.parent().ok_or_else(bad)?;
+    let (doc_dir, sub, name) = (
+        dir.parent().ok_or_else(bad)?,
+        dir.file_name().ok_or_else(bad)?,
+        dest.file_name().ok_or_else(bad)?,
+    );
+    let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
+    let (doc_c, sub_c, name_c) = (c(doc_dir.as_os_str())?, c(sub)?, c(name)?);
+    let open = |fd: libc::c_int| {
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            // SAFETY: a new descriptor this function owns.
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    };
+    // SAFETY: valid C strings and descriptors; each result is checked.
+    let doc_fd = open(unsafe {
+        libc::open(doc_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+    })?;
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::mkdirat(doc_fd.as_raw_fd(), sub_c.as_ptr(), 0o755) } < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+    }
+    let dir_fd = open(unsafe {
+        libc::openat(
+            doc_fd.as_raw_fd(),
+            sub_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    })?;
+    let fd = open(unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            name_c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o644 as libc::c_uint,
+        )
+    })?;
+    Ok(std::fs::File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn create_asset(dest: &Path) -> std::io::Result<std::fs::File> {
+    let dir = dest
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    if std::fs::symlink_metadata(dir).is_err() {
+        std::fs::create_dir(dir)?;
+    }
+    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+}
+
+/// `byte` moved back to a char boundary of `s`.
+fn floor_char(s: &str, byte: usize) -> usize {
+    let mut b = byte.min(s.len());
+    while !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
 }
 
 fn collect_defs(doc: &Document) -> Vec<&str> {
@@ -4310,8 +4607,10 @@ fn derive_block(
             let body = code.strip_suffix('\n').unwrap_or(code);
             let node = codes.next_if(|(_, t)| *t == body);
             match (lang.as_deref(), node) {
+                // The row's language token, so the row and this block
+                // share one highlighter (review r1 #9).
                 (Some(l), Some((id, t))) => {
-                    *spans = store.entry(id).or_default().update(l, t).to_vec()
+                    *spans = store.entry(id).or_default().update(code_lang(l), t).to_vec()
                 }
                 (Some(l), None) if spans.is_empty() => *spans = hl.highlight(l, code),
                 _ => {}
