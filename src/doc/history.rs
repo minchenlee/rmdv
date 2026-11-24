@@ -159,19 +159,33 @@ impl History {
         .then(|| steps.pop())
         .flatten();
         // Undo the steps on the region, newest first.
-        let undo_on = |region: &mut Vec<Node>, undo: &Transaction| {
-            let r = undo.range.start - lo..undo.range.end - lo;
-            debug_assert!(r.end <= region.len(), "a step outside the region");
-            region.splice(r, undo.nodes.iter().cloned());
+        // A step outside the region (the nodes changed beside the steps)
+        // makes no composite: the steps stay their own entries.
+        let undo_on = |region: &mut Vec<Node>, undo: &Transaction| -> bool {
+            let ok = undo.range.start >= lo && undo.range.end - lo <= region.len();
+            if ok {
+                let r = undo.range.start - lo..undo.range.end - lo;
+                region.splice(r, undo.nodes.iter().cloned());
+            }
+            ok
         };
+        let mut ok = true;
         if let Some((_, undo, _)) = &rule {
-            undo_on(&mut region, undo);
+            ok &= undo_on(&mut region, undo);
         }
         let before_rule = region.clone();
         for (_, undo, _) in steps.iter().rev() {
-            undo_on(&mut region, undo);
+            ok = ok && undo_on(&mut region, undo);
         }
-        debug_assert_eq!(region.len() as isize, (hi - lo) as isize - delta);
+        ok &= region.len() as isize == (hi - lo) as isize - delta;
+        if !ok {
+            self.undone.clear();
+            for (redo, undo, at) in steps.into_iter().chain(rule) {
+                self.push(redo, undo, at, true);
+            }
+            self.trim();
+            return None;
+        }
         let removed = region
             .iter()
             .map(|n| n.id)

@@ -1217,12 +1217,20 @@ impl App {
     /// edits, so leaving it (Full Mindmap, vault search, a picker) is never a
     /// dead end. Any other file stays blocked until the edits are saved.
     fn block_file_open_if_dirty(&mut self, target: &Path) -> Option<Task<Message>> {
-        if let Some(held) = self.rich_resolve_src() {
-            return Some(held);
-        }
+        // A committed draft makes the document dirty, so the commit's task
+        // goes with the answer below; with no change it has nothing to do.
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return Some(held),
+            Ok(commit) => commit,
+        };
         if !self.dirty {
             return None;
         }
+        let blocked = self.block_dirty_file_open(target);
+        Some(Task::batch([commit, blocked]))
+    }
+
+    fn block_dirty_file_open(&mut self, target: &Path) -> Task<Message> {
         let same_file = self.file.as_ref().is_some_and(|current| {
             current == target
                 || canonicalize_existing_path(current.clone())
@@ -1233,9 +1241,9 @@ impl App {
             self.picker = None;
             self.vault_open = false;
             if self.full_mindmap.is_some() {
-                return Some(self.exit_full_mindmap(false));
+                return self.exit_full_mindmap(false);
             }
-            return Some(Task::none());
+            return Task::none();
         }
         let name = self
             .file
@@ -1243,9 +1251,9 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Some(self.show_unsaved_edits_toast(format!(
+        self.show_unsaved_edits_toast(format!(
             "unsaved edits in {name} \u{2014} press \u{2318}S to save before opening another file"
-        )))
+        ))
     }
 
     fn cancel_refresh_tracking(&mut self) {

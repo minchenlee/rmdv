@@ -428,15 +428,28 @@ impl Document {
         self.history.end_group(&self.nodes)
     }
 
+    /// `f` as one undo entry: `begin_one_entry`, `f`, `end_one_entry`
+    /// (review r3 #8). Returns `f`'s result and what the entry changed.
+    pub fn with_one_entry<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> (R, Option<Change>) {
+        self.begin_one_entry();
+        let out = f(self);
+        (out, self.end_one_entry())
+    }
+
+    /// `None` while one entry is open, in every build (review r3 #8).
     pub fn undo(&mut self) -> Option<Change> {
-        debug_assert!(!self.history.in_group(), "undo inside one entry");
+        if self.history.in_group() {
+            return None;
+        }
         let tx = self.history.pop_undo()?;
         self.pending = None;
         Some(self.splice(&tx).1)
     }
 
     pub fn redo(&mut self) -> Option<Change> {
-        debug_assert!(!self.history.in_group(), "redo inside one entry");
+        if self.history.in_group() {
+            return None;
+        }
         let tx = self.history.pop_redo()?;
         self.pending = None;
         Some(self.splice(&tx).1)

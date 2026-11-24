@@ -2800,20 +2800,42 @@ impl App {
     /// closes): the source editor's draft goes into the document, so the
     /// unsaved-edits guards see it (review r2 #1). `Some`: a draft the
     /// document would not take stays open, and the caller stops.
-    pub(super) fn rich_resolve_src(&mut self) -> Option<Task<Message>> {
-        self.rich.src.as_ref()?;
-        let commit = self.rich_close_src();
-        self.rich.src.is_some().then_some(commit)
+    ///
+    /// `Ok`: no draft is left; the caller goes on and batches the task
+    /// (the commit's render and settle tasks, review r3 new 1). `Err`: the
+    /// draft stays, and the caller stops with the task. `by_user`: the
+    /// user's own action; a second one gives a rejected draft up. Anything
+    /// else (a watcher event, a read that lands) never does (review r3
+    /// new 2).
+    pub(super) fn rich_resolve_src(
+        &mut self,
+        by_user: bool,
+    ) -> Result<Task<Message>, Task<Message>> {
+        if self.rich.src.is_none() {
+            return Ok(Task::none());
+        }
+        let commit = self.rich_close_src_by(by_user);
+        if self.rich.src.is_some() {
+            Err(commit)
+        } else {
+            Ok(commit)
+        }
     }
 
     pub(super) fn rich_close_src(&mut self) -> Task<Message> {
+        self.rich_close_src_by(true)
+    }
+
+    fn rich_close_src_by(&mut self, by_user: bool) -> Task<Message> {
         let Some(caret) = self.rich.src.as_ref().map(|s| s.caret) else {
             return Task::none();
         };
         let task = self.rich_src_apply();
         if let Some(src) = self.rich.src.as_mut() {
-            if src.source() != src.applied && !src.held {
-                src.held = true;
+            if src.source() != src.applied && (!src.held || !by_user) {
+                if by_user {
+                    src.held = true;
+                }
                 return task;
             }
         }
@@ -4296,11 +4318,14 @@ fn range_with_embeds(
         let at = floor_char(text, start.byte);
         if at > 0 {
             let mut n = head.clone();
-            n.kind = Kind::Code {
-                lang: lang.clone(),
-                text: text[..at].to_string(),
-            };
-            n.dirty = true;
+            // All of it kept: as it is written (review r3 #3).
+            if at < text.len() {
+                n.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: text[..at].to_string(),
+                };
+                n.dirty = true;
+            }
             caret = Some(Pos {
                 node: n.id,
                 byte: at,
@@ -4331,11 +4356,15 @@ fn range_with_embeds(
             let at = floor_char(text, end.byte);
             if at < text.len() {
                 let mut n = tail.clone();
-                n.kind = Kind::Code {
-                    lang: lang.clone(),
-                    text: text[at..].to_string(),
-                };
-                n.dirty = true;
+                // None of it selected: kept as it is written (review r3
+                // #3), its fences too.
+                if at > 0 {
+                    n.kind = Kind::Code {
+                        lang: lang.clone(),
+                        text: text[at..].to_string(),
+                    };
+                    n.dirty = true;
+                }
                 caret = caret.or(Some(Pos {
                     node: n.id,
                     byte: 0,
@@ -4437,67 +4466,127 @@ fn one_entry(rd: &mut RichDoc, f: impl FnOnce(&mut RichDoc) -> Option<Change>) -
     rd.doc.end_one_entry().or(change)
 }
 
-/// Saves a new file in the document's `assets` folder (review r1/r2 #2):
-/// `pick` names it, with a test for names already taken; the file is
-/// created exclusively, so a name taken after the check moves to the next
-/// one, and `fill` writes it. A failed write removes the file it made,
-/// and only that file. `Ok(None)`: `pick` found no name.
+/// Saves a new file in the document's `assets` folder (review r1/r2/r3
+/// #2): `pick` names it, with a test for names already taken, and `fill`
+/// writes it. `Ok(None)`: `pick` found no name.
+///
+/// Unix: the bytes go to a file of the app's own under a random temporary
+/// name in `assets`, made exclusively; the file then takes the picked name
+/// without overwriting (macOS `renameatx_np(RENAME_EXCL)`, else `linkat`).
+/// A name taken meanwhile moves to the next one; a failed write removes
+/// only the temporary file. Off Unix: the picked name is made exclusively
+/// and written in place (known limit, decisions.md).
 pub(super) fn save_new_asset(
     mut pick: impl FnMut(&mut dyn FnMut(&Path) -> bool) -> Option<(PathBuf, String)>,
     exists: fn(&Path) -> bool,
     mut fill: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<Option<(PathBuf, String)>> {
     let mut taken: Vec<PathBuf> = Vec::new();
-    for _ in 0..100 {
-        let Some((dest, url)) = pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p))
-        else {
+    #[cfg(unix)]
+    {
+        let Some(mut cur) = pick(&mut |p: &Path| exists(p)) else {
             return Ok(None);
         };
-        match NewAsset::create(&dest) {
-            Ok(mut asset) => {
-                if let Err(e) = fill(&mut asset.file) {
-                    asset.remove();
+        let folder = cur.0.parent().map(Path::to_path_buf);
+        let mut tmp = TempAsset::create(&cur.0)?;
+        if let Err(e) = fill(&mut tmp.file) {
+            tmp.remove();
+            return Err(e);
+        }
+        for _ in 0..100 {
+            let name = match cur.0.file_name() {
+                Some(n) if cur.0.parent().map(Path::to_path_buf) == folder => n.to_owned(),
+                _ => {
+                    tmp.remove();
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                }
+            };
+            match tmp.publish(&name) {
+                Ok(()) => return Ok(Some(cur)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    taken.push(cur.0.clone());
+                    match pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p)) {
+                        Some(next) => cur = next,
+                        None => {
+                            tmp.remove();
+                            return Ok(None);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tmp.remove();
                     return Err(e);
                 }
-                return Ok(Some((dest, url)));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken.push(dest),
-            Err(e) => return Err(e),
         }
+        tmp.remove();
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
-    Err(std::io::ErrorKind::AlreadyExists.into())
+    #[cfg(not(unix))]
+    {
+        for _ in 0..100 {
+            let Some((dest, url)) = pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p))
+            else {
+                return Ok(None);
+            };
+            match NewAsset::create(&dest) {
+                Ok(mut asset) => {
+                    if let Err(e) = fill(&mut asset.file) {
+                        asset.remove();
+                        return Err(e);
+                    }
+                    return Ok(Some((dest, url)));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken.push(dest),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
 }
 
-/// A file just made in a document's `assets` folder.
-struct NewAsset {
+/// A temporary file of the app's own in a document's `assets` folder.
+#[cfg(unix)]
+struct TempAsset {
     file: std::fs::File,
     /// The `assets` folder it was made in, and its name there.
-    #[cfg(unix)]
     dir: std::os::fd::OwnedFd,
-    #[cfg(unix)]
     name: std::ffi::CString,
-    #[cfg(not(unix))]
-    path: PathBuf,
+    /// It has taken its final name: nothing to remove.
+    published: bool,
 }
 
-impl NewAsset {
-    /// Creates `<doc folder>/assets/<name>` for writing, made from the
-    /// document's folder: `assets` is made when missing and is not followed
-    /// when it is a symlink, and the file must not exist.
-    #[cfg(unix)]
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn renameatx_np(
+        fromfd: libc::c_int,
+        from: *const libc::c_char,
+        tofd: libc::c_int,
+        to: *const libc::c_char,
+        flags: libc::c_uint,
+    ) -> libc::c_int;
+}
+/// `<stdio.h>`: fail when the destination exists.
+#[cfg(target_os = "macos")]
+const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+
+#[cfg(unix)]
+impl TempAsset {
+    /// Opens `<doc folder>/assets` (made when missing, not followed when
+    /// it is a symlink) and creates a new file there under a random
+    /// temporary name.
     fn create(dest: &Path) -> std::io::Result<Self> {
         use std::ffi::CString;
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::ffi::OsStrExt;
         let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
         let dir = dest.parent().ok_or_else(bad)?;
-        let (doc_dir, sub, name) = (
+        let (doc_dir, sub) = (
             dir.parent().ok_or_else(bad)?,
             dir.file_name().ok_or_else(bad)?,
-            dest.file_name().ok_or_else(bad)?,
         );
         let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
-        let (doc_c, sub_c, name_c) = (c(doc_dir.as_os_str())?, c(sub)?, c(name)?);
+        let (doc_c, sub_c) = (c(doc_dir.as_os_str())?, c(sub)?);
         let open = |fd: libc::c_int| {
             if fd < 0 {
                 Err(std::io::Error::last_os_error())
@@ -4527,46 +4616,101 @@ impl NewAsset {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         })?;
-        let fd = open(unsafe {
-            libc::openat(
-                dir_fd.as_raw_fd(),
-                name_c.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o644 as libc::c_uint,
-            )
-        })?;
-        Ok(NewAsset {
-            file: std::fs::File::from(fd),
-            dir: dir_fd,
-            name: name_c,
-        })
+        for attempt in 0u32..100 {
+            let name = c(std::ffi::OsStr::new(&temp_name(attempt)))?;
+            let fd = unsafe {
+                libc::openat(
+                    dir_fd.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o644 as libc::c_uint,
+                )
+            };
+            match open(fd) {
+                Ok(fd) => {
+                    return Ok(TempAsset {
+                        file: std::fs::File::from(fd),
+                        dir: dir_fd,
+                        name,
+                        published: false,
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
 
-    /// Removes the file from the folder it was made in, when the entry
-    /// there is still this file (same device and inode).
-    #[cfg(unix)]
+    /// Gives the file the name `to` in the same folder, never over an
+    /// existing entry (`AlreadyExists` then).
+    fn publish(&mut self, to: &std::ffi::OsStr) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let to = std::ffi::CString::new(to.as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let dir = self.dir.as_raw_fd();
+        // SAFETY: valid descriptor and C strings; the result is checked.
+        #[cfg(target_os = "macos")]
+        let r = unsafe { renameatx_np(dir, self.name.as_ptr(), dir, to.as_ptr(), RENAME_EXCL) };
+        // SAFETY: as above. The link fails when `to` exists; the
+        // temporary name is removed after it.
+        #[cfg(not(target_os = "macos"))]
+        let r = unsafe {
+            let r = libc::linkat(dir, self.name.as_ptr(), dir, to.as_ptr(), 0);
+            if r == 0 {
+                libc::unlinkat(dir, self.name.as_ptr(), 0);
+            }
+            r
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.published = true;
+        Ok(())
+    }
+
+    /// Removes the temporary file by its name in the folder it was made in.
+    /// Known limit (decisions.md): another program could put a file under
+    /// that random name between the failure and the removal.
     fn remove(self) {
         use std::os::fd::AsRawFd;
-        // SAFETY: zeroed `stat` buffers filled by the calls; valid
-        // descriptors and C string.
+        if self.published {
+            return;
+        }
+        // SAFETY: valid descriptor and C string.
         unsafe {
-            let mut ours: libc::stat = std::mem::zeroed();
-            let mut there: libc::stat = std::mem::zeroed();
-            if libc::fstat(self.file.as_raw_fd(), &mut ours) != 0
-                || libc::fstatat(
-                    self.dir.as_raw_fd(),
-                    self.name.as_ptr(),
-                    &mut there,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                ) != 0
-                || (ours.st_dev, ours.st_ino) != (there.st_dev, there.st_ino)
-            {
-                return;
-            }
             libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
         }
     }
+}
 
+/// A temporary file name that no other writer is likely to use.
+#[cfg(unix)]
+fn temp_name(attempt: u32) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or_default();
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!(".rmdv-{}-{nanos:x}-{n}-{attempt}.tmp", std::process::id())
+}
+
+/// Off Unix: a file just made in a document's `assets` folder.
+#[cfg(not(unix))]
+struct NewAsset {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl NewAsset {
     /// Off Unix: the folder is checked by path, then the file is created
     /// exclusively (`create_new`). Known limit (decisions.md): the folder
     /// can be replaced between the check and the create.

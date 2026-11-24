@@ -1197,7 +1197,11 @@ fn rich_blocks_edit_block_source_strips_container_prefixes() {
 #[test]
 fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
     for (src, source, want) in [
-        ("> <div>\n> old\n> </div>\n", "<div>\nnew\n</div>", "> <div>\n> new\n> </div>\n"),
+        (
+            "> <div>\n> old\n> </div>\n",
+            "<div>\nnew\n</div>",
+            "> <div>\n> new\n> </div>\n",
+        ),
         ("> a\nlazy\n", "a\nb", "> a\n> b\n"),
         ("- foo\n  bar\n", "foo\nbaz", "- foo\n  baz\n"),
         ("> - a\n>   b\n", "a\nc", "> - a\n>   c\n"),
@@ -1219,7 +1223,6 @@ fn rich_blocks_edit_block_source_unchanged_is_no_edit() {
     assert!(d.replace_with_source(id, "<div>\nold\n</div>\n").is_none());
     assert_eq!(d.history().len(), len);
 }
-
 
 /// Review r2 #3 (lead decision B): a range out of or into a code block
 /// copies the code from the endpoint on, the edges the delete keeps; a CJK
@@ -1258,7 +1261,10 @@ fn rich_blocks_edit_copy_slices_code_at_the_endpoints() {
 #[test]
 fn rich_blocks_edit_one_entry_without_edits_adds_nothing() {
     let mut d = doc("a\n");
-    d.set_selection(Some(Selection::caret(Pos { node: d.nodes()[0].id(), byte: 1 })));
+    d.set_selection(Some(Selection::caret(Pos {
+        node: d.nodes()[0].id(),
+        byte: 1,
+    })));
     d.insert_text("b");
     assert!(d.undo().is_some());
     let len = d.history().len();
@@ -1380,7 +1386,6 @@ fn rich_blocks_edit_one_entry_nests() {
     assert_eq!(d.markdown(), src);
 }
 
-
 /// Review r3 #6: a tab after `>` gives one column to the quote; the rest
 /// stays with the text, as the parser counts it. An edit of the block
 /// source keeps the HTML an HTML block (not indented code).
@@ -1404,10 +1409,12 @@ fn rich_blocks_edit_block_source_tab_after_quote_marker() {
             again.nodes()[0].code().is_none() && again.nodes()[0].rich().is_none(),
             "{md:?} is still an HTML block"
         );
-        assert_eq!(again.block_source(again.nodes()[0].id()), Some(edited.clone()));
+        assert_eq!(
+            again.block_source(again.nodes()[0].id()),
+            Some(edited.clone())
+        );
     }
 }
-
 
 /// Review r3 #8: while one entry is open, undo and redo are refused in
 /// every build (not only a debug assertion); the entry then ends as one
@@ -1455,4 +1462,27 @@ fn rich_blocks_edit_copy_leaves_out_an_unselected_code_endpoint() {
         );
         assert!(!f.to_markdown().contains("```"), "{:?}", f.to_markdown());
     }
+}
+
+/// Review r3 #8: the scoped form makes one entry of what its closure did.
+#[test]
+fn rich_blocks_edit_with_one_entry_is_one_step() {
+    let src = "a\n\nb\n";
+    let mut d = doc(src);
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    let len = d.history().len();
+    let (n, change) = d.with_one_entry(|d| {
+        d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+        d.insert_text("1");
+        d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+        d.insert_text("2");
+        assert!(d.undo().is_none(), "no undo inside");
+        7
+    });
+    assert_eq!(n, 7);
+    assert!(change.is_some());
+    assert_eq!(d.markdown(), "a1\n\nb2\n");
+    assert_eq!(d.history().len(), len + 1);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), src);
 }

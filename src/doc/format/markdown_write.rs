@@ -1258,7 +1258,7 @@ pub(super) fn strip_prefixed_lines(node: &Node, text: &str) -> String {
                 return body.to_string();
             }
             if levels_ok {
-                return strip_old_prefixes(body, &node.syntax.levels, idx == 0).into_owned();
+                return strip_prefixes_by_column(body, &node.syntax.levels, idx == 0);
             }
             let pref = if idx == 0 { &first } else { &cont };
             body.strip_prefix(pref.as_str())
@@ -1268,6 +1268,81 @@ pub(super) fn strip_prefixed_lines(node: &Node, text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `strip_old_prefixes` with the parser's column rules (review r3 #6): a
+/// tab after `>` gives one column to the marker, and the columns left of
+/// it stay as spaces; item indentation is counted from the column the
+/// prefixes before it end at.
+fn strip_prefixes_by_column(body: &str, old: &[Prefix], first_line: bool) -> String {
+    let mut cur = body.to_string();
+    let mut col = 0usize;
+    for p in old {
+        if p.first.is_empty() && p.cont.is_empty() {
+            continue;
+        }
+        let expected = if first_line { &p.first } else { &p.cont };
+        if p.cont.trim() == ">" {
+            let sp = cur.len() - cur.trim_start_matches(' ').len();
+            if sp > 3 || !cur[sp..].starts_with('>') {
+                break;
+            }
+            col += sp + 1;
+            let after = &cur[sp + 1..];
+            cur = if let Some(rest) = after.strip_prefix(' ') {
+                col += 1;
+                rest.to_string()
+            } else if let Some(rest) = after.strip_prefix('\t') {
+                let width = 4 - col % 4;
+                col += 1;
+                format!("{}{rest}", " ".repeat(width - 1))
+            } else {
+                after.to_string()
+            };
+        } else if first_line && !expected.is_empty() && cur.starts_with(expected.as_str()) {
+            // An item marker on the first line, as written.
+            col = expected.chars().fold(col, |c, ch| {
+                if ch == '\t' {
+                    c + 4 - c % 4
+                } else {
+                    c + 1
+                }
+            });
+            cur = cur[expected.len()..].to_string();
+        } else {
+            let want = super::markdown_parse::columns(expected);
+            let (rest, end) = strip_cols_from(&cur, col, want);
+            cur = rest;
+            col = end;
+        }
+    }
+    cur
+}
+
+/// `s` starts at column `start`; drops up to `n` columns of leading
+/// blanks, a tab cut at the end leaving its other columns as spaces.
+/// Returns the rest and the column it starts at.
+fn strip_cols_from(s: &str, start: usize, n: usize) -> (String, usize) {
+    let target = start + n;
+    let mut col = start;
+    for (i, c) in s.char_indices() {
+        if col >= target {
+            return (s[i..].to_string(), col);
+        }
+        match c {
+            ' ' => col += 1,
+            '\t' => {
+                let next = col + 4 - col % 4;
+                if next > target {
+                    let spaces = " ".repeat(next - target);
+                    return (format!("{spaces}{}", &s[i + 1..]), target);
+                }
+                col = next;
+            }
+            _ => return (s[i..].to_string(), col),
+        }
+    }
+    (String::new(), col)
 }
 
 fn write_prefixed_lines(node: &Node, lines: &[String], eol: &str) -> String {

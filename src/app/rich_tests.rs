@@ -5715,9 +5715,16 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
     let _ = h
         .app
         .update(Message::FileLoaded(Ok((b_path.clone(), b.into()))));
-    assert!(h.app.rich_src_state().is_none(), "the editor closes");
-    h.key(named(key::Named::Escape, key::Code::Escape));
-    assert_eq!(rd(&h.app).doc.markdown(), b);
+    // Lead-approved edit (orch msg bf4ccad6, review r3 #1): the read that
+    // lands commits the draft to its own document, which then blocks the
+    // load; B gets nothing of it.
+    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n"
+    );
+    assert!(h.app.dirty);
+    assert_eq!(std::fs::read_to_string(&b_path).unwrap(), b, "B on disk");
     // Opening a file from the sidebar commits the draft first, so the
     // unsaved-edits guard sees it and keeps the document.
     let (mut h, dir) = image_doc("src-nav2", a);
@@ -6332,7 +6339,6 @@ fn rich_blocks_app_range_copy_and_delete_share_the_code_edges() {
     }
 }
 
-
 /// Review r3 #3: a range that ends at the start of a code block leaves the
 /// block as it is written (its four-backtick closer too).
 #[test]
@@ -6342,9 +6348,10 @@ fn rich_blocks_app_range_to_the_code_start_keeps_the_block_bytes() {
     let code = code_key(&h.app);
     let para = row_with(&h.app, "Para");
     h.click_row(para, 4.0);
-    rd(&h.app)
-        .view
-        .set_selection(TextPos { key: para, byte: 2 }, TextPos { key: code, byte: 0 });
+    rd(&h.app).view.set_selection(
+        TextPos { key: para, byte: 2 },
+        TextPos { key: code, byte: 0 },
+    );
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert_eq!(rd(&h.app).doc.markdown(), "Pa\n\n```\nabc\n````\n");
     // Copy as Markdown of the same range has no empty code block.
@@ -6352,9 +6359,10 @@ fn rich_blocks_app_range_to_the_code_start_keeps_the_block_bytes() {
     let code = code_key(&h.app);
     let para = row_with(&h.app, "Para");
     h.click_row(para, 4.0);
-    rd(&h.app)
-        .view
-        .set_selection(TextPos { key: para, byte: 2 }, TextPos { key: code, byte: 0 });
+    rd(&h.app).view.set_selection(
+        TextPos { key: para, byte: 2 },
+        TextPos { key: code, byte: 0 },
+    );
     let _ = h.app.update(Message::Rich(Action::Copy));
     let writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
     assert!(!writes.is_empty());
@@ -6390,7 +6398,9 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     src_replace_all(&mut h, "<div>\nA2\n</div>");
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, "B\n").unwrap();
-    let _ = h.app.update(Message::FileLoaded(Ok((b_path.clone(), "B\n".into()))));
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((b_path.clone(), "B\n".into()))));
     assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
     assert_eq!(rd(&h.app).doc.markdown(), want);
     assert!(h.app.dirty);
@@ -6398,12 +6408,16 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     let (mut h, dir) = image_doc("src-back", "A\n");
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, a).unwrap();
-    let _ = h.app.update(Message::FileLoaded(Ok((b_path.clone(), a.into()))));
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((b_path.clone(), a.into()))));
     assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
     let key = opaque_key(&h.app);
     open_opaque(&mut h, key);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
-    let _ = h.app.update(Message::HistoryGo(crate::app::types::HistoryDir::Back));
+    let _ = h
+        .app
+        .update(Message::HistoryGo(crate::app::types::HistoryDir::Back));
     assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
     assert_eq!(rd(&h.app).doc.markdown(), want);
     assert!(h.app.dirty, "the draft is in the document; the guard holds");
@@ -6440,7 +6454,11 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
     let dest = dir.join("assets").join("image.png");
     let names = |d: &Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(d.join("assets"))
-            .map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .map(|r| {
+                r.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         v.sort();
         v
@@ -6459,19 +6477,27 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
     };
     // A failed write: the name was never taken, nothing is left.
     let probe = dest.clone();
-    let out = super::rich::save_new_asset(pick(dest.clone()), |_| false, |_| {
-        assert!(!probe.exists(), "the name is not taken while writing");
-        Err(std::io::ErrorKind::Other.into())
-    });
+    let out = super::rich::save_new_asset(
+        pick(dest.clone()),
+        |_| false,
+        |_| {
+            assert!(!probe.exists(), "the name is not taken while writing");
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
     assert!(out.is_err());
     assert!(names(&dir).is_empty(), "{:?}", names(&dir));
     // Another program takes the name while the bytes are written: its
     // file stays, and the image takes the next name.
     let theirs = dest.clone();
-    let out = super::rich::save_new_asset(pick(dest.clone()), |_| false, |f| {
-        std::fs::write(&theirs, "theirs").unwrap();
-        std::io::Write::write_all(f, b"ours")
-    });
+    let out = super::rich::save_new_asset(
+        pick(dest.clone()),
+        |_| false,
+        |f| {
+            std::fs::write(&theirs, "theirs").unwrap();
+            std::io::Write::write_all(f, b"ours")
+        },
+    );
     let (path, url) = out.unwrap().expect("a name");
     assert_eq!(url, "assets/image-2.png");
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
