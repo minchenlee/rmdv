@@ -4421,6 +4421,8 @@ fn range_with_embeds(
                     lang: lang.clone(),
                     text: t,
                 };
+                // Written from its text, not its old raw (review r4 #3).
+                n.dirty = true;
                 caret = Some(Pos {
                     node: c.node,
                     byte: c.byte + s.len(),
@@ -4656,21 +4658,100 @@ impl TempAsset {
         let dir = self.dir.as_raw_fd();
         // SAFETY: valid descriptor and C strings; the result is checked.
         #[cfg(target_os = "macos")]
-        let r = unsafe { renameatx_np(dir, self.name.as_ptr(), dir, to.as_ptr(), RENAME_EXCL) };
-        // SAFETY: as above. The link fails when `to` exists; the
-        // temporary name is removed after it.
-        #[cfg(not(target_os = "macos"))]
-        let r = unsafe {
-            let r = libc::linkat(dir, self.name.as_ptr(), dir, to.as_ptr(), 0);
-            if r == 0 {
-                libc::unlinkat(dir, self.name.as_ptr(), 0);
+        let done =
+            match unsafe { renameatx_np(dir, self.name.as_ptr(), dir, to.as_ptr(), RENAME_EXCL) } {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            };
+        // Linux (review r4 #2): `renameat2(RENAME_NOREPLACE)`; a file
+        // system without it (EINVAL, ENOSYS) falls back to a link.
+        // SAFETY: as above.
+        #[cfg(target_os = "linux")]
+        let done = match unsafe {
+            libc::renameat2(
+                dir,
+                self.name.as_ptr(),
+                dir,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE as libc::c_uint,
+            )
+        } {
+            0 => Ok(()),
+            _ => {
+                let e = std::io::Error::last_os_error();
+                if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                    self.link_publish(dir, &to)
+                } else {
+                    Err(e)
+                }
             }
-            r
         };
-        if r != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let done = self.link_publish(dir, &to);
+        done?;
         self.published = true;
+        Ok(())
+    }
+
+    /// No-overwrite publish by a hard link (fails when `to` exists), the
+    /// temporary name removed after it. A file system without hard links
+    /// (exFAT) falls back to `copy_publish`.
+    #[cfg(not(target_os = "macos"))]
+    fn link_publish(&self, dir: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+        // SAFETY: valid descriptor and C strings; the result is checked.
+        if unsafe { libc::linkat(dir, self.name.as_ptr(), dir, to.as_ptr(), 0) } == 0 {
+            unsafe { libc::unlinkat(dir, self.name.as_ptr(), 0) };
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if matches!(
+            e.raw_os_error(),
+            Some(libc::EPERM | libc::EOPNOTSUPP | libc::EXDEV | libc::EMLINK)
+        ) {
+            self.copy_publish(dir, to)
+        } else {
+            Err(e)
+        }
+    }
+
+    /// The last fallback: `to` made exclusively (O_EXCL) and the bytes
+    /// copied into it, then the temporary file removed. A failed copy
+    /// removes `to` by name, which this call just made (known limit,
+    /// decisions.md).
+    #[cfg(not(target_os = "macos"))]
+    fn copy_publish(&self, dir: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let open = |fd: libc::c_int| {
+            if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                // SAFETY: a new descriptor this function owns.
+                Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+            }
+        };
+        // SAFETY (this function): valid descriptor and C strings; each
+        // result is checked.
+        let mut src = open(unsafe {
+            libc::openat(
+                dir,
+                self.name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })?;
+        let mut dst = open(unsafe {
+            libc::openat(
+                dir,
+                to.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        })?;
+        if let Err(e) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+            drop(dst);
+            unsafe { libc::unlinkat(dir, to.as_ptr(), 0) };
+            return Err(e);
+        }
+        unsafe { libc::unlinkat(dir, self.name.as_ptr(), 0) };
         Ok(())
     }
 

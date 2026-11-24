@@ -1283,11 +1283,22 @@ fn strip_prefixes_by_column(body: &str, old: &[Prefix], first_line: bool) -> Str
         }
         let expected = if first_line { &p.first } else { &p.cont };
         if p.cont.trim() == ">" {
-            let sp = cur.len() - cur.trim_start_matches(' ').len();
-            if sp > 3 || !cur[sp..].starts_with('>') {
+            // Up to three columns of indentation before the marker, a
+            // tab counted to its next stop (review r4 #6).
+            let mut at = col;
+            let mut sp = 0;
+            for ch in cur.chars() {
+                match ch {
+                    ' ' => at += 1,
+                    '\t' => at += 4 - at % 4,
+                    _ => break,
+                }
+                sp += 1;
+            }
+            if at - col > 3 || !cur[sp..].starts_with('>') {
                 break;
             }
-            col += sp + 1;
+            col = at + 1;
             let after = &cur[sp + 1..];
             cur = if let Some(rest) = after.strip_prefix(' ') {
                 col += 1;
@@ -1301,13 +1312,10 @@ fn strip_prefixes_by_column(body: &str, old: &[Prefix], first_line: bool) -> Str
             };
         } else if first_line && !expected.is_empty() && cur.starts_with(expected.as_str()) {
             // An item marker on the first line, as written.
-            col = expected.chars().fold(col, |c, ch| {
-                if ch == '\t' {
-                    c + 4 - c % 4
-                } else {
-                    c + 1
-                }
-            });
+            col =
+                expected
+                    .chars()
+                    .fold(col, |c, ch| if ch == '\t' { c + 4 - c % 4 } else { c + 1 });
             cur = cur[expected.len()..].to_string();
         } else {
             let want = super::markdown_parse::columns(expected);
