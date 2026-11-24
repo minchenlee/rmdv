@@ -50,7 +50,7 @@ Spike 沒有驗證：把閱讀畫面現有的元件（圖表、表格、圖片�
   保留段落的手動斷行、特殊字元跳脫。
 - [x] M3 區塊操作 — 完成條件：`cargo test --release --lib rich_block_ops` 全過（70b1695，2026-11-14：lib 1280 過、整合測試 87 過、gate 3 單獨 0.48 ms；WP7 審 3 輪、WP8 審 2 輪）
   `/` 選單、拖曳把手、轉換類型、選取工具列、⌥↑↓ 移動區塊、貼上 Markdown。
-- [ ] M4 富區塊 — 完成條件：`cargo test --release --lib rich_blocks` 全過
+- [x] M4 富區塊 — 完成條件：`cargo test --release --lib rich_blocks` 全過（74bdd8f，2026-11-24：rich_blocks 113 過（gate 3 計時另量，見 decisions.md）；lib 單執行緒 1413 過；整合測試全過；gate 3 單獨 load 4.2：段落 0.39、code 0.67、code_linenos 0.67、table 0.67 ms；release build 過；WP9 審 2 輪、WP10 Codex 審 5 輪）
   程式碼區塊（上色、語言選擇）、表格儲存格、圖片貼上和拖入、
   圖表和數學（點擊後編輯原始碼，即時預覽）。
 - [ ] M5 取代編輯模式 — 完成條件：`cargo test --release --lib rich_ && cargo test --release --tests` 全過
