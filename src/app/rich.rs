@@ -4663,10 +4663,11 @@ impl TempAsset {
                 0 => Ok(()),
                 _ => Err(std::io::Error::last_os_error()),
             };
-        // Linux (review r4 #2): `renameat2(RENAME_NOREPLACE)`; a file
-        // system without it (EINVAL, ENOSYS) falls back to a link.
+        // Linux with glibc (review r4/r5 #2): `renameat2(RENAME_NOREPLACE)`;
+        // a file system without it (EINVAL, ENOSYS) falls back to a link.
+        // Other Linux (musl) and other Unix go straight to the link.
         // SAFETY: as above.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         let done = match unsafe {
             libc::renameat2(
                 dir,
@@ -4686,7 +4687,7 @@ impl TempAsset {
                 }
             }
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
         let done = self.link_publish(dir, &to);
         done?;
         self.published = true;
