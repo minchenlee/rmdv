@@ -6331,3 +6331,151 @@ fn rich_blocks_app_range_copy_and_delete_share_the_code_edges() {
         );
     }
 }
+
+
+/// Review r3 #3: a range that ends at the start of a code block leaves the
+/// block as it is written (its four-backtick closer too).
+#[test]
+fn rich_blocks_app_range_to_the_code_start_keeps_the_block_bytes() {
+    let src = "Para.\n\n```\nabc\n````\n";
+    let mut h = H::new(src);
+    let code = code_key(&h.app);
+    let para = row_with(&h.app, "Para");
+    h.click_row(para, 4.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: para, byte: 2 }, TextPos { key: code, byte: 0 });
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Pa\n\n```\nabc\n````\n");
+    // Copy as Markdown of the same range has no empty code block.
+    let mut h = H::new(src);
+    let code = code_key(&h.app);
+    let para = row_with(&h.app, "Para");
+    h.click_row(para, 4.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: para, byte: 2 }, TextPos { key: code, byte: 0 });
+    let _ = h.app.update(Message::Rich(Action::Copy));
+    let writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
+    assert!(!writes.is_empty());
+    assert!(writes.iter().all(|w| !w.contains("```")), "{writes:?}");
+}
+
+/// Review r3 new 1: the guard hands the commit's task back. Close with a
+/// Mermaid draft, cancel: the new diagram still gets its render task.
+#[test]
+fn rich_blocks_app_src_close_guard_keeps_the_commit_task() {
+    let src = "Intro.\n\n```mermaid\ngraph LR\n  A --> B\n```\n";
+    let (mut h, _dir) = image_doc("src-task", src);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    assert!(h.app.rich_src_state().is_some(), "editor open");
+    src_replace_all(&mut h, "graph LR\n  A --> C");
+    let task = h.app.update(Message::QuitRequested);
+    assert!(h.app.close_confirm.is_some(), "the close asks first");
+    assert!(task.units() > 0, "the commit's tasks come back");
+    let _ = h.app.update(Message::CloseConfirmCancel);
+    assert!(rd(&h.app).doc.markdown().contains("A --> C"));
+}
+
+/// Review r3 #1: Back and a file read that lands later both see the draft.
+#[test]
+fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
+    let a = "Intro.\n\n<div>\nA\n</div>\n\nEnd.\n";
+    let want = "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n";
+    // A read in flight lands while the editor holds a draft.
+    let (mut h, dir) = image_doc("src-late", a);
+    let key = opaque_key(&h.app);
+    open_opaque(&mut h, key);
+    src_replace_all(&mut h, "<div>\nA2\n</div>");
+    let b_path = dir.join("b.md");
+    std::fs::write(&b_path, "B\n").unwrap();
+    let _ = h.app.update(Message::FileLoaded(Ok((b_path.clone(), "B\n".into()))));
+    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    assert!(h.app.dirty);
+    // Back from B to A with a draft in B.
+    let (mut h, dir) = image_doc("src-back", "A\n");
+    let b_path = dir.join("b.md");
+    std::fs::write(&b_path, a).unwrap();
+    let _ = h.app.update(Message::FileLoaded(Ok((b_path.clone(), a.into()))));
+    assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
+    let key = opaque_key(&h.app);
+    open_opaque(&mut h, key);
+    src_replace_all(&mut h, "<div>\nA2\n</div>");
+    let _ = h.app.update(Message::HistoryGo(crate::app::types::HistoryDir::Back));
+    assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    assert!(h.app.dirty, "the draft is in the document; the guard holds");
+}
+
+/// Review r3 new 2: external changes never give up a rejected draft; only
+/// the user does.
+#[test]
+fn rich_blocks_app_src_watcher_keeps_a_rejected_draft() {
+    let (mut h, _dir) = image_doc("src-watch", MATH);
+    let path = h.app.file.clone().unwrap();
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    click_src_field(&mut h, key);
+    h.type_text("$$");
+    for _ in 0..3 {
+        std::fs::write(&path, "Changed.\n").unwrap();
+        let _ = h.app.update(Message::FileChanged(path.clone()));
+    }
+    let (_, text, _, _) = h.app.rich_src_state().expect("still open");
+    assert_eq!(text, "x^2$$");
+    assert_eq!(rd(&h.app).doc.markdown(), MATH);
+}
+
+/// Review r3 #2: the bytes go to a file of the app's own under a temporary
+/// name; the name is taken without overwriting at the end, and a failed
+/// write leaves nothing behind.
+#[cfg(unix)]
+#[test]
+fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
+    let dir = std::env::temp_dir().join(format!("rmdv-asset-tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("assets").join("image.png");
+    let names = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d.join("assets"))
+            .map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let pick = |dest: PathBuf| {
+        move |taken: &mut dyn FnMut(&Path) -> bool| {
+            let alt = dest.with_file_name("image-2.png");
+            if !taken(&dest) {
+                Some((dest.clone(), "assets/image.png".to_string()))
+            } else if !taken(&alt) {
+                Some((alt, "assets/image-2.png".to_string()))
+            } else {
+                None
+            }
+        }
+    };
+    // A failed write: the name was never taken, nothing is left.
+    let probe = dest.clone();
+    let out = super::rich::save_new_asset(pick(dest.clone()), |_| false, |_| {
+        assert!(!probe.exists(), "the name is not taken while writing");
+        Err(std::io::ErrorKind::Other.into())
+    });
+    assert!(out.is_err());
+    assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+    // Another program takes the name while the bytes are written: its
+    // file stays, and the image takes the next name.
+    let theirs = dest.clone();
+    let out = super::rich::save_new_asset(pick(dest.clone()), |_| false, |f| {
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::io::Write::write_all(f, b"ours")
+    });
+    let (path, url) = out.unwrap().expect("a name");
+    assert_eq!(url, "assets/image-2.png");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "ours");
+    assert_eq!(names(&dir), vec!["image-2.png", "image.png"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

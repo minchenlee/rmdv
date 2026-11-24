@@ -1379,3 +1379,80 @@ fn rich_blocks_edit_one_entry_nests() {
     assert!(d.undo().is_some());
     assert_eq!(d.markdown(), src);
 }
+
+
+/// Review r3 #6: a tab after `>` gives one column to the quote; the rest
+/// stays with the text, as the parser counts it. An edit of the block
+/// source keeps the HTML an HTML block (not indented code).
+#[test]
+fn rich_blocks_edit_block_source_tab_after_quote_marker() {
+    for (src, from, to) in [
+        (">\t<div>\n>\told\n>\t</div>\n", "old", "new"),
+        ("> <div>\n> old\n> </div>\n", "old", "new"),
+        (">\t<div>\n>\t old\n>\t</div>\n", "old", "new"),
+    ] {
+        let mut d = doc(src);
+        let id = d.nodes()[0].id();
+        let source = d.block_source(id).expect("a source");
+        let edited = source.replace(from, to);
+        assert_ne!(edited, source);
+        assert!(d.replace_with_source(id, &edited).is_some(), "{src:?}");
+        let md = d.markdown();
+        assert!(md.contains(to), "{md:?}");
+        let again = doc(&md);
+        assert!(
+            again.nodes()[0].code().is_none() && again.nodes()[0].rich().is_none(),
+            "{md:?} is still an HTML block"
+        );
+        assert_eq!(again.block_source(again.nodes()[0].id()), Some(edited.clone()));
+    }
+}
+
+
+/// Review r3 #8: while one entry is open, undo and redo are refused in
+/// every build (not only a debug assertion); the entry then ends as one
+/// step and undoes as one.
+#[test]
+fn rich_blocks_edit_one_entry_refuses_undo_inside() {
+    let mut d = doc("ab\n");
+    let a = d.nodes()[0].id();
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    d.split();
+    let split = d.markdown();
+    let b = d.nodes()[1].id();
+    let len = d.history().len();
+    d.begin_one_entry();
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    d.insert_text("!");
+    let inside = d.markdown();
+    let undo = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.undo().is_none()));
+    assert_eq!(undo.ok(), Some(true), "undo inside is refused");
+    assert_eq!(d.markdown(), inside);
+    let redo = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.redo().is_none()));
+    assert_eq!(redo.ok(), Some(true), "redo inside is refused");
+    assert!(d.end_one_entry().is_some());
+    assert_eq!(d.history().len(), len + 1);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), split);
+}
+
+/// Review r3 #3: a range that ends at the start of a code block, or starts
+/// at its end, copies none of it: no empty code block in the fragment.
+#[test]
+fn rich_blocks_edit_copy_leaves_out_an_unselected_code_endpoint() {
+    let mut d = doc("Para.\n\n```\nabc\n```\n\nEnd.\n");
+    let (p, c, e) = (d.nodes()[0].id(), d.nodes()[1].id(), d.nodes()[2].id());
+    for (a, b) in [
+        (Pos { node: p, byte: 2 }, Pos { node: c, byte: 0 }),
+        (Pos { node: c, byte: 3 }, Pos { node: e, byte: 2 }),
+    ] {
+        d.set_selection(Some(Selection { anchor: a, head: b }));
+        let f = d.copy_fragment().expect("a fragment");
+        assert!(
+            f.nodes.iter().all(|n| n.code().is_none()),
+            "{a:?} {b:?}: {:?}",
+            f.to_markdown()
+        );
+        assert!(!f.to_markdown().contains("```"), "{:?}", f.to_markdown());
+    }
+}
