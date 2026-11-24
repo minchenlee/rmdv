@@ -2,7 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use super::transaction::{EditKind, Transaction};
+use super::model::{Node, NodeId};
+use super::transaction::{Change, EditKind, Transaction};
 
 /// Typing pauses longer than this start a new entry.
 pub const MERGE_WINDOW: Duration = Duration::from_secs(1);
@@ -38,6 +39,15 @@ pub struct History {
     pub(crate) next_version: u64,
     pub(crate) saved: u64,
     pub(crate) cap: usize,
+    /// Transactions held for one entry (`begin_group`).
+    group: Option<Group>,
+}
+
+/// An open group: its nesting depth and the steps recorded so far.
+#[derive(Debug, Default)]
+struct Group {
+    depth: usize,
+    steps: Vec<(Transaction, Transaction, Instant)>,
 }
 
 impl Default for History {
@@ -55,6 +65,7 @@ impl History {
             next_version: 1,
             saved: 0,
             cap,
+            group: None,
         }
     }
 
@@ -63,6 +74,10 @@ impl History {
     /// between, less than `MERGE_WINDOW` passed, and the last entry is not
     /// the saved point.
     pub(crate) fn record(&mut self, redo: Transaction, undo: Transaction, now: Instant) {
+        if let Some(group) = self.group.as_mut() {
+            group.steps.push((redo, undo, now));
+            return;
+        }
         self.undone.clear();
         if let Some(last) = self.done.last_mut() {
             let mergeable = !last.sealed
@@ -89,18 +104,135 @@ impl History {
                 return;
             }
         }
-        let entry = Entry {
+        self.push(redo, undo, now, false);
+        self.trim();
+    }
+
+    /// Starts holding the transactions recorded from now on for one entry
+    /// (lead decision A, review r2 #8). Groups nest: only the outer
+    /// `end_group` makes the entry.
+    pub(crate) fn begin_group(&mut self) {
+        self.group.get_or_insert_with(Group::default).depth += 1;
+    }
+
+    pub(crate) fn in_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// Ends a group. At the outer end the steps become one entry, made
+    /// before it is recorded, so the cap trims as for any entry. A last
+    /// `InputRule` step stays its own entry after it (spec 6.4). No steps:
+    /// no entry, the redo stack kept. `nodes`: the document now. Returns
+    /// what the steps changed, for derived views.
+    pub(crate) fn end_group(&mut self, nodes: &[Node]) -> Option<Change> {
+        let group = self.group.as_mut()?;
+        group.depth -= 1;
+        if group.depth > 0 {
+            return None;
+        }
+        let mut steps = self.group.take()?.steps;
+        if steps.is_empty() {
+            return None;
+        }
+        // The region the steps wrote: [lo, hi) now, [lo, hi - delta) before.
+        let (mut lo, mut hi, mut delta) = (usize::MAX, 0usize, 0isize);
+        for (redo, _, _) in &steps {
+            let (s, e, k) = (redo.range.start, redo.range.end, redo.nodes.len());
+            let grow = k as isize - (e - s) as isize;
+            if lo == usize::MAX {
+                (lo, hi) = (s, e);
+            } else {
+                lo = lo.min(s);
+                hi = hi.max(e);
+            }
+            hi = (hi as isize + grow) as usize;
+            delta += grow;
+        }
+        let hi = hi.min(nodes.len());
+        let lo = lo.min(hi);
+        let mut region: Vec<Node> = nodes[lo..hi].to_vec();
+        let change_ids: Vec<NodeId> = region.iter().map(|n| n.id).collect();
+        let rule = (steps.len() > 1
+            && steps
+                .last()
+                .is_some_and(|s| s.0.kind == EditKind::InputRule))
+        .then(|| steps.pop())
+        .flatten();
+        // Undo the steps on the region, newest first.
+        let undo_on = |region: &mut Vec<Node>, undo: &Transaction| {
+            let r = undo.range.start - lo..undo.range.end - lo;
+            debug_assert!(r.end <= region.len(), "a step outside the region");
+            region.splice(r, undo.nodes.iter().cloned());
+        };
+        if let Some((_, undo, _)) = &rule {
+            undo_on(&mut region, undo);
+        }
+        let before_rule = region.clone();
+        for (_, undo, _) in steps.iter().rev() {
+            undo_on(&mut region, undo);
+        }
+        debug_assert_eq!(region.len() as isize, (hi - lo) as isize - delta);
+        let removed = region
+            .iter()
+            .map(|n| n.id)
+            .filter(|id| !change_ids.contains(id))
+            .collect();
+        let change = Change {
+            range: lo..hi,
+            removed,
+            inserted: change_ids,
+        };
+        self.undone.clear();
+        if steps.len() == 1 {
+            let (redo, undo, at) = steps.pop()?;
+            self.push(redo, undo, at, false);
+        } else {
+            let (first, last) = (&steps[0], &steps[steps.len() - 1]);
+            let kind = if steps.iter().all(|s| s.0.kind == first.0.kind) {
+                first.0.kind
+            } else {
+                EditKind::Other
+            };
+            let redo = Transaction {
+                range: lo..lo + region.len(),
+                nodes: before_rule.clone(),
+                before: first.0.before,
+                after: last.0.after,
+                before_table: first.0.before_table,
+                after_table: last.0.after_table,
+                kind,
+            };
+            let undo = Transaction {
+                range: lo..lo + before_rule.len(),
+                nodes: region,
+                before: last.0.after,
+                after: first.0.before,
+                before_table: last.0.after_table,
+                after_table: first.0.before_table,
+                kind,
+            };
+            let at = last.2;
+            self.push(redo, undo, at, true);
+        }
+        if let Some((redo, undo, at)) = rule {
+            self.push(redo, undo, at, false);
+        }
+        self.trim();
+        Some(change)
+    }
+
+    /// A new entry, without merge or trim.
+    fn push(&mut self, redo: Transaction, undo: Transaction, at: Instant, sealed: bool) {
+        self.done.push(Entry {
             redo,
             undo,
-            at: now,
+            at,
             before_version: self.version,
             after_version: self.next_version,
-            sealed: false,
-        };
+            sealed,
+        });
         self.version = self.next_version;
         self.next_version += 1;
-        self.done.push(entry);
-        self.trim();
     }
 
     /// Drops the oldest entries until the snapshots fit the cap. The
@@ -145,6 +277,9 @@ impl History {
 
     /// Forgets every entry; the current state becomes the saved point.
     pub(crate) fn clear(&mut self) {
+        if let Some(group) = self.group.as_mut() {
+            group.steps.clear();
+        }
         self.done.clear();
         self.undone.clear();
         self.saved = self.version;

@@ -342,7 +342,24 @@ impl Document {
                     let to = if i == ib { b.byte } else { rich.len() };
                     parts.push(rich.text().get(from..to)?.to_string());
                 }
-                None => parts.push(self.format.opaque_plain(node)),
+                // Code from the endpoints on, the edges a range delete
+                // keeps (lead decision B, review r2 #3).
+                None => match &node.kind {
+                    Kind::Code { text, .. } => {
+                        let from = if i == ia {
+                            floor_boundary(text, a.byte)
+                        } else {
+                            0
+                        };
+                        let to = if i == ib {
+                            floor_boundary(text, b.byte)
+                        } else {
+                            text.len()
+                        };
+                        parts.push(text.get(from..to.max(from))?.to_string());
+                    }
+                    _ => parts.push(self.format.opaque_plain(node)),
+                },
             }
         }
         Some(parts.join("\n"))
@@ -397,13 +414,29 @@ impl Document {
         self.ensure_node();
     }
 
+    /// Holds the transactions from now on for one undo entry, until
+    /// `end_one_entry` (lead decision A, review r2 #8). Nested pairs are
+    /// supported: only the outer end makes the entry. A last input rule
+    /// stays its own entry (spec 6.4).
+    pub fn begin_one_entry(&mut self) {
+        self.history.begin_group();
+    }
+
+    /// Ends `begin_one_entry`. Returns, at the outer end, what the held
+    /// transactions changed; `None` when they were none (no entry).
+    pub fn end_one_entry(&mut self) -> Option<Change> {
+        self.history.end_group(&self.nodes)
+    }
+
     pub fn undo(&mut self) -> Option<Change> {
+        debug_assert!(!self.history.in_group(), "undo inside one entry");
         let tx = self.history.pop_undo()?;
         self.pending = None;
         Some(self.splice(&tx).1)
     }
 
     pub fn redo(&mut self) -> Option<Change> {
+        debug_assert!(!self.history.in_group(), "redo inside one entry");
         let tx = self.history.pop_redo()?;
         self.pending = None;
         Some(self.splice(&tx).1)

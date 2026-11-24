@@ -6252,3 +6252,82 @@ fn rich_blocks_app_range_typing_keeps_the_input_rule_undo() {
     }
     assert_eq!(rd(&h.app).doc.markdown(), "##x\n");
 }
+
+/// Review r2 #8: a range over two paragraphs keeps the input rule's own
+/// undo step too: "##y" / "zx", select "y" to "z", type a space.
+#[test]
+fn rich_blocks_app_cross_node_range_typing_keeps_the_input_rule_undo() {
+    let src = "##y\n\nzx\n";
+    let mut h = H::new(src);
+    let a = row_with(&h.app, "##y");
+    let b = row_with(&h.app, "zx");
+    h.click_row(a, 4.0);
+    rd(&h.app)
+        .view
+        .set_selection(TextPos { key: a, byte: 2 }, TextPos { key: b, byte: 1 });
+    h.type_text(" ");
+    assert_eq!(rd(&h.app).doc.markdown(), "## x\n");
+    h.key(cmd("z", key::Code::KeyZ));
+    let d = &rd(&h.app).doc;
+    assert_eq!(d.nodes().len(), 1, "{:?}", d.markdown());
+    assert_eq!(d.nodes()[0].role(), Some(crate::doc::Role::Paragraph));
+    assert_eq!(d.nodes()[0].rich().map(|r| r.text()), Some("## x"));
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        src,
+        "the second undo: the text before"
+    );
+}
+
+/// Review r2 #3 (lead decision B): the copy of a range out of a code
+/// block takes the same edges the delete keeps, CJK endpoints included:
+/// the kept text and the copied text make the original.
+#[test]
+fn rich_blocks_app_range_copy_and_delete_share_the_code_edges() {
+    let code0 = "保留程式碼";
+    let para0 = "中文段落。";
+    let src = format!("```\n{code0}\n```\n\n{para0}\n");
+    // Inside 程 (floored to its start), and after 中文.
+    for (cb, pb) in [(7, "中文".len()), ("保留".len(), "中文".len() + 1)] {
+        let mut h = H::new(&src);
+        let code = code_key(&h.app);
+        let para = row_with(&h.app, "中文");
+        h.click_row(para, 4.0);
+        rd(&h.app).view.set_selection(
+            TextPos {
+                key: code,
+                byte: cb,
+            },
+            TextPos {
+                key: para,
+                byte: pb,
+            },
+        );
+        let _ = h.app.update(Message::Rich(Action::Copy));
+        let shown = rd(&h.app).view.selection_text().unwrap_or_default();
+        let copied = h
+            .app
+            .rich
+            .copied_fragment
+            .as_ref()
+            .map(|f| f.plain.clone())
+            .unwrap_or_default();
+        assert_eq!(copied, shown, "the clipboard and the copied fragment");
+        h.key(named(key::Named::Backspace, key::Code::Backspace));
+        let d = &rd(&h.app).doc;
+        let head = d.nodes()[0]
+            .code()
+            .map(|(_, t)| t.to_string())
+            .unwrap_or_default();
+        let tail = d.nodes()[1]
+            .rich()
+            .map(|r| r.text().to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            format!("{head}{copied}{tail}"),
+            format!("{code0}\n{para0}"),
+            "{cb} {pb}: kept {head:?} + copied {copied:?} + kept {tail:?}"
+        );
+    }
+}

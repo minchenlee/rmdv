@@ -66,7 +66,7 @@ pub(crate) struct Rich {
     /// read from before a write would offer text the file no longer has.
     disk_reads: u64,
     /// Last fragment copied/cut inside this window for internal rich paste (decisions #94).
-    copied_fragment: Option<doc::Fragment>,
+    pub(super) copied_fragment: Option<doc::Fragment>,
     /// Markdown captured before opening Command Palette (whose overlay clears selection).
     pending_markdown: Option<String>,
     /// Selection/unit captured before opening a WYSIWYG context or block menu.
@@ -3194,10 +3194,7 @@ impl App {
                 if is_opaque {
                     // The endpoint-aware delete first, then the paste at
                     // its caret (review r2 #3).
-                    let span = node_span(&rd.doc, *start, *end);
-                    one_entry(rd, span, |rd| {
-                        range_with_embeds(rd, *start, *end, &edit, copied)
-                    })
+                    one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, copied))
                 } else {
                     rd.doc.paste(s, copied)
                 }
@@ -3212,10 +3209,7 @@ impl App {
             (_, Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
                 if opaque(start) || opaque(end) {
-                    let span = node_span(&rd.doc, *start, *end);
-                    one_entry(rd, span, |rd| {
-                        range_with_embeds(rd, *start, *end, &edit, None)
-                    })
+                    one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, None))
                 } else {
                     rd.doc.set_selection(Some(Selection {
                         anchor: pos(*start),
@@ -3227,8 +3221,7 @@ impl App {
                         // spec 6.4).
                         text_edit(rd, &edit, None)
                     } else {
-                        let span = node_span(&rd.doc, *start, *end);
-                        one_entry(rd, span, |rd| text_edit(rd, &edit, None))
+                        one_entry(rd, |rd| text_edit(rd, &edit, None))
                     }
                 }
             }
@@ -4434,47 +4427,14 @@ fn range_with_embeds(
     })
 }
 
-/// The nodes from the node of `a` to the node of `b`, either order.
-fn node_span(doc: &Document, a: TextPos, b: TextPos) -> Option<std::ops::Range<usize>> {
-    let ia = doc.index_of(NodeId(a.key))?;
-    let ib = doc.index_of(NodeId(b.key))?;
-    Some(ia.min(ib)..ia.max(ib) + 1)
-}
-
-/// Runs `f`, an edit of the nodes in `span`, and keeps what it did as one
-/// history entry (review r1 #8): when it recorded more than one (delete
-/// the range, then insert), the result is taken, they are undone, and
-/// `span` is replaced by the result in one transaction.
-fn one_entry(
-    rd: &mut RichDoc,
-    span: Option<std::ops::Range<usize>>,
-    f: impl FnOnce(&mut RichDoc) -> Option<Change>,
-) -> Option<Change> {
-    let (len0, hist0, before) = (
-        rd.doc.nodes().len(),
-        rd.doc.history().len(),
-        rd.doc.selection(),
-    );
-    let change = f(rd)?;
-    let Some(span) = span.filter(|_| rd.doc.history().len() > hist0 + 1) else {
-        return Some(change);
-    };
-    let len1 = rd.doc.nodes().len();
-    let Some(end1) = (len1 + span.end)
-        .checked_sub(len0)
-        .filter(|&e| e > span.start && e <= len1)
-    else {
-        return Some(change);
-    };
-    let result: Vec<doc::Node> = rd.doc.nodes()[span.start..end1].to_vec();
-    let after = rd.doc.selection();
-    while rd.doc.history().len() > hist0 {
-        if rd.doc.undo().is_none() {
-            break;
-        }
-    }
-    rd.doc.set_selection(before);
-    Some(rd.doc.replace(span, result, after, EditKind::Delete))
+/// Runs `f` and keeps what it did as one history entry (review r1/r2
+/// #8, lead decision A): the document holds its transactions and makes
+/// one entry of them before it records it; a last input rule stays its
+/// own entry (spec 6.4). Returns all that `f`'s transactions changed.
+fn one_entry(rd: &mut RichDoc, f: impl FnOnce(&mut RichDoc) -> Option<Change>) -> Option<Change> {
+    rd.doc.begin_one_entry();
+    let change = f(rd);
+    rd.doc.end_one_entry().or(change)
 }
 
 /// Saves a new file in the document's `assets` folder (review r1/r2 #2):

@@ -1095,7 +1095,23 @@ fn rich_block_ops_doc_copy_plain_strips_code_fence_and_quote_prefix() {
         },
     }));
     let sel_frag = quoted.copy_fragment().expect("selection across quote+code");
-    assert_eq!(sel_frag.plain(), "quoted bold\nin_quote");
+    // Lead-approved edit (orch msg de9f1d28): the copy ends where the
+    // selection ends in the code (lead decision B), here at its start.
+    assert_eq!(sel_frag.plain(), "quoted bold\n");
+    // Ending inside the code: its text up to there, no fence, no `> `.
+    quoted.set_selection(Some(Selection {
+        anchor: Pos {
+            node: q_text_id,
+            byte: 0,
+        },
+        head: Pos {
+            node: q_code_id,
+            byte: 2,
+        },
+    }));
+    let in_code = quoted.copy_fragment().expect("selection into the code");
+    assert_eq!(in_code.plain(), "quoted bold\nin");
+    assert!(!in_code.plain().contains("```") && !in_code.plain().contains('>'));
 }
 
 #[test]

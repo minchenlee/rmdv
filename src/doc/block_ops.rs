@@ -1833,6 +1833,8 @@ impl Document {
                 let mut cloned = n.clone();
                 cloned.gap.clear();
                 cloned.syntax.no_eol = false;
+                // The selected code only (lead decision B).
+                code_slice(&mut cloned, Some(a.byte), Some(b.byte));
                 nodes.push(cloned);
             }
         } else {
@@ -1858,6 +1860,7 @@ impl Document {
                         }
                         cloned.dirty = true;
                     }
+                    code_slice(&mut cloned, Some(a.byte), None);
                 } else if k == ib - ia {
                     cloned.gap.clear();
                     if let Some((_, rich)) = text_node(n) {
@@ -1871,6 +1874,7 @@ impl Document {
                             cloned.dirty = true;
                         }
                     }
+                    code_slice(&mut cloned, None, Some(b.byte));
                 }
                 nodes.push(cloned);
             }
@@ -2309,4 +2313,17 @@ fn hash_plain(s: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     norm.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Keeps the code of a `Kind::Code` node between the two bytes, the edges
+/// a range delete keeps (lead decision B, review r2 #3). Other nodes stay.
+fn code_slice(node: &mut Node, from: Option<usize>, to: Option<usize>) {
+    if let Kind::Code { text, .. } = &mut node.kind {
+        let from = from.map_or(0, |b| floor_boundary(text, b));
+        let to = to.map_or(text.len(), |b| floor_boundary(text, b)).max(from);
+        if from > 0 || to < text.len() {
+            *text = text[from..to].to_string();
+            node.dirty = true;
+        }
+    }
 }

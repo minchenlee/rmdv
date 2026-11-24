@@ -1219,3 +1219,163 @@ fn rich_blocks_edit_block_source_unchanged_is_no_edit() {
     assert!(d.replace_with_source(id, "<div>\nold\n</div>\n").is_none());
     assert_eq!(d.history().len(), len);
 }
+
+
+/// Review r2 #3 (lead decision B): a range out of or into a code block
+/// copies the code from the endpoint on, the edges the delete keeps; a CJK
+/// endpoint inside a character goes to its start.
+#[test]
+fn rich_blocks_edit_copy_slices_code_at_the_endpoints() {
+    let mut d = doc("```\n保留程式碼\n```\n\n中文段落。\n\n```\nabc def\n```\n");
+    let (code, para, code2) = (d.nodes()[0].id(), d.nodes()[1].id(), d.nodes()[2].id());
+    let at = |node, byte| Pos { node, byte };
+    for (a, b, want) in [
+        (at(code, 7), at(para, 6), "程式碼\n中文"),
+        (at(para, 6), at(code2, 4), "段落。\nabc "),
+        (at(code, 3), at(code, 10), "留程"),
+        (at(code, 6), at(code2, 3), "程式碼\n中文段落。\nabc"),
+    ] {
+        d.set_selection(Some(Selection { anchor: a, head: b }));
+        assert_eq!(d.selected_text().as_deref(), Some(want), "{a:?} {b:?}");
+        let f = d.copy_fragment().expect("a fragment");
+        assert_eq!(f.plain, want);
+        let texts: Vec<String> = f
+            .nodes
+            .iter()
+            .map(|n| match (n.code(), n.rich()) {
+                (Some((_, t)), _) => t.to_string(),
+                (_, Some(r)) => r.text().to_string(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(texts.join("\n"), want, "fragment nodes {a:?} {b:?}");
+    }
+}
+
+/// Lead decision A: `begin_one_entry`/`end_one_entry` make one undo
+/// entry of the transactions between them. None: no entry, the redo
+/// stack kept.
+#[test]
+fn rich_blocks_edit_one_entry_without_edits_adds_nothing() {
+    let mut d = doc("a\n");
+    d.set_selection(Some(Selection::caret(Pos { node: d.nodes()[0].id(), byte: 1 })));
+    d.insert_text("b");
+    assert!(d.undo().is_some());
+    let len = d.history().len();
+    d.begin_one_entry();
+    assert!(d.end_one_entry().is_none());
+    assert_eq!(d.history().len(), len);
+    assert!(d.history().can_redo(), "the redo stack is kept");
+    assert!(d.redo().is_some());
+    assert_eq!(d.markdown(), "ab\n");
+}
+
+/// Two edits in two nodes, a split between them: one entry, one undo
+/// back, one redo forward. The redo stack is cleared once, by the entry.
+#[test]
+fn rich_blocks_edit_one_entry_groups_and_clears_redo() {
+    let src = "one\n\ntwo\n";
+    let mut d = doc(src);
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 3 })));
+    d.insert_text("!");
+    assert!(d.undo().is_some());
+    assert!(d.history().can_redo());
+    let len = d.history().len();
+    d.begin_one_entry();
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 3 })));
+    d.insert_text("2");
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    d.split();
+    d.insert_text("1");
+    let change = d.end_one_entry().expect("a change");
+    let after = d.markdown();
+    assert_eq!(after, "o\n\n1ne\n\ntwo2\n");
+    assert_eq!(change.range, 0..3, "the nodes the entry wrote");
+    assert_eq!(d.history().len(), len + 1);
+    assert!(!d.history().can_redo(), "the entry clears the redo stack");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), src);
+    assert!(d.redo().is_some());
+    assert_eq!(d.markdown(), after);
+    // Typing after the entry does not merge into it.
+    d.insert_text("x");
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), after);
+}
+
+/// The history at its cap: the group is still one entry, and the oldest
+/// entries go as usual.
+#[test]
+fn rich_blocks_edit_one_entry_at_the_cap_is_one_entry() {
+    let mut d = doc("a\n\nb\n");
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    d.history = history::History::with_cap(4096);
+    for k in 0..200 {
+        d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+        d.insert_text(&format!("{k} "));
+    }
+    let len = d.history().len();
+    assert!(len < 200, "the cap trims: {len}");
+    let before = d.markdown();
+    d.begin_one_entry();
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    d.insert_text("x");
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    d.insert_text("y");
+    d.end_one_entry();
+    assert!(d.history().len() <= len + 1, "{} {len}", d.history().len());
+    assert!(d.history().bytes() <= 4096 || d.history().len() == 1);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), before, "one undo takes the whole group back");
+}
+
+/// A last input rule stays its own entry (spec 6.4): the first undo gives
+/// the typed text literal, the second the text before.
+#[test]
+fn rich_blocks_edit_one_entry_keeps_a_last_input_rule_apart() {
+    let src = "##y\n\nzx\n";
+    let mut d = doc(src);
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    d.set_selection(Some(Selection {
+        anchor: Pos { node: a, byte: 2 },
+        head: Pos { node: b, byte: 1 },
+    }));
+    d.begin_one_entry();
+    d.delete(None);
+    d.insert_text(" ");
+    d.end_one_entry();
+    assert_eq!(d.markdown(), "## x\n");
+    assert!(d.undo().is_some());
+    assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
+    assert_eq!(d.nodes()[0].rich().map(|r| r.text()), Some("## x"));
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), src);
+    assert!(d.redo().is_some());
+    assert!(d.redo().is_some());
+    assert_eq!(d.markdown(), "## x\n");
+}
+
+/// Nested groups are supported: only the outer end makes the entry.
+#[test]
+fn rich_blocks_edit_one_entry_nests() {
+    let src = "a\n\nb\n";
+    let mut d = doc(src);
+    let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
+    let len = d.history().len();
+    d.begin_one_entry();
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    d.insert_text("1");
+    d.begin_one_entry();
+    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    d.insert_text("2");
+    assert!(d.end_one_entry().is_none(), "the inner end makes no entry");
+    assert_eq!(d.history().len(), len);
+    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    d.insert_text("0");
+    assert!(d.end_one_entry().is_some());
+    assert_eq!(d.markdown(), "0a1\n\nb2\n");
+    assert_eq!(d.history().len(), len + 1);
+    assert!(d.undo().is_some());
+    assert_eq!(d.markdown(), src);
+}
