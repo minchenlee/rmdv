@@ -627,6 +627,30 @@ pub enum Message {
     RichLinkSubmit,
     /// Esc in the ⌘K link field: close it, nothing changes.
     RichLinkCancel,
+    /// The language button of the code block with the caret: open its menu.
+    RichLangOpen,
+    /// The language menu's filter text changed.
+    RichLangInput(String),
+    /// ↑ (-1) or ↓ (+1) in the language menu.
+    RichLangMove(i32),
+    /// The pointer is over item `n` of the language menu.
+    RichLangHover(usize),
+    /// Item `n` of the language menu was clicked.
+    RichLangPick(usize),
+    /// Enter in the language menu: pick the highlighted item.
+    RichLangSubmit,
+    /// Esc in the language menu: close it, nothing changes.
+    RichLangCancel,
+    /// The source editor of a diagram, math or opaque block (decision
+    /// row 114): an edit, the 200 ms preview timer, close (and commit),
+    /// undo or redo (`true`).
+    RichSrcAction(iced::widget::text_editor::Action),
+    RichSrcFlush(u64),
+    RichSrcClose,
+    /// A click on the drawn diagram of embedded row `key` in the surface
+    /// (the reader's zoom click): edits that row's block.
+    RichSrcOpen(u64),
+    RichSrcUndo(bool),
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),
     /// Enter in the WYSIWYG reading state: place a caret.
@@ -684,6 +708,45 @@ pub enum RichBlockOp {
     Duplicate(crate::edit::RowKey),
     CopyMarkdown(crate::edit::RowKey),
     Delete(crate::edit::RowKey),
+    /// A table item of the right-click menu, on cell (row, column) of a
+    /// table (row 0 is the header).
+    Table(crate::edit::RowKey, (usize, usize), TableOp),
+}
+
+/// The table items of the right-click menu (decision row 113).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableOp {
+    RowAbove,
+    RowBelow,
+    ColumnLeft,
+    ColumnRight,
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+}
+
+impl TableOp {
+    pub const ALL: [TableOp; 7] = [
+        TableOp::RowAbove,
+        TableOp::RowBelow,
+        TableOp::ColumnLeft,
+        TableOp::ColumnRight,
+        TableOp::DeleteRow,
+        TableOp::DeleteColumn,
+        TableOp::DeleteTable,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            TableOp::RowAbove => "Insert row above",
+            TableOp::RowBelow => "Insert row below",
+            TableOp::ColumnLeft => "Insert column left",
+            TableOp::ColumnRight => "Insert column right",
+            TableOp::DeleteRow => "Delete row",
+            TableOp::DeleteColumn => "Delete column",
+            TableOp::DeleteTable => "Delete table",
+        }
+    }
 }
 
 /// Operations triggered from the WYSIWYG floating selection toolbar.

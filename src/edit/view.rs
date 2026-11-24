@@ -13,7 +13,7 @@ use super::rows::{BlockKind, Lead, Level, RowContent, RowKey, RowSpec, TextRole}
 use super::text_layout::{self, Shaped, SurfaceStyle};
 use iced::advanced::graphics::text::cosmic_text as ct;
 use iced::advanced::graphics::text::font_system;
-use iced::{Padding, Point, Rectangle, Size};
+use iced::{Padding, Point, Rectangle, Size, Vector};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -194,6 +194,8 @@ pub enum Action {
     EditLink,
     /// ⌘C: plain text already copied to clipboard; notify owner for internal fragment.
     Copy,
+    /// ⌘V with no text on the clipboard: the owner looks for an image.
+    PasteImage,
     /// Left mouse button released after text press/drag.
     Release,
     /// Right mouse button pressed over the editing surface.
@@ -232,6 +234,9 @@ pub(crate) struct Pos {
 pub(crate) struct Row {
     pub spec: RowSpec,
     pub shaped: Option<Shaped>,
+    /// The last shaping of a code row whose text changed: the next shaping
+    /// keeps its unchanged lines.
+    pub stale: Option<Shaped>,
     /// Content height (shaped, measured, or estimated).
     pub height: f32,
     /// The height came from shaping or from the child widget's layout.
@@ -297,6 +302,26 @@ pub(crate) struct Inner {
 
 fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
     match &spec.content {
+        RowContent::Text {
+            role: TextRole::Code,
+            text,
+            ..
+        } => {
+            let m = text_layout::metrics(TextRole::Code, text, &style.typ);
+            text.split('\n').count() as f32 * m.line_height
+        }
+        RowContent::Text {
+            role: TextRole::Table { cols },
+            text,
+            ..
+        } => {
+            let cells = text
+                .bytes()
+                .filter(|&b| b == super::rows::TABLE_SEP)
+                .count()
+                + 1;
+            cells.div_ceil((*cols).max(1) as usize) as f32 * 44.0
+        }
         RowContent::Text { role, text, .. } => {
             let m = text_layout::metrics(*role, text, &style.typ);
             let per_line = (width.max(200.0) / (m.font_size * 0.5)).max(1.0);
@@ -343,6 +368,7 @@ impl Inner {
         Row {
             spec,
             shaped: None,
+            stale: None,
             height: 0.0,
             measured: false,
             gap: 0.0,
@@ -402,11 +428,37 @@ impl Inner {
     /// Content width of row `i`.
     pub fn row_width(&self, i: usize) -> f32 {
         let levels = &self.rows[i].spec.levels;
-        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels)).max(40.0)
+        let code = if self.rows[i].spec.is_code() {
+            text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT
+        } else {
+            0.0
+        };
+        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels) - code).max(40.0)
     }
 
+    /// Left edge of row `i`'s text (inside the box of a code row).
     pub fn row_x(&self, i: usize) -> f32 {
-        self.column_x + self.row_indent(i)
+        let code = if self.rows[i].spec.is_code() {
+            text_layout::CODE_PAD_X
+        } else {
+            0.0
+        };
+        self.column_x + self.row_indent(i) + code
+    }
+
+    /// The reader's code box around code row `i`, in document coordinates.
+    pub fn code_box(&self, i: usize) -> Option<Rectangle> {
+        let row = self.rows.get(i).filter(|r| r.spec.is_code())?;
+        Some(Rectangle::new(
+            Point::new(
+                self.row_x(i) - text_layout::CODE_PAD_X,
+                row.top - text_layout::CODE_PAD_Y,
+            ),
+            Size::new(
+                self.row_width(i) + text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT,
+                row.height + 2.0 * text_layout::CODE_PAD_Y,
+            ),
+        ))
     }
 
     pub fn is_heading_row(&self, i: usize) -> bool {
@@ -672,7 +724,8 @@ impl Inner {
         let Some((a, b)) = self.selection() else {
             return false;
         };
-        (a.row..=b.row).any(|i| !self.is_text(i))
+        // A code block is a block for the inline buttons (§4.5).
+        (a.row..=b.row).any(|i| !self.is_text(i) || self.rows[i].spec.is_code())
     }
 
     fn set_size(&mut self, size: Size) {
@@ -696,7 +749,8 @@ impl Inner {
             return;
         }
         let width = self.row_width(i);
-        let shaped = text_layout::shape(fs, &self.rows[i].spec, width, &self.style);
+        let prev = self.rows[i].stale.take();
+        let shaped = text_layout::shape_with(fs, &self.rows[i].spec, width, &self.style, prev);
         let row = &mut self.rows[i];
         if let Some(s) = shaped {
             row.height = s.height;
@@ -808,6 +862,55 @@ impl Inner {
         if y >= row.height {
             return (len, ct::Affinity::Before);
         }
+        // A table: the cell under the point, its text's lines only.
+        let (byte, aff, inside) = match shaped.cell_under(Point::new(x, y)) {
+            Some(cell) => {
+                let ly = (y - cell.origin.y).clamp(0.0, (cell.shaped.height - 0.5).max(0.0));
+                let (b, a, s) = hit_shaped(&cell.shaped, cell.len, x - cell.origin.x, ly);
+                (cell.start + b, a, s)
+            }
+            None => hit_shaped(shaped, len, x, y),
+        };
+        self.next_inside = inside;
+        (byte, aff)
+    }
+
+    /// Caret rectangle relative to row `pos.row`'s content origin. The
+    /// caret is placed as cosmic-text's `layout_cursor` places it: with
+    /// `After` at the left edge of the glyph that starts at the byte, with
+    /// `Before` at the right edge of the glyph that ends there.
+    fn caret_local(&mut self, fs: &mut ct::FontSystem, pos: Pos, aff: ct::Affinity) -> Rectangle {
+        self.shape(fs, pos.row);
+        let row = &self.rows[pos.row];
+        let lh = row
+            .shaped
+            .as_ref()
+            .map(|s| s.line_height)
+            .unwrap_or(row.height);
+        let Some(shaped) = row.shaped.as_ref() else {
+            return Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
+        };
+        let inside = self.caret == Some(pos) && self.caret_inside;
+        match shaped.cell_at(pos.byte) {
+            Some(cell) => {
+                let r = caret_shaped(
+                    &cell.shaped,
+                    pos.byte - cell.start,
+                    aff,
+                    inside,
+                    cell.shaped.line_height,
+                );
+                r + Vector::new(cell.origin.x, cell.origin.y)
+            }
+            None => caret_shaped(shaped, pos.byte, aff, inside, lh),
+        }
+    }
+}
+
+/// The position under shaped-local point (x, y) of a shaping whose text is
+/// `len` bytes: byte, side of a soft wrap, inside a code gap.
+fn hit_shaped(shaped: &Shaped, len: usize, x: f32, y: f32) -> (usize, ct::Affinity, bool) {
+    {
         // A press on a code gap: the part the box covers is inside, the
         // rest outside, whichever edge the gap glyph's halves give.
         let on_pad = shaped.pads.iter().find_map(|pad| {
@@ -828,7 +931,7 @@ impl Inner {
             };
             Some((pad.row.min(len), aff, in_box))
         });
-        let (byte, aff, inside) = on_pad
+        on_pad
             .or_else(|| {
                 shaped.buffer.hit(x, y).map(|c| {
                     (
@@ -838,32 +941,26 @@ impl Inner {
                     )
                 })
             })
-            .unwrap_or((0, ct::Affinity::After, false));
-        self.next_inside = inside;
-        (byte, aff)
+            .unwrap_or((0, ct::Affinity::After, false))
     }
+}
 
-    /// Caret rectangle relative to row `pos.row`'s content origin. The
-    /// caret is placed as cosmic-text's `layout_cursor` places it: with
-    /// `After` at the left edge of the glyph that starts at the byte, with
-    /// `Before` at the right edge of the glyph that ends there.
-    fn caret_local(&mut self, fs: &mut ct::FontSystem, pos: Pos, aff: ct::Affinity) -> Rectangle {
-        self.shape(fs, pos.row);
-        let row = &self.rows[pos.row];
-        let lh = row
-            .shaped
-            .as_ref()
-            .map(|s| s.line_height)
-            .unwrap_or(row.height);
-        let mut found = Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
-        let Some(shaped) = row.shaped.as_ref() else {
-            return found;
-        };
+/// The caret rectangle at `byte` of a shaping, relative to its origin
+/// (`inside`: the caret is on the inner side of a code edge).
+fn caret_shaped(
+    shaped: &Shaped,
+    byte: usize,
+    aff: ct::Affinity,
+    inside: bool,
+    lh: f32,
+) -> Rectangle {
+    let pos = Pos { row: 0, byte };
+    let mut found = Rectangle::new(Point::ORIGIN, Size::new(1.5, lh));
+    {
         // At a code edge: in the box's inner padding, or in the gap
         // outside the box.
         if let Some(pad) = shaped.pad_at(pos.byte) {
             if let Some((top, gx, gw, lh)) = shaped.pad_glyph(pad) {
-                let inside = self.caret == Some(pos) && self.caret_inside;
                 let inner = gw * text_layout::CODE_INNER_EM / text_layout::CODE_GAP_EM;
                 let near = (inner - CARET_W) / 2.0;
                 let far = inner + (gw - inner - CARET_W) / 2.0;
@@ -902,7 +999,9 @@ impl Inner {
         }
         found
     }
+}
 
+impl Inner {
     /// Caret rectangle in widget coordinates.
     pub fn caret_rect(&mut self, fs: &mut ct::FontSystem) -> Option<Rectangle> {
         let pos = self.caret?;
@@ -926,6 +1025,47 @@ impl Inner {
         let Some(shaped) = self.rows[pos.row].shaped.as_mut() else {
             return (pos.byte, aff);
         };
+        // A table: the motion in the caret's cell; → at a cell's end and ←
+        // at its start step to the next and the previous cell.
+        if !shaped.cells.is_empty() {
+            let k = shaped
+                .cells
+                .partition_point(|c| c.start <= pos.byte)
+                .saturating_sub(1);
+            let (start, len) = (shaped.cells[k].start, shaped.cells[k].len);
+            let local = pos.byte - start;
+            let out = motion_shaped(fs, &mut shaped.cells[k].shaped, local, aff, inside, motion);
+            let fwd = matches!(motion, ct::Motion::Next | ct::Motion::NextWord);
+            let back = matches!(motion, ct::Motion::Previous | ct::Motion::PreviousWord);
+            self.next_inside = false;
+            if out.0 == local && fwd && local == len && k + 1 < shaped.cells.len() {
+                return (shaped.cells[k + 1].start, ct::Affinity::After);
+            }
+            if out.0 == local && back && local == 0 && k > 0 {
+                let p = &shaped.cells[k - 1];
+                return (p.start + p.len, ct::Affinity::Before);
+            }
+            self.next_inside = out.2;
+            return (start + out.0, out.1);
+        }
+        let out = motion_shaped(fs, shaped, pos.byte, aff, inside, motion);
+        self.next_inside = out.2;
+        (out.0, out.1)
+    }
+}
+
+/// A cosmic-text motion from `byte` in a shaping: the byte, its side and
+/// whether it is inside a code edge.
+fn motion_shaped(
+    fs: &mut ct::FontSystem,
+    shaped: &mut Shaped,
+    byte: usize,
+    aff: ct::Affinity,
+    inside: bool,
+    motion: ct::Motion,
+) -> (usize, ct::Affinity, bool) {
+    let pos = Pos { row: 0, byte };
+    {
         let aff = resolve_aff(shaped, pos.byte, aff);
         let mut cursor = shaped.cursor_side(pos.byte, aff, inside);
         let horizontal = !matches!(
@@ -948,10 +1088,11 @@ impl Inner {
             }
             break;
         }
-        self.next_inside = out.2;
-        (out.0, out.1)
+        out
     }
+}
 
+impl Inner {
     fn is_text(&self, i: usize) -> bool {
         self.rows[i].spec.is_text()
     }
@@ -1003,6 +1144,38 @@ impl Inner {
             })
     }
 
+    /// The row-local y a step up and a step down from caret rectangle `c`
+    /// at `byte` of row `i` aims at, while it stays in the row: the line
+    /// above or below; in a table, the cell above or below at its edge.
+    fn vertical_targets(&self, i: usize, byte: usize, c: Rectangle) -> (Option<f32>, Option<f32>) {
+        let height = self.rows[i].height;
+        let cell = self.rows[i].shaped.as_ref().and_then(|s| {
+            let cell = s.cell_at(byte)?;
+            Some((s, cell))
+        });
+        let Some((s, cell)) = cell else {
+            return (
+                (c.y > 0.5).then(|| c.y - 1.0),
+                (c.y + c.height < height - 0.5).then(|| c.y + c.height + 1.0),
+            );
+        };
+        let (top, bottom) = (cell.origin.y, cell.origin.y + cell.shaped.height);
+        let up = if c.y > top + 0.5 {
+            Some(c.y - 1.0)
+        } else {
+            cell.row
+                .checked_sub(1)
+                .and_then(|r| s.cell(r, cell.col))
+                .map(|a| a.origin.y + a.shaped.height - 1.0)
+        };
+        let down = if c.y + c.height < bottom - 0.5 {
+            Some(c.y + c.height + 1.0)
+        } else {
+            s.cell(cell.row + 1, cell.col).map(|b| b.origin.y + 1.0)
+        };
+        (up, down)
+    }
+
     /// Row `i`'s position under widget x `x`, at row-local y `y`.
     fn hit_at_x(
         &mut self,
@@ -1030,9 +1203,10 @@ impl Inner {
                 let c = self.caret_local(fs, from, from_aff);
                 let row_x = self.row_x(i);
                 let x = *self.want_x.get_or_insert(row_x + c.x);
+                let (up_y, down_y) = self.vertical_targets(i, from.byte, c);
                 if motion == Motion::Up {
-                    if c.y > 0.5 {
-                        self.hit_at_x(fs, i, x, c.y - 1.0)
+                    if let Some(y) = up_y {
+                        self.hit_at_x(fs, i, x, y)
                     } else if let Some(p) = self.prev_text(i) {
                         self.shape(fs, p);
                         let h = self.rows[p].height;
@@ -1040,8 +1214,8 @@ impl Inner {
                     } else {
                         (Pos { row: i, byte: 0 }, ct::Affinity::After)
                     }
-                } else if c.y + c.height < self.rows[i].height - 0.5 {
-                    self.hit_at_x(fs, i, x, c.y + c.height + 1.0)
+                } else if let Some(y) = down_y {
+                    self.hit_at_x(fs, i, x, y)
                 } else if let Some(n) = self.next_text(i) {
                     self.hit_at_x(fs, n, x, 1.0)
                 } else {
@@ -1128,7 +1302,31 @@ impl Inner {
     pub fn selection(&self) -> Option<(Pos, Pos)> {
         let a = self.anchor?;
         let c = self.caret?;
-        (a != c).then(|| (a.min(c), a.max(c)))
+        if a == c {
+            return None;
+        }
+        let (mut lo, mut hi) = (a.min(c), a.max(c));
+        // A range out of a table takes the whole table, as its edit and
+        // its copy do (review r1 #3).
+        if lo.row != hi.row {
+            if self.is_table_row(lo.row) {
+                lo.byte = 0;
+            }
+            if self.is_table_row(hi.row) {
+                hi.byte = self.len(hi.row);
+            }
+        }
+        Some((lo, hi))
+    }
+
+    fn is_table_row(&self, i: usize) -> bool {
+        matches!(
+            &self.rows[i].spec.content,
+            RowContent::Text {
+                role: TextRole::Table { .. },
+                ..
+            }
+        )
     }
 
     fn text_pos(&self, p: Pos) -> TextPos {
@@ -1270,6 +1468,10 @@ impl Inner {
     /// The link of the glyph under row-local point `local`, if any.
     fn link_at(&self, i: usize, local: Point) -> Option<Arc<str>> {
         let shaped = self.rows[i].shaped.as_ref()?;
+        let (shaped, local) = match shaped.cell_under(local) {
+            Some(c) => (&c.shaped, local - Vector::new(c.origin.x, c.origin.y)),
+            None => (shaped, local),
+        };
         let start = shaped.buffer.layout_runs().find_map(|run| {
             if local.y < run.line_top || local.y >= run.line_top + run.line_height {
                 return None;
@@ -1441,6 +1643,10 @@ impl Inner {
                 follow = false;
                 self.target().map(Request::Copy)
             }
+            Action::PasteImage => {
+                follow = false;
+                None
+            }
             Action::Release => {
                 follow = false;
                 self.selection().and(Some(Request::Release))
@@ -1448,6 +1654,16 @@ impl Inner {
             Action::RightPress { at } => {
                 follow = false;
                 let key = self.locate(at).map(|(i, _)| self.rows[i].spec.key);
+                // In a table the menu acts on the cell under the pointer:
+                // the caret goes there unless the press is in the
+                // selection (review r1 #4).
+                if let Some((p, aff)) = self.point(fs, at).filter(|(p, _)| self.is_table_row(p.row))
+                {
+                    let inside = self.selection().is_some_and(|(lo, hi)| lo <= p && p <= hi);
+                    if !inside {
+                        self.set_caret_aff(p, aff, None);
+                    }
+                }
                 Some(Request::RightPress(key))
             }
             Action::OpenBlockMenu { key, .. } => {
@@ -1621,7 +1837,27 @@ impl Inner {
                 RowContent::Text { text, .. } => {
                     let from = if i == a.row { a.byte } else { 0 };
                     let to = if i == b.row { b.byte } else { text.len() };
-                    out.push_str(&text[from.min(text.len())..to.min(text.len())]);
+                    let (from, to) = (from.min(text.len()), to.min(text.len()));
+                    match self.rows[i].spec.table_cols() {
+                        // A table: a line a table row, its cells
+                        // tab-separated.
+                        Some(cols) => {
+                            let sep = super::rows::TABLE_SEP;
+                            let mut n = text.as_bytes()[..from]
+                                .iter()
+                                .filter(|&&c| c == sep)
+                                .count();
+                            for ch in text[from..to].chars() {
+                                if ch == sep as char {
+                                    n += 1;
+                                    out.push(if n % cols == 0 { '\n' } else { ch });
+                                } else {
+                                    out.push(ch);
+                                }
+                            }
+                        }
+                        None => out.push_str(&text[from..to]),
+                    }
                 }
                 RowContent::Embed { plain } => out.push_str(plain),
             }
@@ -1671,6 +1907,38 @@ impl Inner {
     }
 
     fn splice(&mut self, range: Range<usize>, specs: Vec<RowSpec>) {
+        // The rows of a key: the same keys in place. Nothing moves and no
+        // position changes row (gate 3: thousands of rows sit below).
+        if specs.len() == range.len()
+            && specs
+                .iter()
+                .zip(&self.rows[range.clone()])
+                .all(|(s, r)| s.key == r.spec.key)
+        {
+            for (row, spec) in self.rows[range].iter_mut().zip(specs) {
+                if row.spec == spec {
+                    row.spec = spec;
+                } else if !spec.is_text() && !row.spec.is_text() {
+                    row.spec = spec;
+                    row.shaped = None;
+                } else {
+                    let stale = if (row.spec.is_code() && spec.is_code())
+                        || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
+                    {
+                        row.shaped.take().or(row.stale.take())
+                    } else {
+                        None
+                    };
+                    *row = Row {
+                        height: row.height,
+                        stale,
+                        ..Self::row(spec)
+                    };
+                }
+            }
+            self.clamp_positions();
+            return;
+        }
         let added = specs.len();
         let removed = range.len();
         let start = range.start;
@@ -1702,14 +1970,20 @@ impl Inner {
                     // estimate so rows below do not jump before it is
                     // shaped again.
                     height: row.height,
+                    stale: if (row.spec.is_code() && spec.is_code())
+                        || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
+                    {
+                        row.shaped.or(row.stale)
+                    } else {
+                        None
+                    },
                     ..Self::row(spec)
                 },
                 None => Self::row(spec),
             })
             .collect();
-        let tail: Vec<Row> = self.rows.split_off(start);
-        self.rows.extend(new_rows);
-        self.rows.extend(tail);
+        // One move of the rows below (gate 3: the document has thousands).
+        self.rows.splice(start..start, new_rows);
         // Keys that left (a 1-for-1 splice can change the key) must not
         // resolve any more.
         if added != removed || !old.is_empty() || self.index.len() != self.rows.len() {
@@ -1751,6 +2025,11 @@ impl Inner {
             let (a, b) = (fix(a)?, fix(b)?);
             (a.row < n && b.row < n).then_some((a, b))
         });
+        self.clamp_positions();
+    }
+
+    /// The caret, the anchor and a drag's unit inside their rows' text.
+    fn clamp_positions(&mut self) {
         let clamp = |inner: &Self, p: Option<Pos>| {
             p.map(|p| Pos {
                 byte: inner.clamp_byte(p.row, p.byte),
@@ -1827,8 +2106,25 @@ impl View {
         self.0.borrow().find(key)
     }
 
+    /// The code box of code row `key` in widget coordinates; `None` for
+    /// other rows.
+    pub fn code_box_on_screen(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        let i = inner.find(key)?;
+        let b = inner.code_box(i)?;
+        Some(Rectangle::new(
+            Point::new(b.x, b.y - inner.scroll),
+            b.size(),
+        ))
+    }
+
     pub fn row_count(&self) -> usize {
         self.0.borrow().rows.len()
+    }
+
+    /// The widget size of the last layout.
+    pub fn size(&self) -> Size {
+        self.0.borrow().size
     }
 
     pub fn spec(&self, i: usize) -> Option<RowSpec> {
@@ -1845,6 +2141,16 @@ impl View {
     /// Places the caret (`None` leaves the editing state).
     pub fn set_caret(&self, pos: Option<TextPos>) {
         let mut inner = self.0.borrow_mut();
+        // A caret on an embedded row is that row's block selection (§4.5),
+        // e.g. after a block-selected image moved with ⌥↑↓.
+        if let Some(i) = pos.and_then(|p| inner.find(p.key)) {
+            if !inner.is_text(i) {
+                inner.set_caret_pos(None, None);
+                inner.block = Some(i);
+                inner.epoch += 1;
+                return;
+            }
+        }
         let p = pos.and_then(|p| {
             let row = inner.find(p.key)?;
             Some(Pos {
@@ -2141,6 +2447,13 @@ impl View {
     /// True when a selection covers any embedded row (including a whole-block selection).
     pub fn selection_crosses_embed(&self) -> bool {
         self.0.borrow().selection_crosses_embed()
+    }
+
+    /// The embedded row under surface point `at`, if any.
+    pub fn embed_at(&self, at: Point) -> Option<RowKey> {
+        let inner = self.0.borrow();
+        let (i, local) = inner.locate(at)?;
+        (!inner.is_text(i) && local.y >= 0.0).then(|| inner.rows[i].spec.key)
     }
 
     /// Text content of row `key` (empty string for embedded rows or unknown key).

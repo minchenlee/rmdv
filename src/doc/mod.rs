@@ -13,12 +13,15 @@ mod identity;
 mod input_rules;
 mod model;
 mod rich;
+mod rich_blocks;
 mod transaction;
 
 #[cfg(test)]
 mod block_ops_tests;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod rich_blocks_tests;
 #[cfg(test)]
 mod structure_tests;
 #[cfg(test)]
@@ -29,8 +32,10 @@ pub use document::{Dir, Document};
 pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Parsed};
 pub use history::History;
 pub use model::{
-    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Prefix, Role, Selection, Syntax,
-    TaskBox,
+    Alignment, CellPos, Container, DiagramKind, DroppedImage, Ids, ImageTimestamp, ItemMarker,
+    Kind, Marker, Node, NodeId, Pos, Prefix, Role, Selection, Syntax, Table, TableSelection,
+    TableSyntax, TaskBox,
 };
 pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
+pub use rich_blocks::{dropped_image_asset, is_supported_image_ext, pasted_image_asset};
 pub use transaction::{Change, EditKind, Transaction};

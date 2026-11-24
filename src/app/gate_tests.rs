@@ -109,11 +109,18 @@ fn node_lines(app: &App, src: &str, i: usize) -> std::ops::Range<usize> {
 fn assert_app_round_trip(name: &str, src: &str) {
     let mut app = App::rich_for_test(src);
     assert_eq!(rd(&app).doc.markdown(), src, "{name}: open");
-    let ids = text_ids(&app);
-    let Some(&first) = ids.first() else {
+    // The caret stops: the rows the surface lets the caret into (its
+    // `Inner::is_text` test, `RowSpec::is_text`), text and code alike.
+    let view = &rd(&app).view;
+    let ids: Vec<(u64, usize)> = (0..view.row_count())
+        .filter_map(|i| view.spec(i))
+        .filter(|s| s.is_text())
+        .map(|s| (s.key, s.text_str().len()))
+        .collect();
+    let Some(&(first, _)) = ids.first() else {
         return;
     };
-    set_caret(&app, first, 0);
+    set_caret(&app, NodeId(first), 0);
     // Every grapheme boundary is one Right. At an inline-code edge one
     // Right can also move the caret from outside the code to inside it
     // with the same byte (owner decision 2026-11-13), so the walk ends
@@ -143,12 +150,12 @@ fn assert_app_round_trip(name: &str, src: &str) {
     }
     // The walk still covers the whole file: it ends at the end of the last
     // text row.
-    let end = *ids.last().unwrap();
+    let (end, end_len) = *ids.last().unwrap();
     assert_eq!(
         last.0,
         Some(TextPos {
-            key: end.get(),
-            byte: node_text(&app, end).len(),
+            key: end,
+            byte: end_len,
         }),
         "{name}: the walk stopped before the end of the file"
     );
@@ -376,6 +383,146 @@ fn rich_gate3_app_keystroke_cost_in_the_9468_line_document() {
         "rich_gate3: open {open:.1} ms; per key: rich_action median {am:.3} ms (max {ax:.2}), \
 rich_settle median {sm:.3} ms (max {sx:.2}; Document::markdown alone {wm:.3}), \
 both median {bm:.3} ms (max {bx:.2})"
+    );
+    assert!(am < 1.0, "rich_action median {am:.3} ms");
+    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+}
+
+/// Gate 3 inside code (M4 WP10): a 200-line code block in the 9,468-line
+/// document, the caret in it, keys through the real route.
+#[test]
+fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
+    let base = big_doc(4000);
+    let mut code = String::from("```rust\n");
+    for i in 0..200 {
+        code.push_str(&format!(
+            "fn f{i}(x: u32) -> u32 {{ let y = x * {i}; println!(\"{{}}\", y); y }}\n"
+        ));
+    }
+    code.push_str("```\n\n");
+    let mid = base.len() / 2;
+    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
+    let mut src = format!("{}{}{}", &base[..at], code, &base[at..]);
+    // Keep 9,468 lines: drop whole paragraphs from the end.
+    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
+    src.truncate(keep);
+    assert_eq!(src.lines().count(), 9468);
+    let mut app = App::rich_for_test(&src);
+    let mut h = Shots::new();
+    let _ = h.shot(&app);
+    let id = rd(&app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Code { text, .. } if text.len() > 5000))
+        .expect("the long code block")
+        .id();
+    set_caret(&app, id, 40);
+    let (mut action, mut settle) = (Vec::new(), Vec::new());
+    for k in 0..300 {
+        let t = Instant::now();
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        action.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        app.rich_settle();
+        settle.push(t.elapsed().as_secs_f64() * 1e3);
+        if k == 0 {
+            // The code row is shaped in the band and the reshape kept the
+            // lines the key did not touch.
+            let _ = h.shot(&app);
+        }
+    }
+    {
+        let inner = rd(&app).view.0.borrow();
+        let i = inner.find(id.get()).expect("code row");
+        let shaped = inner.rows[i]
+            .shaped
+            .as_ref()
+            .expect("the code row is shaped");
+        assert!(shaped.reused >= 199, "reused {} lines", shaped.reused);
+    }
+    let text = match rd(&app).doc.node(id).unwrap().kind() {
+        crate::doc::Kind::Code { text, .. } => text.clone(),
+        _ => unreachable!(),
+    };
+    assert!(text.contains(&"x".repeat(300)));
+    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
+    let (am, ax) = median(action);
+    let (sm, sx) = median(settle);
+    let (bm, bx) = median(both);
+    eprintln!(
+        "rich_blocks_gate3 code: per key: rich_action median {am:.3} ms (max {ax:.2}), \
+rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
+    );
+    assert!(am < 1.0, "rich_action median {am:.3} ms");
+    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+}
+
+/// Gate 3 inside code with words after the language (review r1 #9):
+/// `rust linenos` must keep the incremental highlighter.
+#[test]
+fn rich_blocks_app_gate3_code_linenos_keystroke_cost_in_the_9468_line_document() {
+    let base = big_doc(4000);
+    let mut code = String::from("```rust linenos\n");
+    for i in 0..200 {
+        code.push_str(&format!(
+            "fn f{i}(x: u32) -> u32 {{ let y = x * {i}; println!(\"{{}}\", y); y }}\n"
+        ));
+    }
+    code.push_str("```\n\n");
+    let mid = base.len() / 2;
+    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
+    let mut src = format!("{}{}{}", &base[..at], code, &base[at..]);
+    // Keep 9,468 lines: drop whole paragraphs from the end.
+    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
+    src.truncate(keep);
+    assert_eq!(src.lines().count(), 9468);
+    let mut app = App::rich_for_test(&src);
+    let mut h = Shots::new();
+    let _ = h.shot(&app);
+    let id = rd(&app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Code { text, .. } if text.len() > 5000))
+        .expect("the long code block")
+        .id();
+    set_caret(&app, id, 40);
+    let (mut action, mut settle) = (Vec::new(), Vec::new());
+    for k in 0..300 {
+        let t = Instant::now();
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        action.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        app.rich_settle();
+        settle.push(t.elapsed().as_secs_f64() * 1e3);
+        if k == 0 {
+            // The code row is shaped in the band and the reshape kept the
+            // lines the key did not touch.
+            let _ = h.shot(&app);
+        }
+    }
+    {
+        let inner = rd(&app).view.0.borrow();
+        let i = inner.find(id.get()).expect("code row");
+        let shaped = inner.rows[i]
+            .shaped
+            .as_ref()
+            .expect("the code row is shaped");
+        assert!(shaped.reused >= 199, "reused {} lines", shaped.reused);
+    }
+    let text = match rd(&app).doc.node(id).unwrap().kind() {
+        crate::doc::Kind::Code { text, .. } => text.clone(),
+        _ => unreachable!(),
+    };
+    assert!(text.contains(&"x".repeat(300)));
+    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
+    let (am, ax) = median(action);
+    let (sm, sx) = median(settle);
+    let (bm, bx) = median(both);
+    eprintln!(
+        "rich_blocks_gate3 code_linenos: per key: rich_action median {am:.3} ms (max {ax:.2}), \
+rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
     assert!(am < 1.0, "rich_action median {am:.3} ms");
     assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
@@ -933,4 +1080,64 @@ fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
             d.ink_rows
         );
     }
+}
+
+/// Gate 3 inside a table: a 40×5 table in the 9,468-line document, the
+/// caret in one cell, keys through the real route; the caret rectangle
+/// is asked for after each key, so the table row is shaped again.
+#[test]
+fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
+    let base = big_doc(4000);
+    let mut table = String::from("| A | B | C | D | E |\n|---|---|---|---|---|\n");
+    for r in 0..40 {
+        table.push_str(&format!(
+            "| row {r} one | row {r} two words | row {r} three | row {r} four | row {r} five |\n"
+        ));
+    }
+    table.push('\n');
+    let mid = base.len() / 2;
+    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
+    let mut src = format!("{}{}{}", &base[..at], table, &base[at..]);
+    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
+    src.truncate(keep);
+    assert_eq!(src.lines().count(), 9468);
+    let mut app = App::rich_for_test(&src);
+    let mut h = Shots::new();
+    let _ = h.shot(&app);
+    let id = rd(&app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), crate::doc::Kind::Table(_)))
+        .expect("the table")
+        .id();
+    // The end of "row 20 two words".
+    let key = id.get();
+    let text = rd(&app).view.row_text(key);
+    let byte = text.find("row 20 two words").unwrap() + "row 20 two words".len();
+    set_caret(&app, id, byte);
+    let _ = rd(&app).view.caret_rect();
+    let (mut action, mut settle) = (Vec::new(), Vec::new());
+    for _ in 0..300 {
+        let t = Instant::now();
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        let _ = rd(&app).view.caret_rect();
+        action.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        app.rich_settle();
+        settle.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    assert!(rd(&app)
+        .doc
+        .markdown()
+        .contains(&format!("row 20 two words{}", "x".repeat(300))));
+    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
+    let (am, ax) = median(action);
+    let (sm, sx) = median(settle);
+    let (bm, bx) = median(both);
+    eprintln!(
+        "rich_blocks_gate3 table: per key: rich_action median {am:.3} ms (max {ax:.2}), \
+         rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
+    );
+    assert!(bm < 1.0, "a key in a table cell takes {bm:.3} ms (median)");
 }

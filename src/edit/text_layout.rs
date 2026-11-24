@@ -11,7 +11,7 @@ use crate::fonts;
 use crate::render;
 use crate::theme::{Palette, Typography};
 use iced::advanced::graphics::text::cosmic_text as ct;
-use iced::{Color, Point, Rectangle, Size};
+use iced::{Color, Point, Rectangle, Size, Vector};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -33,6 +33,13 @@ pub const QUOTE_GAP: f32 = 8.0;
 pub const QUOTE_RULE: f32 = 1.5;
 /// `task_checkbox`.
 pub const TASK_BOX: f32 = 14.0;
+/// `render_block` CodeBlock: the box's padding inside its 1 px border.
+pub const CODE_PAD_X: f32 = 12.0;
+pub const CODE_PAD_Y: f32 = 10.0;
+/// The right padding keeps every line clear of the copy button.
+pub const CODE_PAD_RIGHT: f32 = render::COPY_BUTTON_CLEARANCE;
+/// Iced's default line height, which the reader's code text uses.
+pub const CODE_LINE_HEIGHT: f32 = 1.3;
 /// `render.rs` CJK_LINE_HEIGHT_SCALE.
 const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 
@@ -49,6 +56,14 @@ pub struct SurfaceStyle {
     pub match_current_bg: Color,
     pub embed_tint: Color,
     pub scrollbar: Color,
+    pub code_bg: Color,
+    pub code_border: Color,
+    /// The reader's table frame and rules, header fill and body fill.
+    pub table_border: Color,
+    pub table_header_bg: Color,
+    pub table_bg: Color,
+    /// For the syntax colours of code rows (`render::style_color`).
+    pub pal: Palette,
     pub typ: Typography,
 }
 
@@ -69,6 +84,12 @@ impl SurfaceStyle {
             },
             // The reader's scroller colour while it shows.
             scrollbar: pal.scroller_hover,
+            code_bg: pal.code_bg,
+            code_border: pal.code_border,
+            table_border: pal.rule,
+            table_header_bg: pal.surface_alt,
+            table_bg: pal.surface,
+            pal: *pal,
             typ: *typ,
         }
     }
@@ -85,6 +106,11 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
         TextRole::Heading(level) => {
             let size = typ.heading_size(level);
             ct::Metrics::new(size, size * crate::theme::HEADING_LINE_HEIGHT)
+        }
+        TextRole::Code => ct::Metrics::new(typ.code_size, typ.code_size * CODE_LINE_HEIGHT),
+        // The reader's table cells keep Iced's default line height.
+        TextRole::Table { .. } => {
+            ct::Metrics::new(typ.body_size, typ.body_size * TABLE_LINE_HEIGHT)
         }
         TextRole::Paragraph => {
             let scale = if text.chars().any(render::is_cjk_fallback_char) {
@@ -128,10 +154,14 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
 /// can associate `heading_space_above` with `row.height` in `f32`, matching how
 /// Iced's `Container` + `Column` accumulate vertical positions.
 pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
+    // A code row's text sits inside its box: the box's padding is part
+    // of the space above it and below it.
+    let pad_in = if row.is_code() { CODE_PAD_Y } else { 0.0 };
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y, 0.0);
+        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + pad_in, 0.0);
     };
+    let pad_in = pad_in + if prev.is_code() { CODE_PAD_Y } else { 0.0 };
     // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
     let common = prev
         .levels
@@ -157,7 +187,7 @@ pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) 
         (Lead::Block, Some(TextRole::Heading(level))) => typ.heading_space_above(level),
         _ => 0.0,
     };
-    (base + pad, heading)
+    (base + pad + pad_in, heading)
 }
 
 /// A decoration of a shaped span, in row-local coordinates.
@@ -182,6 +212,86 @@ pub struct Shaped {
     pub line_starts: Vec<usize>,
     /// The gaps beside inline code, in shown order.
     pub pads: Vec<Pad>,
+    /// Buffer lines kept from the previous shaping (code rows).
+    pub reused: usize,
+    /// Code rows: each buffer line's signature (`code_line_sig`).
+    pub line_sigs: Vec<u64>,
+    /// Table rows: the cells (`buffer` is then empty), and the grid.
+    pub cells: Vec<CellShape>,
+    pub grid: Option<TableGrid>,
+}
+
+/// One cell of a shaped table row.
+pub struct CellShape {
+    pub shaped: Shaped,
+    /// Its first byte in the row's text, and its length.
+    pub start: usize,
+    pub len: usize,
+    /// Its content's signature, its natural width (padding included,
+    /// capped) and the width its text was wrapped at: a reshape keeps a
+    /// cell whose three are unchanged.
+    pub sig: u64,
+    pub natural: f32,
+    pub wrap: f32,
+    /// Its text's top left, relative to the row's.
+    pub origin: Point,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// The grid of a shaped table row: column widths and row heights (the
+/// reader's `AdaptiveTable` layout), without the 1 px rules.
+#[derive(Clone, Debug, Default)]
+pub struct TableGrid {
+    pub cols: Vec<f32>,
+    pub rows: Vec<f32>,
+}
+
+/// Line height of table cell text, as a share of its size (Iced's
+/// default `LineHeight`, which the reader's cells keep).
+pub const TABLE_LINE_HEIGHT: f32 = 1.3;
+
+/// Width of the rule between two table rows.
+pub const TABLE_RULE: f32 = 1.0;
+
+impl Shaped {
+    /// The cell holding row byte `byte` (a table row), if any.
+    pub fn cell_at(&self, byte: usize) -> Option<&CellShape> {
+        let k = self
+            .cells
+            .partition_point(|c| c.start <= byte)
+            .checked_sub(1)?;
+        self.cells.get(k)
+    }
+
+    /// The cell under row-local point `p` (a table row), if any.
+    pub fn cell_under(&self, p: Point) -> Option<&CellShape> {
+        let grid = self.grid.as_ref()?;
+        let mut x = 0.0;
+        let col = grid
+            .cols
+            .iter()
+            .position(|w| {
+                x += w;
+                p.x < x
+            })
+            .unwrap_or(grid.cols.len().saturating_sub(1));
+        let mut y = 0.0;
+        let row = grid
+            .rows
+            .iter()
+            .position(|h| {
+                y += h + TABLE_RULE;
+                p.y < y
+            })
+            .unwrap_or(grid.rows.len().saturating_sub(1));
+        self.cells.iter().find(|c| c.row == row && c.col == col)
+    }
+
+    /// The cell in grid place (`row`, `col`).
+    pub fn cell(&self, row: usize, col: usize) -> Option<&CellShape> {
+        self.cells.iter().find(|c| c.row == row && c.col == col)
+    }
 }
 
 /// A gap beside an inline code span (M1 trial, 2026-11-13). The shaped
@@ -311,6 +421,389 @@ struct SpanDeco {
     strike: bool,
 }
 
+/// Shapes a text row at `width`. `prev` is the row's last shaping: a
+/// code row keeps its unchanged lines, so a key in a long block shapes one
+/// line (gate 3).
+pub fn shape_with(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    prev: Option<Shaped>,
+) -> Option<Shaped> {
+    if row.is_code() {
+        return shape_code(fs, row, width, style, prev);
+    }
+    if let Some(cols) = row.table_cols() {
+        return shape_table(fs, row, width, style, cols, prev);
+    }
+    shape(fs, row, width, style)
+}
+
+/// Shapes a table row as the reader lays a table out: each cell's natural
+/// width (capped), the column bounds, the columns fitted to `width`, each
+/// cell wrapped in its column, a row as tall as its tallest cell.
+fn shape_table(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    cols: usize,
+    prev: Option<Shaped>,
+) -> Option<Shaped> {
+    let RowContent::Text { text, runs, .. } = &row.content else {
+        return None;
+    };
+    let (pad_y, pad_x) = render::TABLE_CELL_PAD;
+    let mut bounds = Vec::new();
+    let mut s = 0;
+    for (k, b) in text.bytes().enumerate() {
+        if b == super::rows::TABLE_SEP {
+            bounds.push((s, k));
+            s = k + 1;
+        }
+    }
+    bounds.push((s, text.len()));
+    let specs: Vec<RowSpec> = bounds
+        .iter()
+        .map(|&(a, b)| {
+            let mut out = Vec::new();
+            let mut at = 0;
+            for (len, st) in runs {
+                let (x, y) = (at.max(a), (at + len).min(b));
+                at += len;
+                if x < y {
+                    out.push((y - x, st.clone()));
+                }
+            }
+            RowSpec {
+                key: row.key,
+                levels: Vec::new(),
+                lead: Lead::Block,
+                content: RowContent::Text {
+                    role: TextRole::Table { cols: 1 },
+                    text: text[a..b].to_string(),
+                    runs: out,
+                    breaks: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    // The previous shaping's cells by signature: a key shapes only the
+    // cell it changed (gate 3).
+    let mut pool: std::collections::HashMap<u64, Vec<CellShape>> = Default::default();
+    for c in prev.map(|p| p.cells).unwrap_or_default() {
+        pool.entry(c.sig).or_default().push(c);
+    }
+    let sigs: Vec<u64> = specs.iter().map(|sp| cell_sig(sp, style)).collect();
+    let mut kept: Vec<Option<CellShape>> = sigs
+        .iter()
+        .map(|s| pool.get_mut(s).and_then(|v| v.pop()))
+        .collect();
+    let mut cell_natural = Vec::with_capacity(specs.len());
+    let mut natural = vec![0.0f32; cols];
+    for (k, sp) in specs.iter().enumerate() {
+        let w = match &kept[k] {
+            Some(c) => c.natural,
+            None => {
+                let s = shape(fs, sp, 1.0e6, style)?;
+                let w = s.buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+                (w + 2.0 * pad_x).min(render::TABLE_MAX_COLUMN)
+            }
+        };
+        cell_natural.push(w);
+        natural[k % cols] = natural[k % cols].max(w);
+    }
+    for w in &mut natural {
+        *w = w
+            .max(render::TABLE_MIN_COLUMN)
+            .min(render::TABLE_MAX_COLUMN);
+    }
+    let col_w = render::fit_table_columns(&natural, width, 0.0, render::TABLE_MIN_COLUMN);
+    let nrows = specs.len().div_ceil(cols);
+    let mut row_h = vec![0.0f32; nrows];
+    let mut shaped = Vec::with_capacity(specs.len());
+    let mut reused = 0;
+    for (k, sp) in specs.iter().enumerate() {
+        let wrap = (col_w[k % cols] - 2.0 * pad_x).max(1.0);
+        let s = match kept[k].take().filter(|c| c.wrap == wrap) {
+            Some(c) => {
+                reused += 1;
+                c.shaped
+            }
+            None => shape(fs, sp, wrap, style)?,
+        };
+        row_h[k / cols] = row_h[k / cols].max(s.height + 2.0 * pad_y);
+        shaped.push(s);
+    }
+    let mut decos = Vec::new();
+    let mut links = Vec::new();
+    let mut cells = Vec::with_capacity(shaped.len());
+    for (k, s) in shaped.into_iter().enumerate() {
+        let (r, c) = (k / cols, k % cols);
+        let x = col_w[..c].iter().sum::<f32>() + pad_x;
+        let y = row_h[..r].iter().sum::<f32>() + r as f32 * TABLE_RULE + pad_y;
+        let off = Vector::new(x, y);
+        let start = bounds[k].0;
+        decos.extend(s.decos.iter().map(|d| match *d {
+            Deco::Chip(b) => Deco::Chip(b + off),
+            Deco::Underline(b) => Deco::Underline(b + off),
+            Deco::Strike(b) => Deco::Strike(b + off),
+        }));
+        links.extend(
+            s.links
+                .iter()
+                .map(|(rg, url)| (rg.start + start..rg.end + start, url.clone())),
+        );
+        cells.push(CellShape {
+            shaped: s,
+            start,
+            len: bounds[k].1 - start,
+            sig: sigs[k],
+            natural: cell_natural[k],
+            wrap: (col_w[c] - 2.0 * pad_x).max(1.0),
+            origin: Point::new(x, y),
+            row: r,
+            col: c,
+        });
+    }
+    let m = metrics(TextRole::Table { cols: 1 }, "", &style.typ);
+    let height = row_h.iter().sum::<f32>() + nrows.saturating_sub(1) as f32 * TABLE_RULE;
+    let line_height = cells
+        .first()
+        .map_or(m.line_height, |c| c.shaped.line_height);
+    Some(Shaped {
+        buffer: Arc::new(ct::Buffer::new_empty(m)),
+        height,
+        line_height,
+        decos,
+        links,
+        line_starts: vec![0],
+        pads: Vec::new(),
+        reused,
+        line_sigs: Vec::new(),
+        cells,
+        grid: Some(TableGrid {
+            cols: col_w,
+            rows: row_h,
+        }),
+    })
+}
+
+/// The family the reader's `Font::MONOSPACE` resolves to, by name. The
+/// generic family can name a face that is not installed (fontdb's default
+/// is "Noto Sans Mono"); cosmic-text then runs its fallback for every word,
+/// about 60 µs each. The face that fallback picks for ASCII is found once
+/// by shaping a probe, and named: the same face, without the fallback.
+fn mono_family(fs: &mut ct::FontSystem) -> ct::Family<'static> {
+    static NAME: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        let attrs = ct::Attrs::new().family(ct::Family::Monospace);
+        let mut probe = ct::BufferLine::new(
+            "x",
+            ct::LineEnding::None,
+            ct::AttrsList::new(&attrs),
+            ct::Shaping::Advanced,
+        );
+        let id = probe
+            .layout(fs, 13.0, None, ct::Wrap::None, None, 8)
+            .first()?
+            .glyphs
+            .first()?
+            .font_id;
+        let name = fs.db().face(id)?.families.first()?.0.clone();
+        Some(&*Box::leak(name.into_boxed_str()))
+    });
+    match name {
+        Some(n) => ct::Family::Name(n),
+        None => ct::Family::Monospace,
+    }
+}
+
+/// The buffer line of code line `line` (`start` is its first byte in the
+/// row), coloured from the row's runs as `render_block` colours a code
+/// block: syntax colour per run, the CJK face for CJK text.
+fn code_line(
+    line: &str,
+    start: usize,
+    last: bool,
+    runs: &[(usize, InlineStyle)],
+    runs_at: usize,
+    base: &ct::Attrs<'static>,
+    style: &SurfaceStyle,
+) -> ct::BufferLine {
+    let mut attrs = ct::AttrsList::new(base);
+    let end = start + line.len();
+    let mut at = runs_at;
+    for (len, st) in runs {
+        let (rs, re) = (at, at + len);
+        at = re;
+        if rs >= end {
+            break;
+        }
+        if re <= start {
+            continue;
+        }
+        let (s, e) = (rs.max(start) - start, re.min(end) - start);
+        let color = st
+            .syntax
+            .map_or(style.fg, |h| render::style_color(h, &style.pal));
+        let mut off = s;
+        render::for_text_runs(&line[s..e], |part, cjk| {
+            let range = off..off + part.len();
+            off = range.end;
+            let mut a = base.clone().color(ct_color(color));
+            if cjk {
+                a = a.family(ct::Family::Name(fonts::CJK_FAMILY));
+            }
+            if a != *base {
+                attrs.add_span(range, &a);
+            }
+        });
+    }
+    let ending = if last {
+        ct::LineEnding::None
+    } else {
+        ct::LineEnding::Lf
+    };
+    ct::BufferLine::new(line, ending, attrs, ct::Shaping::Advanced)
+}
+
+/// The signature of code line `line`: what `code_line` builds it from.
+fn code_line_sig(
+    line: &str,
+    start: usize,
+    last: bool,
+    runs: &[(usize, InlineStyle)],
+    runs_at: usize,
+    style: &SurfaceStyle,
+) -> u64 {
+    // The text is compared on its own (`shape_code`'s `same`), so the
+    // signature covers the ending and the colour runs, with a fast mix:
+    // it runs for every line of the block on every key (gate 3).
+    let mut h = LineSig(line.len() as u64);
+    h.add(u64::from(last));
+    let end = start + line.len();
+    let mut at = runs_at;
+    for (len, st) in runs {
+        let (rs, re) = (at, at + len);
+        at = re;
+        if rs >= end {
+            break;
+        }
+        if re <= start {
+            continue;
+        }
+        let color = st
+            .syntax
+            .map_or(style.fg, |h| render::style_color(h, &style.pal));
+        h.add(((rs.max(start) - start) as u64) << 32 | (re.min(end) - start) as u64);
+        h.add(u64::from(color.r.to_bits()) << 32 | u64::from(color.g.to_bits()));
+        h.add(u64::from(color.b.to_bits()) << 32 | u64::from(color.a.to_bits()));
+    }
+    h.0
+}
+
+/// An FxHash-style mix for code line signatures: fast, not strong.
+struct LineSig(u64);
+
+impl LineSig {
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+/// Shapes a code row: one buffer line per code line, the unchanged ones
+/// taken from `prev` with their shaping and layout.
+fn shape_code(
+    fs: &mut ct::FontSystem,
+    row: &RowSpec,
+    width: f32,
+    style: &SurfaceStyle,
+    prev: Option<Shaped>,
+) -> Option<Shaped> {
+    let RowContent::Text { text, runs, .. } = &row.content else {
+        return None;
+    };
+    let m = metrics(TextRole::Code, text, &style.typ);
+    let base = ct::Attrs::new()
+        .family(mono_family(fs))
+        .metrics(m)
+        .color(ct_color(style.fg));
+    let width = width.max(40.0);
+    // Each line's signature: its text, its ending and its colour runs. A
+    // line whose signature matches the old line at the same place from the
+    // start or from the end keeps the old buffer line with its shaping and
+    // layout; only the lines between are built (gate 3).
+    let count = text.split('\n').count();
+    let mut lines: Vec<(&str, usize, usize, usize, u64)> = Vec::with_capacity(count);
+    let (mut start, mut ri, mut rat) = (0, 0, 0);
+    for (k, line) in text.split('\n').enumerate() {
+        while ri < runs.len() && rat + runs[ri].0 <= start {
+            rat += runs[ri].0;
+            ri += 1;
+        }
+        let sig = code_line_sig(line, start, k + 1 == count, &runs[ri..], rat, style);
+        lines.push((line, start, ri, rat, sig));
+        start += line.len() + 1;
+    }
+    let line_starts: Vec<usize> = lines.iter().map(|l| l.1).collect();
+    let sigs: Vec<u64> = lines.iter().map(|l| l.4).collect();
+    let (mut old, old_sigs) = prev
+        .and_then(|p| {
+            let b = Arc::try_unwrap(p.buffer).unwrap_or_else(|a| (*a).clone());
+            (b.size().0 == Some(width) && b.metrics() == m && p.line_sigs.len() == b.lines.len())
+                .then_some((b.lines, p.line_sigs))
+        })
+        .unwrap_or_default();
+    let same = |k: usize, o: usize| sigs[k] == old_sigs[o] && old[o].text() == lines[k].0;
+    let max = lines.len().min(old.len());
+    let head = (0..max).take_while(|&k| same(k, k)).count();
+    let tail = (0..max - head)
+        .take_while(|&k| same(lines.len() - 1 - k, old.len() - 1 - k))
+        .count();
+    let ol = old.len();
+    let mut new: Vec<ct::BufferLine> = Vec::with_capacity(lines.len());
+    new.extend(old.drain(..head));
+    for (k, &(line, start, ri, rat, _)) in
+        lines.iter().enumerate().take(lines.len() - tail).skip(head)
+    {
+        new.push(code_line(
+            line,
+            start,
+            k + 1 == count,
+            &runs[ri..],
+            rat,
+            &base,
+            style,
+        ));
+    }
+    new.extend(old.drain(ol - head - tail..));
+    let mut buffer = ct::Buffer::new_empty(m);
+    buffer.set_wrap(fs, ct::Wrap::WordOrGlyph);
+    buffer.set_size(fs, Some(width), None);
+    buffer.lines = new;
+    buffer.shape_until_scroll(fs, false);
+    let height = buffer
+        .layout_runs()
+        .map(|r| r.line_height)
+        .sum::<f32>()
+        .max(m.line_height);
+    Some(Shaped {
+        buffer: Arc::new(buffer),
+        height,
+        line_height: m.line_height,
+        decos: Vec::new(),
+        links: Vec::new(),
+        line_starts,
+        pads: Vec::new(),
+        reused: head + tail,
+        line_sigs: sigs,
+        cells: Vec::new(),
+        grid: None,
+    })
+}
+
 /// Shapes a text row at `width`.
 pub fn shape(
     fs: &mut ct::FontSystem,
@@ -431,7 +924,27 @@ pub fn shape(
         links,
         line_starts,
         pads,
+        reused: 0,
+        line_sigs: Vec::new(),
+        cells: Vec::new(),
+        grid: None,
     })
+}
+
+/// The signature of a table cell's content: its text, its runs' styles
+/// and the body size.
+fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let RowContent::Text { text, runs, .. } = &sp.content {
+        text.hash(&mut h);
+        for (len, st) in runs {
+            (len, st.bold, st.italic, st.strike, st.code).hash(&mut h);
+            st.link.as_deref().hash(&mut h);
+        }
+    }
+    style.typ.body_size.to_bits().hash(&mut h);
+    h.finish()
 }
 
 /// Splits one styled run by script, as `render::push_styled_runs` does.

@@ -80,6 +80,13 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// is the source again, byte for byte. Ids come from `ids`.
     fn parse(&self, source: &str, ids: &mut Ids) -> Parsed;
 
+    /// Parses `source` as blocks inside a document, not as a whole file:
+    /// no frontmatter is read. `prefix` holds only what comes before the
+    /// first leaf (blank lines).
+    fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
+        self.parse(source, ids)
+    }
+
     /// The source of a node whose `dirty` is true, including its own line
     /// end when its `raw` had one (a new node always has one). Uses
     /// `node.syntax` where it fits the node's role and path, else defaults.
@@ -160,6 +167,12 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// format markers (fences, container prefixes) stripped.
     fn opaque_plain(&self, node: &Node) -> String {
         node.raw.trim_end().to_string()
+    }
+
+    /// `written`, the text of `node`, without its container prefixes:
+    /// the source a block editor shows (see `Document::block_source`).
+    fn block_source(&self, _node: &Node, written: &str) -> String {
+        written.trim_end_matches(['\r', '\n']).to_string()
     }
 
     /// Sets the item start marker at `item_depth` to ordered number `num` and

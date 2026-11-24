@@ -2967,7 +2967,12 @@ impl App {
                     return Task::none();
                 }
                 self.pending_refresh_file = None;
-                let skip_reason = if self.dirty {
+                // A draft made while the file was read (review r3 #1).
+                let (commit, held) = match self.rich_resolve_src(false) {
+                    Err(held) => (held, true),
+                    Ok(commit) => (commit, false),
+                };
+                let skip_reason = if self.dirty || held {
                     Some(FileRefreshSkipReason::UnsavedEdits)
                 } else if request.generation != self.file_refresh_generation {
                     Some(FileRefreshSkipReason::DocumentChanged)
@@ -2979,7 +2984,7 @@ impl App {
                         refresh.file_done = true;
                         refresh.file_skip_reason = Some(reason);
                     }
-                    return self.finish_refresh();
+                    return Task::batch([commit, self.finish_refresh()]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -3010,30 +3015,54 @@ impl App {
                 }
             }
             Message::FileLoaded(Ok((path, src))) => {
+                // A draft made while the file was read (review r3 #1).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        self.pending_nav = None;
+                        self.invalidate_pending_quick_slot_restore();
+                        let toast =
+                            self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                        return Task::batch([held, toast]);
+                    }
+                    Ok(commit) => commit,
+                };
                 if self.dirty {
                     // An IPC/link/vault open can queue navigation before its
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
                     self.pending_nav = None;
                     self.invalidate_pending_quick_slot_restore();
-                    return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    return Task::batch([commit, toast]);
                 }
                 // Non-refresh loads supersede a refresh transaction. The
                 // refresh-owned path calls `apply_loaded_file` directly after
                 // validating its own request and therefore keeps its workspace
                 // leg alive.
                 self.cancel_refresh_tracking();
-                self.apply_loaded_file(path, src)
+                Task::batch([commit, self.apply_loaded_file(path, src)])
             }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
+                // Not the user's action: a rejected draft stays (review r3
+                // new 2).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
                 if self.dirty {
                     // WYSIWYG: offer the conflict bar instead (D9).
                     if let Some(task) = self.rich_external_change(&p) {
-                        return task;
+                        return Task::batch([commit, task]);
                     }
-                    return self.show_toast("External change ignored (unsaved edits)".into());
+                    let toast = self.show_toast("External change ignored (unsaved edits)".into());
+                    return Task::batch([commit, toast]);
                 }
                 let p = canonicalize_existing_path(p);
                 let Some(request) = self.begin_watcher_reload(p.clone()) else {
@@ -3049,15 +3078,25 @@ impl App {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
                 if self.dirty {
                     // Edits began while the file was read: the WYSIWYG
                     // conflict bar decides, as for a later change (D9).
-                    return match result {
+                    let task = match result {
                         Ok((path, source)) if path == request.path && self.rich_shown() => {
                             self.update(Message::RichDiskLoaded(Ok((path, source))))
                         }
                         _ => self.show_toast("External change ignored (unsaved edits)".into()),
                     };
+                    return Task::batch([commit, task]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -4338,6 +4377,18 @@ impl App {
             | Message::RichLinkInput(_)
             | Message::RichLinkSubmit
             | Message::RichLinkCancel
+            | Message::RichLangOpen
+            | Message::RichLangInput(_)
+            | Message::RichLangMove(_)
+            | Message::RichLangHover(_)
+            | Message::RichLangPick(_)
+            | Message::RichLangSubmit
+            | Message::RichLangCancel
+            | Message::RichSrcAction(_)
+            | Message::RichSrcFlush(_)
+            | Message::RichSrcClose
+            | Message::RichSrcOpen(_)
+            | Message::RichSrcUndo(_)
             | Message::RichSettle(_)
             | Message::RichEnter
             | Message::RichKeepMine

@@ -13,6 +13,10 @@ impl Format for Markdown {
         super::markdown_parse::parse(source, ids)
     }
 
+    fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
+        super::markdown_parse::parse_fragment(source, ids)
+    }
+
     fn write_node(&self, node: &Node) -> String {
         super::markdown_write::write_node(node)
     }
@@ -86,6 +90,10 @@ impl Format for Markdown {
 
     fn opaque_plain(&self, node: &Node) -> String {
         super::markdown_write::opaque_plain(node)
+    }
+
+    fn block_source(&self, node: &Node, written: &str) -> String {
+        super::markdown_write::strip_prefixed_lines(node, written)
     }
 
     fn set_list_number(&self, node: &mut Node, item_depth: usize, num: u64) {

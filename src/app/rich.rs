@@ -14,10 +14,10 @@
 //! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
 
 use super::*;
-use crate::app::message::{RichBlockOp, RichSelectionOp};
+use crate::app::message::{RichBlockOp, RichSelectionOp, TableOp};
 use crate::doc::{
-    self, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos, Role,
-    Selection,
+    self, CellPos, Change, Container, Document, EditKind, Kind, MarkKind, Markdown, NodeId, Pos,
+    Role, Selection, TableSelection,
 };
 use crate::edit::{
     self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
@@ -47,6 +47,9 @@ fn flag_on() -> bool {
 }
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
+/// Source editor edits, across editors: a timer of an editor that closed
+/// never matches the next one.
+static SRC_GEN: AtomicU64 = AtomicU64::new(1);
 
 /// WYSIWYG state of the app.
 pub(crate) struct Rich {
@@ -63,18 +66,66 @@ pub(crate) struct Rich {
     /// read from before a write would offer text the file no longer has.
     disk_reads: u64,
     /// Last fragment copied/cut inside this window for internal rich paste (decisions #94).
-    copied_fragment: Option<doc::Fragment>,
+    pub(super) copied_fragment: Option<doc::Fragment>,
     /// Markdown captured before opening Command Palette (whose overlay clears selection).
     pending_markdown: Option<String>,
     /// Selection/unit captured before opening a WYSIWYG context or block menu.
     pending_menu: Option<RichPendingMenu>,
     /// Floating `/` block-insert menu state when open in editing mode.
     slash: Option<SlashMenu>,
+    /// The language menu of a code block, when open.
+    pub(super) lang: Option<LangMenu>,
+    /// The source editor of a diagram, math or opaque block, when open.
+    pub(super) src: Option<SrcEditor>,
+    /// Reads a PNG from the clipboard (tests swap it).
+    pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
+    /// The time an image paste is named after (tests swap it).
+    pub(super) now: fn() -> doc::ImageTimestamp,
+    /// Whether an asset name is taken (tests swap it to stand for a file
+    /// that appears after the check).
+    pub(super) asset_exists: fn(&Path) -> bool,
     /// Floating selection toolbar state when open above a non-empty selection.
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
     sel_bar_gen: u64,
 }
+
+/// The source editor of a diagram, math or opaque block (decision row
+/// 114), below the block's preview.
+pub(super) struct SrcEditor {
+    pub(super) node: NodeId,
+    content: iced::widget::text_editor::Content,
+    /// The source the document has; a flush writes the field's text when
+    /// it differs.
+    applied: String,
+    /// Bumped per edit: only the last edit's timer flushes.
+    gen: u64,
+    /// An opaque block: written back (and parsed again) on close only.
+    opaque: bool,
+    /// The newlines before and after the source the field leaves out
+    /// (`$$` math keeps its source on its own lines).
+    pad: (String, String),
+    pub(super) error: Option<String>,
+    /// The blocks of the last preview that drew: shown while a newer
+    /// source renders, and when it fails.
+    good: Option<Vec<(BlockId, Block)>>,
+    caret: Option<TextPos>,
+    /// The document the editor belongs to (`RichDoc::epoch`).
+    epoch: u64,
+    /// A close found a draft the document would not take and kept it; the
+    /// next close gives it up (decision row 141).
+    held: bool,
+}
+
+impl SrcEditor {
+    /// The field's text with the newlines it leaves out.
+    fn source(&self) -> String {
+        format!("{}{}{}", self.pad.0, self.content.text(), self.pad.1)
+    }
+}
+
+/// Time from the last key in a source editor to the preview's redraw.
+const SRC_PREVIEW_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug)]
 struct SelectionToolbar {
@@ -101,6 +152,85 @@ impl SlashMenu {
     }
 }
 
+/// The language menu of a code block (decisions row 112): a filter field
+/// and the languages, the current one highlighted.
+#[derive(Clone, Debug)]
+pub(super) struct LangMenu {
+    node: NodeId,
+    query: String,
+    selected: usize,
+    /// The code box, in surface coordinates.
+    anchor: iced::Rectangle,
+    /// The caret, which leaves while the menu has the keys (spec 6.1) and
+    /// comes back when it closes.
+    caret: TextPos,
+}
+
+/// The languages of the menu: label, fence info string, filter aliases.
+/// "Plain text" writes no info string.
+const CODE_LANGS: &[(&str, &str, &[&str])] = &[
+    (
+        "Plain text",
+        "",
+        &["text", "plain", "txt", "純文字", "文字"],
+    ),
+    ("Bash", "bash", &["sh", "shell", "zsh"]),
+    ("C", "c", &["h"]),
+    ("C++", "cpp", &["c++", "cc", "cxx", "hpp"]),
+    ("Go", "go", &["golang"]),
+    ("HTML", "html", &["htm"]),
+    ("Java", "java", &[]),
+    ("JavaScript", "javascript", &["js", "jsx", "mjs", "cjs"]),
+    ("JSON", "json", &[]),
+    ("Markdown", "markdown", &["md"]),
+    ("Python", "python", &["py"]),
+    ("Rust", "rust", &["rs"]),
+    ("SQL", "sql", &[]),
+    ("TOML", "toml", &[]),
+    ("TypeScript", "typescript", &["ts", "tsx"]),
+    ("YAML", "yaml", &["yml"]),
+];
+
+/// The menu items for `query`: (label, info string). A typed language
+/// that is no item's name is offered last, as typed.
+fn lang_items(query: &str) -> Vec<(String, String)> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<(String, String)> = CODE_LANGS
+        .iter()
+        .filter(|(label, info, aliases)| {
+            q.is_empty()
+                || label.to_lowercase().contains(&q)
+                || info.starts_with(q.as_str())
+                || aliases.iter().any(|a| a.starts_with(q.as_str()))
+        })
+        .map(|(label, info, _)| (label.to_string(), info.to_string()))
+        .collect();
+    let named = CODE_LANGS.iter().any(|(label, info, aliases)| {
+        label.to_lowercase() == q || *info == q || aliases.contains(&q.as_str())
+    });
+    let typed = query.trim();
+    if !typed.is_empty() && !named && !typed.contains(char::is_whitespace) && !typed.contains('`') {
+        out.push((typed.to_string(), typed.to_string()));
+    }
+    out
+}
+
+/// The item of info string `info` (its first word), if it has one.
+fn lang_item_of(info: &str) -> Option<usize> {
+    let word = code_lang(info).to_lowercase();
+    CODE_LANGS
+        .iter()
+        .position(|(_, i, aliases)| *i == word || aliases.contains(&word.as_str()))
+}
+
+/// The label of the language button for info string `info`.
+fn lang_label(info: &str) -> String {
+    match lang_item_of(info) {
+        Some(k) => CODE_LANGS[k].0.to_string(),
+        None => code_lang(info).to_string(),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct RichPendingMenu {
     fragment: Option<doc::Fragment>,
@@ -121,6 +251,11 @@ impl Default for Rich {
             pending_markdown: None,
             pending_menu: None,
             slash: None,
+            lang: None,
+            src: None,
+            clipboard_image: clipboard_png,
+            now: local_timestamp,
+            asset_exists: |p| p.exists(),
             sel_bar: None,
             sel_bar_gen: 0,
         }
@@ -389,6 +524,9 @@ pub(crate) struct RichDoc {
     lines_len: usize,
     /// The open ⌘K link field.
     pub link: Option<LinkEdit>,
+    /// The highlight of each code block edited since the document opened;
+    /// the others take their spans from the reader's parse.
+    pub(super) code_hl: std::cell::RefCell<HashMap<NodeId, crate::highlight::Incremental>>,
 }
 
 /// The ⌘K link field: what it edits and what is typed in it.
@@ -439,6 +577,56 @@ fn block_text(doc: &Document, r: Range<usize>) -> String {
     block_text_with_spans(doc, r).0
 }
 
+/// Visits `block` and every block inside it, in document order.
+fn walk_blocks_mut(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
+    visit(block);
+    match block {
+        Block::Blockquote(inner) => inner.iter_mut().for_each(|b| walk_blocks_mut(b, visit)),
+        Block::List { items, .. } => items
+            .iter_mut()
+            .flat_map(|it| it.blocks.iter_mut())
+            .for_each(|b| walk_blocks_mut(b, visit)),
+        _ => {}
+    }
+}
+
+/// The highlight language of a fence info string, as the reader reads it.
+fn code_lang(info: &str) -> &str {
+    info.split_whitespace().next().unwrap_or("")
+}
+
+/// The runs of a code row: the reader's cursor walk over the spans (an
+/// overlapping span loses to the one before it).
+fn code_runs(text: &str, spans: &[crate::ast::HlSpan]) -> Vec<(usize, InlineStyle)> {
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    let mut push = |len: usize, syntax| {
+        if len > 0 {
+            out.push((
+                len,
+                InlineStyle {
+                    syntax,
+                    ..InlineStyle::default()
+                },
+            ));
+        }
+    };
+    for s in spans {
+        if s.range.start < cursor
+            || s.range.end > text.len()
+            || !text.is_char_boundary(s.range.start)
+            || !text.is_char_boundary(s.range.end)
+        {
+            continue;
+        }
+        push(s.range.start - cursor, None);
+        push(s.range.len(), Some(s.style));
+        cursor = s.range.end;
+    }
+    push(text.len() - cursor, None);
+    out
+}
+
 fn inline_style(m: &doc::Marks) -> InlineStyle {
     InlineStyle {
         bold: m.bold,
@@ -446,11 +634,14 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
         strike: m.strike,
         code: m.code,
         link: m.link.clone(),
+        syntax: None,
     }
 }
 
-fn to_doc_block_kind(kind: edit::BlockKind) -> doc::BlockKind {
-    match kind {
+/// The document's block kind for `kind`; `None` for the rich blocks the
+/// `/` menu inserts from Markdown source.
+fn to_doc_block_kind(kind: edit::BlockKind) -> Option<doc::BlockKind> {
+    Some(match kind {
         edit::BlockKind::Paragraph => doc::BlockKind::Paragraph,
         edit::BlockKind::Heading(l) => doc::BlockKind::Heading(l),
         edit::BlockKind::BulletList => doc::BlockKind::Bullet,
@@ -459,7 +650,8 @@ fn to_doc_block_kind(kind: edit::BlockKind) -> doc::BlockKind {
         edit::BlockKind::Quote => doc::BlockKind::Quote,
         edit::BlockKind::Code => doc::BlockKind::Code,
         edit::BlockKind::Divider => doc::BlockKind::Rule,
-    }
+        edit::BlockKind::Table | edit::BlockKind::Math | edit::BlockKind::Mermaid => return None,
+    })
 }
 
 fn mark_kind(m: edit::Mark) -> MarkKind {
@@ -632,6 +824,39 @@ impl RichDoc {
             .collect()
     }
 
+    /// The highlight of code node `i`: its incremental highlight once it
+    /// was edited, else the reader's spans for it (no second highlight).
+    fn code_spans(&self, i: usize, ast: &[(BlockId, Block)]) -> Vec<crate::ast::HlSpan> {
+        let n = &self.doc.nodes()[i];
+        let Kind::Code { lang, text } = n.kind() else {
+            return Vec::new();
+        };
+        if let Some(inc) = self.code_hl.borrow_mut().get_mut(&n.id()) {
+            return inc.update(code_lang(lang), text).to_vec();
+        }
+        let blocks: &[(BlockId, Block)] = match self.embeds.get(&n.id().get()) {
+            Some(EmbedAst::Top(s, c)) => &ast[*s..*s + *c],
+            Some(EmbedAst::Inner(_, _, blocks)) => blocks,
+            None => &[],
+        };
+        match blocks {
+            // The parsed code ends with the fence's newline; the node's
+            // text does not.
+            [(_, Block::CodeBlock { code, spans, .. })]
+                if code.strip_suffix('\n').unwrap_or(code) == text.as_str() =>
+            {
+                spans.clone()
+            }
+            _ => self
+                .code_hl
+                .borrow_mut()
+                .entry(n.id())
+                .or_default()
+                .update(code_lang(lang), text)
+                .to_vec(),
+        }
+    }
+
     /// The row of node `i`.
     fn spec(&self, i: usize, ast: &[(BlockId, Block)]) -> RowSpec {
         let nodes = self.doc.nodes();
@@ -665,7 +890,15 @@ impl RichDoc {
                     .collect(),
                 breaks: rich.breaks().to_vec(),
             },
-            Kind::Opaque => {
+            Kind::Code { text, .. } => RowContent::Text {
+                role: TextRole::Code,
+                text: text.clone(),
+                runs: code_runs(text, &self.code_spans(i, ast)),
+                breaks: Vec::new(),
+            },
+            Kind::Table(t) => table_content(t),
+            // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
+            Kind::Opaque | Kind::Image { .. } | Kind::Diagram { .. } | Kind::Rule => {
                 let plain = match self.embeds.get(&key) {
                     Some(EmbedAst::Top(s, c)) if *c > 0 => {
                         crate::plain_text::document(&ast[*s..*s + *c])
@@ -784,6 +1017,18 @@ impl RichDoc {
 
     /// The view's caret and selection from the document's.
     fn show_selection(&self) {
+        if let Some(ts) = self.doc.table_selection() {
+            let at = |b: usize| TextPos {
+                key: ts.node.get(),
+                byte: self.table_flat(ts.node, ts.cell, b),
+            };
+            if ts.anchor == ts.head {
+                self.view.set_caret(Some(at(ts.head)));
+            } else {
+                self.view.set_selection(at(ts.anchor), at(ts.head));
+            }
+            return;
+        }
         match self.doc.selection() {
             None => self.view.set_caret(None),
             Some(sel) if sel.is_collapsed() => {
@@ -796,6 +1041,39 @@ impl RichDoc {
         }
     }
 
+    /// Row byte of byte `byte` of cell `cell` of table `id`.
+    fn table_flat(&self, id: NodeId, cell: CellPos, byte: usize) -> usize {
+        let Some(Kind::Table(t)) = self.doc.node(id).map(|n| n.kind()) else {
+            return 0;
+        };
+        let cols = t.cols().max(1);
+        table_starts(t)
+            .get(cell.row * cols + cell.col)
+            .map_or(0, |&(s, l)| s + byte.min(l))
+    }
+
+    /// The table selection of row range `a`..`b` when it is in a table;
+    /// `b` is kept in `a`'s cell.
+    fn table_sel(&self, a: TextPos, b: TextPos) -> Option<TableSelection> {
+        if a.key != b.key {
+            return None;
+        }
+        let Kind::Table(t) = self.doc.node(NodeId(a.key))?.kind() else {
+            return None;
+        };
+        let (k, s, l) = table_cell_of(t, a.byte)?;
+        let cols = t.cols().max(1);
+        Some(TableSelection {
+            node: NodeId(a.key),
+            cell: CellPos {
+                row: k / cols,
+                col: k % cols,
+            },
+            anchor: a.byte - s,
+            head: b.byte.clamp(s, s + l) - s,
+        })
+    }
+
     /// The caret is drawn inside or outside the code at a code edge, as
     /// the document has it (M1 trial, 2026-11-13).
     fn show_code_side(&self) {
@@ -804,6 +1082,28 @@ impl RichDoc {
 
     /// The document's selection from the view's (after a caret move).
     fn take_selection(&mut self) {
+        // In a table: the caret's cell, the range kept inside it.
+        let in_table = match self.view.target() {
+            Some(Target::Caret(p)) => self.table_sel(p, p),
+            Some(Target::Range { start, end }) => self.table_sel(start, end),
+            _ => None,
+        };
+        if let Some(ts) = in_table {
+            if self.doc.table_selection() != Some(ts) {
+                self.doc.set_table_selection(Some(ts));
+            }
+            // A range stays in one cell: the view shows it kept there.
+            if let Some(Target::Range { .. }) = self.view.target() {
+                let shown = self.view.selection_text().unwrap_or_default();
+                if shown.contains([edit::rows::TABLE_SEP as char, '\n']) {
+                    self.show_selection();
+                }
+            }
+            return;
+        }
+        if self.doc.table_selection().is_some() {
+            self.doc.set_table_selection(None);
+        }
         let sel = match self.view.target() {
             Some(Target::Caret(p)) => Some(Selection::caret(pos(p))),
             Some(Target::Range { start, end }) => Some(Selection {
@@ -896,11 +1196,15 @@ impl App {
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
+                // The file changed under the editor: its draft goes.
+                self.rich.src = None;
                 self.rich_dismiss_popups();
             } else {
                 fresh_rows = false;
             }
         } else {
+            // Another document: an editor of the old one goes with it.
+            self.rich.src = None;
             self.rich_dismiss_popups();
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
@@ -922,6 +1226,7 @@ impl App {
                 lines: Default::default(),
                 lines_len: usize::MAX,
                 link: None,
+                code_hl: Default::default(),
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
@@ -1007,10 +1312,14 @@ impl App {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let slice = match embed {
+            let mut slice = match embed {
                 EmbedAst::Top(start, count) => &self.ast[*start..*start + *count],
                 EmbedAst::Inner(_, _, blocks) => blocks.as_slice(),
             };
+            let src = self.rich.src.as_ref().filter(|s| s.node.get() == key);
+            if let Some(s) = src {
+                slice = self.rich_src_preview(s).unwrap_or(slice);
+            }
             let local = embed_highlight(&self.ast, embed, hl);
             let el = crate::render::render(
                 slice,
@@ -1030,6 +1339,16 @@ impl App {
                 crate::render::ReadingWidth::Fill,
                 self.copy_flash.map(|(_, key)| key),
             );
+            let el = match src {
+                Some(s) => src_editor(el, s, &pal, &self.typography),
+                None => el,
+            };
+            // A click on a drawn diagram edits this row's block: equal
+            // diagrams share a hash, so the row says which one.
+            let el = el.map(move |m| match m {
+                Message::DiagramZoom(_) => Message::RichSrcOpen(key),
+                m => m,
+            });
             surface = surface.embed(key, el);
         }
         if let Some(link) = &rd.link {
@@ -1043,10 +1362,27 @@ impl App {
             .into();
         if let Some(link) = &rd.link {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
+        } else if let Some(menu) = &self.rich.lang {
+            let height = rd.view.size().height;
+            surface = iced::widget::stack![surface, lang_menu_overlay(menu, height, pal)].into();
         } else if let Some(slash) = &self.rich.slash {
             surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
         } else if let Some(sel_bar) = &self.rich.sel_bar {
             surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
+        }
+        // The language button of the code block with the caret.
+        if self.rich.lang.is_none() && rd.link.is_none() {
+            if let Some((node, bx)) = self.rich_caret_code() {
+                let info = match rd.doc.node(node).map(|n| n.kind()) {
+                    Some(Kind::Code { lang, .. }) => lang.as_str(),
+                    _ => "",
+                };
+                surface = iced::widget::stack![
+                    surface,
+                    code_lang_button(lang_label(info), bx, rd.view.size().height, pal)
+                ]
+                .into();
+            }
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -1083,6 +1419,74 @@ impl App {
                 Some(Task::none())
             }
             Message::RichLinkSubmit => Some(self.rich_submit_link()),
+            Message::RichLangOpen => Some(self.rich_open_lang()),
+            Message::RichSrcAction(a) => Some(self.rich_src_action(a.clone())),
+            Message::RichSrcFlush(g) => {
+                if self.rich.src.as_ref().is_some_and(|s| s.gen == *g) {
+                    return Some(self.rich_src_apply());
+                }
+                Some(Task::none())
+            }
+            Message::RichSrcClose => Some(self.rich_close_src()),
+            Message::RichSrcOpen(key) => {
+                let node = NodeId(*key);
+                if self.rich.src.as_ref().is_some_and(|s| s.node == node) {
+                    return Some(Task::none());
+                }
+                Some(self.rich_open_src(node))
+            }
+            // An image file dropped on the surface goes into the document
+            // (decision rows 115, 129); other files open as before.
+            Message::FileDropped(path)
+                if self.rich_shown() && crate::doc::is_supported_image_ext(path) =>
+            {
+                Some(self.rich_drop_image(path))
+            }
+            Message::RichSrcUndo(redo) => Some(self.rich_src_undo(*redo)),
+            // A click on a drawn diagram edits its source (decision row
+            // 114) instead of zooming.
+            Message::DiagramZoom(hash) if self.rich_shown() => {
+                let node = self.rich_diagram_node(*hash)?;
+                Some(self.rich_open_src(node))
+            }
+            // Seen, not taken: the preview follows the renders that worked.
+            Message::DiagramRendered { hash, result, .. } => {
+                self.rich_src_rendered(*hash, result.as_ref().err().cloned());
+                None
+            }
+            Message::RichLangInput(q) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    m.query = q.clone();
+                    m.selected = 0;
+                }
+                Some(Task::none())
+            }
+            Message::RichLangMove(d) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    let n = lang_items(&m.query).len() as i64;
+                    if n > 0 {
+                        m.selected = (m.selected as i64 + *d as i64).rem_euclid(n) as usize;
+                    }
+                }
+                Some(Task::none())
+            }
+            Message::RichLangHover(k) => {
+                if let Some(m) = self.rich.lang.as_mut() {
+                    m.selected = *k;
+                }
+                Some(Task::none())
+            }
+            Message::RichLangPick(k) => Some(self.rich_pick_lang(*k)),
+            Message::RichLangSubmit => {
+                let k = self.rich.lang.as_ref().map_or(0, |m| m.selected);
+                Some(self.rich_pick_lang(k))
+            }
+            Message::RichLangCancel => {
+                if let (Some(m), Some(rd)) = (self.rich.lang.take(), self.rich.doc.as_ref()) {
+                    rd.view.set_caret(Some(m.caret));
+                }
+                Some(Task::none())
+            }
             Message::RichLinkCancel => {
                 self.rich_close_link();
                 Some(Task::none())
@@ -1177,6 +1581,7 @@ impl App {
 
     pub(super) fn rich_dismiss_popups(&mut self) {
         self.rich.slash = None;
+        self.rich.lang = None;
         self.rich.sel_bar = None;
         self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
     }
@@ -1414,6 +1819,12 @@ impl App {
             })
         });
         let has_sel = plain.is_some();
+        // Table commands only for a press on the table (review r2 #4): the
+        // press moved the caret to the cell under it.
+        let table = rd
+            .doc
+            .table_selection()
+            .filter(|ts| row_key == Some(ts.node.get()));
         self.rich.pending_menu = Some(RichPendingMenu {
             fragment,
             plain,
@@ -1431,6 +1842,19 @@ impl App {
             context_menu::MenuEntry::item("Select All", Message::RichContextSelectAll)
                 .shortcut(Some("⌘A")),
         ];
+        let mut entries = entries;
+        if let Some(ts) = table {
+            let at = (ts.cell.row, ts.cell.col);
+            for (k, op) in TableOp::ALL.into_iter().enumerate() {
+                if k == 0 || op == TableOp::DeleteRow {
+                    entries.push(context_menu::MenuEntry::Separator);
+                }
+                entries.push(context_menu::MenuEntry::item(
+                    op.label(),
+                    Message::RichBlockOp(RichBlockOp::Table(ts.node.get(), at, op)),
+                ));
+            }
+        }
         self.open_context_menu(entries, None);
         Task::none()
     }
@@ -1460,7 +1884,7 @@ impl App {
                     node: NodeId(key),
                     byte: 0,
                 })));
-                match rd.doc.convert(to_doc_block_kind(kind)) {
+                match to_doc_block_kind(kind).and_then(|k| rd.doc.convert(k)) {
                     Some(change) => self.rich_apply_change(change),
                     None => {
                         rd.show_selection();
@@ -1480,6 +1904,37 @@ impl App {
                         Task::none()
                     }
                 }
+            }
+            RichBlockOp::Table(key, (row, col), op) => {
+                let id = NodeId(key);
+                let change = match op {
+                    TableOp::RowAbove => rd.doc.insert_row(id, row),
+                    TableOp::RowBelow => rd.doc.insert_row(id, row + 1),
+                    TableOp::ColumnLeft => rd.doc.insert_col(id, col),
+                    TableOp::ColumnRight => rd.doc.insert_col(id, col + 1),
+                    TableOp::DeleteRow => rd.doc.delete_row(id, row),
+                    TableOp::DeleteColumn => rd.doc.delete_col(id, col),
+                    TableOp::DeleteTable => rd.doc.delete_table(id),
+                };
+                let Some(change) = change else {
+                    rd.show_selection();
+                    return Task::none();
+                };
+                // The caret: in the new row or column, else where it was.
+                let (row, col) = match op {
+                    TableOp::RowBelow => (row + 1, col),
+                    TableOp::ColumnRight => (row, col + 1),
+                    _ => (row, col),
+                };
+                if let Some(Kind::Table(t)) = rd.doc.node(id).map(|n| n.kind()) {
+                    let cell = CellPos {
+                        row: row.min(t.row_count().saturating_sub(1)),
+                        col: col.min(t.cols().saturating_sub(1)),
+                    };
+                    rd.doc
+                        .set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+                }
+                self.rich_apply_change(change)
             }
             RichBlockOp::Delete(key) => {
                 rd.doc.set_selection(Some(Selection::caret(Pos {
@@ -1613,7 +2068,8 @@ impl App {
         let key = (start..n)
             .chain(0..start)
             .filter_map(|i| rd.view.spec(i))
-            .find(|s| s.is_text())
+            // Not into a code block: Enter starts editing the prose.
+            .find(|s| s.is_text() && !s.is_code())
             .map(|s| s.key);
         if let Some(key) = key {
             rd.view.set_caret(Some(TextPos { key, byte: 0 }));
@@ -1624,12 +2080,57 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(action, Action::PasteImage) {
+            return self.rich_paste_image();
+        }
         // Clicking the surface or receiving a text edit cancels an open ⌘K
         // link field before the view moves the caret or edits the text.
         if self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some())
             && matches!(action, Action::Press { .. } | Action::Edit(_))
         {
             let _ = self.rich_close_link();
+        }
+        // A press, a scroll or a menu elsewhere closes the language menu.
+        if self.rich.lang.is_some()
+            && matches!(
+                action,
+                Action::Press { .. }
+                    | Action::RightPress { .. }
+                    | Action::OpenBlockMenu { .. }
+                    | Action::Scroll(_)
+                    | Action::ScrollTo(_)
+            )
+        {
+            self.rich.lang = None;
+        }
+        // A press on a diagram or math block (on an opaque block: a double
+        // press) opens its source editor; a press elsewhere commits and
+        // closes it (decision row 114).
+        if let Action::Press { at, clicks, .. } = action {
+            let open = self.rich.src.as_ref().map(|s| s.node);
+            let hit = self.rich.doc.as_ref().and_then(|rd| {
+                let key = rd.view.embed_at(at)?;
+                match rd.doc.node(NodeId(key))?.kind() {
+                    Kind::Diagram { .. } if clicks == 1 => Some(NodeId(key)),
+                    Kind::Opaque if clicks == 2 => Some(NodeId(key)),
+                    _ => None,
+                }
+            });
+            if let Some(node) = hit {
+                if open == Some(node) {
+                    return Task::none();
+                }
+                return self.rich_open_src(node);
+            }
+            if open.is_some() {
+                let close = self.rich_close_src();
+                if self.rich.src.is_some() {
+                    // A draft the document would not take: this press
+                    // shows why; the next one gives the draft up.
+                    return close;
+                }
+                return Task::batch([close, self.rich_action(action)]);
+            }
         }
         // Intercept `/` menu keys (↑↓, Enter, Esc) before `View::apply`.
         if let Some(sm) = self.rich.slash.as_mut() {
@@ -1828,6 +2329,10 @@ impl App {
                     None => Task::none(),
                 }
             }
+            // No links in code: ⌘K does nothing there.
+            Some(Request::EditLink { target, .. }) if target_in_code(&rd.doc, &target) => {
+                Task::none()
+            }
             Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
             Some(Request::ToggleFold(key)) => {
@@ -1912,7 +2417,11 @@ impl App {
         };
         if let Some(row) = trigger_row {
             let text = rd.view.row_text(row);
-            if rd.view.caret().is_some_and(|c| c.key == row) && (text == "/" || text == "／") {
+            if rd.view.caret().is_some_and(|c| c.key == row)
+                && (text == "/" || text == "／")
+                && !is_code(&rd.doc, row)
+                && !is_table(&rd.doc, row)
+            {
                 self.rich.slash = Some(SlashMenu {
                     row,
                     query: String::new(),
@@ -1945,13 +2454,567 @@ impl App {
         if let Some(caret) = rd.view.caret() {
             rd.doc.set_selection(Some(Selection::caret(pos(caret))));
         }
-        match rd.doc.insert_block(to_doc_block_kind(kind)) {
+        let Some(kind_doc) = to_doc_block_kind(kind) else {
+            return self.rich_slash_rich_block(kind);
+        };
+        match rd.doc.insert_block(kind_doc) {
             Some(change) => self.rich_apply_change(change),
             None => {
                 rd.show_selection();
                 Task::none()
             }
         }
+    }
+
+    /// `/` Table, Math or Mermaid: the `/` paragraph becomes the block,
+    /// one transaction. The caret goes into the table's first cell; math
+    /// and diagrams open their source editor.
+    fn rich_slash_rich_block(&mut self, kind: edit::BlockKind) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let Some(caret) = rd.view.caret() else {
+            return Task::none();
+        };
+        let source = match kind {
+            edit::BlockKind::Table => "|  |  |\n| --- | --- |\n|  |  |",
+            // Empty `$$ $$` is not read as math: a sample, selected.
+            edit::BlockKind::Math => "$$\nE = mc^2\n$$",
+            edit::BlockKind::Mermaid => "```mermaid\n```",
+            _ => return Task::none(),
+        };
+        let node = NodeId(caret.key);
+        let Some(i) = rd.doc.nodes().iter().position(|n| n.id() == node) else {
+            return Task::none();
+        };
+        let Some(change) = rd.doc.replace_with_source(node, source) else {
+            rd.show_selection();
+            return Task::none();
+        };
+        let Some(new) = rd.doc.nodes().get(i).map(|n| n.id()) else {
+            return Task::none();
+        };
+        let task = self.rich_apply_change(change);
+        let next = if kind == edit::BlockKind::Table {
+            if let Some(rd) = self.rich.doc.as_mut() {
+                rd.doc.set_table_selection(Some(TableSelection::caret(
+                    new,
+                    CellPos { row: 0, col: 0 },
+                    0,
+                )));
+                rd.show_selection();
+            }
+            Task::none()
+        } else {
+            let prime = self.prime_diagram_cache();
+            let open = self.rich_open_src(new);
+            if let Some(src) = self.rich.src.as_mut() {
+                src.content
+                    .perform(iced::widget::text_editor::Action::SelectAll);
+            }
+            Task::batch([prime, open])
+        };
+        Task::batch([task, next])
+    }
+
+    /// The code row with the caret: its node and its code box (surface
+    /// coordinates).
+    fn rich_caret_code(&self) -> Option<(NodeId, iced::Rectangle)> {
+        let rd = self.rich.doc.as_ref()?;
+        let key = rd.view.caret()?.key;
+        let b = rd.view.code_box_on_screen(key)?;
+        Some((NodeId(key), b))
+    }
+
+    /// Opens the language menu of the code block with the caret; the
+    /// caret stays.
+    /// The AST blocks drawn for embedded row `key`.
+    fn rich_embed_slice(&self, key: u64) -> Option<&[(BlockId, Block)]> {
+        let rd = self.rich.doc.as_ref()?;
+        match rd.embeds.get(&key)? {
+            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
+            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
+        }
+    }
+
+    /// ⌘V with an image on the clipboard: saves it as
+    /// `assets/image-YYYYMMDD-HHMMSS.png` beside the document and inserts
+    /// it as its own paragraph (decision row 115).
+    fn rich_paste_image(&mut self) -> Task<Message> {
+        let Some(png) = (self.rich.clipboard_image)() else {
+            return Task::none();
+        };
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let (path, now, exists) = (rd.path.clone(), (self.rich.now)(), self.rich.asset_exists);
+        let saved = save_new_asset(
+            |taken| crate::doc::pasted_image_asset(&path, now, taken),
+            exists,
+            |f| std::io::Write::write_all(f, &png),
+        );
+        match saved {
+            Ok(Some((_, url))) => self.rich_insert_image(&url),
+            Ok(None) => self.show_toast("Save the document before you paste an image.".into()),
+            Err(e) => self.show_toast(format!("Could not save the image: {e}")),
+        }
+    }
+
+    /// An image file dropped on the surface: linked where it is when it
+    /// sits in the document's folder, else copied into `assets/`
+    /// (decision rows 115, 129).
+    fn rich_drop_image(&mut self, path: &Path) -> Task<Message> {
+        self.drop_hover = false;
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let Some(dropped) = crate::doc::dropped_image_asset(&rd.path, path, self.rich.asset_exists)
+        else {
+            return self.show_toast("Save the document before you add an image.".into());
+        };
+        if dropped.copy_to.is_none() {
+            return self.rich_insert_image(&dropped.url);
+        }
+        let (doc_path, exists) = (rd.path.clone(), self.rich.asset_exists);
+        let saved = save_new_asset(
+            |taken| {
+                crate::doc::dropped_image_asset(&doc_path, path, taken)
+                    .and_then(|d| Some((d.copy_to?, d.url)))
+            },
+            exists,
+            |f| std::io::copy(&mut std::fs::File::open(path)?, f).map(|_| ()),
+        );
+        match saved {
+            Ok(Some((_, url))) => self.rich_insert_image(&url),
+            Ok(None) => self.show_toast("Save the document before you add an image.".into()),
+            Err(e) => self.show_toast(format!("Could not copy the image: {e}")),
+        }
+    }
+
+    /// Inserts `![](url)` as its own paragraph after the caret's block (or
+    /// the last block, with no caret).
+    fn rich_insert_image(&mut self, url: &str) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let after = match rd.view.target() {
+            Some(Target::Caret(p)) => Some(pos(p)),
+            Some(Target::Range { end, .. }) => Some(pos(end)),
+            Some(Target::Block(key)) => Some(Pos {
+                node: NodeId(key),
+                byte: 0,
+            }),
+            None => rd.doc.nodes().last().map(|n| Pos {
+                node: n.id(),
+                byte: 0,
+            }),
+        };
+        let Some(change) = rd.doc.insert_image(after, url, "") else {
+            return Task::none();
+        };
+        self.rich_apply_change(change)
+    }
+
+    pub(super) fn rich_src_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-src-input")
+    }
+
+    /// The node of the diagram drawn with hash `hash`.
+    fn rich_diagram_node(&self, hash: u64) -> Option<NodeId> {
+        let rd = self.rich.doc.as_ref()?;
+        rd.embeds.keys().copied().find_map(|key| {
+            let blocks = self.rich_embed_slice(key)?;
+            (diagram_hash(blocks) == Some(hash)).then_some(NodeId(key))
+        })
+    }
+
+    /// Opens the source editor of block `node` (a diagram or math block,
+    /// or an opaque one).
+    pub(super) fn rich_open_src(&mut self, node: NodeId) -> Task<Message> {
+        let close = self.rich_close_src();
+        if self.rich.src.is_some() {
+            return close;
+        }
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return close;
+        };
+        let epoch = rd.epoch;
+        let Some(n) = rd.doc.node(node) else {
+            return close;
+        };
+        let (source, opaque) = match n.kind() {
+            Kind::Diagram { source, .. } => (source.clone(), false),
+            Kind::Opaque => (rd.doc.block_source(n.id()).unwrap_or_default(), true),
+            _ => return close,
+        };
+        let caret = rd.view.caret();
+        self.rich_dismiss_popups();
+        let good = self.rich_embed_slice(node.get()).map(<[_]>::to_vec);
+        let (field, pad) = split_pad(&source);
+        self.rich.src = Some(SrcEditor {
+            node,
+            content: iced::widget::text_editor::Content::with_text(field),
+            pad,
+            applied: source,
+            gen: 0,
+            opaque,
+            error: None,
+            good,
+            caret,
+            epoch,
+            held: false,
+        });
+        Task::batch([
+            close,
+            iced::widget::operation::focus(App::rich_src_input_id()),
+        ])
+    }
+
+    fn rich_src_action(&mut self, action: iced::widget::text_editor::Action) -> Task<Message> {
+        let Some(src) = self.rich.src.as_mut() else {
+            return Task::none();
+        };
+        let edit = action.is_edit();
+        src.content.perform(action);
+        if edit {
+            src.held = false;
+        }
+        if !edit || src.opaque {
+            return Task::none();
+        }
+        src.gen = SRC_GEN.fetch_add(1, Ordering::Relaxed);
+        let g = src.gen;
+        Task::perform(
+            async { tokio::time::sleep(SRC_PREVIEW_DELAY).await },
+            move |_| Message::RichSrcFlush(g),
+        )
+    }
+
+    /// Writes the source editor's text to its block when it changed: one
+    /// transaction. Math the parser would not read back stays in the
+    /// field only (decision row 122).
+    fn rich_src_apply(&mut self) -> Task<Message> {
+        let epoch = self.rich.doc.as_ref().map(|rd| rd.epoch);
+        let Some(src) = self.rich.src.as_mut() else {
+            return Task::none();
+        };
+        if epoch != Some(src.epoch) {
+            // Another document: the draft is not this one's.
+            self.rich.src = None;
+            return Task::none();
+        }
+        let text = src.source();
+        if text == src.applied {
+            return Task::none();
+        }
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let same =
+            |a: &str, b: &str| a.trim_end_matches(['\r', '\n']) == b.trim_end_matches(['\r', '\n']);
+        if src.opaque
+            && rd
+                .doc
+                .block_source(src.node)
+                .is_some_and(|s| same(&s, &text))
+        {
+            // The block already has this source.
+            src.applied = text;
+            src.error = None;
+            return Task::none();
+        }
+        let change = if src.opaque {
+            rd.doc.replace_with_source(src.node, &text)
+        } else {
+            let len = match rd.doc.node(src.node).map(|n| n.kind()) {
+                Some(Kind::Diagram { source, .. }) => source.len(),
+                _ => return Task::none(),
+            };
+            rd.doc.edit_block_text(src.node, 0..len, &text)
+        };
+        let Some(change) = change else {
+            src.error = Some("Not a whole block yet: the source stays in the editor.".into());
+            return Task::none();
+        };
+        src.applied = text;
+        src.error = None;
+        let task = self.rich_apply_change(change);
+        let prime = self.prime_diagram_cache();
+        self.rich_src_follow();
+        Task::batch([task, prime])
+    }
+
+    /// The preview shows the block when its diagram drew.
+    fn rich_src_follow(&mut self) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let Some(blocks) = self.rich_embed_slice(src.node.get()) else {
+            return;
+        };
+        let ready = diagram_hash(blocks).is_some_and(|h| {
+            matches!(
+                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
+                Some(crate::diagram::DiagramState::Ready { .. })
+            )
+        });
+        if ready {
+            let blocks = blocks.to_vec();
+            if let Some(src) = self.rich.src.as_mut() {
+                src.good = Some(blocks);
+            }
+        }
+    }
+
+    /// A render finished: the editor's block keeps its last good preview
+    /// and shows the error, or follows the new drawing.
+    fn rich_src_rendered(&mut self, hash: u64, error: Option<String>) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let current = self.rich_embed_slice(src.node.get()).and_then(diagram_hash);
+        if current != Some(hash) {
+            return;
+        }
+        match error {
+            Some(e) => {
+                if let Some(src) = self.rich.src.as_mut() {
+                    src.error = Some(e);
+                }
+            }
+            None => {
+                // The cache has it once the app stored the result.
+                let blocks = self.rich_embed_slice(src.node.get()).map(<[_]>::to_vec);
+                if let Some(src) = self.rich.src.as_mut() {
+                    src.good = blocks;
+                    src.error = None;
+                }
+            }
+        }
+    }
+
+    /// Commits the source editor and closes it. A draft the document would
+    /// not take stays open once, with the hint; the next close gives it up
+    /// (decision row 141).
+    /// Before the document is left (another file, a reload, the window
+    /// closes): the source editor's draft goes into the document, so the
+    /// unsaved-edits guards see it (review r2 #1). `Some`: a draft the
+    /// document would not take stays open, and the caller stops.
+    ///
+    /// `Ok`: no draft is left; the caller goes on and batches the task
+    /// (the commit's render and settle tasks, review r3 new 1). `Err`: the
+    /// draft stays, and the caller stops with the task. `by_user`: the
+    /// user's own action; a second one gives a rejected draft up. Anything
+    /// else (a watcher event, a read that lands) never does (review r3
+    /// new 2).
+    pub(super) fn rich_resolve_src(
+        &mut self,
+        by_user: bool,
+    ) -> Result<Task<Message>, Task<Message>> {
+        if self.rich.src.is_none() {
+            return Ok(Task::none());
+        }
+        let commit = self.rich_close_src_by(by_user);
+        if self.rich.src.is_some() {
+            Err(commit)
+        } else {
+            Ok(commit)
+        }
+    }
+
+    pub(super) fn rich_close_src(&mut self) -> Task<Message> {
+        self.rich_close_src_by(true)
+    }
+
+    fn rich_close_src_by(&mut self, by_user: bool) -> Task<Message> {
+        let Some(caret) = self.rich.src.as_ref().map(|s| s.caret) else {
+            return Task::none();
+        };
+        let task = self.rich_src_apply();
+        if let Some(src) = self.rich.src.as_mut() {
+            if src.source() != src.applied && (!src.held || !by_user) {
+                if by_user {
+                    src.held = true;
+                }
+                return task;
+            }
+        }
+        self.rich.src = None;
+        if let (Some(rd), Some(c)) = (self.rich.doc.as_ref(), caret) {
+            if rd.doc.node(NodeId(c.key)).is_some() {
+                rd.view.set_caret(Some(c));
+            }
+        }
+        task
+    }
+
+    /// Closes the source editor without writing when its block is gone,
+    /// belongs to another document or is no longer a block it edits (an
+    /// undo took it away).
+    fn rich_src_check(&mut self) {
+        let Some(src) = self.rich.src.as_ref() else {
+            return;
+        };
+        let ok = self
+            .rich
+            .doc
+            .as_ref()
+            .filter(|rd| rd.epoch == src.epoch)
+            .and_then(|rd| rd.doc.node(src.node))
+            .is_some_and(|n| match n.kind() {
+                Kind::Diagram { .. } => !src.opaque,
+                Kind::Opaque => src.opaque,
+                _ => false,
+            });
+        if !ok {
+            self.rich.src = None;
+        }
+    }
+
+    /// ⌘Z or ⇧⌘Z in the source editor: the document's undo, and the field
+    /// shows the block's source again.
+    fn rich_src_undo(&mut self, redo: bool) -> Task<Message> {
+        let flush = self.rich_src_apply();
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return flush;
+        };
+        let change = if redo { rd.doc.redo() } else { rd.doc.undo() };
+        let Some(change) = change else {
+            return flush;
+        };
+        let task = self.rich_apply_change(change);
+        let prime = self.prime_diagram_cache();
+        let source = self.rich.src.as_ref().and_then(|s| {
+            let n = self.rich.doc.as_ref()?.doc.node(s.node)?;
+            match n.kind() {
+                Kind::Diagram { source, .. } => Some(source.clone()),
+                Kind::Opaque => self.rich.doc.as_ref()?.doc.block_source(n.id()),
+                _ => None,
+            }
+        });
+        if let (Some(src), Some(source)) = (self.rich.src.as_mut(), source) {
+            let (field, pad) = split_pad(&source);
+            src.content = iced::widget::text_editor::Content::with_text(field);
+            src.pad = pad;
+            src.applied = source;
+            src.error = None;
+        }
+        self.rich_src_follow();
+        Task::batch([flush, task, prime])
+    }
+
+    /// Test access: the open source editor's node, text and error.
+    #[cfg(test)]
+    pub(super) fn rich_src_state(&self) -> Option<(u64, String, Option<String>, u64)> {
+        let s = self.rich.src.as_ref()?;
+        Some((s.node.get(), s.content.text(), s.error.clone(), s.gen))
+    }
+
+    /// Test access: the Markdown of the last copied or cut fragment.
+    #[cfg(test)]
+    pub(super) fn rich_copied_markdown(&self) -> Option<String> {
+        self.rich.copied_fragment.as_ref().map(|f| f.to_markdown())
+    }
+
+    /// Test access: the hash of the diagram the source editor's preview
+    /// draws.
+    #[cfg(test)]
+    pub(super) fn rich_src_preview_hash(&self) -> Option<u64> {
+        let s = self.rich.src.as_ref()?;
+        self.rich_src_preview(s).and_then(diagram_hash)
+    }
+
+    /// The blocks the source editor's preview draws: the block's own when
+    /// its diagram drew (or has no last good one), else the last good.
+    fn rich_src_preview<'a>(&'a self, s: &'a SrcEditor) -> Option<&'a [(BlockId, Block)]> {
+        let now = self.rich_embed_slice(s.node.get())?;
+        let drew = diagram_hash(now).is_none_or(|h| {
+            matches!(
+                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
+                Some(crate::diagram::DiagramState::Ready { .. })
+            )
+        });
+        match &s.good {
+            Some(good) if !drew => Some(good.as_slice()),
+            _ => Some(now),
+        }
+    }
+
+    fn rich_open_lang(&mut self) -> Task<Message> {
+        let Some((node, anchor)) = self.rich_caret_code() else {
+            return Task::none();
+        };
+        let Some(caret) = self.rich.doc.as_ref().and_then(|rd| rd.view.caret()) else {
+            return Task::none();
+        };
+        self.rich_dismiss_popups();
+        let info = self
+            .rich
+            .doc
+            .as_ref()
+            .and_then(|rd| match rd.doc.node(node)?.kind() {
+                Kind::Code { lang, .. } => Some(lang.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let selected = lang_item_of(&info).unwrap_or(0);
+        self.rich.lang = Some(LangMenu {
+            node,
+            query: String::new(),
+            selected,
+            anchor,
+            caret,
+        });
+        iced::widget::operation::focus(App::rich_lang_input_id())
+    }
+
+    /// Writes item `k` of the language menu as the block's fence info
+    /// string (the words after the language stay) and closes the menu.
+    fn rich_pick_lang(&mut self, k: usize) -> Task<Message> {
+        let Some(menu) = self.rich.lang.take() else {
+            return Task::none();
+        };
+        let Some((_, info)) = lang_items(&menu.query).into_iter().nth(k) else {
+            if let Some(rd) = self.rich.doc.as_ref() {
+                rd.view.set_caret(Some(menu.caret));
+            }
+            return Task::none();
+        };
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let old = match rd.doc.node(menu.node).map(|n| n.kind()) {
+            Some(Kind::Code { lang, .. }) => lang.clone(),
+            _ => return Task::none(),
+        };
+        let rest = old.trim_start();
+        let rest = rest[code_lang(rest).len()..].trim();
+        let new = if info.is_empty() || rest.is_empty() {
+            info
+        } else {
+            format!("{info} {rest}")
+        };
+        rd.doc
+            .set_selection(Some(Selection::caret(pos(menu.caret))));
+        match rd.doc.set_code_lang(menu.node, &new) {
+            Some(change) => self.rich_apply_change(change),
+            None => {
+                rd.view.set_caret(Some(menu.caret));
+                Task::none()
+            }
+        }
+    }
+
+    pub(super) fn rich_lang_input_id() -> iced::widget::Id {
+        iced::widget::Id::new("rich-lang-input")
+    }
+
+    /// The open language menu: its filter, item labels and highlight.
+    #[cfg(test)]
+    pub(super) fn rich_lang_menu(&self) -> Option<(String, Vec<String>, usize)> {
+        let m = self.rich.lang.as_ref()?;
+        let items = lang_items(&m.query).into_iter().map(|(l, _)| l).collect();
+        Some((m.query.clone(), items, m.selected))
     }
 
     /// ⌘K: opens the link field below the caret. The caret leaves while the
@@ -2016,7 +3079,11 @@ impl App {
                 let Some(rd) = self.rich.doc.as_mut() else {
                     return Task::none();
                 };
-                rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                // In a table cell the cell selection stays: the document
+                // links in the cell (review r1 #10).
+                if rd.doc.table_selection().is_none() {
+                    rd.doc.set_selection(Some(Selection::caret(pos(p))));
+                }
                 let Some(change) = rd.doc.insert_link(&url, &url) else {
                     rd.show_selection();
                     return Task::none();
@@ -2097,11 +3164,11 @@ impl App {
                 .and_then(|dt| rd.doc.move_unit_to(NodeId(*source), dt)),
             (Edit::Convert(kind), _) => {
                 sync_target(&mut rd.doc, &target);
-                rd.doc.convert(to_doc_block_kind(*kind))
+                to_doc_block_kind(*kind).and_then(|k| rd.doc.convert(k))
             }
             (Edit::InsertBlock(kind), _) => {
                 sync_target(&mut rd.doc, &target);
-                rd.doc.insert_block(to_doc_block_kind(*kind))
+                to_doc_block_kind(*kind).and_then(|k| rd.doc.insert_block(k))
             }
             (Edit::DuplicateUnit, _) => {
                 sync_target(&mut rd.doc, &target);
@@ -2110,6 +3177,27 @@ impl App {
             (Edit::DeleteUnit, _) => {
                 sync_target(&mut rd.doc, &target);
                 rd.doc.delete_unit()
+            }
+            // Inside one table cell (M4 lead decision row 113).
+            (_, Target::Caret(p)) if is_table(&rd.doc, p.key) => {
+                table_edit(rd, &edit, NodeId(p.key), p.byte..p.byte, Some(*p))
+            }
+            (_, Target::Range { start, end })
+                if start.key == end.key && is_table(&rd.doc, start.key) =>
+            {
+                let r = start.byte.min(end.byte)..start.byte.max(end.byte);
+                table_edit(rd, &edit, NodeId(start.key), r, None)
+            }
+            // Inside one code block: the code block's own edits, no input
+            // rules or Markdown escaping (M4 lead decision 2026-11-17).
+            (_, Target::Caret(p)) if is_code(&rd.doc, p.key) => {
+                code_edit(rd, &edit, NodeId(p.key), p.byte..p.byte, Some(*p))
+            }
+            (_, Target::Range { start, end })
+                if start.key == end.key && is_code(&rd.doc, start.key) =>
+            {
+                let r = start.byte.min(end.byte)..start.byte.max(end.byte);
+                code_edit(rd, &edit, NodeId(start.key), r, None)
             }
             (Edit::Paste(s), Target::Caret(p)) => {
                 let caret = Some(Selection::caret(pos(*p)));
@@ -2126,9 +3214,9 @@ impl App {
                     head: pos(*end),
                 }));
                 if is_opaque {
-                    rd.doc
-                        .paste(s, copied)
-                        .or_else(|| range_with_embeds(rd, *start, *end, &edit))
+                    // The endpoint-aware delete first, then the paste at
+                    // its caret (review r2 #3).
+                    one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, copied))
                 } else {
                     rd.doc.paste(s, copied)
                 }
@@ -2143,13 +3231,20 @@ impl App {
             (_, Target::Range { start, end }) => {
                 let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
                 if opaque(start) || opaque(end) {
-                    range_with_embeds(rd, *start, *end, &edit)
+                    one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, None))
                 } else {
                     rd.doc.set_selection(Some(Selection {
                         anchor: pos(*start),
                         head: pos(*end),
                     }));
-                    text_edit(rd, &edit, None)
+                    if start.key == end.key {
+                        // In one node: the document's own edit, its input
+                        // rules kept as their own undo step (review r2 #8,
+                        // spec 6.4).
+                        text_edit(rd, &edit, None)
+                    } else {
+                        one_entry(rd, |rd| text_edit(rd, &edit, None))
+                    }
                 }
             }
             (_, Target::Caret(p)) => {
@@ -2191,15 +3286,28 @@ impl App {
         if same_shape {
             let lo = rd.group_of(touched.start.min(rd.doc.nodes().len().saturating_sub(1)));
             let hi = rd.group_of(touched.end.saturating_sub(1).max(touched.start));
+            // The embed map holds entry offsets, and copies of the blocks
+            // inside a container: it changes only when a touched group's
+            // entry count changes, a node becomes or stops being embedded,
+            // or the group has such an inner embed.
+            let mut embeds_stale = false;
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
                 let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
+                let g = rd.groups[b];
+                embeds_stale |= entries.len() != old
+                    || rd.doc.nodes()[g.start..g.start + g.nodes].iter().any(|n| {
+                        n.is_text() == rd.embeds.contains_key(&n.id().get())
+                            || (!n.is_text() && !n.path().is_empty())
+                    });
                 rd.groups[b].entries = entries.len();
                 self.ast.splice(at..at + old, entries);
                 rd.rel.splice(at..at + old, rels);
             }
-            rd.rebuild_embeds(&self.ast);
+            if embeds_stale {
+                rd.rebuild_embeds(&self.ast);
+            }
         } else {
             // Structure changed: keep the entries of untouched blocks (by
             // the id of their first node), derive the others.
@@ -2256,6 +3364,7 @@ impl App {
         let generation = rd.generation;
         self.dirty = true;
         self.bump_file_refresh_generation();
+        self.rich_src_check();
         Task::perform(async { tokio::time::sleep(SETTLE).await }, move |_| {
             Message::RichSettle(generation)
         })
@@ -2495,6 +3604,353 @@ fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
 
 /// Edits of text with a caret or a text-to-text range (the document's
 /// selection is set).
+fn target_in_code(doc: &Document, target: &Target) -> bool {
+    match target {
+        Target::Caret(p) => is_code(doc, p.key),
+        Target::Range { start, end } => is_code(doc, start.key) || is_code(doc, end.key),
+        Target::Block(key) => is_code(doc, *key),
+    }
+}
+
+fn is_code(doc: &Document, key: RowKey) -> bool {
+    doc.node(NodeId(key))
+        .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+/// The PNG on the macOS clipboard (a TIFF one converted), if any.
+#[cfg(target_os = "macos")]
+fn clipboard_png() -> Option<Vec<u8>> {
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
+        NSPasteboardTypeTIFF,
+    };
+    let board = NSPasteboard::generalPasteboard();
+    // SAFETY: AppKit's pasteboard type constants are immutable statics.
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    if let Some(data) = board.dataForType(png) {
+        return Some(data.to_vec());
+    }
+    let data = board.dataForType(tiff)?;
+    let rep = NSBitmapImageRep::imageRepWithData(&data)?;
+    // SAFETY: an empty property dictionary is valid for PNG output.
+    let out = unsafe {
+        rep.representationUsingType_properties(
+            NSBitmapImageFileType::PNG,
+            &objc2_foundation::NSDictionary::new(),
+        )
+    }?;
+    Some(out.to_vec())
+}
+
+/// Reading clipboard images is macOS-only for now.
+#[cfg(not(target_os = "macos"))]
+fn clipboard_png() -> Option<Vec<u8>> {
+    None
+}
+
+/// The local wall-clock time, for pasted image names (UTC off Unix).
+fn local_timestamp() -> doc::ImageTimestamp {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    #[cfg(unix)]
+    {
+        let t = secs as libc::time_t;
+        // SAFETY: `localtime_r` writes only into `tm`.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return doc::ImageTimestamp {
+                year: tm.tm_year + 1900,
+                month: (tm.tm_mon + 1) as u8,
+                day: tm.tm_mday as u8,
+                hour: tm.tm_hour as u8,
+                minute: tm.tm_min as u8,
+                second: tm.tm_sec as u8,
+            };
+        }
+    }
+    // Civil date from days (Howard Hinnant's algorithm), in UTC.
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    doc::ImageTimestamp {
+        year,
+        month,
+        day,
+        hour: (rem / 3600) as u8,
+        minute: (rem / 60 % 60) as u8,
+        second: (rem % 60) as u8,
+    }
+}
+
+/// A block source without the newlines before and after it, and those.
+fn split_pad(source: &str) -> (&str, (String, String)) {
+    let body = source.trim_matches('\n');
+    if body.is_empty() {
+        return ("", (String::new(), String::new()));
+    }
+    let lead = source.len() - source.trim_start_matches('\n').len();
+    let trail = source.len() - source.trim_end_matches('\n').len();
+    (
+        body,
+        (
+            source[..lead].to_string(),
+            source[source.len() - trail..].to_string(),
+        ),
+    )
+}
+
+/// The hash of the first diagram among `blocks`.
+fn diagram_hash(blocks: &[(BlockId, Block)]) -> Option<u64> {
+    blocks.iter().find_map(|(_, b)| match b {
+        Block::Diagram { hash, .. } => Some(*hash),
+        _ => None,
+    })
+}
+
+/// A diagram block's preview with its source editor below, and the
+/// error of the last render under that.
+fn src_editor<'a>(
+    preview: Element<'a, Message>,
+    s: &'a SrcEditor,
+    pal: &Palette,
+    typ: &crate::theme::Typography,
+) -> Element<'a, Message> {
+    let field = iced::widget::text_editor(&s.content)
+        .id(App::rich_src_input_id())
+        .on_action(Message::RichSrcAction)
+        .font(iced::Font::MONOSPACE)
+        .size(typ.code_size)
+        .padding(Padding::from([8, 12]))
+        .height(Length::Shrink);
+    let mut col = iced::widget::column![preview, field].spacing(6);
+    if let Some(e) = &s.error {
+        col = col.push(iced::widget::text(format!("⚠ {e}")).size(12).color(pal.fg));
+    }
+    col.into()
+}
+
+fn is_table(doc: &Document, key: RowKey) -> bool {
+    doc.node(NodeId(key))
+        .is_some_and(|n| matches!(n.kind(), Kind::Table(_)))
+}
+
+/// Each cell of table `t` in reading order (the header first), `cols`
+/// a row; a short row gets empty cells, as the reader draws it.
+fn table_cells(t: &doc::Table) -> impl Iterator<Item = Option<&doc::Rich>> + '_ {
+    let cols = t.cols().max(1);
+    (0..t.row_count()).flat_map(move |row| (0..cols).map(move |col| t.cell(CellPos { row, col })))
+}
+
+/// The start and length of each cell in a table row's text.
+fn table_starts(t: &doc::Table) -> Vec<(usize, usize)> {
+    let mut at = 0;
+    table_cells(t)
+        .map(|c| {
+            let len = c.map_or(0, |c| c.len());
+            let out = (at, len);
+            at += len + 1;
+            out
+        })
+        .collect()
+}
+
+/// The cell holding row byte `byte`: its index, start and length.
+fn table_cell_of(t: &doc::Table, byte: usize) -> Option<(usize, usize, usize)> {
+    table_starts(t)
+        .into_iter()
+        .enumerate()
+        .find(|(_, (s, l))| byte >= *s && byte <= s + l)
+        .map(|(k, (s, l))| (k, s, l))
+}
+
+/// The surface row of a table: its cells joined by `TABLE_SEP` (a tab in a
+/// cell shows as a space), the header bold.
+fn table_content(t: &doc::Table) -> RowContent {
+    let cols = t.cols().max(1);
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for (k, cell) in table_cells(t).enumerate() {
+        if k > 0 {
+            text.push(edit::rows::TABLE_SEP as char);
+            runs.push((1, InlineStyle::default()));
+        }
+        let Some(cell) = cell else { continue };
+        for (r, m) in cell.runs() {
+            let mut st = inline_style(m);
+            st.bold |= k < cols;
+            text.push_str(&cell.text()[r.clone()].replace('\t', " "));
+            runs.push((r.len(), st));
+        }
+    }
+    RowContent::Text {
+        role: TextRole::Table {
+            cols: cols.min(u16::MAX as usize) as u16,
+        },
+        text,
+        runs,
+        breaks: Vec::new(),
+    }
+}
+
+/// An edit of `range` (row bytes) inside table `id` (`caret`: the range
+/// is a caret there). Tab, ⇧Tab and Enter move between cells; Tab in the
+/// last cell and Enter in the last row add a row (decision row 113).
+fn table_edit(
+    rd: &mut RichDoc,
+    edit: &Edit,
+    id: NodeId,
+    range: Range<usize>,
+    caret: Option<TextPos>,
+) -> Option<Change> {
+    let t = match rd.doc.node(id)?.kind() {
+        Kind::Table(t) => t.clone(),
+        _ => return None,
+    };
+    let cols = t.cols().max(1);
+    let rows = t.row_count();
+    let starts = table_starts(&t);
+    let (k, start, len) = table_cell_of(&t, range.start)?;
+    if range.end > start + len {
+        return None;
+    }
+    let cell = CellPos {
+        row: k / cols,
+        col: k % cols,
+    };
+    let local = range.start - start..range.end - start;
+    let target = TableSelection {
+        node: id,
+        cell,
+        anchor: local.start,
+        head: local.end,
+    };
+    if rd.doc.table_selection() != Some(target) {
+        rd.doc.set_table_selection(Some(target));
+    }
+    let to_cell = |doc: &mut Document, k: usize, at_end: bool| {
+        let cell = CellPos {
+            row: k / cols,
+            col: k % cols,
+        };
+        let byte = if at_end {
+            starts.get(k).map_or(0, |c| c.1)
+        } else {
+            0
+        };
+        doc.set_table_selection(Some(TableSelection::caret(id, cell, byte)));
+    };
+    let add_row = |doc: &mut Document, col: usize| {
+        let change = doc.insert_row(id, rows)?;
+        let cell = CellPos { row: rows, col };
+        doc.set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+        Some(change)
+    };
+    let doc = &mut rd.doc;
+    match edit {
+        Edit::Insert(s) | Edit::Paste(s) => {
+            doc.edit_cell(id, cell, local, &s.replace(['\t', '\n', '\r'], " "))
+        }
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            if !local.is_empty() {
+                return doc.edit_cell(id, cell, local, "");
+            }
+            let p = caret?;
+            if matches!(edit, Edit::Cut) {
+                return None;
+            }
+            let to = rd.view.grapheme_step(p, matches!(edit, Edit::Delete))?;
+            if to.key != p.key || to.byte < start || to.byte > start + len {
+                return None;
+            }
+            let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
+            rd.doc.edit_cell(id, cell, a - start..b - start, "")
+        }
+        Edit::Indent if k + 1 < starts.len() => {
+            to_cell(doc, k + 1, true);
+            None
+        }
+        Edit::Indent => add_row(doc, 0),
+        Edit::Outdent => {
+            if k > 0 {
+                to_cell(doc, k - 1, true);
+            }
+            None
+        }
+        Edit::Enter if cell.row + 1 < rows => {
+            to_cell(doc, k + cols, true);
+            None
+        }
+        Edit::Enter => add_row(doc, cell.col),
+        Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),
+        _ => None,
+    }
+}
+
+/// An edit of `range` inside code node `id` (`caret`: the range is a
+/// caret there). Marks, links and the `/` menu do nothing in code.
+fn code_edit(
+    rd: &mut RichDoc,
+    edit: &Edit,
+    id: NodeId,
+    range: Range<usize>,
+    caret: Option<TextPos>,
+) -> Option<Change> {
+    let text = match rd.doc.node(id)?.kind() {
+        Kind::Code { text, .. } => text.clone(),
+        _ => return None,
+    };
+    let range = range.start.min(text.len())..range.end.min(text.len());
+    let doc = &mut rd.doc;
+    match edit {
+        Edit::Insert(s) | Edit::Paste(s) => doc.edit_block_text(id, range, s),
+        Edit::Enter | Edit::LineBreak => {
+            // A second Enter on the empty last line leaves the block and
+            // drops that line.
+            let on_empty_last = range.is_empty()
+                && range.start == text.len()
+                && text.ends_with('\n')
+                && matches!(edit, Edit::Enter);
+            if on_empty_last {
+                doc.exit_code_block(id, true)
+            } else {
+                doc.edit_block_text(id, range, "\n")
+            }
+        }
+        Edit::Backspace | Edit::Delete | Edit::Cut => {
+            if !range.is_empty() {
+                return doc.edit_block_text(id, range, "");
+            }
+            let p = caret?;
+            if matches!(edit, Edit::Cut) {
+                return None;
+            }
+            let forward = matches!(edit, Edit::Delete);
+            match rd.view.grapheme_step(p, forward) {
+                Some(to) => {
+                    let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
+                    rd.doc.edit_block_text(id, a..b, "")
+                }
+                // Backspace in an empty block makes it an empty paragraph;
+                // at the start of a block with text it does nothing.
+                None if !forward && text.is_empty() => rd.doc.unwrap_code_to_paragraph(id),
+                None => None,
+            }
+        }
+        Edit::Indent => doc.indent_code_lines(id, range, doc::Dir::Right),
+        Edit::Outdent => doc.indent_code_lines(id, range, doc::Dir::Left),
+        _ => None,
+    }
+}
+
 fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Change> {
     match edit {
         Edit::Insert(s) => rd.doc.insert_text(s),
@@ -2838,6 +4294,7 @@ fn range_with_embeds(
     start: TextPos,
     end: TextPos,
     edit: &Edit,
+    copied: Option<&doc::Fragment>,
 ) -> Option<Change> {
     if !matches!(
         edit,
@@ -2856,6 +4313,26 @@ fn range_with_embeds(
     let mut keep: Vec<doc::Node> = Vec::new();
     let mut caret: Option<Pos> = None;
     let head = &nodes[ia];
+    // The code before the start of the range stays (review r1 #3).
+    if let Kind::Code { lang, text } = head.kind() {
+        let at = floor_char(text, start.byte);
+        if at > 0 {
+            let mut n = head.clone();
+            // All of it kept: as it is written (review r3 #3).
+            if at < text.len() {
+                n.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: text[..at].to_string(),
+                };
+                n.dirty = true;
+            }
+            caret = Some(Pos {
+                node: n.id,
+                byte: at,
+            });
+            keep.push(n);
+        }
+    }
     if let Some(rich) = head.rich() {
         let mut rich = rich.clone();
         let at = start.byte.min(rich.len());
@@ -2874,6 +4351,27 @@ fn range_with_embeds(
     }
     let tail = &nodes[ib];
     if ib != ia {
+        // The code after the end of the range stays.
+        if let Kind::Code { lang, text } = tail.kind() {
+            let at = floor_char(text, end.byte);
+            if at < text.len() {
+                let mut n = tail.clone();
+                // None of it selected: kept as it is written (review r3
+                // #3), its fences too.
+                if at > 0 {
+                    n.kind = Kind::Code {
+                        lang: lang.clone(),
+                        text: text[at..].to_string(),
+                    };
+                    n.dirty = true;
+                }
+                caret = caret.or(Some(Pos {
+                    node: n.id,
+                    byte: 0,
+                }));
+                keep.push(n);
+            }
+        }
         if let Some(rich) = tail.rich() {
             let mut rich = rich.clone();
             let at = end.byte.min(rich.len());
@@ -2897,17 +4395,42 @@ fn range_with_embeds(
         .filter(|n| !n.gap().trim().is_empty())
         .map(|n| n.gap().to_string())
         .collect();
+    // The range's last node gone: the node kept before it takes the gap
+    // after the range, not its own blank line to the removed node.
+    let tail_kept = keep.last().is_some_and(|n| n.id == nodes[ib].id);
     if let Some(last) = keep.last_mut() {
         if !kept_gap.is_empty() && last.gap.trim().is_empty() {
             last.gap = kept_gap;
-        } else if last.gap.is_empty() {
+        } else if last.gap.is_empty() || (!tail_kept && last.gap.trim().is_empty()) {
             last.gap = nodes[ib].gap().to_string();
         }
     }
-    let typed = match edit {
+    let mut typed = match edit {
         Edit::Insert(s) | Edit::Paste(s) => Some(s.clone()),
         _ => None,
     };
+    // The caret in kept code: the text goes into the code, as plain text,
+    // in the same transaction (review r2 #3).
+    if let (Some(s), Some(c)) = (typed.as_ref(), caret) {
+        if let Some(n) = keep.iter_mut().find(|n| n.id == c.node) {
+            if let Kind::Code { lang, text } = &n.kind {
+                let s = s.replace("\r\n", "\n").replace('\r', "\n");
+                let mut t = text.clone();
+                t.insert_str(c.byte, &s);
+                n.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: t,
+                };
+                // Written from its text, not its old raw (review r4 #3).
+                n.dirty = true;
+                caret = Some(Pos {
+                    node: c.node,
+                    byte: c.byte + s.len(),
+                });
+                typed = None;
+            }
+        }
+    }
     if keep.is_empty() {
         let mut p = empty_paragraph(rd, "");
         p.gap = rd.doc.nodes()[ib].gap().to_string();
@@ -2923,16 +4446,400 @@ fn range_with_embeds(
         caret.map(Selection::caret),
         EditKind::Delete,
     );
-    match typed {
-        Some(s) => {
-            let more = paste(rd, &s);
-            Some(match more {
-                Some(m) => union(c, m),
-                None => c,
-            })
+    let more = match (typed, edit) {
+        (None, _) => None,
+        // A paste is the document's paste at the caret (Markdown blocks).
+        (Some(s), Edit::Paste(_)) => rd.doc.paste(&s, copied).or_else(|| paste(rd, &s)),
+        (Some(s), _) => paste(rd, &s),
+    };
+    Some(match more {
+        Some(m) => union(c, m),
+        None => c,
+    })
+}
+
+/// Runs `f` and keeps what it did as one history entry (review r1/r2
+/// #8, lead decision A): the document holds its transactions and makes
+/// one entry of them before it records it; a last input rule stays its
+/// own entry (spec 6.4). Returns all that `f`'s transactions changed.
+fn one_entry(rd: &mut RichDoc, f: impl FnOnce(&mut RichDoc) -> Option<Change>) -> Option<Change> {
+    rd.doc.begin_one_entry();
+    let change = f(rd);
+    rd.doc.end_one_entry().or(change)
+}
+
+/// Saves a new file in the document's `assets` folder (review r1/r2/r3
+/// #2): `pick` names it, with a test for names already taken, and `fill`
+/// writes it. `Ok(None)`: `pick` found no name.
+///
+/// Unix: the bytes go to a file of the app's own under a random temporary
+/// name in `assets`, made exclusively; the file then takes the picked name
+/// without overwriting (macOS `renameatx_np(RENAME_EXCL)`, else `linkat`).
+/// A name taken meanwhile moves to the next one; a failed write removes
+/// only the temporary file. Off Unix: the picked name is made exclusively
+/// and written in place (known limit, decisions.md).
+pub(super) fn save_new_asset(
+    mut pick: impl FnMut(&mut dyn FnMut(&Path) -> bool) -> Option<(PathBuf, String)>,
+    exists: fn(&Path) -> bool,
+    mut fill: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<Option<(PathBuf, String)>> {
+    let mut taken: Vec<PathBuf> = Vec::new();
+    #[cfg(unix)]
+    {
+        let Some(mut cur) = pick(&mut |p: &Path| exists(p)) else {
+            return Ok(None);
+        };
+        let folder = cur.0.parent().map(Path::to_path_buf);
+        let mut tmp = TempAsset::create(&cur.0)?;
+        if let Err(e) = fill(&mut tmp.file) {
+            tmp.remove();
+            return Err(e);
         }
-        None => Some(c),
+        for _ in 0..100 {
+            let name = match cur.0.file_name() {
+                Some(n) if cur.0.parent().map(Path::to_path_buf) == folder => n.to_owned(),
+                _ => {
+                    tmp.remove();
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                }
+            };
+            match tmp.publish(&name) {
+                Ok(()) => return Ok(Some(cur)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    taken.push(cur.0.clone());
+                    match pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p)) {
+                        Some(next) => cur = next,
+                        None => {
+                            tmp.remove();
+                            return Ok(None);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tmp.remove();
+                    return Err(e);
+                }
+            }
+        }
+        tmp.remove();
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
+    #[cfg(not(unix))]
+    {
+        for _ in 0..100 {
+            let Some((dest, url)) = pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p))
+            else {
+                return Ok(None);
+            };
+            match NewAsset::create(&dest) {
+                Ok(mut asset) => {
+                    if let Err(e) = fill(&mut asset.file) {
+                        asset.remove();
+                        return Err(e);
+                    }
+                    return Ok(Some((dest, url)));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken.push(dest),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+/// A temporary file of the app's own in a document's `assets` folder.
+#[cfg(unix)]
+struct TempAsset {
+    file: std::fs::File,
+    /// The `assets` folder it was made in, and its name there.
+    dir: std::os::fd::OwnedFd,
+    name: std::ffi::CString,
+    /// It has taken its final name: nothing to remove.
+    published: bool,
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn renameatx_np(
+        fromfd: libc::c_int,
+        from: *const libc::c_char,
+        tofd: libc::c_int,
+        to: *const libc::c_char,
+        flags: libc::c_uint,
+    ) -> libc::c_int;
+}
+/// `<stdio.h>`: fail when the destination exists.
+#[cfg(target_os = "macos")]
+const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+
+#[cfg(unix)]
+impl TempAsset {
+    /// Opens `<doc folder>/assets` (made when missing, not followed when
+    /// it is a symlink) and creates a new file there under a random
+    /// temporary name.
+    fn create(dest: &Path) -> std::io::Result<Self> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let dir = dest.parent().ok_or_else(bad)?;
+        let (doc_dir, sub) = (
+            dir.parent().ok_or_else(bad)?,
+            dir.file_name().ok_or_else(bad)?,
+        );
+        let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
+        let (doc_c, sub_c) = (c(doc_dir.as_os_str())?, c(sub)?);
+        let open = |fd: libc::c_int| {
+            if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                // SAFETY: a new descriptor this function owns.
+                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+            }
+        };
+        // SAFETY (this block): valid C strings and descriptors; each
+        // result is checked.
+        let doc_fd = open(unsafe {
+            libc::open(
+                doc_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })?;
+        if unsafe { libc::mkdirat(doc_fd.as_raw_fd(), sub_c.as_ptr(), 0o755) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+        let dir_fd = open(unsafe {
+            libc::openat(
+                doc_fd.as_raw_fd(),
+                sub_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })?;
+        for attempt in 0u32..100 {
+            let name = c(std::ffi::OsStr::new(&temp_name(attempt)))?;
+            let fd = unsafe {
+                libc::openat(
+                    dir_fd.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o644 as libc::c_uint,
+                )
+            };
+            match open(fd) {
+                Ok(fd) => {
+                    return Ok(TempAsset {
+                        file: std::fs::File::from(fd),
+                        dir: dir_fd,
+                        name,
+                        published: false,
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Gives the file the name `to` in the same folder, never over an
+    /// existing entry (`AlreadyExists` then).
+    fn publish(&mut self, to: &std::ffi::OsStr) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let to = std::ffi::CString::new(to.as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let dir = self.dir.as_raw_fd();
+        // SAFETY: valid descriptor and C strings; the result is checked.
+        #[cfg(target_os = "macos")]
+        let done =
+            match unsafe { renameatx_np(dir, self.name.as_ptr(), dir, to.as_ptr(), RENAME_EXCL) } {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            };
+        // Linux with glibc (review r4/r5 #2): `renameat2(RENAME_NOREPLACE)`;
+        // a file system without it (EINVAL, ENOSYS) falls back to a link.
+        // Other Linux (musl) and other Unix go straight to the link.
+        // SAFETY: as above.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let done = match unsafe {
+            libc::renameat2(
+                dir,
+                self.name.as_ptr(),
+                dir,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE as libc::c_uint,
+            )
+        } {
+            0 => Ok(()),
+            _ => {
+                let e = std::io::Error::last_os_error();
+                if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                    self.link_publish(dir, &to)
+                } else {
+                    Err(e)
+                }
+            }
+        };
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+        let done = self.link_publish(dir, &to);
+        done?;
+        self.published = true;
+        Ok(())
+    }
+
+    /// No-overwrite publish by a hard link (fails when `to` exists), the
+    /// temporary name removed after it. A file system without hard links
+    /// (exFAT) falls back to `copy_publish`.
+    #[cfg(not(target_os = "macos"))]
+    fn link_publish(&self, dir: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+        // SAFETY: valid descriptor and C strings; the result is checked.
+        if unsafe { libc::linkat(dir, self.name.as_ptr(), dir, to.as_ptr(), 0) } == 0 {
+            unsafe { libc::unlinkat(dir, self.name.as_ptr(), 0) };
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if matches!(
+            e.raw_os_error(),
+            Some(libc::EPERM | libc::EOPNOTSUPP | libc::EXDEV | libc::EMLINK)
+        ) {
+            self.copy_publish(dir, to)
+        } else {
+            Err(e)
+        }
+    }
+
+    /// The last fallback: `to` made exclusively (O_EXCL) and the bytes
+    /// copied into it, then the temporary file removed. A failed copy
+    /// removes `to` by name, which this call just made (known limit,
+    /// decisions.md).
+    #[cfg(not(target_os = "macos"))]
+    fn copy_publish(&self, dir: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let open = |fd: libc::c_int| {
+            if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                // SAFETY: a new descriptor this function owns.
+                Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+            }
+        };
+        // SAFETY (this function): valid descriptor and C strings; each
+        // result is checked.
+        let mut src = open(unsafe {
+            libc::openat(
+                dir,
+                self.name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        })?;
+        let mut dst = open(unsafe {
+            libc::openat(
+                dir,
+                to.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        })?;
+        if let Err(e) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+            drop(dst);
+            unsafe { libc::unlinkat(dir, to.as_ptr(), 0) };
+            return Err(e);
+        }
+        unsafe { libc::unlinkat(dir, self.name.as_ptr(), 0) };
+        Ok(())
+    }
+
+    /// Removes the temporary file by its name in the folder it was made in.
+    /// Known limit (decisions.md): another program could put a file under
+    /// that random name between the failure and the removal.
+    fn remove(self) {
+        use std::os::fd::AsRawFd;
+        if self.published {
+            return;
+        }
+        // SAFETY: valid descriptor and C string.
+        unsafe {
+            libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+        }
+    }
+}
+
+/// A temporary file name that no other writer is likely to use.
+#[cfg(unix)]
+fn temp_name(attempt: u32) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or_default();
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!(".rmdv-{}-{nanos:x}-{n}-{attempt}.tmp", std::process::id())
+}
+
+/// Off Unix: a file just made in a document's `assets` folder.
+#[cfg(not(unix))]
+struct NewAsset {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl NewAsset {
+    /// Off Unix: the folder is checked by path, then the file is created
+    /// exclusively (`create_new`). Known limit (decisions.md): the folder
+    /// can be replaced between the check and the create.
+    #[cfg(not(unix))]
+    fn create(dest: &Path) -> std::io::Result<Self> {
+        let dir = dest
+            .parent()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        if std::fs::symlink_metadata(dir).is_err() {
+            std::fs::create_dir(dir)?;
+        }
+        if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        Ok(NewAsset {
+            file,
+            path: dest.to_path_buf(),
+        })
+    }
+
+    /// Off Unix: removes the path it made while the folder is still no
+    /// symlink. Known limit: no check that the entry is still this file.
+    #[cfg(not(unix))]
+    fn remove(self) {
+        let dir_ok = self
+            .path
+            .parent()
+            .and_then(|d| std::fs::symlink_metadata(d).ok())
+            .is_some_and(|m| !m.file_type().is_symlink());
+        drop(self.file);
+        if dir_ok {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// `byte` moved back to a char boundary of `s`.
+fn floor_char(s: &str, byte: usize) -> usize {
+    let mut b = byte.min(s.len());
+    while !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
 }
 
 fn collect_defs(doc: &Document) -> Vec<&str> {
@@ -3001,17 +4908,40 @@ fn derive_block(
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
     let defs = collect_defs(&rd.doc);
     let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
-    for (_, block) in parsed.iter_mut() {
-        if let Block::CodeBlock {
-            lang: Some(l),
-            code,
-            spans,
-        } = block
-        {
-            if spans.is_empty() {
-                *spans = hl.highlight(l, code);
+    // A code block of the document keeps one incremental highlight, which
+    // its row uses too (gate 3: no full highlight per key).
+    let mut codes = rd.doc.nodes()[g.start..g.start + g.nodes]
+        .iter()
+        .filter_map(|n| match n.kind() {
+            Kind::Code { text, .. } => Some((n.id(), text.as_str())),
+            _ => None,
+        })
+        .peekable();
+    let mut store = rd.code_hl.borrow_mut();
+    let mut visit = |block: &mut Block| {
+        if let Block::CodeBlock { lang, code, spans } = block {
+            // The parsed code ends with the fence's newline; the node's
+            // text does not. The node's text is highlighted, so the row
+            // and this block share one update per key.
+            let body = code.strip_suffix('\n').unwrap_or(code);
+            let node = codes.next_if(|(_, t)| *t == body);
+            match (lang.as_deref(), node) {
+                // The row's language token, so the row and this block
+                // share one highlighter (review r1 #9).
+                (Some(l), Some((id, t))) => {
+                    *spans = store
+                        .entry(id)
+                        .or_default()
+                        .update(code_lang(l), t)
+                        .to_vec()
+                }
+                (Some(l), None) if spans.is_empty() => *spans = hl.highlight(l, code),
+                _ => {}
             }
         }
+    };
+    for (_, block) in parsed.iter_mut() {
+        walk_blocks_mut(block, &mut visit);
     }
     let first = rd.doc.nodes()[g.start].id();
     let entries = parsed
@@ -3039,13 +4969,17 @@ fn rich_highlights(
     for (b, g) in rd.groups.iter().enumerate() {
         let mut nth = 0;
         for n in &rd.doc.nodes()[g.start..g.start + g.nodes] {
-            let Some(rich) = n.rich() else {
-                continue;
+            // Code rows are text rows too; the search counts their hits in
+            // document order like the reader does.
+            let text = match (n.kind(), n.rich()) {
+                (Kind::Code { text, .. }, _) => text.as_str(),
+                (_, Some(rich)) => rich.text(),
+                _ => continue,
             };
-            for at in crate::search::find_all(rich.text(), query) {
-                let end = (at + query.len()).min(rich.len());
+            for at in crate::search::find_all(text, query) {
+                let end = (at + query.len()).min(text.len());
                 let mut end = end;
-                while !rich.text().is_char_boundary(end) {
+                while !text.is_char_boundary(end) {
                     end -= 1;
                 }
                 let is_current = current_group == Some((b, nth));
@@ -3402,6 +5336,106 @@ fn clamped_pin<'a>(
         y,
         margin,
     })
+}
+
+/// The language button at the top right of the code box `bx`.
+fn code_lang_button(
+    label: String,
+    bx: iced::Rectangle,
+    height: f32,
+    pal: Palette,
+) -> Element<'static, Message> {
+    use iced::widget::button;
+    let b = button(
+        text(label)
+            .size(view::MENU_LABEL_SIZE)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding(Padding::from([2, 8]))
+    .style(move |_, status| {
+        view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
+    })
+    .on_press(Message::RichLangOpen);
+    let row = container(iced::widget::opaque(b))
+        .width(Length::Fixed((bx.width - 8.0).max(0.0)))
+        .align_x(iced::Alignment::End);
+    iced::widget::pin(row)
+        .x(bx.x + 4.0)
+        .y(lang_button_y(bx, height))
+        .into()
+}
+
+/// Height of the language button.
+const LANG_BUTTON_H: f32 = 24.0;
+
+/// Top of the language button of code box `bx` in a surface `height`
+/// tall: the box's top right, kept in view while the box is (a long block
+/// scrolled past its top keeps the button at the surface's top).
+pub(super) fn lang_button_y(bx: iced::Rectangle, height: f32) -> f32 {
+    let lo = 4.0_f32;
+    let hi = (bx.y + bx.height - LANG_BUTTON_H - 4.0).min(height - LANG_BUTTON_H - 4.0);
+    (bx.y + 4.0).max(lo).min(hi.max(lo))
+}
+
+/// The language menu below the language button, right-aligned to the
+/// code box: a filter field, then the items.
+fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, Message> {
+    use iced::widget::{button, text_input};
+    let input = text_input("Filter languages", &menu.query)
+        .id(App::rich_lang_input_id())
+        .on_input(Message::RichLangInput)
+        .padding(Padding::from([6, 10]))
+        .size(view::MENU_LABEL_SIZE)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::XS.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.floating_menu_fg(),
+            selection: pal.selection,
+        });
+    let items = lang_items(&menu.query);
+    let n = items.len();
+    let mut list = iced::widget::column![].width(Length::Fill);
+    for (idx, (label, _)) in items.into_iter().enumerate() {
+        let selected = idx == menu.selected;
+        let item = button(
+            text(label)
+                .size(view::MENU_LABEL_SIZE)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(view::MENU_ITEM_PADDING)
+        .width(Length::Fill)
+        .height(Length::Fixed(context_menu::MENU_ITEM_H))
+        .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
+        .on_press(Message::RichLangPick(idx));
+        list = list.push(iced::widget::mouse_area(item).on_enter(Message::RichLangHover(idx)));
+    }
+    let list_h = (n.min(8) as f32) * context_menu::MENU_ITEM_H;
+    let list = iced::widget::scrollable(list).height(Length::Fixed(list_h));
+    let card = container(iced::widget::column![input, list].spacing(4))
+        .padding(context_menu::MENU_PAD)
+        .width(Length::Fixed(context_menu::MENU_WIDTH))
+        .style(move |_| view::floating_menu_panel_style(pal));
+    let a = menu.anchor;
+    let left = (a.x + a.width - 4.0 - context_menu::MENU_WIDTH).max(8.0);
+    // Below the button; above it when there is no room below.
+    let est_h = 2.0 * context_menu::MENU_PAD + 34.0 + 4.0 + list_h;
+    let button = lang_button_y(a, height);
+    let below = button + LANG_BUTTON_H + 4.0;
+    let top = if below + est_h > height - 8.0 && button - est_h - 4.0 >= 8.0 {
+        button - est_h - 4.0
+    } else {
+        below.min((height - est_h - 8.0).max(8.0))
+    };
+    iced::widget::pin(iced::widget::opaque(card))
+        .x(left)
+        .y(top)
+        .into()
 }
 
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {

@@ -589,6 +589,10 @@ pub(super) struct KeyContext {
     pub rich_reading: bool,
     /// The ⌘K link field of the WYSIWYG surface is open.
     pub rich_link_open: bool,
+    /// The language menu of a WYSIWYG code block is open.
+    pub rich_lang_open: bool,
+    /// The source editor of a diagram, math or opaque block is open.
+    pub rich_src_open: bool,
     /// The WYSIWYG document or surface holds any active selection or caret.
     pub rich_selection_or_caret: bool,
 }
@@ -609,6 +613,8 @@ impl KeyContext {
             || self.image_zoom_open
             || self.full_mindmap
             || self.rich_link_open
+            || self.rich_lang_open
+            || self.rich_src_open
     }
 }
 
@@ -702,6 +708,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         rich_editing,
         rich_reading,
         rich_link_open,
+        rich_lang_open,
+        rich_src_open,
         rich_selection_or_caret,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
@@ -775,6 +783,31 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if rich_link_open {
         return match key {
             Key::Named(Named::Escape) if !released => Message::RichLinkCancel,
+            _ => Message::Noop,
+        };
+    }
+    // The code block's language menu: its field takes typing; arrows move
+    // the highlight, Enter picks, Esc closes.
+    if rich_lang_open {
+        return match key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichLangCancel,
+            Key::Named(Named::ArrowUp) => Message::RichLangMove(-1),
+            Key::Named(Named::ArrowDown) => Message::RichLangMove(1),
+            Key::Named(Named::Enter) => Message::RichLangSubmit,
+            _ => Message::Noop,
+        };
+    }
+    // The source editor of a diagram block: its field takes typing; Esc
+    // closes it, ⌘Z and ⇧⌘Z undo and redo in the document.
+    if rich_src_open {
+        let cmd = mods.command() || mods.control();
+        return match &key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichSrcClose,
+            Key::Character(c) if cmd && c.eq_ignore_ascii_case("z") => {
+                Message::RichSrcUndo(mods.shift())
+            }
             _ => Message::Noop,
         };
     }

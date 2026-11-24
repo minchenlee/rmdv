@@ -174,8 +174,14 @@ impl App {
         if self.history_blocked() || !self.can_go(dir) {
             return Task::none();
         }
+        // An editor's draft first (review r3 #1).
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return held,
+            Ok(commit) => commit,
+        };
         if self.dirty {
-            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+            let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+            return Task::batch([commit, toast]);
         }
         let current = self.file.clone();
         let mut skipped: Vec<String> = Vec::new();

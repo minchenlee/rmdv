@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::model::{Node, NodeId, Selection};
+use super::model::{Node, NodeId, Selection, TableSelection};
 
 /// What kind of edit a transaction is. Consecutive `Typing` in one node
 /// merges into one history entry (spec 6.6); a change of kind ends it.
@@ -28,6 +28,8 @@ pub struct Transaction {
     pub nodes: Vec<Node>,
     pub before: Option<Selection>,
     pub after: Option<Selection>,
+    pub before_table: Option<TableSelection>,
+    pub after_table: Option<TableSelection>,
     pub kind: EditKind,
 }
 

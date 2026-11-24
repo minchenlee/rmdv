@@ -20,6 +20,8 @@ pub struct InlineStyle {
     pub strike: bool,
     pub code: bool,
     pub link: Option<Arc<str>>,
+    /// Syntax colour of a run in a code block row (`TextRole::Code`).
+    pub syntax: Option<crate::ast::HlStyle>,
 }
 
 /// The role of a text row.
@@ -27,7 +29,18 @@ pub struct InlineStyle {
 pub enum TextRole {
     Paragraph,
     Heading(u8),
+    /// A code block: monospace text in the reader's code box. Its `'\n'`
+    /// bytes start lines; it has no marks, links or inline code.
+    Code,
+    /// A table: its cells in reading order (the header row first), each
+    /// ended by [`TABLE_SEP`] but the last; `cols` cells a row.
+    Table {
+        cols: u16,
+    },
 }
+
+/// The byte between two cells of a table row's text.
+pub const TABLE_SEP: u8 = b'\t';
 
 /// Block types offered by the `/` menu, block menu ("Turn into"), and
 /// selection toolbar.
@@ -41,11 +54,17 @@ pub enum BlockKind {
     Quote,
     Code,
     Divider,
+    /// A new 2×2 table (`/` menu only).
+    Table,
+    /// A new `$$` math block (`/` menu only).
+    Math,
+    /// A new mermaid diagram (`/` menu only).
+    Mermaid,
 }
 
 impl BlockKind {
     /// Order in the `/` menu (MDV-051 decisions, 2026-11-14).
-    pub const ALL_SLASH: [BlockKind; 10] = [
+    pub const ALL_SLASH: [BlockKind; 13] = [
         BlockKind::Paragraph,
         BlockKind::Heading(1),
         BlockKind::Heading(2),
@@ -55,7 +74,10 @@ impl BlockKind {
         BlockKind::TaskList,
         BlockKind::Quote,
         BlockKind::Code,
+        BlockKind::Table,
         BlockKind::Divider,
+        BlockKind::Math,
+        BlockKind::Mermaid,
     ];
 
     /// Convertible block targets ("Turn into..." submenu & toolbar).
@@ -84,6 +106,9 @@ impl BlockKind {
             BlockKind::Quote => "Quote",
             BlockKind::Code => "Code",
             BlockKind::Divider => "Divider",
+            BlockKind::Table => "Table",
+            BlockKind::Math => "Math",
+            BlockKind::Mermaid => "Mermaid",
         }
     }
 
@@ -125,6 +150,17 @@ impl BlockKind {
             BlockKind::Quote => &["quote", "blockquote", "引言", "引用"],
             BlockKind::Code => &["code", "code block", "codeblock", "程式碼"],
             BlockKind::Divider => &["divider", "horizontal rule", "rule", "hr", "分隔線"],
+            BlockKind::Table => &["table", "grid", "表格"],
+            BlockKind::Math => &[
+                "math",
+                "equation",
+                "formula",
+                "latex",
+                "數學",
+                "公式",
+                "方程式",
+            ],
+            BlockKind::Mermaid => &["mermaid", "diagram", "flowchart", "chart", "圖表", "流程圖"],
         }
     }
 
@@ -260,6 +296,19 @@ impl RowSpec {
         self.levels = levels;
         self.lead = lead;
         self
+    }
+
+    /// A code block row.
+    pub fn is_code(&self) -> bool {
+        self.role() == Some(TextRole::Code)
+    }
+
+    /// The column count of a table row.
+    pub fn table_cols(&self) -> Option<usize> {
+        match self.role() {
+            Some(TextRole::Table { cols }) => Some(cols.max(1) as usize),
+            _ => None,
+        }
     }
 
     pub fn is_text(&self) -> bool {
