@@ -6505,3 +6505,20 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
     assert_eq!(names(&dir), vec!["image-2.png", "image.png"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Review r4 #3: typing over a range from the end of a clean code block
+/// puts the text into the code, and the saved Markdown has it.
+#[test]
+fn rich_blocks_app_range_from_the_code_end_typing_is_saved() {
+    let src = "```\nabc\n```\n\nPara text.\n";
+    let mut h = H::new(src);
+    let code = code_key(&h.app);
+    let para = row_with(&h.app, "Para");
+    h.click_row(para, 4.0);
+    rd(&h.app).view.set_selection(
+        TextPos { key: code, byte: 3 },
+        TextPos { key: para, byte: 4 },
+    );
+    h.type_text("x");
+    assert_eq!(rd(&h.app).doc.markdown(), "```\nabcx\n```\n\n&#32;text.\n");
+}

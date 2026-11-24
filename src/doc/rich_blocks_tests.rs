@@ -1486,3 +1486,22 @@ fn rich_blocks_edit_with_one_entry_is_one_step() {
     assert!(d.undo().is_some());
     assert_eq!(d.markdown(), src);
 }
+
+/// Review r4 #6: a tab before an inner quote marker counts by columns too.
+#[test]
+fn rich_blocks_edit_block_source_tab_before_an_inner_quote_marker() {
+    for src in [
+        "> \t> <div>\n> \t> old\n> \t> </div>\n",
+        ">\t> <div>\n>\t> old\n>\t> </div>\n",
+    ] {
+        let mut d = doc(src);
+        let id = d.nodes()[0].id();
+        let source = d.block_source(id).expect("a source");
+        assert_eq!(source, "<div>\nold\n</div>", "{src:?}");
+        let edited = source.replace("old", "new");
+        assert!(d.replace_with_source(id, &edited).is_some(), "{src:?}");
+        let again = doc(&d.markdown());
+        assert!(again.nodes()[0].code().is_none() && again.nodes()[0].rich().is_none());
+        assert_eq!(again.block_source(again.nodes()[0].id()), Some(edited));
+    }
+}
