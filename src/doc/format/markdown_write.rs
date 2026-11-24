@@ -1312,10 +1312,9 @@ fn strip_prefixes_by_column(body: &str, old: &[Prefix], first_line: bool) -> Str
             };
         } else if first_line && !expected.is_empty() && cur.starts_with(expected.as_str()) {
             // An item marker on the first line, as written.
-            col =
-                expected
-                    .chars()
-                    .fold(col, |c, ch| if ch == '\t' { c + 4 - c % 4 } else { c + 1 });
+            col = expected
+                .chars()
+                .fold(col, |c, ch| if ch == '\t' { c + 4 - c % 4 } else { c + 1 });
             cur = cur[expected.len()..].to_string();
         } else {
             let want = super::markdown_parse::columns(expected);
