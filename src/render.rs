@@ -2856,8 +2856,8 @@ pub(crate) mod draw_log {
 mod tests {
     use super::{
         adaptive_table_cell_width, fit_table_columns, for_text_runs, is_cjk_fallback_char,
-        paragraph_line_height, push_styled_runs, reading_max_width, ReadingWidth, Style,
-        TableStyle,
+        paragraph_line_height, push_code_runs, push_styled_runs, reading_max_width, ReadingWidth,
+        RtSpan, Style, TableStyle,
     };
     use crate::theme::{radius, Palette};
     use iced::advanced::layout;

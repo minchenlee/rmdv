@@ -293,14 +293,48 @@ mod tests {
         }
     }
 
+    /// Shape `text` in `family` at `weight` with only the bundled fonts in
+    /// the database (no system fonts), and return each glyph's face family
+    /// and weight.
+    fn shaped_bundled_faces(
+        family: &'static str,
+        text: &str,
+        weight: Weight,
+    ) -> Vec<(String, u16)> {
+        let mut db = fontdb::Database::new();
+        for bytes in BUNDLED {
+            db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+        }
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
+        let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+        buffer.set_text(
+            &mut fonts,
+            text,
+            &Attrs::new().family(Family::Name(family)).weight(weight),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fonts, false);
+        let mut out = Vec::new();
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                let face = fonts.db().face(glyph.font_id).expect("face");
+                out.push((face.families[0].0.clone(), face.weight.0));
+            }
+        }
+        out
+    }
+
     #[test]
     fn simplified_hanzi_missing_from_tc_resolve_to_the_bundled_noto_sans_sc() {
         for weight in [Weight::NORMAL, Weight::BOLD] {
-            let families = shaped_families_in(super::CJK_SC_FAMILY, "阶计时这们说还没", weight);
-            assert_eq!(families.len(), 8, "{families:?}");
+            let faces = shaped_bundled_faces(super::CJK_SC_FAMILY, "阶计时这们说还没", weight);
+            assert_eq!(faces.len(), 8, "{faces:?}");
             assert!(
-                families.iter().all(|f| f == "Noto Sans SC"),
-                "weight {weight:?} shaped with {families:?}"
+                faces
+                    .iter()
+                    .all(|(f, w)| f == "Noto Sans SC" && *w == weight.0),
+                "weight {weight:?} shaped with {faces:?}"
             );
         }
     }
