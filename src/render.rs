@@ -905,14 +905,11 @@ fn make_span<'a>(
     size: f32,
     st: &Style,
     code: bool,
-    cjk: bool,
-    narrow: bool,
+    cjk: Option<crate::fonts::CjkFace>,
     bg: Option<iced::Color>,
 ) -> RtSpan<'a> {
-    let mut font = if narrow {
-        iced::Font::with_name(crate::fonts::PUNCT_FAMILY)
-    } else if cjk {
-        iced::Font::with_name(crate::fonts::CJK_FAMILY)
+    let mut font = if let Some(face) = cjk {
+        iced::Font::with_name(face.family())
     } else if code {
         iced::Font::MONOSPACE
     } else {
@@ -922,7 +919,7 @@ fn make_span<'a>(
     // one prevents it from selecting the normal CJK fallback face, so keep
     // the CJK glyphs upright and let Latin/other scripts carry the italic
     // styling.
-    if st.italic && !cjk {
+    if st.italic && cjk.is_none() {
         font.style = iced::font::Style::Italic;
     }
     if st.bold {
@@ -962,11 +959,11 @@ fn push_styled_runs<'a>(
 ) {
     for_text_runs(text_str, |run, cjk| {
         if cjk {
-            for (part, narrow) in crate::fonts::squeeze_segments(run) {
-                out.push(make_span(part, pal, size, st, code, true, narrow, bg));
+            for (part, face) in crate::fonts::cjk_segments(run) {
+                out.push(make_span(part, pal, size, st, code, Some(face), bg));
             }
         } else {
-            out.push(make_span(run, pal, size, st, code, false, false, bg));
+            out.push(make_span(run, pal, size, st, code, None, bg));
         }
     });
 }
@@ -1015,21 +1012,29 @@ fn push_code_runs<'a>(
     bg: Option<iced::Color>,
     out: &mut Vec<RtSpan<'a>>,
 ) {
-    for_text_runs(text_str, |run, cjk| {
-        let mut s = span(run)
-            .font(if cjk {
-                // The bundled CJK face; no platform has a universal CJK mono
-                // face that can be relied on here.
-                iced::Font::with_name(crate::fonts::CJK_FAMILY)
-            } else {
-                iced::Font::MONOSPACE
-            })
-            .size(size)
-            .color(color);
+    let mut push = |part: &'a str, font: iced::Font| {
+        let mut s = span(part).font(font).size(size).color(color);
         if let Some(c) = bg {
             s = s.background(c);
         }
         out.push(s);
+    };
+    for_text_runs(text_str, |run, cjk| {
+        if !cjk {
+            push(run, iced::Font::MONOSPACE);
+            return;
+        }
+        // The bundled CJK faces; no platform has a universal CJK mono face
+        // that can be relied on here. Code keeps fullwidth punctuation
+        // unsqueezed, so only the TC/SC split applies.
+        for (part, sc) in crate::fonts::sc_segments(run) {
+            let family = if sc {
+                crate::fonts::CJK_SC_FAMILY
+            } else {
+                crate::fonts::CJK_FAMILY
+            };
+            push(part, iced::Font::with_name(family));
+        }
     });
 }
 
@@ -3090,5 +3095,72 @@ mod tests {
             .map(|s| s.text.as_ref())
             .collect();
         assert_eq!(narrow, vec!["」"]);
+    }
+
+    /// (text, family, bold) of each span, in order.
+    fn span_faces(spans: &[RtSpan<'_>]) -> Vec<(String, String, bool)> {
+        spans
+            .iter()
+            .map(|s| {
+                let font = s.font.expect("span font");
+                let family = match font.family {
+                    iced::font::Family::Name(n) => n.to_string(),
+                    other => format!("{other:?}"),
+                };
+                (
+                    s.text.to_string(),
+                    family,
+                    font.weight == iced::font::Weight::Bold,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bold_simplified_hanzi_missing_from_tc_get_the_sc_face_in_bold() {
+        let st = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let mut out = Vec::new();
+        push_styled_runs(
+            "阶段累计耗时",
+            &Palette::GITHUB_LIGHT,
+            16.0,
+            &st,
+            false,
+            None,
+            &mut out,
+        );
+        let tc = crate::fonts::CJK_FAMILY.to_string();
+        let sc = crate::fonts::CJK_SC_FAMILY.to_string();
+        assert_eq!(
+            span_faces(&out),
+            vec![
+                ("阶".into(), sc.clone(), true),
+                ("段累".into(), tc.clone(), true),
+                ("计".into(), sc.clone(), true),
+                ("耗".into(), tc, true),
+                ("时".into(), sc, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn code_spans_send_simplified_hanzi_missing_from_tc_to_the_sc_face() {
+        let mut out = Vec::new();
+        push_code_runs("x = 阶段", iced::Color::BLACK, 14.0, None, &mut out);
+        let faces: Vec<(String, String)> = span_faces(&out)
+            .into_iter()
+            .map(|(t, f, _)| (t, f))
+            .collect();
+        assert_eq!(
+            faces,
+            vec![
+                ("x = ".into(), format!("{:?}", iced::Font::MONOSPACE.family)),
+                ("阶".into(), crate::fonts::CJK_SC_FAMILY.into()),
+                ("段".into(), crate::fonts::CJK_FAMILY.into()),
+            ]
+        );
     }
 }
