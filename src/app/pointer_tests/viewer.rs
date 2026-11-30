@@ -13,12 +13,10 @@ use iced::Vector;
 use std::sync::Arc;
 
 const HASH: u64 = 0x5eed;
-/// The diagram's raster size; it fits the 1280×800 window at
-/// min((1280 − 48) / 200, (800 − 48) / 100) = 6.16, so it is drawn
-/// 1232×616 at x 24…1256, y 92…708.
+/// The diagram's raster size. The viewer fills the preview panel's body,
+/// so its fit scale comes from the viewer's bounds (see `fit`).
 const W: u32 = 200;
 const H: u32 = 100;
-const FIT: f32 = 6.16;
 
 /// An app showing a ready diagram in the viewer.
 fn diagram_viewer_app() -> App {
@@ -65,6 +63,12 @@ fn viewer(ui: &mut PointerUi, app: &App) -> (Rectangle, f32, Vector) {
     let (bounds, state) = probe.found.expect("the viewer is on screen");
     let (scale, pan) = state.resolved(Size::new(W as f32, H as f32), bounds.size());
     (bounds, scale, pan)
+}
+
+/// The scale at which the diagram fits the viewer on screen now.
+fn fit(ui: &mut PointerUi, app: &App) -> f32 {
+    let (bounds, _, _) = viewer(ui, app);
+    zoom_viewer::fit_scale(Size::new(W as f32, H as f32), bounds.size())
 }
 
 fn redraw(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
@@ -121,8 +125,9 @@ fn near(a: f32, b: f32) -> bool {
 fn a_still_click_beside_the_image_closes_the_viewer() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
-    // Above the drawn image (it starts at y 92), far from the close button.
-    let messages = ui.click(&app, Point::new(640.0, 50.0));
+    // Inside the viewer, above the drawn image, far from the close button.
+    let (bounds, _, _) = viewer(&mut ui, &app);
+    let messages = ui.click(&app, Point::new(bounds.center_x(), bounds.y + 8.0));
     assert!(closes(&messages), "{messages:?}");
 }
 
@@ -130,13 +135,14 @@ fn a_still_click_beside_the_image_closes_the_viewer() {
 fn a_click_on_the_image_or_a_drag_beside_it_keeps_the_viewer_open() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
-    let messages = ui.click(&app, Point::new(640.0, 400.0));
+    let (bounds, _, _) = viewer(&mut ui, &app);
+    let messages = ui.click(&app, bounds.center());
     assert!(!closes(&messages), "a click on the image: {messages:?}");
 
-    let start = Point::new(640.0, 50.0);
+    let start = Point::new(bounds.center_x(), bounds.y + 8.0);
     let mut messages = ui.move_to(&app, start).0;
     messages.extend(press(&mut ui, &app, start));
-    let end = Point::new(700.0, 60.0);
+    let end = Point::new(start.x + 60.0, start.y + 10.0);
     messages.extend(ui.move_to(&app, end).0);
     messages.extend(release(&mut ui, &app, end));
     assert!(!closes(&messages), "a drag beside the image: {messages:?}");
@@ -149,7 +155,7 @@ fn a_trackpad_scroll_pans_and_a_command_scroll_zooms_about_the_pointer() {
     let at = Point::new(900.0, 500.0);
     ui.move_to(&app, at);
     let (bounds, scale, pan) = viewer(&mut ui, &app);
-    assert!(near(scale, FIT), "{scale}");
+    assert!(near(scale, fit(&mut ui, &app)), "{scale}");
     assert_eq!(pan, Vector::ZERO);
 
     // ⌘+scroll zooms in proportion to the delta, about the pointer.
@@ -164,7 +170,7 @@ fn a_trackpad_scroll_pans_and_a_command_scroll_zooms_about_the_pointer() {
         mouse::ScrollDelta::Pixels { x: 0.0, y: 40.0 },
     );
     let (_, zoomed, zoomed_pan) = viewer(&mut ui, &app);
-    assert!(near(zoomed, FIT * 0.1f32.exp()), "{zoomed}");
+    assert!(near(zoomed, fit(&mut ui, &app) * 0.1f32.exp()), "{zoomed}");
     let anchor = at - bounds.center();
     let before = (anchor - pan) * (1.0 / scale);
     let after = (anchor - zoomed_pan) * (1.0 / zoomed);
@@ -211,16 +217,18 @@ fn a_double_click_toggles_fit_and_actual_size() {
     std::thread::sleep(std::time::Duration::from_millis(400));
     ui.double_click(&app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
-    assert!(near(scale, FIT), "{scale}");
+    assert!(near(scale, fit(&mut ui, &app)), "{scale}");
 }
 
 #[test]
 fn a_third_quick_click_after_a_double_click_keeps_the_viewer_open() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
-    // Near the left edge of the image at Fit (x 24…1256). The double-click
-    // shrinks it to 200×100, so the third click lands beside it.
-    let at = Point::new(60.0, 400.0);
+    // Near the left edge of the image at Fit (24 px in from the viewer's
+    // edge). The double-click shrinks it to 200×100, so the third click
+    // lands beside it.
+    let (bounds, _, _) = viewer(&mut ui, &app);
+    let at = Point::new(bounds.x + 36.0, bounds.center_y());
     let mut messages = ui.move_to(&app, at).0;
     let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
     let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
@@ -284,7 +292,7 @@ fn zoom_buttons_and_keys_drive_the_viewer() {
     let _ = app.update(Message::ImageZoomCommand(ZoomCommand::In));
     redraw(&mut ui, &app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
-    assert!(near(scale, FIT * 1.25), "{scale}");
+    assert!(near(scale, fit(&mut ui, &app) * 1.25), "{scale}");
 
     // No "100%" label: it never followed the live zoom. Actual Size stays
     // on the `0` key and double-click.
@@ -308,9 +316,10 @@ fn a_click_on_the_zoom_island_beside_its_buttons_keeps_the_viewer_open() {
         .expect("the Zoom In button");
     // The 2 px gap left of the Zoom In button (its padding is 8 px), and the
     // island's bottom padding under it (the island ends 16 px above the
-    // window's bottom edge). Both are below the drawn image (y 92…708).
+    // viewer's bottom edge). Both are below the drawn image.
+    let (bounds, _, _) = viewer(&mut ui, &app);
     let gap = Point::new(label.x - 9.0, label.center_y());
-    let padding = Point::new(label.center_x(), WINDOW.height - 16.0 - 2.0);
+    let padding = Point::new(label.center_x(), bounds.y + bounds.height - 16.0 - 2.0);
     assert!(padding.y > label.y + label.height + 4.0);
     for at in [gap, padding] {
         let messages = ui.click(&app, at);
@@ -336,7 +345,7 @@ fn a_native_pinch_zooms_the_open_viewer() {
     assert_eq!(app.full_mindmap_native_pinch_log, 0.0);
     redraw(&mut ui, &app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
-    assert!(near(scale, FIT * 0.25f32.exp()), "{scale}");
+    assert!(near(scale, fit(&mut ui, &app) * 0.25f32.exp()), "{scale}");
 
     // A drag pans the zoomed image and never closes the viewer.
     let (bounds, scale, pan) = viewer(&mut ui, &app);
@@ -383,7 +392,8 @@ fn the_viewer_reports_the_detail_it_wants_once_per_change() {
     let mut ui = PointerUi::new();
     let at = Point::new(640.0, 400.0);
     let first = redraw(&mut ui, &app, at);
-    // Fit is 6.16 at a density of 2: 12.3 raster pixels per base pixel.
+    // Fit is about 5.1 in the panel at a density of 2: 10.2 raster pixels
+    // per base pixel, so tier 16.
     let tiers: Vec<u32> = first
         .iter()
         .filter_map(|m| match m {
@@ -453,7 +463,7 @@ fn a_sharper_raster_is_debounced_identified_and_dropped_when_stale() {
     // The sharper raster draws at the inline raster's size: the zoom keeps.
     let mut ui = PointerUi::new();
     let (_, scale, _) = viewer(&mut ui, &app);
-    assert!(near(scale, FIT), "{scale}");
+    assert!(near(scale, fit(&mut ui, &app)), "{scale}");
 
     // A lower tier never asks for a smaller raster.
     let _ = app.update(Message::ImageZoomDetail(4));
