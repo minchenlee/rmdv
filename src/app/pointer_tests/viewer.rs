@@ -224,9 +224,11 @@ fn a_double_click_toggles_fit_and_actual_size() {
 fn a_third_quick_click_after_a_double_click_keeps_the_viewer_open() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
-    // Near the left edge of the image at Fit (x 24…1256). The double-click
-    // shrinks it to 200×100, so the third click lands beside it.
-    let at = Point::new(60.0, 400.0);
+    // Near the left edge of the image at Fit (24 px in from the viewer's
+    // edge). The double-click shrinks it to 200×100, so the third click
+    // lands beside it.
+    let (bounds, _, _) = viewer(&mut ui, &app);
+    let at = Point::new(bounds.x + 36.0, bounds.center_y());
     let mut messages = ui.move_to(&app, at).0;
     let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
     let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));

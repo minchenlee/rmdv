@@ -458,7 +458,13 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
         .padding(40)
         .center_x(Length::Fill)
         .center_y(Length::Fill);
-    stack![scrim, centered].into()
+    // `opaque` stops only presses, and a stack hands lower layers a
+    // levitating cursor. The outer mouse_area sees the real cursor and
+    // swallows any wheel the panel left unhandled, so the reader below
+    // never scrolls. Button releases still pass through, as before.
+    mouse_area(stack![scrim, centered])
+        .on_scroll(|_| Message::Noop)
+        .into()
 }
 
 pub(in crate::app) fn welcome_view<'a>(
