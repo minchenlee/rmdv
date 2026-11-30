@@ -414,9 +414,7 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
     let panel = container(
         column![
             header,
-            container(stack![body_click, zoom_island])
-                .padding(12)
-                .height(Length::Fill),
+            container(stack![body_click, zoom_island]).height(Length::Fill),
         ]
         .spacing(8)
         .height(Length::Fill),
@@ -438,27 +436,28 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
         ..Default::default()
     });
     // A click on the scrim outside the panel closes. The idle cursor and the
-    // swallowed wheel keep the reader below inert. The panel's own
-    // mouse_area captures presses so they never reach the scrim.
-    let scrim = mouse_area(
-        container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
-            container::Style {
-                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.45).into()),
-                ..Default::default()
-            }
-        }),
-    )
-    .interaction(iced::mouse::Interaction::Idle)
-    .on_scroll(|_| Message::Noop)
-    .on_press(Message::CloseOverlay);
-    let centered = container(
-        mouse_area(panel)
-            .on_press(Message::Noop)
-            .on_scroll(|_| Message::Noop),
-    )
-    .padding(40)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill);
+    // swallowed wheel keep the reader below inert. Both layers are opaque:
+    // every mouse event (any button, press and release) stops here, so
+    // nothing reaches the scrim through the panel or the reader through
+    // the scrim. Known limit: the panel's 16 px rounded corners still
+    // count as the panel, not the scrim.
+    let scrim = iced::widget::opaque(
+        mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
+                container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.45).into()),
+                    ..Default::default()
+                }
+            }),
+        )
+        .interaction(iced::mouse::Interaction::Idle)
+        .on_scroll(|_| Message::Noop)
+        .on_press(Message::CloseOverlay),
+    );
+    let centered = container(iced::widget::opaque(panel))
+        .padding(40)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
     stack![scrim, centered].into()
 }
 
