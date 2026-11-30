@@ -391,7 +391,8 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
             .on_press(Message::CloseOverlay),
         "Close",
         Some("Esc"),
-        Position::Left,
+        // Below, not left: the gesture hint sits left of the button.
+        Position::Bottom,
         pal,
     );
     let header = irow![
