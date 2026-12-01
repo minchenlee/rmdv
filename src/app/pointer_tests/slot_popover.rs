@@ -4,36 +4,35 @@
 //! hold display is unchanged. Empty slots that cannot be assigned look
 //! disabled.
 
-use super::group3::{assert_tips, tips, tree_fixture};
 use super::slot_menu::slots_app;
 use super::*;
 
 const POPOVER: &str = "quick-slots-popover";
 const BUTTON: &str = "toolbar-quick-slots";
 
-fn unrevealed(tag: &str) -> (App, PathBuf) {
+fn unrevealed(tag: &str) -> (App, TempDir) {
     let (mut app, dir) = slots_app(tag);
     app.quick_slots_rail_revealed = false;
     (app, dir)
 }
 
 fn click_button(app: &mut App, ui: &mut PointerUi) {
-    let button = ui.id_bounds(app, BUTTON).expect("the toolbar button");
+    let button = ui.expect_id(app, BUTTON);
     let messages = ui.click(app, center(button));
     apply(app, messages);
 }
 
 #[test]
 fn the_toolbar_button_names_quick_slots_and_toggles_the_popover() {
-    let (mut app, dir) = unrevealed("slot-popover-toggle");
+    let (mut app, _dir) = unrevealed("slot-popover-toggle");
     let mut ui = PointerUi::new();
     assert_tips(&tips(&mut ui, &app), &["Quick Slots  ⌘1–9"]);
     assert!(ui.id_bounds(&app, POPOVER).is_none(), "closed at first");
 
     click_button(&mut app, &mut ui);
     assert!(app.quick_slots_pinned, "the click pins the rail");
-    let popover = ui.id_bounds(&app, POPOVER).expect("the popover shows");
-    let chip = ui.text_bounds(&app, "3").expect("slot 3's chip");
+    let popover = ui.expect_id(&app, POPOVER);
+    let chip = ui.expect_text(&app, "3");
     assert!(
         popover.contains(center(chip)),
         "the chips sit in the popover"
@@ -42,12 +41,11 @@ fn the_toolbar_button_names_quick_slots_and_toggles_the_popover() {
     click_button(&mut app, &mut ui);
     assert!(!app.quick_slots_pinned, "a second click closes it");
     assert!(ui.id_bounds(&app, POPOVER).is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_outside_press_or_esc_closes_the_popover() {
-    let (mut app, dir) = unrevealed("slot-popover-close");
+    let (mut app, _dir) = unrevealed("slot-popover-close");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
     assert!(app.quick_slots_pinned);
@@ -63,18 +61,17 @@ fn an_outside_press_or_esc_closes_the_popover() {
     ));
     assert!(quick_slots_popover_key_message(&esc, false).is_none());
     assert!(quick_slots_popover_key_message(&Key::Character("a".into()), true).is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn choosing_a_slot_closes_the_popover_and_a_right_press_keeps_it() {
-    let (mut app, dir) = unrevealed("slot-popover-choose");
+    let (mut app, _dir) = unrevealed("slot-popover-choose");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
 
     // The P6 chip menu opens from the popover and keeps it open.
-    let chip = ui.text_bounds(&app, "3").expect("slot 3's chip");
-    let messages = super::tree_menu::right_press(&mut app, &mut ui, center(chip));
+    let chip = ui.expect_text(&app, "3");
+    let messages = right_press(&mut app, &mut ui, center(chip));
     assert!(has(&messages, |m| matches!(
         m,
         Message::QuickSlotContextMenu(2)
@@ -89,12 +86,11 @@ fn choosing_a_slot_closes_the_popover_and_a_right_press_keeps_it() {
     );
     apply(&mut app, messages);
     assert!(!app.quick_slots_pinned, "choosing a slot closes it");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_modifier_hold_display_is_unchanged() {
-    let (mut app, dir) = unrevealed("slot-popover-hold");
+    let (mut app, _dir) = unrevealed("slot-popover-hold");
     let mut ui = PointerUi::new();
     let _ = app.update(Message::QuickSlotsModifier(true));
     let generation = app.quick_slots_modifier_generation;
@@ -116,7 +112,6 @@ fn the_modifier_hold_display_is_unchanged() {
     let _ = app.update(Message::QuickSlotsModifier(false));
     assert!(app.quick_slots_pinned);
     assert!(ui.id_bounds(&app, POPOVER).is_some());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -136,21 +131,20 @@ fn empty_slots_that_cannot_be_assigned_look_disabled() {
 
     // No file open: nothing to assign, so the popover's empty chips are
     // disabled and a click does nothing.
-    let (mut app, dir) = tree_fixture("slot-popover-disabled");
+    let (mut app, _dir) = tree_fixture("slot-popover-disabled");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
-    let chip = ui.text_bounds(&app, "5").expect("slot 5's chip");
+    let chip = ui.expect_text(&app, "5");
     let messages = ui.click(&app, center(chip));
     assert!(
         !has(&messages, |m| matches!(m, Message::QuickSlotAssign(_))),
         "{messages:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_popover_closes_for_good_when_the_find_bar_takes_the_keys() {
-    let (mut app, dir) = unrevealed("slot-popover-find");
+    let (mut app, _dir) = unrevealed("slot-popover-find");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
     assert!(app.quick_slots_pinned);
@@ -169,22 +163,21 @@ fn the_popover_closes_for_good_when_the_find_bar_takes_the_keys() {
     let _ = app.update(Message::OpenVaultSearch);
     assert!(app.vault_open);
     assert!(!app.quick_slots_pinned, "the vault page closes the popover");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_press_on_the_popover_padding_stays_in_the_popover() {
-    let (mut app, dir) = unrevealed("slot-popover-padding");
+    let (mut app, _dir) = unrevealed("slot-popover-padding");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
-    let popover = ui.id_bounds(&app, POPOVER).expect("the popover shows");
+    let popover = ui.expect_id(&app, POPOVER);
     let padding = Point::new(popover.x + 2.0, popover.center_y());
-    let chip = ui.text_bounds(&app, "3").expect("slot 3's chip");
+    let chip = ui.expect_text(&app, "3");
     assert!(
         padding.x < chip.x,
         "{padding:?} is in the padding left of {chip:?}"
     );
-    let messages = super::tree_menu::right_press(&mut app, &mut ui, padding);
+    let messages = right_press(&mut app, &mut ui, padding);
     assert!(
         !has(&messages, |m| matches!(m, Message::ReaderContextMenu(_))),
         "the reader behind the popover does not get the press: {messages:?}"
@@ -196,5 +189,4 @@ fn a_press_on_the_popover_padding_stays_in_the_popover() {
     );
     apply(&mut app, left);
     assert!(app.quick_slots_pinned);
-    let _ = std::fs::remove_dir_all(&dir);
 }

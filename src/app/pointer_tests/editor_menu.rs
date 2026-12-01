@@ -2,8 +2,6 @@
 //! Select All. The editor keeps its focus and selection, and the manual
 //! undo stack covers Cut and Paste.
 
-use super::group2::apply_ui;
-use super::tree_menu::{menu_line, menu_lines, right_press, runs};
 use super::*;
 use iced::widget::text_editor::{Action, Edit};
 
@@ -27,23 +25,6 @@ fn editor_selection(app: &App) -> Option<String> {
     app.editor.as_ref().expect("the editor is open").selection()
 }
 
-fn labels(app: &App) -> Vec<String> {
-    menu_lines(app)
-        .into_iter()
-        .map(|(label, ..)| label)
-        .collect()
-}
-
-/// Choose the menu item labelled `label`, as a click on it does.
-fn choose(app: &mut App, ui: &mut PointerUi, label: &str) {
-    let index = labels(app)
-        .iter()
-        .position(|l| l == label)
-        .unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(app)));
-    apply_ui(app, ui, vec![Message::ContextMenuChoose(index)]);
-    assert!(app.context_menu.is_none(), "choosing closes the menu");
-}
-
 #[test]
 fn a_right_press_in_the_editor_offers_cut_copy_paste_and_select_all() {
     let (mut app, mut ui) = editing();
@@ -53,7 +34,10 @@ fn a_right_press_in_the_editor_offers_cut_copy_paste_and_select_all() {
         has(&messages, |m| matches!(m, Message::EditorContextMenu)),
         "{messages:?}"
     );
-    assert_eq!(labels(&app), ["Cut", "Copy", "Paste", "-", "Select All"]);
+    assert_eq!(
+        menu_labels(&app),
+        ["Cut", "Copy", "Paste", "-", "Select All"]
+    );
     assert_eq!(menu_line(&app, "Cut"), ("Cut".into(), Some("⌘X"), None));
     assert_eq!(menu_line(&app, "Copy"), ("Copy".into(), Some("⌘C"), None));
     assert_eq!(
@@ -79,13 +63,13 @@ fn a_right_press_in_the_editor_offers_cut_copy_paste_and_select_all() {
     let _ = app.update(Message::EditorAction(Action::SelectWord));
     assert_eq!(editor_selection(&app).as_deref(), Some("Paragraph"));
     let _ = right_press(&mut app, &mut ui, Point::new(640.0, 400.0));
-    assert_eq!(menu_line(&app, "Cut").2, runs(Message::EditorMenuCut));
-    assert_eq!(menu_line(&app, "Copy").2, runs(Message::EditorMenuCopy));
+    app.assert_menu_runs("Cut", Message::EditorMenuCut);
+    app.assert_menu_runs("Copy", Message::EditorMenuCopy);
     assert_eq!(editor_selection(&app).as_deref(), Some("Paragraph"));
     assert_eq!(ui.focused(&app, EDITOR), Some(true));
 
     // Select All selects the whole text.
-    choose(&mut app, &mut ui, "Select All");
+    choose_menu_item(&mut app, &mut ui, "Select All");
     assert_eq!(editor_selection(&app), Some(editor_text(&app)));
     assert_eq!(ui.focused(&app, EDITOR), Some(true));
 }
@@ -97,12 +81,12 @@ fn cut_and_paste_from_the_menu_edit_the_text_and_undo_restores_it() {
     let _ = app.update(Message::EditorAction(Action::SelectWord));
 
     let _ = right_press(&mut app, &mut ui, Point::new(640.0, 400.0));
-    choose(&mut app, &mut ui, "Copy");
+    choose_menu_item(&mut app, &mut ui, "Copy");
     assert_eq!(editor_text(&app), original, "Copy changes nothing");
     assert_eq!(editor_selection(&app).as_deref(), Some("Paragraph"));
 
     let _ = right_press(&mut app, &mut ui, Point::new(640.0, 400.0));
-    choose(&mut app, &mut ui, "Cut");
+    choose_menu_item(&mut app, &mut ui, "Cut");
     let cut = editor_text(&app);
     assert_eq!(cut, original.replacen("Paragraph", "", 1), "Cut deletes it");
     assert!(app.dirty);
@@ -148,13 +132,11 @@ fn esc_closes_the_editor_menu_and_the_editor_keeps_focus() {
     let _ = right_press(&mut app, &mut ui, Point::new(640.0, 400.0));
     assert!(app.context_menu.is_some());
 
-    let messages = ui
-        .send(
-            &app,
-            Point::new(640.0, 400.0),
-            vec![super::list_menus::escape()],
-        )
-        .0;
+    let messages = ui.send(
+        &app,
+        Point::new(640.0, 400.0),
+        vec![super::list_menus::escape()],
+    );
     apply(&mut app, messages);
     // What the key subscription sends for Esc.
     let _ = app.update(Message::ContextMenuClose);

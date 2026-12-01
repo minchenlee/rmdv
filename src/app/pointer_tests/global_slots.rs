@@ -24,24 +24,8 @@ fn two_workspaces(tag: &str) -> (App, PathBuf, PathBuf) {
 }
 
 fn cleanup(app: &App, a: &Path) {
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(prefs_path(&app));
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
-}
-
-fn open(app: &mut App, path: &Path) {
-    let source = std::fs::read_to_string(path).unwrap();
-    let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), source))));
-    assert_eq!(app.file.as_deref(), Some(path));
-}
-
-fn slot_path(app: &App, index: usize) -> Option<&str> {
-    app.quick_slots
-        .occupied(index)
-        .map(|slot| slot.relative_path.as_str())
-}
-
-fn toast(app: &App) -> Option<&str> {
-    app.toast.as_ref().map(|toast| toast.text.as_str())
 }
 
 fn title(app: &App, index: u8) -> Option<String> {
@@ -57,12 +41,12 @@ fn folder_name(dir: &Path) -> String {
 
 /// Assign `file` (in the open workspace) to slot `index` from the reader.
 fn assign(app: &mut App, file: &Path, index: usize) {
-    open(app, file);
+    open_file(app, file);
     let _ = app.update(Message::QuickSlotAssign(index));
     assert!(
         app.quick_slots.occupied(index).is_some(),
         "{:?}",
-        toast(app)
+        toast_text(app)
     );
 }
 
@@ -91,7 +75,7 @@ fn a_slot_stays_when_another_workspace_opens() {
 fn a_slot_from_another_workspace_opens_that_workspace_then_its_file() {
     let (mut app, a, b) = two_workspaces("cross-open");
     let a_md = a.join("a.md");
-    open(&mut app, &a_md);
+    open_file(&mut app, &a_md);
     // Document Mindmap with its panel open is the saved context.
     app.view_mode = ViewMode::Mindmap;
     app.mindmap_panel_open = true;
@@ -100,7 +84,7 @@ fn a_slot_from_another_workspace_opens_that_workspace_then_its_file() {
     let _ = app.update(Message::OpenWorkspace(b.clone()));
     app.view_mode = ViewMode::Rendered;
     app.mindmap_panel_open = false;
-    open(&mut app, &b.join("b.md"));
+    open_file(&mut app, &b.join("b.md"));
     let _ = app.update(Message::ToggleSidebar);
     assert!(!app.sidebar_open, "the sidebar is hidden before the switch");
 
@@ -110,7 +94,7 @@ fn a_slot_from_another_workspace_opens_that_workspace_then_its_file() {
         app.workspace.as_deref(),
         Some(a.as_path()),
         "the slot's workspace opens first ({:?})",
-        toast(&app)
+        toast_text(&app)
     );
     assert!(!app.sidebar_open, "a slot switch keeps the sidebar hidden");
     let pending = app
@@ -135,7 +119,7 @@ fn a_slot_from_another_workspace_opens_that_workspace_then_its_file() {
 fn a_slot_from_this_workspace_opens_as_before() {
     let (mut app, a, _b) = two_workspaces("same-open");
     assign(&mut app, &a.join("a.md"), 0);
-    open(&mut app, &a.join("same.md"));
+    open_file(&mut app, &a.join("same.md"));
     let epoch = app.workspace_epoch;
 
     let _ = app.update(Message::QuickSlotActivate(0));
@@ -158,13 +142,13 @@ fn a_slot_whose_file_or_workspace_is_gone_shows_missing() {
     assign(&mut app, &a.join("a.md"), 0);
     assign(&mut app, &a.join("same.md"), 1);
     let _ = app.update(Message::OpenWorkspace(b.clone()));
-    open(&mut app, &b.join("b.md"));
+    open_file(&mut app, &b.join("b.md"));
 
     // The file is gone; its workspace is still there.
     std::fs::remove_file(a.join("a.md")).unwrap();
     let _ = app.update(Message::QuickSlotActivate(0));
     assert_eq!(app.workspace.as_deref(), Some(b.as_path()), "nothing opens");
-    assert_eq!(toast(&app), Some("Quick Slot 1 is missing: a.md"));
+    assert_eq!(toast_text(&app), Some("Quick Slot 1 is missing: a.md"));
     assert_eq!(app.quick_slots.active, Some(0));
     assert_eq!(app.file.as_deref(), Some(b.join("b.md").as_path()));
 
@@ -172,7 +156,7 @@ fn a_slot_whose_file_or_workspace_is_gone_shows_missing() {
     std::fs::remove_dir_all(&a).unwrap();
     let _ = app.update(Message::QuickSlotActivate(1));
     assert_eq!(app.workspace.as_deref(), Some(b.as_path()));
-    assert_eq!(toast(&app), Some("Quick Slot 2 is missing: same.md"));
+    assert_eq!(toast_text(&app), Some("Quick Slot 2 is missing: same.md"));
     assert_eq!(app.quick_slots.active, Some(1));
     assert_eq!(slot_path(&app, 1), Some("same.md"), "the slot stays");
     cleanup(&app, &a);
@@ -184,13 +168,13 @@ fn renaming_a_file_leaves_another_workspaces_slot_alone() {
     assign(&mut app, &a.join("same.md"), 0);
     let _ = app.update(Message::OpenWorkspace(b.clone()));
     assign(&mut app, &b.join("same.md"), 1);
-    open(&mut app, &b.join("b.md"));
+    open_file(&mut app, &b.join("b.md"));
 
     let _ = app.update(Message::TreeRenameStart(b.join("same.md")));
     let _ = app.update(Message::TreeRenameInput("moved.md".into()));
     let _ = app.update(Message::TreeRenameCommit);
 
-    assert!(b.join("moved.md").is_file(), "{:?}", toast(&app));
+    assert!(b.join("moved.md").is_file(), "{:?}", toast_text(&app));
     assert_eq!(
         slot_path(&app, 0),
         Some("same.md"),
@@ -256,14 +240,14 @@ fn the_global_bank_seeds_once_from_the_most_recent_workspace() {
     assert_eq!(slot_path(&app, 2), Some("b.md"));
     assert_eq!(slot_path(&app, 0), None);
     // Assigning writes the global bank, not the old per-workspace map.
-    open(&mut app, &a.join("b.md"));
+    open_file(&mut app, &a.join("b.md"));
     let _ = app.update(Message::QuickSlotAssign(5));
     assert_eq!(slot_path(&app, 5), Some("b.md"));
     assert_eq!(
         app.prefs.quick_slots, banks,
         "the old banks stay as they were"
     );
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(prefs_path(&app));
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -306,7 +290,7 @@ fn without_a_recent_bank_the_first_workspace_seeds_the_global_bank() {
         Some(first.as_path()),
         "it opens first"
     );
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(prefs_path(&app));
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -316,7 +300,7 @@ fn in_full_mindmap_a_slot_from_another_workspace_waits_for_its_index() {
     let a_md = a.join("a.md");
     assign(&mut app, &a_md, 0);
     let _ = app.update(Message::OpenWorkspace(b.clone()));
-    open(&mut app, &b.join("b.md"));
+    open_file(&mut app, &b.join("b.md"));
     let _ = app.update(Message::ToggleFullMindmap);
     assert!(app.full_mindmap.is_some());
 
@@ -324,9 +308,9 @@ fn in_full_mindmap_a_slot_from_another_workspace_waits_for_its_index() {
 
     // Full Mindmap opens the slot's workspace through its own bounded index.
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("the slot's workspace is being indexed");
     assert_eq!(request.path, a);
     assert!(app.pending_quick_slot_switch.is_some(), "the slot waits");
@@ -419,17 +403,8 @@ fn waiting_for_a(tag: &str) -> (App, PathBuf, PathBuf) {
 
 /// `a`'s Full Mindmap index lands.
 fn land_a(app: &mut App, a: &Path) {
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
-        .expect("a is being indexed");
-    assert_eq!(request.path, a);
-    let snapshot = tree::build_workspace(&request.path, app.show_hidden).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request,
-        result: Ok((a.to_path_buf(), snapshot)),
-    });
+    let landed = land_full_mindmap_workspace(app);
+    assert_eq!(landed.as_deref(), Some(a), "a is being indexed");
 }
 
 #[test]
@@ -470,7 +445,11 @@ fn clearing_or_assigning_a_slot_cancels_the_waiting_slot() {
     let (mut app, a, b) = waiting_for_a("newer-assign");
     // The file tree's Add to Quick Slot takes the first free slot, 3.
     let _ = app.update(Message::QuickSlotAssignPath(b.join("same.md")));
-    assert!(app.quick_slots.occupied(2).is_some(), "{:?}", toast(&app));
+    assert!(
+        app.quick_slots.occupied(2).is_some(),
+        "{:?}",
+        toast_text(&app)
+    );
     assert!(
         app.pending_quick_slot_switch.is_none(),
         "an assignment cancels it"
@@ -490,19 +469,15 @@ fn with_no_workspace_open_the_toolbar_popover_opens_a_slot() {
     assert!(welcome.workspace.is_none() && welcome.file.is_none());
 
     let mut ui = PointerUi::new();
-    let button = ui
-        .id_bounds(&welcome, "toolbar-quick-slots")
-        .expect("the toolbar button");
+    let button = ui.expect_id(&welcome, "toolbar-quick-slots");
     let messages = ui.click(&welcome, center(button));
     apply(&mut welcome, messages);
     assert!(
         welcome.quick_slots_pinned,
         "the popover opens with no workspace"
     );
-    let popover = ui
-        .id_bounds(&welcome, "quick-slots-popover")
-        .expect("the popover shows");
-    let chip = ui.text_bounds(&welcome, "3").expect("slot 3's chip");
+    let popover = ui.expect_id(&welcome, "quick-slots-popover");
+    let chip = ui.expect_text(&welcome, "3");
     assert!(popover.contains(center(chip)));
     let messages = ui.click(&welcome, center(chip));
     apply(&mut welcome, messages);
@@ -511,9 +486,9 @@ fn with_no_workspace_open_the_toolbar_popover_opens_a_slot() {
         welcome.workspace.as_deref(),
         Some(a.as_path()),
         "the slot's workspace opens ({:?})",
-        toast(&welcome)
+        toast_text(&welcome)
     );
-    let _ = std::fs::remove_file(welcome.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(prefs_path(&welcome));
     cleanup(&app, &a);
 }
 
@@ -522,7 +497,7 @@ fn the_replace_confirmation_names_the_workspace_of_the_old_slot() {
     let (mut app, a, b) = two_workspaces("replace-names");
     assign(&mut app, &a.join("same.md"), 2);
     let _ = app.update(Message::OpenWorkspace(b.clone()));
-    open(&mut app, &b.join("same.md"));
+    open_file(&mut app, &b.join("same.md"));
 
     let _ = app.update(Message::QuickSlotAssign(2));
 
@@ -537,7 +512,7 @@ fn the_replace_confirmation_names_the_workspace_of_the_old_slot() {
 
     // A slot of this workspace keeps the plain text.
     assign(&mut app, &b.join("b.md"), 3);
-    open(&mut app, &b.join("same.md"));
+    open_file(&mut app, &b.join("same.md"));
     let _ = app.update(Message::QuickSlotAssign(3));
     let body = "Slot 4 holds b.md. Replace it with same.md?";
     assert!(ui.text_bounds(&app, body).is_some(), "{body:?}");

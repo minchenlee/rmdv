@@ -20,15 +20,13 @@ fn entries() -> Vec<MenuEntry> {
 
 /// A right press at `at` through the view, then a menu opened by it.
 fn open_at(app: &mut App, ui: &mut PointerUi, at: Point) {
-    let messages = ui
-        .send(
-            app,
-            at,
-            vec![Event::Mouse(mouse::Event::ButtonPressed(
-                mouse::Button::Right,
-            ))],
-        )
-        .0;
+    let messages = ui.send(
+        app,
+        at,
+        vec![Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Right,
+        ))],
+    );
     assert!(
         has(
             &messages,
@@ -41,8 +39,7 @@ fn open_at(app: &mut App, ui: &mut PointerUi, at: Point) {
 }
 
 fn menu_bounds(ui: &mut PointerUi, app: &App) -> Rectangle {
-    ui.id_bounds(app, CONTEXT_MENU_ID)
-        .expect("the context menu shows")
+    ui.expect_id(app, CONTEXT_MENU_ID)
 }
 
 fn press(button: mouse::Button) -> Vec<Event> {
@@ -98,9 +95,7 @@ fn a_context_menu_flips_and_stays_inside_the_window() {
 fn a_press_outside_the_menu_closes_it_and_goes_no_further() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
-    let keyboard_button = ui
-        .text_bounds(&app, &crate::icon::ic::KEYBOARD.to_string())
-        .expect("the keyboard shortcuts button");
+    let keyboard_button = ui.expect_glyph(&app, ic::KEYBOARD);
     for button in [
         mouse::Button::Left,
         mouse::Button::Right,
@@ -109,7 +104,7 @@ fn a_press_outside_the_menu_closes_it_and_goes_no_further() {
         open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
         let target = center(keyboard_button);
         let _ = ui.move_to(&app, target);
-        let messages = ui.send(&app, target, press(button)).0;
+        let messages = ui.send(&app, target, press(button));
         assert!(
             has(&messages, |m| matches!(m, Message::ContextMenuClose)),
             "{button:?}: {messages:?}"
@@ -130,7 +125,7 @@ fn the_wheel_hover_and_cursor_stop_at_an_open_menu() {
     let mut ui = PointerUi::new();
     // Reader text, left of where the menu opens.
     let over_text = Point::new(500.0, 300.0);
-    let (_, reader_cursor) = ui.move_to(&app, over_text);
+    let reader_cursor = ui.cursor_at(&app, over_text);
     assert_ne!(reader_cursor, mouse::Interaction::Idle);
     let messages = ui.wheel(&app, over_text);
     assert!(
@@ -139,7 +134,7 @@ fn the_wheel_hover_and_cursor_stop_at_an_open_menu() {
     );
 
     open_at(&mut app, &mut ui, Point::new(900.0, 500.0));
-    let (_, cursor) = ui.move_to(&app, over_text);
+    let cursor = ui.cursor_at(&app, over_text);
     assert_eq!(
         cursor,
         mouse::Interaction::Idle,
@@ -222,7 +217,7 @@ fn clicking_an_item_runs_it_and_a_disabled_item_does_nothing() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
     open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
-    let disabled = ui.text_bounds(&app, "Nothing Here").expect("disabled item");
+    let disabled = ui.expect_text(&app, "Nothing Here");
     let messages = ui.click(&app, center(disabled));
     assert!(
         !has(&messages, |m| matches!(
@@ -234,9 +229,7 @@ fn clicking_an_item_runs_it_and_a_disabled_item_does_nothing() {
     apply(&mut app, messages);
     assert!(app.context_menu.is_some(), "a disabled item keeps the menu");
 
-    let item = ui
-        .text_bounds(&app, "Keyboard Shortcuts")
-        .expect("enabled item");
+    let item = ui.expect_text(&app, "Keyboard Shortcuts");
     let messages = ui.click(&app, center(item));
     assert!(has(&messages, |m| matches!(
         m,
@@ -252,11 +245,11 @@ fn hover_highlights_an_item_only_after_the_pointer_moves() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
     open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
-    let first = ui.text_bounds(&app, "Show Outline").expect("first item");
+    let first = ui.expect_text(&app, "Show Outline");
     let highlighted = |app: &App| app.context_menu.as_ref().and_then(|m| m.highlighted);
 
     // The first report over the menu is where the pointer rests.
-    let messages = ui.move_to(&app, center(first)).0;
+    let messages = ui.move_to(&app, center(first));
     apply(&mut app, messages);
     assert_eq!(
         highlighted(&app),
@@ -264,22 +257,18 @@ fn hover_highlights_an_item_only_after_the_pointer_moves() {
         "a still pointer highlights nothing"
     );
 
-    let messages = ui
-        .move_to(&app, Point::new(center(first).x + 3.0, center(first).y))
-        .0;
+    let messages = ui.move_to(&app, Point::new(center(first).x + 3.0, center(first).y));
     apply(&mut app, messages);
     assert_eq!(highlighted(&app), Some(0), "motion highlights the item");
 
     // The keyboard moves on; the pointer, still, does not take it back.
     let _ = app.update(Message::ContextMenuMove(1));
     assert_eq!(highlighted(&app), Some(3));
-    let messages = ui
-        .send(
-            &app,
-            Point::new(center(first).x + 3.0, center(first).y),
-            vec![],
-        )
-        .0;
+    let messages = ui.send(
+        &app,
+        Point::new(center(first).x + 3.0, center(first).y),
+        vec![],
+    );
     apply(&mut app, messages);
     assert_eq!(highlighted(&app), Some(3));
 }
@@ -289,9 +278,9 @@ fn moves_in_the_highlighted_item_and_the_wheel_publish_nothing() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
     open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
-    let first = center(ui.text_bounds(&app, "Show Outline").expect("first item"));
+    let first = center(ui.expect_text(&app, "Show Outline"));
     for x in [first.x, first.x + 3.0] {
-        let messages = ui.move_to(&app, Point::new(x, first.y)).0;
+        let messages = ui.move_to(&app, Point::new(x, first.y));
         apply(&mut app, messages);
     }
     assert_eq!(
@@ -300,17 +289,13 @@ fn moves_in_the_highlighted_item_and_the_wheel_publish_nothing() {
     );
 
     // Each message rebuilds the whole view; the highlighted item stays quiet.
-    let messages = ui.move_to(&app, Point::new(first.x + 6.0, first.y)).0;
+    let messages = ui.move_to(&app, Point::new(first.x + 6.0, first.y));
     assert!(messages.is_empty(), "{messages:?}");
-    let wheel = || {
-        vec![Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -120.0 },
-        })]
-    };
+    let wheel = || vec![scroll_event(0.0, -120.0)];
     let menu = center(menu_bounds(&mut ui, &app));
-    let over_menu = ui.send(&app, menu, wheel()).0;
+    let over_menu = ui.send(&app, menu, wheel());
     assert!(over_menu.is_empty(), "{over_menu:?}");
-    let over_backdrop = ui.send(&app, Point::new(900.0, 600.0), wheel()).0;
+    let over_backdrop = ui.send(&app, Point::new(900.0, 600.0), wheel());
     assert!(over_backdrop.is_empty(), "{over_backdrop:?}");
     assert!(app.context_menu.is_some());
 }

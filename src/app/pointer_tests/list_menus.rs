@@ -2,16 +2,7 @@
 //! (MDV-048 P6). The Command Palette lists commands only: its rows have no
 //! menu.
 
-use super::group3::tree_fixture;
-use super::tree_menu::{menu_line, menu_lines, right_press, right_press_row, runs};
 use super::*;
-
-fn labels(app: &App) -> Vec<String> {
-    menu_lines(app)
-        .into_iter()
-        .map(|(label, ..)| label)
-        .collect()
-}
 
 #[test]
 fn an_outline_row_offers_go_to_and_copy_items() {
@@ -31,7 +22,7 @@ fn an_outline_row_offers_go_to_and_copy_items() {
         "the row asks for its menu: {messages:?}"
     );
     assert_eq!(
-        labels(&app),
+        menu_labels(&app),
         ["Go to Heading", "Copy Heading Text", "Copy Link to Heading"]
     );
     let line = app.outline_sections[2].line;
@@ -40,20 +31,19 @@ fn an_outline_row_offers_go_to_and_copy_items() {
         runs(Message::OutlineRowClicked { index: 2, line }),
         "the same as a click"
     );
-    assert_eq!(
-        menu_line(&app, "Copy Heading Text").2,
-        runs(Message::CopyCode("Outline Three".into()))
+    app.assert_menu_runs(
+        "Copy Heading Text",
+        Message::CopyCode("Outline Three".into()),
     );
-    assert_eq!(
-        menu_line(&app, "Copy Link to Heading").2,
-        runs(Message::CopyCode("alpha.md#outline-three".into()))
+    app.assert_menu_runs(
+        "Copy Link to Heading",
+        Message::CopyCode("alpha.md#outline-three".into()),
     );
     assert_eq!(app.outline_cursor, 0, "a right press moves no cursor");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A file finder over `alpha.md`, `beta.md` and `sub/gamma.md`.
-fn finder(tag: &str) -> (App, PathBuf) {
+fn finder(tag: &str) -> (App, TempDir) {
     let (mut app, dir) = tree_fixture(tag);
     app.workspace_files = ["alpha.md", "beta.md", "sub/gamma.md"]
         .iter()
@@ -73,7 +63,7 @@ fn a_file_finder_row_offers_open_reveal_and_copy_path() {
     let beta = dir.join("beta.md");
     let selected = app.overlay_selected;
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "beta.md").expect("finder row");
+    let row = ui.expect_text(&app, "beta.md");
 
     let messages = right_press(&mut app, &mut ui, center(row));
 
@@ -84,30 +74,26 @@ fn a_file_finder_row_offers_open_reveal_and_copy_path() {
         )),
         "the row asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(menu_labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::OpenFileFinderPath(beta.clone())),
         "the same as a click"
     );
-    assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
-        runs(Message::RevealPath(beta.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyPath(beta.to_str().unwrap().to_owned()))
+    app.assert_menu_runs("Reveal in Finder", Message::RevealPath(beta.clone()));
+    app.assert_menu_runs(
+        "Copy Path",
+        Message::CopyPath(beta.to_str().unwrap().to_owned()),
     );
     assert_eq!(app.overlay, Overlay::FileFinder, "the finder stays open");
     assert_eq!(app.overlay_selected, selected, "the selection stays");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_query_field_under_a_menu_takes_no_typing_or_enter() {
-    let (mut app, dir) = finder("finder-menu-keys");
+    let (mut app, _dir) = finder("finder-menu-keys");
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "beta.md").expect("finder row");
+    let row = ui.expect_text(&app, "beta.md");
     let _ = right_press(&mut app, &mut ui, center(row));
     assert!(app.context_menu.is_some());
 
@@ -119,7 +105,6 @@ fn the_query_field_under_a_menu_takes_no_typing_or_enter() {
     assert_eq!(app.overlay, Overlay::FileFinder, "Enter opens nothing");
     assert!(app.file.is_none());
     assert!(app.context_menu.is_some(), "the menu stays open");
-    let _ = std::fs::remove_dir_all(&dir);
 
     // The vault page's field too.
     let mut app = App::default();
@@ -158,20 +143,8 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
     app.vault_file_count = 1;
     let cursor = app.vault_cursor;
     let mut ui = PointerUi::new();
-    let row = ui
-        .find(
-            &app,
-            Find {
-                text: None,
-                // The line-number gutter of the second hit.
-                contains: Some("    9 "),
-                id: None,
-                found: None,
-                found_text: None,
-            },
-        )
-        .map(|(bounds, _)| bounds)
-        .expect("the second hit shows");
+    // The line-number gutter of the second hit.
+    let (row, _) = ui.containing(&app, "    9 ").expect("the second hit shows");
 
     let messages = right_press(&mut app, &mut ui, center(row));
 
@@ -179,7 +152,7 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         has(&messages, |m| matches!(m, Message::VaultHitContextMenu(1))),
         "the hit asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(menu_labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::VaultOpenHitAt {
@@ -188,17 +161,13 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         }),
         "the same as a click on it"
     );
-    assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
-        runs(Message::RevealPath(beta.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyPath(beta.to_str().unwrap().to_owned()))
+    app.assert_menu_runs("Reveal in Finder", Message::RevealPath(beta.clone()));
+    app.assert_menu_runs(
+        "Copy Path",
+        Message::CopyPath(beta.to_str().unwrap().to_owned()),
     );
     assert!(app.vault_open);
     assert_eq!(app.vault_cursor, cursor, "a right press moves no cursor");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -247,7 +216,6 @@ fn a_vault_hit_menu_opens_the_hit_it_was_opened_on() {
         "Open opens the clicked hit: {opened:?}"
     );
     assert_eq!(app.pending_nav.as_ref().and_then(|nav| nav.line), Some(9));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Esc, as the keyboard reports it.
@@ -268,7 +236,7 @@ fn the_find_field_under_a_menu_takes_no_typing_and_keeps_focus() {
     const FIND: &str = "search-input";
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
-    super::group2::apply_ui(&mut app, &mut ui, vec![Message::ToggleSearch]);
+    apply_ui(&mut app, &mut ui, vec![Message::ToggleSearch]);
     assert_eq!(ui.focused(&app, FIND), Some(true));
     let _ = right_press(&mut app, &mut ui, Point::new(640.0, 400.0));
     assert!(app.context_menu.is_some(), "the reader menu opens");
@@ -283,7 +251,7 @@ fn the_find_field_under_a_menu_takes_no_typing_and_keeps_focus() {
 
     // Esc closes the menu (the key subscription sends the close); the field
     // underneath keeps its focus.
-    let messages = ui.send(&app, Point::new(640.0, 400.0), vec![escape()]).0;
+    let messages = ui.send(&app, Point::new(640.0, 400.0), vec![escape()]);
     apply(&mut app, messages);
     let _ = app.update(Message::ContextMenuClose);
     assert!(app.context_menu.is_none());

@@ -2,7 +2,6 @@
 //! gives the keyboard to the reader, a folder row toggles once, and the
 //! sidebar divider goes back to its default width.
 
-use super::group3::tree_fixture;
 use super::*;
 
 /// Apply `messages` one by one; returns what their tasks yield at once.
@@ -27,7 +26,7 @@ fn double_clicking_a_file_opens_it_and_gives_the_reader_the_keys() {
     let alpha = dir.join("alpha.md");
     assert!(app.tree_keys_active(), "the tree has the arrow keys");
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "alpha.md").expect("alpha row");
+    let row = ui.expect_text(&app, "alpha.md");
 
     // What one click costs: a single file load.
     let (mut single, single_dir) = tree_fixture("dbl-file-single");
@@ -38,7 +37,6 @@ fn double_clicking_a_file_opens_it_and_gives_the_reader_the_keys() {
     });
     let one_load = single.file_refresh_generation - before;
     assert!(one_load > 0);
-    let _ = std::fs::remove_dir_all(&single_dir);
 
     let before = app.file_refresh_generation;
     let messages = ui.double_click(&app, center(row));
@@ -59,7 +57,6 @@ fn double_clicking_a_file_opens_it_and_gives_the_reader_the_keys() {
         !app.tree_keys_active(),
         "arrows, Space and Enter go to the reader"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -98,7 +95,6 @@ fn the_tree_takes_the_keys_back() {
     let _ = app.update(Message::ToggleSidebar);
     assert!(app.sidebar_open);
     assert!(app.tree_keys_active(), "a sidebar shown again");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -106,7 +102,7 @@ fn double_clicking_a_folder_toggles_it_once() {
     let (mut app, dir) = tree_fixture("dbl-folder");
     let sub = dir.join("sub");
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "sub").expect("folder row");
+    let row = ui.expect_text(&app, "sub");
 
     let messages = ui.double_click(&app, center(row));
     assert_eq!(row_clicks(&messages), 2, "{messages:?}");
@@ -137,18 +133,15 @@ fn double_clicking_a_folder_toggles_it_once() {
         let _ = app.update(click);
         assert!(!app.expanded.contains(&sub), "a slow second click toggles");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn double_clicking_the_sidebar_divider_resets_its_width() {
-    let (mut app, dir) = tree_fixture("dbl-divider");
+    let (mut app, _dir) = tree_fixture("dbl-divider");
     app.sidebar_width = 420.0;
     let mut ui = PointerUi::new();
-    let divider = ui
-        .id_bounds(&app, SIDEBAR_DIVIDER_ID)
-        .expect("the sidebar divider");
-    let (_, cursor) = ui.move_to(&app, center(divider));
+    let divider = ui.expect_id(&app, SIDEBAR_DIVIDER_ID);
+    let cursor = ui.cursor_at(&app, center(divider));
     assert_eq!(cursor, mouse::Interaction::ResizingHorizontally);
 
     let messages = ui.double_click(&app, center(divider));
@@ -163,5 +156,4 @@ fn double_clicking_the_sidebar_divider_resets_its_width() {
         app.sidebar_drag.is_none(),
         "the double click's own press does not keep dragging"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

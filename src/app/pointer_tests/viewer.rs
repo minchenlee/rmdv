@@ -4,9 +4,7 @@
 //! tests drive the viewer through `App::view` in the headless UI.
 
 use super::super::zoom_raster;
-use super::group3::{assert_tips, tips};
 use super::*;
-use crate::icon::ic;
 use crate::mindmap::ZoomCommand;
 use crate::zoom_viewer;
 use iced::Vector;
@@ -55,11 +53,8 @@ impl Operation for Probe {
 
 /// The viewer's bounds and its scale and pan now.
 fn viewer(ui: &mut PointerUi, app: &App) -> (Rectangle, f32, Vector) {
-    let cache = ui.cache.take().unwrap_or_default();
-    let mut user_interface = UserInterface::build(app.view(), ui.size, cache, &mut ui.renderer);
     let mut probe = Probe { found: None };
-    user_interface.operate(&ui.renderer, &mut probe);
-    ui.cache = Some(user_interface.into_cache());
+    ui.operate(app, &mut probe);
     let (bounds, state) = probe.found.expect("the viewer is on screen");
     let (scale, pan) = state.resolved(Size::new(W as f32, H as f32), bounds.size());
     (bounds, scale, pan)
@@ -71,46 +66,12 @@ fn fit(ui: &mut PointerUi, app: &App) -> f32 {
     zoom_viewer::fit_scale(Size::new(W as f32, H as f32), bounds.size())
 }
 
-fn redraw(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    ui.send(
-        app,
-        at,
-        vec![Event::Window(iced::window::Event::RedrawRequested(
-            std::time::Instant::now(),
-        ))],
-    )
-    .0
-}
-
-fn press(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    ui.send(
-        app,
-        at,
-        vec![Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))],
-    )
-    .0
-}
-
-fn release(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    ui.send(
-        app,
-        at,
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Left,
-        ))],
-    )
-    .0
-}
-
 fn scroll(ui: &mut PointerUi, app: &App, at: Point, delta: mouse::ScrollDelta) -> Vec<Message> {
     ui.send(
         app,
         at,
         vec![Event::Mouse(mouse::Event::WheelScrolled { delta })],
     )
-    .0
 }
 
 fn closes(messages: &[Message]) -> bool {
@@ -140,11 +101,11 @@ fn a_click_on_the_image_or_a_drag_beside_it_keeps_the_viewer_open() {
     assert!(!closes(&messages), "a click on the image: {messages:?}");
 
     let start = Point::new(bounds.center_x(), bounds.y + 8.0);
-    let mut messages = ui.move_to(&app, start).0;
-    messages.extend(press(&mut ui, &app, start));
+    let mut messages = ui.move_to(&app, start);
+    messages.extend(ui.press(&app, start));
     let end = Point::new(start.x + 60.0, start.y + 10.0);
-    messages.extend(ui.move_to(&app, end).0);
-    messages.extend(release(&mut ui, &app, end));
+    messages.extend(ui.move_to(&app, end));
+    messages.extend(ui.release(&app, end));
     assert!(!closes(&messages), "a drag beside the image: {messages:?}");
 }
 
@@ -159,9 +120,7 @@ fn a_trackpad_scroll_pans_and_a_command_scroll_zooms_about_the_pointer() {
     assert_eq!(pan, Vector::ZERO);
 
     // ⌘+scroll zooms in proportion to the delta, about the pointer.
-    let command = Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
-        iced::keyboard::Modifiers::COMMAND,
-    ));
+    let command = modifiers_event(iced::keyboard::Modifiers::COMMAND);
     ui.send(&app, at, vec![command]);
     scroll(
         &mut ui,
@@ -229,24 +188,21 @@ fn a_third_quick_click_after_a_double_click_keeps_the_viewer_open() {
     // lands beside it.
     let (bounds, _, _) = viewer(&mut ui, &app);
     let at = Point::new(bounds.x + 36.0, bounds.center_y());
-    let mut messages = ui.move_to(&app, at).0;
-    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
-    messages.extend(
-        ui.send(
-            &app,
-            at,
-            vec![
-                press.clone(),
-                release.clone(),
-                press.clone(),
-                release.clone(),
-                press,
-                release,
-            ],
-        )
-        .0,
-    );
+    let mut messages = ui.move_to(&app, at);
+    let press = LEFT_PRESS;
+    let release = LEFT_RELEASE;
+    messages.extend(ui.send(
+        &app,
+        at,
+        vec![
+            press.clone(),
+            release.clone(),
+            press.clone(),
+            release.clone(),
+            press,
+            release,
+        ],
+    ));
     assert!(!closes(&messages), "a triple-click: {messages:?}");
     let (_, scale, _) = viewer(&mut ui, &app);
     assert!(near(scale, 1.0), "only the double-click toggles: {scale}");
@@ -288,9 +244,9 @@ fn zoom_buttons_and_keys_drive_the_viewer() {
         &["Zoom to Fit", "Zoom Out  −", "Zoom In  =", "Close  Esc"],
     );
     let at = Point::new(640.0, 400.0);
-    redraw(&mut ui, &app, at);
+    ui.redraw(&app, at);
     let _ = app.update(Message::ImageZoomCommand(ZoomCommand::In));
-    redraw(&mut ui, &app, at);
+    ui.redraw(&app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
     assert!(near(scale, fit(&mut ui, &app) * 1.25), "{scale}");
 
@@ -302,7 +258,7 @@ fn zoom_buttons_and_keys_drive_the_viewer() {
     );
     let reset = image_zoom_key_message(&key("0"), Modifiers::default()).expect("0 resets");
     let _ = app.update(reset);
-    redraw(&mut ui, &app, at);
+    ui.redraw(&app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
     assert!(near(scale, 1.0), "{scale}");
 }
@@ -311,9 +267,7 @@ fn zoom_buttons_and_keys_drive_the_viewer() {
 fn a_click_on_the_zoom_island_beside_its_buttons_keeps_the_viewer_open() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
-    let label = ui
-        .text_bounds(&app, &ic::PLUS.to_string())
-        .expect("the Zoom In button");
+    let label = ui.expect_glyph(&app, ic::PLUS);
     // The 2 px gap left of the Zoom In button (its padding is 8 px), and the
     // island's bottom padding under it (the island ends 16 px above the
     // viewer's bottom edge). Both are below the drawn image.
@@ -337,22 +291,22 @@ fn a_native_pinch_zooms_the_open_viewer() {
     let mut ui = PointerUi::new();
     let at = Point::new(640.0, 400.0);
     ui.move_to(&app, at);
-    redraw(&mut ui, &app, at);
+    ui.redraw(&app, at);
 
     let _ = app.update(Message::MindmapNativePinch(0.25));
     assert_eq!(app.image_zoom_pinch_log, 0.25);
     assert_eq!(app.mindmap_native_pinch_log, 0.0);
     assert_eq!(app.full_mindmap_native_pinch_log, 0.0);
-    redraw(&mut ui, &app, at);
+    ui.redraw(&app, at);
     let (_, scale, _) = viewer(&mut ui, &app);
     assert!(near(scale, fit(&mut ui, &app) * 0.25f32.exp()), "{scale}");
 
     // A drag pans the zoomed image and never closes the viewer.
     let (bounds, scale, pan) = viewer(&mut ui, &app);
-    let mut messages = press(&mut ui, &app, at);
+    let mut messages = ui.press(&app, at);
     let to = Point::new(600.0, 380.0);
-    messages.extend(ui.move_to(&app, to).0);
-    messages.extend(release(&mut ui, &app, to));
+    messages.extend(ui.move_to(&app, to));
+    messages.extend(ui.release(&app, to));
     assert!(!closes(&messages));
     let (_, _, dragged) = viewer(&mut ui, &app);
     let content = Size::new(W as f32, H as f32);
@@ -391,7 +345,7 @@ fn the_viewer_reports_the_detail_it_wants_once_per_change() {
     let app = diagram_viewer_app();
     let mut ui = PointerUi::new();
     let at = Point::new(640.0, 400.0);
-    let first = redraw(&mut ui, &app, at);
+    let first = ui.redraw(&app, at);
     // Fit is about 5.1 in the panel at a density of 2: 10.2 raster pixels
     // per base pixel, so tier 16.
     let tiers: Vec<u32> = first
@@ -403,7 +357,7 @@ fn the_viewer_reports_the_detail_it_wants_once_per_change() {
         .collect();
     assert_eq!(tiers, vec![16], "{first:?}");
     // The next frame wants the same: no message, so no redraw loop.
-    let again = redraw(&mut ui, &app, at);
+    let again = ui.redraw(&app, at);
     assert!(!has(&again, |m| matches!(m, Message::ImageZoomDetail(_))));
 
     // A plain image does not ask for detail.
@@ -412,7 +366,7 @@ fn the_viewer_reports_the_detail_it_wants_once_per_change() {
     app.image_cache
         .insert(url.clone(), ImageState::Loaded(tiny_handle(40, 30)));
     let _ = app.update(Message::OpenImageZoom(url));
-    let messages = redraw(&mut PointerUi::new(), &app, at);
+    let messages = PointerUi::new().redraw(&app, at);
     assert!(!has(&messages, |m| matches!(
         m,
         Message::ImageZoomDetail(_)

@@ -2,27 +2,19 @@
 //! window from the toolbar, close protection, the minimum size, the drop
 //! highlight, and the welcome page's recent items.
 
-use super::group3::tree_fixture;
 use super::*;
 use crate::app::lifecycle::WINDOW_MIN_SIZE;
-use crate::icon::ic;
-use crate::prefs::ToolbarMode;
 use iced::advanced::widget::{Id, Operation};
-
-fn always(mut app: App) -> App {
-    let _ = app.update(Message::SetToolbarMode(ToolbarMode::Always));
-    app
-}
 
 /// A point on the toolbar's blank space: left of the view switch and clear
 /// of the file name, the Show Sidebar button, and Back / Forward.
 fn blank_toolbar_point(ui: &mut PointerUi, app: &App) -> Point {
-    let bar = ui.id_bounds(app, "toolbar").expect("toolbar shown");
-    let read = ui.id_bounds(app, "view-read").expect("Read segment");
+    let bar = ui.expect_id(app, "toolbar");
+    let read = ui.expect_id(app, "view-read");
     let name = ui.text_bounds(app, "pointer-long.md");
     // The Forward chevron ends the left controls.
     let left_end = ui
-        .text_bounds(app, &ic::CHEVRON_RIGHT.to_string())
+        .glyph_bounds(app, ic::CHEVRON_RIGHT)
         .filter(|b| b.y < bar.y + bar.height)
         .map_or(0.0, |b| b.x + b.width + 16.0);
     let y = bar.y + bar.height / 2.0;
@@ -63,13 +55,11 @@ fn toolbar_buttons_do_not_move_the_window() {
     let app = always(long_doc_app());
     let mut ui = PointerUi::new();
     for label in ["view-read", "view-edit"] {
-        let at = center(ui.id_bounds(&app, label).expect("segment"));
+        let at = center(ui.expect_id(&app, label));
         let messages = ui.click(&app, at);
         assert!(!drags(&messages), "{label}: {messages:?}");
     }
-    let palette = ui
-        .text_bounds(&app, &ic::COMMAND.to_string())
-        .expect("palette button");
+    let palette = ui.expect_glyph(&app, ic::COMMAND);
     let messages = ui.click(&app, center(palette));
     assert!(
         has(&messages, |m| matches!(m, Message::OpenCommandPalette)),
@@ -89,7 +79,7 @@ fn double_clicking_blank_toolbar_space_zooms_the_window() {
 
 #[test]
 fn revealed_hover_toolbar_moves_the_window() {
-    let mut app = super::toolbar::on_hover(long_doc_app());
+    let mut app = on_hover(long_doc_app());
     let _ = app.update(Message::ToolbarHover(true));
     let mut ui = PointerUi::new();
     let at = blank_toolbar_point(&mut ui, &app);
@@ -99,7 +89,7 @@ fn revealed_hover_toolbar_moves_the_window() {
 
 #[test]
 fn sidebar_header_moves_the_window() {
-    let (app, dir) = tree_fixture("window-drag-sidebar");
+    let (app, _dir) = tree_fixture("window-drag-sidebar");
     let mut ui = PointerUi::new();
     let title = ui
         .text_containing(&app, "RMDV-TREE-WINDOW-DRAG-SIDEBAR")
@@ -113,7 +103,6 @@ fn sidebar_header_moves_the_window() {
         let messages = ui.click(&app, at);
         assert_eq!(drags(&messages), APP_DRAWS_TITLEBAR, "{at:?}: {messages:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A task that would reach the window (its stream exists) or none at all.
@@ -151,17 +140,6 @@ fn window_keeps_a_minimum_size() {
 }
 
 // --- 2. Close protection --------------------------------------------------------
-
-/// `long_doc_app` in edit mode with one typed character.
-fn dirty_app() -> App {
-    let mut app = long_doc_app();
-    let _ = app.update(Message::ToggleViewMode);
-    let _ = app.update(Message::EditorAction(
-        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
-    ));
-    assert!(app.dirty);
-    app
-}
 
 #[test]
 fn window_waits_for_the_app_before_closing() {
@@ -300,9 +278,7 @@ fn close_confirmation_buttons_and_backdrop() {
         ("Don't Save", "CloseConfirmDiscard"),
         ("Cancel", "CloseConfirmCancel"),
     ] {
-        let bounds = ui
-            .text_bounds(&app, label)
-            .unwrap_or_else(|| panic!("{label} button"));
+        let bounds = ui.expect_text(&app, label);
         let messages = ui.click(&app, center(bounds));
         assert!(
             messages.iter().any(|m| format!("{m:?}") == expect),
@@ -345,14 +321,12 @@ fn dragging_files_over_the_window_shows_the_drop_highlight() {
     assert!(ui.text_bounds(&app, "Open in rmdv").is_none());
     let _ = app.update(Message::DropHover(true));
     assert!(app.drop_hover);
-    let label = ui
-        .text_bounds(&app, "Open in rmdv")
-        .expect("the drop label shows");
+    let label = ui.expect_text(&app, "Open in rmdv");
     assert!(
         (label.center_x() - WINDOW.width / 2.0).abs() < 2.0,
         "centered: {label:?}"
     );
-    let frame = ui.id_bounds(&app, "drop-highlight").expect("drop frame");
+    let frame = ui.expect_id(&app, "drop-highlight");
     assert_eq!(frame.size(), WINDOW, "the frame covers the window");
 
     let _ = app.update(Message::DropHover(false));
@@ -363,15 +337,12 @@ fn dragging_files_over_the_window_shows_the_drop_highlight() {
 
 #[test]
 fn dropping_a_file_clears_the_drop_highlight() {
-    let dir = std::env::temp_dir().join(format!("rmdv-drop-clear-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::raw("drop-clear");
     let mut app = App::default();
     app.drop_hover = true;
     apply(&mut app, vec![dropped_path_message(dir.clone())]);
     assert!(!app.drop_hover);
     assert!(app.workspace.is_some(), "the drop still opens the folder");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -381,7 +352,7 @@ fn drop_highlight_takes_no_pointer_input() {
     let mut ui = PointerUi::new();
     let text_cursor = (0..20).any(|step| {
         let at = Point::new(400.0 + step as f32 * 20.0, 300.0);
-        ui.move_to(&app, at).1 == mouse::Interaction::Text
+        ui.cursor_at(&app, at) == mouse::Interaction::Text
     });
     assert!(text_cursor, "the reader keeps its cursor under the frame");
 }
@@ -390,10 +361,7 @@ fn drop_highlight_takes_no_pointer_input() {
 
 #[test]
 fn welcome_page_lists_recent_folders_and_files_and_opens_them() {
-    let dir = std::env::temp_dir().join(format!("rmdv-welcome-recent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = canonicalize_existing_path(dir);
+    let dir = TempDir::new("welcome-recent");
     let notes = dir.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     let file = dir.join("plan.md");
@@ -438,8 +406,8 @@ fn welcome_page_lists_recent_folders_and_files_and_opens_them() {
     app.remember_recent_folder(&notes);
     let mut ui = PointerUi::new();
     assert!(ui.text_bounds(&app, "gone.md").is_none());
-    let folder_row = ui.text_bounds(&app, "notes").expect("recent folder row");
-    let file_row = ui.text_bounds(&app, "plan.md").expect("recent file row");
+    let folder_row = ui.expect_text(&app, "notes");
+    let file_row = ui.expect_text(&app, "plan.md");
     assert!(ui.text_bounds(&app, "Recent Folders").is_some());
     assert!(ui.text_bounds(&app, "Recent Files").is_some());
 
@@ -461,7 +429,6 @@ fn welcome_page_lists_recent_folders_and_files_and_opens_them() {
     );
     apply(&mut app, messages);
     assert_eq!(app.workspace.as_deref(), Some(notes.as_path()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -479,9 +446,7 @@ fn disabled_toolbar_controls_do_not_move_or_zoom_the_window() {
     // A clean file: Save is disabled.
     let app = always(long_doc_app());
     let mut ui = PointerUi::new();
-    let save = ui
-        .text_bounds(&app, &ic::SAVE.to_string())
-        .expect("Save button");
+    let save = ui.expect_glyph(&app, ic::SAVE);
     let mut messages = ui.click(&app, center(save));
     messages.extend(ui.click(&app, center(save)));
     assert!(!drags(&messages), "{messages:?}");
@@ -491,7 +456,7 @@ fn disabled_toolbar_controls_do_not_move_or_zoom_the_window() {
     let app = always(App::default());
     let mut ui = PointerUi::new();
     for label in ["view-read", "view-edit", "view-mindmap"] {
-        let at = center(ui.id_bounds(&app, label).expect("segment"));
+        let at = center(ui.expect_id(&app, label));
         let messages = ui.double_click(&app, at);
         assert!(!drags(&messages), "{label}: {messages:?}");
         assert!(!zooms(&messages), "{label}: {messages:?}");
@@ -500,13 +465,7 @@ fn disabled_toolbar_controls_do_not_move_or_zoom_the_window() {
 
 #[test]
 fn window_drag_area_acts_only_where_rmdv_draws_the_titlebar() {
-    use iced::advanced::renderer::Headless;
-    let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
-        Some("tiny-skia"),
-    ))
-    .expect("headless tiny-skia renderer");
+    let mut renderer = headless_renderer(iced::Font::DEFAULT);
     let size = Size::new(200.0, 40.0);
     let at = Point::new(100.0, 20.0);
     let press = |titlebar_hidden: bool, renderer: &mut iced::Renderer| {
@@ -519,7 +478,7 @@ fn window_drag_area_acts_only_where_rmdv_draws_the_titlebar() {
         let _ = ui.update(
             &[
                 Event::Mouse(mouse::Event::CursorMoved { position: at }),
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                LEFT_PRESS,
             ],
             mouse::Cursor::Available(at),
             renderer,
@@ -624,13 +583,10 @@ fn scroll_translation(ui: &mut PointerUi, app: &App, target: Rectangle) -> iced:
 
 #[test]
 fn welcome_recent_rows_stay_reachable_in_the_smallest_window() {
-    let (mut app, dir) = tree_fixture("welcome-min");
+    let (mut app, _dir) = tree_fixture("welcome-min");
     // Outside the workspace, so the sidebar tree does not list the name.
-    let elsewhere =
-        std::env::temp_dir().join(format!("rmdv-welcome-min-recent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&elsewhere);
+    let elsewhere = TempDir::new("welcome-min-recent");
     std::fs::create_dir_all(elsewhere.join("recent-folder-row")).unwrap();
-    let elsewhere = canonicalize_existing_path(elsewhere);
     let file = elsewhere.join("recent-file-row.md");
     std::fs::write(&file, "# Recent\n").unwrap();
     app.remember_recent_folder(&elsewhere.join("recent-folder-row"));
@@ -639,9 +595,7 @@ fn welcome_recent_rows_stay_reachable_in_the_smallest_window() {
         app.file.is_none() && app.sidebar_open,
         "welcome beside the sidebar"
     );
-    let natural = PointerUi::new()
-        .text_bounds(&app, "recent-file-row.md")
-        .expect("recent file row in a large window");
+    let natural = PointerUi::new().expect_text(&app, "recent-file-row.md");
     let mut ui = PointerUi::sized(WINDOW_MIN_SIZE);
     let reader_x = app.sidebar_width;
     let probe = Point::new((reader_x + WINDOW_MIN_SIZE.width) / 2.0, 200.0);
@@ -653,9 +607,7 @@ fn welcome_recent_rows_stay_reachable_in_the_smallest_window() {
             && b.y + b.height <= WINDOW_MIN_SIZE.height
     };
     let shown = |ui: &mut PointerUi| {
-        let row = ui
-            .text_bounds(&app, "recent-file-row.md")
-            .expect("recent file row");
+        let row = ui.expect_text(&app, "recent-file-row.md");
         let scrolled = scroll_translation(ui, &app, row);
         Rectangle {
             x: row.x - scrolled.x,
@@ -684,8 +636,6 @@ fn welcome_recent_rows_stay_reachable_in_the_smallest_window() {
         ),
         "{messages:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&elsewhere);
 }
 
 // --- Review screenshots ---------------------------------------------------------
@@ -693,48 +643,13 @@ fn welcome_recent_rows_stay_reachable_in_the_smallest_window() {
 #[test]
 #[ignore = "writes review screenshots; set RMDV_WINDOW_SHOTS"]
 fn window_screenshots() {
-    use iced::advanced::renderer::Headless;
     let Some(dir) = std::env::var_os("RMDV_WINDOW_SHOTS").map(PathBuf::from) else {
         return;
     };
     std::fs::create_dir_all(&dir).expect("shot dir");
-    {
-        let fonts = iced::advanced::graphics::text::font_system();
-        let mut fonts = fonts.write().expect("font system");
-        for font in crate::fonts::BUNDLED {
-            fonts.load_font(std::borrow::Cow::Borrowed(font));
-        }
-    }
-    let scale = 2.0;
-    let shoot = |app: &App, name: &str| {
-        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            iced::Font::with_name("Inter"),
-            iced::Pixels(16.0),
-            Some("tiny-skia"),
-        ))
-        .expect("headless tiny-skia renderer");
-        let mut ui = UserInterface::build(app.view(), WINDOW, Cache::default(), &mut renderer);
-        let pal = app.palette;
-        ui.draw(
-            &mut renderer,
-            &app.theme(),
-            &iced::advanced::renderer::Style { text_color: pal.fg },
-            mouse::Cursor::Unavailable,
-        );
-        let (w, h) = (
-            (WINDOW.width * scale) as u32,
-            (WINDOW.height * scale) as u32,
-        );
-        let rgba = renderer.screenshot(iced::Size::new(w, h), scale, pal.bg);
-        let path = dir.join(name);
-        image::RgbaImage::from_raw(w, h, rgba)
-            .expect("rgba buffer")
-            .save(&path)
-            .expect("write png");
-        eprintln!("wrote {}", path.display());
-    };
-    let ws = std::env::temp_dir().join(format!("rmdv-window-shots-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&ws);
+    load_bundled_fonts();
+    let shoot = |app: &App, name: &str| screenshot(app, WINDOW.height, &dir.join(name));
+    let ws = TempDir::raw("window-shots");
     std::fs::create_dir_all(ws.join("notes")).unwrap();
     std::fs::write(ws.join("plan.md"), "# Plan\n").unwrap();
     std::fs::write(ws.join("notes").join("ideas.md"), "# Ideas\n").unwrap();
@@ -761,5 +676,4 @@ fn window_screenshots() {
         app.toast = None;
         shoot(&app, &format!("close-confirm-{tag}.png"));
     }
-    let _ = std::fs::remove_dir_all(&ws);
 }

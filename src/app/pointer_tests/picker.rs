@@ -8,14 +8,12 @@ use super::*;
 /// `z.md`. The picker lists folders first, so `alpha` is the first row and
 /// `inner` takes its place after the picker descends into `alpha`.
 struct Fixture {
-    root: PathBuf,
+    root: TempDir,
 }
 
 impl Fixture {
     fn new(tag: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("rmdv-pointer-picker-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::raw(&format!("pointer-picker-{tag}"));
         std::fs::create_dir_all(root.join("alpha").join("inner")).unwrap();
         std::fs::write(root.join("alpha").join("a.md"), "a").unwrap();
         std::fs::create_dir_all(root.join("empty")).unwrap();
@@ -39,12 +37,6 @@ impl Fixture {
     }
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 fn workspace(app: &App) -> Option<PathBuf> {
     app.workspace.clone().map(canonicalize_existing_path)
 }
@@ -52,15 +44,7 @@ fn workspace(app: &App) -> Option<PathBuf> {
 /// One press and release in one pass, as one click of a double-click that
 /// the event loop delivers after the view rebuilt for the click before it.
 fn press_release(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    ui.send(
-        app,
-        at,
-        vec![
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-    )
-    .0
+    ui.send(app, at, vec![LEFT_PRESS, LEFT_RELEASE])
 }
 
 #[test]
@@ -68,7 +52,7 @@ fn single_click_on_a_folder_row_descends() {
     let fx = Fixture::new("single");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "alpha").expect("alpha row");
+    let row = ui.expect_text(&app, "alpha");
 
     let messages = ui.click(&app, center(row));
     apply(&mut app, messages);
@@ -87,7 +71,7 @@ fn single_click_on_a_file_row_opens_the_file() {
     let fx = Fixture::new("file");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "z.md").expect("z.md row");
+    let row = ui.expect_text(&app, "z.md");
 
     let messages = ui.click(&app, center(row));
     assert!(
@@ -107,7 +91,7 @@ fn double_click_on_a_folder_row_opens_that_folder() {
     let fx = Fixture::new("double");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "alpha").expect("alpha row");
+    let row = ui.expect_text(&app, "alpha");
 
     let messages = ui.double_click(&app, center(row));
     apply(&mut app, messages);
@@ -129,9 +113,9 @@ fn double_click_across_the_descend_rebuild_opens_the_first_folder() {
     let fx = Fixture::new("rebuild");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let at = center(ui.text_bounds(&app, "alpha").expect("alpha row"));
+    let at = center(ui.expect_text(&app, "alpha"));
 
-    let messages = ui.move_to(&app, at).0;
+    let messages = ui.move_to(&app, at);
     apply(&mut app, messages);
     let messages = press_release(&mut ui, &app, at);
     apply(&mut app, messages);
@@ -155,9 +139,9 @@ fn double_click_on_an_empty_folder_opens_it_and_nothing_else() {
     for rebuild in [false, true] {
         let mut app = fx.app();
         let mut ui = PointerUi::new();
-        let at = center(ui.text_bounds(&app, "empty").expect("empty row"));
+        let at = center(ui.expect_text(&app, "empty"));
         let messages = if rebuild {
-            let mut messages = ui.move_to(&app, at).0;
+            let mut messages = ui.move_to(&app, at);
             messages.extend(press_release(&mut ui, &app, at));
             apply(&mut app, messages);
             // The first click already opened the leaf folder and closed the
@@ -198,9 +182,9 @@ fn second_press_after_a_leaf_open_does_not_reach_the_view_below() {
     ));
     let mut ui = PointerUi::new();
     // Right of the name, over the reader column once the sidebar opens.
-    let row = ui.text_bounds(&app, "empty").expect("empty row");
+    let row = ui.expect_text(&app, "empty");
     let at = Point::new(760.0, row.center_y());
-    let mut messages = ui.move_to(&app, at).0;
+    let mut messages = ui.move_to(&app, at);
     messages.extend(press_release(&mut ui, &app, at));
     apply(&mut app, messages);
     assert_eq!(app.overlay, Overlay::None);
@@ -252,9 +236,9 @@ fn a_folder_click_before_esc_does_not_swallow_the_next_click() {
         false,
     ));
     let mut ui = PointerUi::new();
-    let row = ui.text_bounds(&app, "alpha").expect("alpha row");
+    let row = ui.expect_text(&app, "alpha");
     let at = Point::new(760.0, row.center_y());
-    let mut messages = ui.move_to(&app, at).0;
+    let mut messages = ui.move_to(&app, at);
     messages.extend(press_release(&mut ui, &app, at));
     apply(&mut app, messages);
     assert_eq!(app.overlay, Overlay::FolderPicker, "the click descended");

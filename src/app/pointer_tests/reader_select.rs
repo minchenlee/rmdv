@@ -4,8 +4,7 @@
 //! Shift+click selections reach across blocks. The selected text is read
 //! back through the reader's right-press hit, which changes nothing.
 
-use super::reader_menu::{block_bounds, drag, fixture, hit, paragraph};
-use super::tree_menu::right_press;
+use super::reader_menu::{drag, fixture, hit, paragraph};
 use super::*;
 use crate::ast::Block;
 
@@ -23,7 +22,7 @@ fn heading(ui: &mut PointerUi, app: &App) -> Rectangle {
 
 #[test]
 fn a_press_in_the_margin_starts_a_selection_at_the_nearest_text() {
-    let (mut app, dir) = fixture("margin");
+    let (mut app, _dir) = fixture("margin");
     let mut ui = PointerUi::new();
     let text = paragraph(&mut ui, &app);
     let y = text.y + 8.0;
@@ -35,12 +34,11 @@ fn a_press_in_the_margin_starts_a_selection_at_the_nearest_text() {
     let got = selected(&mut app, &mut ui, Point::new(text.x + 30.0, y));
     let got = got.expect("the drag from the margin selected text");
     assert!(got.starts_with("Some"), "{got:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_press_between_blocks_starts_a_selection() {
-    let (mut app, dir) = fixture("between");
+    let (mut app, _dir) = fixture("between");
     let mut ui = PointerUi::new();
     let head = heading(&mut ui, &app);
     let text = paragraph(&mut ui, &app);
@@ -59,12 +57,11 @@ fn a_press_between_blocks_starts_a_selection() {
     let got = selected(&mut app, &mut ui, Point::new(text.x + 30.0, text.y + 8.0));
     let got = got.expect("the drag from between the blocks selected text");
     assert!(got.contains("Some"), "{got:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_margin_and_the_gaps_between_blocks_show_the_text_cursor() {
-    let (app, dir) = fixture("ibeam");
+    let (app, _dir) = fixture("ibeam");
     let mut ui = PointerUi::new();
     let head = heading(&mut ui, &app);
     let text = paragraph(&mut ui, &app);
@@ -72,51 +69,32 @@ fn the_margin_and_the_gaps_between_blocks_show_the_text_cursor() {
         Point::new(24.0, text.y + 8.0),
         Point::new(text.x + 40.0, (head.y + head.height + text.y) / 2.0),
     ] {
-        let (_, interaction) = ui.move_to(&app, at);
+        let interaction = ui.cursor_at(&app, at);
         assert_eq!(interaction, mouse::Interaction::Text, "{at:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_press_on_an_image_keeps_its_own_action_and_selects_nothing() {
-    let (mut app, dir) = fixture("image-press");
+    let (mut app, _dir) = fixture("image-press");
     let mut ui = PointerUi::new();
     let image = block_bounds(&mut ui, &app, |b| matches!(b, Block::Image { .. }));
     let text = paragraph(&mut ui, &app);
     let at = center(image);
     let _ = ui.move_to(&app, at);
-    let pressed = ui
-        .send(
-            &app,
-            at,
-            vec![Event::Mouse(mouse::Event::ButtonPressed(
-                mouse::Button::Left,
-            ))],
-        )
-        .0;
+    let pressed = ui.press(&app, at);
     assert!(
         has(&pressed, |m| matches!(m, Message::OpenImageZoom(_))),
         "{pressed:?}"
     );
-    let mut messages = ui.move_to(&app, Point::new(text.x + 80.0, text.y + 8.0)).0;
-    messages.extend(
-        ui.send(
-            &app,
-            Point::new(text.x + 80.0, text.y + 8.0),
-            vec![Event::Mouse(mouse::Event::ButtonReleased(
-                mouse::Button::Left,
-            ))],
-        )
-        .0,
-    );
+    let mut messages = ui.move_to(&app, Point::new(text.x + 80.0, text.y + 8.0));
+    messages.extend(ui.release(&app, Point::new(text.x + 80.0, text.y + 8.0)));
     // The zoom is not applied: the reader stays in front for the probe.
     apply(&mut app, messages);
     assert_eq!(
         selected(&mut app, &mut ui, Point::new(text.x + 30.0, text.y + 8.0)),
         None
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Drag-select auto-scroll ---------------------------------------------------
@@ -124,48 +102,18 @@ fn a_press_on_an_image_keeps_its_own_action_and_selects_nothing() {
 /// The bounds of "Paragraph `n`" in `long_doc_app`, when it is mounted.
 fn long_paragraph(ui: &mut PointerUi, app: &App, n: usize) -> Option<Rectangle> {
     let prefix = format!("Paragraph {n} ");
-    let id = app
+    let (id, _) = app
         .ast
         .iter()
-        .find(|(_, b)| crate::plain_text::block_text(b).is_some_and(|t| t.starts_with(&prefix)))
-        .map(|(id, _)| *id)?;
-    ui.find(
-        app,
-        Find {
-            text: None,
-            contains: None,
-            id: Some(crate::render::block_anchor_id(id)),
-            found: None,
-            found_text: None,
-        },
-    )
-    .map(|(bounds, _)| bounds)
+        .find(|(_, b)| crate::plain_text::block_text(b).is_some_and(|t| t.starts_with(&prefix)))?;
+    ui.anchor_bounds(app, *id)
 }
 
+/// A move to `at` and a left press there.
 fn press(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    let mut out = ui.move_to(app, at).0;
-    out.extend(
-        ui.send(
-            app,
-            at,
-            vec![Event::Mouse(mouse::Event::ButtonPressed(
-                mouse::Button::Left,
-            ))],
-        )
-        .0,
-    );
+    let mut out = ui.move_to(app, at);
+    out.extend(ui.press(app, at));
     out
-}
-
-fn release(ui: &mut PointerUi, app: &App, at: Point) -> Vec<Message> {
-    ui.send(
-        app,
-        at,
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Left,
-        ))],
-    )
-    .0
 }
 
 fn autoscroll(messages: &[Message]) -> Vec<Option<f32>> {
@@ -202,31 +150,31 @@ fn a_drag_past_the_viewport_edge_starts_the_scroll_and_coming_back_stops_it() {
     let above = Point::new(text.x + 80.0, -60.0);
 
     let _ = press(&mut ui, &app, start);
-    let past = autoscroll(&ui.move_to(&app, below).0);
+    let past = autoscroll(&ui.move_to(&app, below));
     assert!(
         matches!(past.as_slice(), [Some(dy)] if *dy > 0.0),
         "below the bottom edge the reader scrolls down: {past:?}"
     );
     // Farther past the edge scrolls faster.
-    let farther = autoscroll(&ui.move_to(&app, Point::new(below.x, below.y + 120.0)).0);
+    let farther = autoscroll(&ui.move_to(&app, Point::new(below.x, below.y + 120.0)));
     assert!(
         matches!((past[0], farther.as_slice()), (Some(a), [Some(b)]) if *b > a),
         "{past:?} then {farther:?}"
     );
-    let back = autoscroll(&ui.move_to(&app, inside).0);
+    let back = autoscroll(&ui.move_to(&app, inside));
     assert_eq!(back, [None], "back inside, the scroll stops");
-    let up = autoscroll(&ui.move_to(&app, above).0);
+    let up = autoscroll(&ui.move_to(&app, above));
     assert!(
         matches!(up.as_slice(), [Some(dy)] if *dy < 0.0),
         "above the top edge the reader scrolls up: {up:?}"
     );
     assert_eq!(
-        autoscroll(&release(&mut ui, &app, above)),
+        autoscroll(&ui.release(&app, above)),
         [None],
         "releasing the button stops the scroll"
     );
     // A move without the button held starts nothing.
-    assert!(autoscroll(&ui.move_to(&app, below).0).is_empty());
+    assert!(autoscroll(&ui.move_to(&app, below)).is_empty());
 }
 
 #[test]
@@ -264,7 +212,7 @@ fn virtual_doc_app() -> App {
     }
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/pointer-virtual.md"),
+        PathBuf::from("/tmp/pointer-virtual.md"),
         source,
     ))));
     app
@@ -284,24 +232,22 @@ fn the_selection_follows_the_auto_scroll_across_window_rebuilds() {
     let below = Point::new(text.x + 80.0, WINDOW.height + 200.0);
 
     let mut messages = press(&mut ui, &app, start);
-    messages.extend(ui.move_to(&app, below).0);
-    group2::apply_ui(&mut app, &mut ui, messages);
+    messages.extend(ui.move_to(&app, below));
+    apply_ui(&mut app, &mut ui, messages);
     assert!(app.reader_autoscroll.is_some_and(|dy| dy > 0.0));
 
     for _ in 0..40 {
-        group2::apply_ui(&mut app, &mut ui, vec![Message::ReaderAutoScrollTick]);
-        let redraw = Event::Window(iced::window::Event::RedrawRequested(
-            std::time::Instant::now(),
-        ));
-        let messages = ui.send(&app, below, vec![redraw]).0;
-        group2::apply_ui(&mut app, &mut ui, messages);
+        apply_ui(&mut app, &mut ui, vec![Message::ReaderAutoScrollTick]);
+        let redraw = redraw_event();
+        let messages = ui.send(&app, below, vec![redraw]);
+        apply_ui(&mut app, &mut ui, messages);
     }
     assert!(
         long_paragraph(&mut ui, &app, 2).is_none(),
         "the scroll moved paragraph 2 out of the mounted window"
     );
-    let messages = release(&mut ui, &app, below);
-    group2::apply_ui(&mut app, &mut ui, messages);
+    let messages = ui.release(&app, below);
+    apply_ui(&mut app, &mut ui, messages);
     assert_eq!(app.reader_autoscroll, None);
 
     let got = selected(&mut app, &mut ui, Point::new(text.x + 30.0, 400.0))
@@ -326,7 +272,7 @@ const MIXED: &str = "中文分詞測試 with English";
 fn cjk_app() -> App {
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/pointer-cjk.md"),
+        PathBuf::from("/tmp/pointer-cjk.md"),
         format!("# Words\n\n{MIXED}\n\nAfter the words.\n"),
     ))));
     app
@@ -468,7 +414,7 @@ fn word_bounds_split_chinese_by_dictionary_and_latin_by_uax29() {
 fn words_app() -> App {
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/pointer-words.md"),
+        PathBuf::from("/tmp/pointer-words.md"),
         "# Words\n\naaaa bbbb cccc\n\ndddd eeee ffff\n\ngggg hhhh iiii\n\nThe end.\n".into(),
     ))));
     app
@@ -495,8 +441,8 @@ fn probe(ui: &mut PointerUi, app: &App) -> Point {
 /// `clicks` presses at `from` (the last one held), a drag to `to`, and a
 /// release, all at once so the clicks count as one double or triple click.
 fn multi_click_drag(app: &mut App, ui: &mut PointerUi, clicks: usize, from: Point, to: Point) {
-    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let press = LEFT_PRESS;
+    let release = LEFT_RELEASE;
     let mut events = Vec::new();
     for i in 0..clicks {
         if i > 0 {
@@ -504,10 +450,10 @@ fn multi_click_drag(app: &mut App, ui: &mut PointerUi, clicks: usize, from: Poin
         }
         events.push(press.clone());
     }
-    let mut messages = ui.move_to(app, from).0;
-    messages.extend(ui.send(app, from, events).0);
-    messages.extend(ui.move_to(app, to).0);
-    messages.extend(ui.send(app, to, vec![release]).0);
+    let mut messages = ui.move_to(app, from);
+    messages.extend(ui.send(app, from, events));
+    messages.extend(ui.move_to(app, to));
+    messages.extend(ui.send(app, to, vec![release]));
     apply(app, messages);
 }
 
@@ -517,13 +463,7 @@ fn shift(ui: &mut PointerUi, app: &App, held: bool) {
     } else {
         iced::keyboard::Modifiers::empty()
     };
-    let _ = ui.send(
-        app,
-        Point::new(1.0, 1.0),
-        vec![Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
-            modifiers,
-        ))],
-    );
+    let _ = ui.send(app, Point::new(1.0, 1.0), vec![modifiers_event(modifiers)]);
 }
 
 #[test]
@@ -646,33 +586,29 @@ fn losing_window_focus_stops_the_auto_scroll() {
     let below = Point::new(text.x + 80.0, WINDOW.height + 60.0);
     let _ = press(&mut ui, &app, start);
     assert!(matches!(
-        autoscroll(&ui.move_to(&app, below).0).as_slice(),
+        autoscroll(&ui.move_to(&app, below)).as_slice(),
         [Some(_)]
     ));
-    let unfocused = ui
-        .send(
-            &app,
-            below,
-            vec![Event::Window(iced::window::Event::Unfocused)],
-        )
-        .0;
+    let unfocused = ui.send(
+        &app,
+        below,
+        vec![Event::Window(iced::window::Event::Unfocused)],
+    );
     assert_eq!(autoscroll(&unfocused), [None], "{unfocused:?}");
-    let later = autoscroll(&ui.move_to(&app, Point::new(below.x, below.y + 120.0)).0);
+    let later = autoscroll(&ui.move_to(&app, Point::new(below.x, below.y + 120.0)));
     assert!(later.is_empty(), "no stale drag restarts it: {later:?}");
 }
 
 #[test]
 fn shift_click_on_a_copy_button_still_copies() {
-    let (mut app, dir) = fixture("shift-copy");
+    let (mut app, _dir) = fixture("shift-copy");
     let mut ui = PointerUi::new();
     let text = paragraph(&mut ui, &app);
     // A caret in the paragraph, then Shift+click on the code block's copy
     // button: the button takes the press.
     let _ = ui.click(&app, Point::new(text.x + 30.0, text.y + 8.0));
     shift(&mut ui, &app, true);
-    let copy = ui
-        .text_bounds(&app, &crate::icon::ic::COPY.to_string())
-        .expect("the code block's copy button");
+    let copy = ui.expect_glyph(&app, ic::COPY);
     let messages = ui.click(&app, center(copy));
     shift(&mut ui, &app, false);
     assert!(
@@ -680,7 +616,6 @@ fn shift_click_on_a_copy_button_still_copies() {
         "{messages:?}"
     );
     apply(&mut app, messages);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
