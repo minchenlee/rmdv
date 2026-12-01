@@ -62,6 +62,27 @@ pub enum Inline {
     Link { url: String, children: Vec<Inline> },
 }
 
+/// Append the plain text of `inlines` to `out`: formatting is dropped, and a
+/// link gives its text, not its URL.
+pub(crate) fn push_inlines_text(inlines: &[Inline], out: &mut String) {
+    for inline in inlines {
+        match inline {
+            Inline::Text(t) | Inline::Code(t) => out.push_str(t),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Link { children: c, .. } => push_inlines_text(c, out),
+        }
+    }
+}
+
+/// The plain text of `inlines`, as [`push_inlines_text`] gives it.
+pub(crate) fn inlines_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    push_inlines_text(inlines, &mut out);
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ListItem {
     pub task: Option<bool>,

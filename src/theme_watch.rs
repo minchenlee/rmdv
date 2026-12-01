@@ -7,45 +7,24 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 pub fn watch_subscription() -> iced::Subscription<()> {
-    use iced::futures::stream;
     let Some(dir) = crate::theme_load::themes_dir() else {
         return iced::Subscription::none();
     };
-    iced::Subscription::run_with(dir.clone(), move |d| {
-        stream::unfold(WatchState::new(d.clone()), |mut s| async move {
-            s.next_change().await.map(|()| ((), s))
-        })
-    })
-}
-
-struct WatchState {
-    dir: PathBuf,
-    snapshot: HashMap<PathBuf, SystemTime>,
-    interval: tokio::time::Interval,
-}
-
-impl WatchState {
-    fn new(dir: PathBuf) -> Self {
-        let snapshot = scan(&dir);
+    iced::Subscription::run_with(dir, |dir| {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        Self {
-            dir,
-            snapshot,
-            interval,
-        }
-    }
-
-    async fn next_change(&mut self) -> Option<()> {
-        loop {
-            self.interval.tick().await;
-            let now = scan(&self.dir);
-            if now != self.snapshot {
-                self.snapshot = now;
-                return Some(());
+        let state = (dir.clone(), scan(dir), interval);
+        iced::futures::stream::unfold(state, |(dir, snapshot, mut interval)| async move {
+            // Poll until a scan differs from the snapshot.
+            loop {
+                interval.tick().await;
+                let now = scan(&dir);
+                if now != snapshot {
+                    return Some(((), (dir, now, interval)));
+                }
             }
-        }
-    }
+        })
+    })
 }
 
 fn scan(dir: &std::path::Path) -> HashMap<PathBuf, SystemTime> {

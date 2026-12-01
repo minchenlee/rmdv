@@ -1,28 +1,25 @@
 use crate::ast::{HlSpan, HlStyle};
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 use streaming_iterator::StreamingIterator;
-use tree_sitter::{Language, Parser, Query, QueryCursor};
+use tree_sitter::{Language, Parser, Query, QueryCursor, Tree};
 
 /// Per-language cache of the parsed `Language` plus its **compiled** highlight
 /// `Query`. Compiling a tree-sitter query (parsing the `.scm` DSL) is expensive;
 /// caching the `Arc<Query>` turns per-call recompilation into a one-time cost.
-type LangEntry = (Language, std::sync::Arc<Query>);
-
-fn lang_cache() -> &'static Mutex<HashMap<String, Option<LangEntry>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<LangEntry>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+type LangEntry = (Language, Arc<Query>);
 
 fn entry(lang: &str) -> Option<LangEntry> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<LangEntry>>>> = OnceLock::new();
     let key = lang.trim().to_ascii_lowercase();
-    let mut guard = lang_cache().lock().unwrap();
+    let mut guard = CACHE.get_or_init(Default::default).lock().unwrap();
     guard
         .entry(key.clone())
         .or_insert_with(|| {
             let (language, queries) = lang_for(&key)?;
             let query = Query::new(&language, queries).ok()?;
-            Some((language, std::sync::Arc::new(query)))
+            Some((language, Arc::new(query)))
         })
         .clone()
 }
@@ -31,7 +28,7 @@ fn entry(lang: &str) -> Option<LangEntry> {
 /// unsorted.
 fn captures(
     query: &Query,
-    tree: &tree_sitter::Tree,
+    tree: &Tree,
     code: &str,
     range: Option<std::ops::Range<usize>>,
     out: &mut Vec<HlSpan>,
@@ -43,16 +40,14 @@ fn captures(
     let mut matches = cursor.matches(query, tree.root_node(), code.as_bytes());
     while let Some(m) = matches.next() {
         for cap in m.captures {
-            let name = &query.capture_names()[cap.index as usize];
-            let style = capture_to_style(name);
+            let style = capture_to_style(&query.capture_names()[cap.index as usize]);
             if matches!(style, HlStyle::Plain) {
                 continue;
             }
-            let r = cap.node.byte_range();
-            if r.start >= r.end {
-                continue;
+            let range = cap.node.byte_range();
+            if range.start < range.end {
+                out.push(HlSpan { range, style });
             }
-            out.push(HlSpan { range: r, style });
         }
     }
 }
@@ -64,21 +59,21 @@ fn sort_spans(out: &mut [HlSpan]) {
     out.sort_by_key(|s| (s.range.start, s.range.end - s.range.start));
 }
 
-pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
-    let Some((language, query)) = entry(lang) else {
-        return Vec::new();
-    };
+/// Parse `code` from scratch: the parser and tree (kept by [`Incremental`]),
+/// the language's query, and the sorted spans.
+fn full_parse(lang: &str, code: &str) -> Option<(Parser, Tree, Arc<Query>, Vec<HlSpan>)> {
+    let (language, query) = entry(lang)?;
     let mut parser = Parser::new();
-    if parser.set_language(&language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(code, None) else {
-        return Vec::new();
-    };
-    let mut out: Vec<HlSpan> = Vec::new();
-    captures(&query, &tree, code, None, &mut out);
-    sort_spans(&mut out);
-    out
+    parser.set_language(&language).ok()?;
+    let tree = parser.parse(code, None)?;
+    let mut spans = Vec::new();
+    captures(&query, &tree, code, None, &mut spans);
+    sort_spans(&mut spans);
+    Some((parser, tree, query, spans))
+}
+
+pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
+    full_parse(lang, code).map_or_else(Vec::new, |(.., spans)| spans)
 }
 
 /// The highlight of one code block that is being edited (MDV-051 M4). It
@@ -88,7 +83,7 @@ pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
 #[derive(Default)]
 pub struct Incremental {
     lang: String,
-    state: Option<(Parser, tree_sitter::Tree, std::sync::Arc<Query>)>,
+    state: Option<(Parser, Tree, Arc<Query>)>,
     text: String,
     spans: Vec<HlSpan>,
     /// Parses from scratch (a new language or the first text).
@@ -107,31 +102,23 @@ fn point_at(text: &str, byte: usize) -> tree_sitter::Point {
 }
 
 impl Incremental {
-    /// The spans of `code` in `lang`, the same as `highlight(lang, code)`
-    /// gives, up to spans that the renderer's cursor walk drops.
     /// How many times this highlighter parsed from scratch.
     pub fn full_parses(&self) -> u32 {
         self.full_parses
     }
 
+    /// The spans of `code` in `lang`, the same as `highlight(lang, code)`
+    /// gives, up to spans that the renderer's cursor walk drops.
     pub fn update(&mut self, lang: &str, code: &str) -> &[HlSpan] {
         let key = lang.trim().to_ascii_lowercase();
         if key != self.lang {
-            self.lang = key.clone();
-            self.state = None;
-            self.text.clear();
-            self.spans.clear();
             self.full_parses += 1;
-            self.state = entry(&key).and_then(|(language, query)| {
-                let mut parser = Parser::new();
-                parser.set_language(&language).ok()?;
-                let tree = parser.parse(code, None)?;
-                let mut out = Vec::new();
-                captures(&query, &tree, code, None, &mut out);
-                sort_spans(&mut out);
-                self.spans = out;
-                Some((parser, tree, query))
+            self.spans.clear();
+            self.state = full_parse(&key, code).map(|(parser, tree, query, spans)| {
+                self.spans = spans;
+                (parser, tree, query)
             });
+            self.lang = key;
             self.text = code.to_string();
             return &self.spans;
         }
@@ -225,77 +212,73 @@ fn cpp_highlight_query() -> &'static str {
     .as_str()
 }
 
+/// The grammar and highlight query of a language tag (trimmed, lower case).
 fn lang_for(name: &str) -> Option<(Language, &'static str)> {
-    let n = name.trim().to_ascii_lowercase();
-    match n.as_str() {
-        "rust" | "rs" => Some((
+    Some(match name {
+        "rust" | "rs" => (
             tree_sitter_rust::LANGUAGE.into(),
             tree_sitter_rust::HIGHLIGHTS_QUERY,
-        )),
-        "python" | "py" => Some((
+        ),
+        "python" | "py" => (
             tree_sitter_python::LANGUAGE.into(),
             tree_sitter_python::HIGHLIGHTS_QUERY,
-        )),
-        "js" | "javascript" | "jsx" | "mjs" | "cjs" => Some((
+        ),
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" => (
             tree_sitter_javascript::LANGUAGE.into(),
             tree_sitter_javascript::HIGHLIGHT_QUERY,
-        )),
-        "ts" | "typescript" | "tsx" => Some((
+        ),
+        "ts" | "typescript" | "tsx" => (
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
-        )),
-        "go" => Some((
+        ),
+        "go" => (
             tree_sitter_go::LANGUAGE.into(),
             tree_sitter_go::HIGHLIGHTS_QUERY,
-        )),
-        "c" | "h" => Some((
+        ),
+        "c" | "h" => (
             tree_sitter_c::LANGUAGE.into(),
             tree_sitter_c::HIGHLIGHT_QUERY,
-        )),
-        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => Some((
-            tree_sitter_cpp::LANGUAGE.into(),
-            // The C++ grammar's highlight query only covers C++-specific nodes;
-            // it inherits the C query for the shared subset. Concatenate both.
-            cpp_highlight_query(),
-        )),
-        "java" => Some((
+        ),
+        // The C++ grammar's highlight query only covers C++-specific nodes;
+        // it inherits the C query for the shared subset. Concatenate both.
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => {
+            (tree_sitter_cpp::LANGUAGE.into(), cpp_highlight_query())
+        }
+        "java" => (
             tree_sitter_java::LANGUAGE.into(),
             tree_sitter_java::HIGHLIGHTS_QUERY,
-        )),
-        "sql" => Some((
+        ),
+        "sql" => (
             tree_sitter_sequel::LANGUAGE.into(),
             tree_sitter_sequel::HIGHLIGHTS_QUERY,
-        )),
-        "sh" | "bash" | "shell" | "zsh" => Some((
+        ),
+        "sh" | "bash" | "shell" | "zsh" => (
             tree_sitter_bash::LANGUAGE.into(),
             tree_sitter_bash::HIGHLIGHT_QUERY,
-        )),
-        "json" => Some((
+        ),
+        "json" => (
             tree_sitter_json::LANGUAGE.into(),
             tree_sitter_json::HIGHLIGHTS_QUERY,
-        )),
-        "html" | "htm" => Some((
+        ),
+        "html" | "htm" => (
             tree_sitter_html::LANGUAGE.into(),
             tree_sitter_html::HIGHLIGHTS_QUERY,
-        )),
-        "md" | "markdown" => Some((
+        ),
+        "md" | "markdown" => (
             tree_sitter_md::LANGUAGE.into(),
             tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
-        )),
-        "yaml" | "yml" => Some((
+        ),
+        "yaml" | "yml" => (
             tree_sitter_yaml::LANGUAGE.into(),
             tree_sitter_yaml::HIGHLIGHTS_QUERY,
-        )),
-        "toml" => Some((
+        ),
+        "toml" => (
             tree_sitter_toml_ng::LANGUAGE.into(),
             tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-        )),
-        _ => None,
-    }
+        ),
+        _ => return None,
+    })
 }
-
-use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 const CACHE_MAX: usize = 200;
 

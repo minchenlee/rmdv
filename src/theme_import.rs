@@ -4,8 +4,8 @@
 //! - Base16: 24-color YAML (`base00..base0F`, optional metadata).
 //! - VS Code: JSON with `colors` and `tokenColors` (TextMate scopes).
 
-use crate::theme::{palette_for, Palette, ThemePreset};
-use crate::theme_load::{parse_color, write_theme_toml};
+use crate::theme::{palette_for, Palette, SyntaxPalette, ThemePreset};
+use crate::theme_load::{parse_color, slugify, write_theme_toml};
 use iced::Color;
 use serde::Deserialize;
 use std::path::Path;
@@ -27,6 +27,15 @@ pub fn import_auto(path: &Path) -> Result<Imported, String> {
         "yaml" | "yml" => import_base16(path),
         "json" => import_vscode(path),
         other => Err(format!("unsupported extension: {other}")),
+    }
+}
+
+/// A hex color written with or without its leading `#`.
+fn hex_color(s: &str) -> Option<Color> {
+    if s.starts_with('#') {
+        parse_color(s).ok()
+    } else {
+        parse_color(&format!("#{s}")).ok()
     }
 }
 
@@ -55,7 +64,6 @@ pub fn import_base16_str(raw: &str, fallback_name: &str) -> Result<Imported, Str
     let parsed: Base16Yaml = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
 
     // Resolve base00..base0F (accept either flat or `palette:` nested form).
-    let mut bases: [Option<Color>; 16] = Default::default();
     let probe = |k: &str| -> Option<Color> {
         let v = parsed.rest.get(k).or_else(|| {
             parsed.rest.get("palette").and_then(|p| match p {
@@ -63,24 +71,15 @@ pub fn import_base16_str(raw: &str, fallback_name: &str) -> Result<Imported, Str
                 _ => None,
             })
         })?;
-        let s = v.as_str()?;
-        let hex = if s.starts_with('#') {
-            s.to_string()
-        } else {
-            format!("#{s}")
-        };
-        parse_color(&hex).ok()
+        hex_color(v.as_str()?)
     };
-    for i in 0..16 {
+    let mut b = [Color::BLACK; 16];
+    for (i, base) in b.iter_mut().enumerate() {
         let k = format!("base{:02X}", i);
-        bases[i] = probe(&k).or_else(|| probe(&k.to_ascii_lowercase()));
+        *base = probe(&k)
+            .or_else(|| probe(&k.to_ascii_lowercase()))
+            .ok_or_else(|| format!("missing base{:02X}", i))?;
     }
-    for (i, b) in bases.iter().enumerate() {
-        if b.is_none() {
-            return Err(format!("missing base{:02X}", i));
-        }
-    }
-    let b = bases.map(|c| c.unwrap());
 
     // Base16 spec: base00=bg, base01=lighter bg, base02=selection, base03=comment,
     // base04=dark fg, base05=fg, base06=light fg, base07=lightest,
@@ -108,7 +107,7 @@ pub fn import_base16_str(raw: &str, fallback_name: &str) -> Result<Imported, Str
         indent_guide: with_alpha(b[2], 0.7),
         tree_selected_bg: with_alpha(b[0xD], 0.14),
         tree_selected_border: b[0xD],
-        syntax: crate::theme::SyntaxPalette {
+        syntax: SyntaxPalette {
             keyword: b[0xE],
             type_: b[0xA],
             function: b[0xD],
@@ -126,7 +125,7 @@ pub fn import_base16_str(raw: &str, fallback_name: &str) -> Result<Imported, Str
         .name
         .clone()
         .unwrap_or_else(|| fallback_name.to_string());
-    let slug = crate::theme_load::slugify(&name);
+    let slug = slugify(&name);
     let mut toml = String::new();
     toml.push_str(&format!("# Imported from Base16 scheme: {}\n", name));
     if let Some(a) = parsed.author {
@@ -181,6 +180,13 @@ struct TokenSettings {
     foreground: Option<String>,
 }
 
+/// Overwrite `field` when the imported theme gives a color for it.
+fn set(field: &mut Color, color: Option<Color>) {
+    if let Some(v) = color {
+        *field = v;
+    }
+}
+
 pub fn import_vscode(path: &Path) -> Result<Imported, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     // Strip // and /* */ comments (VS Code allows JSONC).
@@ -195,118 +201,86 @@ pub fn import_vscode(path: &Path) -> Result<Imported, String> {
     };
     let mut pal = palette_for(base_preset);
 
-    // UI colors
-    let c = |k: &str| -> Option<Color> {
-        theme.colors.get(k).and_then(|s| {
-            let s = s.trim();
-            let s = if s.starts_with('#') {
-                s.to_string()
-            } else {
-                format!("#{s}")
-            };
-            parse_color(&s).ok()
-        })
+    // UI colors: the first key the theme defines. Later lines win where two
+    // set one field.
+    let c = |keys: &[&str]| {
+        let color = |k: &&str| theme.colors.get(*k).and_then(|s| hex_color(s.trim()));
+        keys.iter().find_map(color)
     };
-    if let Some(v) = c("editor.background") {
-        pal.bg = v;
-        pal.sidebar = v;
-        pal.code_bg = v;
-    }
-    if let Some(v) = c("editor.foreground") {
-        pal.fg = v;
-    }
-    if let Some(v) = c("editorWidget.background").or_else(|| c("sideBar.background")) {
-        pal.surface = v;
-    }
-    if let Some(v) = c("list.activeSelectionBackground") {
-        pal.surface_alt = v;
-    }
-    if let Some(v) = c("sideBar.background") {
-        pal.sidebar = v;
-    }
-    if let Some(v) = c("descriptionForeground").or_else(|| c("editorLineNumber.foreground")) {
-        pal.muted = v;
-    }
-    if let Some(v) = c("editorLineNumber.foreground") {
-        pal.subtle = v;
-    }
-    if let Some(v) = c("focusBorder").or_else(|| c("button.background")) {
-        pal.accent = v;
-    }
-    if let Some(v) = c("editor.lineHighlightBackground") {
-        pal.surface_alt = v;
-    }
-    if let Some(v) = c("editor.selectionBackground") {
-        pal.selection = v;
-    }
-    if let Some(v) = c("editor.findMatchHighlightBackground") {
-        pal.match_bg = v;
-    }
-    if let Some(v) = c("editor.findMatchBackground") {
-        pal.match_current_bg = v;
-    }
-    if let Some(v) =
-        c("editorIndentGuide.background1").or_else(|| c("editorIndentGuide.background"))
-    {
-        pal.indent_guide = v;
-    }
-    if let Some(v) = c("editorRuler.foreground") {
-        pal.rule = v;
-    }
+    set(&mut pal.bg, c(&["editor.background"]));
+    set(&mut pal.sidebar, c(&["editor.background"]));
+    set(&mut pal.code_bg, c(&["editor.background"]));
+    set(&mut pal.fg, c(&["editor.foreground"]));
+    set(
+        &mut pal.surface,
+        c(&["editorWidget.background", "sideBar.background"]),
+    );
+    set(&mut pal.surface_alt, c(&["list.activeSelectionBackground"]));
+    set(&mut pal.sidebar, c(&["sideBar.background"]));
+    set(
+        &mut pal.muted,
+        c(&["descriptionForeground", "editorLineNumber.foreground"]),
+    );
+    set(&mut pal.subtle, c(&["editorLineNumber.foreground"]));
+    set(&mut pal.accent, c(&["focusBorder", "button.background"]));
+    set(&mut pal.surface_alt, c(&["editor.lineHighlightBackground"]));
+    set(&mut pal.selection, c(&["editor.selectionBackground"]));
+    set(
+        &mut pal.match_bg,
+        c(&["editor.findMatchHighlightBackground"]),
+    );
+    set(
+        &mut pal.match_current_bg,
+        c(&["editor.findMatchBackground"]),
+    );
+    set(
+        &mut pal.indent_guide,
+        c(&[
+            "editorIndentGuide.background1",
+            "editorIndentGuide.background",
+        ]),
+    );
+    set(&mut pal.rule, c(&["editorRuler.foreground"]));
 
     // Token scopes -> syntax
-    let scope_lookup = |needles: &[&str]| -> Option<Color> {
+    let scope = |needles: &[&str]| -> Option<Color> {
         for tc in &theme.token_colors {
             for sc in tc.scope.iter() {
                 if needles
                     .iter()
                     .any(|n| sc == *n || sc.starts_with(&format!("{n}.")))
                 {
-                    if let Some(fg) = &tc.settings.foreground {
-                        let s = if fg.starts_with('#') {
-                            fg.to_string()
-                        } else {
-                            format!("#{fg}")
-                        };
-                        if let Ok(c) = parse_color(&s) {
-                            return Some(c);
-                        }
+                    if let Some(c) = tc.settings.foreground.as_deref().and_then(hex_color) {
+                        return Some(c);
                     }
                 }
             }
         }
         None
     };
-    if let Some(v) = scope_lookup(&["keyword", "storage", "keyword.control"]) {
-        pal.syntax.keyword = v;
-    }
-    if let Some(v) = scope_lookup(&["entity.name.type", "support.type", "storage.type"]) {
-        pal.syntax.type_ = v;
-    }
-    if let Some(v) = scope_lookup(&["entity.name.function", "support.function", "meta.function"]) {
-        pal.syntax.function = v;
-    }
-    if let Some(v) = scope_lookup(&["string"]) {
-        pal.syntax.string = v;
-    }
-    if let Some(v) = scope_lookup(&["constant.numeric"]) {
-        pal.syntax.number = v;
-    }
-    if let Some(v) = scope_lookup(&["comment"]) {
-        pal.syntax.comment = v;
-    }
-    if let Some(v) = scope_lookup(&["keyword.operator", "punctuation.operator"]) {
-        pal.syntax.operator = v;
-    }
-    if let Some(v) = scope_lookup(&["constant", "constant.language"]) {
-        pal.syntax.constant = v;
-    }
-    if let Some(v) = scope_lookup(&["variable", "variable.other"]) {
-        pal.syntax.variable = v;
-    }
-    if let Some(v) = scope_lookup(&["punctuation"]) {
-        pal.syntax.punctuation = v;
-    }
+    let sx = &mut pal.syntax;
+    set(
+        &mut sx.keyword,
+        scope(&["keyword", "storage", "keyword.control"]),
+    );
+    set(
+        &mut sx.type_,
+        scope(&["entity.name.type", "support.type", "storage.type"]),
+    );
+    set(
+        &mut sx.function,
+        scope(&["entity.name.function", "support.function", "meta.function"]),
+    );
+    set(&mut sx.string, scope(&["string"]));
+    set(&mut sx.number, scope(&["constant.numeric"]));
+    set(&mut sx.comment, scope(&["comment"]));
+    set(
+        &mut sx.operator,
+        scope(&["keyword.operator", "punctuation.operator"]),
+    );
+    set(&mut sx.constant, scope(&["constant", "constant.language"]));
+    set(&mut sx.variable, scope(&["variable", "variable.other"]));
+    set(&mut sx.punctuation, scope(&["punctuation"]));
 
     let name = theme.name.clone().unwrap_or_else(|| {
         path.file_stem()
@@ -314,7 +288,7 @@ pub fn import_vscode(path: &Path) -> Result<Imported, String> {
             .unwrap_or("VS Code Theme")
             .to_string()
     });
-    let slug = crate::theme_load::slugify(&name);
+    let slug = slugify(&name);
     let mut toml = String::new();
     toml.push_str(&format!("# Imported from VS Code theme: {}\n", name));
     toml.push_str(&write_theme_toml(&name, dark, None, &pal, None));

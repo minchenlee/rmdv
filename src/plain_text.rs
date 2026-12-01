@@ -3,7 +3,7 @@
 //! The text comes from the AST, not from the widgets on screen, so blocks
 //! outside the virtual-scroll window and folded sections are included.
 
-use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem};
+use crate::ast::{inlines_text, Block, BlockId, DiagramKind, ListItem};
 
 /// The document as plain text, in document order. Blocks are separated by
 /// one blank line.
@@ -12,17 +12,13 @@ pub fn document(blocks: &[(BlockId, Block)]) -> String {
 }
 
 fn join<'a>(blocks: impl Iterator<Item = &'a Block>, sep: &str) -> String {
-    blocks.filter_map(block).collect::<Vec<_>>().join(sep)
+    blocks.filter_map(block_text).collect::<Vec<_>>().join(sep)
 }
 
-/// One block's text, as in [`document`]; `None` when it has no text.
+/// One block's text, as in [`document`], or `None` when it has no text: rules,
+/// Mermaid and DOT diagrams, and images without alt text. Display math keeps
+/// its TeX source.
 pub(crate) fn block_text(b: &Block) -> Option<String> {
-    block(b)
-}
-
-/// One block's text, or `None` when it has no text: rules, Mermaid and DOT
-/// diagrams, and images without alt text. Display math keeps its TeX source.
-fn block(b: &Block) -> Option<String> {
     let text = match b {
         Block::Heading { inlines, .. } | Block::Paragraph(inlines) => inlines_text(inlines),
         Block::CodeBlock { code, .. } => code.trim_end_matches('\n').to_string(),
@@ -82,24 +78,6 @@ fn list(ordered: bool, start: u64, items: &[ListItem]) -> String {
         out.push(text.trim_end().to_string());
     }
     out.join("\n")
-}
-
-fn inlines_text(inlines: &[Inline]) -> String {
-    let mut out = String::new();
-    for i in inlines {
-        push_inline(i, &mut out);
-    }
-    out
-}
-
-fn push_inline(i: &Inline, out: &mut String) {
-    match i {
-        Inline::Text(s) | Inline::Code(s) => out.push_str(s),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            c.iter().for_each(|x| push_inline(x, out));
-        }
-        Inline::Link { children, .. } => children.iter().for_each(|x| push_inline(x, out)),
-    }
 }
 
 #[cfg(test)]

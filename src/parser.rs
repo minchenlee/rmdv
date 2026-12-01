@@ -1,5 +1,6 @@
-use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use crate::ast::{inlines_text, Block, BlockId, DiagramKind, Inline, ListItem};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -18,43 +19,18 @@ impl BlockLoc {
     }
 
     pub(crate) fn shift(&mut self, delta: i64) {
-        let adj = |o: &mut u32| *o = (*o as i64 + delta).max(0) as u32;
-        match self {
-            Self::Leaf(o) => adj(o),
-            Self::Quote(o, children) => {
-                adj(o);
-                for c in children {
-                    c.shift(delta);
-                }
-            }
-            Self::List(o, items) => {
-                adj(o);
-                for item in items {
-                    for c in item {
-                        c.shift(delta);
-                    }
-                }
-            }
-        }
+        self.map_offsets(&|o| (o as i64 + delta).max(0) as u32);
     }
 
-    fn map_back(&mut self, inserts: &[u32]) {
+    /// Replace this location's offset, and every offset nested in it, by `f`
+    /// of it.
+    fn map_offsets(&mut self, f: &impl Fn(u32) -> u32) {
+        let (Self::Leaf(o) | Self::Quote(o, _) | Self::List(o, _)) = self;
+        *o = f(*o);
         match self {
-            Self::Leaf(o) => *o = map_offset_back(*o, inserts),
-            Self::Quote(o, children) => {
-                *o = map_offset_back(*o, inserts);
-                for c in children {
-                    c.map_back(inserts);
-                }
-            }
-            Self::List(o, items) => {
-                *o = map_offset_back(*o, inserts);
-                for item in items {
-                    for c in item {
-                        c.map_back(inserts);
-                    }
-                }
-            }
+            Self::Leaf(_) => {}
+            Self::Quote(_, children) => children.iter_mut().for_each(|c| c.map_offsets(f)),
+            Self::List(_, items) => items.iter_mut().flatten().for_each(|c| c.map_offsets(f)),
         }
     }
 }
@@ -96,19 +72,16 @@ fn parse_impl(src: &str, record_locs: bool) -> (Vec<(BlockId, Block)>, Vec<u32>,
     };
     let mut pending_offset: Option<u32> = None;
     for (ev, range) in parser {
+        let at = range.start as u32;
         if matches!(ev, Event::Start(_)) && state.stack.is_empty() {
-            pending_offset = Some(range.start as u32);
+            pending_offset = Some(at);
         }
         let before_len = state.blocks.len();
-        let take_offset = pending_offset;
-        state.handle(ev, range.start as u32);
+        state.handle(ev, at);
         if state.blocks.len() > before_len {
             for _ in before_len..state.blocks.len() {
-                let off = state
-                    .emitted_offsets
-                    .pop_front()
-                    .unwrap_or_else(|| take_offset.or(Some(range.start as u32)).unwrap_or(0));
-                state.offsets.push(off);
+                let off = state.emitted_offsets.pop_front();
+                state.offsets.push(off.or(pending_offset).unwrap_or(at));
             }
             pending_offset = None;
         }
@@ -119,14 +92,14 @@ fn parse_impl(src: &str, record_locs: bool) -> (Vec<(BlockId, Block)>, Vec<u32>,
             *off = map_offset_back(*off, &inserts);
         }
         for loc in &mut state.locs {
-            loc.map_back(&inserts);
+            loc.map_offsets(&|o| map_offset_back(o, &inserts));
         }
     }
     let blocks: Vec<(BlockId, Block)> = state
         .blocks
         .into_iter()
         .enumerate()
-        .map(|(pos, b)| (block_id(pos, &b), b))
+        .map(|(pos, b)| (block_id(pos, &b, true), b))
         .collect();
     (blocks, state.offsets, state.locs)
 }
@@ -153,10 +126,7 @@ const DOLLAR_MARKER: char = '\u{1}';
 /// restores the `$`. Replacing one byte with one byte keeps every source
 /// offset (goto, search, edit-mode sync) identical, unlike inserting `\`.
 /// Each pass masks at least one `$`, so the loop ends; it is capped anyway.
-fn mask_currency_dollars<'a>(
-    cooked: std::borrow::Cow<'a, str>,
-    opts: Options,
-) -> (std::borrow::Cow<'a, str>, Option<char>) {
+fn mask_currency_dollars(cooked: Cow<'_, str>, opts: Options) -> (Cow<'_, str>, Option<char>) {
     if !cooked.contains('$') || cooked.contains(DOLLAR_MARKER) {
         return (cooked, None);
     }
@@ -184,10 +154,7 @@ fn mask_currency_dollars<'a>(
         text = String::from_utf8(bytes).expect("ASCII-for-ASCII replacement");
         masked = true;
     }
-    (
-        std::borrow::Cow::Owned(text),
-        masked.then_some(DOLLAR_MARKER),
-    )
+    (Cow::Owned(text), masked.then_some(DOLLAR_MARKER))
 }
 
 fn is_tex_inline_math(body: &str, after: &str) -> bool {
@@ -234,20 +201,14 @@ struct MarkerOccupancy {
     words: [u64; PUA_WORDS],
 }
 
-impl Default for MarkerOccupancy {
-    fn default() -> Self {
-        Self {
-            words: [0; PUA_WORDS],
-        }
-    }
-}
-
 impl MarkerOccupancy {
     /// Build a fixed-size occupancy map in one forward pass over the source.
     /// Numeric references are decoded with pulldown-cmark's limits (six hex or
     /// seven decimal digits) because they become authored characters in events.
     fn from_source(src: &str) -> Self {
-        let mut occupied = Self::default();
+        let mut occupied = Self {
+            words: [0; PUA_WORDS],
+        };
         let bytes = src.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -344,21 +305,20 @@ fn scan_numeric_reference(bytes: &[u8]) -> Option<(u32, usize)> {
 /// positions, and the selected marker. When nothing matches, the input is
 /// returned borrowed with an empty insertion list and no marker — the common
 /// ASCII / no-`*` case pays only a single scan and no allocation.
-pub(crate) fn preprocess_cjk_emphasis(
-    src: &str,
-) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
+pub(crate) fn preprocess_cjk_emphasis(src: &str) -> (Cow<'_, str>, Vec<u32>, Option<char>) {
+    let unchanged = (Cow::Borrowed(src), Vec::new(), None);
     // Any rewrite needs both a `*` and a non-ASCII byte somewhere; bail cheaply
     // otherwise (covers virtually all English documents).
     let bytes = src.as_bytes();
     if !bytes.contains(&b'*') || bytes.iter().all(|b| b.is_ascii()) {
-        return (std::borrow::Cow::Borrowed(src), Vec::new(), None);
+        return unchanged;
     }
 
     // Every BMP private-use scalar is three UTF-8 bytes, keeping offset mapping
     // constant. Literal and entity-authored scalars are reserved in one source
     // pass. If the range is full, preserve content and skip the rewrite.
     let Some(synthetic_marker) = MarkerOccupancy::from_source(src).first_free() else {
-        return (std::borrow::Cow::Borrowed(src), Vec::new(), None);
+        return unchanged;
     };
 
     let mut out = String::with_capacity(src.len() + 8);
@@ -372,34 +332,26 @@ pub(crate) fn preprocess_cjk_emphasis(
         // toggles fence state is emitted verbatim as a delimiter — otherwise a
         // short `` `…` `` / `~…~` line (inline code, strikethrough) would be
         // wrongly skipped.
-        let toggles = match (fence, fence_delimiter(line)) {
+        let delimiter = fence_delimiter(line);
+        let toggles = match (fence, delimiter) {
             (None, Some((_, len))) => len >= 3,
             (Some((fc, flen)), Some((marker, len))) => marker == fc && len >= flen,
             _ => false,
         };
         if toggles {
-            fence = match fence {
-                None => fence_delimiter(line),
-                Some(_) => None,
-            };
-            out.push_str(line);
-            continue;
+            fence = if fence.is_some() { None } else { delimiter };
         }
-        if fence.is_some() {
+        if toggles || fence.is_some() {
             out.push_str(line);
-            continue;
+        } else {
+            rewrite_line(line, &mut out, &mut inserts, synthetic_marker);
         }
-        rewrite_line(line, &mut out, &mut inserts, synthetic_marker);
     }
 
     if inserts.is_empty() {
-        (std::borrow::Cow::Borrowed(src), Vec::new(), None)
+        unchanged
     } else {
-        (
-            std::borrow::Cow::Owned(out),
-            inserts,
-            Some(synthetic_marker),
-        )
+        (Cow::Owned(out), inserts, Some(synthetic_marker))
     }
 }
 
@@ -431,16 +383,15 @@ fn fence_delimiter(line: &str) -> Option<(char, usize)> {
 /// recording marker insertion offsets (into `out`) in `inserts`. Inline code
 /// spans (matched backtick runs) are passed through untouched.
 fn rewrite_line(line: &str, out: &mut String, inserts: &mut Vec<u32>, synthetic_marker: char) {
-    let mut chars = line.char_indices().peekable();
+    let mut chars = line.chars().peekable();
     let mut prev: Option<char> = None;
     let mut inline_code_run: usize = 0; // backtick run length holding an open span; 0 = outside code
 
-    while let Some((_i, c)) = chars.next() {
+    while let Some(c) = chars.next() {
         if c == '`' {
             let mut run = 1usize;
-            while matches!(chars.peek(), Some(&(_, '`'))) {
+            while chars.next_if_eq(&'`').is_some() {
                 run += 1;
-                chars.next();
             }
             for _ in 0..run {
                 out.push('`');
@@ -450,80 +401,50 @@ fn rewrite_line(line: &str, out: &mut String, inserts: &mut Vec<u32>, synthetic_
             } else if inline_code_run == run {
                 inline_code_run = 0;
             }
-            prev = Some('`');
-            continue;
-        }
-        if inline_code_run > 0 {
-            out.push(c);
-            prev = Some(c);
-            continue;
-        }
-
-        // Closer: CJK punctuation flush against the start of a `*` run.
-        if c == '*' && prev.is_some_and(is_cjk_punct) {
-            inserts.push(out.len() as u32);
-            out.push(synthetic_marker);
-            out.push(c);
-            // Emit the rest of the `*` run, then, if it abuts CJK punctuation,
-            // also apply the opener fix after the run.
-            while matches!(chars.peek(), Some(&(_, '*'))) {
-                out.push('*');
-                chars.next();
-            }
-            if matches!(chars.peek(), Some(&(_, n)) if is_cjk_punct(n)) {
+        } else if c == '*' && inline_code_run == 0 {
+            // Closer: CJK punctuation flush against the start of a `*` run.
+            if prev.is_some_and(is_cjk_punct) {
                 inserts.push(out.len() as u32);
                 out.push(synthetic_marker);
             }
-            prev = Some('*');
-            continue;
-        }
-
-        // Opener: a `*` run flush against following CJK punctuation (and not
-        // already handled by the closer branch above).
-        if c == '*' {
             out.push(c);
-            while matches!(chars.peek(), Some(&(_, '*'))) {
+            while chars.next_if_eq(&'*').is_some() {
                 out.push('*');
-                chars.next();
             }
-            if matches!(chars.peek(), Some(&(_, n)) if is_cjk_punct(n)) {
+            // Opener: the `*` run flush against following CJK punctuation.
+            if chars.peek().copied().is_some_and(is_cjk_punct) {
                 inserts.push(out.len() as u32);
                 out.push(synthetic_marker);
             }
-            prev = Some('*');
-            continue;
+        } else {
+            out.push(c);
         }
-
-        out.push(c);
         prev = Some(c);
     }
 }
 
-fn block_id(pos: usize, b: &Block) -> BlockId {
+/// The id of the block at `pos`. `image_links` is false for LaTeX documents:
+/// their images never carry a link, and keep the ids they had before a
+/// Markdown image's link was hashed.
+pub(crate) fn block_id(pos: usize, b: &Block, image_links: bool) -> BlockId {
     let mut h = DefaultHasher::new();
     // Mix position so identical adjacent blocks (e.g. two horizontal rules,
     // duplicated paragraphs) get distinct ids — required for height/widget keying.
     (pos as u64).hash(&mut h);
-    fmt_block_for_hash(b, &mut h);
+    fmt_block_for_hash(b, image_links, &mut h);
     BlockId(h.finish())
 }
 
-fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
+fn fmt_block_for_hash<H: Hasher>(b: &Block, image_links: bool, h: &mut H) {
     use std::mem::discriminant;
     discriminant(b).hash(h);
     match b {
         Block::Heading { level, id, inlines } => {
             level.hash(h);
             id.hash(h);
-            for i in inlines {
-                fmt_inline(i, h);
-            }
+            fmt_inlines(inlines, h);
         }
-        Block::Paragraph(inlines) => {
-            for i in inlines {
-                fmt_inline(i, h);
-            }
-        }
+        Block::Paragraph(inlines) => fmt_inlines(inlines, h),
         Block::CodeBlock { lang, code, .. } => {
             lang.hash(h);
             code.hash(h);
@@ -531,11 +452,13 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
         Block::Image { url, alt, link } => {
             url.hash(h);
             alt.hash(h);
-            link.hash(h);
+            if image_links {
+                link.hash(h);
+            }
         }
         Block::Blockquote(blocks) => {
             for x in blocks {
-                fmt_block_for_hash(x, h);
+                fmt_block_for_hash(x, image_links, h);
             }
         }
         Block::List {
@@ -552,26 +475,17 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
             for it in items {
                 it.task.hash(h);
                 for x in &it.blocks {
-                    fmt_block_for_hash(x, h);
+                    fmt_block_for_hash(x, image_links, h);
                 }
             }
         }
         Block::Table { headers, rows } => {
-            for c in headers {
-                for i in c {
-                    fmt_inline(i, h);
-                }
-            }
-            for r in rows {
-                for c in r {
-                    for i in c {
-                        fmt_inline(i, h);
-                    }
-                }
+            for cell in headers.iter().chain(rows.iter().flatten()) {
+                fmt_inlines(cell, h);
             }
         }
         Block::Diagram { kind, source, hash } => {
-            std::mem::discriminant(kind).hash(h);
+            discriminant(kind).hash(h);
             source.hash(h);
             hash.hash(h);
         }
@@ -579,23 +493,34 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
     }
 }
 
-fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
-    use std::mem::discriminant;
-    discriminant(i).hash(h);
-    match i {
-        Inline::Text(s) | Inline::Code(s) => s.hash(h),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            for x in c {
-                fmt_inline(x, h);
-            }
-        }
-        Inline::Link { url, children } => {
-            url.hash(h);
-            for x in children {
-                fmt_inline(x, h);
+fn fmt_inlines<H: Hasher>(inlines: &[Inline], h: &mut H) {
+    for i in inlines {
+        std::mem::discriminant(i).hash(h);
+        match i {
+            Inline::Text(s) | Inline::Code(s) => s.hash(h),
+            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => fmt_inlines(c, h),
+            Inline::Link { url, children } => {
+                url.hash(h);
+                fmt_inlines(children, h);
             }
         }
     }
+}
+
+/// A diagram block of `kind`. Its hash covers a tag for the kind and the
+/// source, so identical diagrams dedupe across the Markdown and LaTeX
+/// pipelines.
+pub(crate) fn diagram_block(kind: DiagramKind, source: String) -> Block {
+    let tag: u8 = match kind {
+        DiagramKind::Mermaid => 0,
+        DiagramKind::Dot => 1,
+        DiagramKind::Math => 2,
+    };
+    let mut h = DefaultHasher::new();
+    tag.hash(&mut h);
+    source.hash(&mut h);
+    let hash = h.finish();
+    Block::Diagram { kind, source, hash }
 }
 
 #[derive(Default)]
@@ -627,9 +552,9 @@ enum Frame {
         inlines: Vec<Inline>,
         offset: Option<u32>,
     },
-    Emph(Vec<Inline>),
-    Strong(Vec<Inline>),
-    Strike(Vec<Inline>),
+    /// An emphasis, strong or strikethrough span, with the `Inline` variant
+    /// that wraps its children when it closes.
+    Styled(fn(Vec<Inline>) -> Inline, Vec<Inline>),
     Link {
         url: String,
         children: Vec<Inline>,
@@ -668,11 +593,17 @@ enum Frame {
     Table {
         headers: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
-        in_head: bool,
         current_row: Vec<Vec<Inline>>,
         current_cell: Vec<Inline>,
         start: u32,
     },
+}
+
+impl Frame {
+    /// A frame that holds blocks: a block quote or a list item.
+    fn is_container(&self) -> bool {
+        matches!(self, Frame::Blockquote { .. } | Frame::Item { .. })
+    }
 }
 
 impl ParseState {
@@ -681,33 +612,23 @@ impl ParseState {
     /// inline-code, math, or link destinations, so this is the backstop that
     /// keeps the marker out of rendered text, URLs, search, copy, and hashes.
     /// No-op (and allocation-free) when no rewrite happened.
-    fn clean_synthetic_marker(&self, s: String) -> String {
-        let s = if self.dollar_marker.is_some() && s.contains(DOLLAR_MARKER) {
-            s.replace(DOLLAR_MARKER, "$")
-        } else {
-            s
-        };
-        if let Some(marker) = self.synthetic_marker.filter(|&marker| s.contains(marker)) {
-            let mut s = s;
-            s.retain(|c| c != marker);
-            s
-        } else {
-            s
+    fn clean(&self, s: impl Into<String>) -> String {
+        let mut s = s.into();
+        if self.dollar_marker.is_some() && s.contains(DOLLAR_MARKER) {
+            s = s.replace(DOLLAR_MARKER, "$");
         }
+        if let Some(marker) = self.synthetic_marker.filter(|&marker| s.contains(marker)) {
+            s.retain(|c| c != marker);
+        }
+        s
     }
 
     fn handle(&mut self, ev: Event<'_>, offset: u32) {
         match ev {
             Event::Start(tag) => self.start(tag, offset),
             Event::End(tag) => self.end(tag, offset),
-            Event::Text(s) => {
-                let s = self.clean_synthetic_marker(s.into_string());
-                self.push_inline(Inline::Text(s), offset, true)
-            }
-            Event::Code(s) => {
-                let s = self.clean_synthetic_marker(s.into_string());
-                self.push_inline(Inline::Code(s), offset, true)
-            }
+            Event::Text(s) => self.push_inline(Inline::Text(self.clean(s)), offset, true),
+            Event::Code(s) => self.push_inline(Inline::Code(self.clean(s)), offset, true),
             Event::SoftBreak | Event::HardBreak => {
                 self.push_inline(Inline::Text("\n".into()), offset, false)
             }
@@ -715,21 +636,11 @@ impl ParseState {
             // inline math renders as literal `$…$` source text for now. The hash
             // must be computed over the cleaned source so cache keys are stable.
             Event::DisplayMath(s) => {
-                let source = self.clean_synthetic_marker(s.into_string());
-                let mut h = DefaultHasher::new();
-                2u8.hash(&mut h);
-                source.hash(&mut h);
-                self.push_display_math(
-                    Block::Diagram {
-                        kind: DiagramKind::Math,
-                        source,
-                        hash: h.finish(),
-                    },
-                    offset,
-                );
+                let block = diagram_block(DiagramKind::Math, self.clean(s));
+                self.push_display_math(block, offset);
             }
             Event::InlineMath(s) => {
-                let s = self.clean_synthetic_marker(s.into_string());
+                let s = self.clean(s);
                 self.push_inline(Inline::Text(format!("${}$", s)), offset, true)
             }
             Event::Rule => self.push_block(Block::Rule, BlockLoc::Leaf(offset)),
@@ -743,152 +654,103 @@ impl ParseState {
     }
 
     fn start(&mut self, tag: Tag<'_>, offset: u32) {
-        match tag {
-            Tag::Heading { level, .. } => {
-                self.stack.push(Frame::Heading {
-                    level: heading_level(level),
-                    inlines: Vec::new(),
-                    start: offset,
-                });
-            }
+        let frame = match tag {
+            Tag::Heading { level, .. } => Frame::Heading {
+                level: level as u8,
+                inlines: Vec::new(),
+                start: offset,
+            },
             Tag::Paragraph => {
                 self.image_in_paragraph = false;
-                self.stack.push(Frame::Paragraph {
+                Frame::Paragraph {
                     inlines: Vec::new(),
                     offset: Some(offset),
-                })
+                }
             }
-            Tag::Emphasis => self.stack.push(Frame::Emph(Vec::new())),
-            Tag::Strong => self.stack.push(Frame::Strong(Vec::new())),
-            Tag::Strikethrough => self.stack.push(Frame::Strike(Vec::new())),
-            Tag::Link { dest_url, .. } => {
-                let url = self.clean_synthetic_marker(dest_url.into_string());
-                self.stack.push(Frame::Link {
-                    url,
-                    children: Vec::new(),
-                });
-            }
-            Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote {
+            Tag::Emphasis => Frame::Styled(Inline::Emph, Vec::new()),
+            Tag::Strong => Frame::Styled(Inline::Strong, Vec::new()),
+            Tag::Strikethrough => Frame::Styled(Inline::Strike, Vec::new()),
+            Tag::Link { dest_url, .. } => Frame::Link {
+                url: self.clean(dest_url),
+                children: Vec::new(),
+            },
+            Tag::BlockQuote(_) => Frame::Blockquote {
                 start: offset,
                 blocks: Vec::new(),
                 locs: Vec::new(),
-            }),
-            Tag::List(start) => self.stack.push(Frame::List {
+            },
+            Tag::List(start) => Frame::List {
                 start_offset: offset,
                 ordered: start.is_some(),
                 start: start.unwrap_or(1),
                 items: Vec::new(),
                 item_locs: Vec::new(),
-            }),
-            Tag::Item => self.stack.push(Frame::Item {
+            },
+            Tag::Item => Frame::Item {
                 task: None,
                 blocks: Vec::new(),
                 locs: Vec::new(),
                 loose_inlines: Vec::new(),
                 loose_offset: None,
-            }),
-            Tag::CodeBlock(kind) => {
-                let lang = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => {
-                        Some(s.into_string())
-                    }
+            },
+            Tag::CodeBlock(kind) => Frame::CodeBlock {
+                lang: match kind {
+                    CodeBlockKind::Fenced(s) if !s.is_empty() => Some(s.into_string()),
                     _ => None,
-                };
-                self.stack.push(Frame::CodeBlock {
-                    lang,
-                    code: String::new(),
-                    start: offset,
-                });
-            }
-            Tag::Image { dest_url, .. } => {
-                let url = self.clean_synthetic_marker(dest_url.into_string());
+                },
+                code: String::new(),
+                start: offset,
+            },
+            Tag::Image { dest_url, .. } => Frame::Image {
+                url: self.clean(dest_url),
+                alt: String::new(),
                 // A badge: the image is (part of) a link's content.
-                let link = self
+                link: self
                     .stack
                     .iter()
                     .rev()
-                    .take_while(|frame| {
-                        matches!(
-                            frame,
-                            Frame::Emph(_)
-                                | Frame::Strong(_)
-                                | Frame::Strike(_)
-                                | Frame::Link { .. }
-                        )
-                    })
+                    .take_while(|frame| matches!(frame, Frame::Styled(..) | Frame::Link { .. }))
                     .find_map(|frame| match frame {
                         Frame::Link { url, .. } => Some(url.clone()),
                         _ => None,
-                    });
-                self.stack.push(Frame::Image {
-                    url,
-                    alt: String::new(),
-                    link,
-                    start: offset,
-                });
-            }
-            Tag::Table(_) => self.stack.push(Frame::Table {
+                    }),
+                start: offset,
+            },
+            Tag::Table(_) => Frame::Table {
                 headers: Vec::new(),
                 rows: Vec::new(),
-                in_head: false,
                 current_row: Vec::new(),
                 current_cell: Vec::new(),
                 start: offset,
-            }),
-            Tag::TableHead => {
-                if let Some(Frame::Table { in_head, .. }) = self.stack.last_mut() {
-                    *in_head = true;
-                }
-            }
-            _ => {}
-        }
+            },
+            _ => return,
+        };
+        self.stack.push(frame);
     }
 
     fn end(&mut self, tag: TagEnd, offset: u32) {
-        match tag {
-            TagEnd::TableCell => {
-                if let Some(Frame::Table {
-                    current_cell,
-                    current_row,
-                    ..
-                }) = self.stack.last_mut()
-                {
-                    current_row.push(std::mem::take(current_cell));
+        if matches!(
+            tag,
+            TagEnd::TableCell | TagEnd::TableRow | TagEnd::TableHead
+        ) {
+            if let Some(Frame::Table {
+                headers,
+                rows,
+                current_row,
+                current_cell,
+                ..
+            }) = self.stack.last_mut()
+            {
+                match tag {
+                    TagEnd::TableCell => current_row.push(std::mem::take(current_cell)),
+                    TagEnd::TableRow => rows.push(std::mem::take(current_row)),
+                    _ => *headers = std::mem::take(current_row),
                 }
-                return;
             }
-            TagEnd::TableRow => {
-                if let Some(Frame::Table {
-                    current_row, rows, ..
-                }) = self.stack.last_mut()
-                {
-                    rows.push(std::mem::take(current_row));
-                }
-                return;
-            }
-            TagEnd::TableHead => {
-                if let Some(Frame::Table {
-                    in_head,
-                    current_row,
-                    headers,
-                    ..
-                }) = self.stack.last_mut()
-                {
-                    *headers = std::mem::take(current_row);
-                    *in_head = false;
-                }
-                return;
-            }
-            _ => {}
+            return;
         }
         let Some(frame) = self.stack.pop() else {
             return;
-        };
-        let images_only = match &frame {
-            Frame::Paragraph { inlines, .. } => {
-                std::mem::take(&mut self.image_in_paragraph) && is_blank(inlines)
-            }
-            _ => false,
         };
         match frame {
             Frame::Heading {
@@ -896,25 +758,27 @@ impl ParseState {
                 inlines,
                 start,
             } => {
-                let id = slugify(&inline_to_string(&inlines));
+                let id = slugify(&inlines_text(&inlines));
                 self.push_block(Block::Heading { level, id, inlines }, BlockLoc::Leaf(start));
             }
-            // Drop paragraphs left empty after display math split their
-            // buffered inline content into sibling blocks.
-            Frame::Paragraph { inlines, .. } if inlines.is_empty() => {}
-            // Only the spaces between images (a row of badges).
-            Frame::Paragraph { .. } if images_only => {}
             Frame::Paragraph {
                 inlines,
-                offset: Some(block_offset),
-            } => self.push_block_with_offset(Block::Paragraph(inlines), block_offset),
-            Frame::Paragraph {
-                inlines,
-                offset: None,
-            } => self.push_block(Block::Paragraph(inlines), BlockLoc::Leaf(offset)),
-            Frame::Emph(children) => self.push_inline(Inline::Emph(children), offset, true),
-            Frame::Strong(children) => self.push_inline(Inline::Strong(children), offset, true),
-            Frame::Strike(children) => self.push_inline(Inline::Strike(children), offset, true),
+                offset: block_offset,
+            } => {
+                // Only the spaces between images (a row of badges).
+                let images_only =
+                    std::mem::take(&mut self.image_in_paragraph) && is_blank(&inlines);
+                // Also drop paragraphs left empty after display math split
+                // their buffered inline content into sibling blocks.
+                if inlines.is_empty() || images_only {
+                    return;
+                }
+                match block_offset {
+                    Some(o) => self.push_block_with_offset(Block::Paragraph(inlines), o),
+                    None => self.push_block(Block::Paragraph(inlines), BlockLoc::Leaf(offset)),
+                }
+            }
+            Frame::Styled(wrap, children) => self.push_inline(wrap(children), offset, true),
             // A link around images only: each image carries the link.
             Frame::Link { children, .. } if children.is_empty() => {}
             Frame::Link { url, children } => {
@@ -943,9 +807,16 @@ impl ParseState {
                 {
                     self.push_inline(Inline::Text(alt.clone()), offset, false);
                 }
-                self.push_block_in_container(
+                // The image goes to the nearest open block quote or list
+                // item, or the document, skipping the inline frames
+                // (paragraph, link, emphasis) it sits in. The spaces between
+                // badges in a tight item are dropped.
+                let container = self.stack.iter().rposition(Frame::is_container);
+                self.push_block_at(
+                    container,
                     Block::Image { url, alt, link },
                     BlockLoc::Leaf(start),
+                    true,
                 );
             }
             Frame::Blockquote {
@@ -993,42 +864,18 @@ impl ParseState {
                     }
                 }
             }
-            Frame::CodeBlock { lang, code, start } => match lang.as_deref() {
-                Some("mermaid") => {
-                    let mut h = DefaultHasher::new();
-                    0u8.hash(&mut h);
-                    code.hash(&mut h);
-                    self.push_block(
-                        Block::Diagram {
-                            kind: DiagramKind::Mermaid,
-                            source: code,
-                            hash: h.finish(),
-                        },
-                        BlockLoc::Leaf(start),
-                    );
-                }
-                Some("dot") | Some("graphviz") => {
-                    let mut h = DefaultHasher::new();
-                    1u8.hash(&mut h);
-                    code.hash(&mut h);
-                    self.push_block(
-                        Block::Diagram {
-                            kind: DiagramKind::Dot,
-                            source: code,
-                            hash: h.finish(),
-                        },
-                        BlockLoc::Leaf(start),
-                    );
-                }
-                _ => self.push_block(
-                    Block::CodeBlock {
+            Frame::CodeBlock { lang, code, start } => {
+                let block = match lang.as_deref() {
+                    Some("mermaid") => diagram_block(DiagramKind::Mermaid, code),
+                    Some("dot" | "graphviz") => diagram_block(DiagramKind::Dot, code),
+                    _ => Block::CodeBlock {
                         lang,
                         code,
                         spans: Vec::new(),
                     },
-                    BlockLoc::Leaf(start),
-                ),
-            },
+                };
+                self.push_block(block, BlockLoc::Leaf(start));
+            }
             Frame::Table {
                 headers,
                 rows,
@@ -1041,100 +888,64 @@ impl ParseState {
     }
 
     fn push_inline(&mut self, inl: Inline, src_offset: u32, anchors_block_offset: bool) {
-        if let Some(Frame::Table { current_cell, .. }) = self.stack.last_mut() {
-            current_cell.push(inl);
-            return;
-        }
-        if let Some(top) = self.stack.last_mut() {
-            match top {
-                Frame::Heading { inlines, .. }
-                | Frame::Emph(inlines)
-                | Frame::Strong(inlines)
-                | Frame::Strike(inlines) => inlines.push(inl),
-                Frame::Paragraph { inlines, offset } => {
-                    if anchors_block_offset && offset.is_none() {
-                        *offset = Some(src_offset);
-                    }
-                    inlines.push(inl);
-                }
-                Frame::Link { children, .. } => children.push(inl),
-                Frame::Image { alt, .. } => {
-                    let mut text = String::new();
-                    stringify_inline(&inl, &mut text);
-                    alt.push_str(&text.replace('\n', " "));
-                }
-                Frame::CodeBlock { code, .. } => {
-                    if let Inline::Text(t) = inl {
-                        code.push_str(&t);
-                    }
-                }
-                Frame::Item {
-                    loose_inlines,
-                    loose_offset,
-                    ..
-                } => {
-                    if anchors_block_offset && loose_offset.is_none() {
-                        *loose_offset = Some(src_offset);
-                    }
-                    loose_inlines.push(inl);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn push_block(&mut self, b: Block, loc: BlockLoc) {
         match self.stack.last_mut() {
-            Some(Frame::Blockquote { blocks, locs, .. }) => {
-                blocks.push(b);
-                if self.record_locs {
-                    locs.push(loc);
+            Some(
+                Frame::Table {
+                    current_cell: inlines,
+                    ..
+                }
+                | Frame::Heading { inlines, .. }
+                | Frame::Styled(_, inlines)
+                | Frame::Link {
+                    children: inlines, ..
+                },
+            ) => inlines.push(inl),
+            Some(
+                Frame::Paragraph { inlines, offset }
+                | Frame::Item {
+                    loose_inlines: inlines,
+                    loose_offset: offset,
+                    ..
+                },
+            ) => {
+                if anchors_block_offset && offset.is_none() {
+                    *offset = Some(src_offset);
+                }
+                inlines.push(inl);
+            }
+            Some(Frame::Image { alt, .. }) => {
+                alt.push_str(&inlines_text(std::slice::from_ref(&inl)).replace('\n', " "));
+            }
+            Some(Frame::CodeBlock { code, .. }) => {
+                if let Inline::Text(t) = inl {
+                    code.push_str(&t);
                 }
             }
-            Some(Frame::Item {
-                blocks,
-                locs,
-                loose_inlines,
-                loose_offset,
-                ..
-            }) => {
-                if !loose_inlines.is_empty() {
-                    blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                    if self.record_locs {
-                        locs.push(BlockLoc::Leaf(
-                            loose_offset.take().unwrap_or_else(|| loc.offset()),
-                        ));
-                    }
-                }
-                blocks.push(b);
-                if self.record_locs {
-                    locs.push(loc);
-                }
-            }
-            _ => {
-                self.blocks.push(b);
-                if self.record_locs {
-                    self.locs.push(loc);
-                }
-            }
+            _ => {}
         }
     }
 
-    /// Push `b` into the nearest open block quote or list item, or the
-    /// document, skipping the inline frames (paragraph, link, emphasis) an
-    /// image sits in.
-    fn push_block_in_container(&mut self, b: Block, loc: BlockLoc) {
-        let container = self
-            .stack
-            .iter()
-            .rposition(|frame| matches!(frame, Frame::Blockquote { .. } | Frame::Item { .. }));
-        match container.map(|i| &mut self.stack[i]) {
-            Some(Frame::Blockquote { blocks, locs, .. }) => {
-                blocks.push(b);
-                if self.record_locs {
-                    locs.push(loc);
-                }
-            }
+    /// Push `b` into the frame on top of the stack when that is a block quote
+    /// or list item, else into the document.
+    fn push_block(&mut self, b: Block, loc: BlockLoc) {
+        let top = self.stack.len().checked_sub(1);
+        let container = top.filter(|&i| self.stack[i].is_container());
+        self.push_block_at(container, b, loc, false);
+    }
+
+    /// Push `b` into the block quote or list item at stack index `container`,
+    /// or into the document. An item's pending loose text becomes a paragraph
+    /// before `b`; with `drop_blank`, loose text that is only spaces is
+    /// dropped instead.
+    fn push_block_at(
+        &mut self,
+        container: Option<usize>,
+        b: Block,
+        loc: BlockLoc,
+        drop_blank: bool,
+    ) {
+        let (blocks, locs) = match container.map(|i| &mut self.stack[i]) {
+            Some(Frame::Blockquote { blocks, locs, .. }) => (blocks, locs),
             Some(Frame::Item {
                 blocks,
                 locs,
@@ -1142,34 +953,26 @@ impl ParseState {
                 loose_offset,
                 ..
             }) => {
-                // The spaces between badges in a tight item are dropped.
                 let inlines = std::mem::take(loose_inlines);
-                let loff = loose_offset.take();
-                if !inlines.is_empty() && !is_blank(&inlines) {
+                let offset = loose_offset.take();
+                if !inlines.is_empty() && !(drop_blank && is_blank(&inlines)) {
                     blocks.push(Block::Paragraph(inlines));
                     if self.record_locs {
-                        locs.push(BlockLoc::Leaf(loff.unwrap_or_else(|| loc.offset())));
+                        locs.push(BlockLoc::Leaf(offset.unwrap_or_else(|| loc.offset())));
                     }
                 }
-                blocks.push(b);
-                if self.record_locs {
-                    locs.push(loc);
-                }
+                (blocks, locs)
             }
-            _ => {
-                self.blocks.push(b);
-                if self.record_locs {
-                    self.locs.push(loc);
-                }
-            }
+            _ => (&mut self.blocks, &mut self.locs),
+        };
+        blocks.push(b);
+        if self.record_locs {
+            locs.push(loc);
         }
     }
 
     fn push_block_with_offset(&mut self, b: Block, offset: u32) {
-        let top = !matches!(
-            self.stack.last(),
-            Some(Frame::Blockquote { .. } | Frame::Item { .. })
-        );
+        let top = !self.stack.last().is_some_and(Frame::is_container);
         self.push_block(b, BlockLoc::Leaf(offset));
         if top {
             self.emitted_offsets.push_back(offset);
@@ -1177,69 +980,31 @@ impl ParseState {
     }
 
     fn push_display_math(&mut self, b: Block, offset: u32) {
-        let paragraph = match self.stack.last_mut() {
-            Some(Frame::Paragraph {
-                inlines,
-                offset: paragraph_offset,
-            }) => Some((std::mem::take(inlines), paragraph_offset.take())),
-            _ => None,
+        let Some(Frame::Paragraph {
+            inlines,
+            offset: paragraph_offset,
+        }) = self.stack.last_mut()
+        else {
+            return self.push_block(b, BlockLoc::Leaf(offset));
         };
-
-        if let Some((inlines, paragraph_offset)) = paragraph {
-            if !inlines.is_empty() {
-                self.push_block_before_top_frame(
-                    Block::Paragraph(inlines),
-                    paragraph_offset.unwrap_or(offset),
-                );
-            }
-            self.push_block_before_top_frame(b, offset);
-            return;
+        let (inlines, paragraph_offset) = (std::mem::take(inlines), paragraph_offset.take());
+        if !inlines.is_empty() {
+            self.push_block_before_top_frame(
+                Block::Paragraph(inlines),
+                paragraph_offset.unwrap_or(offset),
+            );
         }
-
-        self.push_block(b, BlockLoc::Leaf(offset));
+        self.push_block_before_top_frame(b, offset);
     }
 
+    /// Push `b` into the nearest block quote or list item below the top
+    /// frame, or into the document.
     fn push_block_before_top_frame(&mut self, b: Block, offset: u32) {
-        let end = self.stack.len().saturating_sub(1);
-        let target = (0..end)
-            .rev()
-            .find(|&i| matches!(self.stack[i], Frame::Blockquote { .. } | Frame::Item { .. }));
-
-        match target {
-            Some(i) => match &mut self.stack[i] {
-                Frame::Blockquote { blocks, locs, .. } => {
-                    blocks.push(b);
-                    if self.record_locs {
-                        locs.push(BlockLoc::Leaf(offset));
-                    }
-                }
-                Frame::Item {
-                    blocks,
-                    locs,
-                    loose_inlines,
-                    loose_offset,
-                    ..
-                } => {
-                    if !loose_inlines.is_empty() {
-                        blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                        if self.record_locs {
-                            locs.push(BlockLoc::Leaf(loose_offset.take().unwrap_or(offset)));
-                        }
-                    }
-                    blocks.push(b);
-                    if self.record_locs {
-                        locs.push(BlockLoc::Leaf(offset));
-                    }
-                }
-                _ => unreachable!(),
-            },
-            None => {
-                self.blocks.push(b);
-                if self.record_locs {
-                    self.locs.push(BlockLoc::Leaf(offset));
-                }
-                self.emitted_offsets.push_back(offset);
-            }
+        let below_top = &self.stack[..self.stack.len().saturating_sub(1)];
+        let container = below_top.iter().rposition(Frame::is_container);
+        self.push_block_at(container, b, BlockLoc::Leaf(offset), false);
+        if container.is_none() {
+            self.emitted_offsets.push_back(offset);
         }
     }
 }
@@ -1265,17 +1030,6 @@ pub(crate) fn strip_frontmatter(src: &str) -> &str {
     src
 }
 
-fn heading_level(l: HeadingLevel) -> u8 {
-    match l {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
-}
-
 /// Only whitespace text: what a row of badges leaves between its images.
 fn is_blank(inlines: &[Inline]) -> bool {
     inlines
@@ -1283,31 +1037,9 @@ fn is_blank(inlines: &[Inline]) -> bool {
         .all(|i| matches!(i, Inline::Text(t) if t.trim().is_empty()))
 }
 
-fn inline_to_string(v: &[Inline]) -> String {
-    let mut s = String::new();
-    for i in v {
-        stringify_inline(i, &mut s);
-    }
-    s
-}
-
-fn stringify_inline(i: &Inline, s: &mut String) {
-    match i {
-        Inline::Text(t) | Inline::Code(t) => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            for x in c {
-                stringify_inline(x, s);
-            }
-        }
-        Inline::Link { children, .. } => {
-            for x in children {
-                stringify_inline(x, s);
-            }
-        }
-    }
-}
-
-fn slugify(s: &str) -> String {
+/// A heading's anchor id: letters and digits lowercased, whitespace as `-`,
+/// everything else dropped.
+pub(crate) fn slugify(s: &str) -> String {
     s.chars()
         .filter_map(|c| {
             if c.is_alphanumeric() {
@@ -1327,49 +1059,61 @@ mod tests {
 
     /// Collect the rendered (text) content of every Strong span in the parse.
     fn strong_texts(src: &str) -> Vec<String> {
-        let (blocks, _) = parse(src);
-        let mut out = Vec::new();
-        for (_, b) in &blocks {
-            if let Block::Paragraph(inlines) | Block::Heading { inlines, .. } = b {
-                collect_strong(inlines, &mut out);
-            }
-        }
-        out
+        span_texts(src, true)
     }
 
     fn emph_texts(src: &str) -> Vec<String> {
-        let (blocks, _) = parse(src);
+        span_texts(src, false)
+    }
+
+    /// The text of every Strong span (Emph when `strong` is unset) in the
+    /// parse's paragraphs and headings.
+    fn span_texts(src: &str, strong: bool) -> Vec<String> {
         let mut out = Vec::new();
-        for (_, b) in &blocks {
+        for (_, b) in &parse(src).0 {
             if let Block::Paragraph(inlines) | Block::Heading { inlines, .. } = b {
-                collect_emph(inlines, &mut out);
+                collect_spans(inlines, strong, &mut out);
             }
         }
         out
     }
 
-    fn collect_strong(inlines: &[Inline], out: &mut Vec<String>) {
+    fn collect_spans(inlines: &[Inline], strong: bool, out: &mut Vec<String>) {
         for i in inlines {
             match i {
-                Inline::Strong(c) => out.push(inline_to_string(c)),
-                Inline::Emph(c) | Inline::Strike(c) | Inline::Link { children: c, .. } => {
-                    collect_strong(c, out)
-                }
+                Inline::Strong(c) if strong => out.push(inlines_text(c)),
+                Inline::Emph(c) if !strong => out.push(inlines_text(c)),
+                Inline::Emph(c)
+                | Inline::Strong(c)
+                | Inline::Strike(c)
+                | Inline::Link { children: c, .. } => collect_spans(c, strong, out),
                 _ => {}
             }
         }
     }
 
-    fn collect_emph(inlines: &[Inline], out: &mut Vec<String>) {
-        for i in inlines {
-            match i {
-                Inline::Emph(c) => out.push(inline_to_string(c)),
-                Inline::Strong(c) | Inline::Strike(c) | Inline::Link { children: c, .. } => {
-                    collect_emph(c, out)
-                }
-                _ => {}
-            }
-        }
+    /// The text of the first paragraph.
+    fn first_paragraph(src: &str) -> String {
+        let (blocks, _) = parse(src);
+        blocks
+            .iter()
+            .find_map(|(_, block)| match block {
+                Block::Paragraph(inlines) => Some(inlines_text(inlines)),
+                _ => None,
+            })
+            .expect("paragraph")
+    }
+
+    /// The destination of the first link in a paragraph.
+    fn first_link_url(src: &str) -> Option<String> {
+        let (blocks, _) = parse(src);
+        blocks.iter().find_map(|(_, block)| match block {
+            Block::Paragraph(inlines) => inlines.iter().find_map(|inline| match inline {
+                Inline::Link { url, .. } => Some(url.clone()),
+                _ => None,
+            }),
+            _ => None,
+        })
     }
 
     #[test]
@@ -1523,14 +1267,7 @@ mod tests {
     #[test]
     fn authored_zwsp_survives_cjk_emphasis_rewrite() {
         let src = "原文\u{200b}保留，並且**內容（X）**的格式正確";
-        let (blocks, _) = parse(src);
-        let rendered = blocks
-            .iter()
-            .find_map(|(_, block)| match block {
-                Block::Paragraph(inlines) => Some(inline_to_string(inlines)),
-                _ => None,
-            })
-            .expect("paragraph");
+        let rendered = first_paragraph(src);
 
         assert_eq!(rendered.matches(ZWSP).count(), 1);
         assert!(rendered.contains("原文\u{200b}保留"));
@@ -1543,14 +1280,7 @@ mod tests {
         let (_, _, marker) = preprocess_cjk_emphasis(src);
         assert_eq!(marker, Some('\u{E001}'));
 
-        let (blocks, _) = parse(src);
-        let rendered = blocks
-            .iter()
-            .find_map(|(_, block)| match block {
-                Block::Paragraph(inlines) => Some(inline_to_string(inlines)),
-                _ => None,
-            })
-            .expect("paragraph");
+        let rendered = first_paragraph(src);
         assert!(rendered.contains('\u{E000}'));
         assert_eq!(strong_texts(src), vec!["內容（X）".to_string()]);
     }
@@ -1561,14 +1291,7 @@ mod tests {
         let (_, _, marker) = preprocess_cjk_emphasis(src);
         assert_eq!(marker, Some('\u{E001}'));
 
-        let (blocks, _) = parse(src);
-        let rendered = blocks
-            .iter()
-            .find_map(|(_, block)| match block {
-                Block::Paragraph(inlines) => Some(inline_to_string(inlines)),
-                _ => None,
-            })
-            .expect("paragraph");
+        let rendered = first_paragraph(src);
         assert!(rendered.contains('\u{E000}'));
         assert_eq!(strong_texts(src), vec!["內容（X）".to_string()]);
     }
@@ -1576,16 +1299,10 @@ mod tests {
     #[test]
     fn decoded_pua_entity_survives_in_link_destination() {
         let src = "[連結](https://example.com/a&#X0E000;b/路徑（X）**的)";
-        let (blocks, _) = parse(src);
-        let url = blocks.iter().find_map(|(_, block)| match block {
-            Block::Paragraph(inlines) => inlines.iter().find_map(|inline| match inline {
-                Inline::Link { url, .. } => Some(url.as_str()),
-                _ => None,
-            }),
-            _ => None,
-        });
-
-        assert_eq!(url, Some("https://example.com/a\u{E000}b/路徑（X）**的"));
+        assert_eq!(
+            first_link_url(src).as_deref(),
+            Some("https://example.com/a\u{E000}b/路徑（X）**的")
+        );
     }
 
     #[test]
@@ -1616,16 +1333,7 @@ mod tests {
     fn synthetic_marker_is_removed_from_link_destination() {
         let expected = "https://example.com/路徑（X）**的";
         let src = format!("[連結]({expected})");
-        let (blocks, _) = parse(&src);
-        let url = blocks.iter().find_map(|(_, block)| match block {
-            Block::Paragraph(inlines) => inlines.iter().find_map(|inline| match inline {
-                Inline::Link { url, .. } => Some(url.as_str()),
-                _ => None,
-            }),
-            _ => None,
-        });
-
-        assert_eq!(url, Some(expected));
+        assert_eq!(first_link_url(&src).as_deref(), Some(expected));
     }
 
     /// Every image in `blocks`, nested ones included, as (url, alt, link).
@@ -1747,7 +1455,7 @@ mod tests {
             blocks.iter().any(|b| matches!(
                 b,
                 Block::Heading { id, inlines, .. }
-                    if id == "logo" && inline_to_string(inlines) == "logo"
+                    if id == "logo" && inlines_text(inlines) == "logo"
             )),
             "{blocks:?}"
         );
@@ -1885,16 +1593,14 @@ mod tests {
         assert!(!any_synthetic_marker_in_ast(src));
         // The content hash must match the same math written without any CJK-punct
         // trigger — i.e. the hash is computed over clean source.
-        let polluted = parse(src);
-        let clean = parse("$$ x *y* $$");
-        let polluted_hash = polluted.0.iter().find_map(|(_, b)| match b {
-            Block::Diagram { hash, .. } => Some(*hash),
-            _ => None,
-        });
-        let clean_hash = clean.0.iter().find_map(|(_, b)| match b {
-            Block::Diagram { hash, .. } => Some(*hash),
-            _ => None,
-        });
+        let diagram_hash = |src: &str| {
+            parse(src).0.iter().find_map(|(_, b)| match b {
+                Block::Diagram { hash, .. } => Some(*hash),
+                _ => None,
+            })
+        };
+        let polluted_hash = diagram_hash(src);
+        let clean_hash = diagram_hash("$$ x *y* $$");
         assert!(polluted_hash.is_some() && clean_hash.is_some());
         // (Different content → different hash; the point is the polluted hash is
         // over clean "（X）*的*", without the marker. Recompute the expected.)
@@ -1977,7 +1683,7 @@ mod tests {
         let mut out = String::new();
         for (_, b) in &blocks {
             if let Block::Paragraph(inlines) = b {
-                out.push_str(&inline_to_string(inlines));
+                out.push_str(&inlines_text(inlines));
             }
         }
         out
