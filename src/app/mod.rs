@@ -117,6 +117,19 @@ fn mindmap_panel_width_for_drag(
     (origin + anchor - cursor_x).clamp(MIND_PANEL_MIN, max)
 }
 
+/// A load result whose path is not `expected` becomes an error that starts
+/// with `unexpected` and names the path that arrived.
+fn expect_path<T>(
+    result: Result<(PathBuf, T), String>,
+    expected: &Path,
+    unexpected: &str,
+) -> Result<(PathBuf, T), String> {
+    match result {
+        Ok((path, _)) if path != expected => Err(format!("{unexpected}: {}", path.display())),
+        other => other,
+    }
+}
+
 fn editor_font() -> iced::Font {
     iced::Font {
         family: iced::font::Family::Name("JetBrains Mono"),
@@ -1094,6 +1107,35 @@ impl App {
         self.refresh_diagram_theme_id();
     }
 
+    /// Load the bundled and the user's themes again, sorted by name. Themes
+    /// that fail to load are named on the error card.
+    fn reload_custom_themes(&mut self) {
+        let mut errs = Vec::new();
+        let mut combined = crate::theme_load::bundled().clone();
+        combined.extend(crate::theme_load::discover(&mut errs));
+        combined.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.custom_themes = combined;
+        if !errs.is_empty() {
+            self.error = Some(format!("theme load: {}", errs.join("; ")));
+        }
+    }
+
+    /// Apply the active custom theme's palette and typography again, after
+    /// its file may have changed. False while a preset is active, or when
+    /// the theme is gone.
+    fn reapply_custom_theme(&mut self) -> bool {
+        let theme::ThemeId::Custom(slug) = &self.theme_id else {
+            return false;
+        };
+        let Some(t) = self.custom_themes.iter().find(|t| &t.slug == slug) else {
+            return false;
+        };
+        let (palette, typography) = (t.palette, t.typography);
+        self.apply_palette(palette);
+        self.set_typography_base(typography);
+        true
+    }
+
     fn invalidate_pending_watcher_reload(&mut self) {
         self.watcher_generation = self.watcher_generation.wrapping_add(1);
         self.pending_watcher_reload = None;
@@ -1458,6 +1500,14 @@ impl App {
         }
         let _ = self.checkpoint_active_quick_slot();
         self.persist_quick_slots_now();
+        self.install_workspace_snapshot(snapshot);
+        self.workspace = Some(path);
+        self.seed_global_quick_slots_from_workspace();
+    }
+
+    /// Show `snapshot`, indexed under the current hidden-files filter, as
+    /// the workspace's files and tree, and start a new workspace epoch.
+    fn install_workspace_snapshot(&mut self, snapshot: tree::WorkspaceSnapshot) {
         self.workspace_files = snapshot.files;
         self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -1465,14 +1515,15 @@ impl App {
         self.keep_new_folders_in_tree();
         self.workspace_snapshot_show_hidden = self.show_hidden;
         self.workspace_truncated = snapshot.listing_truncated;
-        self.begin_workspace_epoch();
-        self.workspace = Some(path);
-        self.seed_global_quick_slots_from_workspace();
-    }
-
-    fn begin_workspace_epoch(&mut self) {
         self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
         self.sidebar_folder_scans.clear();
+    }
+
+    /// Rows the file tree shows now.
+    fn tree_row_count(&self) -> usize {
+        self.workspace_tree.as_ref().map_or(0, |tree| {
+            tree::flatten_with_files(tree, &self.workspace_sidebar_files, &self.expanded).len()
+        })
     }
 
     /// Give each expanded folder the workspace-wide budget stopped at its own
@@ -1538,14 +1589,9 @@ impl App {
             self.workspace_files.dedup();
             self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         }
-        let row_count = self
-            .workspace_tree
-            .as_ref()
-            .map(|tree| {
-                tree::flatten_with_files(tree, &self.workspace_sidebar_files, &self.expanded).len()
-            })
-            .unwrap_or(0);
-        self.tree_cursor = self.tree_cursor.min(row_count.saturating_sub(1));
+        self.tree_cursor = self
+            .tree_cursor
+            .min(self.tree_row_count().saturating_sub(1));
         // Descendants were replaced by fresh nodes; expanded ones that are
         // still incomplete get their own scan.
         self.sidebar_folder_scans
@@ -1605,14 +1651,9 @@ impl App {
             .collect();
         self.expanded = retained;
         self.expanded.insert(root);
-        let row_count = self
-            .workspace_tree
-            .as_ref()
-            .map(|tree| {
-                tree::flatten_with_files(tree, &self.workspace_sidebar_files, &self.expanded).len()
-            })
-            .unwrap_or(0);
-        self.tree_cursor = self.tree_cursor.min(row_count.saturating_sub(1));
+        self.tree_cursor = self
+            .tree_cursor
+            .min(self.tree_row_count().saturating_sub(1));
         self.reveal_current_file();
         self.error = None;
         // A rename field lives in its row: a rescan that drops the row (the
@@ -1659,20 +1700,16 @@ impl App {
         }
 
         self.pending_refresh_workspace = None;
-        let workspace_error = match result {
-            Ok((path, snapshot)) if path == request.path => {
+        let result =
+            result.map_err(|error| format!("Couldn't refresh {}: {error}", request.path.display()));
+        let workspace_error = match expect_path(result, &request.path, "Loaded unexpected folder") {
+            Ok((path, snapshot)) => {
                 self.apply_refreshed_workspace_snapshot(path, snapshot);
                 None
             }
-            Ok((path, _)) => {
-                let error = format!("Loaded unexpected folder: {}", path.display());
+            Err(error) => {
                 self.error = Some(error.clone());
                 Some(error)
-            }
-            Err(error) => {
-                let message = format!("Couldn't refresh {}: {error}", request.path.display());
-                self.error = Some(message.clone());
-                Some(message)
             }
         };
         if let Some(refresh) = self.pending_refresh.as_mut() {
@@ -2182,31 +2219,34 @@ impl App {
         )
     }
 
-    fn scroll_overlay_to_cursor(&self) -> Task<Message> {
-        let len = match self.overlay {
-            Overlay::FileFinder => self.filtered_files().len(),
+    /// Rows the open overlay's list can select. The file finder renders at
+    /// most `FILE_FINDER_ROW_CAP` rows; only those are reachable.
+    fn overlay_row_count(&self) -> usize {
+        match self.overlay {
+            Overlay::FileFinder => self.filtered_files().len().min(FILE_FINDER_ROW_CAP),
             Overlay::Command => self.filtered_commands().len(),
             Overlay::ThemePicker => self.filtered_themes().len(),
-            Overlay::FolderPicker => self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0),
+            Overlay::FolderPicker => self.picker.as_ref().map_or(0, |p| p.entries.len()),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
-        };
-        self.scroll_overlay_to_cursor_with_len(len)
+        }
     }
 
-    /// `scroll_overlay_to_cursor` for callers that already computed the
-    /// filtered list length this update (`OverlayMove` does, every arrow key).
-    fn scroll_overlay_to_cursor_with_len(&self, len: usize) -> Task<Message> {
-        let (total, row_h) = match self.overlay {
-            // FileFinder renders at most FILE_FINDER_ROW_CAP rows; scroll
-            // math matches.
-            Overlay::FileFinder => (len.min(FILE_FINDER_ROW_CAP), 32.0),
-            Overlay::Command | Overlay::ThemePicker => (len, 32.0),
-            Overlay::FolderPicker => (len, 33.0),
-            Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => (0, 32.0),
-        };
+    fn scroll_overlay_to_cursor(&self) -> Task<Message> {
+        self.scroll_overlay_to_cursor_with_len(self.overlay_row_count())
+    }
+
+    /// `scroll_overlay_to_cursor` for callers that already computed
+    /// [`Self::overlay_row_count`] this update (`OverlayMove` does, every
+    /// arrow key).
+    fn scroll_overlay_to_cursor_with_len(&self, total: usize) -> Task<Message> {
         if total == 0 {
             return Task::none();
         }
+        let row_h = if self.overlay == Overlay::FolderPicker {
+            33.0
+        } else {
+            32.0
+        };
         edge_scroll(
             Self::overlay_scroll_id(),
             self.overlay_viewport.as_ref(),
@@ -2225,14 +2265,7 @@ impl App {
         // ⌘Q with unsaved edits asks first, as the red close button does.
         crate::macos_quit::install();
         let mut app = Self::default();
-        let mut errs = Vec::new();
-        let mut combined = crate::theme_load::bundled().clone();
-        combined.extend(crate::theme_load::discover(&mut errs));
-        combined.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        app.custom_themes = combined;
-        if !errs.is_empty() && app.error.is_none() {
-            app.error = Some(format!("theme load: {}", errs.join("; ")));
-        }
+        app.reload_custom_themes();
         app.restore_saved_theme();
         let task = match initial {
             Some(p) => {

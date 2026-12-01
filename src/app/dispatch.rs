@@ -1,6 +1,62 @@
 //! The App::update message dispatcher.
 
 use super::*;
+use iced::widget::scrollable::AbsoluteOffset;
+
+/// Scroll the scrollable `id` to the absolute vertical offset `y`.
+fn scroll_to_y(id: iced::widget::Id, y: f32) -> Task<Message> {
+    iced::widget::operation::scroll_to(id, AbsoluteOffset { x: 0.0, y })
+}
+
+/// Scroll the scrollable `id` by `dy` pixels.
+fn scroll_by_y(id: iced::widget::Id, dy: f32) -> Task<Message> {
+    iced::widget::operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: dy })
+}
+
+/// The cache entry for fetched image bytes: an SVG keeps its bytes for a
+/// later raster, anything else decodes as a raster image.
+fn fetched_image_state(url: &str, bytes: Vec<u8>) -> ImageState {
+    if is_svg_bytes(&bytes) || url.to_ascii_lowercase().ends_with(".svg") {
+        let arc = std::sync::Arc::new(bytes);
+        let svg = iced::widget::svg::Handle::from_memory(arc.as_ref().clone());
+        ImageState::LoadedSvg {
+            svg,
+            bytes: arc,
+            raster: None,
+        }
+    } else {
+        ImageState::Loaded(iced::widget::image::Handle::from_bytes(bytes))
+    }
+}
+
+/// The cache entry for a finished diagram render.
+fn rendered_diagram_state(
+    result: Result<crate::diagram::RenderOutput, String>,
+) -> crate::diagram::DiagramState {
+    match result {
+        Ok(crate::diagram::RenderOutput { svg, rgba, w, h }) => {
+            crate::diagram::DiagramState::Ready {
+                inline: iced::widget::image::Handle::from_rgba(w, h, rgba),
+                source_bytes: std::sync::Arc::new(svg),
+                device_w: w,
+            }
+        }
+        Err(msg) => crate::diagram::DiagramState::Err(msg),
+    }
+}
+
+/// The toast that counts the custom themes after a reload.
+fn custom_theme_count(n: usize) -> String {
+    format!("{n} custom theme{}", if n == 1 { "" } else { "s" })
+}
+
+/// A link split at its `#fragment` (a heading anchor), if it has one.
+fn split_fragment(url: &str) -> (&str, Option<&str>) {
+    match url.split_once('#') {
+        Some((target, fragment)) => (target, Some(fragment)),
+        None => (url, None),
+    }
+}
 
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -110,6 +166,248 @@ impl App {
         self.image_zoom_raster = None;
     }
 
+    /// Go to the next match, or the previous one, wrapping at the ends.
+    fn step_match(&mut self, forward: bool) -> Task<Message> {
+        self.flush_pending_search();
+        let len = self.matches.len();
+        if len > 0 {
+            self.match_idx = (self.match_idx + if forward { 1 } else { len - 1 }) % len;
+        }
+        self.scroll_to_current_match()
+    }
+
+    /// Rebuild the reader window at body offset `y` and scroll there.
+    fn jump_body_to(&mut self, y: f32) -> Task<Message> {
+        let vh = self.body_viewport_h();
+        self.virt_window
+            .rebuild(&self.ast, &self.folded, &self.height_cache, y, vh);
+        scroll_to_y(Self::scroll_id(), y)
+    }
+
+    /// The file tree row under the cursor: its path, and whether it is a
+    /// folder. Every key that acts on that row shows the cursor.
+    fn tree_cursor_row(&mut self) -> Option<(PathBuf, bool)> {
+        self.tree_cursor_shown = true;
+        let root = self.workspace_tree.as_ref()?;
+        let rows = tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded);
+        let row = rows.get(self.tree_cursor)?;
+        Some((row.node.path().to_path_buf(), row.node.is_dir()))
+    }
+
+    /// Fold an open file tree folder, or open a folded one.
+    fn toggle_tree_folder(&mut self, folder: PathBuf) {
+        if !self.expanded.remove(&folder) {
+            self.expanded.insert(folder);
+        }
+    }
+
+    /// Reveal `path` in Finder and say whether it worked.
+    fn reveal_with_toast(&mut self, path: &Path) -> Task<Message> {
+        match Self::reveal_file_in_finder(path) {
+            Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+            Err(error) => self.show_error_toast(error),
+        }
+    }
+
+    /// Put `text` on the clipboard and show `toast`.
+    fn copy_with_toast(&mut self, text: String, toast: &str) -> Task<Message> {
+        let toast = self.show_toast(toast.into());
+        Task::batch([iced::clipboard::write::<Message>(text), toast])
+    }
+
+    /// The toast after a setting was switched on or off.
+    fn show_toggle_toast(&mut self, on: bool, when_on: &str, when_off: &str) -> Task<Message> {
+        self.show_toast(if on { when_on } else { when_off }.to_string())
+    }
+
+    /// The file changed on disk while the document has unsaved edits.
+    fn show_external_change_ignored(&mut self) -> Task<Message> {
+        self.show_toast("External change ignored (unsaved edits)".into())
+    }
+
+    /// A file open that arrived while the document has unsaved edits: drop
+    /// what was queued for it and say why it did not open.
+    fn refuse_open_for_unsaved_edits(&mut self) -> Task<Message> {
+        self.pending_nav = None;
+        self.invalidate_pending_quick_slot_restore();
+        self.show_unsaved_edits_toast(self.unsaved_edits_open_message())
+    }
+
+    /// The primary modifier went down or up: the rail hides until its
+    /// reveal delay runs out again, and a reveal timer already running is
+    /// superseded.
+    fn set_quick_slots_modifier(&mut self, held: bool) {
+        self.quick_slots_modifier_held = held;
+        self.quick_slots_rail_revealed = false;
+        self.quick_slots_modifier_generation = self.quick_slots_modifier_generation.wrapping_add(1);
+    }
+
+    /// Open a file chosen from a list. Full Mindmap keeps its own guarded
+    /// open while that mode is on.
+    fn open_file_from_list(&mut self, path: PathBuf) -> Task<Message> {
+        if self.full_mindmap.is_some() {
+            self.begin_full_mindmap_open(path)
+        } else {
+            self.load_file_unless_dirty(path)
+        }
+    }
+
+    /// Close the folder picker and open `folder` as the workspace.
+    fn close_picker_and_open(&mut self, folder: PathBuf) -> Task<Message> {
+        self.overlay = Overlay::None;
+        self.picker = None;
+        Task::done(Message::OpenWorkspace(folder))
+    }
+
+    /// The legacy document fetch message has no request identity. If a Full
+    /// Mindmap preview owns this URL's pending load, terminal failure, or
+    /// retained result, the preview lane remains authoritative; otherwise an
+    /// old document fetch can overwrite a newer preview operation in the
+    /// shared cache.
+    fn full_mindmap_preview_owns_image(&self, url: &str) -> bool {
+        self.full_mindmap.as_ref().is_some_and(|full| {
+            full.preview_loading_images.contains_key(url)
+                || full.preview_failed_images.contains(url)
+                || (full.preview_asset_images.contains(url)
+                    && self.image_cache.get(url).is_some_and(|state| {
+                        matches!(state, ImageState::Loaded(_) | ImageState::LoadedSvg { .. })
+                    }))
+        })
+    }
+
+    /// The preview read or parse for `request` failed: show `error` in the
+    /// panel if that request is still the pending one.
+    fn fail_full_mindmap_preview(&mut self, request: PendingFullMindmapPreview, error: String) {
+        if let Some(full) = self.full_mindmap.as_mut() {
+            if full.pending_preview.as_ref() == Some(&request) {
+                full.pending_preview = None;
+                full.preview = FullMindmapPreview::Error {
+                    path: request.path,
+                    error,
+                };
+            }
+        }
+        if self.quick_slot_preview_restore_guard.is_some() {
+            self.invalidate_pending_quick_slot_restore();
+        }
+    }
+
+    /// The file open for `request` failed: show `error` on the navigator if
+    /// that request is still the pending one.
+    fn fail_full_mindmap_open(&mut self, request: &PendingFullMindmapOpen, error: Option<String>) {
+        if let Some(full) = self.full_mindmap.as_mut() {
+            if full.pending_open.as_ref() == Some(request) {
+                full.pending_open = None;
+                if error.is_some() {
+                    full.load_error = error;
+                }
+            }
+        }
+    }
+
+    /// Undo, or `redo`, one Zen editor edit: the editor takes the text on
+    /// top of that stack and gives its own to the other stack.
+    fn editor_history_step(&mut self, redo: bool) {
+        let (from, to) = if redo {
+            (&mut self.edit_redo, &mut self.edit_history)
+        } else {
+            (&mut self.edit_history, &mut self.edit_redo)
+        };
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(target) = from.pop() else {
+            return;
+        };
+        let current = ed.text();
+        restore_editor_text(ed, &current, &target);
+        to.push(current);
+        self.editor_text = None;
+        self.dirty = target != self.saved_source;
+        self.bump_file_refresh_generation();
+    }
+
+    /// Jump to the heading `#fragment` names in the open document, if it
+    /// has one. A jump in the document is a stop, as in a browser.
+    fn jump_to_fragment(&mut self, fragment: Option<&str>) -> Option<Task<Message>> {
+        let is_tex = is_tex_path(self.file.as_deref());
+        let line = line_for_fragment(&self.source, fragment?, is_tex)?;
+        self.record_history();
+        Some(Task::done(goto_line_message(line)))
+    }
+
+    /// A link's file does not exist: name it, or the link as written when
+    /// the path has no file name.
+    fn show_link_target_missing(&mut self, path: &Path, target: &str) -> Task<Message> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.to_string());
+        self.show_toast(format!("File not found: {name}"))
+    }
+
+    /// The kind of Full Mindmap node `id`, if the graph has it.
+    fn full_mindmap_node_kind(&self, id: &WorkspaceNodeId) -> Option<WorkspaceNodeKind> {
+        let graph = self.full_mindmap_graph()?;
+        graph.node(id).map(|node| node.kind.clone())
+    }
+
+    /// Leave Full Mindmap, optionally for the Files sidebar. As entering it
+    /// does, this supersedes a slot activation that has not completed yet.
+    fn leave_full_mindmap(&mut self, return_to_files: bool) -> Task<Message> {
+        let checkpoint = self.checkpoint_active_quick_slot();
+        self.invalidate_pending_quick_slot_restore();
+        Task::batch([checkpoint, self.exit_full_mindmap(return_to_files)])
+    }
+
+    /// Index `path` for Full Mindmap, leaving the mode afterwards when an
+    /// IPC file open waits for that.
+    fn load_full_mindmap_workspace(
+        &mut self,
+        path: PathBuf,
+        select_root: bool,
+        preserve_navigation: bool,
+    ) -> Task<Message> {
+        let exit_after_refresh = self.pending_ipc_file_open.is_some();
+        self.begin_full_mindmap_workspace_load(
+            path,
+            select_root,
+            None,
+            preserve_navigation,
+            false,
+            exit_after_refresh,
+        )
+    }
+
+    /// After the palette or typography changed: refresh what depends on the
+    /// theme and show `toast`.
+    fn theme_changed(&mut self, toast: String) -> Task<Message> {
+        let changed = self.refresh_diagram_theme_id();
+        let preview_geometry = self.refresh_full_mindmap_preview_heights();
+        let toast = self.show_toast(toast);
+        self.theme_tasks(changed, toast, preview_geometry)
+    }
+
+    /// The tasks of a theme change; diagrams render again only when the
+    /// palette `changed`.
+    fn theme_tasks(
+        &mut self,
+        changed: bool,
+        toast: Task<Message>,
+        preview_geometry: Task<Message>,
+    ) -> Task<Message> {
+        if !changed {
+            return Task::batch([toast, preview_geometry]);
+        }
+        let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
+        Task::batch([
+            toast,
+            preview_geometry,
+            self.prime_diagram_cache(),
+            preview_assets,
+        ])
+    }
+
     fn dispatch_message(&mut self, msg: Message) -> Task<Message> {
         // A clean Zen editor can keep focus under the replace confirmation
         // or a context menu; its Enter must not type into the buffer. The
@@ -169,19 +467,11 @@ impl App {
                 self.error_path = None;
                 Task::none()
             }
-            Message::RevealPath(path) => match Self::reveal_file_in_finder(&reveal_target(&path)) {
-                Ok(()) => self.show_toast("Revealed in Finder".to_string()),
-                Err(error) => self.show_error_toast(error),
+            Message::RevealPath(path) => self.reveal_with_toast(&reveal_target(&path)),
+            Message::RevealFileInFinder => match self.focused_file_path() {
+                Some(path) => self.reveal_with_toast(&path),
+                None => self.show_toast("No file open".into()),
             },
-            Message::RevealFileInFinder => {
-                let Some(path) = self.focused_file_path() else {
-                    return self.show_toast("No file open".into());
-                };
-                match Self::reveal_file_in_finder(&path) {
-                    Ok(()) => self.show_toast("Revealed in Finder".to_string()),
-                    Err(error) => self.show_error_toast(error),
-                }
-            }
             Message::CopyFilePath => {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
@@ -191,18 +481,12 @@ impl App {
                 };
                 self.pending_clipboard_copy = Some(expected.clone());
                 let toast = self.show_toast("Copying file path…".into());
-                let verify_expected = expected.clone();
+                let write = iced::clipboard::write::<Message>(expected.clone());
                 let verify = Task::perform(
-                    async {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    },
-                    move |_| Message::CheckClipboardCopy(verify_expected),
+                    async { tokio::time::sleep(std::time::Duration::from_millis(50)).await },
+                    move |_| Message::CheckClipboardCopy(expected),
                 );
-                Task::batch([
-                    iced::clipboard::write::<Message>(expected.clone()),
-                    verify,
-                    toast,
-                ])
+                Task::batch([write, verify, toast])
             }
             Message::CheckClipboardCopy(expected) => {
                 if self.pending_clipboard_copy.as_deref() != Some(expected.as_str()) {
@@ -236,11 +520,7 @@ impl App {
                     }
                     return self.update(Message::OpenWorkspace(p));
                 }
-                if self.full_mindmap.is_some() {
-                    self.begin_full_mindmap_open(p)
-                } else {
-                    self.load_file_unless_dirty(p)
-                }
+                self.open_file_from_list(p)
             }
             Message::OpenWorkspace(p) => self.open_workspace(p, true),
             Message::OpenFolderPicker => {
@@ -248,11 +528,11 @@ impl App {
                 Task::none()
             }
             Message::OpenFileFinder => {
-                if self.workspace.is_some() {
-                    self.open_overlay(Overlay::FileFinder);
+                self.open_overlay(if self.workspace.is_some() {
+                    Overlay::FileFinder
                 } else {
-                    self.open_overlay(Overlay::FolderPicker);
-                }
+                    Overlay::FolderPicker
+                });
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
             Message::OpenCommandPalette => {
@@ -336,10 +616,7 @@ impl App {
                     // New result set: drop the stale viewport so virtualization
                     // renders from the top, and scroll the list back to 0.
                     self.vault_viewport = None;
-                    return iced::widget::operation::scroll_to(
-                        Self::vault_scroll_id(),
-                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                    );
+                    return scroll_to_y(Self::vault_scroll_id(), 0.0);
                 }
                 Task::none()
             }
@@ -385,13 +662,11 @@ impl App {
                 self.list_pointer.settle();
                 Task::none()
             }
-            Message::VaultOpenSelected => {
-                // Resolve the cursor to a hit index and share VaultOpenHit's path.
-                match self.vault_visible_matches().get(self.vault_cursor).copied() {
-                    Some(hi) => Task::done(Message::VaultOpenHit(hi)),
-                    None => Task::none(),
-                }
-            }
+            // Resolve the cursor to a hit index and share VaultOpenHit's path.
+            Message::VaultOpenSelected => self
+                .vault_visible_matches()
+                .get(self.vault_cursor)
+                .map_or_else(Task::none, |&hi| Task::done(Message::VaultOpenHit(hi))),
             Message::VaultOpenHit(idx) => match self.vault_results.get(idx) {
                 Some(hit) => {
                     let (path, line) = (hit.path.clone(), hit.line);
@@ -425,10 +700,7 @@ impl App {
             }
             Message::SettingsActivate => self.settings_activate(),
             Message::SettingsStep(dir) => self.settings_step(dir),
-            Message::SettingsScrollTo(y) => iced::widget::operation::scroll_to(
-                Self::settings_scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
-            ),
+            Message::SettingsScrollTo(y) => scroll_to_y(Self::settings_scroll_id(), y),
             Message::SetGlass(glass) => self.set_glass(glass),
             Message::SetGlassOpacity(opacity) => self.set_glass_opacity(opacity),
             Message::RestartApp => self.restart_app(),
@@ -437,10 +709,7 @@ impl App {
                 self.vault_open = false;
                 Task::none()
             }
-            Message::VaultScrollTo(y) => iced::widget::operation::scroll_to(
-                Self::vault_scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
-            ),
+            Message::VaultScrollTo(y) => scroll_to_y(Self::vault_scroll_id(), y),
             Message::ToggleShortcuts => {
                 if self.overlay == Overlay::Shortcuts {
                     self.overlay = Overlay::None;
@@ -470,33 +739,24 @@ impl App {
                 iced::widget::operation::focus(Self::vault_input_id())
             }
             Message::QuickSlotsModifier(held) => {
-                if held {
-                    if self.quick_slots_modifier_held {
-                        return Task::none();
-                    }
-
-                    self.quick_slots_modifier_held = true;
-                    self.quick_slots_rail_revealed = false;
-                    self.quick_slots_modifier_generation =
-                        self.quick_slots_modifier_generation.wrapping_add(1);
-                    let generation = self.quick_slots_modifier_generation;
-                    Task::perform(
-                        async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(
-                                QUICK_SLOTS_RAIL_REVEAL_DELAY_MS,
-                            ))
-                            .await;
-                            generation
-                        },
-                        Message::QuickSlotsModifierReveal,
-                    )
-                } else {
-                    self.quick_slots_modifier_held = false;
-                    self.quick_slots_rail_revealed = false;
-                    self.quick_slots_modifier_generation =
-                        self.quick_slots_modifier_generation.wrapping_add(1);
-                    Task::none()
+                if held && self.quick_slots_modifier_held {
+                    return Task::none();
                 }
+                self.set_quick_slots_modifier(held);
+                if !held {
+                    return Task::none();
+                }
+                let generation = self.quick_slots_modifier_generation;
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            QUICK_SLOTS_RAIL_REVEAL_DELAY_MS,
+                        ))
+                        .await;
+                        generation
+                    },
+                    Message::QuickSlotsModifierReveal,
+                )
             }
             Message::QuickSlotsModifierReveal(generation) => {
                 if self.quick_slots_modifier_held
@@ -551,13 +811,9 @@ impl App {
                 } else {
                     0
                 }) as isize;
-                let steps: Vec<usize> = if active.is_some() {
-                    (1..=crate::quick_slots::SLOT_COUNT).collect()
-                } else {
-                    (0..crate::quick_slots::SLOT_COUNT).collect()
-                };
-                let next = steps
-                    .into_iter()
+                // From the active slot, start one step on; with none, at `start`.
+                let first = usize::from(active.is_some());
+                let next = (first..first + crate::quick_slots::SLOT_COUNT)
                     .map(|step| {
                         (start + isize::from(delta) * step as isize)
                             .rem_euclid(crate::quick_slots::SLOT_COUNT as isize)
@@ -683,19 +939,7 @@ impl App {
                 }
                 match result {
                     Ok(bytes) => {
-                        let state = if is_svg_bytes(&bytes)
-                            || url.to_ascii_lowercase().ends_with(".svg")
-                        {
-                            let arc = std::sync::Arc::new(bytes);
-                            let svg = iced::widget::svg::Handle::from_memory(arc.as_ref().clone());
-                            ImageState::LoadedSvg {
-                                svg,
-                                bytes: arc,
-                                raster: None,
-                            }
-                        } else {
-                            ImageState::Loaded(iced::widget::image::Handle::from_bytes(bytes))
-                        };
+                        let state = fetched_image_state(&url, bytes);
                         self.image_cache.insert(url, state);
                         self.trim_image_cache();
                         let assets = self.prime_full_mindmap_preview_assets();
@@ -706,10 +950,8 @@ impl App {
                         ])
                     }
                     Err(_) => {
-                        if owns_loading {
-                            if let Some(full) = self.full_mindmap.as_mut() {
-                                full.preview_failed_images.insert(url.clone());
-                            }
+                        if let Some(full) = self.full_mindmap.as_mut() {
+                            full.preview_failed_images.insert(url.clone());
                         }
                         self.image_cache.insert(url, ImageState::Failed);
                         self.prime_full_mindmap_preview_assets()
@@ -734,41 +976,11 @@ impl App {
                     Task::none()
                 }
             }
+            Message::ImageFetched(url, _) if self.full_mindmap_preview_owns_image(&url) => {
+                Task::none()
+            }
             Message::ImageFetched(url, Ok(bytes)) => {
-                // The legacy document fetch message has no request identity.
-                // If a Full Mindmap preview owns this URL's pending load,
-                // terminal failure, or retained result, let the preview lane
-                // remain authoritative; otherwise an old document fetch can
-                // overwrite a newer preview operation in the shared cache.
-                let preview_pending = self
-                    .full_mindmap
-                    .as_ref()
-                    .is_some_and(|full| full.preview_loading_images.contains_key(&url));
-                let preview_failed = self
-                    .full_mindmap
-                    .as_ref()
-                    .is_some_and(|full| full.preview_failed_images.contains(&url));
-                let preview_has_result = self.full_mindmap.as_ref().is_some_and(|full| {
-                    full.preview_asset_images.contains(&url)
-                        && self.image_cache.get(&url).is_some_and(|state| {
-                            matches!(state, ImageState::Loaded(_) | ImageState::LoadedSvg { .. })
-                        })
-                });
-                if preview_pending || preview_failed || preview_has_result {
-                    return Task::none();
-                }
-                let state = if is_svg_bytes(&bytes) || url.to_ascii_lowercase().ends_with(".svg") {
-                    let arc = std::sync::Arc::new(bytes);
-                    let svg = iced::widget::svg::Handle::from_memory(arc.as_ref().clone());
-                    ImageState::LoadedSvg {
-                        svg,
-                        bytes: arc,
-                        raster: None,
-                    }
-                } else {
-                    let handle = iced::widget::image::Handle::from_bytes(bytes);
-                    ImageState::Loaded(handle)
-                };
+                let state = fetched_image_state(&url, bytes);
                 self.image_cache.insert(url, state);
                 self.trim_image_cache();
                 // Loaded image replaces a one-line placeholder — re-measure.
@@ -793,38 +1005,18 @@ impl App {
                 Task::none()
             }
             Message::ImageFetched(url, Err(_)) => {
-                let preview_pending = self
-                    .full_mindmap
-                    .as_ref()
-                    .is_some_and(|full| full.preview_loading_images.contains_key(&url));
-                let preview_failed = self
-                    .full_mindmap
-                    .as_ref()
-                    .is_some_and(|full| full.preview_failed_images.contains(&url));
-                let preview_has_result = self.full_mindmap.as_ref().is_some_and(|full| {
-                    full.preview_asset_images.contains(&url)
-                        && self.image_cache.get(&url).is_some_and(|state| {
-                            matches!(state, ImageState::Loaded(_) | ImageState::LoadedSvg { .. })
-                        })
-                });
-                if preview_pending || preview_failed || preview_has_result {
-                    return Task::none();
-                }
                 self.image_cache.insert(url, ImageState::Failed);
                 Task::none()
             }
             Message::HintSelection => {
-                return self.show_toast("Drag over text to select it, then press ⌘C".into());
+                self.show_toast("Drag over text to select it, then press ⌘C".into())
             }
             Message::SelectAllDocument => {
                 self.reader_select_all = self.reader_shows_document() && !self.ast.is_empty();
                 Task::none()
             }
             Message::CopyDocument => match self.select_all_text() {
-                Some(text) => Task::batch([
-                    iced::clipboard::write::<Message>(text),
-                    self.show_toast("Copied the whole document".into()),
-                ]),
+                Some(text) => self.copy_with_toast(text, "Copied the whole document"),
                 None => Task::none(),
             },
             Message::ClearSelectAll => {
@@ -839,7 +1031,7 @@ impl App {
             Message::WelcomeNeedsFile => self.show_toast("Open a file first".into()),
             Message::FoldChordStart => {
                 self.fold_chord_pending = true;
-                return self.show_toast("Fold: press 0-6 …".into());
+                self.show_toast("Fold: press 0-6 …".into())
             }
             Message::FoldChordCancel => {
                 self.fold_chord_pending = false;
@@ -929,14 +1121,7 @@ impl App {
                 self.rebuild_typography();
                 self.prefs.font_scale = self.font_scale;
                 self.save_prefs();
-                self.height_cache.clear();
-                self.rebuild_virt_here();
-                let preview_measure = self.refresh_full_mindmap_preview_heights();
-                Task::batch([
-                    self.measure_window_heights(),
-                    preview_measure,
-                    self.show_toast("Font reset".to_string()),
-                ])
+                self.font_size_changed("Font reset".to_string())
             }
             Message::SetReadingWidth(width) => self.set_reading_width(width),
             Message::ReadingWidthStep(dir) => {
@@ -993,27 +1178,14 @@ impl App {
                 self.show_footer = !self.show_footer;
                 self.prefs.show_footer = self.show_footer;
                 self.save_prefs();
-                self.show_toast(
-                    if self.show_footer {
-                        "Footer shown"
-                    } else {
-                        "Footer hidden"
-                    }
-                    .to_string(),
-                )
+                self.show_toggle_toast(self.show_footer, "Footer shown", "Footer hidden")
             }
             Message::ToggleSoftSyntax => {
                 self.prefs.soft_syntax = !self.prefs.soft_syntax;
                 self.save_prefs();
                 self.apply_palette(self.theme_palette());
-                self.show_toast(
-                    if self.prefs.soft_syntax {
-                        "Soft syntax colors on"
-                    } else {
-                        "Soft syntax colors off"
-                    }
-                    .to_string(),
-                )
+                let on = self.prefs.soft_syntax;
+                self.show_toggle_toast(on, "Soft syntax colors on", "Soft syntax colors off")
             }
             Message::CycleGlass => self.set_glass(self.prefs.glass.next()),
             Message::CycleGlassOpacity => {
@@ -1031,12 +1203,11 @@ impl App {
                     return Task::none();
                 }
                 let checkpoint = self.checkpoint_active_quick_slot();
-                match self.view_mode {
-                    ViewMode::Raw => Task::batch([checkpoint, self.exit_zen_edit_mode()]),
-                    ViewMode::Rendered | ViewMode::Mindmap => {
-                        Task::batch([checkpoint, self.enter_zen_edit_mode()])
-                    }
-                }
+                let switch = match self.view_mode {
+                    ViewMode::Raw => self.exit_zen_edit_mode(),
+                    ViewMode::Rendered | ViewMode::Mindmap => self.enter_zen_edit_mode(),
+                };
+                Task::batch([checkpoint, switch])
             }
             Message::ToggleMindmap => {
                 self.reader_select_all = false;
@@ -1068,22 +1239,17 @@ impl App {
             }
             Message::ToggleFullMindmap => {
                 self.reader_select_all = false;
+                if self.full_mindmap.is_some() {
+                    return self.leave_full_mindmap(false);
+                }
                 // Manual Full Mindmap navigation supersedes a slot activation
                 // that has not completed yet; stale file/preview results must
                 // not mutate the newly chosen surface.
                 let checkpoint = self.checkpoint_active_quick_slot();
                 self.invalidate_pending_quick_slot_restore();
-                if self.full_mindmap.is_some() {
-                    Task::batch([checkpoint, self.exit_full_mindmap(false)])
-                } else {
-                    Task::batch([checkpoint, self.enter_full_mindmap()])
-                }
+                Task::batch([checkpoint, self.enter_full_mindmap()])
             }
-            Message::ExitFullMindmap => {
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
-                Task::batch([checkpoint, self.exit_full_mindmap(false)])
-            }
+            Message::ExitFullMindmap => self.leave_full_mindmap(false),
             Message::FullMindmapToggleNode(id) => {
                 let checkpoint = self.checkpoint_active_quick_slot();
                 self.invalidate_pending_quick_slot_restore();
@@ -1108,13 +1274,8 @@ impl App {
                     full.pending_preview = None;
                     full.preview = FullMindmapPreview::None;
                     full.load_error = None;
-                    if full
-                        .pending_workspace_load
-                        .as_ref()
-                        .is_some_and(|request| !request.preserve_navigation)
-                    {
-                        full.pending_workspace_load = None;
-                    }
+                    full.pending_workspace_load
+                        .take_if(|request| !request.preserve_navigation);
                     if let Some(path) = workspace_path.clone() {
                         if full.expanded.contains(&path) {
                             collapse = Some(path);
@@ -1153,11 +1314,7 @@ impl App {
             Message::FullMindmapSelectNode(id) => self.select_full_mindmap_node(id),
             Message::FullMindmapPointerSelect(id) => {
                 // "More… (N left)" is a button: one click shows the next page.
-                let more = self
-                    .full_mindmap_graph()
-                    .and_then(|graph| graph.node(&id).map(|node| node.kind.clone()))
-                    == Some(WorkspaceNodeKind::More);
-                if more {
+                if self.full_mindmap_node_kind(&id) == Some(WorkspaceNodeKind::More) {
                     return self.update(Message::FullMindmapShowMore(id.path().to_path_buf()));
                 }
                 // A click shows what it selected, as a document mind map
@@ -1186,10 +1343,7 @@ impl App {
                 // A link in the preview goes where it would from the
                 // previewed file: in-app files open as Enter on a file
                 // node does, the rest as reader links do.
-                let (target, fragment) = match url.split_once('#') {
-                    Some((t, f)) => (t, Some(f)),
-                    None => (url.as_str(), None),
-                };
+                let (target, fragment) = split_fragment(&url);
                 if !target.is_empty() && is_external_link(target) {
                     let background = cfg!(target_os = "macos") && self.quick_slots_modifier_held;
                     self.open_externally(url, background);
@@ -1204,11 +1358,7 @@ impl App {
                     return Task::none();
                 };
                 if !path.exists() {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| target.to_string());
-                    return self.show_toast(format!("File not found: {name}"));
+                    return self.show_link_target_missing(&path, target);
                 }
                 if link_opens_in_app(&path) && path.is_file() {
                     let open = self.update(Message::OpenFileFinderPath(path.clone()));
@@ -1241,66 +1391,40 @@ impl App {
                     full.pending_preview_settle = None;
                     full.pending_preview = None;
                     full.preview = FullMindmapPreview::None;
-                    if full
-                        .pending_workspace_load
-                        .as_ref()
-                        .is_some_and(|request| !request.preserve_navigation)
-                    {
-                        full.pending_workspace_load = None;
-                    }
+                    full.pending_workspace_load
+                        .take_if(|request| !request.preserve_navigation);
                 }
                 self.clear_active_quick_slot();
                 self.invalidate_full_mindmap_layout();
                 checkpoint
             }
             Message::FullMindmapNavigate(dir) => {
-                enum Navigation {
-                    Select(WorkspaceNodeId),
-                    Dive(WorkspaceNodeId),
-                    WorkspaceParent,
-                    None,
-                }
-
-                let navigation = (|| {
+                let step = (|| {
                     let full = self.full_mindmap.as_ref()?;
                     let graph = self.full_mindmap_graph()?;
                     let current = full.selected.clone().unwrap_or_else(|| graph.root_id());
-                    let nav = match dir {
-                        MindmapDir::Up => graph
-                            .sibling(&current, -1)
-                            .map(Navigation::Select)
-                            .unwrap_or(Navigation::None),
-                        MindmapDir::Down => graph
-                            .sibling(&current, 1)
-                            .map(Navigation::Select)
-                            .unwrap_or(Navigation::None),
-                        MindmapDir::Left => graph
-                            .parent(&current)
-                            .map_or_else(|| Navigation::WorkspaceParent, Navigation::Select),
+                    let select = Message::FullMindmapSelectNode;
+                    match dir {
+                        MindmapDir::Up => graph.sibling(&current, -1).map(select),
+                        MindmapDir::Down => graph.sibling(&current, 1).map(select),
+                        MindmapDir::Left => Some(
+                            graph
+                                .parent(&current)
+                                .map_or(Message::FullMindmapWorkspaceParent, select),
+                        ),
                         MindmapDir::Right => {
-                            if graph
+                            let dive = graph
                                 .node(&current)
-                                .is_some_and(|node| node.has_hidden_children)
-                            {
-                                Navigation::Dive(current)
+                                .is_some_and(|node| node.has_hidden_children);
+                            if dive {
+                                Some(Message::FullMindmapDiveWorkspace(current))
                             } else {
-                                graph
-                                    .first_child(&current)
-                                    .map(Navigation::Select)
-                                    .unwrap_or(Navigation::None)
+                                graph.first_child(&current).map(select)
                             }
                         }
-                    };
-                    Some(nav)
-                })()
-                .unwrap_or(Navigation::None);
-
-                match navigation {
-                    Navigation::Select(id) => self.update(Message::FullMindmapSelectNode(id)),
-                    Navigation::Dive(id) => self.update(Message::FullMindmapDiveWorkspace(id)),
-                    Navigation::WorkspaceParent => self.update(Message::FullMindmapWorkspaceParent),
-                    Navigation::None => Task::none(),
-                }
+                    }
+                })();
+                step.map_or_else(Task::none, |message| self.update(message))
             }
             Message::FullMindmapDiveWorkspace(id) => {
                 let Some(graph) = self.full_mindmap_graph() else {
@@ -1316,32 +1440,29 @@ impl App {
                     return Task::none();
                 }
                 self.invalidate_pending_quick_slot_restore();
-                let child = if node.has_hidden_children {
-                    if let Some(path) = node.path.clone() {
-                        self.cancel_full_mindmap_verification();
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            full.expanded.insert(path.clone());
-                            full.expansion_generation = full.expansion_generation.wrapping_add(1);
-                        }
-                        self.invalidate_full_mindmap_layout();
-                        let verification = self.begin_full_mindmap_verification_wave();
-                        let load = self.begin_full_mindmap_folder_load(path);
-                        let select = self
-                            .full_mindmap_graph()
-                            .and_then(|expanded| expanded.first_child(&id))
-                            .map_or_else(Task::none, |child| {
-                                self.update(Message::FullMindmapSelectNode(child))
-                            });
-                        return Task::batch([verification, load, select]);
-                    } else {
-                        None
-                    }
-                } else {
-                    graph.first_child(&id)
+                if !node.has_hidden_children {
+                    return graph.first_child(&id).map_or_else(Task::none, |child| {
+                        self.update(Message::FullMindmapSelectNode(child))
+                    });
+                }
+                let Some(path) = node.path.clone() else {
+                    return Task::none();
                 };
-                child.map_or_else(Task::none, |child| {
-                    self.update(Message::FullMindmapSelectNode(child))
-                })
+                self.cancel_full_mindmap_verification();
+                if let Some(full) = self.full_mindmap.as_mut() {
+                    full.expanded.insert(path.clone());
+                    full.expansion_generation = full.expansion_generation.wrapping_add(1);
+                }
+                self.invalidate_full_mindmap_layout();
+                let verification = self.begin_full_mindmap_verification_wave();
+                let load = self.begin_full_mindmap_folder_load(path);
+                let select = self
+                    .full_mindmap_graph()
+                    .and_then(|expanded| expanded.first_child(&id))
+                    .map_or_else(Task::none, |child| {
+                        self.update(Message::FullMindmapSelectNode(child))
+                    });
+                Task::batch([verification, load, select])
             }
             Message::FullMindmapActivate => {
                 let action = (|| {
@@ -1354,10 +1475,10 @@ impl App {
                         }
                     }
                     let node = graph.node(&selected)?;
-                    if node.kind == WorkspaceNodeKind::More {
-                        return Some(Message::FullMindmapShowMore(selected.path().to_path_buf()));
-                    }
                     match node.kind {
+                        WorkspaceNodeKind::More => {
+                            Some(Message::FullMindmapShowMore(selected.path().to_path_buf()))
+                        }
                         WorkspaceNodeKind::Root | WorkspaceNodeKind::Folder => {
                             node.path.clone().map(Message::FullMindmapSetRoot)
                         }
@@ -1367,61 +1488,39 @@ impl App {
                         WorkspaceNodeKind::Empty
                         | WorkspaceNodeKind::Error
                         | WorkspaceNodeKind::Truncated
-                        | WorkspaceNodeKind::More
                         | WorkspaceNodeKind::Loading => None,
                     }
                 })();
                 action.map_or_else(Task::none, |message| self.update(message))
             }
             Message::FullMindmapToggleSelected => {
-                let id = self
+                let selected = self
                     .full_mindmap
                     .as_ref()
                     .and_then(|full| full.selected.clone());
-                if let Some(id) = id.as_ref().filter(|id| {
-                    self.full_mindmap_graph()
-                        .and_then(|graph| graph.node(id).map(|node| node.kind.clone()))
-                        == Some(WorkspaceNodeKind::More)
-                }) {
-                    return self.update(Message::FullMindmapShowMore(id.path().to_path_buf()));
-                }
-                let can_toggle = self.full_mindmap_graph().is_some_and(|graph| {
-                    id.as_ref().is_some_and(|id| {
-                        graph.node(id).is_some_and(|node| {
-                            matches!(
-                                node.kind,
-                                WorkspaceNodeKind::Root | WorkspaceNodeKind::Folder
-                            )
-                        })
-                    })
-                });
-                if can_toggle {
-                    if let Some(id) = id {
-                        return self.update(Message::FullMindmapToggleNode(id));
+                let Some(id) = selected else {
+                    return Task::none();
+                };
+                match self.full_mindmap_node_kind(&id) {
+                    Some(WorkspaceNodeKind::More) => {
+                        self.update(Message::FullMindmapShowMore(id.path().to_path_buf()))
                     }
+                    Some(WorkspaceNodeKind::Root | WorkspaceNodeKind::Folder) => {
+                        self.update(Message::FullMindmapToggleNode(id))
+                    }
+                    _ => Task::none(),
                 }
-                Task::none()
             }
             Message::FullMindmapShowMore(folder) => self.full_mindmap_show_more(folder),
-            Message::FullMindmapSelectRoot => {
-                if let Some(graph) = self.full_mindmap_graph() {
-                    return self.update(Message::FullMindmapSelectNode(graph.root_id()));
-                }
-                Task::none()
-            }
+            Message::FullMindmapSelectRoot => match self.full_mindmap_graph() {
+                Some(graph) => self.update(Message::FullMindmapSelectNode(graph.root_id())),
+                None => Task::none(),
+            },
             Message::FullMindmapSetRoot(path) => {
                 if self.workspace.as_ref() == Some(&path) {
                     return Task::none();
                 }
-                let exit_after_refresh = self.pending_ipc_file_open.is_some();
-                self.begin_full_mindmap_workspace_load(
-                    path,
-                    true,
-                    None,
-                    false,
-                    false,
-                    exit_after_refresh,
-                )
+                self.load_full_mindmap_workspace(path, true, false)
             }
             Message::FullMindmapWorkspaceParent => {
                 let root = self
@@ -1435,24 +1534,12 @@ impl App {
                     return Task::none();
                 };
                 self.invalidate_pending_quick_slot_restore();
-                let exit_after_refresh = self.pending_ipc_file_open.is_some();
-                self.begin_full_mindmap_workspace_load(
-                    parent,
-                    true,
-                    None,
-                    false,
-                    false,
-                    exit_after_refresh,
-                )
+                self.load_full_mindmap_workspace(parent, true, false)
             }
-            Message::FullMindmapReturnToFiles => {
-                // Files is app-owned navigation away from the active preview;
-                // persist its outgoing Full Mindmap context before the exit or
-                // hidden-filter refresh takes ownership of the state.
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
-                Task::batch([checkpoint, self.exit_full_mindmap(true)])
-            }
+            // Files is app-owned navigation away from the active preview;
+            // persist its outgoing Full Mindmap context before the exit or
+            // hidden-filter refresh takes ownership of the state.
+            Message::FullMindmapReturnToFiles => self.leave_full_mindmap(true),
             Message::FullMindmapTogglePanel => {
                 if let Some(full) = self.full_mindmap.as_mut() {
                     full.panel_open = !full.panel_open;
@@ -1504,37 +1591,25 @@ impl App {
                 Task::none()
             }
             Message::FullMindmapFileLoaded { request, result } => {
-                let current = self.full_mindmap.as_ref().is_some_and(|full| {
-                    full.pending_open
-                        .as_ref()
-                        .is_some_and(|pending| pending == &request)
-                });
+                let current = self
+                    .full_mindmap
+                    .as_ref()
+                    .is_some_and(|full| full.pending_open.as_ref() == Some(&request));
                 if !current {
                     // A newer request replaced this one, or the user left Full
                     // Mindmap Mode while it was in flight.
                     return Task::none();
                 }
                 if self.dirty {
-                    if let Some(full) = self.full_mindmap.as_mut() {
-                        if full.pending_open.as_ref() == Some(&request) {
-                            full.pending_open = None;
-                        }
-                    }
-                    self.pending_nav = None;
-                    self.invalidate_pending_quick_slot_restore();
-                    return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    self.fail_full_mindmap_open(&request, None);
+                    return self.refuse_open_for_unsaved_edits();
                 }
-                match result {
+                match expect_path(result, &request.path, "Loaded unexpected file") {
                     Err(error) => {
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            if full.pending_open.as_ref() == Some(&request) {
-                                full.pending_open = None;
-                                full.load_error = Some(error);
-                            }
-                        }
+                        self.fail_full_mindmap_open(&request, Some(error));
                         Task::none()
                     }
-                    Ok((path, source)) if path == request.path => {
+                    Ok((path, source)) => {
                         // Delegate synchronously to the established load path:
                         // the dirty recheck above and this call are one update,
                         // so a late completion cannot discard an intervening
@@ -1562,16 +1637,6 @@ impl App {
                         self.mindmap_focus_first_child();
                         task
                     }
-                    Ok((path, _)) => {
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            if full.pending_open.as_ref() == Some(&request) {
-                                full.pending_open = None;
-                                full.load_error =
-                                    Some(format!("Loaded unexpected file: {}", path.display()));
-                            }
-                        }
-                        Task::none()
-                    }
                 }
             }
             Message::FullMindmapPreviewSettle { request } => {
@@ -1593,19 +1658,18 @@ impl App {
                 self.begin_full_mindmap_preview(Some(request.path))
             }
             Message::FullMindmapPreviewLoaded { request, result } => {
-                let current = self.full_mindmap.as_ref().is_some_and(|full| {
-                    full.pending_preview
-                        .as_ref()
-                        .is_some_and(|pending| pending == &request)
-                });
+                let current = self
+                    .full_mindmap
+                    .as_ref()
+                    .is_some_and(|full| full.pending_preview.as_ref() == Some(&request));
                 if !current {
                     // Selection, folder, workspace, or mode changed while the
                     // read was running. A preview result must never affect the
                     // current document or a newer selection.
                     return Task::none();
                 }
-                match result {
-                    Ok((path, source)) if path == request.path => {
+                match expect_path(result, &request.path, "Preview loaded unexpected file") {
+                    Ok((path, source)) => {
                         // Every Markdown parse/highlight runs away from the
                         // update thread. A short file can still contain
                         // hundreds of blocks; byte size is not a safe proxy
@@ -1621,7 +1685,7 @@ impl App {
                         else {
                             return Task::none();
                         };
-                        return Task::perform(
+                        Task::perform(
                             parse_full_mindmap_preview_guarded(
                                 path,
                                 Arc::from(source),
@@ -1630,48 +1694,18 @@ impl App {
                                 parse_gate,
                             ),
                             move |result| Message::FullMindmapPreviewParsed { request, result },
-                        );
+                        )
                     }
-                    Ok((path, _)) => {
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            if full.pending_preview.as_ref() == Some(&request) {
-                                full.pending_preview = None;
-                                full.preview = FullMindmapPreview::Error {
-                                    path: request.path,
-                                    error: format!(
-                                        "Preview loaded unexpected file: {}",
-                                        path.display()
-                                    ),
-                                };
-                            }
-                        }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
-                        }
-                    }
+                    // A newer selection already invalidated the request in
+                    // normal operation. Keep this guard so a cooperative
+                    // worker cancellation can never replace a current
+                    // loading state with an error.
+                    Err(error) if error == FULL_MINDMAP_PREVIEW_CANCELLED => Task::none(),
                     Err(error) => {
-                        if error == FULL_MINDMAP_PREVIEW_CANCELLED {
-                            // A newer selection already invalidated the
-                            // request in normal operation. Keep this guard so
-                            // a cooperative worker cancellation can never
-                            // replace a current loading state with an error.
-                            return Task::none();
-                        }
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            if full.pending_preview.as_ref() == Some(&request) {
-                                full.pending_preview = None;
-                                full.preview = FullMindmapPreview::Error {
-                                    path: request.path,
-                                    error,
-                                };
-                            }
-                        }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
-                        }
+                        self.fail_full_mindmap_preview(request, error);
+                        Task::none()
                     }
                 }
-                Task::none()
             }
             Message::FullMindmapPreviewParsed { request, result } => {
                 let current = self
@@ -1710,22 +1744,9 @@ impl App {
                         });
                         Task::batch([assets, self.measure_full_mindmap_preview_heights(), restore])
                     }
+                    Err(error) if error == FULL_MINDMAP_PREVIEW_CANCELLED => Task::none(),
                     Err(error) => {
-                        if error == FULL_MINDMAP_PREVIEW_CANCELLED {
-                            return Task::none();
-                        }
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            if full.pending_preview.as_ref() == Some(&request) {
-                                full.pending_preview = None;
-                                full.preview = FullMindmapPreview::Error {
-                                    path: request.path,
-                                    error,
-                                };
-                            }
-                        }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
-                        }
+                        self.fail_full_mindmap_preview(request, error);
                         Task::none()
                     }
                 }
@@ -1746,8 +1767,9 @@ impl App {
                 }
 
                 let mut accepted_exact_empty = false;
+                let result = expect_path(result, &request.folder, "Loaded unexpected folder");
                 let accepted_files = match result {
-                    Ok((path, snapshot)) if path == request.folder => {
+                    Ok((_, snapshot)) => {
                         accepted_exact_empty = matches!(
                             snapshot.recursive_supported_file_count,
                             tree::RecursiveFileCount::Exact(0)
@@ -1781,19 +1803,6 @@ impl App {
                             );
                         }
                         Some(files)
-                    }
-                    Ok((path, _)) => {
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            full.pending_folder_loads.remove(&request.folder);
-                            full.materialized_folders.insert(
-                                request.folder.clone(),
-                                workspace_mindmap::MaterializedFolder::Error(format!(
-                                    "Loaded unexpected folder: {}",
-                                    path.display()
-                                )),
-                            );
-                        }
-                        None
                     }
                     Err(error) => {
                         if let Some(full) = self.full_mindmap.as_mut() {
@@ -1833,16 +1842,13 @@ impl App {
                             full.selected = Some(file_id.clone());
                             full.focus_request = Some(file_id);
                         }
-                        if self.file.as_ref() == Some(&path) {
+                        let preview = if self.file.as_ref() == Some(&path) {
                             let source = self.source_snapshot_for_preview();
-                            let preview =
-                                self.begin_full_mindmap_preview_source(path.clone(), source);
-                            return Task::batch([followup, preview]);
-                        }
-                        return Task::batch([
-                            followup,
-                            self.begin_full_mindmap_preview(Some(path)),
-                        ]);
+                            self.begin_full_mindmap_preview_source(path, source)
+                        } else {
+                            self.begin_full_mindmap_preview(Some(path))
+                        };
+                        return Task::batch([followup, preview]);
                     }
                     if let Some(full) = self.full_mindmap.as_mut() {
                         full.deferred_file_selection = None;
@@ -1864,13 +1870,11 @@ impl App {
                     } else {
                         WorkspaceNodeId::Folder(request.folder)
                     };
-                    if let Some(child) = self
+                    let target = self
                         .full_mindmap_graph()
                         .and_then(|graph| graph.first_child(&parent_id))
-                    {
-                        return Task::batch([followup, self.select_full_mindmap_node(child)]);
-                    }
-                    return Task::batch([followup, self.select_full_mindmap_node(parent_id)]);
+                        .unwrap_or(parent_id);
+                    return Task::batch([followup, self.select_full_mindmap_node(target)]);
                 }
                 followup
             }
@@ -1904,8 +1908,10 @@ impl App {
                 let mut refresh_error = None;
                 let open_after = request.open_after.clone();
                 let mut followup = Task::none();
-                match result {
-                    Ok((path, snapshot)) if path == request.path => {
+                let result = result
+                    .map_err(|error| format!("Couldn't index {}: {error}", request.path.display()));
+                match expect_path(result, &request.path, "Indexed unexpected folder") {
+                    Ok((path, snapshot)) => {
                         if request.preserve_navigation {
                             // Same-workspace refreshes replace only snapshot
                             // data. File preview/open requests and the latest
@@ -1953,8 +1959,6 @@ impl App {
                             if let Some(file) = open_after.clone() {
                                 followup = self.begin_full_mindmap_open(file);
                             }
-                        }
-                        if !request.exit_after_refresh {
                             let verification = self.begin_full_mindmap_verification_wave();
                             followup = if open_after.is_none() {
                                 Task::batch([
@@ -1965,39 +1969,18 @@ impl App {
                             } else {
                                 Task::batch([followup, verification])
                             };
-                        }
-                        if !request.exit_after_refresh && self.pending_quick_slot_restore.is_some()
-                        {
-                            // The accepted snapshot may have replaced the
-                            // provisional navigator state. Retry the pending
-                            // slot only after that replacement is complete.
-                            followup = Task::batch([
-                                followup,
-                                Task::done(Message::QuickSlotRestorePending),
-                            ]);
-                        }
-                    }
-                    Ok((path, _)) => {
-                        let message = format!("Indexed unexpected folder: {}", path.display());
-                        refresh_error = Some(message.clone());
-                        if request.preserve_navigation {
-                            self.show_hidden = self.workspace_snapshot_show_hidden;
-                        }
-                        if request.exit_after_refresh {
-                            self.error = Some(message);
-                            let cleanup =
-                                self.finish_full_mindmap_exit(request.return_to_files_after);
-                            followup = self.start_pending_ipc_file_open(cleanup);
-                        } else if let Some(full) = self.full_mindmap.as_mut() {
-                            full.pending_workspace_load = None;
-                            full.load_error = Some(message);
-                        }
-                        if request.preserve_navigation && !request.exit_after_refresh {
-                            followup = self.begin_full_mindmap_expanded_folder_loads();
+                            if self.pending_quick_slot_restore.is_some() {
+                                // The accepted snapshot may have replaced the
+                                // provisional navigator state. Retry the pending
+                                // slot only after that replacement is complete.
+                                followup = Task::batch([
+                                    followup,
+                                    Task::done(Message::QuickSlotRestorePending),
+                                ]);
+                            }
                         }
                     }
-                    Err(error) => {
-                        let message = format!("Couldn't index {}: {error}", request.path.display());
+                    Err(message) => {
                         refresh_error = Some(message.clone());
                         // The existing workspace snapshot is still filtered
                         // under the previous value. Revert the UI preference so
@@ -2043,9 +2026,7 @@ impl App {
                 if self.mindmap_panel_open {
                     self.mindmap_panel_shown = Some(id);
                 }
-                if self.mindmap_collapsed.contains(&id) {
-                    self.mindmap_collapsed.remove(&id);
-                } else {
+                if !self.mindmap_collapsed.remove(&id) {
                     self.mindmap_collapsed.insert(id);
                 }
                 self.invalidate_mindmap_layout();
@@ -2211,28 +2192,20 @@ impl App {
                     return self.enter_full_mindmap_for_current_file();
                 }
                 let next_idx: Option<usize> = match dir {
-                    MindmapDir::Down | MindmapDir::Up => (|| -> Option<usize> {
-                        let parent = parents[cur_idx]?;
+                    MindmapDir::Down | MindmapDir::Up => parents[cur_idx].and_then(|parent| {
                         let kids = &nodes[parent].children;
                         let pos = kids.iter().position(|&i| i == cur_idx)?;
-                        match dir {
-                            MindmapDir::Down => kids.get(pos + 1).copied(),
-                            MindmapDir::Up => {
-                                if pos == 0 {
-                                    None
-                                } else {
-                                    Some(kids[pos - 1])
-                                }
-                            }
-                            _ => unreachable!(),
-                        }
-                    })(),
+                        let next = if dir == MindmapDir::Down {
+                            pos + 1
+                        } else {
+                            pos.checked_sub(1)?
+                        };
+                        kids.get(next).copied()
+                    }),
                     MindmapDir::Left => parents[cur_idx].filter(|&p| !is_doc_root(p)),
                     MindmapDir::Right => {
                         let n = &nodes[cur_idx];
-                        if !n.children.is_empty() {
-                            n.children.first().copied()
-                        } else if n.has_hidden_children {
+                        if n.children.is_empty() && n.has_hidden_children {
                             // First Right on a collapsed node expands it (and
                             // invalidates the layout cache); we keep using the
                             // pre-expand `nodes` for the rest of this handler
@@ -2242,32 +2215,25 @@ impl App {
                                 self.mindmap_collapsed.remove(&id);
                                 self.invalidate_mindmap_layout();
                             }
-                            None
-                        } else {
-                            None
                         }
+                        n.children.first().copied()
                     }
                 };
-                if let Some(idx) = next_idx {
-                    if let Some(id) = nodes[idx].id {
-                        self.mindmap_selected = Some(id);
-                        self.mindmap_panel_open = true;
-                        // Debounce the panel rebuild: the selection ring moves
-                        // immediately, but the rendered slice only updates once
-                        // navigation pauses, so key-repeat doesn't re-shape the
-                        // panel content on every press.
-                        self.mindmap_panel_settle_gen =
-                            self.mindmap_panel_settle_gen.wrapping_add(1);
-                        let settle_gen = self.mindmap_panel_settle_gen;
-                        return Task::perform(
-                            tokio::time::sleep(std::time::Duration::from_millis(
-                                MINDMAP_PANEL_SETTLE_MS,
-                            )),
-                            move |_| Message::MindmapPanelSettle(settle_gen),
-                        );
-                    }
-                }
-                Task::none()
+                let Some(id) = next_idx.and_then(|idx| nodes[idx].id) else {
+                    return Task::none();
+                };
+                self.mindmap_selected = Some(id);
+                self.mindmap_panel_open = true;
+                // Debounce the panel rebuild: the selection ring moves
+                // immediately, but the rendered slice only updates once
+                // navigation pauses, so key-repeat doesn't re-shape the panel
+                // content on every press.
+                self.mindmap_panel_settle_gen = self.mindmap_panel_settle_gen.wrapping_add(1);
+                let settle_gen = self.mindmap_panel_settle_gen;
+                Task::perform(
+                    tokio::time::sleep(std::time::Duration::from_millis(MINDMAP_PANEL_SETTLE_MS)),
+                    move |_| Message::MindmapPanelSettle(settle_gen),
+                )
             }
             Message::MindmapPanelSettle(settle_gen) => {
                 if settle_gen == self.mindmap_panel_settle_gen {
@@ -2324,10 +2290,7 @@ impl App {
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;
                 self.quick_slots_pinned = false;
-                self.quick_slots_modifier_held = false;
-                self.quick_slots_rail_revealed = false;
-                self.quick_slots_modifier_generation =
-                    self.quick_slots_modifier_generation.wrapping_add(1);
+                self.set_quick_slots_modifier(false);
                 self.refresh_window_mode_after_native_transition(id)
             }
             Message::RefreshWindowMode(id) => {
@@ -2384,54 +2347,44 @@ impl App {
                     .map(Message::ScreenshotCaptured)
             }
             Message::ScreenshotCaptured(shot) => {
-                if let Some((path, tx)) = self.pending_screenshot.take() {
-                    let saved = image::RgbaImage::from_raw(
-                        shot.size.width,
-                        shot.size.height,
-                        shot.rgba.to_vec(),
-                    )
-                    .ok_or_else(|| "screenshot buffer size mismatch".to_string())
-                    .and_then(|img| {
-                        img.save(&path)
-                            .map_err(|e| format!("write {}: {e}", path.display()))
-                    });
-                    match tx {
-                        // IPC capture: reply over the socket, no toast.
-                        Some(tx) => {
-                            let resp = match &saved {
-                                Ok(()) => crate::ipc::Response::ok_with(
-                                    1,
-                                    serde_json::json!({
-                                        "path": path.to_string_lossy(),
-                                        "width": shot.size.width,
-                                        "height": shot.size.height,
-                                    }),
-                                ),
-                                Err(e) => crate::ipc::Response::err(1, e.clone()),
-                            };
-                            Self::reply(&tx, resp);
-                            Task::none()
-                        }
-                        // Palette capture: surface the result as a toast.
-                        None => {
-                            let msg = match &saved {
-                                Ok(()) => format!(
-                                    "Saved screenshot to {}",
-                                    path.file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| path.to_string_lossy().into_owned())
-                                ),
-                                Err(e) => format!("Screenshot failed: {e}"),
-                            };
-                            if saved.is_ok() {
-                                self.show_toast(msg)
-                            } else {
-                                self.show_error_toast(msg)
-                            }
-                        }
+                let Some((path, tx)) = self.pending_screenshot.take() else {
+                    return Task::none();
+                };
+                let saved = image::RgbaImage::from_raw(
+                    shot.size.width,
+                    shot.size.height,
+                    shot.rgba.to_vec(),
+                )
+                .ok_or_else(|| "screenshot buffer size mismatch".to_string())
+                .and_then(|img| {
+                    img.save(&path)
+                        .map_err(|e| format!("write {}: {e}", path.display()))
+                });
+                match (tx, saved) {
+                    // IPC capture: reply over the socket, no toast.
+                    (Some(tx), saved) => {
+                        let resp = match saved {
+                            Ok(()) => crate::ipc::Response::ok_with(
+                                1,
+                                serde_json::json!({
+                                    "path": path.to_string_lossy(),
+                                    "width": shot.size.width,
+                                    "height": shot.size.height,
+                                }),
+                            ),
+                            Err(e) => crate::ipc::Response::err(1, e),
+                        };
+                        Self::reply(&tx, resp);
+                        Task::none()
                     }
-                } else {
-                    Task::none()
+                    // Palette capture: surface the result as a toast.
+                    (None, Ok(())) => self.show_toast(format!(
+                        "Saved screenshot to {}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.to_string_lossy().into_owned())
+                    )),
+                    (None, Err(e)) => self.show_error_toast(format!("Screenshot failed: {e}")),
                 }
             }
             Message::MindmapCyclePanelWidth => {
@@ -2445,9 +2398,7 @@ impl App {
             }
             Message::MindmapToggleSelected => {
                 if let Some(id) = self.mindmap_selected {
-                    if self.mindmap_collapsed.contains(&id) {
-                        self.mindmap_collapsed.remove(&id);
-                    } else {
+                    if !self.mindmap_collapsed.remove(&id) {
                         self.mindmap_collapsed.insert(id);
                     }
                     self.invalidate_mindmap_layout();
@@ -2501,22 +2452,17 @@ impl App {
                 self.mindmap_autocenter = !self.mindmap_autocenter;
                 self.prefs.mindmap_autocenter = self.mindmap_autocenter;
                 self.save_prefs();
-                let label = if self.mindmap_autocenter {
-                    "Mindmap auto-center: on"
-                } else {
-                    "Mindmap auto-center: off"
-                };
-                self.show_toast(label.into())
+                let on = self.mindmap_autocenter;
+                self.show_toggle_toast(on, "Mindmap auto-center: on", "Mindmap auto-center: off")
             }
             Message::ToggleMindmapScrollPans => {
                 self.prefs.mindmap_scroll_pans = !self.prefs.mindmap_scroll_pans;
                 self.save_prefs();
-                let label = if self.prefs.mindmap_scroll_pans {
-                    "Mindmap scroll: pans (pinch or ⌘+scroll zooms)"
-                } else {
-                    "Mindmap scroll: zooms"
-                };
-                self.show_toast(label.into())
+                self.show_toggle_toast(
+                    self.prefs.mindmap_scroll_pans,
+                    "Mindmap scroll: pans (pinch or ⌘+scroll zooms)",
+                    "Mindmap scroll: zooms",
+                )
             }
             Message::EditorAction(action) => {
                 let edits = action.is_edit();
@@ -2563,37 +2509,11 @@ impl App {
             Message::EditorMenuPaste => iced::clipboard::read().map(Message::EditorPasted),
             Message::EditorPasted(text) => self.editor_pasted(text),
             Message::EditorUndo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    if let Some(prev) = self.edit_history.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &prev);
-                        self.edit_redo.push(current);
-                        self.editor_text = None;
-                        self.dirty = prev != self.saved_source;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
+                self.editor_history_step(false);
                 Task::none()
             }
             Message::EditorRedo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    if let Some(next) = self.edit_redo.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &next);
-                        self.edit_history.push(current);
-                        self.editor_text = None;
-                        self.dirty = next != self.saved_source;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
+                self.editor_history_step(true);
                 Task::none()
             }
             Message::SaveFile => {
@@ -2733,10 +2653,8 @@ impl App {
                         // extra Space/Enter on dead-end folders.
                         if pk.entries.is_empty() && pk.error.is_none() {
                             let cwd = pk.cwd.clone();
-                            self.overlay = Overlay::None;
-                            self.picker = None;
                             self.picker_click = PickerClick::Closed;
-                            return Task::done(Message::OpenWorkspace(cwd));
+                            return self.close_picker_and_open(cwd);
                         }
                         self.picker_click = PickerClick::Descended(p);
                     }
@@ -2770,9 +2688,7 @@ impl App {
                         && self.picker.as_ref().is_some_and(|pk| pk.cwd == folder);
                     if still_there {
                         // Same close-then-open order as Enter on a folder row.
-                        self.overlay = Overlay::None;
-                        self.picker = None;
-                        return Task::done(Message::OpenWorkspace(folder));
+                        return self.close_picker_and_open(folder);
                     }
                 }
                 Task::none()
@@ -2831,16 +2747,7 @@ impl App {
                 Task::none()
             }
             Message::OverlayMove(d) => {
-                let len = match self.overlay {
-                    // Only the rendered rows are reachable.
-                    Overlay::FileFinder => self.filtered_files().len().min(FILE_FINDER_ROW_CAP),
-                    Overlay::Command => self.filtered_commands().len(),
-                    Overlay::ThemePicker => self.filtered_themes().len(),
-                    Overlay::FolderPicker => {
-                        self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0)
-                    }
-                    Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
-                };
+                let len = self.overlay_row_count();
                 if len == 0 {
                     return Task::none();
                 }
@@ -2865,11 +2772,7 @@ impl App {
                     let files = self.filtered_files();
                     if let Some((p, _, _)) = files.get(self.overlay_selected).cloned() {
                         self.overlay = Overlay::None;
-                        return if self.full_mindmap.is_some() {
-                            self.begin_full_mindmap_open(p)
-                        } else {
-                            self.load_file_unless_dirty(p)
-                        };
+                        return self.open_file_from_list(p);
                     }
                     Task::none()
                 }
@@ -2893,9 +2796,7 @@ impl App {
                     if let Some(pk) = self.picker.as_ref() {
                         if let Some(e) = pk.entries.get(self.overlay_selected).cloned() {
                             if e.is_dir {
-                                self.overlay = Overlay::None;
-                                self.picker = None;
-                                return Task::done(Message::OpenWorkspace(e.path));
+                                return self.close_picker_and_open(e.path);
                             } else if e.is_md {
                                 return Task::done(Message::PickerOpenFile(e.path));
                             }
@@ -2916,9 +2817,7 @@ impl App {
                                 // Leaf folder: auto-open as workspace.
                                 if pk.entries.is_empty() && pk.error.is_none() {
                                     let cwd = pk.cwd.clone();
-                                    self.overlay = Overlay::None;
-                                    self.picker = None;
-                                    return Task::done(Message::OpenWorkspace(cwd));
+                                    return self.close_picker_and_open(cwd);
                                 }
                                 return self.scroll_overlay_to_cursor();
                             } else if e.is_md {
@@ -2926,9 +2825,7 @@ impl App {
                             }
                         } else if pk.entries.is_empty() && pk.error.is_none() {
                             let cwd = pk.cwd.clone();
-                            self.overlay = Overlay::None;
-                            self.picker = None;
-                            return Task::done(Message::OpenWorkspace(cwd));
+                            return self.close_picker_and_open(cwd);
                         }
                     }
                 }
@@ -2986,23 +2883,14 @@ impl App {
                     }
                     return Task::batch([commit, self.finish_refresh()]);
                 }
-                match result {
-                    Ok((path, source)) if path == request.path => {
+                match expect_path(result, &request.path, "Loaded unexpected file") {
+                    Ok((path, source)) => {
                         let load = self.apply_loaded_file(path, source);
                         if let Some(refresh) = self.pending_refresh.as_mut() {
                             refresh.file_done = true;
                         }
                         let toast = self.finish_refresh();
                         Task::batch([load, toast])
-                    }
-                    Ok((path, _)) => {
-                        let error = format!("Loaded unexpected file: {}", path.display());
-                        self.error = Some(error.clone());
-                        if let Some(refresh) = self.pending_refresh.as_mut() {
-                            refresh.file_done = true;
-                            refresh.file_error = Some(error);
-                        }
-                        self.finish_refresh()
                     }
                     Err(error) => {
                         self.error = Some(error.clone());
@@ -3016,24 +2904,15 @@ impl App {
             }
             Message::FileLoaded(Ok((path, src))) => {
                 // A draft made while the file was read (review r3 #1).
-                let commit = match self.rich_resolve_src(false) {
-                    Err(held) => {
-                        self.pending_nav = None;
-                        self.invalidate_pending_quick_slot_restore();
-                        let toast =
-                            self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
-                        return Task::batch([held, toast]);
-                    }
-                    Ok(commit) => commit,
+                let (commit, held) = match self.rich_resolve_src(false) {
+                    Err(held) => (held, true),
+                    Ok(commit) => (commit, false),
                 };
-                if self.dirty {
+                if held || self.dirty {
                     // An IPC/link/vault open can queue navigation before its
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
-                    self.pending_nav = None;
-                    self.invalidate_pending_quick_slot_restore();
-                    let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
-                    return Task::batch([commit, toast]);
+                    return Task::batch([commit, self.refuse_open_for_unsaved_edits()]);
                 }
                 // Non-refresh loads supersede a refresh transaction. The
                 // refresh-owned path calls `apply_loaded_file` directly after
@@ -3048,21 +2927,16 @@ impl App {
                 // Not the user's action: a rejected draft stays (review r3
                 // new 2).
                 let commit = match self.rich_resolve_src(false) {
-                    Err(held) => {
-                        return Task::batch([
-                            held,
-                            self.show_toast("External change ignored (unsaved edits)".into()),
-                        ]);
-                    }
+                    Err(held) => return Task::batch([held, self.show_external_change_ignored()]),
                     Ok(commit) => commit,
                 };
                 if self.dirty {
                     // WYSIWYG: offer the conflict bar instead (D9).
-                    if let Some(task) = self.rich_external_change(&p) {
-                        return Task::batch([commit, task]);
-                    }
-                    let toast = self.show_toast("External change ignored (unsaved edits)".into());
-                    return Task::batch([commit, toast]);
+                    let task = match self.rich_external_change(&p) {
+                        Some(task) => task,
+                        None => self.show_external_change_ignored(),
+                    };
+                    return Task::batch([commit, task]);
                 }
                 let p = canonicalize_existing_path(p);
                 let Some(request) = self.begin_watcher_reload(p.clone()) else {
@@ -3079,12 +2953,7 @@ impl App {
                 }
                 self.pending_watcher_reload = None;
                 let commit = match self.rich_resolve_src(false) {
-                    Err(held) => {
-                        return Task::batch([
-                            held,
-                            self.show_toast("External change ignored (unsaved edits)".into()),
-                        ]);
-                    }
+                    Err(held) => return Task::batch([held, self.show_external_change_ignored()]),
                     Ok(commit) => commit,
                 };
                 if self.dirty {
@@ -3094,7 +2963,7 @@ impl App {
                         Ok((path, source)) if path == request.path && self.rich_shown() => {
                             self.update(Message::RichDiskLoaded(Ok((path, source))))
                         }
-                        _ => self.show_toast("External change ignored (unsaved edits)".into()),
+                        _ => self.show_external_change_ignored(),
                     };
                     return Task::batch([commit, task]);
                 }
@@ -3108,21 +2977,10 @@ impl App {
             }
             Message::OpenLink(url) => {
                 // Split off a `#fragment` suffix (heading anchor).
-                let (target, fragment) = match url.split_once('#') {
-                    Some((t, f)) => (t, Some(f)),
-                    None => (url.as_str(), None),
-                };
+                let (target, fragment) = split_fragment(&url);
                 // Bare `#fragment`: navigate within the current document.
                 if target.is_empty() {
-                    let is_tex = is_tex_path(self.file.as_deref());
-                    if let Some(line) =
-                        fragment.and_then(|f| line_for_fragment(&self.source, f, is_tex))
-                    {
-                        // A jump in the document is a stop, as in a browser.
-                        self.record_history();
-                        return Task::done(goto_line_message(line));
-                    }
-                    return Task::none();
+                    return self.jump_to_fragment(fragment).unwrap_or_else(Task::none);
                 }
                 // ⌘-click opens a web link behind rmdv (macOS `open -g`).
                 if is_external_link(target) {
@@ -3136,11 +2994,7 @@ impl App {
                     return Task::none();
                 };
                 if !path.exists() {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| target.to_string());
-                    return self.show_toast(format!("File not found: {name}"));
+                    return self.show_link_target_missing(&path, target);
                 }
                 // A file the sidebar would open: open it in-app, then
                 // navigate to the fragment (if any) once it has loaded.
@@ -3152,12 +3006,8 @@ impl App {
                             == canonicalize_existing_path(path.clone())
                     });
                     if same_file {
-                        let is_tex = is_tex_path(self.file.as_deref());
-                        if let Some(line) =
-                            fragment.and_then(|f| line_for_fragment(&self.source, f, is_tex))
-                        {
-                            self.record_history();
-                            return Task::done(goto_line_message(line));
+                        if let Some(jump) = self.jump_to_fragment(fragment) {
+                            return jump;
                         }
                     }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
@@ -3194,146 +3044,48 @@ impl App {
                     self.set_typography_base(t);
                 }
                 self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(label);
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                self.theme_changed(label)
             }
             Message::SetTheme(t) => {
                 self.theme_preset = t;
                 self.apply_palette(theme::palette_for(t));
                 self.theme_id = theme::ThemeId::Preset(t);
                 self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(t.label().to_string());
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                self.theme_changed(t.label().to_string())
             }
             Message::SetCustomTheme(slug) => {
-                if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                    let (palette, typography, label) = (t.palette, t.typography, t.name.clone());
-                    self.apply_palette(palette);
-                    self.set_typography_base(typography);
-                    self.theme_id = theme::ThemeId::Custom(slug.clone());
-                    self.persist_theme();
-                    let changed = self.refresh_diagram_theme_id();
-                    let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                    let toast = self.show_toast(label);
-                    if changed {
-                        let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                        Task::batch([
-                            toast,
-                            preview_geometry,
-                            self.prime_diagram_cache(),
-                            preview_assets,
-                        ])
-                    } else {
-                        Task::batch([toast, preview_geometry])
-                    }
-                } else {
-                    Task::none()
-                }
+                let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) else {
+                    return Task::none();
+                };
+                let (palette, typography, label) = (t.palette, t.typography, t.name.clone());
+                self.apply_palette(palette);
+                self.set_typography_base(typography);
+                self.theme_id = theme::ThemeId::Custom(slug);
+                self.persist_theme();
+                self.theme_changed(label)
             }
             Message::ReloadThemes => {
-                let mut errs = Vec::new();
-                let mut combined = crate::theme_load::bundled().clone();
-                combined.extend(crate::theme_load::discover(&mut errs));
-                combined.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                self.custom_themes = combined;
-                if let theme::ThemeId::Custom(slug) = self.theme_id.clone() {
-                    if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                        let (palette, typography) = (t.palette, t.typography);
-                        self.apply_palette(palette);
-                        self.set_typography_base(typography);
-                    }
-                }
-                let n = self.custom_themes.len();
-                if !errs.is_empty() {
-                    self.error = Some(format!("theme load: {}", errs.join("; ")));
-                }
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast =
-                    self.show_toast(format!("{n} custom theme{}", if n == 1 { "" } else { "s" }));
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                self.reload_custom_themes();
+                self.reapply_custom_theme();
+                self.theme_changed(custom_theme_count(self.custom_themes.len()))
             }
             Message::ThemeFilesChanged => {
-                let mut errs = Vec::new();
                 let before = self.custom_themes.len();
-                let mut combined = crate::theme_load::bundled().clone();
-                combined.extend(crate::theme_load::discover(&mut errs));
-                combined.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                self.custom_themes = combined;
+                self.reload_custom_themes();
                 let after = self.custom_themes.len();
-                let active_changed = if let theme::ThemeId::Custom(slug) = self.theme_id.clone() {
-                    if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                        let (palette, typography) = (t.palette, t.typography);
-                        self.apply_palette(palette);
-                        self.set_typography_base(typography);
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !errs.is_empty() {
-                    self.error = Some(format!("theme load: {}", errs.join("; ")));
-                }
+                let active_changed = self.reapply_custom_theme();
                 let toast = if active_changed {
                     self.show_toast("theme reloaded".to_string())
                 } else if before != after {
-                    self.show_toast(format!(
-                        "{after} custom theme{}",
-                        if after == 1 { "" } else { "s" }
-                    ))
+                    self.show_toast(custom_theme_count(after))
                 } else {
                     Task::none()
                 };
                 let preview_geometry = active_changed
                     .then(|| self.refresh_full_mindmap_preview_heights())
                     .unwrap_or_else(Task::none);
-                if active_changed && self.refresh_diagram_theme_id() {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                let changed = active_changed && self.refresh_diagram_theme_id();
+                self.theme_tasks(changed, toast, preview_geometry)
             }
             Message::OpenThemesDir => match crate::theme_load::ensure_themes_dir() {
                 Ok(dir) => match open::that_detached(&dir) {
@@ -3349,11 +3101,7 @@ impl App {
                 }
             },
             Message::ToastExpire(id) => {
-                if let Some(t) = &self.toast {
-                    if t.id == id {
-                        self.toast = None;
-                    }
-                }
+                self.toast.take_if(|toast| toast.id == id);
                 Task::none()
             }
             Message::InstallCli => {
@@ -3433,16 +3181,7 @@ impl App {
                 if !full_active {
                     if let Some(ws) = workspace.as_ref() {
                         match tree::build_workspace(&ws, self.show_hidden) {
-                            Ok(snapshot) => {
-                                self.workspace_files = snapshot.files;
-                                self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
-                                self.workspace_sidebar_files = snapshot.sidebar_files;
-                                self.workspace_tree = Some(snapshot.root);
-                                self.keep_new_folders_in_tree();
-                                self.workspace_snapshot_show_hidden = self.show_hidden;
-                                self.workspace_truncated = snapshot.listing_truncated;
-                                self.begin_workspace_epoch();
-                            }
+                            Ok(snapshot) => self.install_workspace_snapshot(snapshot),
                             Err(error) => {
                                 self.error =
                                     Some(format!("Couldn't refresh {}: {error}", ws.display()));
@@ -3459,11 +3198,6 @@ impl App {
                     full.pending_workspace_load = None;
                 }
                 self.invalidate_full_mindmap_layout();
-                let label = if self.show_hidden {
-                    "Hidden files: shown".to_string()
-                } else {
-                    "Hidden files: hidden".to_string()
-                };
                 let workspace_refresh = if full_active {
                     if let Some(request) = pending_workspace {
                         self.begin_full_mindmap_workspace_load(
@@ -3484,21 +3218,17 @@ impl App {
                 } else {
                     Task::none()
                 };
-                Task::batch([workspace_refresh, self.show_toast(label)])
+                let shown = self.show_hidden;
+                let toast =
+                    self.show_toggle_toast(shown, "Hidden files: shown", "Hidden files: hidden");
+                Task::batch([workspace_refresh, toast])
             }
             Message::TreeToggle(p) => {
-                if !self.expanded.remove(&p) {
-                    self.expanded.insert(p);
-                }
+                self.toggle_tree_folder(p);
                 Task::none()
             }
             Message::TreeMove(d) => {
-                let Some(root) = &self.workspace_tree else {
-                    return Task::none();
-                };
-                let len =
-                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded)
-                        .len();
+                let len = self.tree_row_count();
                 if len == 0 {
                     return Task::none();
                 }
@@ -3523,15 +3253,8 @@ impl App {
                     return Task::none();
                 }
                 self.reader_keys = false;
-                if let Some(root) = &self.workspace_tree {
-                    let rows = tree::flatten_with_files(
-                        root,
-                        &self.workspace_sidebar_files,
-                        &self.expanded,
-                    );
-                    if let Some(index) = rows.iter().position(|row| row.node.path() == path) {
-                        self.tree_cursor = index;
-                    }
+                if let Some(index) = self.tree_rows().iter().position(|row| *row == path) {
+                    self.tree_cursor = index;
                 }
                 self.tree_cursor_shown = false;
                 // Then the row's own action, as before the cursor moved.
@@ -3541,27 +3264,14 @@ impl App {
                     Message::Open(path)
                 })
             }
-            Message::TreeActivate => {
-                self.tree_cursor_shown = true;
-                let Some(root) = &self.workspace_tree else {
-                    return Task::none();
-                };
-                let rows =
-                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded);
-                let Some(r) = rows.get(self.tree_cursor) else {
-                    return Task::none();
-                };
-                if r.node.is_dir() {
-                    let p = r.node.path().to_path_buf();
-                    if !self.expanded.remove(&p) {
-                        self.expanded.insert(p);
-                    }
+            Message::TreeActivate => match self.tree_cursor_row() {
+                Some((folder, true)) => {
+                    self.toggle_tree_folder(folder);
                     Task::none()
-                } else {
-                    let p = r.node.path().to_path_buf();
-                    self.load_file_unless_dirty(p)
                 }
-            }
+                Some((file, false)) => self.load_file_unless_dirty(file),
+                None => Task::none(),
+            },
             Message::OutlineMove(d) => {
                 let len = self.outline_sections.len();
                 if len == 0 {
@@ -3592,37 +3302,15 @@ impl App {
             }
             Message::ScrollToLine(line) => self.scroll_to_line_top(line),
             Message::TreeToggleAtCursor => {
-                self.tree_cursor_shown = true;
-                let Some(root) = &self.workspace_tree else {
-                    return Task::none();
-                };
-                let rows =
-                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded);
-                let Some(r) = rows.get(self.tree_cursor) else {
-                    return Task::none();
-                };
-                if r.node.is_dir() {
-                    let p = r.node.path().to_path_buf();
-                    if !self.expanded.remove(&p) {
-                        self.expanded.insert(p);
-                    }
+                if let Some((folder, true)) = self.tree_cursor_row() {
+                    self.toggle_tree_folder(folder);
                 }
                 Task::none()
             }
-            Message::CopyTreePath => {
-                self.tree_cursor_shown = true;
-                let Some(root) = &self.workspace_tree else {
-                    return Task::none();
-                };
-                let rows =
-                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded);
-                let Some(r) = rows.get(self.tree_cursor) else {
-                    return Task::none();
-                };
-                let path = r.node.path().display().to_string();
-                let toast = self.show_toast("Path copied".into());
-                Task::batch([iced::clipboard::write::<Message>(path), toast])
-            }
+            Message::CopyTreePath => match self.tree_cursor_row() {
+                Some((path, _)) => self.copy_with_toast(path.display().to_string(), "Path copied"),
+                None => Task::none(),
+            },
             Message::TreeContextMenu(target) => self.open_tree_context_menu(target),
             Message::TreeNewFile(folder) => self.create_tree_item(folder, false),
             Message::TreeNewFolder(folder) => self.create_tree_item(folder, true),
@@ -3639,10 +3327,7 @@ impl App {
                 Task::none()
             }
             Message::TreeTrash(path) => self.trash_tree_item(path),
-            Message::CopyPath(path) => {
-                let toast = self.show_toast("Path copied".into());
-                Task::batch([iced::clipboard::write::<Message>(path), toast])
-            }
+            Message::CopyPath(path) => self.copy_with_toast(path, "Path copied"),
             // Only the reader's own column scrolls this way; a mind map
             // panel or a Full Mindmap preview never moves the document.
             Message::ReaderAutoScroll(speed) => {
@@ -3650,42 +3335,17 @@ impl App {
                 Task::none()
             }
             Message::ReaderAutoScrollTick => match self.reader_autoscroll {
-                Some(dy) if self.reader_shows_document() => iced::widget::operation::scroll_by(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-                ),
+                Some(dy) if self.reader_shows_document() => scroll_by_y(Self::scroll_id(), dy),
                 _ => {
                     self.reader_autoscroll = None;
                     Task::none()
                 }
             },
-            Message::ScrollBy(dy) => iced::widget::operation::scroll_by(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-            ),
-            Message::ScrollToTop => {
-                // Pre-position the window so the jump never lands on a spacer.
-                // No measure pass: it would anchor against the pre-jump offset.
-                let vh = self.body_viewport_h();
-                self.virt_window
-                    .rebuild(&self.ast, &self.folded, &self.height_cache, 0.0, vh);
-                iced::widget::operation::scroll_to(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                )
-            }
-            Message::ScrollToBottom => {
-                let vh = self.body_viewport_h();
-                self.virt_window
-                    .rebuild(&self.ast, &self.folded, &self.height_cache, f32::MAX, vh);
-                iced::widget::operation::scroll_to(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::AbsoluteOffset {
-                        x: 0.0,
-                        y: f32::MAX,
-                    },
-                )
-            }
+            Message::ScrollBy(dy) => scroll_by_y(Self::scroll_id(), dy),
+            // Pre-position the window so the jump never lands on a spacer.
+            // No measure pass: it would anchor against the pre-jump offset.
+            Message::ScrollToTop => self.jump_body_to(0.0),
+            Message::ScrollToBottom => self.jump_body_to(f32::MAX),
             Message::ToggleSearch => {
                 self.search_open = !self.search_open;
                 if !self.search_open {
@@ -3733,20 +3393,8 @@ impl App {
                 }
                 self.scroll_to_current_match()
             }
-            Message::NextMatch => {
-                self.flush_pending_search();
-                if !self.matches.is_empty() {
-                    self.match_idx = (self.match_idx + 1) % self.matches.len();
-                }
-                self.scroll_to_current_match()
-            }
-            Message::PrevMatch => {
-                self.flush_pending_search();
-                if !self.matches.is_empty() {
-                    self.match_idx = (self.match_idx + self.matches.len() - 1) % self.matches.len();
-                }
-                self.scroll_to_current_match()
-            }
+            Message::NextMatch => self.step_match(true),
+            Message::PrevMatch => self.step_match(false),
             Message::FindStepClicked(next) => {
                 let step = self.update(if next {
                     Message::NextMatch
@@ -3833,16 +3481,15 @@ impl App {
                                 .preview_window
                                 .needs_rebuild(Self::full_mindmap_preview_body_offset(full)))
                 });
-                if !needs_rebuild {
-                    let restore = preview_restore.map_or_else(Task::none, |position| {
-                        self.quick_slot_restore_preview_position(position)
-                    });
-                    return Task::batch([checkpoint, restore]);
+                if needs_rebuild {
+                    self.rebuild_full_mindmap_preview_here();
                 }
-                self.rebuild_full_mindmap_preview_here();
                 let restore = preview_restore.map_or_else(Task::none, |position| {
                     self.quick_slot_restore_preview_position(position)
                 });
+                if !needs_rebuild {
+                    return Task::batch([checkpoint, restore]);
+                }
                 Task::batch([
                     checkpoint,
                     self.prime_full_mindmap_preview_assets(),
@@ -3865,15 +3512,13 @@ impl App {
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
-                if self.quick_slot_body_restore.is_none() {
+                let checkpoint = if self.quick_slot_body_restore.is_none() {
                     // No restore waits on this report: the viewport is
                     // where the reader is.
                     self.history.arriving = None;
-                }
-                let checkpoint = if self.quick_slot_body_restore.is_some() {
-                    Task::none()
-                } else {
                     self.checkpoint_active_quick_slot()
+                } else {
+                    Task::none()
                 };
                 let restore = self.quick_slot_body_restore.and_then(|position| {
                     let max = self
@@ -3890,9 +3535,11 @@ impl App {
                         None
                     }
                 });
+                let restore = restore.unwrap_or_else(Task::none);
                 let offset = self.body_offset();
                 let anchor = self.nav_anchor.take();
-                if bounds_changed || self.virt_window.needs_rebuild(offset) {
+                let rebuild = bounds_changed || self.virt_window.needs_rebuild(offset);
+                if rebuild {
                     // A scroll event during an in-flight nav jump comes from
                     // the estimate snap; keep the target materialized for the
                     // precise scroll op instead of windowing the raw offset.
@@ -3900,45 +3547,34 @@ impl App {
                         Some(idx) => self.rebuild_virt_around_block(idx),
                         None => self.rebuild_virt_here(),
                     }
-                    let spy = self.update_outline_spy(anchor.is_some());
-                    return Task::batch([
-                        checkpoint,
-                        restore.unwrap_or_else(Task::none),
-                        self.measure_window_heights(),
-                        spy,
-                    ]);
                 }
                 let spy = self.update_outline_spy(anchor.is_some());
-                Task::batch([checkpoint, restore.unwrap_or_else(Task::none), spy])
+                if !rebuild {
+                    return Task::batch([checkpoint, restore, spy]);
+                }
+                Task::batch([checkpoint, restore, self.measure_window_heights(), spy])
             }
             Message::TableScrolled => {
                 self.last_scroll_at = Some(std::time::Instant::now());
                 Task::none()
             }
-            Message::CopyCode(s) => {
-                let toast = self.show_toast("Copied".into());
-                Task::batch([iced::clipboard::write::<Message>(s), toast])
-            }
+            Message::CopyCode(s) => self.copy_with_toast(s, "Copied"),
             Message::DiagramZoom(hash) => {
                 // Only zoom Ready diagrams. We have to scan all theme_id keys
                 // because cache may hold a stale entry under an old theme_id;
                 // we want the one matching the current palette.
                 let key = (hash, self.diagram_theme_id);
-                let handle = match self.diagram_cache.peek(&key) {
-                    Some(crate::diagram::DiagramState::Ready { inline, .. }) => {
-                        Some(inline.clone())
-                    }
-                    _ => None,
+                let Some(crate::diagram::DiagramState::Ready { inline, .. }) =
+                    self.diagram_cache.peek(&key)
+                else {
+                    return Task::none();
                 };
-                if let Some(h) = handle {
-                    self.image_zoom_raster = rgba_size(&h).map(|base| ZoomRaster::new(key, base));
-                    self.zoom_diagram = Some(h);
-                    self.zoom_url = None;
-                    self.overlay = Overlay::ImageZoom;
-                    self.restore_body_scroll()
-                } else {
-                    Task::none()
-                }
+                let h = inline.clone();
+                self.image_zoom_raster = rgba_size(&h).map(|base| ZoomRaster::new(key, base));
+                self.zoom_diagram = Some(h);
+                self.zoom_url = None;
+                self.overlay = Overlay::ImageZoom;
+                self.restore_body_scroll()
             }
             Message::CopyDiagramSource(hash) => {
                 let src = self.ast.iter().find_map(|(_, b)| match b {
@@ -3948,10 +3584,7 @@ impl App {
                     _ => None,
                 });
                 match src {
-                    Some(s) => {
-                        let toast = self.show_toast("Copied".into());
-                        Task::batch([iced::clipboard::write::<Message>(s), toast])
-                    }
+                    Some(s) => self.copy_with_toast(s, "Copied"),
                     None => Task::none(),
                 }
             }
@@ -3980,26 +3613,10 @@ impl App {
                 }
                 // Drop stale results — theme changed mid-render, or AST
                 // re-parsed away the source block.
-                if theme_id != self.diagram_theme_id {
+                if theme_id != self.diagram_theme_id || !diagram_hash_present(&self.ast, hash) {
                     return Task::none();
                 }
-                let still_present = diagram_hash_present(&self.ast, hash);
-                if !still_present {
-                    return Task::none();
-                }
-                let state = match result {
-                    Ok(out) => {
-                        let crate::diagram::RenderOutput { svg, rgba, w, h } = out;
-                        let inline = iced::widget::image::Handle::from_rgba(w, h, rgba);
-                        crate::diagram::DiagramState::Ready {
-                            inline,
-                            source_bytes: std::sync::Arc::new(svg),
-                            device_w: w,
-                        }
-                    }
-                    Err(msg) => crate::diagram::DiagramState::Err(msg),
-                };
-                self.diagram_cache.put(key, state);
+                self.diagram_cache.put(key, rendered_diagram_state(result));
                 // A Ready diagram replaces its faded-source placeholder with
                 // an image of a different height — refresh measured heights.
                 self.measure_window_heights()
@@ -4057,18 +3674,7 @@ impl App {
                 if !owns_pending {
                     return Task::none();
                 }
-                let state = match result {
-                    Ok(out) => {
-                        let crate::diagram::RenderOutput { svg, rgba, w, h } = out;
-                        crate::diagram::DiagramState::Ready {
-                            inline: iced::widget::image::Handle::from_rgba(w, h, rgba),
-                            source_bytes: std::sync::Arc::new(svg),
-                            device_w: w,
-                        }
-                    }
-                    Err(msg) => crate::diagram::DiagramState::Err(msg),
-                };
-                self.diagram_cache.put(key, state);
+                self.diagram_cache.put(key, rendered_diagram_state(result));
                 // A shared cache result can affect both panels. Keep the
                 // preview lane's identity check above, then refresh whichever
                 // document layout is currently visible as well.
@@ -4155,10 +3761,7 @@ impl App {
                 Self::scroll_id(),
                 iced::widget::scrollable::RelativeOffset { x: 0.0, y },
             ),
-            Message::RestoreBodyScroll(y) => iced::widget::operation::scroll_to(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
-            ),
+            Message::RestoreBodyScroll(y) => scroll_to_y(Self::scroll_id(), y),
             Message::BlockHeightsMeasured(measured, at_offset) => {
                 let body_off = self.body_offset();
                 // Compensation is anchored to the offset the measurement was
@@ -4200,13 +3803,7 @@ impl App {
                 }
                 self.rebuild_virt_here();
                 if offset_stable && delta_above.abs() > 0.5 {
-                    return iced::widget::operation::scroll_by(
-                        Self::scroll_id(),
-                        iced::widget::scrollable::AbsoluteOffset {
-                            x: 0.0,
-                            y: delta_above,
-                        },
-                    );
+                    return scroll_by_y(Self::scroll_id(), delta_above);
                 }
                 Task::none()
             }
@@ -4342,13 +3939,7 @@ impl App {
                     Task::none()
                 };
                 if offset_stable && delta_above.abs() > 0.5 {
-                    let scroll = iced::widget::operation::scroll_by(
-                        Self::full_mindmap_preview_scroll_id(),
-                        iced::widget::scrollable::AbsoluteOffset {
-                            x: 0.0,
-                            y: delta_above,
-                        },
-                    );
+                    let scroll = scroll_by_y(Self::full_mindmap_preview_scroll_id(), delta_above);
                     return Task::batch([assets, scroll, followup]);
                 }
                 Task::batch([assets, followup])
@@ -4420,12 +4011,11 @@ impl App {
             Message::ToggleAutoFocusOnNav => {
                 self.prefs.auto_focus_on_nav = !self.prefs.auto_focus_on_nav;
                 self.save_prefs();
-                let state = if self.prefs.auto_focus_on_nav {
-                    "on"
-                } else {
-                    "off"
-                };
-                return self.show_toast(format!("Auto-focus on agent nav: {state}"));
+                self.show_toggle_toast(
+                    self.prefs.auto_focus_on_nav,
+                    "Auto-focus on agent nav: on",
+                    "Auto-focus on agent nav: off",
+                )
             }
             Message::Ipc(req, tx) => self.handle_ipc(req, tx),
         }
