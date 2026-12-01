@@ -58,6 +58,11 @@ pub(super) fn text_ids(d: &Document) -> Vec<NodeId> {
         .collect()
 }
 
+/// The ids of the first `N` text nodes.
+pub(super) fn first_ids<const N: usize>(d: &Document) -> [NodeId; N] {
+    text_ids(d)[..N].try_into().unwrap()
+}
+
 pub(super) fn caret(d: &mut Document, id: NodeId, byte: usize) {
     d.set_selection(Some(Selection::caret(Pos { node: id, byte })));
 }
@@ -71,6 +76,13 @@ pub(super) fn at(d: &mut Document, i: usize, byte: usize) {
 pub(super) fn caret_end(d: &mut Document, i: usize) {
     let len = d.nodes()[i].rich().unwrap().len();
     at(d, i, len);
+}
+
+/// A document and the id of its first node.
+pub(super) fn doc_first(src: &str) -> (Document, NodeId) {
+    let d = doc(src);
+    let id = d.nodes()[0].id();
+    (d, id)
 }
 
 /// A document with the caret in node `i` at `byte`, and that node's id.
@@ -112,9 +124,42 @@ pub(super) fn applied<T>(change: Option<T>, d: &Document, want: &str) {
     assert_eq!(d.markdown(), want);
 }
 
+/// The selection is a caret in `node` at `byte`.
+#[track_caller]
+pub(super) fn assert_caret(d: &Document, node: NodeId, byte: usize) {
+    assert_eq!(d.selection(), Some(Selection::caret(Pos { node, byte })));
+}
+
 /// The text of node `i`.
 pub(super) fn text_of(d: &Document, i: usize) -> &str {
     d.nodes()[i].rich().unwrap().text()
+}
+
+/// What a node holds, as text: two nodes with the same summary show the
+/// same content. An opaque node is only named.
+pub(super) fn kind_summary(n: &Node) -> String {
+    match n.kind() {
+        Kind::Text { role, rich } => format!("Text({role:?}, {:?})", rich.text()),
+        Kind::Code { lang, text } => format!("Code({lang:?}, {text:?})"),
+        Kind::Diagram { kind, source } => format!("Diagram({kind:?}, {source:?})"),
+        Kind::Table(t) => {
+            let head: Vec<&str> = t.head.iter().map(Rich::text).collect();
+            let rows: Vec<Vec<&str>> = t
+                .rows
+                .iter()
+                .map(|r| r.iter().map(Rich::text).collect())
+                .collect();
+            format!("Table({:?}, {head:?}, {rows:?})", t.align)
+        }
+        Kind::Image {
+            url,
+            alt,
+            title,
+            link,
+        } => format!("Image({url:?}, {alt:?}, {title:?}, {link:?})"),
+        Kind::Rule => String::from("Rule"),
+        Kind::Opaque => String::from("Opaque"),
+    }
 }
 
 // ---- Gate 1: round trip.
@@ -441,8 +486,7 @@ fn rich_doc_original_markers_kept() {
     d.insert_text("c");
     assert_eq!(d.markdown(), "* a\n* b\n* c\n");
     // New emphasis uses `*`.
-    let mut d = doc("word here\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("word here\n");
     select(&mut d, (id, 0), (id, 4));
     d.toggle_mark(MarkKind::Italic);
     d.set_selection(None);
@@ -1060,8 +1104,7 @@ fn rich_doc_review_2_mark_edge_spaces_outside_delimiters() {
 fn rich_doc_review_3_edge_soft_break_not_written() {
     let src = "- foo\n  bar\n- baz\n";
     // Delete `bar`: the text ends with the break's space.
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
     select(&mut d, (id, 4), (id, 7));
     d.delete(None);
     assert_model_matches_file(&d);
@@ -1074,8 +1117,7 @@ fn rich_doc_review_3_edge_soft_break_not_written() {
     d.split();
     assert_model_matches_file(&d);
     // A setext heading must not lose its last line.
-    let mut d = doc("Line one\nline two\n===\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("Line one\nline two\n===\n");
     select(&mut d, (id, 9), (id, 17));
     d.delete(None);
     assert_model_matches_file(&d);
@@ -1178,8 +1220,7 @@ fn rich_doc_review_9_bang_before_link_is_not_an_image() {
 #[test]
 fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
     for (src, level) in [("Title\n===\n\npara\n", 1), ("Title\n---\n\npara\n", 2)] {
-        let mut d = doc(src);
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first(src);
         select(&mut d, (id, 0), (id, 5));
         d.delete(None);
         assert_eq!(d.nodes()[0].role(), Some(Role::Heading(level)));

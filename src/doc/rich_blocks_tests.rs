@@ -5,7 +5,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::tests::{applied, caret, doc, doc_at, md_files, select, stays_in_node, text_of};
+use super::tests::{
+    applied, caret, doc, doc_at, doc_first, kind_summary, md_files, select, stays_in_node, text_of,
+};
 use super::*;
 
 #[test]
@@ -98,22 +100,15 @@ Inline ![icon](a.png) in text.
 #[test]
 fn rich_blocks_doc_code_edit_lang_indent_exit_unwrap_and_fence_lengthen() {
     let src = "~~~~rust\nlet x = 1;\n~~~~\n";
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
 
     // Preserves tilde fence and length 4 when language changes or text edited.
-    applied(
-        d.set_code_lang(id, "python"),
-        &d,
-        "~~~~python\nlet x = 1;\n~~~~\n",
-    );
+    assert!(d.set_code_lang(id, "python").is_some());
+    assert_eq!(d.markdown(), "~~~~python\nlet x = 1;\n~~~~\n");
 
     // Typing `~~~~` inside code body auto-lengthens fence to 5 tildes.
-    applied(
-        d.edit_block_text(id, 10..10, "\n~~~~"),
-        &d,
-        "~~~~~python\nlet x = 1;\n~~~~\n~~~~~\n",
-    );
+    assert!(d.edit_block_text(id, 10..10, "\n~~~~").is_some());
+    assert_eq!(d.markdown(), "~~~~~python\nlet x = 1;\n~~~~\n~~~~~\n");
 
     // 1x undo restores previous code state and pre-edit fence.
     applied(d.undo(), &d, "~~~~python\nlet x = 1;\n~~~~\n");
@@ -125,11 +120,8 @@ fn rich_blocks_doc_code_edit_lang_indent_exit_unwrap_and_fence_lengthen() {
     assert_eq!(d.nodes()[0].code().unwrap().1, "let x = 1;");
 
     // No input rules / escaping inside code blocks (`# `, `**bold**`, `<tag>`).
-    applied(
-        d.edit_block_text(id, 0..10, "# **a** <x>"),
-        &d,
-        "~~~~python\n# **a** <x>\n~~~~\n",
-    );
+    assert!(d.edit_block_text(id, 0..10, "# **a** <x>").is_some());
+    assert_eq!(d.markdown(), "~~~~python\n# **a** <x>\n~~~~\n");
 
     // Double-Enter exit drops extra trailing blank line cleanly.
     assert!(d.edit_block_text(id, 11..11, "\n").is_some());
@@ -155,25 +147,17 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
 | one     |       2 |
 | a \\| b |       4 |
 ";
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
 
     // Edit cell (row 1, col 0) only: header, alignment row, and body row 2 must keep original formatting.
-    assert!(d
-        .edit_cell(id, CellPos { row: 1, col: 0 }, 0..3, "a|b")
-        .is_some());
+    assert!(d.edit_cell(id, cell(1, 0), 0..3, "a|b").is_some());
     assert_eq!(
         d.markdown(),
         "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a \\| b |       4 |\n"
     );
 
     // Formatting inside table cell works via TableSelection + toggle_mark.
-    d.set_table_selection(Some(TableSelection {
-        node: id,
-        cell: CellPos { row: 1, col: 0 },
-        anchor: 0,
-        head: 3,
-    }));
+    select_cell(&mut d, id, cell(1, 0), 0..3);
     assert!(d.toggle_mark(MarkKind::Bold).is_some());
     assert!(d.markdown().contains("**a\\|b**"));
 
@@ -194,8 +178,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
 
 #[test]
 fn rich_blocks_doc_diagram_math_and_opaque_replace_with_source() {
-    let mut d = doc("$$\nx^2\n$$\n\n<div>old</div>\n");
-    let math_id = d.nodes()[0].id();
+    let (mut d, math_id) = doc_first("$$\nx^2\n$$\n\n<div>old</div>\n");
     let html_id = d.nodes()[1].id();
 
     assert!(d.edit_block_text(math_id, 1..4, "y^3").is_some());
@@ -260,8 +243,7 @@ fn rich_blocks_doc_image_insert_and_pure_asset_paths() {
         }
     );
 
-    let mut d = doc("hello\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("hello\n");
     assert!(d
         .insert_image(Some(Pos { node: id, byte: 5 }), &rel, "")
         .is_some());
@@ -275,48 +257,25 @@ fn rich_blocks_doc_image_insert_and_pure_asset_paths() {
 #[test]
 fn rich_blocks_doc_table_row_col_delete_edge_cases_and_links() {
     let src = "| A | B |\n| - | - |\n| 1 | 2 |\n";
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
 
     // Inline code with pipe inside cell escapes `|` as `\|` and round-trips.
-    d.set_table_selection(Some(TableSelection::caret(
-        id,
-        CellPos { row: 1, col: 0 },
-        1,
-    )));
-    assert!(d
-        .edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "x|y")
-        .is_some());
-    d.set_table_selection(Some(TableSelection {
-        node: id,
-        cell: CellPos { row: 1, col: 0 },
-        anchor: 0,
-        head: 3,
-    }));
+    select_cell(&mut d, id, cell(1, 0), 1..1);
+    assert!(d.edit_cell(id, cell(1, 0), 0..1, "x|y").is_some());
+    select_cell(&mut d, id, cell(1, 0), 0..3);
     assert_eq!(d.selected_text().as_deref(), Some("x|y"));
-    applied(
-        d.toggle_mark(MarkKind::Code),
-        &d,
-        "| A | B |\n| - | - |\n| `x\\|y` | 2 |\n",
-    );
+    assert!(d.toggle_mark(MarkKind::Code).is_some());
+    assert_eq!(d.markdown(), "| A | B |\n| - | - |\n| `x\\|y` | 2 |\n");
     assert_eq!(
         doc(&d.markdown()).nodes()[0].table().unwrap().rows[0][0].text(),
         "x|y"
     );
 
     // Link insert / update / remove inside table cell.
-    d.set_table_selection(Some(TableSelection::caret(
-        id,
-        CellPos { row: 1, col: 1 },
-        1,
-    )));
+    select_cell(&mut d, id, cell(1, 1), 1..1);
     assert!(d.insert_link(" doc", "https://example.com").is_some());
     assert!(d.markdown().contains("2[ doc](https://example.com)"));
-    d.set_table_selection(Some(TableSelection::caret(
-        id,
-        CellPos { row: 1, col: 1 },
-        3,
-    )));
+    select_cell(&mut d, id, cell(1, 1), 3..3);
     assert!(d.remove_link().is_some());
     assert!(!d.markdown().contains("https://example.com"));
 
@@ -389,9 +348,7 @@ fn rich_blocks_doc_containers_and_fixture_locality() {
     // Edit quoted table cell: preserves quote prefix and untouched rows.
     let mut d3 = doc(src);
     let tbl_id = d3.nodes()[4].id();
-    assert!(d3
-        .edit_cell(tbl_id, CellPos { row: 1, col: 0 }, 0..2, "new")
-        .is_some());
+    assert!(d3.edit_cell(tbl_id, cell(1, 0), 0..2, "new").is_some());
     assert!(d3
         .markdown()
         .contains("> | H1 | H2 |\n> | :- | -: |\n> | new | c2 |\n"));
@@ -416,29 +373,12 @@ fn rich_blocks_doc_random_edits_reparse_and_preserve_locality() {
                     && n.rich().is_some_and(Rich::is_empty))
             })
             .map(|n| {
-                let s = match n.kind() {
-                    Kind::Text { role, rich } => format!("T:{role:?}:{}", rich.text()),
-                    Kind::Code { lang, text } => format!("C:{lang}:{text}"),
-                    Kind::Diagram { kind, source } => format!("D:{kind:?}:{source}"),
-                    Kind::Table(t) => {
-                        let h: Vec<&str> = t.head.iter().map(Rich::text).collect();
-                        let r: Vec<Vec<&str>> = t
-                            .rows
-                            .iter()
-                            .map(|row| row.iter().map(Rich::text).collect())
-                            .collect();
-                        format!("Tbl:{:?}:{h:?}:{r:?}", t.align)
-                    }
-                    Kind::Image {
-                        url,
-                        alt,
-                        title,
-                        link,
-                    } => format!("Img:{url}:{alt}:{title}:{link:?}"),
-                    Kind::Rule => String::from("Rule"),
-                    Kind::Opaque => format!("Op:{}", n.raw()),
+                let kind = if n.is_opaque() {
+                    format!("Op:{}", n.raw())
+                } else {
+                    kind_summary(n)
                 };
-                (n.list_depth(), s)
+                (n.list_depth(), kind)
             })
             .collect()
     }
@@ -572,8 +512,7 @@ sep
                             let r = rng.next() % t.row_count();
                             let c = rng.next() % t.cols();
                             let s = snippets[rng.next() % snippets.len()];
-                            d.edit_cell(id, CellPos { row: r, col: c }, 0..0, s)
-                                .is_some()
+                            d.edit_cell(id, cell(r, c), 0..0, s).is_some()
                         }
                         1 => d.insert_row(id, rng.next() % (t.row_count() + 1)).is_some(),
                         2 if t.rows.len() > 1 => {
@@ -635,13 +574,8 @@ fn rich_blocks_doc_table_in_container_keeps_other_lines_byte_for_byte() {
     for src in cases {
         let mut d = doc(src);
         assert_eq!(d.markdown(), src);
-        let i = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)));
-        let id = d.nodes()[i].id();
-        assert!(
-            d.edit_cell(id, CellPos { row: 2, col: 0 }, 0..0, "z")
-                .is_some(),
-            "{src:?}"
-        );
+        let (_, id) = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)));
+        assert!(d.edit_cell(id, cell(2, 0), 0..0, "z").is_some(), "{src:?}");
         let out = d.markdown();
         let (a, b): (Vec<&str>, Vec<&str>) = (src.lines().collect(), out.lines().collect());
         assert_eq!(a.len(), b.len(), "{out:?}");
@@ -657,11 +591,25 @@ fn rich_blocks_doc_table_in_container_keeps_other_lines_byte_for_byte() {
 
 // ---- M4 WP9 review round 1 ----
 
-fn first_with<'a>(d: &'a Document, f: impl Fn(&Node) -> bool) -> usize {
-    d.nodes()
-        .iter()
-        .position(f)
-        .unwrap_or_else(|| panic!("no matching node in {:?}", d.markdown()))
+/// The index and id of the first node that `f` accepts.
+fn first_with(d: &Document, f: impl Fn(&Node) -> bool) -> (usize, NodeId) {
+    let i = d.nodes().iter().position(f);
+    let i = i.unwrap_or_else(|| panic!("no matching node in {:?}", d.markdown()));
+    (i, d.nodes()[i].id())
+}
+
+fn cell(row: usize, col: usize) -> CellPos {
+    CellPos { row, col }
+}
+
+/// Selects the bytes `range` of a table cell; an empty range is a caret.
+fn select_cell(d: &mut Document, node: NodeId, cell: CellPos, range: std::ops::Range<usize>) {
+    d.set_table_selection(Some(TableSelection {
+        node,
+        cell,
+        anchor: range.start,
+        head: range.end,
+    }));
 }
 
 #[test]
@@ -674,13 +622,12 @@ fn rich_blocks_doc_task_item_image_and_math_keep_task_box() {
     ];
     for (src, want) in cases {
         let mut d = doc(src);
-        let i = first_with(&d, |n| n.image().is_some() || n.diagram().is_some());
+        let (i, id) = first_with(&d, |n| n.image().is_some() || n.diagram().is_some());
         assert!(
             d.nodes()[i].task().is_some(),
             "task box lost on parse: {src:?}"
         );
         assert_eq!(d.markdown(), src);
-        let id = d.nodes()[i].id();
         let changed = if d.nodes()[i].image().is_some() {
             d.set_image(id, "u2", "a", "", None)
         } else {
@@ -712,8 +659,7 @@ fn rich_blocks_doc_replace_with_source_keeps_line_end_and_blank_line() {
         ("A\n\n<div>x</div>", "<div>y</div>", "A\n\n<div>y</div>"),
     ] {
         let mut d = doc(src);
-        let i = first_with(&d, Node::is_opaque);
-        let id = d.nodes()[i].id();
+        let (_, id) = first_with(&d, Node::is_opaque);
         assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
         assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
         applied(d.undo(), &d, src);
@@ -755,11 +701,8 @@ fn rich_blocks_doc_replace_with_source_never_reads_frontmatter() {
 
     let mut d = doc("Para\n\n<div>x</div>\n");
     let id = d.nodes()[1].id();
-    applied(
-        d.replace_with_source(id, "\n\n<div>y</div>"),
-        &d,
-        "Para\n\n\n\n<div>y</div>\n",
-    );
+    assert!(d.replace_with_source(id, "\n\n<div>y</div>").is_some());
+    assert_eq!(d.markdown(), "Para\n\n\n\n<div>y</div>\n");
     applied(d.undo(), &d, "Para\n\n<div>x</div>\n");
 }
 
@@ -784,8 +727,7 @@ fn rich_blocks_doc_math_edits_reparse_to_the_same_math() {
             .chain(maybe.iter().map(|s| (*s, false)))
         {
             let mut d = doc(base);
-            let i = first_with(&d, |n| n.diagram().is_some());
-            let id = d.nodes()[i].id();
+            let (i, id) = first_with(&d, |n| n.diagram().is_some());
             let source = d.nodes()[i].diagram().unwrap().1.to_string();
             let at = source.find('x').unwrap() + 1;
             let r = d.edit_block_text(id, at..at, ins);
@@ -810,8 +752,7 @@ fn rich_blocks_doc_math_edits_reparse_to_the_same_math() {
 fn rich_blocks_doc_image_alt_escapes_round_trip() {
     let d = doc("![\\*a\\* \\`c\\`](u)\n");
     assert_eq!(d.nodes()[0].image().unwrap().1, "*a* `c`");
-    let mut d = doc("![x](u)\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("![x](u)\n");
     for (k, alt) in [
         "*a* `c`", "&copy;", "_x_", "<b>", "a\\b", "[x]", "!#~|$", "&#32;", "a  b", "1. x",
     ]
@@ -834,9 +775,8 @@ fn rich_blocks_doc_image_alt_escapes_round_trip() {
 fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
     let src = "- a\n\n  ```\n  ```\n- b\n";
     let mut d = doc(src);
-    let i = first_with(&d, |n| n.code().is_some());
+    let (i, id) = first_with(&d, |n| n.code().is_some());
     let path = d.nodes()[i].path().to_vec();
-    let id = d.nodes()[i].id();
     caret(&mut d, id, 0);
     assert!(d.delete(None).is_some());
     assert_eq!(d.nodes()[i].path(), &path[..], "paragraph left the item");
@@ -866,9 +806,8 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
 
     let src = "- a\n\n  ```\n  x\n  ```\n- b\n";
     let mut d = doc(src);
-    let i = first_with(&d, |n| n.code().is_some());
+    let (i, id) = first_with(&d, |n| n.code().is_some());
     let path = d.nodes()[i].path().to_vec();
-    let id = d.nodes()[i].id();
     assert!(d.exit_code_block(id, false).is_some());
     assert_eq!(d.nodes()[i + 1].path(), &path[..], "exit left the item");
     assert!(d.insert_text("y").is_some());
@@ -890,8 +829,7 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
 
 #[test]
 fn rich_blocks_doc_ragged_table_delete_header_and_extra_cells() {
-    let mut d = doc("| a | b |\n|---|---|\n| c |\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("| a | b |\n|---|---|\n| c |\n");
     assert!(d.delete_row(id, 0).is_some());
     let out = d.markdown();
     let back = doc(&out);
@@ -904,10 +842,9 @@ fn rich_blocks_doc_ragged_table_delete_header_and_extra_cells() {
 
     // A row with more cells than the header: editing must not drop text.
     let src = "| a | b |\n|---|---|\n| c | d | e |\n";
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
     if d.nodes()[0].table().is_some() {
-        let _ = d.edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "C");
+        let _ = d.edit_cell(id, cell(1, 0), 0..1, "C");
         let _ = d.insert_col(id, 0);
         let _ = d.delete_row(id, 0);
     }
@@ -922,11 +859,8 @@ fn rich_blocks_doc_table_edit_keeps_other_rows_byte_for_byte() {
         "- x\n\n  | a | b |\n  |---|---|\n  | c | d |\n   | e | f |\n",
     ] {
         let mut d = doc(src);
-        let i = first_with(&d, |n| n.table().is_some());
-        let id = d.nodes()[i].id();
-        assert!(d
-            .edit_cell(id, CellPos { row: 1, col: 0 }, 0..1, "C")
-            .is_some());
+        let (i, id) = first_with(&d, |n| n.table().is_some());
+        assert!(d.edit_cell(id, cell(1, 0), 0..1, "C").is_some());
         let out = d.markdown();
         let old: Vec<&str> = src.split_inclusive('\n').collect();
         let new: Vec<&str> = out.split_inclusive('\n').collect();
@@ -945,14 +879,8 @@ fn rich_blocks_doc_table_edit_keeps_other_rows_byte_for_byte() {
 
 #[test]
 fn rich_blocks_doc_table_cell_link_url_pipe_is_escaped() {
-    let mut d = doc("| a | b |\n|---|---|\n| x | y |\n");
-    let id = d.nodes()[0].id();
-    d.set_table_selection(Some(TableSelection {
-        node: id,
-        cell: CellPos { row: 1, col: 0 },
-        anchor: 0,
-        head: 1,
-    }));
+    let (mut d, id) = doc_first("| a | b |\n|---|---|\n| x | y |\n");
+    select_cell(&mut d, id, cell(1, 0), 0..1);
     assert!(d.set_link("a|b").is_some());
     let out = d.markdown();
     let back = doc(&out);
@@ -965,8 +893,7 @@ fn rich_blocks_doc_table_cell_link_url_pipe_is_escaped() {
 
 #[test]
 fn rich_blocks_doc_forward_delete_keeps_empty_code_block() {
-    let mut d = doc("```\n```\n\nNext\n");
-    let code = d.nodes()[0].id();
+    let (mut d, code) = doc_first("```\n```\n\nNext\n");
     let next = d.nodes()[1].id();
     caret(&mut d, code, 0);
     let _ = d.delete(Some(Pos {
@@ -1014,8 +941,7 @@ fn rich_blocks_doc_dropped_image_url_resolves_to_same_file() {
             assert!(r.copy_to.is_some(), "{name}: not portable, must be copied");
             assert!(!r.url.contains(['#', '?', '%']), "{}", r.url);
         }
-        let mut d = doc("Para\n");
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first("Para\n");
         assert!(d
             .insert_image(Some(Pos { node: id, byte: 4 }), &r.url, "")
             .is_some());
@@ -1068,8 +994,7 @@ fn rich_blocks_doc_replace_with_source_keeps_leading_definition() {
         ("> <div>x</div>\n", "[a]: http://u\n\n[t][a]", None),
     ] {
         let mut d = doc(src);
-        let i = first_with(&d, Node::is_opaque);
-        let id = d.nodes()[i].id();
+        let (_, id) = first_with(&d, Node::is_opaque);
         assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
         let out = d.markdown();
         if let Some(want) = want {
@@ -1095,17 +1020,15 @@ fn rich_blocks_doc_table_blank_extra_cells_stay_a_table() {
         "| a | b |\n|-|-|\n| 1 | 2 |  |   |\n| 3 | 4 |\n",
     ] {
         let mut d = doc(src);
-        let i = first_with(&d, |n| matches!(n.kind(), Kind::Table(_)) || n.is_opaque());
+        let table_or_opaque = |n: &Node| matches!(n.kind(), Kind::Table(_)) || n.is_opaque();
+        let (i, id) = first_with(&d, table_or_opaque);
         assert!(
             matches!(d.nodes()[i].kind(), Kind::Table(_)),
             "{src:?} is not a table"
         );
         assert_eq!(d.markdown(), src);
-        let id = d.nodes()[i].id();
         // Editing another row keeps the blank extra cells as written.
-        assert!(d
-            .edit_cell(id, CellPos { row: 2, col: 0 }, 0..0, "z")
-            .is_some());
+        assert!(d.edit_cell(id, cell(2, 0), 0..0, "z").is_some());
         let out = d.markdown();
         let (a, b): (Vec<&str>, Vec<&str>) = (src.lines().collect(), out.lines().collect());
         assert_eq!(&a[..3], &b[..3], "{out:?}");
@@ -1115,14 +1038,10 @@ fn rich_blocks_doc_table_blank_extra_cells_stay_a_table() {
         } else {
             0
         };
-        assert!(d
-            .edit_cell(id, CellPos { row, col: 1 }, 0..0, "y")
-            .is_some());
+        assert!(d.edit_cell(id, cell(row, 1), 0..0, "y").is_some());
         let out = d.markdown();
         let back = doc(&out);
-        let j = first_with(&back, |n| {
-            matches!(n.kind(), Kind::Table(_)) || n.is_opaque()
-        });
+        let (j, _) = first_with(&back, table_or_opaque);
         assert_eq!(back.nodes()[j].kind(), d.nodes()[i].kind(), "{out:?}");
     }
     // A cell with text past the header still makes the table opaque.
@@ -1166,8 +1085,7 @@ fn rich_blocks_edit_block_source_strips_container_prefixes() {
         ("> <div>\n> old\n> </div>\n", "<div>\nold\n</div>"),
         ("Top\n", "Top"),
     ] {
-        let d = doc(src);
-        let id = d.nodes()[0].id();
+        let (d, id) = doc_first(src);
         assert_eq!(d.block_source(id).as_deref(), Some(want), "{src:?}");
     }
 }
@@ -1184,8 +1102,7 @@ fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
         ("- foo\n  bar\n", "foo\nbaz", "- foo\n  baz\n"),
         ("> - a\n>   b\n", "a\nc", "> - a\n>   c\n"),
     ] {
-        let mut d = doc(src);
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first(src);
         assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
         assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
         applied(d.undo(), &d, src);
@@ -1194,8 +1111,7 @@ fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
 
 #[test]
 fn rich_blocks_edit_block_source_unchanged_is_no_edit() {
-    let mut d = doc("> <div>\n> old\n> </div>\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("> <div>\n> old\n> </div>\n");
     let len = d.history().len();
     assert!(d.replace_with_source(id, "<div>\nold\n</div>\n").is_none());
     assert_eq!(d.history().len(), len);
@@ -1362,8 +1278,7 @@ fn rich_blocks_edit_block_source_tab_after_quote_marker() {
         ("> <div>\n> old\n> </div>\n", "old", "new"),
         (">\t<div>\n>\t old\n>\t</div>\n", "old", "new"),
     ] {
-        let mut d = doc(src);
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first(src);
         let source = d.block_source(id).expect("a source");
         let edited = source.replace(from, to);
         assert_ne!(edited, source);
@@ -1456,8 +1371,7 @@ fn rich_blocks_edit_block_source_tab_before_an_inner_quote_marker() {
         "> \t> <div>\n> \t> old\n> \t> </div>\n",
         ">\t> <div>\n>\t> old\n>\t> </div>\n",
     ] {
-        let mut d = doc(src);
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first(src);
         let source = d.block_source(id).expect("a source");
         assert_eq!(source, "<div>\nold\n</div>", "{src:?}");
         let edited = source.replace("old", "new");

@@ -3,7 +3,7 @@
 //! `app/gate_tests.rs`.
 
 use super::tests::{
-    caret, doc, doc_typed, fixtures, select, shape, stays_in_node, text_ids, type_str,
+    caret, doc, doc_typed, fixtures, kind_summary, select, shape, stays_in_node, text_ids, type_str,
 };
 use super::*;
 
@@ -95,11 +95,15 @@ fn rich_gate1_round_trip_extra_cases_with_caret_walk() {
 
 type Edit = fn(&mut Document, NodeId) -> bool;
 
-/// The table of edits for gate 2. Each returns false when it does not
-/// apply to the node (wrong kind or too short).
-fn edit_table() -> Vec<(&'static str, Edit)> {
-    fn is_text(d: &Document, id: NodeId) -> bool {
-        d.node(id).is_some_and(Node::is_text)
+/// The table of edits for gate 2: a name, the nodes the edit is for, and
+/// the edit, which returns false when it does not apply to the node after
+/// all (too short, or not the kind it looks for itself).
+fn edit_table() -> Vec<(&'static str, fn(&Node) -> bool, Edit)> {
+    fn any(_: &Node) -> bool {
+        true
+    }
+    fn is_table(n: &Node) -> bool {
+        n.table().is_some()
     }
     fn len(d: &Document, id: NodeId) -> usize {
         d.node(id).unwrap().rich().unwrap().len()
@@ -112,36 +116,24 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             .unwrap()
     }
     vec![
-        ("type at start", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("type at start", Node::is_text, |d, id| {
             caret(d, id, 0);
             d.insert_text("X");
             true
         }),
-        ("type in the middle", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("type in the middle", Node::is_text, |d, id| {
             let at = boundary(d, id, len(d, id) / 2);
             caret(d, id, at);
             d.insert_text("X");
             true
         }),
-        ("type at end", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("type at end", Node::is_text, |d, id| {
             let at = len(d, id);
             caret(d, id, at);
             d.insert_text("!");
             true
         }),
-        ("delete a char", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("delete a char", Node::is_text, |d, id| {
             // Keep the node non-empty: emptying it is a structural edit.
             if len(d, id) < 2 {
                 return false;
@@ -159,10 +151,7 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             }));
             true
         }),
-        ("bold the first half", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("bold the first half", Node::is_text, |d, id| {
             let at = boundary(d, id, len(d, id) / 2);
             if at == 0 {
                 return false;
@@ -171,10 +160,7 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             d.toggle_mark(MarkKind::Bold);
             true
         }),
-        ("italic the whole node", |d, id| {
-            if !is_text(d, id) {
-                return false;
-            }
+        ("italic the whole node", Node::is_text, |d, id| {
             let at = len(d, id);
             if at == 0 {
                 return false;
@@ -183,26 +169,23 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             d.toggle_mark(MarkKind::Italic);
             true
         }),
-        ("heading prefix", |d, id| {
+        ("heading prefix", any, |d, id| {
             let Some(Role::Heading(level)) = d.node(id).and_then(|n| n.role()) else {
                 return false;
             };
             let next = if level == 3 { "# " } else { "### " };
             caret(d, id, 0);
-            for ch in next.chars() {
-                let mut buf = [0u8; 4];
-                d.insert_text(ch.encode_utf8(&mut buf));
-            }
+            type_str(d, next);
             true
         }),
-        ("code edit text", |d, id| {
+        ("code edit text", any, |d, id| {
             let Some((_, text)) = d.node(id).and_then(|n| n.code()) else {
                 return false;
             };
             let end = text.len();
             d.edit_block_text(id, end..end, "\nlet m4 = 1;").is_some()
         }),
-        ("code set lang", |d, id| {
+        ("code set lang", any, |d, id| {
             let Some((lang, text)) = d.node(id).and_then(|n| n.code()) else {
                 return false;
             };
@@ -214,7 +197,7 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             let next = if lang == "rust" { "python" } else { "rust" };
             d.set_code_lang(id, next).is_some()
         }),
-        ("diagram edit source", |d, id| {
+        ("diagram edit source", any, |d, id| {
             let Some((kind, source)) = d.node(id).and_then(|n| n.diagram()) else {
                 return false;
             };
@@ -225,23 +208,14 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
             };
             d.edit_block_text(id, end..end, extra).is_some()
         }),
-        ("table edit cell", |d, id| {
-            if d.node(id).and_then(|n| n.table()).is_none() {
-                return false;
-            }
+        ("table edit cell", is_table, |d, id| {
             d.edit_cell(id, CellPos { row: 0, col: 0 }, 0..0, "M4_")
                 .is_some()
         }),
-        ("table insert row", |d, id| {
-            if d.node(id).and_then(|n| n.table()).is_none() {
-                return false;
-            }
+        ("table insert row", is_table, |d, id| {
             d.insert_row(id, 1).is_some()
         }),
-        ("table insert col", |d, id| {
-            if d.node(id).and_then(|n| n.table()).is_none() {
-                return false;
-            }
+        ("table insert col", is_table, |d, id| {
             d.insert_col(id, 1).is_some()
         }),
     ]
@@ -253,11 +227,11 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
     let mut checked = 0;
     for (path, src) in fixtures() {
         let base = doc(&src);
-        for (name, edit) in edit_table() {
+        for (name, applies, edit) in edit_table() {
             for i in 0..base.nodes().len() {
                 let mut d = doc(&src);
                 let id = d.nodes()[i].id();
-                if !edit(&mut d, id) {
+                if !applies(&d.nodes()[i]) || !edit(&mut d, id) {
                     continue;
                 }
                 checked += 1;
@@ -280,31 +254,6 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
     );
 }
 
-fn rich_node_summary(n: &Node) -> String {
-    match n.kind() {
-        Kind::Text { role, rich } => format!("Text({role:?}, {:?})", rich.text()),
-        Kind::Code { lang, text } => format!("Code({lang:?}, {text:?})"),
-        Kind::Diagram { kind, source } => format!("Diagram({kind:?}, {source:?})"),
-        Kind::Table(t) => {
-            let head: Vec<&str> = t.head.iter().map(Rich::text).collect();
-            let rows: Vec<Vec<&str>> = t
-                .rows
-                .iter()
-                .map(|r| r.iter().map(Rich::text).collect())
-                .collect();
-            format!("Table({:?}, {head:?}, {rows:?})", t.align)
-        }
-        Kind::Image {
-            url,
-            alt,
-            title,
-            link,
-        } => format!("Image({url:?}, {alt:?}, {title:?}, {link:?})"),
-        Kind::Rule => String::from("Rule"),
-        Kind::Opaque => String::from("Opaque"),
-    }
-}
-
 #[test]
 fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     // Locality alone could hide a wrong file; the written file must also
@@ -312,11 +261,11 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     let mut failures = Vec::new();
     for (path, src) in fixtures() {
         let base = doc(&src);
-        for (name, edit) in edit_table() {
+        for (name, applies, edit) in edit_table() {
             for i in 0..base.nodes().len() {
                 let mut d = doc(&src);
                 let id = d.nodes()[i].id();
-                if !edit(&mut d, id) {
+                if !applies(&d.nodes()[i]) || !edit(&mut d, id) {
                     continue;
                 }
                 let back = doc(&d.markdown());
@@ -325,7 +274,7 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
                     && d.nodes()
                         .iter()
                         .zip(back.nodes())
-                        .all(|(a, b)| rich_node_summary(a) == rich_node_summary(b));
+                        .all(|(a, b)| kind_summary(a) == kind_summary(b));
                 if m != f || !summaries_eq {
                     let diff =
                         m.0.iter()
