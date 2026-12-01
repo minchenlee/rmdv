@@ -14,10 +14,7 @@ use std::time::{Duration, Instant};
 /// A fresh app whose isolated prefs file does not exist yet.
 fn fresh_app() -> (App, PathBuf) {
     let app = App::default();
-    let path = app
-        .quick_slots_persistence_path
-        .clone()
-        .expect("the test prefs path");
+    let path = prefs_path(&app);
     let _ = std::fs::remove_file(&path);
     (app, path)
 }

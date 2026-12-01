@@ -2,81 +2,28 @@
 //! the mouse side buttons, ⌘[ and ⌘], and the toolbar chevrons.
 
 use super::*;
-use std::time::Duration;
 
 /// Where the reader sits in the default window.
 const READER: Point = Point::new(700.0, 420.0);
 
 /// A workspace with a long `a.md`, short `b.md` and `c.md`, and `doc.md`
 /// with a heading far down to jump to.
-fn fixture(tag: &str) -> (App, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("rmdv-history-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("fixture dir");
-    let mut long = String::from("# A\n\n");
-    for i in 0..200 {
-        long.push_str(&format!(
-            "Paragraph {i} with enough words to fill a reader line here.\n\n"
-        ));
-    }
+fn fixture(tag: &str) -> (App, TempDir) {
+    let dir = TempDir::new(&format!("history-{tag}"));
+    let long = format!("# A\n\n{}", paragraphs(200));
     std::fs::write(dir.join("a.md"), &long).expect("a.md");
     std::fs::write(dir.join("b.md"), "# B\n\nshort\n").expect("b.md");
     std::fs::write(dir.join("c.md"), "# C\n\nshort\n").expect("c.md");
-    let mut doc = String::from("# Top\n\n[jump](#target)\n\n");
-    doc.push_str(&long);
-    doc.push_str("## Target\n\nThe end.\n");
+    let doc = format!("# Top\n\n[jump](#target)\n\n{long}## Target\n\nThe end.\n");
     std::fs::write(dir.join("doc.md"), &doc).expect("doc.md");
-    let dir = canonicalize_existing_path(dir);
     let mut app = App::default();
     app.set_workspace(dir.clone(), false);
     (app, dir)
 }
 
-/// Runs a task the way the runtime does: applies the messages it yields
-/// (and theirs) and runs its widget operations on `ui`. A timer that does
-/// not fire within a short wait (a toast's expiry) is dropped.
-pub(super) fn run(app: &mut App, ui: &mut PointerUi, task: Task<Message>) {
-    use iced::futures::StreamExt;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
-        return;
-    };
-    loop {
-        let next = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_millis(200), stream.next()).await
-        });
-        match next {
-            // A toast's expiry timer runs on the wall clock; a slow machine
-            // would clear the toast before the test reads it.
-            Ok(Some(iced_runtime::Action::Output(Message::ToastExpire(_)))) => {}
-            Ok(Some(iced_runtime::Action::Output(message))) => {
-                let task = app.update(message);
-                run(app, ui, task);
-            }
-            Ok(Some(iced_runtime::Action::Widget(operation))) => {
-                // As the runtime does: operate, then finish, which hands a
-                // result (a measured scroll target) back to the task.
-                use iced::advanced::widget::operation::Outcome;
-                let mut current = Some(operation);
-                while let Some(mut operation) = current.take() {
-                    ui.operate(app, operation.as_mut());
-                    if let Outcome::Chain(next) = operation.finish() {
-                        current = Some(next);
-                    }
-                }
-            }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => break,
-        }
-    }
-}
-
 pub(super) fn send(app: &mut App, ui: &mut PointerUi, message: Message) {
     let task = app.update(message);
-    run(app, ui, task);
+    run(app, Some(ui), task);
 }
 
 fn open(app: &mut App, ui: &mut PointerUi, path: &Path) {
@@ -89,13 +36,7 @@ fn open(app: &mut App, ui: &mut PointerUi, path: &Path) {
 /// restore lands, as it does after the runtime redraws.
 pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
     for _ in 0..4 {
-        let (messages, _) = ui.send(
-            app,
-            READER,
-            vec![Event::Window(iced::window::Event::RedrawRequested(
-                std::time::Instant::now(),
-            ))],
-        );
+        let messages = ui.redraw(app, READER);
         for message in messages {
             send(app, ui, message);
         }
@@ -112,10 +53,10 @@ fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
     settle(app, ui);
 }
 
-fn offset(app: &App) -> f32 {
-    app.body_viewport
-        .as_ref()
-        .map_or(0.0, |viewport| viewport.absolute_offset().y)
+/// Asserts that `path` is the document the reader shows.
+#[track_caller]
+fn assert_open(app: &App, path: &Path, why: &str) {
+    assert_eq!(app.file.as_deref(), Some(path), "{why}");
 }
 
 fn back(app: &mut App, ui: &mut PointerUi) {
@@ -128,13 +69,6 @@ fn forward(app: &mut App, ui: &mut PointerUi) {
     settle(app, ui);
 }
 
-fn toast_text(app: &App) -> String {
-    app.toast
-        .as_ref()
-        .map(|t| t.text.clone())
-        .unwrap_or_default()
-}
-
 // --- 1. History stack ----------------------------------------------------------
 
 #[test]
@@ -144,23 +78,22 @@ fn back_returns_to_the_previous_file_at_its_scroll_offset_and_forward_undoes_it(
     let (a, b) = (dir.join("a.md"), dir.join("b.md"));
     open(&mut app, &mut ui, &a);
     scroll_down(&mut app, &mut ui, 12);
-    let saved = offset(&app);
+    let saved = reader_offset(&app);
     assert!(saved > 400.0, "a.md scrolled: {saved}");
 
     open(&mut app, &mut ui, &b);
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back opens a.md");
-    let restored = offset(&app);
+    assert_open(&app, &a, "Back opens a.md");
+    let restored = reader_offset(&app);
     assert!(
         (restored - saved).abs() < 40.0,
         "Back lands at the saved offset: saved {saved}, restored {restored}"
     );
 
     forward(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "Forward opens b.md");
+    assert_open(&app, &b, "Forward opens b.md");
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -169,20 +102,19 @@ fn back_to_a_file_left_at_the_top_lands_at_the_top() {
     let mut ui = PointerUi::new();
     let (a, doc) = (dir.join("a.md"), dir.join("doc.md"));
     open(&mut app, &mut ui, &a);
-    assert!(offset(&app) < 1.0, "a.md at the top");
+    assert!(reader_offset(&app) < 1.0, "a.md at the top");
     open(&mut app, &mut ui, &doc);
     scroll_down(&mut app, &mut ui, 12);
-    let scrolled = offset(&app);
+    let scrolled = reader_offset(&app);
     assert!(scrolled > 400.0, "doc.md scrolled: {scrolled}");
 
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back opens a.md");
-    let restored = offset(&app);
+    assert_open(&app, &a, "Back opens a.md");
+    let restored = reader_offset(&app);
     assert!(
         restored < 40.0,
         "Back lands at the top a.md was left at, not doc.md's offset: {restored}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -198,7 +130,7 @@ fn a_second_back_before_the_first_lands_keeps_the_stop_position() {
     open(&mut app, &mut ui, &c);
     open(&mut app, &mut ui, &a);
     scroll_down(&mut app, &mut ui, 12);
-    let saved = offset(&app);
+    let saved = reader_offset(&app);
     assert!(saved > 400.0, "a.md scrolled: {saved}");
     open(&mut app, &mut ui, &b);
     open(&mut app, &mut ui, &doc);
@@ -219,12 +151,11 @@ fn a_second_back_before_the_first_lands_keeps_the_stop_position() {
 
     forward(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
-    let again = offset(&app);
+    let again = reader_offset(&app);
     assert!(
         (again - saved).abs() < 40.0,
         "Forward lands where a.md was read: saved {saved}, again {again}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -249,7 +180,6 @@ fn back_restores_the_mind_map_view_a_file_was_left_in() {
         ViewMode::Mindmap,
         "b.md was left in the mind map"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -267,24 +197,20 @@ fn a_new_navigation_clears_forward() {
         "opening c.md clears Forward"
     );
     forward(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(c.as_path()),
-        "nothing to go forward to"
-    );
+    assert_open(&app, &c, "nothing to go forward to");
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn history_keeps_at_most_one_hundred_back_entries() {
     let mut app = App::default();
     for i in 0..130 {
-        let _ = app.update(Message::FileLoaded(Ok((
-            PathBuf::from(format!("/tmp/rmdv-history-bound-{i}.md")),
+        open_doc(
+            &mut app,
+            format!("/tmp/rmdv-history-bound-{i}.md"),
             format!("# {i}\n"),
-        ))));
+        );
     }
     assert_eq!(app.history.back.len(), HISTORY_LIMIT);
     assert_eq!(
@@ -308,7 +234,6 @@ fn reloading_the_same_file_records_nothing() {
     open(&mut app, &mut ui, &a);
     send(&mut app, &mut ui, Message::FileChanged(a.clone()));
     assert!(app.history.back.is_empty(), "{:?}", app.history.back);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -318,10 +243,10 @@ fn a_fragment_link_is_a_stop_that_back_returns_from() {
     let doc = dir.join("doc.md");
     open(&mut app, &mut ui, &doc);
     scroll_down(&mut app, &mut ui, 3);
-    let saved = offset(&app);
+    let saved = reader_offset(&app);
     send(&mut app, &mut ui, Message::OpenLink("#target".into()));
     settle(&mut app, &mut ui);
-    let jumped = offset(&app);
+    let jumped = reader_offset(&app);
     assert!(
         jumped > saved + 1000.0,
         "the link jumps: {saved} -> {jumped}"
@@ -330,18 +255,17 @@ fn a_fragment_link_is_a_stop_that_back_returns_from() {
 
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(doc.as_path()));
-    let restored = offset(&app);
+    let restored = reader_offset(&app);
     assert!(
         (restored - saved).abs() < 40.0,
         "Back returns to where the link was: saved {saved}, restored {restored}"
     );
     forward(&mut app, &mut ui);
-    let again = offset(&app);
+    let again = reader_offset(&app);
     assert!(
         (again - jumped).abs() < 80.0,
         "Forward returns to the target: {jumped} vs {again}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -352,11 +276,7 @@ fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
     std::fs::write(&a, "# A\n\n[to b](b.md)\n").expect("a.md");
     open(&mut app, &mut ui, &a);
     send(&mut app, &mut ui, Message::OpenLink("b.md".into()));
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the link opens b.md"
-    );
+    assert_open(&app, &b, "the link opens b.md");
     // Assign c.md to slot 1 from c.md, return to b.md, and open the slot.
     open(&mut app, &mut ui, &c);
     send(&mut app, &mut ui, Message::QuickSlotAssign(0));
@@ -364,20 +284,11 @@ fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
     assert_eq!(app.file.as_deref(), Some(b.as_path()));
     send(&mut app, &mut ui, Message::QuickSlotActivate(0));
     settle(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(c.as_path()),
-        "the slot opens c.md"
-    );
+    assert_open(&app, &c, "the slot opens c.md");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "Back leaves the slot"
-    );
+    assert_open(&app, &b, "Back leaves the slot");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "and then the link");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_open(&app, &a, "and then the link");
 }
 
 #[test]
@@ -388,16 +299,10 @@ fn back_with_unsaved_edits_keeps_them_and_offers_save() {
     open(&mut app, &mut ui, &a);
     open(&mut app, &mut ui, &b);
     send(&mut app, &mut ui, Message::ToggleViewMode);
-    send(
-        &mut app,
-        &mut ui,
-        Message::EditorAction(iced::widget::text_editor::Action::Edit(
-            iced::widget::text_editor::Edit::Insert('x'),
-        )),
-    );
+    send(&mut app, &mut ui, typed('x'));
     assert!(app.dirty);
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.md stays open");
+    assert_open(&app, &b, "b.md stays open");
     assert!(app.dirty && app.editor.is_some(), "the edits stay");
     let action = app.toast.as_ref().and_then(|t| t.action.as_ref());
     assert!(
@@ -406,7 +311,6 @@ fn back_with_unsaved_edits_keeps_them_and_offers_save() {
         app.toast
     );
     assert_eq!(app.history.back.len(), 1, "history is unchanged");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -419,8 +323,12 @@ fn back_skips_a_deleted_file_with_a_toast() {
     open(&mut app, &mut ui, &c);
     std::fs::remove_file(&b).expect("delete b.md");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back skips b.md");
-    assert!(toast_text(&app).contains("b.md"), "{:?}", app.toast);
+    assert_open(&app, &a, "Back skips b.md");
+    assert!(
+        toast_text(&app).unwrap_or_default().contains("b.md"),
+        "{:?}",
+        app.toast
+    );
 
     // Only missing files left: stay, and say so.
     let (mut app, dir2) = fixture("missing-only");
@@ -430,11 +338,13 @@ fn back_skips_a_deleted_file_with_a_toast() {
     open(&mut app, &mut ui, &b);
     std::fs::remove_file(&a).expect("delete a.md");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.md stays open");
-    assert!(toast_text(&app).contains("a.md"), "{:?}", app.toast);
+    assert_open(&app, &b, "b.md stays open");
+    assert!(
+        toast_text(&app).unwrap_or_default().contains("a.md"),
+        "{:?}",
+        app.toast
+    );
     assert!(app.history.back.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&dir2);
 }
 
 #[test]
@@ -455,14 +365,13 @@ fn opening_another_workspace_clears_history() {
         Some(canonicalize_existing_path(other).as_path())
     );
     assert!(app.history.back.is_empty() && app.history.forward.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- 2. Mouse side buttons -----------------------------------------------------
 
 #[test]
 fn mouse_side_buttons_go_back_and_forward() {
-    let press = |button| iced::Event::Mouse(mouse::Event::ButtonPressed(button));
+    let press = press_event;
     assert!(matches!(
         mouse_history_message(&press(mouse::Button::Back)),
         Some(Message::HistoryGo(HistoryDir::Back))
@@ -476,7 +385,7 @@ fn mouse_side_buttons_go_back_and_forward() {
         press(mouse::Button::Right),
         press(mouse::Button::Middle),
         press(mouse::Button::Other(7)),
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Back)),
+        release_event(mouse::Button::Back),
     ] {
         assert!(mouse_history_message(&other).is_none(), "{other:?}");
     }
@@ -492,11 +401,7 @@ fn back_waits_while_a_modal_is_open() {
 
     send(&mut app, &mut ui, Message::OpenCommandPalette);
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the palette is open"
-    );
+    assert_open(&app, &b, "the palette is open");
     assert_eq!(app.overlay, Overlay::Command, "and stays open");
     send(&mut app, &mut ui, Message::CloseOverlay);
 
@@ -506,20 +411,11 @@ fn back_waits_while_a_modal_is_open() {
     send(&mut app, &mut ui, Message::QuickSlotAssign(0));
     assert!(app.quick_slot_replace.is_some(), "the replace confirmation");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(a.as_path()),
-        "it owns the pointer"
-    );
+    assert_open(&app, &a, "it owns the pointer");
     send(&mut app, &mut ui, Message::QuickSlotReplaceCancel);
 
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "no modal: Back works"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_open(&app, &b, "no modal: Back works");
 }
 
 #[test]
@@ -534,11 +430,7 @@ fn back_waits_while_a_context_menu_is_open() {
 
     assert_eq!(app.swipe_directions(), 0, "no swipe under a menu");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the menu owns input"
-    );
+    assert_open(&app, &b, "the menu owns input");
     assert!(app.context_menu.is_some());
 
     // An open from elsewhere (Finder, the CLI) changes the document under
@@ -546,7 +438,6 @@ fn back_waits_while_a_context_menu_is_open() {
     send(&mut app, &mut ui, Message::Open(a.clone()));
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
     assert!(app.context_menu.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- 3. ⌘[ and ⌘] ----------------------------------------------------------------
@@ -613,7 +504,7 @@ fn palette_and_shortcut_sheet_list_go_back_and_go_forward() {
     let _ = app.update(Message::ToggleShortcuts);
     let mut ui = PointerUi::new();
     assert!(ui.text_bounds(&app, "Go Back / Forward").is_some());
-    let back = ui.text_bounds(&app, "[").expect("the [ key cap");
+    let back = ui.expect_text(&app, "[");
     assert!(back.y + back.height < 800.0, "on screen: {back:?}");
 }
 
@@ -622,26 +513,8 @@ fn palette_and_shortcut_sheet_list_go_back_and_go_forward() {
 /// Bounds of `code` drawn in the toolbar strip (the reader may draw the
 /// same glyph lower down).
 fn toolbar_glyph(ui: &mut PointerUi, app: &App, code: char) -> Option<Rectangle> {
-    struct All {
-        text: String,
-        found: Vec<Rectangle>,
-    }
-    impl Operation for All {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-        fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
-            if text == self.text {
-                self.found.push(bounds);
-            }
-        }
-    }
-    let mut all = All {
-        text: code.to_string(),
-        found: Vec::new(),
-    };
-    ui.operate(app, &mut all);
-    all.found.into_iter().find(|b| b.y < TOOLBAR_H)
+    let found = ui.all_glyph_bounds(app, code);
+    found.into_iter().find(|b| b.y < TOOLBAR_H)
 }
 
 fn history_clicks(messages: &[Message]) -> Option<HistoryDir> {
@@ -659,11 +532,9 @@ fn moves_window(messages: &[Message]) -> bool {
 
 #[test]
 fn toolbar_chevrons_go_back_and_forward_and_name_their_shortcuts() {
-    use super::group3::{assert_tips, tips};
-    use crate::icon::ic;
     let (mut app, dir) = fixture("toolbar");
     let mut ui = PointerUi::new();
-    let _ = app.update(Message::SetToolbarMode(crate::prefs::ToolbarMode::Always));
+    let _ = app.update(Message::SetToolbarMode(ToolbarMode::Always));
     let (a, b) = (dir.join("a.md"), dir.join("b.md"));
     open(&mut app, &mut ui, &a);
     open(&mut app, &mut ui, &b);
@@ -696,14 +567,12 @@ fn toolbar_chevrons_go_back_and_forward_and_name_their_shortcuts() {
     assert!(!moves_window(&messages), "{messages:?}");
     let messages = ui.click(&app, center(forward_at));
     assert_eq!(history_clicks(&messages), Some(HistoryDir::Forward));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn toolbar_chevrons_show_disabled_without_history() {
-    use crate::icon::ic;
     let mut app = App::default();
-    let _ = app.update(Message::SetToolbarMode(crate::prefs::ToolbarMode::Always));
+    let _ = app.update(Message::SetToolbarMode(ToolbarMode::Always));
     let mut ui = PointerUi::new();
     for code in [ic::CHEVRON_LEFT, ic::CHEVRON_RIGHT] {
         let at = toolbar_glyph(&mut ui, &app, code).expect("chevron shown");
@@ -726,5 +595,4 @@ fn back_from_full_mindmap_leaves_it_for_the_previous_file() {
     back(&mut app, &mut ui);
     assert!(app.full_mindmap.is_none(), "Back leaves Full Mindmap");
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
-    let _ = std::fs::remove_dir_all(&dir);
 }

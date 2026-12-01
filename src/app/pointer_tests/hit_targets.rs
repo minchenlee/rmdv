@@ -3,7 +3,6 @@
 //! pressed state; a toast's action button answers hover and press; a
 //! Settings switch row toggles from anywhere on the row.
 
-use super::group3::tree_fixture;
 use super::slot_menu::slots_app;
 use super::*;
 
@@ -11,25 +10,23 @@ const MIN_TARGET: f32 = 28.0;
 
 #[test]
 fn ghost_buttons_and_sidebar_tabs_are_at_least_28_px_tall() {
-    let (app, dir) = tree_fixture("targets-sidebar");
+    let (app, _dir) = tree_fixture("targets-sidebar");
     let mut ui = PointerUi::new();
     for id in ["sidebar-hide", "sidebar-tab-files", "sidebar-tab-outline"] {
-        let bounds = ui.id_bounds(&app, id).expect(id);
+        let bounds = ui.expect_id(&app, id);
         assert!(bounds.height >= MIN_TARGET, "{id}: {bounds:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn quick_slot_chips_are_at_least_28_px_tall() {
-    let (mut app, dir) = slots_app("targets-slots");
+    let (mut app, _dir) = slots_app("targets-slots");
     app.quick_slots_rail_revealed = true;
     let mut ui = PointerUi::new();
     // Slot 2 is empty: its row is the chip alone.
-    let chip = ui.id_bounds(&app, "quick-slot-2").expect("slot 2");
+    let chip = ui.expect_id(&app, "quick-slot-2");
     assert!(chip.height >= MIN_TARGET, "{chip:?}");
     assert!(chip.width >= MIN_TARGET, "{chip:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -63,22 +60,16 @@ fn a_settings_switch_row_toggles_from_its_label() {
     // Tall enough that the Reading rows need no scrolling.
     let mut ui = PointerUi::sized(Size::new(1280.0, 1600.0));
     let shown = app.show_footer;
-    let label = ui
-        .text_bounds(&app, "Status footer")
-        .expect("the row label");
-    let messages = ui.click(&app, center(label));
-    apply(&mut app, messages);
+    ui.click_text(&app, "Status footer").apply_to(&mut app);
     assert_eq!(app.show_footer, !shown, "a click on the label toggles");
 
     // A click on the switch itself toggles once, not twice.
-    let hint = ui
-        .text_bounds(&app, "Word count and reading time below the document.")
-        .expect("the row hint");
+    let hint = ui.expect_text(&app, "Word count and reading time below the document.");
     let row_y = hint.y;
     let window_w = 1280.0;
     let mut toggled = None;
     for x in (900..1260).step_by(4) {
-        let (_, cursor) = ui.move_to(&app, Point::new(x as f32, row_y));
+        let cursor = ui.cursor_at(&app, Point::new(x as f32, row_y));
         if cursor == mouse::Interaction::Pointer {
             toggled = Some(x as f32);
             break;
@@ -87,8 +78,7 @@ fn a_settings_switch_row_toggles_from_its_label() {
     let x = toggled.expect("the switch is under the pointer somewhere right of the label");
     assert!(x < window_w);
     let before = app.show_footer;
-    let messages = ui.click(&app, Point::new(x, row_y));
-    apply(&mut app, messages);
+    ui.click(&app, Point::new(x, row_y)).apply_to(&mut app);
     assert_eq!(app.show_footer, !before, "one toggle per click");
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(prefs_path(&app));
 }

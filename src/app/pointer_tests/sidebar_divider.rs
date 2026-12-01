@@ -3,38 +3,31 @@
 //! restores the last width), and a drag that ends wherever the button goes
 //! up.
 
-use super::group3::tree_fixture;
 use super::*;
-
-fn prefs_path(app: &App) -> PathBuf {
-    app.quick_slots_persistence_path
-        .clone()
-        .expect("the test prefs path")
-}
 
 #[test]
 fn the_divider_shows_a_one_pixel_line_on_hover() {
-    let (app, dir) = tree_fixture("divider-line");
+    let (app, _dir) = tree_fixture("divider-line");
     let mut ui = PointerUi::new();
-    let handle = ui.id_bounds(&app, SIDEBAR_DIVIDER_ID).expect("divider");
-    let line = ui
-        .id_bounds(&app, SIDEBAR_DIVIDER_LINE_ID)
-        .expect("the divider's hover line");
+    let handle = ui.expect_id(&app, SIDEBAR_DIVIDER_ID);
+    let line = ui.expect_id(&app, SIDEBAR_DIVIDER_LINE_ID);
     assert_eq!(line.width, 1.0, "a hairline: {line:?}");
     assert!(
         (line.center_x() - handle.center_x()).abs() < 1.0,
         "centered in the divider: {line:?} in {handle:?}"
     );
     for x in [handle.x + 0.5, handle.x + handle.width - 0.5] {
-        let (_, cursor) = ui.move_to(&app, Point::new(x, handle.center_y()));
-        assert_eq!(cursor, mouse::Interaction::ResizingHorizontally, "at {x}");
+        assert_eq!(
+            ui.cursor_at(&app, Point::new(x, handle.center_y())),
+            mouse::Interaction::ResizingHorizontally,
+            "at {x}"
+        );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_dragged_width_is_saved_once_when_the_drag_ends() {
-    let (mut app, dir) = tree_fixture("divider-save");
+    let (mut app, _dir) = tree_fixture("divider-save");
     let path = prefs_path(&app);
     let _ = std::fs::remove_file(&path);
     let _ = app.update(Message::SidebarDragStart);
@@ -52,7 +45,6 @@ fn a_dragged_width_is_saved_once_when_the_drag_ends() {
         "a double-click reset is saved too"
     );
     let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -75,7 +67,7 @@ fn the_saved_width_loads_leniently() {
 
 #[test]
 fn dragging_below_the_minimum_collapses_and_a_reopen_restores_the_width() {
-    let (mut app, dir) = tree_fixture("divider-collapse");
+    let (mut app, _dir) = tree_fixture("divider-collapse");
     app.sidebar_width = 300.0;
     let _ = app.update(Message::SidebarDragStart);
     let _ = app.update(Message::SidebarDragMove(200.0));
@@ -103,7 +95,6 @@ fn dragging_below_the_minimum_collapses_and_a_reopen_restores_the_width() {
         "a re-open restores the last width"
     );
     let _ = std::fs::remove_file(prefs_path(&app));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

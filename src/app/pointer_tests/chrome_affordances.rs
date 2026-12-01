@@ -5,23 +5,14 @@
 //! shortcuts as right-aligned key caps that typing does not match; and the
 //! palette, finder, and vault query fields get a clear button.
 
-use super::group2::apply_ui;
-use super::group3::{assert_tips, tips, tree_fixture};
 use super::*;
 use crate::prefs::FooterStat;
 
-fn prefs_path(app: &App) -> PathBuf {
-    app.quick_slots_persistence_path
-        .clone()
-        .expect("the test prefs path")
-}
-
 fn short_doc_app() -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-footer.md"),
-        "one two three four five\n\nsix seven\n".to_string(),
-    ))));
+    let app = doc_app(
+        "/tmp/pointer-footer.md",
+        "one two three four five\n\nsix seven\n",
+    );
     assert!(app.show_footer);
     app
 }
@@ -46,11 +37,7 @@ fn the_footer_pill_click_cycles_the_statistic_and_saves_it() {
         (FooterStat::WordsAndTime, "7 words · 1 min read"),
     ];
     for (stat, label) in expected {
-        let pill = ui
-            .id_bounds(&app, "status-footer")
-            .expect("the footer pill");
-        let messages = ui.click(&app, center(pill));
-        apply(&mut app, messages);
+        ui.click_id(&app, "status-footer").apply_to(&mut app);
         assert_eq!(app.prefs.footer_stat, stat);
         assert!(ui.text_bounds(&app, label).is_some(), "shows {label:?}");
         assert_eq!(
@@ -94,15 +81,14 @@ fn sheet_app() -> App {
 fn the_shortcut_sheet_has_a_close_button() {
     let mut app = sheet_app();
     let mut ui = PointerUi::new();
-    let close = ui.id_bounds(&app, "shortcuts-close").expect("the X button");
-    let sheet = ui.id_bounds(&app, "shortcuts-sheet").expect("the sheet");
+    let close = ui.expect_id(&app, "shortcuts-close");
+    let sheet = ui.expect_id(&app, "shortcuts-sheet");
     assert!(sheet.contains(center(close)), "the X sits on the sheet");
     assert!(
         close.height >= 28.0,
         "a 28 px target like the other ghost buttons"
     );
-    let messages = ui.click(&app, center(close));
-    apply(&mut app, messages);
+    ui.click(&app, center(close)).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::None);
 }
 
@@ -111,20 +97,13 @@ fn a_sheet_row_runs_its_action_and_a_plain_row_does_nothing() {
     let mut app = sheet_app();
     let sidebar = app.sidebar_open;
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("the Toggle Sidebar row");
-    let messages = ui.click(&app, center(row));
-    apply(&mut app, messages);
+    let row = ui.expect_overlay_text(&app, "Toggle Sidebar");
+    ui.click(&app, center(row)).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::None, "the sheet closes");
     assert_eq!(app.sidebar_open, !sidebar, "and the action runs");
 
     let mut app = sheet_app();
-    let row = ui
-        .text_bounds(&app, "Navigate nodes")
-        .expect("a row without an action");
-    let messages = ui.click(&app, center(row));
-    apply(&mut app, messages);
+    ui.click_text(&app, "Navigate nodes").apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::Shortcuts, "the sheet stays open");
 }
 
@@ -177,12 +156,10 @@ fn the_sheet_lists_the_shortcuts_the_key_map_has() {
 fn every_sheet_row_fits_on_the_sheet() {
     let app = sheet_app();
     let mut ui = PointerUi::new();
-    let sheet = ui.id_bounds(&app, "shortcuts-sheet").expect("the sheet");
+    let sheet = ui.expect_id(&app, "shortcuts-sheet");
     for (_, rows) in shortcut_sheet_groups() {
         for row in rows {
-            let label = ui
-                .text_bounds(&app, row.label)
-                .unwrap_or_else(|| panic!("{} is drawn", row.label));
+            let label = ui.expect_text(&app, row.label);
             assert!(
                 label.y >= sheet.y && label.y + label.height <= sheet.y + sheet.height,
                 "{} at {label:?} is clipped by {sheet:?}",
@@ -206,13 +183,9 @@ fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
         ui.text_bounds(&app, "Toggle Sidebar  ⌘B").is_none(),
         "the shortcut is not part of the label"
     );
-    let label = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("the label");
-    let input = ui
-        .id_bounds(&app, "overlay-input")
-        .expect("the query field");
-    let cap = ui.overlay_text_bounds(&app, "B").expect("the B key cap");
+    let label = ui.expect_overlay_text(&app, "Toggle Sidebar");
+    let input = ui.expect_id(&app, "overlay-input");
+    let cap = ui.expect_overlay_text(&app, "B");
     assert!(
         (cap.center_y() - label.center_y()).abs() < 4.0,
         "the cap is on the label's row: {cap:?} vs {label:?}"
@@ -260,8 +233,8 @@ fn assert_clear_button(
             let _ = app.update(Message::OverlayQueryChanged("needle".into()));
         }
     }
-    let clear = ui.id_bounds(&app, id).expect("a clear button");
-    let field = ui.id_bounds(&app, input).expect("the field");
+    let clear = ui.expect_id(&app, id);
+    let field = ui.expect_id(&app, input);
     assert!(
         (clear.center_y() - field.center_y()).abs() < 6.0,
         "beside the field: {clear:?} vs {field:?}"
@@ -284,22 +257,20 @@ fn the_palette_query_has_a_clear_button() {
 
 #[test]
 fn the_finder_query_has_a_clear_button() {
-    let (mut app, dir) = tree_fixture("clear-finder");
+    let (mut app, _dir) = tree_fixture("clear-finder");
     let _ = app.update(Message::OpenFileFinder);
     assert_eq!(app.overlay, Overlay::FileFinder);
     assert_clear_button(app, "overlay-query-clear", "overlay-input", |app| {
         app.overlay_query.as_str()
     });
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_vault_query_has_a_clear_button() {
-    let (mut app, dir) = tree_fixture("clear-vault");
+    let (mut app, _dir) = tree_fixture("clear-vault");
     let _ = app.update(Message::OpenVaultSearch);
     assert!(app.vault_open);
     assert_clear_button(app, "vault-query-clear", "vault-input", |app| {
         app.vault_query.as_str()
     });
-    let _ = std::fs::remove_dir_all(&dir);
 }

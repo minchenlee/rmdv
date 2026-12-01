@@ -2,22 +2,8 @@
 //! node, a JSON/YAML data map node, a Full Mindmap node, or empty canvas.
 //! The canvas gesture itself is tested in `crate::mindmap`.
 
-use super::group3::{full_mindmap_app, tree_fixture};
-use super::tree_menu::{menu_line, menu_lines, right_press, runs};
 use super::*;
 use crate::mindmap::{ZoomCommand, DOC_ROOT};
-
-/// A document with nested headings, open in the mind map.
-fn document_map(tag: &str, source: &str) -> (App, PathBuf) {
-    let (mut app, dir) = tree_fixture(tag);
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("alpha.md"),
-        source.to_owned(),
-    ))));
-    let _ = app.update(Message::ToggleMindmap);
-    assert_eq!(app.view_mode, ViewMode::Mindmap);
-    (app, dir)
-}
 
 /// The block id of the heading titled `title`.
 fn heading(app: &App, title: &str) -> crate::ast::BlockId {
@@ -43,26 +29,19 @@ fn open_menu(app: &mut App, ask: Message) {
     assert!(app.context_menu.is_some(), "the menu opens");
 }
 
-fn labels(app: &App) -> Vec<String> {
-    menu_lines(app)
-        .into_iter()
-        .map(|(label, ..)| label)
-        .collect()
-}
-
 const NESTED: &str =
     "# Top\n\n## Branch\n\n### Inner\n\n#### Deep\n\n## Other\n\n### Leaf\n\n## Last\n";
 
 #[test]
 fn a_document_heading_node_offers_reader_copy_and_fold_items() {
-    let (mut app, dir) = document_map("mm-menu-doc", NESTED);
+    let (mut app, _dir) = document_mindmap_app("mm-menu-doc", NESTED);
     let branch = heading(&app, "Branch");
     let selected = app.mindmap_selected;
 
     open_menu(&mut app, Message::MindmapContextMenu(Some(branch)));
 
     assert_eq!(
-        labels(&app),
+        menu_labels(&app),
         [
             "Show in Reader",
             "Copy Heading Text",
@@ -77,18 +56,12 @@ fn a_document_heading_node_offers_reader_copy_and_fold_items() {
         runs(Message::MindmapActivateNode(branch)),
         "the same as a double click"
     );
-    assert_eq!(
-        menu_line(&app, "Copy Heading Text").2,
-        runs(Message::CopyCode("Branch".into()))
+    app.assert_menu_runs("Copy Heading Text", Message::CopyCode("Branch".into()));
+    app.assert_menu_runs(
+        "Copy Link to Heading",
+        Message::CopyCode("alpha.md#branch".into()),
     );
-    assert_eq!(
-        menu_line(&app, "Copy Link to Heading").2,
-        runs(Message::CopyCode("alpha.md#branch".into()))
-    );
-    assert_eq!(
-        menu_line(&app, "Collapse All Below").2,
-        runs(Message::MindmapCollapseBelow(branch))
-    );
+    app.assert_menu_runs("Collapse All Below", Message::MindmapCollapseBelow(branch));
     assert_eq!(
         menu_line(&app, "Expand All Below").2,
         None,
@@ -108,7 +81,7 @@ fn a_document_heading_node_offers_reader_copy_and_fold_items() {
     // The root is the document: no heading to copy.
     open_menu(&mut app, Message::MindmapContextMenu(Some(DOC_ROOT)));
     assert_eq!(
-        labels(&app),
+        menu_labels(&app),
         [
             "Show in Reader",
             "-",
@@ -116,16 +89,12 @@ fn a_document_heading_node_offers_reader_copy_and_fold_items() {
             "Expand All Below"
         ]
     );
-    assert_eq!(
-        menu_line(&app, "Show in Reader").2,
-        runs(Message::MindmapActivateNode(DOC_ROOT))
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    app.assert_menu_runs("Show in Reader", Message::MindmapActivateNode(DOC_ROOT));
 }
 
 #[test]
 fn collapse_and_expand_all_below_fold_the_whole_subtree() {
-    let (mut app, dir) = document_map("mm-menu-fold", NESTED);
+    let (mut app, _dir) = document_mindmap_app("mm-menu-fold", NESTED);
     let top = heading(&app, "Top");
     let branch = heading(&app, "Branch");
     let inner = heading(&app, "Inner");
@@ -164,26 +133,23 @@ fn collapse_and_expand_all_below_fold_the_whole_subtree() {
         None,
         "already folded"
     );
-    assert_eq!(
-        menu_line(&app, "Expand All Below").2,
-        runs(Message::MindmapExpandBelow(top))
-    );
+    app.assert_menu_runs("Expand All Below", Message::MindmapExpandBelow(top));
 
     app.mindmap_collapsed.insert(top);
     let _ = app.update(Message::MindmapExpandBelow(top));
     assert!(app.mindmap_collapsed.is_empty(), "everything below unfolds");
     let (nodes, _, _) = app.mindmap_layout();
     assert!(nodes.iter().any(|node| node.id == Some(deep)));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_data_map_node_copies_its_key_value_and_path() {
     let (mut app, dir) = tree_fixture("mm-menu-data");
-    let _ = app.update(Message::FileLoaded(Ok((
+    open_doc(
+        &mut app,
         dir.join("data.json"),
-        r#"{"a": {"b": [1, 2, {"c": "x"}], "d e": true}}"#.into(),
-    ))));
+        r#"{"a": {"b": [1, 2, {"c": "x"}], "d e": true}}"#,
+    );
     let _ = app.update(Message::ToggleMindmap);
     assert!(app.is_data_doc);
     let (nodes, _, paths) = app.mindmap_layout();
@@ -198,19 +164,10 @@ fn a_data_map_node_copies_its_key_value_and_path() {
     let b = id_at(&[Key("a".into()), Key("b".into())]);
 
     open_menu(&mut app, Message::MindmapContextMenu(Some(b)));
-    assert_eq!(labels(&app), ["Copy Key", "Copy Value", "Copy Path"]);
-    assert_eq!(
-        menu_line(&app, "Copy Key").2,
-        runs(Message::CopyCode("b".into()))
-    );
-    assert_eq!(
-        menu_line(&app, "Copy Value").2,
-        runs(Message::MindmapCopyDataValue(b))
-    );
-    assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyCode("a.b".into()))
-    );
+    assert_eq!(menu_labels(&app), ["Copy Key", "Copy Value", "Copy Path"]);
+    app.assert_menu_runs("Copy Key", Message::CopyCode("b".into()));
+    app.assert_menu_runs("Copy Value", Message::MindmapCopyDataValue(b));
+    app.assert_menu_runs("Copy Path", Message::CopyCode("a.b".into()));
     assert_eq!(
         app.mindmap_data_value(b).as_deref(),
         Some("[\n  1,\n  2,\n  {\n    \"c\": \"x\"\n  }\n]"),
@@ -219,10 +176,7 @@ fn a_data_map_node_copies_its_key_value_and_path() {
 
     let c = id_at(&[Key("a".into()), Key("b".into()), Index(2), Key("c".into())]);
     open_menu(&mut app, Message::MindmapContextMenu(Some(c)));
-    assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyCode("a.b[2].c".into()))
-    );
+    app.assert_menu_runs("Copy Path", Message::CopyCode("a.b[2].c".into()));
     assert_eq!(app.mindmap_data_value(c).as_deref(), Some("x"));
 
     let element = id_at(&[Key("a".into()), Key("b".into()), Index(2)]);
@@ -235,10 +189,7 @@ fn a_data_map_node_copies_its_key_value_and_path() {
 
     let spaced = id_at(&[Key("a".into()), Key("d e".into())]);
     open_menu(&mut app, Message::MindmapContextMenu(Some(spaced)));
-    assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyCode("a[\"d e\"]".into()))
-    );
+    app.assert_menu_runs("Copy Path", Message::CopyCode("a[\"d e\"]".into()));
 
     // The root has no key and no path.
     let root = nodes[0].id.expect("root id");
@@ -246,28 +197,19 @@ fn a_data_map_node_copies_its_key_value_and_path() {
     assert_eq!(menu_line(&app, "Copy Key").2, None);
     assert_eq!(menu_line(&app, "Copy Path").2, None);
     assert!(menu_line(&app, "Copy Value").2.is_some());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn empty_canvas_offers_fit_and_actual_size() {
-    let (mut app, dir) = document_map("mm-menu-canvas", NESTED);
+    let (mut app, _dir) = document_mindmap_app("mm-menu-canvas", NESTED);
     open_menu(&mut app, Message::MindmapContextMenu(None));
-    assert_eq!(labels(&app), ["Zoom to Fit", "Actual Size"]);
-    assert_eq!(
-        menu_line(&app, "Zoom to Fit").2,
-        runs(Message::MindmapZoom(ZoomCommand::Fit))
-    );
-    assert_eq!(
-        menu_line(&app, "Actual Size").2,
-        runs(Message::MindmapZoom(ZoomCommand::Reset))
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(menu_labels(&app), ["Zoom to Fit", "Actual Size"]);
+    app.assert_menu_runs("Zoom to Fit", Message::MindmapZoom(ZoomCommand::Fit));
+    app.assert_menu_runs("Actual Size", Message::MindmapZoom(ZoomCommand::Reset));
 
-    let (mut app, dir) = full_mindmap_app("mm-menu-full-canvas");
+    let (mut app, _dir) = full_mindmap_app("mm-menu-full-canvas");
     open_menu(&mut app, Message::FullMindmapContextMenu(None));
-    assert_eq!(labels(&app), ["Zoom to Fit", "Actual Size"]);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(menu_labels(&app), ["Zoom to Fit", "Actual Size"]);
 }
 
 #[test]
@@ -275,14 +217,14 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
     let (mut app, dir) = full_mindmap_app("mm-menu-full");
     let file = dir.join("alpha.md");
     let file_id = WorkspaceNodeId::File(file.clone());
-    let selected = app.full_mindmap.as_ref().unwrap().selected.clone();
+    let selected = app.full().selected.clone();
 
     open_menu(
         &mut app,
         Message::FullMindmapContextMenu(Some(file_id.clone())),
     );
     assert_eq!(
-        labels(&app),
+        menu_labels(&app),
         [
             "Open",
             "Reveal in Finder",
@@ -296,20 +238,17 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
         runs(Message::FullMindmapActivateNode(file_id.clone())),
         "the same as a double click"
     );
-    assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
-        runs(Message::RevealPath(file.clone()))
+    app.assert_menu_runs("Reveal in Finder", Message::RevealPath(file.clone()));
+    app.assert_menu_runs(
+        "Copy Path",
+        Message::CopyPath(file.to_str().unwrap().to_owned()),
+    );
+    app.assert_menu_runs(
+        "Add to Quick Slot",
+        Message::QuickSlotAssignPath(file.clone()),
     );
     assert_eq!(
-        menu_line(&app, "Copy Path").2,
-        runs(Message::CopyPath(file.to_str().unwrap().to_owned()))
-    );
-    assert_eq!(
-        menu_line(&app, "Add to Quick Slot").2,
-        runs(Message::QuickSlotAssignPath(file.clone()))
-    );
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         selected,
         "a right press selects nothing"
     );
@@ -320,22 +259,18 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
         &mut app,
         Message::FullMindmapContextMenu(Some(folder.clone())),
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
-    assert_eq!(
-        menu_line(&app, "Open").2,
-        runs(Message::FullMindmapActivateNode(folder))
-    );
+    assert_eq!(menu_labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    app.assert_menu_runs("Open", Message::FullMindmapActivateNode(folder));
 
     // The root is open already.
     let root = app.full_mindmap_graph().unwrap().root_id();
     open_menu(&mut app, Message::FullMindmapContextMenu(Some(root)));
     assert_eq!(menu_line(&app, "Open").2, None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_right_press_on_the_mind_map_canvas_opens_its_menu() {
-    let (mut app, dir) = document_map("mm-menu-press", NESTED);
+    let (mut app, _dir) = document_mindmap_app("mm-menu-press", NESTED);
     let selected = app.mindmap_selected;
     let collapsed = app.mindmap_collapsed.clone();
     let mut ui = PointerUi::new();
@@ -351,9 +286,8 @@ fn a_right_press_on_the_mind_map_canvas_opens_its_menu() {
     assert!(app.context_menu.is_some());
     assert_eq!(app.mindmap_selected, selected);
     assert_eq!(app.mindmap_collapsed, collapsed);
-    let _ = std::fs::remove_dir_all(&dir);
 
-    let (mut app, dir) = full_mindmap_app("mm-menu-full-press");
+    let (mut app, _dir) = full_mindmap_app("mm-menu-full-press");
     let mut ui = PointerUi::new();
     let at = Point::new(40.0, 400.0);
     let messages = right_press(&mut app, &mut ui, at);
@@ -365,5 +299,4 @@ fn a_right_press_on_the_mind_map_canvas_opens_its_menu() {
         "the canvas asks for its menu: {messages:?}"
     );
     assert!(app.context_menu.is_some());
-    let _ = std::fs::remove_dir_all(&dir);
 }

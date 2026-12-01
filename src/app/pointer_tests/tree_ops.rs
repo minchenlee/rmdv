@@ -2,22 +2,12 @@
 //! File, New Folder, inline Rename, and Move to Trash. Each test works in
 //! its own temporary workspace.
 
-use super::group2::apply_ui;
-use super::group3::{tree_fixture, tree_index};
-use super::tree_menu::{menu_line, menu_lines, right_press, right_press_row, runs};
 use super::*;
-
-fn toast(app: &App) -> Option<&str> {
-    app.toast.as_ref().map(|toast| toast.text.as_str())
-}
+// The macOS-only trash tests below keep these names.
+use super::{open_file as open, toast_text as toast};
 
 fn has_row(app: &App, path: &Path) -> bool {
-    let rows = tree::flatten_with_files(
-        app.workspace_tree.as_ref().unwrap(),
-        &app.workspace_sidebar_files,
-        &app.expanded,
-    );
-    rows.iter().any(|row| row.node.path() == path)
+    tree_row(app, path).is_some()
 }
 
 /// Names in `dir`, sorted, as the file system reports them.
@@ -36,12 +26,6 @@ fn rename_value(app: &App) -> Option<(&Path, &str)> {
         .map(|rename| (rename.path.as_path(), rename.value.as_str()))
 }
 
-fn open(app: &mut App, path: &Path) {
-    let source = std::fs::read_to_string(path).unwrap();
-    let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), source))));
-    assert_eq!(app.file.as_deref(), Some(path));
-}
-
 /// Rename `from` to `to` through the messages the inline editor sends.
 fn rename(app: &mut App, from: &Path, to: &str) {
     let _ = app.update(Message::TreeRenameStart(from.to_path_buf()));
@@ -52,12 +36,12 @@ fn rename(app: &mut App, from: &Path, to: &str) {
 /// Deletes the items this test moved to the Trash when it drops, also when
 /// an assertion fails, so a failing run leaves nothing in the user's Trash.
 #[derive(Default)]
-struct TrashCleanup(Vec<std::path::PathBuf>);
+struct TrashCleanup(Vec<PathBuf>);
 
 impl TrashCleanup {
     /// The items moved to the Trash since the last call; they are deleted
     /// again on drop.
-    fn take(&mut self) -> Vec<std::path::PathBuf> {
+    fn take(&mut self) -> Vec<PathBuf> {
         let trashed = take_trashed_for_tests();
         self.0.extend(trashed.iter().cloned());
         trashed
@@ -93,46 +77,24 @@ fn the_tree_menus_offer_new_rename_and_trash() {
         ["-", "New File", "New Folder", "Rename", "Move to Trash"]
     );
     // A file's New File goes next to it.
-    assert_eq!(
-        menu_line(&app, "New File").2,
-        runs(Message::TreeNewFile(dir.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "New Folder").2,
-        runs(Message::TreeNewFolder(dir.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "Rename").2,
-        runs(Message::TreeRenameStart(beta.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "Move to Trash").2,
-        runs(Message::TreeTrash(beta))
-    );
+    app.assert_menu_runs("New File", Message::TreeNewFile(dir.clone()));
+    app.assert_menu_runs("New Folder", Message::TreeNewFolder(dir.clone()));
+    app.assert_menu_runs("Rename", Message::TreeRenameStart(beta.clone()));
+    app.assert_menu_runs("Move to Trash", Message::TreeTrash(beta));
 
     // A folder's New File goes inside it.
     let _ = app.update(Message::ContextMenuClose);
     let _ = right_press_row(&mut app, &mut ui, "sub");
-    assert_eq!(
-        menu_line(&app, "New File").2,
-        runs(Message::TreeNewFile(sub.clone()))
-    );
-    assert_eq!(
-        menu_line(&app, "Move to Trash").2,
-        runs(Message::TreeTrash(sub))
-    );
+    app.assert_menu_runs("New File", Message::TreeNewFile(sub.clone()));
+    app.assert_menu_runs("Move to Trash", Message::TreeTrash(sub));
 
     // The workspace root can get new items but is not renamed or trashed.
     let _ = app.update(Message::ContextMenuClose);
-    let last = ui.text_bounds(&app, "sub").unwrap();
+    let last = ui.expect_text(&app, "sub");
     let _ = right_press(&mut app, &mut ui, Point::new(last.x, last.y + 160.0));
-    assert_eq!(
-        menu_line(&app, "New Folder").2,
-        runs(Message::TreeNewFolder(dir.clone()))
-    );
+    app.assert_menu_runs("New Folder", Message::TreeNewFolder(dir.clone()));
     assert_eq!(menu_line(&app, "Rename").2, None);
     assert_eq!(menu_line(&app, "Move to Trash").2, None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- New File and New Folder ---------------------------------------------------
@@ -168,7 +130,6 @@ fn new_file_creates_untitled_and_renames_it_inline() {
     let _ = app.update(Message::TreeRenameCancel);
     let _ = app.update(Message::TreeNewFile(dir.clone()));
     assert!(dir.join("Untitled 2.md").is_file());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -202,23 +163,18 @@ fn new_folder_creates_untitled_folder_inside_and_opens_it() {
         has_row(&app, &sub.join("Empty")),
         "a renamed empty folder stays"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn new_items_stay_inside_the_workspace() {
-    let (mut app, dir) = tree_fixture("ops-new-outside");
-    let outside = std::env::temp_dir().join(format!("rmdv-tree-outside-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&outside);
-    std::fs::create_dir_all(&outside).unwrap();
+    let (mut app, _dir) = tree_fixture("ops-new-outside");
+    let outside = TempDir::raw("tree-outside");
 
     let _ = app.update(Message::TreeNewFile(outside.clone()));
     let _ = app.update(Message::TreeNewFolder(outside.clone()));
 
     assert!(names(&outside).is_empty(), "nothing is created outside");
     assert!(app.tree_rename.is_none());
-    let _ = std::fs::remove_dir_all(&outside);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Rename --------------------------------------------------------------------
@@ -231,12 +187,7 @@ fn rename_moves_the_file_and_every_reference_to_it() {
     let bravo = dir.join("Bravo.md");
     open(&mut app, &beta);
     let _ = app.update(Message::QuickSlotAssignPath(beta.clone()));
-    assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("beta.md")
-    );
+    assert_eq!(slot_path(&app, 0), Some("beta.md"));
     open(&mut app, &alpha);
     assert!(app.history.back.iter().any(|entry| entry.path == beta));
     assert!(app.recent.paths.contains(&beta));
@@ -246,13 +197,7 @@ fn rename_moves_the_file_and_every_reference_to_it() {
 
     assert!(app.tree_rename.is_none(), "{:?}", toast(&app));
     assert!(bravo.is_file() && !beta.exists());
-    assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("Bravo.md"),
-        "its Quick Slot"
-    );
+    assert_eq!(slot_path(&app, 0), Some("Bravo.md"), "its Quick Slot");
     assert!(
         app.history.back.iter().any(|entry| entry.path == bravo)
             && !app.history.back.iter().any(|entry| entry.path == beta),
@@ -272,7 +217,6 @@ fn rename_moves_the_file_and_every_reference_to_it() {
     rename(&mut app, &alpha, "Alpha 2.md");
     assert_eq!(app.file, Some(dir.join("Alpha 2.md")), "the open file");
     assert_eq!(app.error, None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -290,14 +234,8 @@ fn renaming_a_folder_moves_what_is_inside_it() {
     assert!(notes.join("gamma.md").is_file() && !sub.exists());
     assert_eq!(app.file, Some(notes.join("gamma.md")));
     assert!(app.expanded.contains(&notes) && !app.expanded.contains(&sub));
-    assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("Notes/gamma.md")
-    );
+    assert_eq!(slot_path(&app, 0), Some("Notes/gamma.md"));
     assert!(has_row(&app, &notes.join("gamma.md")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -325,7 +263,6 @@ fn rename_refuses_bad_names_and_keeps_editing() {
         let _ = app.update(Message::TreeRenameCancel);
     }
     assert_eq!(names(&dir), ["alpha.md", "beta.md", "sub"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -339,7 +276,6 @@ fn rename_can_change_only_the_case() {
     assert!(app.tree_rename.is_none(), "{:?}", toast(&app));
     assert_eq!(names(&dir), ["Beta.md", "alpha.md", "sub"]);
     assert_eq!(app.file, Some(dir.join("Beta.md")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -367,7 +303,6 @@ fn rename_with_the_same_name_or_escape_changes_nothing() {
     let _ = app.update(Message::TreeRenameCancel);
     assert!(app.tree_rename.is_none());
     assert_eq!(names(&dir), ["alpha.md", "beta.md", "sub"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -380,9 +315,7 @@ fn the_inline_rename_closes_on_a_press_outside_it() {
         &mut ui,
         vec![Message::TreeRenameStart(beta.clone())],
     );
-    let input = ui
-        .id_bounds(&app, TREE_RENAME_ID)
-        .expect("the rename field shows in the row");
+    let input = ui.expect_id(&app, TREE_RENAME_ID);
     assert!(input.x < app.sidebar_width);
 
     // A press inside the field edits it.
@@ -405,7 +338,6 @@ fn the_inline_rename_closes_on_a_press_outside_it() {
     let _ = app.update(Message::TreeRenameStart(beta.clone()));
     let _ = app.update(Message::ToggleSidebar);
     assert!(app.tree_rename.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -413,7 +345,6 @@ fn the_workspace_root_is_not_renamed() {
     let (mut app, dir) = tree_fixture("ops-rename-root");
     let _ = app.update(Message::TreeRenameStart(dir.clone()));
     assert!(app.tree_rename.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Move to Trash ---------------------------------------------------------------
@@ -467,7 +398,6 @@ fn move_to_trash_says_it_is_not_supported_here() {
     let _ = app.update(Message::TreeTrash(beta.clone()));
     assert!(beta.is_file());
     assert!(toast(&app).unwrap_or_default().contains("not supported"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -494,20 +424,9 @@ fn move_to_trash_refuses_unsaved_edits_and_the_root() {
     let _ = app.update(Message::TreeTrash(dir.clone()));
     assert!(dir.is_dir(), "the workspace root is never trashed");
     assert!(cleanup.take().is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Review fixes ------------------------------------------------------------------
-
-/// Choose the open menu's item labelled `label`, as a click on it does.
-fn choose(app: &mut App, ui: &mut PointerUi, label: &str) {
-    let index = menu_lines(app)
-        .iter()
-        .position(|(line, ..)| line == label)
-        .unwrap_or_else(|| panic!("no {label:?} in {:?}", menu_lines(app)));
-    apply_ui(app, ui, vec![Message::ContextMenuChoose(index)]);
-    assert!(app.context_menu.is_none(), "choosing closes the menu");
-}
 
 /// Hide the sidebar and show its peek from the left window edge.
 fn peek(app: &mut App, ui: &mut PointerUi) {
@@ -515,16 +434,10 @@ fn peek(app: &mut App, ui: &mut PointerUi) {
         let _ = app.update(Message::ToggleSidebar);
     }
     // `right_press` sends no release; a held button keeps the peek away.
-    let _ = ui.send(
-        app,
-        Point::new(900.0, 400.0),
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Right,
-        ))],
-    );
+    let released = release_event(mouse::Button::Right);
+    let _ = ui.send(app, Point::new(900.0, 400.0), vec![released]);
     let _ = ui.move_to(app, Point::new(900.0, 400.0));
-    let messages = ui.move_to(app, Point::new(2.0, 400.0)).0;
-    apply(app, messages);
+    ui.move_to(app, Point::new(2.0, 400.0)).apply_to(app);
     assert!(app.sidebar_peek && !app.sidebar_open, "the tree only peeks");
 }
 
@@ -536,7 +449,7 @@ fn rename_and_new_file_from_the_peeking_tree_pin_the_sidebar_open() {
 
     peek(&mut app, &mut ui);
     let _ = right_press_row(&mut app, &mut ui, "beta.md");
-    choose(&mut app, &mut ui, "Rename");
+    choose_menu_item(&mut app, &mut ui, "Rename");
     assert_eq!(
         rename_value(&app),
         Some((beta.as_path(), "beta.md")),
@@ -548,7 +461,7 @@ fn rename_and_new_file_from_the_peeking_tree_pin_the_sidebar_open() {
 
     peek(&mut app, &mut ui);
     let _ = right_press_row(&mut app, &mut ui, "alpha.md");
-    choose(&mut app, &mut ui, "New File");
+    choose_menu_item(&mut app, &mut ui, "New File");
     let untitled = dir.join("Untitled.md");
     assert!(untitled.is_file());
     assert_eq!(
@@ -557,7 +470,6 @@ fn rename_and_new_file_from_the_peeking_tree_pin_the_sidebar_open() {
     );
     assert!(app.sidebar_open);
     assert_eq!(ui.focused(&app, TREE_RENAME_ID), Some(true));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -599,17 +511,13 @@ fn a_rename_needs_a_row_to_show_its_field() {
     let snapshot = tree::build_workspace(&dir, false).unwrap();
     app.apply_refreshed_workspace_snapshot(dir.clone(), snapshot);
     assert_eq!(rename_value(&app), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
 #[test]
 fn operations_refuse_paths_through_a_symlinked_folder() {
     let (mut app, dir) = tree_fixture("ops-symlink");
-    let outside =
-        std::env::temp_dir().join(format!("rmdv-tree-link-target-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&outside);
-    std::fs::create_dir_all(&outside).unwrap();
+    let outside = TempDir::raw("tree-link-target");
     std::fs::write(outside.join("x.md"), "# X\n").unwrap();
     let link = dir.join("link");
     std::os::unix::fs::symlink(&outside, &link).unwrap();
@@ -644,8 +552,6 @@ fn operations_refuse_paths_through_a_symlinked_folder() {
     rename(&mut app, &link, "renamed-link");
     assert!(dir.join("renamed-link").join("x.md").is_file());
     assert_eq!(names(&outside), ["x.md"]);
-    let _ = std::fs::remove_dir_all(&outside);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -660,7 +566,6 @@ fn a_close_confirmation_ends_an_inline_rename() {
 
     assert!(app.close_confirm.is_some());
     assert_eq!(rename_value(&app), None, "the confirmation owns the keys");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -677,5 +582,4 @@ fn a_rename_field_under_a_menu_takes_no_typing_or_enter() {
     assert_eq!(rename_value(&app), Some((beta.as_path(), "beta.md")));
     assert!(beta.is_file());
     assert!(app.context_menu.is_some());
-    let _ = std::fs::remove_dir_all(&dir);
 }

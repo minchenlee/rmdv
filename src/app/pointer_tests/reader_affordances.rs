@@ -6,21 +6,14 @@
 //! overflows.
 
 use super::gestures::{hscroll_rows, wide_table_app};
-use super::group3::{assert_tips, tips};
-use super::reader_menu::block_bounds;
 use super::*;
-use crate::ast::{Block, DiagramKind};
+use crate::ast::DiagramKind;
 use crate::render::draw_log;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn doc_app(tag: &str, source: &str) -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from(format!("/tmp/pointer-affordance-{tag}.md")),
-        source.to_string(),
-    ))));
-    app
+fn reader_app(tag: &str, source: &str) -> App {
+    doc_app(format!("/tmp/pointer-affordance-{tag}.md"), source)
 }
 
 /// Seeds a ready raster for the document's first diagram of `kind`.
@@ -49,10 +42,6 @@ fn seed_diagram(app: &mut App, kind: DiagramKind) -> (u64, String) {
     (hash, source)
 }
 
-fn glyph(code: char) -> String {
-    code.to_string()
-}
-
 /// Moves the pointer to `at` and draws the view there.
 fn draw_at(ui: &mut PointerUi, app: &App, at: Point) {
     let _ = ui.move_to(app, at);
@@ -71,18 +60,8 @@ fn draw_at(ui: &mut PointerUi, app: &App, at: Point) {
 
 /// The redraw the event loop schedules after the pointer moves to `to`.
 fn redraw_after_move(ui: &mut PointerUi, app: &App, to: Point) -> iced::window::RedrawRequest {
-    let cache = ui.cache.take().unwrap_or_default();
-    let mut user_interface = UserInterface::build(app.view(), ui.size, cache, &mut ui.renderer);
-    let mut messages = Vec::new();
-    let (state, _) = user_interface.update(
-        &[Event::Mouse(mouse::Event::CursorMoved { position: to })],
-        mouse::Cursor::Available(to),
-        &mut ui.renderer,
-        &mut iced::advanced::clipboard::Null,
-        &mut messages,
-    );
-    ui.cache = Some(user_interface.into_cache());
-    match state {
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: to });
+    match ui.update(app, mouse::Cursor::Available(to), &[moved]).1 {
         user_interface::State::Updated { redraw_request, .. } => redraw_request,
         user_interface::State::Outdated => iced::window::RedrawRequest::NextFrame,
     }
@@ -100,11 +79,8 @@ fn inner_widgets(ui: &mut PointerUi, app: &App) -> Vec<Rectangle> {
             self.0.push(bounds);
         }
     }
-    let cache = ui.cache.take().unwrap_or_default();
-    let mut user_interface = UserInterface::build(app.view(), ui.size, cache, &mut ui.renderer);
     let mut customs = Customs(Vec::new());
-    user_interface.operate(&ui.renderer, &mut customs);
-    ui.cache = Some(user_interface.into_cache());
+    ui.operate(app, &mut customs);
     customs.0
 }
 
@@ -125,7 +101,7 @@ fn code_block(ui: &mut PointerUi, app: &App) -> Rectangle {
 
 #[test]
 fn the_code_copy_button_shows_only_while_the_pointer_is_over_the_block() {
-    let app = doc_app("code-hover", CODE_DOC);
+    let app = reader_app("code-hover", CODE_DOC);
     let mut ui = PointerUi::new();
     let code = code_block(&mut ui, &app);
     let outside = Point::new(code.center_x(), code.y - 30.0);
@@ -151,24 +127,18 @@ fn the_code_copy_button_shows_only_while_the_pointer_is_over_the_block() {
 
 #[test]
 fn a_copy_turns_the_icon_into_a_check_until_its_timer_ends() {
-    let mut app = doc_app("code-check", CODE_DOC);
+    let mut app = reader_app("code-check", CODE_DOC);
     let mut ui = PointerUi::new();
-    let copy = ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .expect("copy icon");
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     let text = copied(&messages).expect("the button copies the block's source");
     assert!(text.contains("fn main() {}"), "{text:?}");
 
     apply(&mut app, messages);
     assert!(
-        ui.text_bounds(&app, &glyph(crate::icon::ic::CHECK))
-            .is_some(),
+        ui.glyph_bounds(&app, ic::CHECK).is_some(),
         "a check replaces the copy icon"
     );
-    assert!(ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .is_none());
+    assert!(ui.glyph_bounds(&app, ic::COPY).is_none());
     assert!(
         app.toast.is_none(),
         "the check is the feedback, not a toast"
@@ -177,24 +147,18 @@ fn a_copy_turns_the_icon_into_a_check_until_its_timer_ends() {
     // An older copy's timer leaves this check alone; its own clears it.
     let seq = app.copy_flash.as_ref().map(|(seq, _)| *seq).expect("flash");
     let _ = app.update(Message::CopyFlashEnd(seq.wrapping_sub(1)));
-    assert!(ui
-        .text_bounds(&app, &glyph(crate::icon::ic::CHECK))
-        .is_some());
+    assert!(ui.glyph_bounds(&app, ic::CHECK).is_some());
     let _ = app.update(Message::CopyFlashEnd(seq));
-    assert!(ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .is_some());
+    assert!(ui.glyph_bounds(&app, ic::COPY).is_some());
     assert!(app.copy_flash.is_none());
 }
 
 #[test]
 fn the_copy_button_leaves_the_first_code_line_clear() {
     let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(6);
-    let app = doc_app("code-clear", &format!("```text\n{words}\n```\n"));
+    let app = reader_app("code-clear", &format!("```text\n{words}\n```\n"));
     let mut ui = PointerUi::new();
-    let copy = ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .expect("copy icon");
+    let copy = ui.expect_glyph(&app, ic::COPY);
     let block = code_block(&mut ui, &app);
     let text = inner_widgets(&mut ui, &app)
         .into_iter()
@@ -209,7 +173,7 @@ fn the_copy_button_leaves_the_first_code_line_clear() {
 
 #[test]
 fn math_copies_only_from_its_button() {
-    let mut app = doc_app("math", "Intro\n\n$$\nx^2 + y^2\n$$\n\nOutro\n");
+    let mut app = reader_app("math", "Intro\n\n$$\nx^2 + y^2\n$$\n\nOutro\n");
     let (_, source) = seed_diagram(&mut app, DiagramKind::Math);
     let mut ui = PointerUi::new();
     assert_tips(&tips(&mut ui, &app), &["Copy Math"]);
@@ -224,9 +188,7 @@ fn math_copies_only_from_its_button() {
         "a click on the formula copies nothing: {messages:?}"
     );
 
-    let copy = ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .expect("math copy button");
+    let copy = ui.expect_glyph(&app, ic::COPY);
     assert!(math.contains(center(copy)), "{copy:?} sits on {math:?}");
     let messages = ui.click(&app, center(copy));
     assert_eq!(copied(&messages).as_deref(), Some(source.as_str()));
@@ -234,7 +196,7 @@ fn math_copies_only_from_its_button() {
 
 #[test]
 fn diagrams_say_a_click_enlarges_them() {
-    let mut app = doc_app("diagram", "Intro\n\n```mermaid\ngraph TD; A-->B\n```\n");
+    let mut app = reader_app("diagram", "Intro\n\n```mermaid\ngraph TD; A-->B\n```\n");
     let (hash, source) = seed_diagram(&mut app, DiagramKind::Mermaid);
     let mut ui = PointerUi::new();
     assert_tips(&tips(&mut ui, &app), &["Click to enlarge", "Copy Source"]);
@@ -246,10 +208,7 @@ fn diagrams_say_a_click_enlarges_them() {
         |m| matches!(m, Message::DiagramZoom(h) if *h == hash)
     ));
 
-    let copy = ui
-        .text_bounds(&app, &glyph(crate::icon::ic::COPY))
-        .expect("diagram copy button");
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert_eq!(copied(&messages).as_deref(), Some(source.as_str()));
 }
 
@@ -257,13 +216,12 @@ fn diagrams_say_a_click_enlarges_them() {
 
 #[test]
 fn task_items_draw_read_only_checkboxes() {
-    let app = doc_app("tasks", "- [x] finished item\n- [ ] open item\n");
+    let app = reader_app("tasks", "- [x] finished item\n- [ ] open item\n");
     let mut ui = PointerUi::new();
     assert!(ui.text_bounds(&app, "✓").is_none(), "no text check mark");
     assert!(ui.text_bounds(&app, "○").is_none(), "no text circle");
     assert!(
-        ui.text_bounds(&app, &glyph(crate::icon::ic::CHECK))
-            .is_some(),
+        ui.glyph_bounds(&app, ic::CHECK).is_some(),
         "the done item's box holds a check"
     );
     assert_tips(&tips(&mut ui, &app), &["Read-only"]);
@@ -272,8 +230,7 @@ fn task_items_draw_read_only_checkboxes() {
     // first item's line.
     let list = block_bounds(&mut ui, &app, |b| matches!(b, Block::List { .. }));
     let checkbox = Point::new(list.x + 7.0, list.y + 12.0);
-    let (_, cursor) = ui.move_to(&app, checkbox);
-    assert_eq!(cursor, mouse::Interaction::NotAllowed);
+    assert_eq!(ui.cursor_at(&app, checkbox), mouse::Interaction::NotAllowed);
     let messages = ui.click(&app, checkbox);
     assert!(
         !has(&messages, |m| matches!(m, Message::SaveFile)),
@@ -357,7 +314,7 @@ fn the_reader_scrollbar_strip_reports_hover() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
     let _ = ui.move_to(&app, Point::new(640.0, 400.0));
-    let messages = ui.move_to(&app, Point::new(WINDOW.width - 4.0, 400.0)).0;
+    let messages = ui.move_to(&app, Point::new(WINDOW.width - 4.0, 400.0));
     assert!(
         has(&messages, |m| matches!(
             m,
@@ -367,7 +324,7 @@ fn the_reader_scrollbar_strip_reports_hover() {
     );
     apply(&mut app, messages);
     assert!(app.reader_scroller.hovered);
-    let messages = ui.move_to(&app, Point::new(640.0, 400.0)).0;
+    let messages = ui.move_to(&app, Point::new(640.0, 400.0));
     assert!(
         has(&messages, |m| matches!(
             m,
@@ -385,7 +342,7 @@ fn the_reader_scrollbar_strip_reports_hover() {
 fn a_wide_table_shades_the_side_that_overflows() {
     let app = wide_table_app();
     let mut ui = PointerUi::new();
-    let column = ui.id_bounds(&app, "reader-column").expect("reader column");
+    let column = ui.expect_id(&app, "reader-column");
     let rows = hscroll_rows(&mut ui, &app, column.center_x());
     let over = Point::new(column.center_x(), rows[rows.len() / 2]);
 
@@ -397,11 +354,7 @@ fn a_wide_table_shades_the_side_that_overflows() {
         "more on the right"
     );
 
-    let sideways = |x: f32| {
-        vec![Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x, y: 0.0 },
-        })]
-    };
+    let sideways = |x: f32| vec![scroll_event(x, 0.0)];
     let _ = ui.send(&app, over, sideways(-200.0));
     draw_at(&mut ui, &app, over);
     assert_eq!(draw_log::take_edges(), vec![(true, true)], "both sides");
@@ -450,41 +403,21 @@ fn the_overflow_shade_shows_over_the_table() {
     );
 }
 
-/// How many widgets show exactly `text`.
-fn count_text(ui: &mut PointerUi, app: &App, text: &str) -> usize {
-    struct Count<'a>(&'a str, usize);
-    impl Operation for Count<'_> {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
-            if text == self.0 {
-                self.1 += 1;
-            }
-        }
-    }
-    let mut count = Count(text, 0);
-    ui.operate(app, &mut count);
-    count.1
-}
-
 #[test]
 fn a_copy_checks_only_the_block_it_came_from() {
-    let mut app = doc_app(
+    let mut app = reader_app(
         "code-twins",
         "```sh\nnpm install\n```\n\nBetween the two.\n\n```sh\nnpm install\n```\n",
     );
     let mut ui = PointerUi::new();
-    let (copy, check) = (glyph(crate::icon::ic::COPY), glyph(crate::icon::ic::CHECK));
-    assert_eq!(count_text(&mut ui, &app, &copy), 2);
-    let button = ui.text_bounds(&app, &copy).expect("copy icon");
-    let messages = ui.click(&app, center(button));
+    assert_eq!(ui.all_glyph_bounds(&app, ic::COPY).len(), 2);
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert!(copied(&messages).is_some(), "{messages:?}");
     apply(&mut app, messages);
     assert_eq!(
         (
-            count_text(&mut ui, &app, &check),
-            count_text(&mut ui, &app, &copy)
+            ui.all_glyph_bounds(&app, ic::CHECK).len(),
+            ui.all_glyph_bounds(&app, ic::COPY).len()
         ),
         (1, 1),
         "only the copied block shows the check"

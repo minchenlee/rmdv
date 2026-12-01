@@ -4,31 +4,23 @@
 //! these tests drive `App::update` and the headless UI.
 
 use super::*;
-use iced::keyboard;
 
 fn command_wheel(ui: &mut PointerUi, app: &App, at: Point, y: f32) -> Vec<Message> {
-    let mut out = ui.move_to(app, at).0;
-    out.extend(
-        ui.send(
-            app,
-            at,
-            vec![
-                Event::Keyboard(keyboard::Event::ModifiersChanged(
-                    keyboard::Modifiers::COMMAND,
-                )),
-                Event::Mouse(mouse::Event::WheelScrolled {
-                    delta: mouse::ScrollDelta::Pixels { x: 0.0, y },
-                }),
-            ],
-        )
-        .0,
-    );
+    let mut out = ui.move_to(app, at);
+    out.extend(ui.send(
+        app,
+        at,
+        vec![
+            modifiers_event(keyboard::Modifiers::COMMAND),
+            scroll_event(0.0, y),
+        ],
+    ));
     out
 }
 
 /// A point over the reading column, below the toolbar.
 fn over_reader_text(ui: &mut PointerUi, app: &App) -> Point {
-    let column = ui.id_bounds(app, "reader-column").expect("reader column");
+    let column = ui.expect_id(app, "reader-column");
     Point::new(column.center_x(), 300.0)
 }
 
@@ -60,20 +52,14 @@ fn command_wheel_over_the_reader_zooms_and_does_not_scroll() {
     );
 
     // ⌘ released: the wheel scrolls again.
-    let released = ui
-        .send(
-            &app,
-            at,
-            vec![
-                Event::Keyboard(keyboard::Event::ModifiersChanged(
-                    keyboard::Modifiers::empty(),
-                )),
-                Event::Mouse(mouse::Event::WheelScrolled {
-                    delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -120.0 },
-                }),
-            ],
-        )
-        .0;
+    let released = ui.send(
+        &app,
+        at,
+        vec![
+            modifiers_event(keyboard::Modifiers::empty()),
+            scroll_event(0.0, -120.0),
+        ],
+    );
     assert!(
         !has(&released, |m| matches!(m, Message::ReaderZoomBy(_))),
         "without ⌘ the wheel does not zoom: {released:?}"
@@ -123,10 +109,7 @@ fn reader_zoom_stops_at_the_keyboard_limit() {
 #[test]
 fn a_reader_zoom_gesture_writes_prefs_once_after_it_ends() {
     let mut app = long_doc_app();
-    let path = app
-        .quick_slots_persistence_path
-        .clone()
-        .expect("the test prefs path");
+    let path = prefs_path(&app);
     let _ = std::fs::remove_file(&path);
     let start = app.font_scale;
     for _ in 0..3 {
@@ -200,15 +183,12 @@ fn scroll_lines(messages: &[Message]) -> Vec<i32> {
 }
 
 fn wheel_at(ui: &mut PointerUi, app: &App, at: Point, delta: mouse::ScrollDelta) -> Vec<Message> {
-    let mut out = ui.move_to(app, at).0;
-    out.extend(
-        ui.send(
-            app,
-            at,
-            vec![Event::Mouse(mouse::Event::WheelScrolled { delta })],
-        )
-        .0,
-    );
+    let mut out = ui.move_to(app, at);
+    out.extend(ui.send(
+        app,
+        at,
+        vec![Event::Mouse(mouse::Event::WheelScrolled { delta })],
+    ));
     out
 }
 
@@ -218,15 +198,15 @@ fn trackpad_scrolls_the_editor_by_the_finger_distance() {
     let line = app.typography.code_size * 1.55;
     let at = Point::new(640.0, 400.0);
     let mut ui = PointerUi::new();
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
+    // A trackpad scroll by `lines` lines of finger travel.
+    let mut travel = |lines: f32| {
+        let delta = mouse::ScrollDelta::Pixels {
             x: 0.0,
-            y: -3.0 * line,
-        },
-    );
+            y: -lines * line,
+        };
+        wheel_at(&mut ui, &app, at, delta)
+    };
+    let messages = travel(3.0);
     assert_eq!(
         scroll_lines(&messages),
         vec![3],
@@ -234,25 +214,9 @@ fn trackpad_scrolls_the_editor_by_the_finger_distance() {
     );
 
     // Less than a line waits for more.
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
-            x: 0.0,
-            y: -0.4 * line,
-        },
-    );
+    let messages = travel(0.4);
     assert!(scroll_lines(&messages).is_empty(), "{messages:?}");
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
-            x: 0.0,
-            y: -0.7 * line,
-        },
-    );
+    let messages = travel(0.7);
     assert_eq!(scroll_lines(&messages), vec![1]);
 
     // A mouse wheel notch keeps the editor's own speed (4 lines).
@@ -288,17 +252,8 @@ pub(super) fn wide_table_app() -> App {
         source.push('\n');
     }
     source.push('\n');
-    for i in 0..200 {
-        source.push_str(&format!(
-            "Paragraph {i} with enough words to fill a reader line here.\n\n"
-        ));
-    }
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/pointer-wide-table.md"),
-        source,
-    ))));
-    app
+    source.push_str(&paragraphs(200));
+    doc_app("/tmp/pointer-wide-table.md", source)
 }
 
 /// The heights (y, every 8 px) where the probe finds a horizontal
@@ -318,7 +273,7 @@ pub(super) fn hscroll_rows(ui: &mut PointerUi, app: &App, x: f32) -> Vec<f32> {
 fn the_probe_finds_a_wide_table_under_the_pointer_and_follows_the_scroll() {
     let app = wide_table_app();
     let mut ui = PointerUi::new();
-    let column = ui.id_bounds(&app, "reader-column").expect("reader column");
+    let column = ui.expect_id(&app, "reader-column");
     let x = column.center_x();
     let rows = hscroll_rows(&mut ui, &app, x);
     assert!(
@@ -334,13 +289,7 @@ fn the_probe_finds_a_wide_table_under_the_pointer_and_follows_the_scroll() {
     );
 
     // Scrolled down, the table has left the top of the reader.
-    let _ = ui.send(
-        &app,
-        Point::new(x, 400.0),
-        vec![Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -1500.0 },
-        })],
-    );
+    let _ = ui.send(&app, Point::new(x, 400.0), vec![scroll_event(0.0, -1500.0)]);
     assert_eq!(hscroll_rows(&mut ui, &app, x), Vec::<f32>::new());
 
     // A document without a table has nothing to scroll sideways.
@@ -356,14 +305,10 @@ fn the_swipe_probe_walks_the_reader_once_per_layout_not_per_move() {
         return;
     }
     let mut app = wide_table_app();
-    app.history.back.push(HistoryEntry {
-        path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.back.push(stop("/tmp/pointer-earlier.md"));
     assert!(app.reader_swipe_probe());
     let mut ui = PointerUi::new();
-    let column = ui.id_bounds(&app, "reader-column").expect("reader column");
+    let column = ui.expect_id(&app, "reader-column");
     let x = column.center_x();
     let rows = hscroll_rows(&mut ui, &app, x);
     let table_y = rows[rows.len() / 2];
@@ -402,16 +347,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     if !crate::native_swipe::SUPPORTED {
         return;
     }
-    let redraw = || {
-        vec![Event::Window(iced::window::Event::RedrawRequested(
-            std::time::Instant::now(),
-        ))]
-    };
-    let earlier = HistoryEntry {
-        path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    };
+    let earlier = stop("/tmp/pointer-earlier.md");
 
     // Over text with nothing to go back to; a link then adds a Back stop
     // while the pointer rests. The redraw after that update refreshes it.
@@ -422,20 +358,29 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     set_pointer_ok(false);
     app.history.back.push(earlier.clone());
     assert!(app.reader_swipe_probe());
-    ui.send(&app, at, redraw());
+    ui.redraw(&app, at);
     assert!(pointer_ok(), "the first swipe after arming may go Back");
 
     // The pointer rests over a wide table when a swipe becomes armed.
     let mut app = wide_table_app();
     let mut ui = PointerUi::new();
-    let column = ui.id_bounds(&app, "reader-column").expect("reader column");
+    let column = ui.expect_id(&app, "reader-column");
     let rows = hscroll_rows(&mut ui, &app, column.center_x());
     let at = Point::new(column.center_x(), rows[rows.len() / 2]);
     ui.move_to(&app, at);
     set_pointer_ok(true);
     app.history.back.push(earlier);
-    ui.send(&app, at, redraw());
+    ui.redraw(&app, at);
     assert!(!pointer_ok(), "the table keeps its sideways scroll");
+}
+
+/// A Back or Forward stop at the top of `path`, left in the reader.
+fn stop(path: impl Into<PathBuf>) -> HistoryEntry {
+    HistoryEntry {
+        path: path.into(),
+        position: 0.0,
+        mode: ViewMode::Rendered,
+    }
 }
 
 fn swipe_fixture(tag: &str) -> (App, PathBuf) {
@@ -445,11 +390,7 @@ fn swipe_fixture(tag: &str) -> (App, PathBuf) {
     let earlier = dir.join("earlier.md");
     std::fs::write(&earlier, "# Earlier\n").expect("earlier.md");
     let mut app = long_doc_app();
-    app.history.back.push(HistoryEntry {
-        path: earlier.clone(),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.back.push(stop(&earlier));
     (app, earlier)
 }
 
@@ -458,11 +399,7 @@ fn a_swipe_is_armed_only_on_the_reader_toward_a_stop() {
     use crate::native_swipe::{BACK, FORWARD};
     let (mut app, earlier) = swipe_fixture("arm");
     assert_eq!(app.swipe_directions(), BACK);
-    app.history.forward.push(HistoryEntry {
-        path: earlier,
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.forward.push(stop(earlier));
     assert_eq!(app.swipe_directions(), BACK | FORWARD);
 
     let _ = app.update(Message::OpenCommandPalette);

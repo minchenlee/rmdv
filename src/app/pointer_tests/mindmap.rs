@@ -3,41 +3,33 @@
 //! gesture itself is tested in `crate::mindmap`; these tests cover what the
 //! app does with the messages the canvas publishes.
 
-use super::group3::{assert_tips, full_mindmap_app, tips, tree_fixture};
 use super::*;
-use crate::icon::ic;
 use crate::mindmap::{ZoomCommand, DOC_ROOT};
 
 #[test]
 fn a_full_mindmap_click_selects_and_opens_the_panel() {
     let (mut app, dir) = full_mindmap_app("p4-click-panel");
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.full().panel_open);
 
     // Keyboard selection leaves the panel closed, as before.
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Right));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.full().panel_open);
 
     let folder = WorkspaceNodeId::Folder(dir.join("sub"));
-    let expanded_before = app.full_mindmap.as_ref().unwrap().expanded.clone();
+    let expanded_before = app.full().expanded.clone();
     let _ = app.update(Message::FullMindmapPointerSelect(folder.clone()));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.panel_open, "a click opens the panel");
     assert_eq!(full.selected.as_ref(), Some(&folder));
     assert_eq!(
         full.expanded, expanded_before,
         "a click on a folder does not fold it"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_document_mindmap_branch_click_opens_the_panel_without_folding() {
-    let (mut app, dir) = tree_fixture("p4-doc-branch");
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("alpha.md"),
-        "# Top\n\n## Child\n\ntext\n".into(),
-    ))));
-    let _ = app.update(Message::ToggleMindmap);
+    let (mut app, _dir) = mindmap_app("p4-doc-branch");
     let (nodes, _, _) = app.mindmap_layout();
     let branch = nodes
         .iter()
@@ -49,7 +41,6 @@ fn a_document_mindmap_branch_click_opens_the_panel_without_folding() {
     assert_eq!(app.mindmap_selected, Some(branch));
     assert_eq!(app.mindmap_panel_shown, Some(branch));
     assert!(!app.mindmap_collapsed.contains(&branch));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -58,43 +49,29 @@ fn a_full_mindmap_double_click_does_what_enter_does() {
     // has not landed.
     let (mut app, dir) = full_mindmap_app("p4-activate-file");
     let file = dir.join("alpha.md");
-    let _ = app.update(Message::FullMindmapActivateNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let full = app.full_mindmap.as_ref().unwrap();
-    assert_eq!(full.selected, Some(WorkspaceNodeId::File(file.clone())));
+    let node = WorkspaceNodeId::File(file.clone());
+    let _ = app.update(Message::FullMindmapActivateNode(node.clone()));
+    let full = app.full();
+    assert_eq!(full.selected, Some(node));
     assert_eq!(
         full.pending_open.as_ref().map(|open| open.path.as_path()),
         Some(file.as_path()),
         "the file opens"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // A folder becomes the root.
     let (mut app, dir) = full_mindmap_app("p4-activate-folder");
     let folder = dir.join("sub");
-    let _ = app.update(Message::FullMindmapPointerSelect(WorkspaceNodeId::Folder(
-        folder.clone(),
-    )));
-    let _ = app.update(Message::FullMindmapActivateNode(WorkspaceNodeId::Folder(
-        folder.clone(),
-    )));
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
-            .map(|load| load.path.as_path()),
-        Some(folder.as_path())
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let node = WorkspaceNodeId::Folder(folder.clone());
+    let _ = app.update(Message::FullMindmapPointerSelect(node.clone()));
+    let _ = app.update(Message::FullMindmapActivateNode(node));
+    let load = app.full().pending_workspace_load.as_ref();
+    assert_eq!(load.map(|load| &load.path), Some(&folder));
 }
 
 #[test]
 fn one_click_on_more_shows_the_next_page() {
-    let dir = std::env::temp_dir().join(format!("rmdv-p4-more-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = canonicalize_existing_path(dir);
+    let dir = TempDir::new("p4-more");
     let folder = |name: &str| crate::tree::Node {
         path: dir.join(name),
         name: name.into(),
@@ -106,7 +83,7 @@ fn one_click_on_more_shows_the_next_page() {
     app.set_workspace(dir.clone(), false);
     app.full_mindmap = Some(App::new_full_mindmap_state());
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.materialized_folders.insert(
             dir.clone(),
@@ -131,24 +108,16 @@ fn one_click_on_more_shows_the_next_page() {
     assert!(graph
         .node(&WorkspaceNodeId::Folder(dir.join("b")))
         .is_some());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The tree fixture with a two-heading document open in the mind map.
-fn document_mindmap_app(tag: &str) -> (App, PathBuf) {
-    let (mut app, dir) = tree_fixture(tag);
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("alpha.md"),
-        "# Top\n\n## Child\n\ntext\n".into(),
-    ))));
-    let _ = app.update(Message::ToggleMindmap);
-    assert_eq!(app.view_mode, ViewMode::Mindmap);
-    (app, dir)
+fn mindmap_app(tag: &str) -> (App, TempDir) {
+    document_mindmap_app(tag, "# Top\n\n## Child\n\ntext\n")
 }
 
 #[test]
 fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
-    let (mut app, dir) = document_mindmap_app("p4-zoom-buttons");
+    let (mut app, _dir) = mindmap_app("p4-zoom-buttons");
     assert!(
         app.mindmap_selected.is_some(),
         "the first heading is selected"
@@ -159,9 +128,7 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
         &["Zoom to Fit", "Zoom Out  −", "Zoom In  ="],
     );
 
-    let plus = ui
-        .text_bounds(&app, &ic::PLUS.to_string())
-        .expect("zoom in button");
+    let plus = ui.expect_glyph(&app, ic::PLUS);
     let messages = ui.click(&app, center(plus));
     assert!(
         has(&messages, |m| matches!(
@@ -177,11 +144,7 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
     apply(&mut app, messages);
     assert_eq!(app.mindmap_zoom_request.generation, 1);
     assert_eq!(app.mindmap_zoom_request.command, Some(ZoomCommand::In));
-    let fit = ui
-        .text_bounds(&app, &ic::SCAN.to_string())
-        .expect("zoom to fit button");
-    let messages = ui.click(&app, center(fit));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::SCAN).apply_to(&mut app);
     assert_eq!(app.mindmap_zoom_request.command, Some(ZoomCommand::Fit));
     assert_eq!(app.mindmap_zoom_request.generation, 2);
     // The zoom bar has no "100%" label: it never showed the live zoom, so
@@ -194,25 +157,19 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
     // Just above the buttons the canvas still owns the pointer: it shows
     // its grab cursor and an empty-canvas click clears the selection.
     let probe = Point::new(plus.center_x(), plus.y - 40.0);
-    let (_, cursor) = ui.move_to(&app, probe);
-    assert_eq!(cursor, mouse::Interaction::Grab);
+    assert_eq!(ui.cursor_at(&app, probe), mouse::Interaction::Grab);
     let messages = ui.click(&app, probe);
     assert!(
         has(&messages, |m| matches!(m, Message::MindmapDeselect)),
         "{messages:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_zoom_buttons_drive_their_own_canvas() {
-    let (mut app, dir) = full_mindmap_app("p4-fmm-zoom");
+    let (mut app, _dir) = full_mindmap_app("p4-fmm-zoom");
     let mut ui = PointerUi::new();
-    let minus = ui
-        .text_bounds(&app, &ic::MINUS.to_string())
-        .expect("zoom out button");
-    let messages = ui.click(&app, center(minus));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::MINUS).apply_to(&mut app);
     assert_eq!(
         app.full_mindmap_zoom_request.command,
         Some(ZoomCommand::Out)
@@ -222,38 +179,33 @@ fn full_mindmap_zoom_buttons_drive_their_own_canvas() {
         crate::mindmap::ZoomRequest::default(),
         "the document map's zoom is left alone"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_empty_canvas_click_clears_the_selection_but_keeps_the_panel() {
-    let (mut app, dir) = document_mindmap_app("p4-deselect-keeps-panel");
+    let (mut app, _dir) = mindmap_app("p4-deselect-keeps-panel");
     assert!(app.mindmap_panel_open && app.mindmap_selected.is_some());
     let _ = app.update(Message::MindmapDeselect);
     assert_eq!(app.mindmap_selected, None);
     assert_eq!(app.mindmap_panel_shown, None);
     assert!(app.mindmap_panel_open, "deselect is not close");
-    let _ = std::fs::remove_dir_all(&dir);
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-deselect-keeps-panel");
     let file = WorkspaceNodeId::File(dir.join("alpha.md"));
     let _ = app.update(Message::FullMindmapPointerSelect(file));
     let _ = app.update(Message::FullMindmapDeselect);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, None);
     assert!(full.panel_open, "deselect is not close");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_panel_close_button_hides_each_mind_map_panel() {
-    let (mut app, dir) = document_mindmap_app("p4-panel-close");
+    let (mut app, _dir) = mindmap_app("p4-panel-close");
     assert!(app.mindmap_panel_open);
     let mut ui = PointerUi::new();
     assert_tips(&tips(&mut ui, &app), &["Hide Panel  ⌘⌥B"]);
-    let close = ui
-        .text_bounds(&app, &ic::X.to_string())
-        .expect("panel close button");
+    let close = ui.expect_glyph(&app, ic::X);
     assert!(close.x > 1280.0 - app.mindmap_panel_width, "{close:?}");
     let messages = ui.click(&app, center(close));
     assert!(
@@ -266,41 +218,31 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
         app.mindmap_selected.is_some(),
         "closing keeps the selection"
     );
-    assert!(ui.text_bounds(&app, &ic::X.to_string()).is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ui.glyph_bounds(&app, ic::X).is_none());
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-panel-close");
     let file = WorkspaceNodeId::File(dir.join("alpha.md"));
     let _ = app.update(Message::FullMindmapPointerSelect(file.clone()));
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.full().panel_open);
     let mut ui = PointerUi::new();
-    let close = ui
-        .text_bounds(&app, &ic::X.to_string())
-        .expect("Full Mindmap panel close button");
-    let messages = ui.click(&app, center(close));
-    apply(&mut app, messages);
-    let full = app.full_mindmap.as_ref().unwrap();
+    ui.click_glyph(&app, ic::X).apply_to(&mut app);
+    let full = app.full();
     assert!(
         !full.panel_open,
         "the pointer closes the Full Mindmap panel"
     );
     assert_eq!(full.selected.as_ref(), Some(&file));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Full Mindmap with `alpha.md` (rewritten to `source`) selected by the
 /// pointer and its preview parsed into the panel.
-fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, PathBuf) {
+fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, TempDir) {
     let (mut app, dir) = full_mindmap_app(tag);
     let file = dir.join("alpha.md");
     std::fs::write(&file, source).expect("alpha.md");
     // Show the root's files.
     loop {
-        let requests: Vec<_> = app
-            .full_mindmap
-            .as_ref()
-            .map(|full| full.pending_folder_loads.values().cloned().collect())
-            .unwrap_or_default();
+        let requests: Vec<_> = app.full().pending_folder_loads.values().cloned().collect();
         if requests.is_empty() {
             break;
         }
@@ -317,16 +259,12 @@ fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, PathBuf) {
         file.clone(),
     )));
     let settle = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview_settle.clone())
+        .full()
+        .pending_preview_settle
+        .clone()
         .expect("a preview settle");
     let _ = app.update(Message::FullMindmapPreviewSettle { request: settle });
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("a preview read");
+    let request = app.full().pending_preview.clone().expect("a preview read");
     let _ = app.update(Message::FullMindmapPreviewLoaded {
         request: request.clone(),
         result: Ok((file.clone(), source.to_string())),
@@ -337,7 +275,7 @@ fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, PathBuf) {
         result: Ok(parsed),
     });
     assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
+        app.full().preview,
         FullMindmapPreview::Document { .. }
     ));
     (app, dir)
@@ -345,13 +283,10 @@ fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, PathBuf) {
 
 #[test]
 fn a_full_mindmap_preview_copy_button_copies() {
-    let (app, dir) =
+    let (app, _dir) =
         full_mindmap_preview_app("p4-preview-copy", "# Alpha\n\n```rust\nlet x = 1;\n```\n");
     let mut ui = PointerUi::new();
-    let copy = ui
-        .text_bounds(&app, &ic::COPY.to_string())
-        .expect("the code block's copy button");
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert!(
         has(
             &messages,
@@ -359,7 +294,6 @@ fn a_full_mindmap_preview_copy_button_copies() {
         ),
         "{messages:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -369,7 +303,7 @@ fn full_mindmap_preview_messages_keep_their_action() {
     let hash = blocks
         .iter()
         .find_map(|(_, block)| match block {
-            crate::ast::Block::Diagram { hash, .. } => Some(*hash),
+            Block::Diagram { hash, .. } => Some(*hash),
             _ => None,
         })
         .expect("a diagram block");
@@ -400,7 +334,7 @@ fn full_mindmap_preview_messages_keep_their_action() {
     ));
     // Folding stays a reader action.
     assert!(matches!(
-        map(Message::ToggleFold(crate::ast::BlockId(1))),
+        map(Message::ToggleFold(BlockId(1))),
         Message::Noop
     ));
 }
@@ -413,21 +347,17 @@ fn a_full_mindmap_preview_link_resolves_from_the_previewed_file() {
         base: base.clone(),
         url: "sub/gamma.md#gamma".into(),
     });
+    let gamma = dir.join("sub").join("gamma.md");
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.as_ref())
-            .map(|open| open.path.clone()),
-        Some(dir.join("sub").join("gamma.md")),
+        app.full().pending_open.as_ref().map(|open| &open.path),
+        Some(&gamma),
         "the link opens relative to the previewed file"
     );
     // The heading waits for that open to be accepted.
+    let waiting = app.full().link_nav.as_ref();
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.link_nav.as_ref())
-            .map(|(path, nav)| (path.clone(), nav.fragment.clone())),
-        Some((dir.join("sub").join("gamma.md"), Some("gamma".into())))
+        waiting.map(|(path, nav)| (path.clone(), nav.fragment.clone())),
+        Some((gamma, Some("gamma".into())))
     );
 
     let (mut app, dir2) = full_mindmap_app("p4-preview-link-missing");
@@ -435,14 +365,8 @@ fn a_full_mindmap_preview_link_resolves_from_the_previewed_file() {
         base: dir2.join("alpha.md"),
         url: "nope.md".into(),
     });
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("nope.md")));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .is_some_and(|full| full.pending_open.is_none()));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("nope.md")));
+    assert!(app.full().pending_open.is_none());
     let _ = app.update(Message::FullMindmapPreviewLink {
         base: dir2.join("alpha.md"),
         url: "https://example.com/doc".into(),
@@ -452,13 +376,11 @@ fn a_full_mindmap_preview_link_resolves_from_the_previewed_file() {
         Some("https://example.com/doc"),
         "a web link goes to the browser"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&dir2);
 }
 
 #[test]
 fn dragging_a_mind_map_panel_divider_stops_at_a_max_width() {
-    let (mut app, dir) = document_mindmap_app("p4-divider-max");
+    let (mut app, _dir) = mindmap_app("p4-divider-max");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
     let _ = app.update(Message::MindmapPanelDragStart(0.0));
     let _ = app.update(Message::MindmapPanelDragMove(1000.0));
@@ -469,32 +391,32 @@ fn dragging_a_mind_map_panel_divider_stops_at_a_max_width() {
         "{}",
         app.mindmap_panel_width
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
-    let (mut app, dir) = full_mindmap_app("p4-fmm-divider-max");
+    let (mut app, _dir) = full_mindmap_app("p4-fmm-divider-max");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
     let _ = app.update(Message::FullMindmapTogglePanel);
     let _ = app.update(Message::FullMindmapPanelDragStart(0.0));
     let _ = app.update(Message::FullMindmapPanelDragMove(1000.0));
     let _ = app.update(Message::FullMindmapPanelDragMove(-2000.0));
-    let width = app.full_mindmap.as_ref().unwrap().panel_width;
+    let width = app.full().panel_width;
     assert!(width <= 1280.0 * MIND_PANEL_MAX_FRAC + 0.01, "{width}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The divider's hit area: wide enough to grab, with the resize cursor
 /// at both edges, and a double click puts the default width back.
 fn check_divider(app: &mut App, id: &'static str, width: impl Fn(&App) -> f32) {
     let mut ui = PointerUi::new();
-    let handle = ui.id_bounds(app, id).expect("panel divider");
+    let handle = ui.expect_id(app, id);
     assert!(handle.width >= 9.0, "a wide hit area: {handle:?}");
     for x in [handle.x + 1.0, handle.x + handle.width - 1.0] {
-        let (_, cursor) = ui.move_to(app, Point::new(x, handle.center_y()));
-        assert_eq!(cursor, mouse::Interaction::ResizingHorizontally, "at {x}");
+        assert_eq!(
+            ui.cursor_at(app, Point::new(x, handle.center_y())),
+            mouse::Interaction::ResizingHorizontally,
+            "at {x}"
+        );
     }
     assert_ne!(width(app), MIND_PANEL_DEFAULT);
-    let messages = ui.double_click(app, center(handle));
-    apply(app, messages);
+    ui.double_click(app, center(handle)).apply_to(app);
     assert_eq!(
         width(app),
         MIND_PANEL_DEFAULT,
@@ -504,25 +426,23 @@ fn check_divider(app: &mut App, id: &'static str, width: impl Fn(&App) -> f32) {
 
 #[test]
 fn a_mind_map_panel_divider_is_easy_to_grab_and_resets_on_double_click() {
-    let (mut app, dir) = document_mindmap_app("p4-divider-reset");
+    let (mut app, _dir) = mindmap_app("p4-divider-reset");
     app.mindmap_panel_width = 600.0;
     check_divider(&mut app, "mindmap-panel-divider", |app| {
         app.mindmap_panel_width
     });
-    let _ = std::fs::remove_dir_all(&dir);
 
-    let (mut app, dir) = full_mindmap_app("p4-fmm-divider-reset");
+    let (mut app, _dir) = full_mindmap_app("p4-fmm-divider-reset");
     let _ = app.update(Message::FullMindmapTogglePanel);
-    app.full_mindmap.as_mut().unwrap().panel_width = 600.0;
+    app.full_mut().panel_width = 600.0;
     check_divider(&mut app, "full-mindmap-panel-divider", |app| {
-        app.full_mindmap.as_ref().unwrap().panel_width
+        app.full().panel_width
     });
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn the_document_root_selects_the_whole_document() {
-    let (mut app, dir) = document_mindmap_app("p4-root-select");
+    let (mut app, _dir) = mindmap_app("p4-root-select");
     let (nodes, _, _) = app.mindmap_layout();
     assert_eq!(
         nodes[0].id,
@@ -561,30 +481,22 @@ fn the_document_root_selects_the_whole_document() {
         app.full_mindmap.is_some(),
         "Left from the root enters Full Mindmap"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn left_from_a_top_heading_still_enters_full_mindmap() {
-    let (mut app, dir) = document_mindmap_app("p4-root-left-boundary");
+    let (mut app, _dir) = mindmap_app("p4-root-left-boundary");
     let (nodes, _, _) = app.mindmap_layout();
     let top = nodes[nodes[0].children[0]].id;
     assert_eq!(app.mindmap_selected, top);
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     assert!(app.full_mindmap.is_some(), "Left never selects the root");
     assert_ne!(app.mindmap_selected, Some(DOC_ROOT));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The zoom of the first mind map canvas state in `tree`, if any.
 fn canvas_zoom<Id: 'static>(tree: &mut iced::advanced::widget::Tree) -> Option<&mut f32> {
-    use iced::advanced::widget::tree::State;
-    if let State::Some(state) = &mut tree.state {
-        if let Some(state) = state.downcast_mut::<crate::mindmap::MindmapState<Id>>() {
-            return Some(&mut state.zoom);
-        }
-    }
-    tree.children.iter_mut().find_map(canvas_zoom::<Id>)
+    canvas_state::<Id>(tree).map(|state| &mut state.zoom)
 }
 
 /// Showing or hiding the panel keeps the canvas widget at the same tree
@@ -610,15 +522,13 @@ fn check_canvas_survives<Id: 'static>(app: &mut App, toggle: impl Fn() -> Messag
 
 #[test]
 fn showing_or_hiding_a_mind_map_panel_keeps_the_canvas_state() {
-    let (mut app, dir) = document_mindmap_app("p4-panel-keeps-canvas");
+    let (mut app, _dir) = mindmap_app("p4-panel-keeps-canvas");
     assert!(app.mindmap_panel_open);
-    check_canvas_survives::<crate::ast::BlockId>(&mut app, || Message::ToggleMindmapPanel);
-    let _ = std::fs::remove_dir_all(&dir);
+    check_canvas_survives::<BlockId>(&mut app, || Message::ToggleMindmapPanel);
 
-    let (mut app, dir) = full_mindmap_app("p4-fmm-panel-keeps-canvas");
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    let (mut app, _dir) = full_mindmap_app("p4-fmm-panel-keeps-canvas");
+    assert!(!app.full().panel_open);
     check_canvas_survives::<WorkspaceNodeId>(&mut app, || Message::FullMindmapTogglePanel);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// iced sends the second press of a double click as a press and then a
@@ -626,7 +536,7 @@ fn showing_or_hiding_a_mind_map_panel_keeps_the_canvas_state() {
 /// the release must not drag the reset width back.
 #[test]
 fn a_divider_double_click_reset_survives_pointer_jitter() {
-    let (mut app, dir) = document_mindmap_app("p4-divider-reset-jitter");
+    let (mut app, _dir) = mindmap_app("p4-divider-reset-jitter");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
     app.mindmap_panel_width = 600.0;
     let _ = app.update(Message::MindmapPanelDragStart(680.0));
@@ -635,22 +545,17 @@ fn a_divider_double_click_reset_survives_pointer_jitter() {
     let _ = app.update(Message::MindmapPanelDragMove(682.0));
     let _ = app.update(Message::MindmapPanelDragEnd);
     assert_eq!(app.mindmap_panel_width, MIND_PANEL_DEFAULT);
-    let _ = std::fs::remove_dir_all(&dir);
 
-    let (mut app, dir) = full_mindmap_app("p4-fmm-divider-reset-jitter");
+    let (mut app, _dir) = full_mindmap_app("p4-fmm-divider-reset-jitter");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
     let _ = app.update(Message::FullMindmapTogglePanel);
-    app.full_mindmap.as_mut().unwrap().panel_width = 600.0;
+    app.full_mut().panel_width = 600.0;
     let _ = app.update(Message::FullMindmapPanelDragStart(680.0));
     let _ = app.update(Message::FullMindmapPanelResetWidth);
     let _ = app.update(Message::FullMindmapPanelDragMove(681.0));
     let _ = app.update(Message::FullMindmapPanelDragMove(682.0));
     let _ = app.update(Message::FullMindmapPanelDragEnd);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().panel_width,
-        MIND_PANEL_DEFAULT
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(app.full().panel_width, MIND_PANEL_DEFAULT);
 }
 
 /// Opens `name` from Full Mindmap as Enter does and completes its read.
@@ -659,11 +564,7 @@ fn activate_and_load(app: &mut App, path: &Path, source: &str) -> Vec<Message> {
     let _ = app.update(Message::FullMindmapActivateNode(WorkspaceNodeId::File(
         path.to_path_buf(),
     )));
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
-        .expect("an open request");
+    let request = app.full().pending_open.clone().expect("an open request");
     ready_outputs(app.update(Message::FullMindmapFileLoaded {
         request,
         result: Ok((path.to_path_buf(), source.to_string())),
@@ -692,35 +593,33 @@ fn a_preview_link_fragment_applies_only_to_its_own_accepted_open() {
     let gamma = dir.join("sub").join("gamma.md");
     link(&mut app, &dir);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
+        .full()
+        .pending_open
+        .clone()
         .expect("the link opens gamma");
     let outputs = ready_outputs(app.update(Message::FullMindmapFileLoaded {
         request,
         result: Ok((gamma, "# Gamma\n\n## Part\n".into())),
     }));
     assert!(has_goto(&outputs), "{outputs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 
     // Blocked by unsaved edits: a later open of another file does not
     // jump to the link's heading.
     let (mut app, dir) = full_mindmap_app("p4-link-nav-dirty");
     app.dirty = true;
     link(&mut app, &dir);
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
     app.dirty = false;
     let outputs = activate_and_load(&mut app, &dir.join("beta.md"), beta);
     assert!(!has_goto(&outputs), "blocked: {outputs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 
     // A failed read leaves nothing either.
     let (mut app, dir) = full_mindmap_app("p4-link-nav-error");
     link(&mut app, &dir);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
+        .full()
+        .pending_open
+        .clone()
         .expect("the link opens gamma");
     let _ = app.update(Message::FullMindmapFileLoaded {
         request,
@@ -728,46 +627,37 @@ fn a_preview_link_fragment_applies_only_to_its_own_accepted_open() {
     });
     let outputs = activate_and_load(&mut app, &dir.join("beta.md"), beta);
     assert!(!has_goto(&outputs), "failed: {outputs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 
     // Superseded by Enter on another file before the read returns.
     let (mut app, dir) = full_mindmap_app("p4-link-nav-superseded");
     link(&mut app, &dir);
     let outputs = activate_and_load(&mut app, &dir.join("beta.md"), beta);
     assert!(!has_goto(&outputs), "superseded: {outputs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_narrow_mind_map_keeps_its_zoom_buttons_whole() {
-    let (mut app, dir) = document_mindmap_app("p4-narrow-zoom-buttons");
+    let (mut app, _dir) = mindmap_app("p4-narrow-zoom-buttons");
     // The canvas then starts at the window's left edge.
     app.sidebar_open = false;
     // Wide: the hints and the buttons both show.
     let mut wide = PointerUi::sized(Size::new(1600.0, 700.0));
     assert!(wide.text_bounds(&app, "move").is_some(), "hints show");
-    assert!(wide.text_bounds(&app, &ic::PLUS.to_string()).is_some());
+    assert!(wide.glyph_bounds(&app, ic::PLUS).is_some());
     let mut ui = PointerUi::sized(Size::new(1000.0, 700.0));
     // Narrow the canvas to 300 px with the panel.
-    let divider = ui
-        .id_bounds(&app, "mindmap-panel-divider")
-        .expect("panel divider");
+    let divider = ui.expect_id(&app, "mindmap-panel-divider");
     app.mindmap_panel_width += divider.x - 300.0;
-    let divider = ui
-        .id_bounds(&app, "mindmap-panel-divider")
-        .expect("panel divider");
+    let divider = ui.expect_id(&app, "mindmap-panel-divider");
     assert!(divider.x < 340.0, "a narrow canvas: {divider:?}");
     for code in [ic::SCAN, ic::MINUS, ic::PLUS] {
-        let glyph = ui
-            .text_bounds(&app, &code.to_string())
-            .expect("zoom button");
+        let glyph = ui.expect_glyph(&app, code);
         assert!(
             glyph.width > 0.0 && glyph.x + glyph.width <= divider.x,
             "{code:?} is whole inside the canvas: {glyph:?}, canvas ends at {}",
             divider.x
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -779,14 +669,12 @@ fn the_panel_close_button_does_not_cover_panel_text() {
             "Line{i} has enough words in it to wrap across the whole panel width easily.\n\n"
         ));
     }
-    let _ = app.update(Message::FileLoaded(Ok((dir.join("alpha.md"), source))));
+    open_doc(&mut app, dir.join("alpha.md"), source);
     let _ = app.update(Message::ToggleMindmap);
     let _ = app.update(Message::MindmapSelectLeaf(DOC_ROOT));
     assert!(app.mindmap_panel_open);
     let mut ui = PointerUi::new();
-    let close = ui
-        .text_bounds(&app, &ic::X.to_string())
-        .expect("panel close button");
+    let close = ui.expect_glyph(&app, ic::X);
     // The close button's whole hit area, not just its glyph.
     let close = Rectangle {
         x: close.x - 8.0,
@@ -794,9 +682,7 @@ fn the_panel_close_button_does_not_cover_panel_text() {
         width: close.width + 16.0,
         height: close.height + 16.0,
     };
-    let text = ui
-        .id_bounds(&app, MINDMAP_PANEL_TEXT_ID)
-        .expect("the panel's text area");
+    let text = ui.expect_id(&app, MINDMAP_PANEL_TEXT_ID);
     assert!(
         text.y < close.y + close.height,
         "long content starts at the top: {text:?}"
@@ -805,7 +691,6 @@ fn the_panel_close_button_does_not_cover_panel_text() {
         text.x + text.width <= close.x,
         "text stays clear of the close button: {text:?} vs {close:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Where a document mind map node's label starts on screen, with the
@@ -816,11 +701,11 @@ fn the_panel_close_button_does_not_cover_panel_text() {
 fn document_node_point(ui: &mut PointerUi, app: &App, node: &crate::mindmap::MNode) -> Point {
     let top = (0..200)
         .map(|y| y as f32)
-        .find(|&y| ui.move_to(app, Point::new(4.0, y)).1 == mouse::Interaction::Grab)
+        .find(|&y| ui.cursor_at(app, Point::new(4.0, y)) == mouse::Interaction::Grab)
         .expect("the canvas top");
     let at = Point::new(node.x + 40.0, top + node.y + crate::mindmap::NODE_H / 2.0);
     assert_eq!(
-        ui.move_to(app, at).1,
+        ui.cursor_at(app, at),
         mouse::Interaction::Pointer,
         "the pointer is on {:?}",
         node.label
@@ -830,7 +715,7 @@ fn document_node_point(ui: &mut PointerUi, app: &App, node: &crate::mindmap::MNo
 
 #[test]
 fn a_document_mindmap_double_click_reads_the_heading() {
-    let (mut app, dir) = document_mindmap_app("p4-doc-activate");
+    let (mut app, _dir) = mindmap_app("p4-doc-activate");
     app.sidebar_open = false;
     let (nodes, _, _) = app.mindmap_layout();
     let child = nodes
@@ -863,10 +748,9 @@ fn a_document_mindmap_double_click_reads_the_heading() {
     // Back returns to the mind map, as after a jump to a #fragment.
     let _ = app.update(Message::HistoryGo(HistoryDir::Back));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
-    let _ = std::fs::remove_dir_all(&dir);
 
     // The root: the Reader from the top of the document.
-    let (mut app, dir) = document_mindmap_app("p4-doc-activate-root");
+    let (mut app, _dir) = mindmap_app("p4-doc-activate-root");
     app.sidebar_open = false;
     let (nodes, _, _) = app.mindmap_layout();
     let mut ui = PointerUi::new();
@@ -885,16 +769,12 @@ fn a_document_mindmap_double_click_reads_the_heading() {
         has(&follow_ups, |m| matches!(m, Message::ScrollToTop)),
         "the Reader starts at the top: {follow_ups:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_data_mindmap_double_click_stays_in_the_mind_map() {
     let (mut app, dir) = tree_fixture("p4-data-activate");
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("data.json"),
-        "{\"a\": {\"b\": 1}}".into(),
-    ))));
+    open_doc(&mut app, dir.join("data.json"), "{\"a\": {\"b\": 1}}");
     let _ = app.update(Message::ToggleMindmap);
     assert!(app.is_data_doc);
     assert_eq!(app.view_mode, ViewMode::Mindmap);
@@ -902,7 +782,6 @@ fn a_data_mindmap_double_click_stays_in_the_mind_map() {
     let id = nodes.iter().find_map(|node| node.id).expect("a data node");
     let _ = app.update(Message::MindmapActivateNode(id));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -911,7 +790,7 @@ fn a_document_mindmap_double_click_drops_a_pending_scroll_restore() {
     // scrollable viewport. The heading jump replaces it: the first report
     // of the new Reader must not scroll back to the saved position.
     for target in ["Child", "root"] {
-        let (mut app, dir) = document_mindmap_app("p4-doc-activate-restore");
+        let (mut app, _dir) = mindmap_app("p4-doc-activate-restore");
         let (nodes, _, _) = app.mindmap_layout();
         let id = if target == "root" {
             DOC_ROOT
@@ -930,17 +809,16 @@ fn a_document_mindmap_double_click_drops_a_pending_scroll_restore() {
         assert_eq!(app.quick_slot_body_restore, None, "{target}");
         assert_eq!(app.history.arriving, None, "{target}");
         assert_eq!(app.quick_slot_preview_restore, None, "{target}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
 #[test]
 fn a_document_mindmap_activation_reads_its_own_block_or_nothing() {
-    let (mut app, dir) = document_mindmap_app("p4-doc-activate-block");
+    let (mut app, _dir) = mindmap_app("p4-doc-activate-block");
     let child = app
         .ast
         .iter()
-        .position(|(_, block)| matches!(block, crate::ast::Block::Heading { level: 2, .. }))
+        .position(|(_, block)| matches!(block, Block::Heading { level: 2, .. }))
         .expect("the Child heading");
     let child_id = app.ast[child].0;
     let paragraph_id = app.ast[child + 1].0;
@@ -961,22 +839,14 @@ fn a_document_mindmap_activation_reads_its_own_block_or_nothing() {
     assert_eq!(app.view_mode, ViewMode::Rendered, "the Reader shows");
     assert_eq!(app.nav_anchor, Some(child), "the heading is the target");
     assert_eq!(app.history.back.len(), back + 1, "one stop for the jump");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Wheel and drag (MDV-048 P5) -----------------------------------------
 
-fn settings_row_index(row: SettingsRow) -> usize {
-    SettingsRow::visible()
-        .iter()
-        .position(|r| *r == row)
-        .expect("row is visible on this platform")
-}
-
 #[test]
 fn scroll_pans_setting_switches_persists_and_has_a_command() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = prefs_path(&app);
     let saved = |path: &Path| crate::prefs::load_from(path).mindmap_scroll_pans;
     // Off by default: scrolling zooms, as before.
     assert!(!app.prefs.mindmap_scroll_pans);
@@ -1008,23 +878,11 @@ fn scroll_pans_setting_row_has_a_clickable_switch() {
     let _ = app.update(Message::OpenSettings);
     // A tall window shows every row without scrolling.
     let mut ui = PointerUi::sized(Size::new(1280.0, 2000.0));
-    let label = ui
-        .text_bounds(&app, "Scroll pans the mind map")
-        .expect("the Settings page shows the row");
+    let label = ui.expect_text(&app, "Scroll pans the mind map");
     assert!(label.y + label.height < 2000.0, "{label:?}");
     let index = settings_row_index(SettingsRow::MindmapScrollPans);
     let row = ui
-        .find(
-            &app,
-            Find {
-                text: None,
-                contains: None,
-                id: Some(App::settings_row_id(index)),
-                found: None,
-                found_text: None,
-            },
-        )
-        .map(|(bounds, _)| bounds)
+        .widget_bounds(&app, App::settings_row_id(index))
         .expect("the row container");
     // The 36 px switch sits at the right end of the row, inside its 14 px
     // padding.
@@ -1093,9 +951,7 @@ fn scroll_canvas<Id: 'static>(app: &App, at: Point) -> (iced::Vector, iced::Vect
     let before = canvas_state::<Id>(&mut tree)
         .expect("a mind map canvas")
         .pan;
-    let scroll = iced::Event::Mouse(mouse::Event::WheelScrolled {
-        delta: mouse::ScrollDelta::Pixels { x: 6.0, y: -10.0 },
-    });
+    let scroll = scroll_event(6.0, -10.0);
     let _ = send_to_tree(&ui, app, &mut tree, at, scroll);
     let after = canvas_state::<Id>(&mut tree)
         .expect("a mind map canvas")
@@ -1105,28 +961,22 @@ fn scroll_canvas<Id: 'static>(app: &App, at: Point) -> (iced::Vector, iced::Vect
 
 #[test]
 fn scroll_pans_reaches_both_mind_map_canvases() {
-    let (mut app, dir) = document_mindmap_app("p5-scroll-pans-doc");
+    let (mut app, _dir) = mindmap_app("p5-scroll-pans-doc");
     let mut ui = PointerUi::new();
-    let plus = ui
-        .text_bounds(&app, &ic::PLUS.to_string())
-        .expect("zoom in button");
+    let plus = ui.expect_glyph(&app, ic::PLUS);
     let probe = Point::new(plus.center_x(), plus.y - 40.0);
-    let (before, after) = scroll_canvas::<crate::ast::BlockId>(&app, probe);
+    let (before, after) = scroll_canvas::<BlockId>(&app, probe);
     assert_eq!(before, after, "off: a scroll zooms and pans nothing");
     let _ = app.update(Message::ToggleMindmapScrollPans);
-    let (before, after) = scroll_canvas::<crate::ast::BlockId>(&app, probe);
+    let (before, after) = scroll_canvas::<BlockId>(&app, probe);
     assert_eq!(after - before, iced::Vector::new(6.0, -10.0), "on: it pans");
-    let _ = std::fs::remove_dir_all(&dir);
 
-    let (mut app, dir) = full_mindmap_app("p5-scroll-pans-fmm");
-    let minus = ui
-        .text_bounds(&app, &ic::MINUS.to_string())
-        .expect("zoom out button");
+    let (mut app, _dir) = full_mindmap_app("p5-scroll-pans-fmm");
+    let minus = ui.expect_glyph(&app, ic::MINUS);
     let probe = Point::new(minus.center_x(), minus.y - 40.0);
     let (before, after) = scroll_canvas::<WorkspaceNodeId>(&app, probe);
     assert_eq!(before, after, "off: a scroll zooms and pans nothing");
     let _ = app.update(Message::ToggleMindmapScrollPans);
     let (before, after) = scroll_canvas::<WorkspaceNodeId>(&app, probe);
     assert_eq!(after - before, iced::Vector::new(6.0, -10.0), "on: it pans");
-    let _ = std::fs::remove_dir_all(&dir);
 }

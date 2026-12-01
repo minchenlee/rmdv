@@ -2,58 +2,24 @@
 //! and images wrapped in links.
 
 use super::*;
-use std::time::Duration;
 
 /// A workspace with `a.md` and files of each kind a link can point at.
-fn fixture(tag: &str) -> (App, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("rmdv-links-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture(tag: &str) -> (App, TempDir) {
+    let dir = TempDir::new(&format!("links-{tag}"));
     std::fs::create_dir_all(dir.join("sub")).expect("fixture dir");
     std::fs::write(dir.join("a.md"), "# A\n\nText.\n").expect("a.md");
     std::fs::write(dir.join("data.json"), "{\"k\": 1}\n").expect("data.json");
     std::fs::write(dir.join("conf.yaml"), "k: 1\n").expect("conf.yaml");
     std::fs::write(dir.join("sub").join("NOTES.MD"), "# Notes\n").expect("NOTES.MD");
-    let dir = canonicalize_existing_path(dir);
     let mut app = App::default();
     app.set_workspace(dir.clone(), false);
     (app, dir)
 }
 
-/// Runs a task the way the runtime does, applying the messages it yields.
-fn run(app: &mut App, task: Task<Message>) {
-    use iced::futures::StreamExt;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
-        return;
-    };
-    loop {
-        let next = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_millis(200), stream.next()).await
-        });
-        match next {
-            Ok(Some(iced_runtime::Action::Output(message))) => {
-                let task = app.update(message);
-                run(app, task);
-            }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => break,
-        }
-    }
-}
-
+/// Runs what `message` asks for the way the runtime does.
 fn send(app: &mut App, message: Message) {
     let task = app.update(message);
-    run(app, task);
-}
-
-fn toast_text(app: &App) -> String {
-    app.toast
-        .as_ref()
-        .map(|t| t.text.clone())
-        .unwrap_or_default()
+    run(app, None, task);
 }
 
 // --- 2. Link targets -----------------------------------------------------------
@@ -84,7 +50,6 @@ fn links_to_files_the_sidebar_opens_open_inside_rmdv() {
         "an upper-case .MD link still opens in rmdv"
     );
     assert!(app.external_opens.is_empty(), "{:?}", app.external_opens);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -122,13 +87,12 @@ fn a_link_to_a_missing_file_says_file_not_found() {
     send(&mut app, Message::Open(a.clone()));
     send(&mut app, Message::OpenLink("gone.md#part".into()));
     assert_eq!(app.file.as_deref(), Some(a.as_path()), "a.md stays open");
-    assert_eq!(toast_text(&app), "File not found: gone.md");
+    assert_eq!(toast_text(&app), Some("File not found: gone.md"));
     assert!(
         app.external_opens.is_empty(),
         "nothing is handed to the OS: {:?}",
         app.external_opens
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -149,7 +113,6 @@ fn an_external_link_opens_in_the_background_with_command_held() {
             ),
         ]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -162,7 +125,6 @@ fn a_local_file_rmdv_cannot_show_goes_to_the_os_by_its_full_path() {
         app.external_opens,
         vec![(dir.join("pic.png").to_string_lossy().into_owned(), false)]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "macos")]
@@ -184,13 +146,7 @@ fn the_background_open_is_open_dash_g() {
 /// viewport and lays out.
 fn settle(app: &mut App, ui: &mut PointerUi) {
     for _ in 0..3 {
-        let (messages, _) = ui.send(
-            app,
-            Point::new(5.0, 5.0),
-            vec![Event::Window(iced::window::Event::RedrawRequested(
-                std::time::Instant::now(),
-            ))],
-        );
+        let messages = ui.redraw(app, Point::new(5.0, 5.0));
         for message in messages {
             send(app, message);
         }
@@ -203,7 +159,7 @@ fn find_link(app: &App, ui: &mut PointerUi) -> Option<(Point, Vec<Message>)> {
     for y in (60..400).step_by(6) {
         for x in (200..1200).step_by(24) {
             let at = Point::new(x as f32, y as f32);
-            let (messages, _) = ui.move_to(app, at);
+            let messages = ui.move_to(app, at);
             if messages
                 .iter()
                 .any(|m| matches!(m, Message::LinkHovered(..)))
@@ -257,13 +213,13 @@ fn hovering_a_reader_link_sends_one_message_and_shows_its_destination() {
         "the pill names the workspace-relative destination"
     );
     for dx in [3.0, 6.0, 9.0] {
-        let (messages, _) = ui.move_to(&app, Point::new(at.x + dx, at.y));
+        let messages = ui.move_to(&app, Point::new(at.x + dx, at.y));
         assert!(
             link_messages(&messages).is_empty(),
             "moves inside the link send nothing: {messages:?}"
         );
     }
-    let (left, _) = ui.move_to(&app, Point::new(at.x, at.y + 200.0));
+    let left = ui.move_to(&app, Point::new(at.x, at.y + 200.0));
     assert_eq!(
         link_messages(&left),
         vec![r#"LinkLeft("sub/NOTES.MD#part")"#.to_string()]
@@ -275,7 +231,6 @@ fn hovering_a_reader_link_sends_one_message_and_shows_its_destination() {
         ui.text_containing(&app, "sub/NOTES.MD").is_none(),
         "the pill hides"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -298,7 +253,6 @@ fn the_link_pill_shows_paths_relative_to_the_workspace() {
         );
         send(&mut app, Message::LinkLeft(url.into(), 1));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -315,7 +269,6 @@ fn leaving_one_link_after_entering_the_next_keeps_the_next() {
         ui.text_containing(&app, "sub/y.md").as_deref(),
         Some("sub/y.md")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A long document whose first block is a link that wraps over many lines.
@@ -337,21 +290,9 @@ fn long_link_doc(dir: &Path) -> PathBuf {
 /// viewport, and links check what is under the pointer now.
 fn redraw_at(app: &mut App, ui: &mut PointerUi, at: Point) {
     for _ in 0..3 {
-        let (messages, _) = ui.send(
-            app,
-            at,
-            vec![Event::Window(iced::window::Event::RedrawRequested(
-                std::time::Instant::now(),
-            ))],
-        );
-        super::group2::apply_ui(app, ui, messages);
+        let messages = ui.redraw(app, at);
+        apply_ui(app, ui, messages);
     }
-}
-
-fn reader_offset(app: &App) -> f32 {
-    app.body_viewport
-        .as_ref()
-        .map_or(0.0, |viewport| viewport.absolute_offset().y)
 }
 
 #[test]
@@ -362,10 +303,10 @@ fn the_pill_stays_while_scrolling_keeps_the_link_under_the_pointer() {
     send(&mut app, Message::Open(a));
     settle(&mut app, &mut ui);
     let (at, entered) = find_link(&app, &mut ui).expect("a link under the pointer");
-    super::group2::apply_ui(&mut app, &mut ui, entered);
+    apply_ui(&mut app, &mut ui, entered);
     // Into the link's second line, so a small scroll keeps it under.
     let at = Point::new(at.x, at.y + 40.0);
-    let (moved, _) = ui.move_to(&app, at);
+    let moved = ui.move_to(&app, at);
     assert!(
         link_messages(&moved).is_empty(),
         "still on the link: {moved:?}"
@@ -373,14 +314,8 @@ fn the_pill_stays_while_scrolling_keeps_the_link_under_the_pointer() {
     assert!(ui.text_containing(&app, "sub/NOTES.MD").is_some());
 
     // A trackpad scroll of a few pixels.
-    let (messages, _) = ui.send(
-        &app,
-        at,
-        vec![Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -8.0 },
-        })],
-    );
-    super::group2::apply_ui(&mut app, &mut ui, messages);
+    let messages = ui.send(&app, at, vec![scroll_event(0.0, -8.0)]);
+    apply_ui(&mut app, &mut ui, messages);
     redraw_at(&mut app, &mut ui, at);
     assert!(reader_offset(&app) > 0.0, "the reader scrolled");
     assert!(
@@ -389,14 +324,13 @@ fn the_pill_stays_while_scrolling_keeps_the_link_under_the_pointer() {
     );
 
     // A jump far away (⌘↓): the link leaves the pointer and the view.
-    super::group2::apply_ui(&mut app, &mut ui, vec![Message::ScrollToBottom]);
+    apply_ui(&mut app, &mut ui, vec![Message::ScrollToBottom]);
     redraw_at(&mut app, &mut ui, at);
     assert!(reader_offset(&app) > 2000.0, "at the bottom");
     assert!(
         ui.text_containing(&app, "sub/NOTES.MD").is_none(),
         "the link scrolled away, so its pill hides"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -407,11 +341,11 @@ fn wheeling_the_link_away_from_the_pointer_hides_the_pill() {
     send(&mut app, Message::Open(a));
     settle(&mut app, &mut ui);
     let (at, entered) = find_link(&app, &mut ui).expect("a link under the pointer");
-    super::group2::apply_ui(&mut app, &mut ui, entered);
+    apply_ui(&mut app, &mut ui, entered);
     assert!(ui.text_containing(&app, "sub/NOTES.MD").is_some());
     for _ in 0..4 {
         let messages = ui.wheel(&app, at);
-        super::group2::apply_ui(&mut app, &mut ui, messages);
+        apply_ui(&mut app, &mut ui, messages);
         redraw_at(&mut app, &mut ui, at);
     }
     assert!(reader_offset(&app) > 400.0, "the reader scrolled");
@@ -419,7 +353,6 @@ fn wheeling_the_link_away_from_the_pointer_hides_the_pill() {
         ui.text_containing(&app, "sub/NOTES.MD").is_none(),
         "the link moved off the pointer, so its pill hides"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -444,7 +377,6 @@ fn navigating_hides_the_link_pill() {
         ui.text_containing(&app, "sub/NOTES.MD").is_none(),
         "the mind map hides the pill"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -465,32 +397,31 @@ fn moving_up_between_two_links_to_one_url_keeps_the_pill() {
     let lower = (1..60)
         .map(|step| Point::new(upper.x, upper.y + 30.0 + step as f32 * 4.0))
         .find(|at| {
-            let (messages, _) = ui.move_to(&app, *at);
+            let messages = ui.move_to(&app, *at);
             let hit = has(&messages, |m| matches!(m, Message::LinkHovered(..)));
             let _ = ui.move_to(&app, Point::new(5.0, 5.0));
             hit
         })
         .expect("the lower link");
-    let (entered, _) = ui.move_to(&app, lower);
-    super::group2::apply_ui(&mut app, &mut ui, entered);
+    let entered = ui.move_to(&app, lower);
+    apply_ui(&mut app, &mut ui, entered);
     assert!(ui.text_containing(&app, "sub/NOTES.MD").is_some());
 
     // One move from the lower link straight onto the upper one: the upper
     // widget reports its enter before the lower one reports its leave.
-    let (swap, _) = ui.move_to(&app, upper);
+    let swap = ui.move_to(&app, upper);
     assert_eq!(link_messages(&swap).len(), 2, "{swap:?}");
-    super::group2::apply_ui(&mut app, &mut ui, swap);
+    apply_ui(&mut app, &mut ui, swap);
     assert!(
         ui.text_containing(&app, "sub/NOTES.MD").is_some(),
         "the pointer is on the upper link, so the pill stays"
     );
-    let (left, _) = ui.move_to(&app, Point::new(5.0, 5.0));
-    super::group2::apply_ui(&mut app, &mut ui, left);
+    let left = ui.move_to(&app, Point::new(5.0, 5.0));
+    apply_ui(&mut app, &mut ui, left);
     assert!(
         ui.text_containing(&app, "sub/NOTES.MD").is_none(),
         "leaving the upper link hides it"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -519,55 +450,35 @@ fn pages_over_the_reader_hide_the_link_pill() {
         pill(&mut ui, &app).is_none(),
         "the error card hides the pill"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- 3. Images wrapped in links ------------------------------------------------
 
 fn image_block_bounds(ui: &mut PointerUi, app: &App, linked: bool) -> Rectangle {
-    let id = app
-        .ast
-        .iter()
-        .find(|(_, block)| {
-            matches!(block, crate::ast::Block::Image { link, .. } if link.is_some() == linked)
-        })
-        .map(|(id, _)| *id)
-        .expect("image block");
-    ui.find(
+    block_bounds(
+        ui,
         app,
-        Find {
-            text: None,
-            contains: None,
-            id: Some(crate::render::block_anchor_id(id)),
-            found: None,
-            found_text: None,
-        },
+        |b| matches!(b, Block::Image { link, .. } if link.is_some() == linked),
     )
-    .expect("image block anchor")
-    .0
 }
 
 #[test]
 fn a_linked_image_follows_its_link_and_an_unlinked_one_zooms() {
     let badge = "https://example.com/badge.png";
     let plain = "https://example.com/plain.png";
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-badge.md"),
+    let mut app = doc_app(
+        "/tmp/pointer-badge.md",
         format!(
             "Intro\n\n[![build]({badge})](https://ci.example.com)\n\n![plain]({plain})\n\nOutro\n"
         ),
-    ))));
-    for url in [badge, plain] {
-        let handle = iced::widget::image::Handle::from_rgba(200, 100, vec![200u8; 200 * 100 * 4]);
-        app.image_cache
-            .insert(url.to_string(), ImageState::Loaded(handle));
-    }
+    );
+    seed_image(&mut app, badge);
+    seed_image(&mut app, plain);
     let mut ui = PointerUi::new();
 
     let bounds = image_block_bounds(&mut ui, &app, true);
     let over = Point::new(bounds.x + 20.0, bounds.center_y());
-    let (entered, cursor) = ui.move_to(&app, over);
+    let (entered, cursor) = ui.hover(&app, over);
     assert_eq!(cursor, mouse::Interaction::Pointer, "a linked image points");
     assert!(
         has(
@@ -591,9 +502,8 @@ fn a_linked_image_follows_its_link_and_an_unlinked_one_zooms() {
 
     let bounds = image_block_bounds(&mut ui, &app, false);
     let over = Point::new(bounds.x + 20.0, bounds.center_y());
-    let (_, cursor) = ui.move_to(&app, over);
     assert_eq!(
-        cursor,
+        ui.cursor_at(&app, over),
         mouse::Interaction::ZoomIn,
         "an unlinked image zooms"
     );
