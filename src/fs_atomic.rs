@@ -42,6 +42,17 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Atomically save `value` as pretty JSON at `path`. These are best-effort
+/// config stores: a failure is reported on stderr and the app carries on.
+pub fn save_json(path: &Path, value: &impl serde::Serialize) {
+    let result = serde_json::to_string_pretty(value)
+        .map_err(std::io::Error::other)
+        .and_then(|json| write_atomic(path, json.as_bytes()));
+    if let Err(error) = result {
+        eprintln!("rmdv: could not save {}: {error}", path.display());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::write_atomic;
