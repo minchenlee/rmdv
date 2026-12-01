@@ -6,31 +6,24 @@ pub(super) fn full_mindmap_space_message() -> Message {
     Message::FullMindmapToggleSelected
 }
 
+/// The path and id of the preview request that owns the panel: the accepted
+/// read, else a pending read, else a pending settle.
+pub(super) fn full_mindmap_preview_request(full: &FullMindmapState) -> Option<(&PathBuf, u64)> {
+    full.preview_identity
+        .as_ref()
+        .or(full.pending_preview.as_ref())
+        .map(|request| (&request.path, request.id))
+        .or_else(|| {
+            let settle = full.pending_preview_settle.as_ref()?;
+            Some((&settle.path, settle.id))
+        })
+}
+
 pub(super) fn full_mindmap_preview_scroll_tag(
     full: &FullMindmapState,
 ) -> (u64, Option<PathBuf>, u64) {
-    if let Some(request) = full.preview_identity.as_ref() {
-        return (
-            full.preview_namespace,
-            Some(request.path.clone()),
-            request.id,
-        );
-    }
-    if let Some(request) = full.pending_preview.as_ref() {
-        return (
-            full.preview_namespace,
-            Some(request.path.clone()),
-            request.id,
-        );
-    }
-    if let Some(request) = full.pending_preview_settle.as_ref() {
-        return (
-            full.preview_namespace,
-            Some(request.path.clone()),
-            request.id,
-        );
-    }
-    (full.preview_namespace, None, 0)
+    let (path, id) = full_mindmap_preview_request(full).unzip();
+    (full.preview_namespace, path.cloned(), id.unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

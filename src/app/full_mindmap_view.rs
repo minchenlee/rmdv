@@ -5,6 +5,68 @@ use super::*;
 // import and iced's exported macro.
 use iced::widget::column;
 
+/// The notice shown while the workspace at `path` is indexed.
+fn indexing_notice(title: &'static str, path: &Path, pal: Palette) -> Column<'static, Message> {
+    column![
+        text(title).size(14).color(pal.fg),
+        text(path.display().to_string()).size(12).color(pal.muted),
+        text("Large folders are indexed in the background with a fixed safety limit.")
+            .size(12)
+            .color(pal.muted),
+    ]
+    .spacing(10)
+}
+
+/// Whether the selection is a file the panel previews. A pending workspace
+/// load that does not keep navigation takes the panel over.
+fn selected_is_file(full: &FullMindmapState, graph: &WorkspaceGraph) -> bool {
+    full.selected
+        .as_ref()
+        .and_then(|id| graph.node(id))
+        .is_some_and(|node| node.kind == WorkspaceNodeKind::File)
+        && full
+            .pending_workspace_load
+            .as_ref()
+            .is_none_or(|request| request.preserve_navigation)
+}
+
+/// A preview body, with a note below it when the preview was cut short.
+fn preview_body<'a>(
+    body: impl Into<Element<'a, Message>>,
+    truncated: bool,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let mut preview = Column::new().push(body);
+    if truncated {
+        preview = preview.push(
+            text("Preview truncated for performance")
+                .size(12)
+                .color(pal.muted),
+        );
+    }
+    preview.into()
+}
+
+/// The panel's scrollable around `content`. Its scroll events carry the
+/// preview request they belong to.
+fn panel_scrollable<'a>(
+    full: &FullMindmapState,
+    content: Element<'a, Message>,
+    padding: Padding,
+) -> scrollable::Scrollable<'a, Message> {
+    let (namespace, path, identity) = full_mindmap_preview_scroll_tag(full);
+    scrollable(container(content).padding(padding))
+        .id(App::full_mindmap_preview_scroll_id())
+        .on_scroll(move |viewport| Message::FullMindmapPreviewScrolled {
+            namespace,
+            path: path.clone(),
+            identity,
+            viewport,
+        })
+        .height(Length::Fill)
+        .direction(slim_scroll_direction())
+}
+
 impl App {
     /// Full-window workspace navigator. It deliberately reads only
     /// `full_mindmap` and `workspace_mindmap` state; document mindmap layout,
@@ -16,52 +78,34 @@ impl App {
         pal: Palette,
         recently_scrolled: bool,
     ) -> Element<'_, Message> {
-        if self.full_mindmap.is_none() {
-            return Space::new().into();
-        }
-        self.full_mindmap_body(pal, recently_scrolled)
-    }
-
-    fn full_mindmap_body(&self, pal: Palette, recently_scrolled: bool) -> Element<'_, Message> {
         let Some(full) = self.full_mindmap.as_ref() else {
             return Space::new().into();
         };
         let Some(graph) = self.full_mindmap_graph() else {
-            if let Some(load) = &full.pending_workspace_load {
-                return container(
-                    column![
-                        text("Indexing workspace…").size(14).color(pal.fg),
-                        text(load.path.display().to_string()).size(12).color(pal.muted),
-                        text("Large folders are indexed in the background with a fixed safety limit.")
-                            .size(12)
-                            .color(pal.muted),
-                    ]
-                    .spacing(10),
-                )
-                .padding(24)
+            let notice = match &full.pending_workspace_load {
+                Some(load) => {
+                    container(indexing_notice("Indexing workspace…", &load.path, pal)).padding(24)
+                }
+                None => container(
+                    text("Workspace navigator unavailable — press Esc to return")
+                        .size(14)
+                        .color(pal.muted),
+                ),
+            };
+            return notice
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .into();
-            }
-            return container(
-                text("Workspace navigator unavailable — press Esc to return")
-                    .size(14)
-                    .color(pal.muted),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
         };
 
+        let fill = self.reader_fill();
         let program = crate::mindmap::MindmapProgram::<WorkspaceNodeId, Message> {
             nodes: graph.nodes.clone(),
             content_size: graph.content_size,
             palette: pal,
-            background: self.reader_fill(),
+            background: fill,
             selected: full.selected.clone(),
             // Keep the explicit navigator request distinct from the selected
             // ring. The shared canvas uses `selected` as a compatibility
@@ -95,17 +139,7 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
-        let selected_is_file = full
-            .selected
-            .as_ref()
-            .and_then(|id| graph.node(id))
-            .is_some_and(|node| node.kind == WorkspaceNodeKind::File)
-            && (full.pending_workspace_load.is_none()
-                || full
-                    .pending_workspace_load
-                    .as_ref()
-                    .is_some_and(|request| request.preserve_navigation));
-        let hint_items: &[(&str, &str)] = match selected_is_file {
+        let hint_items: &[(&str, &str)] = match selected_is_file(full, &graph) {
             true => &[("←↑→↓", "move"), ("Enter", "open")],
             false => &[("←↑→↓", "move"), ("Space", "fold"), ("Enter", "root")],
         };
@@ -119,14 +153,13 @@ impl App {
         let mut body = irow![canvas];
         if full.panel_open {
             body = body
-                .push(full_mindmap_panel_resize_handle(self.reader_fill(), pal))
+                .push(full_mindmap_panel_resize_handle(fill, pal))
                 .push(with_panel_close(
                     self.full_mindmap_panel_view(&graph, pal, full.panel_width, recently_scrolled),
                     Message::FullMindmapTogglePanel,
                     pal,
                 ));
         }
-        let fill = self.reader_fill();
         container(body)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -148,174 +181,121 @@ impl App {
             return Space::new().into();
         };
         let selected = full.selected.as_ref().and_then(|id| graph.node(id));
-        let label = full
-            .selected
-            .as_ref()
-            .and_then(|id| graph.index_of(id))
-            .and_then(|idx| graph.nodes.get(idx))
-            .map(|node| node.full_label.clone())
-            .unwrap_or_else(|| "Select a folder or file".to_string());
         let selected_path = selected.and_then(|node| node.path.as_ref());
-        let selected_is_file = selected.is_some_and(|node| node.kind == WorkspaceNodeKind::File)
-            && (full.pending_workspace_load.is_none()
-                || full
-                    .pending_workspace_load
-                    .as_ref()
-                    .is_some_and(|request| request.preserve_navigation));
-        let preview_widget_generation = (
-            full.preview_identity
-                .as_ref()
-                .or_else(|| full.pending_preview.as_ref())
-                .map(|request| request.id)
-                .or_else(|| {
-                    full.pending_preview_settle
-                        .as_ref()
-                        .map(|request| request.id)
-                })
-                .unwrap_or(0),
-            full.preview_generation,
-        );
-        let content: Element<'_, Message> =
-            if selected_is_file {
-                let preview: Element<'_, Message> = match &full.preview {
-                    FullMindmapPreview::Loading(path) if Some(path) == selected_path => {
-                        container(text("Loading preview…").size(13).color(pal.muted))
-                            .padding(24)
-                            .into()
-                    }
-                    FullMindmapPreview::Document {
-                        path,
+        let selected_is_file = selected_is_file(full, graph);
+        let content: Element<'_, Message> = if selected_is_file {
+            let preview: Element<'_, Message> = match &full.preview {
+                FullMindmapPreview::Document {
+                    path,
+                    blocks,
+                    truncated,
+                    ..
+                } if Some(path) == selected_path => {
+                    let preview_widget_generation = (
+                        full_mindmap_preview_request(full).map_or(0, |(_, id)| id),
+                        full.preview_generation,
+                    );
+                    let rendered = crate::render::render(
                         blocks,
-                        truncated,
-                        ..
-                    } if Some(path) == selected_path => {
-                        let rendered = crate::render::render(
-                            blocks,
-                            &pal,
-                            &self.typography,
-                            &Highlight::default(),
-                            Some(&full.preview_window),
-                            &self.image_cache,
-                            Some(path.as_path()),
-                            &HashSet::new(),
-                            None,
-                            &self.diagram_cache,
-                            self.diagram_theme_id,
-                            false,
-                            preview_widget_generation,
-                            recently_scrolled,
-                            crate::render::ReadingWidth::Fill,
-                            self.copy_flash.map(|(_, key)| key),
-                        )
-                        .map(|message| Self::full_mindmap_preview_message(message, path, blocks));
-                        let mut preview = Column::new().push(rendered);
-                        if *truncated {
-                            preview = preview.push(
-                                text("Preview truncated for performance")
-                                    .size(12)
-                                    .color(pal.muted),
-                            );
-                        }
-                        preview.into()
-                    }
-                    FullMindmapPreview::Data {
-                        path,
-                        source,
-                        truncated,
-                    } if Some(path) == selected_path => {
-                        let mut preview = Column::new().push(
-                            crate::render::data_view_owned(source.clone(), &pal, &self.typography)
-                                .map(|_| Message::Noop),
-                        );
-                        if *truncated {
-                            preview = preview.push(
-                                text("Preview truncated for performance")
-                                    .size(12)
-                                    .color(pal.muted),
-                            );
-                        }
-                        preview.into()
-                    }
-                    FullMindmapPreview::Error { path, error } if Some(path) == selected_path => {
-                        container(text(error.clone()).size(13).color(pal.accent))
-                            .padding(24)
-                            .into()
-                    }
-                    _ => container(text("Loading preview…").size(13).color(pal.muted))
+                        &pal,
+                        &self.typography,
+                        &Highlight::default(),
+                        Some(&full.preview_window),
+                        &self.image_cache,
+                        Some(path.as_path()),
+                        &HashSet::new(),
+                        None,
+                        &self.diagram_cache,
+                        self.diagram_theme_id,
+                        false,
+                        preview_widget_generation,
+                        recently_scrolled,
+                        crate::render::ReadingWidth::Fill,
+                        self.copy_flash.map(|(_, key)| key),
+                    )
+                    .map(|message| Self::full_mindmap_preview_message(message, path, blocks));
+                    preview_body(rendered, *truncated, pal)
+                }
+                FullMindmapPreview::Data {
+                    path,
+                    source,
+                    truncated,
+                } if Some(path) == selected_path => preview_body(
+                    crate::render::data_view_owned(source.clone(), &pal, &self.typography)
+                        .map(|_| Message::Noop),
+                    *truncated,
+                    pal,
+                ),
+                FullMindmapPreview::Error { path, error } if Some(path) == selected_path => {
+                    container(text(error.clone()).size(13).color(pal.accent))
                         .padding(24)
-                        .into(),
-                };
-                // The label/path header and its fixed 20 px top breathing room
-                // live outside the scrollable. The preview body therefore starts
-                // at exact offset zero, regardless of label/path wrapping.
-                let preview_header = container(
-                    column![
-                        text(label).size(14).color(pal.fg),
-                        text(
-                            selected_path
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_default()
-                        )
-                        .size(12)
-                        .color(pal.muted),
-                    ]
-                    .spacing(10),
-                )
-                .padding(Padding {
-                    top: 20.0,
-                    // Clear of the panel's close button.
-                    right: 40.0,
-                    bottom: 10.0,
-                    left: 18.0,
-                })
-                .width(Length::Fill);
-                let scroll_tag = full_mindmap_preview_scroll_tag(full);
-                let preview_scroll = scrollable(container(preview).padding(Padding {
-                    top: 0.0,
-                    right: 18.0,
-                    bottom: 20.0,
-                    left: 18.0,
-                }))
-                .id(Self::full_mindmap_preview_scroll_id())
-                .on_scroll(move |viewport| Message::FullMindmapPreviewScrolled {
-                    namespace: scroll_tag.0,
-                    path: scroll_tag.1.clone(),
-                    identity: scroll_tag.2,
-                    viewport,
-                })
-                .height(Length::Fill)
-                .direction(slim_scroll_direction())
-                .style(move |_, status| sleek_scrollable_style(status, pal, recently_scrolled));
-                column![preview_header, preview_scroll,].spacing(0).into()
-            } else if let Some(load) = &full.pending_workspace_load {
-                container(
-                    column![
-                    text("Indexing project…").size(14).color(pal.fg),
-                    text(load.path.display().to_string()).size(12).color(pal.muted),
-                    text("Large folders are indexed in the background with a fixed safety limit.")
-                        .size(12)
-                        .color(pal.muted),
+                        .into()
+                }
+                // Still loading, or a preview of an earlier selection.
+                _ => container(text("Loading preview…").size(13).color(pal.muted))
+                    .padding(24)
+                    .into(),
+            };
+            let label = full
+                .selected
+                .as_ref()
+                .and_then(|id| graph.index_of(id))
+                .and_then(|idx| graph.nodes.get(idx))
+                .map(|node| node.full_label.clone())
+                .unwrap_or_else(|| "Select a folder or file".to_string());
+            // The label/path header and its fixed 20 px top breathing room
+            // live outside the scrollable. The preview body therefore starts
+            // at exact offset zero, regardless of label/path wrapping.
+            let preview_header = container(
+                column![
+                    text(label).size(14).color(pal.fg),
+                    text(
+                        selected_path
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default()
+                    )
+                    .size(12)
+                    .color(pal.muted),
                 ]
-                    .spacing(10),
-                )
+                .spacing(10),
+            )
+            .padding(Padding {
+                top: 20.0,
+                // Clear of the panel's close button.
+                right: 40.0,
+                bottom: 10.0,
+                left: 18.0,
+            })
+            .width(Length::Fill);
+            let preview_padding = Padding {
+                top: 0.0,
+                right: 18.0,
+                bottom: 20.0,
+                left: 18.0,
+            };
+            let preview_scroll = panel_scrollable(full, preview, preview_padding)
+                .style(move |_, status| sleek_scrollable_style(status, pal, recently_scrolled));
+            column![preview_header, preview_scroll,].spacing(0).into()
+        } else if let Some(load) = &full.pending_workspace_load {
+            container(indexing_notice("Indexing project…", &load.path, pal))
                 .padding(24)
                 .center_y(Length::Fill)
                 .into()
-            } else {
-                let hint = match selected.map(|node| &node.kind) {
-                    Some(WorkspaceNodeKind::Empty) => "No supported files are visible here.",
-                    Some(WorkspaceNodeKind::Error) => "Choose another readable folder.",
-                    Some(WorkspaceNodeKind::More) => "Press Enter to show more items.",
-                    Some(WorkspaceNodeKind::Truncated) => {
-                        "Some files were omitted to keep navigation responsive."
-                    }
-                    _ => "Select a file to preview its content.",
-                };
-                container(text(hint).size(13).color(pal.muted))
-                    .padding(24)
-                    .center_y(Length::Fill)
-                    .into()
+        } else {
+            let hint = match selected.map(|node| &node.kind) {
+                Some(WorkspaceNodeKind::Empty) => "No supported files are visible here.",
+                Some(WorkspaceNodeKind::Error) => "Choose another readable folder.",
+                Some(WorkspaceNodeKind::More) => "Press Enter to show more items.",
+                Some(WorkspaceNodeKind::Truncated) => {
+                    "Some files were omitted to keep navigation responsive."
+                }
+                _ => "Select a file to preview its content.",
             };
+            container(text(hint).size(13).color(pal.muted))
+                .padding(24)
+                .center_y(Length::Fill)
+                .into()
+        };
         let content: Element<'_, Message> = if let Some(error) = full.load_error.as_ref() {
             column![text(error.clone()).size(12).color(pal.accent), content,]
                 .spacing(10)
@@ -326,20 +306,10 @@ impl App {
         let body: Element<'_, Message> = if selected_is_file {
             content
         } else {
-            let scroll_tag = full_mindmap_preview_scroll_tag(full);
-            scrollable(container(content).padding(Padding::from([20, 18])))
-                .id(Self::full_mindmap_preview_scroll_id())
-                .on_scroll(move |viewport| Message::FullMindmapPreviewScrolled {
-                    namespace: scroll_tag.0,
-                    path: scroll_tag.1.clone(),
-                    identity: scroll_tag.2,
-                    viewport,
-                })
-                .height(Length::Fill)
-                .direction(slim_scroll_direction())
-                // Folder/status content keeps Iced's established default
-                // scrollbar catalog; only the file preview below uses the
-                // ordinary Markdown transparent-rail style.
+            // Folder/status content keeps Iced's established default
+            // scrollbar catalog; only the file preview uses the ordinary
+            // Markdown transparent-rail style.
+            panel_scrollable(full, content, Padding::from([20, 18]))
                 .style(scrollable::default)
                 .into()
         };
