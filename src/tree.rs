@@ -99,12 +99,6 @@ impl SidebarFileIndex {
             .retain(|parent, _| !parent.starts_with(folder));
         self.by_parent.extend(scanned.by_parent);
     }
-
-    #[cfg(test)]
-    fn contains(&self, path: &Path) -> bool {
-        path.parent()
-            .is_some_and(|parent| self.files_for(parent).iter().any(|file| file == path))
-    }
 }
 
 /// Bounded branch-local discovery for one expanded explorer folder. Immediate
@@ -480,39 +474,29 @@ pub fn flatten_with_files<'a>(
     expanded: &HashSet<PathBuf>,
 ) -> Vec<Row<'a>> {
     let mut out = Vec::new();
-    for child in &root.children {
-        push_with_files(child, 0, expanded, files, &mut out);
-    }
-    append_indexed_files(&root.path, 0, files, &mut out);
+    push_children(root, 0, expanded, files, &mut out);
     out
 }
 
-fn push_with_files<'a>(
-    node: &'a Node,
+/// The rows inside `parent`: its folders, each followed by its own rows when
+/// it is expanded, then its indexed files.
+fn push_children<'a>(
+    parent: &'a Node,
     depth: usize,
     expanded: &HashSet<PathBuf>,
     files: &'a SidebarFileIndex,
     out: &mut Vec<Row<'a>>,
 ) {
-    out.push(Row {
-        node: RowNode::Retained(node),
-        depth,
-    });
-    if node.is_dir && expanded.contains(&node.path) {
-        for child in &node.children {
-            push_with_files(child, depth + 1, expanded, files, out);
+    for node in &parent.children {
+        out.push(Row {
+            node: RowNode::Retained(node),
+            depth,
+        });
+        if node.is_dir && expanded.contains(&node.path) {
+            push_children(node, depth + 1, expanded, files, out);
         }
-        append_indexed_files(&node.path, depth + 1, files, out);
     }
-}
-
-fn append_indexed_files<'a>(
-    parent: &Path,
-    depth: usize,
-    files: &'a SidebarFileIndex,
-    out: &mut Vec<Row<'a>>,
-) {
-    out.extend(files.files_for(parent).iter().map(|path| Row {
+    out.extend(files.files_for(&parent.path).iter().map(|path| Row {
         node: RowNode::IndexedFile(path),
         depth,
     }));
@@ -645,6 +629,10 @@ mod tests {
         build_workspace_with_limits(root, show_hidden, 12, 8, max_files, max_entries).unwrap()
     }
 
+    fn count(node: &Node) -> Option<RecursiveFileCount> {
+        node.recursive_supported_file_count
+    }
+
     fn child<'a>(node: &'a Node, name: &str) -> &'a Node {
         let found = node.children.iter().find(|child| child.name == name);
         found.unwrap_or_else(|| panic!("no folder {name} under {}", node.name))
@@ -680,9 +668,9 @@ mod tests {
         assert!(snapshot.files.contains(&root.join("docs/guide.md")));
         assert_eq!(snapshot.root.children.len(), 1);
         assert!(snapshot.root.children.iter().all(|node| node.is_dir));
-        assert_eq!(snapshot.root.recursive_supported_file_count, Some(Exact(2)));
+        assert_eq!(count(&snapshot.root), Some(Exact(2)));
         let docs = child(&snapshot.root, "docs");
-        assert_eq!(docs.recursive_supported_file_count, Some(Exact(1)));
+        assert_eq!(count(&docs), Some(Exact(1)));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -709,10 +697,7 @@ mod tests {
         let visible_folders = &visible.folders;
         assert_eq!(visible_folders.len(), 1);
         assert!(visible_folders[0].children.is_empty());
-        assert_eq!(
-            visible_folders[0].recursive_supported_file_count,
-            Some(Exact(1))
-        );
+        assert_eq!(count(&visible_folders[0]), Some(Exact(1)));
         assert!(!visible.truncated);
 
         let hidden = load(true, 10);
@@ -783,7 +768,8 @@ mod tests {
 
         let snapshot = build_workspace_with_limits(&root, false, 4, 2, 100, 100).unwrap();
         assert!(!snapshot.files.contains(&deep_file));
-        assert!(snapshot.sidebar_files.contains(&deep_file));
+        let indexed = snapshot.sidebar_files.files_for(&deep_folder);
+        assert!(indexed.contains(&deep_file));
         assert!(snapshot.root.children.iter().all(|node| node.is_dir));
 
         let rows = rows(&snapshot, &[&root, &root.join("one"), &deep_folder]);
@@ -828,10 +814,7 @@ mod tests {
 
         assert!(snapshot.truncated);
         assert!(snapshot.files.is_empty());
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(LowerBound(0))
-        );
+        assert_eq!(count(&snapshot.root), Some(LowerBound(0)));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -842,10 +825,7 @@ mod tests {
         let snapshot = scan(&root, false, 1, 10);
 
         assert!(snapshot.truncated);
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(LowerBound(1))
-        );
+        assert_eq!(count(&snapshot.root), Some(LowerBound(1)));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -864,15 +844,9 @@ mod tests {
         let snapshot = scan(&root, false, 2, 20);
         let exact = child(&snapshot.root, "a-exact");
         let interrupted = child(&snapshot.root, "b-interrupted");
-        assert_eq!(exact.recursive_supported_file_count, Some(Exact(1)));
-        assert_eq!(
-            interrupted.recursive_supported_file_count,
-            Some(LowerBound(1))
-        );
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(LowerBound(2))
-        );
+        assert_eq!(count(&exact), Some(Exact(1)));
+        assert_eq!(count(&interrupted), Some(LowerBound(1)));
+        assert_eq!(count(&snapshot.root), Some(LowerBound(2)));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -932,7 +906,7 @@ mod tests {
         assert!(snapshot.truncated);
         assert!(snapshot.root.children.iter().all(|node| node.path != empty));
         let unknown = child(&snapshot.root, "b-unknown");
-        assert_eq!(unknown.recursive_supported_file_count, Some(LowerBound(0)));
+        assert_eq!(count(&unknown), Some(LowerBound(0)));
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -958,10 +932,7 @@ mod tests {
         // inside the first subtree before Documents is visited recursively.
         let ancestor = scan(&root, false, 100, 28);
         let documents_shell = child(child(&ancestor.root, "liminchen"), "Documents");
-        assert_eq!(
-            documents_shell.recursive_supported_file_count,
-            Some(LowerBound(0))
-        );
+        assert_eq!(count(&documents_shell), Some(LowerBound(0)));
         assert!(documents_shell.children.is_empty());
 
         let expanded = expanded_folder(&documents, scan(&documents, false, 100, 100));
@@ -969,10 +940,7 @@ mod tests {
         let expanded_folders = &expanded.folders;
         assert_eq!(expanded_folders.len(), 1);
         assert_eq!(expanded_folders[0].path, documents.join("Notes"));
-        assert_eq!(
-            expanded_folders[0].recursive_supported_file_count,
-            Some(Exact(1))
-        );
+        assert_eq!(count(&expanded_folders[0]), Some(Exact(1)));
         assert!(expanded_folders[0].children.is_empty());
         let empty = documents.join("Empty");
         assert!(expanded_folders.iter().all(|folder| folder.path != empty));

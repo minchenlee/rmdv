@@ -95,23 +95,16 @@ fn regular_code_block_unchanged() {
 
 #[test]
 fn diagram_hash_is_stable_for_same_source() {
-    let a = load();
-    let b = load();
-
-    let diagrams_a: Vec<_> = a
-        .iter()
-        .filter_map(|(_, b)| match b {
-            Block::Diagram { kind, source, hash } => Some((kind.clone(), source.clone(), *hash)),
-            _ => None,
-        })
-        .collect();
-    let diagrams_b: Vec<_> = b
-        .iter()
-        .filter_map(|(_, b)| match b {
-            Block::Diagram { kind, source, hash } => Some((kind.clone(), source.clone(), *hash)),
-            _ => None,
-        })
-        .collect();
+    let diagrams = || -> Vec<_> {
+        load()
+            .into_iter()
+            .filter_map(|(_, b)| match b {
+                Block::Diagram { kind, source, hash } => Some((kind, source, hash)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (diagrams_a, diagrams_b) = (diagrams(), diagrams());
 
     assert_eq!(diagrams_a.len(), diagrams_b.len());
     for (x, y) in diagrams_a.iter().zip(diagrams_b.iter()) {
@@ -143,6 +136,25 @@ fn diagram_hash_differs_for_different_source() {
     );
 }
 
+/// Whether `blocks` are a paragraph of `before` and a line break, the display
+/// math `x`, and a paragraph of a line break and `after`.
+fn is_text_math_text(blocks: &[Block], before: &str, after: &str) -> bool {
+    matches!(
+        blocks,
+        [
+            Block::Paragraph(head),
+            Block::Diagram {
+                kind: DiagramKind::Math,
+                source,
+                ..
+            },
+            Block::Paragraph(tail),
+        ] if head == &vec![Inline::Text(before.into()), Inline::Text("\n".into())]
+            && source == "x"
+            && tail == &vec![Inline::Text("\n".into()), Inline::Text(after.into())]
+    )
+}
+
 #[test]
 fn display_math_preserves_paragraph_order() {
     let src = "This is display math:\n$$x$$\nAnd this follows";
@@ -150,26 +162,7 @@ fn display_math_preserves_paragraph_order() {
     let blocks: Vec<_> = blocks.into_iter().map(|(_, block)| block).collect();
 
     assert!(
-        matches!(
-            &blocks[..],
-            [
-                Block::Paragraph(before),
-                Block::Diagram {
-                    kind: DiagramKind::Math,
-                    source,
-                    ..
-                },
-                Block::Paragraph(after),
-            ] if before == &vec![
-                    Inline::Text("This is display math:".into()),
-                    Inline::Text("\n".into()),
-                ]
-                && source == "x"
-                && after == &vec![
-                    Inline::Text("\n".into()),
-                    Inline::Text("And this follows".into()),
-                ]
-        ),
+        is_text_math_text(&blocks, "This is display math:", "And this follows"),
         "unexpected blocks: {blocks:#?}"
     );
 }
@@ -205,26 +198,7 @@ fn display_math_stays_inside_list_items_and_blockquotes() {
                 [
                     Block::List { items, .. },
                 ] if items.len() == 1
-                    && matches!(
-                        &items[0].blocks[..],
-                        [
-                            Block::Paragraph(before),
-                            Block::Diagram {
-                                kind: DiagramKind::Math,
-                                source,
-                                ..
-                            },
-                            Block::Paragraph(after),
-                        ] if before == &vec![
-                                Inline::Text("Before".into()),
-                                Inline::Text("\n".into()),
-                            ]
-                            && source == "x"
-                            && after == &vec![
-                                Inline::Text("\n".into()),
-                                Inline::Text("After".into()),
-                            ]
-                    )
+                    && is_text_math_text(&items[0].blocks, "Before", "After")
             )
         ),
         "unexpected blocks: {blocks:#?}"

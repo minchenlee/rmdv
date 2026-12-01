@@ -7,15 +7,13 @@ fn palette() -> Palette {
     Palette::ONE_DARK
 }
 
+fn mermaid(source: &str) -> Result<String, String> {
+    render_blocking(DiagramKind::Mermaid, source, &palette(), "system-ui")
+}
+
 #[test]
 fn render_simple_mermaid_returns_svg() {
-    let svg = render_blocking(
-        DiagramKind::Mermaid,
-        "graph LR\n  A --> B",
-        &palette(),
-        "system-ui",
-    )
-    .expect("mermaid should render");
+    let svg = mermaid("graph LR\n  A --> B").expect("mermaid should render");
     let head = &svg[..200.min(svg.len())];
     assert!(head.contains("<svg"), "no <svg in head: {head}");
 }
@@ -36,20 +34,13 @@ fn render_simple_dot_returns_svg() {
 #[test]
 fn render_rejects_oversized_source() {
     let big = "x".repeat(MAX_SOURCE_BYTES + 100);
-    let err = render_blocking(DiagramKind::Mermaid, &big, &palette(), "system-ui")
-        .expect_err("oversized source must be rejected");
+    let err = mermaid(&big).expect_err("oversized source must be rejected");
     assert!(err.contains("too large"), "got: {err}");
 }
 
 #[test]
 fn render_mermaid_invalid_returns_err() {
-    let err = render_blocking(
-        DiagramKind::Mermaid,
-        "this is not mermaid",
-        &palette(),
-        "system-ui",
-    )
-    .expect_err("invalid mermaid must be Err");
+    let err = mermaid("this is not mermaid").expect_err("invalid mermaid must be Err");
     assert!(!err.is_empty());
 }
 
@@ -60,8 +51,7 @@ fn inject_skipped_when_user_has_init() {
     // behaviorally: a user-provided init parses identically with or without our
     // injection. We rely on render success here as a proxy — and check no panic.
     let src = "%%{init: { 'theme': 'base' }}%%\ngraph LR\n  A --> B";
-    let svg = render_blocking(DiagramKind::Mermaid, src, &palette(), "system-ui")
-        .expect("user-init mermaid should render");
+    let svg = mermaid(src).expect("user-init mermaid should render");
     assert!(svg.contains("<svg"));
 }
 
@@ -106,20 +96,11 @@ async fn mermaid_families_render_through_the_app_raster_pipeline() {
 #[test]
 fn mermaid_svg_uses_the_application_palette() {
     let source = "flowchart LR\n A[Start] --> B[Done]";
-    let light = render_blocking(
-        DiagramKind::Mermaid,
-        source,
-        &Palette::ONE_LIGHT,
-        "sans-serif",
-    )
-    .unwrap();
-    let dark = render_blocking(
-        DiagramKind::Mermaid,
-        source,
-        &Palette::ONE_DARK,
-        "sans-serif",
-    )
-    .unwrap();
+    let render = |palette: &Palette| {
+        render_blocking(DiagramKind::Mermaid, source, palette, "sans-serif").unwrap()
+    };
+    let light = render(&Palette::ONE_LIGHT);
+    let dark = render(&Palette::ONE_DARK);
     assert_ne!(light, dark);
     for (svg, palette) in [(&light, Palette::ONE_LIGHT), (&dark, Palette::ONE_DARK)] {
         let color = palette.surface;

@@ -13,14 +13,18 @@ fn make_blocks(n: usize) -> Vec<(BlockId, Block)> {
         .collect()
 }
 
+/// The window over `n` paragraphs for a 400 px viewport at `offset`.
+fn window_at(n: usize, cache: &HeightCache, offset: f32) -> VirtWindow {
+    let mut w = VirtWindow::default();
+    w.rebuild(&make_blocks(n), &HashSet::new(), cache, offset, 400.0);
+    w
+}
+
 #[test]
 fn window_padding_extends_past_viewport() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
-    let cache = HeightCache::default();
-    let mut w = VirtWindow::default();
     let offset = 8_000.0;
     let vh = 400.0;
-    w.rebuild(&blocks, &HashSet::new(), &cache, offset, vh);
+    let w = window_at(VIRT_MIN_BLOCKS * 4, &HeightCache::default(), offset);
     assert!(w.active);
     let (s, e) = w.range;
     assert!(w.prefix[s] < offset, "window must start above the viewport");
@@ -32,11 +36,9 @@ fn window_padding_extends_past_viewport() {
 
 #[test]
 fn measured_height_overrides_estimate() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 2);
     let mut cache = HeightCache::default();
     cache.set_measured(BlockId(0), 9999.0);
-    let mut w = VirtWindow::default();
-    w.rebuild(&blocks, &HashSet::new(), &cache, 5_000.0, 400.0);
+    let w = window_at(VIRT_MIN_BLOCKS * 2, &cache, 5_000.0);
     // First block alone is 9999px tall, so offset 5000 falls inside block 0
     // and the window must still include it.
     assert_eq!(w.range.0, 0);
@@ -45,10 +47,7 @@ fn measured_height_overrides_estimate() {
 
 #[test]
 fn hysteresis_band_avoids_rebuild_for_small_deltas() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
-    let cache = HeightCache::default();
-    let mut w = VirtWindow::default();
-    w.rebuild(&blocks, &HashSet::new(), &cache, 8_000.0, 400.0);
+    let w = window_at(VIRT_MIN_BLOCKS * 4, &HeightCache::default(), 8_000.0);
     let range = w.range;
     assert!(!w.needs_rebuild(8_050.0), "wheel-sized delta stays in band");
     assert!(w.needs_rebuild(50_000.0), "jump exits the band");
@@ -58,10 +57,7 @@ fn hysteresis_band_avoids_rebuild_for_small_deltas() {
 
 #[test]
 fn spacers_preserve_total_scroll_geometry() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
-    let cache = HeightCache::default();
-    let mut w = VirtWindow::default();
-    w.rebuild(&blocks, &HashSet::new(), &cache, 8_000.0, 400.0);
+    let w = window_at(VIRT_MIN_BLOCKS * 4, &HeightCache::default(), 8_000.0);
     let (s, e) = w.range;
     let top = w.top_spacer().expect("window starts mid-doc");
     let bottom = w.bottom_spacer().expect("window ends mid-doc");

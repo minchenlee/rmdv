@@ -92,18 +92,6 @@ impl TerminalEnvironment {
         self.stdin_is_tty && self.stdout_is_tty
     }
 
-    pub fn stdin_is_tty(&self) -> bool {
-        self.stdin_is_tty
-    }
-
-    pub fn stdout_is_tty(&self) -> bool {
-        self.stdout_is_tty
-    }
-
-    pub fn stderr_is_tty(&self) -> bool {
-        self.stderr_is_tty
-    }
-
     /// The valid `TMPDIR` supplied by the launcher, if there was one.
     pub fn configured_temp_dir(&self) -> Option<&Path> {
         self.temp_dir.as_deref()
