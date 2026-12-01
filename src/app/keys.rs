@@ -2,11 +2,12 @@
 //! chords, and the surface predicates that decide which shortcuts apply.
 
 use super::Message;
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{Key, Modifiers};
 
 pub(super) fn editor_key_binding(
     kp: iced::widget::text_editor::KeyPress,
 ) -> Option<iced::widget::text_editor::Binding<Message>> {
-    use iced::keyboard::{key::Named, Key};
     use iced::widget::text_editor::{Binding, Motion};
 
     if kp.modifiers.command() {
@@ -29,105 +30,83 @@ pub(super) fn editor_key_binding(
     // Only the clipboard and select-all chords have iced bindings. iced has
     // no undo, so ⌘Z/⌘⇧Z/⌘Y fall through to `Insert` of the letter (macOS
     // reports the key's text with ⌘ held) and cancel the app's own undo.
-    let cmd_or_ctrl = kp.modifiers.command() || kp.modifiers.control();
-    if cmd_or_ctrl {
-        let keep = matches!(
-            kp.key.to_latin(kp.physical_key),
-            Some('c' | 'x' | 'v' | 'a')
-        );
-        if !keep {
-            return None;
-        }
+    let keep = matches!(
+        kp.key.to_latin(kp.physical_key),
+        Some('c' | 'x' | 'v' | 'a')
+    );
+    if (kp.modifiers.command() || kp.modifiers.control()) && !keep {
+        return None;
     }
 
-    iced::widget::text_editor::Binding::from_key_press(kp)
+    Binding::from_key_press(kp)
 }
 
 /// Resolve the reader typography shortcuts. Document Mindmap panels render
 /// through the same typography, so these chords must remain available there.
-pub(super) fn reader_font_size_shortcut(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-) -> Option<Message> {
+pub(super) fn reader_font_size_shortcut(key: &Key, modifiers: Modifiers) -> Option<Message> {
     if !(modifiers.command() || modifiers.control()) {
         return None;
     }
-    let reader_action = match key.as_ref() {
-        iced::keyboard::Key::Character("=" | "+") => Message::FontSizeUp,
-        iced::keyboard::Key::Character("-") => Message::FontSizeDown,
-        iced::keyboard::Key::Character("0") => Message::FontSizeReset,
+    Some(match key.as_ref() {
+        Key::Character("=" | "+") => Message::FontSizeUp,
+        Key::Character("-") => Message::FontSizeDown,
+        Key::Character("0") => Message::FontSizeReset,
         _ => return None,
-    };
-    Some(reader_action)
+    })
 }
 
 /// ⌘⌥[ narrows and ⌘⌥] widens the reading column (Ctrl+Alt off macOS).
 /// The physical bracket keys match too: ⌥ changes the character macOS
 /// reports for them.
 pub(super) fn reading_width_key_message(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
+    key: &Key,
+    physical: Physical,
+    modifiers: Modifiers,
 ) -> Option<Message> {
-    use iced::keyboard::key::{Code, Physical};
     let primary = modifiers.command() || modifiers.control();
     if !primary || !modifiers.alt() || modifiers.shift() {
         return None;
     }
-    let dir = match (key.as_ref(), physical) {
-        (iced::keyboard::Key::Character("["), _) | (_, Physical::Code(Code::BracketLeft)) => -1,
-        (iced::keyboard::Key::Character("]"), _) | (_, Physical::Code(Code::BracketRight)) => 1,
-        _ => return None,
-    };
-    Some(Message::ReadingWidthStep(dir))
+    bracket_step(key, physical).map(Message::ReadingWidthStep)
+}
+
+/// `[` steps back (-1) and `]` forward (1), by the character or the
+/// physical bracket key.
+fn bracket_step(key: &Key, physical: Physical) -> Option<i32> {
+    match (key.as_ref(), physical) {
+        (Key::Character("["), _) | (_, Physical::Code(Code::BracketLeft)) => Some(-1),
+        (Key::Character("]"), _) | (_, Physical::Code(Code::BracketRight)) => Some(1),
+        _ => None,
+    }
 }
 
 /// The image viewer's plain zoom keys: `=` (or `+`) zooms in, `-` out,
 /// and `0` shows 100%. With ⌘ or Ctrl they stay the reader's font keys.
-pub(super) fn image_zoom_key_message(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-) -> Option<Message> {
+pub(super) fn image_zoom_key_message(key: &Key, modifiers: Modifiers) -> Option<Message> {
     use crate::mindmap::ZoomCommand;
     if modifiers.command() || modifiers.control() || modifiers.alt() {
         return None;
     }
-    let iced::keyboard::Key::Character(c) = key else {
-        return None;
-    };
-    let command = match c.as_str() {
-        "=" | "+" => ZoomCommand::In,
-        "-" => ZoomCommand::Out,
-        "0" => ZoomCommand::Reset,
+    let command = match key.as_ref() {
+        Key::Character("=" | "+") => ZoomCommand::In,
+        Key::Character("-") => ZoomCommand::Out,
+        Key::Character("0") => ZoomCommand::Reset,
         _ => return None,
     };
     Some(Message::ImageZoomCommand(command))
 }
 
 /// ⌘, (Ctrl+, off macOS) opens and closes the Settings page.
-pub(super) fn is_settings_key(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-) -> bool {
+pub(super) fn is_settings_key(key: &Key, modifiers: Modifiers) -> bool {
     (modifiers.command() || modifiers.control())
         && !modifiers.shift()
         && !modifiers.alt()
-        && matches!(key, iced::keyboard::Key::Character(c) if c == ",")
+        && matches!(key, Key::Character(c) if c == ",")
 }
 
-pub(super) fn is_shortcuts_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> bool {
-    if !(modifiers.command() || modifiers.control()) {
-        return false;
-    }
-    matches!(key, iced::keyboard::Key::Character(c) if c == "/")
-        || matches!(
-            physical,
-            iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Slash)
-        )
+pub(super) fn is_shortcuts_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
+    (modifiers.command() || modifiers.control())
+        && (matches!(key, Key::Character(c) if c == "/") || physical == Physical::Code(Code::Slash))
 }
 
 pub(super) fn is_primary_modifier_key(key: &iced::keyboard::Key) -> bool {
@@ -159,26 +138,22 @@ pub(super) fn quick_slots_primary_modifier(modifiers: iced::keyboard::Modifiers)
 /// Modifier added to the primary key (⌘ on macOS, Ctrl elsewhere) that turns
 /// a slot digit from "activate" into "assign the current file". Change the
 /// assign chord here and in `QUICK_SLOT_ASSIGN_HINT` only.
-pub(super) const QUICK_SLOT_ASSIGN_EXTRA: iced::keyboard::Modifiers =
-    iced::keyboard::Modifiers::ALT;
+pub(super) const QUICK_SLOT_ASSIGN_EXTRA: Modifiers = Modifiers::ALT;
 
 /// Shortcut-sheet label for the assign chord.
 pub(super) const QUICK_SLOT_ASSIGN_HINT: &str = "⌥⌘1–9";
 
 /// True when the non-primary modifiers are exactly the assign chord.
-pub(super) fn quick_slot_assign_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
+pub(super) fn quick_slot_assign_modifier(modifiers: Modifiers) -> bool {
     modifiers.shift() == QUICK_SLOT_ASSIGN_EXTRA.shift()
         && modifiers.alt() == QUICK_SLOT_ASSIGN_EXTRA.alt()
 }
 
-/// True when no extra modifier is held, so a slot digit activates.
-fn quick_slot_activate_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
-    !modifiers.shift() && !modifiers.alt()
-}
-
-/// The digit-chord action for slot `index`, or `None` for other modifiers.
-fn quick_slot_digit_message(index: usize, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
-    if quick_slot_activate_modifier(modifiers) {
+/// The digit-chord action for slot `index`: the digit activates with no
+/// extra modifier and assigns with the assign chord. `None` for other
+/// modifiers.
+fn quick_slot_digit_message(index: usize, modifiers: Modifiers) -> Option<Message> {
+    if !modifiers.shift() && !modifiers.alt() {
         Some(Message::QuickSlotActivate(index))
     } else if quick_slot_assign_modifier(modifiers) {
         Some(Message::QuickSlotAssign(index))
@@ -189,8 +164,7 @@ fn quick_slot_digit_message(index: usize, modifiers: iced::keyboard::Modifiers) 
 
 /// Keys while the replace-slot confirmation is open: Esc cancels, Enter
 /// replaces, and every other key is swallowed.
-pub(super) fn quick_slot_replace_key_message(key: &iced::keyboard::Key) -> Message {
-    use iced::keyboard::{key::Named, Key};
+pub(super) fn quick_slot_replace_key_message(key: &Key) -> Message {
     match key {
         Key::Named(Named::Escape) => Message::QuickSlotReplaceCancel,
         Key::Named(Named::Enter) => Message::QuickSlotReplaceConfirm,
@@ -199,19 +173,14 @@ pub(super) fn quick_slot_replace_key_message(key: &iced::keyboard::Key) -> Messa
 }
 
 /// Esc closes the Quick Slots popover while it shows.
-pub(super) fn quick_slots_popover_key_message(
-    key: &iced::keyboard::Key,
-    shown: bool,
-) -> Option<Message> {
-    use iced::keyboard::{key::Named, Key};
+pub(super) fn quick_slots_popover_key_message(key: &Key, shown: bool) -> Option<Message> {
     (shown && matches!(key, Key::Named(Named::Escape))).then_some(Message::QuickSlotsPopover(false))
 }
 
 /// Keys while a context menu is open: Up and Down move the highlight,
 /// Enter chooses, Esc closes, and every other key is swallowed, as while a
 /// native menu tracks.
-pub(super) fn context_menu_key_message(key: &iced::keyboard::Key) -> Message {
-    use iced::keyboard::{key::Named, Key};
+pub(super) fn context_menu_key_message(key: &Key) -> Message {
     match key {
         Key::Named(Named::ArrowUp) => Message::ContextMenuMove(-1),
         Key::Named(Named::ArrowDown) => Message::ContextMenuMove(1),
@@ -225,8 +194,7 @@ pub(super) fn context_menu_key_message(key: &iced::keyboard::Key) -> Message {
 
 /// Keys while a file tree row is renamed in place: the field takes typing
 /// and Enter; Esc cancels; every other key is swallowed.
-pub(super) fn tree_rename_key_message(key: &iced::keyboard::Key) -> Message {
-    use iced::keyboard::{key::Named, Key};
+pub(super) fn tree_rename_key_message(key: &Key) -> Message {
     match key {
         Key::Named(Named::Escape) => Message::TreeRenameCancel,
         _ => Message::Noop,
@@ -235,11 +203,7 @@ pub(super) fn tree_rename_key_message(key: &iced::keyboard::Key) -> Message {
 
 /// Keys while the close confirmation is open: Esc cancels, Enter saves,
 /// ⌘D closes without saving, and every other key is swallowed.
-pub(super) fn close_confirm_key_message(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-) -> Message {
-    use iced::keyboard::{key::Named, Key};
+pub(super) fn close_confirm_key_message(key: &Key, modifiers: Modifiers) -> Message {
     match key {
         Key::Named(Named::Escape) => Message::CloseConfirmCancel,
         Key::Named(Named::Enter) => Message::CloseConfirmSave,
@@ -250,8 +214,7 @@ pub(super) fn close_confirm_key_message(
     }
 }
 
-pub(super) fn quick_slot_digit_index(physical: iced::keyboard::key::Physical) -> Option<usize> {
-    use iced::keyboard::key::{Code, Physical};
+pub(super) fn quick_slot_digit_index(physical: Physical) -> Option<usize> {
     let Physical::Code(code) = physical else {
         return None;
     };
@@ -269,76 +232,40 @@ pub(super) fn quick_slot_digit_index(physical: iced::keyboard::key::Physical) ->
     })
 }
 
-pub(super) fn quick_slot_cycle_delta(physical: iced::keyboard::key::Physical) -> Option<i8> {
-    use iced::keyboard::key::{Code, Physical};
-    let Physical::Code(code) = physical else {
-        return None;
-    };
-    match code {
-        Code::ArrowUp => Some(-1),
-        Code::ArrowDown => Some(1),
+pub(super) fn quick_slot_cycle_delta(physical: Physical) -> Option<i8> {
+    match physical {
+        Physical::Code(Code::ArrowUp) => Some(-1),
+        Physical::Code(Code::ArrowDown) => Some(1),
         _ => None,
     }
 }
 
-pub(super) fn is_refresh_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> bool {
-    if !(modifiers.command() || modifiers.control()) || modifiers.alt() {
-        return false;
-    }
-    matches!(key, iced::keyboard::Key::Character(c) if c == "r" || c == "R")
-        || matches!(
-            physical,
-            iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyR)
-        )
+pub(super) fn is_refresh_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
+    (modifiers.command() || modifiers.control())
+        && !modifiers.alt()
+        && (matches!(key, Key::Character(c) if c == "r" || c == "R")
+            || physical == Physical::Code(Code::KeyR))
 }
 
 pub(super) fn is_command_alt_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
+    key: &Key,
+    physical: Physical,
+    modifiers: Modifiers,
     character: &str,
-    physical_code: iced::keyboard::key::Code,
+    physical_code: Code,
 ) -> bool {
-    if !(modifiers.command() || modifiers.control()) || !modifiers.alt() {
-        return false;
-    }
-    matches!(key, iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case(character))
-        || matches!(
-            physical,
-            iced::keyboard::key::Physical::Code(code) if code == physical_code
-        )
+    (modifiers.command() || modifiers.control())
+        && modifiers.alt()
+        && (matches!(key, Key::Character(c) if c.eq_ignore_ascii_case(character))
+            || physical == Physical::Code(physical_code))
 }
 
-pub(super) fn is_reveal_file_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> bool {
-    is_command_alt_key(
-        key,
-        physical,
-        modifiers,
-        "r",
-        iced::keyboard::key::Code::KeyR,
-    )
+pub(super) fn is_reveal_file_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
+    is_command_alt_key(key, physical, modifiers, "r", Code::KeyR)
 }
 
-pub(super) fn is_copy_file_path_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> bool {
-    is_command_alt_key(
-        key,
-        physical,
-        modifiers,
-        "c",
-        iced::keyboard::key::Code::KeyC,
-    )
+pub(super) fn is_copy_file_path_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
+    is_command_alt_key(key, physical, modifiers, "c", Code::KeyC)
 }
 
 /// In document Mindmap mode, higher-level surfaces and the `⌘K` folding chord
@@ -379,14 +306,12 @@ pub(super) fn quick_slots_rail_visible(
 /// clean-buffer slot activation/assignment, while directional slot chords
 /// yield to editor-native arrows/line motion.
 pub(super) fn quick_slot_physical_message(
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
+    physical: Physical,
+    modifiers: Modifiers,
     quick_slots_allowed: bool,
     editing: bool,
     surface_allowed: bool,
 ) -> Option<Message> {
-    use iced::keyboard::key::{Code, Physical};
-
     if !surface_allowed || !quick_slots_primary_modifier(modifiers) {
         return None;
     }
@@ -425,8 +350,8 @@ pub(super) fn quick_slot_physical_message(
     None
 }
 
-pub(super) fn fold_level_shortcut(key: &iced::keyboard::Key) -> Option<Message> {
-    let iced::keyboard::Key::Character(value) = key else {
+pub(super) fn fold_level_shortcut(key: &Key) -> Option<Message> {
+    let Key::Character(value) = key else {
         return None;
     };
     let depth = value.chars().next()?.to_digit(10)?;
@@ -434,8 +359,7 @@ pub(super) fn fold_level_shortcut(key: &iced::keyboard::Key) -> Option<Message> 
 }
 
 /// Map a physical key to the ASCII character a US layout would produce.
-fn physical_latin(code: iced::keyboard::key::Code) -> Option<char> {
-    use iced::keyboard::key::Code;
+fn physical_latin(code: Code) -> Option<char> {
     Some(match code {
         Code::Comma => ',',
         Code::Period => '.',
@@ -451,18 +375,14 @@ fn physical_latin(code: iced::keyboard::key::Code) -> Option<char> {
 /// `Key::Character("b")` never fires. Replace such a key with the Latin
 /// character of the physical key. Latin keys pass through unchanged, so
 /// Dvorak/AZERTY layouts keep their own letters.
-pub(crate) fn latin_shortcut_key(
-    key: iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> iced::keyboard::Key {
-    let iced::keyboard::Key::Character(value) = &key else {
+pub(crate) fn latin_shortcut_key(key: Key, physical: Physical, modifiers: Modifiers) -> Key {
+    let Key::Character(value) = &key else {
         return key;
     };
     if !value.chars().next().is_some_and(|c| c >= '\u{370}') {
         return key;
     }
-    let iced::keyboard::key::Physical::Code(code) = physical else {
+    let Physical::Code(code) = physical else {
         return key;
     };
     let latin = key
@@ -471,9 +391,9 @@ pub(crate) fn latin_shortcut_key(
         .or_else(|| physical_latin(code));
     match latin {
         Some(c) if modifiers.shift() && c.is_ascii_alphabetic() => {
-            iced::keyboard::Key::Character(c.to_ascii_uppercase().to_string().into())
+            Key::Character(c.to_ascii_uppercase().to_string().into())
         }
-        Some(c) => iced::keyboard::Key::Character(c.to_string().into()),
+        Some(c) => Key::Character(c.to_string().into()),
         None => key,
     }
 }
@@ -483,12 +403,11 @@ pub(crate) fn latin_shortcut_key(
 /// while the editor, a search field, or an overlay owns the keyboard; those
 /// keep ⌘A and ⌘C for their own text.
 pub(super) fn reader_select_all_key(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
+    key: &Key,
+    modifiers: Modifiers,
     reader_has_keyboard: bool,
     select_all: bool,
 ) -> Option<Message> {
-    use iced::keyboard::{key::Named, Key};
     if !reader_has_keyboard {
         return None;
     }
@@ -538,23 +457,17 @@ pub(super) fn mouse_history_message(event: &iced::Event) -> Option<Message> {
 /// Finder. The physical bracket keys match too, for layouts that put
 /// another character there.
 pub(super) fn history_key_message(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
+    key: &Key,
+    physical: Physical,
+    modifiers: Modifiers,
 ) -> Option<Message> {
-    use iced::keyboard::key::{Code, Physical};
     let primary = modifiers.command() || modifiers.control();
     if !primary || modifiers.shift() || modifiers.alt() {
         return None;
     }
-    let dir = match (key.as_ref(), physical) {
-        (iced::keyboard::Key::Character("["), _) | (_, Physical::Code(Code::BracketLeft)) => {
-            super::HistoryDir::Back
-        }
-        (iced::keyboard::Key::Character("]"), _) | (_, Physical::Code(Code::BracketRight)) => {
-            super::HistoryDir::Forward
-        }
-        _ => return None,
+    let dir = match bracket_step(key, physical)? {
+        -1 => super::HistoryDir::Back,
+        _ => super::HistoryDir::Forward,
     };
     Some(Message::HistoryGo(dir))
 }
@@ -624,37 +537,25 @@ impl KeyContext {
 /// 2026-11-13). The key counts by its character, or by its place when the
 /// layout gives a non-Latin one there (Zhuyin gives `、`): iced's
 /// `to_latin` has no Backslash place.
-fn is_sidebar_key(
-    key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    mods: iced::keyboard::Modifiers,
-) -> bool {
-    use iced::keyboard::key::{Code, Physical};
+fn is_sidebar_key(key: &Key, physical: Physical, mods: Modifiers) -> bool {
     if !(mods.command() || mods.control()) || mods.shift() || mods.alt() {
         return false;
     }
     match key.to_latin(physical) {
         Some(c) => c == '\\',
-        None => {
-            matches!(key, iced::keyboard::Key::Character(_))
-                && physical == Physical::Code(Code::Backslash)
-        }
+        None => matches!(key, Key::Character(_)) && physical == Physical::Code(Code::Backslash),
     }
 }
 
 fn rich_editing_key_message(
-    key: &iced::keyboard::Key,
-    modified_key: &iced::keyboard::Key,
-    physical: iced::keyboard::key::Physical,
-    mods: iced::keyboard::Modifiers,
+    key: &Key,
+    modified_key: &Key,
+    physical: Physical,
+    mods: Modifiers,
 ) -> Message {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::Key;
     let cmd = mods.command() || mods.control();
-    if cmd && mods.shift() {
-        if let Physical::Code(Code::KeyM) = physical {
-            return Message::ToggleFullMindmap;
-        }
+    if cmd && mods.shift() && physical == Physical::Code(Code::KeyM) {
+        return Message::ToggleFullMindmap;
     }
     if is_sidebar_key(key, physical, mods) {
         return Message::ToggleSidebar;
@@ -712,7 +613,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         rich_src_open,
         rich_selection_or_caret,
     } = context;
-    use iced::keyboard::{key::Named, Event as KEv, Key};
+    use iced::keyboard::Event as KEv;
     if reader_copied && !select_all {
         return Message::Noop;
     }
@@ -739,23 +640,19 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if is_primary_modifier_key(&key) {
         return Message::QuickSlotsModifier(!released);
     }
+    // No other key acts on its release, on any surface.
+    if released {
+        return Message::Noop;
+    }
     // An open context menu owns the keyboard, as a native menu
     // does while it tracks.
     if menu_open {
-        return if released {
-            Message::Noop
-        } else {
-            context_menu_key_message(&key)
-        };
+        return context_menu_key_message(&key);
     }
     // The replace-slot confirmation owns the keyboard: nothing
     // reaches the surfaces underneath it.
     if slot_replace_open {
-        return if released {
-            Message::Noop
-        } else {
-            quick_slot_replace_key_message(&key)
-        };
+        return quick_slot_replace_key_message(&key);
     }
     // A non-Latin input source reports e.g. "ㄖ" for the B key;
     // match shortcuts on the physical key's Latin character.
@@ -763,26 +660,18 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     let modified_key = latin_shortcut_key(modified_key, physical, mods);
     // The close confirmation owns the keyboard the same way.
     if close_confirm_open {
-        return if released {
-            Message::Noop
-        } else {
-            close_confirm_key_message(&key, mods)
-        };
+        return close_confirm_key_message(&key, mods);
     }
     // The inline rename field takes typing, editing keys, and
     // Enter itself; no shortcut acts on the tree or the reader
     // underneath it. Both confirmations above end a rename.
     if renaming {
-        return if released {
-            Message::Noop
-        } else {
-            tree_rename_key_message(&key)
-        };
+        return tree_rename_key_message(&key);
     }
     // The ⌘K link field takes typing and Enter itself; Esc closes it.
     if rich_link_open {
         return match key {
-            Key::Named(Named::Escape) if !released => Message::RichLinkCancel,
+            Key::Named(Named::Escape) => Message::RichLinkCancel,
             _ => Message::Noop,
         };
     }
@@ -790,7 +679,6 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // the highlight, Enter picks, Esc closes.
     if rich_lang_open {
         return match key {
-            _ if released => Message::Noop,
             Key::Named(Named::Escape) => Message::RichLangCancel,
             Key::Named(Named::ArrowUp) => Message::RichLangMove(-1),
             Key::Named(Named::ArrowDown) => Message::RichLangMove(1),
@@ -803,7 +691,6 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if rich_src_open {
         let cmd = mods.command() || mods.control();
         return match &key {
-            _ if released => Message::Noop,
             Key::Named(Named::Escape) => Message::RichSrcClose,
             Key::Character(c) if cmd && c.eq_ignore_ascii_case("z") => {
                 Message::RichSrcUndo(mods.shift())
@@ -815,23 +702,17 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // Quick Slot chords are physical-key based so alternate
     // layouts cannot turn a digit/arrow into a different action.
     // Never steal overlay/editor/vault input.
-    if !released {
-        // A pending ⌘K fold chord owns the next key, so ⌘K then
-        // ⌘1 still folds instead of activating slot 1.
-        let surface_allowed =
-            !overlay_open && !vault_open && !settings_open && !focused && !fold_chord;
-        if let Some(message) = quick_slot_physical_message(
-            physical,
-            mods,
-            quick_slots_allowed,
-            editing || rich_editing,
-            surface_allowed,
-        ) {
-            return message;
-        }
-    }
-    if released {
-        return Message::Noop;
+    // A pending ⌘K fold chord owns the next key, so ⌘K then
+    // ⌘1 still folds instead of activating slot 1.
+    let surface_allowed = !overlay_open && !vault_open && !settings_open && !focused && !fold_chord;
+    if let Some(message) = quick_slot_physical_message(
+        physical,
+        mods,
+        quick_slots_allowed,
+        editing || rich_editing,
+        surface_allowed,
+    ) {
+        return message;
     }
     if let Some(message) = quick_slots_popover_key_message(&key, slots_popover) {
         return message;
@@ -881,7 +762,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowUp) => Message::SettingsMove(-1),
             Key::Named(Named::ArrowLeft) => Message::SettingsStep(-1),
             Key::Named(Named::ArrowRight) => Message::SettingsStep(1),
-            Key::Named(Named::Space) | Key::Named(Named::Enter) => Message::SettingsActivate,
+            Key::Named(Named::Space | Named::Enter) => Message::SettingsActivate,
             _ => Message::Noop,
         };
     }
@@ -896,11 +777,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // Keep the full navigator's activation separate from document
     // ⌘M. Physical matching handles layouts that emit a shifted
     // character differently on macOS.
-    if cmd && mods.shift() {
-        use iced::keyboard::key::{Code, Physical};
-        if let Physical::Code(Code::KeyM) = physical {
-            return Message::ToggleFullMindmap;
-        }
+    if cmd && mods.shift() && physical == Physical::Code(Code::KeyM) {
+        return Message::ToggleFullMindmap;
     }
     if is_shortcuts_key(&key, physical, mods) {
         return Message::ToggleShortcuts;
@@ -917,7 +795,6 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     // ⌘⌥B: alt+letter on macOS swaps the logical char, so match the
     // physical KeyB code instead of the produced character.
     if cmd && mods.alt() {
-        use iced::keyboard::key::{Code, Physical};
         if let Physical::Code(Code::KeyB) = physical {
             return if full_mindmap {
                 Message::FullMindmapTogglePanel
@@ -1053,8 +930,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowDown) => Message::OverlayMove(1),
             Key::Named(Named::ArrowUp) => Message::OverlayMove(-1),
             Key::Named(Named::Enter) => Message::OverlayConfirm,
-            Key::Named(Named::Space) => Message::OverlayDescend,
-            Key::Named(Named::ArrowRight) => Message::OverlayDescend,
+            Key::Named(Named::Space | Named::ArrowRight) => Message::OverlayDescend,
             Key::Named(Named::ArrowLeft) => Message::PickerParent,
             _ => Message::Noop,
         };
@@ -1067,9 +943,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowLeft) => Message::FullMindmapNavigate(MindmapDir::Left),
             Key::Named(Named::ArrowRight) => Message::FullMindmapNavigate(MindmapDir::Right),
             Key::Named(Named::Space) => full_mindmap_space_message(),
-            Key::Named(Named::Enter) if cmd => Message::FullMindmapActivate,
             Key::Named(Named::Enter) => Message::FullMindmapActivate,
-            Key::Named(Named::Home) if cmd => Message::FullMindmapSelectRoot,
             Key::Named(Named::Home) => Message::FullMindmapSelectRoot,
             _ => Message::Noop,
         };
@@ -1087,65 +961,42 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if editing {
         return Message::Noop;
     }
-    let m: Option<Message> = match key {
-        // Sidebar wins arrow keys when open: keyboard file nav
-        // takes priority over mindmap node nav (handled below).
-        Key::Named(Named::ArrowDown)
-            if mindmap && !overlay_open && !tree_active && !outline_active =>
-        {
-            Some(Message::MindmapNavigate(MindmapDir::Down))
-        }
-        Key::Named(Named::ArrowUp)
-            if mindmap && !overlay_open && !tree_active && !outline_active =>
-        {
-            Some(Message::MindmapNavigate(MindmapDir::Up))
-        }
-        Key::Named(Named::ArrowLeft)
-            if mindmap && !overlay_open && !tree_active && !outline_active =>
-        {
-            Some(Message::MindmapNavigate(MindmapDir::Left))
-        }
-        Key::Named(Named::ArrowRight)
-            if mindmap && !overlay_open && !tree_active && !outline_active =>
-        {
-            Some(Message::MindmapNavigate(MindmapDir::Right))
-        }
-        Key::Named(Named::Space) if mindmap && !overlay_open && !tree_active && !outline_active => {
-            Some(Message::MindmapToggleSelected)
-        }
-        Key::Named(Named::ArrowDown) if tree_active => Some(Message::TreeMove(1)),
-        Key::Named(Named::ArrowUp) if tree_active => Some(Message::TreeMove(-1)),
-        Key::Named(Named::ArrowDown) if outline_active => Some(Message::OutlineMove(1)),
-        Key::Named(Named::ArrowUp) if outline_active => Some(Message::OutlineMove(-1)),
-        Key::Named(Named::ArrowLeft) if sidebar_open => {
-            Some(Message::SetSidebarTab(SidebarTab::Files))
-        }
+    // Sidebar wins arrow keys when open: keyboard file nav
+    // takes priority over mindmap node nav (handled below).
+    let mindmap_nav = mindmap && !overlay_open && !tree_active && !outline_active;
+    match key {
+        Key::Named(Named::ArrowDown) if mindmap_nav => Message::MindmapNavigate(MindmapDir::Down),
+        Key::Named(Named::ArrowUp) if mindmap_nav => Message::MindmapNavigate(MindmapDir::Up),
+        Key::Named(Named::ArrowLeft) if mindmap_nav => Message::MindmapNavigate(MindmapDir::Left),
+        Key::Named(Named::ArrowRight) if mindmap_nav => Message::MindmapNavigate(MindmapDir::Right),
+        Key::Named(Named::Space) if mindmap_nav => Message::MindmapToggleSelected,
+        Key::Named(Named::ArrowDown) if tree_active => Message::TreeMove(1),
+        Key::Named(Named::ArrowUp) if tree_active => Message::TreeMove(-1),
+        Key::Named(Named::ArrowDown) if outline_active => Message::OutlineMove(1),
+        Key::Named(Named::ArrowUp) if outline_active => Message::OutlineMove(-1),
+        Key::Named(Named::ArrowLeft) if sidebar_open => Message::SetSidebarTab(SidebarTab::Files),
         Key::Named(Named::ArrowRight) if sidebar_open => {
-            Some(Message::SetSidebarTab(SidebarTab::Outline))
+            Message::SetSidebarTab(SidebarTab::Outline)
         }
-        Key::Named(Named::Enter) if tree_active => Some(Message::TreeActivate),
-        Key::Named(Named::Space) if tree_active => Some(Message::TreeActivate),
-        Key::Named(Named::Enter) if outline_active => Some(Message::OutlineActivate),
-        Key::Named(Named::Space) if outline_active => Some(Message::OutlineActivate),
-        Key::Named(Named::Enter) if rich_reading && !mindmap => Some(Message::RichEnter),
-        Key::Named(Named::ArrowDown) if mods.command() => Some(Message::ScrollToBottom),
-        Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
-        Key::Named(Named::ArrowDown) => Some(Message::ScrollBy(40.0)),
-        Key::Named(Named::ArrowUp) => Some(Message::ScrollBy(-40.0)),
-        Key::Named(Named::Space) if mods.shift() => Some(Message::ScrollBy(-400.0)),
-        Key::Named(Named::Space) => Some(Message::ScrollBy(400.0)),
-        Key::Named(Named::PageDown) => Some(Message::ScrollBy(400.0)),
-        Key::Named(Named::PageUp) => Some(Message::ScrollBy(-400.0)),
-        Key::Named(Named::Home) => Some(Message::ScrollToTop),
-        Key::Named(Named::End) => Some(Message::ScrollToBottom),
+        Key::Named(Named::Enter | Named::Space) if tree_active => Message::TreeActivate,
+        Key::Named(Named::Enter | Named::Space) if outline_active => Message::OutlineActivate,
+        Key::Named(Named::Enter) if rich_reading && !mindmap => Message::RichEnter,
+        Key::Named(Named::ArrowDown) if mods.command() => Message::ScrollToBottom,
+        Key::Named(Named::ArrowUp) if mods.command() => Message::ScrollToTop,
+        Key::Named(Named::ArrowDown) => Message::ScrollBy(40.0),
+        Key::Named(Named::ArrowUp) => Message::ScrollBy(-40.0),
+        Key::Named(Named::Space) if mods.shift() => Message::ScrollBy(-400.0),
+        Key::Named(Named::Space | Named::PageDown) => Message::ScrollBy(400.0),
+        Key::Named(Named::PageUp) => Message::ScrollBy(-400.0),
+        Key::Named(Named::Home) => Message::ScrollToTop,
+        Key::Named(Named::End) => Message::ScrollToBottom,
         Key::Character(c) => match c.as_str() {
-            "j" => Some(Message::ScrollBy(40.0)),
-            "k" => Some(Message::ScrollBy(-40.0)),
-            "g" => Some(Message::ScrollToTop),
-            "G" => Some(Message::ScrollToBottom),
-            _ => None,
+            "j" => Message::ScrollBy(40.0),
+            "k" => Message::ScrollBy(-40.0),
+            "g" => Message::ScrollToTop,
+            "G" => Message::ScrollToBottom,
+            _ => Message::Noop,
         },
-        _ => None,
-    };
-    m.unwrap_or(Message::Noop)
+        _ => Message::Noop,
+    }
 }
