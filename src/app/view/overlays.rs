@@ -4,6 +4,7 @@ use super::*;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
 // import and iced's exported macro.
 use iced::widget::column;
+use iced::widget::tooltip::Position;
 
 pub(in crate::app) fn folder_picker_overlay<'a>(
     pk: Option<&'a Picker>,
@@ -11,44 +12,31 @@ pub(in crate::app) fn folder_picker_overlay<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     let panel: Element<'a, Message> = if let Some(pk) = pk {
-        let crumbs = pk.breadcrumbs();
-        let mut crumb_row = iced::widget::Row::new()
-            .spacing(2)
-            .align_y(iced::Alignment::Center);
-        crumb_row = crumb_row.push(action_tip(
-            ghost_lu(ic::HOME, pal).on_press(Message::PickerHome),
-            "Home Folder",
-            None,
-            iced::widget::tooltip::Position::Bottom,
-            pal,
-        ));
-        crumb_row = crumb_row.push(action_tip(
-            ghost_lu(ic::ARROW_UP, pal).on_press(Message::PickerParent),
-            "Parent Folder",
-            Some("←"),
-            iced::widget::tooltip::Position::Bottom,
-            pal,
-        ));
-        crumb_row = crumb_row.push(Space::new().width(8));
-        for (label, path) in crumbs.iter() {
+        let mut crumb_row = irow![
+            action_tip(
+                ghost_lu(ic::HOME, pal).on_press(Message::PickerHome),
+                "Home Folder",
+                None,
+                Position::Bottom,
+                pal,
+            ),
+            action_tip(
+                ghost_lu(ic::ARROW_UP, pal).on_press(Message::PickerParent),
+                "Parent Folder",
+                Some("←"),
+                Position::Bottom,
+                pal,
+            ),
+            Space::new().width(8),
+        ]
+        .spacing(2)
+        .align_y(iced::Alignment::Center);
+        for (label, path) in pk.breadcrumbs() {
             crumb_row = crumb_row.push(text("/").color(pal.subtle).size(12));
-            let label = label.clone();
-            let path = path.clone();
             crumb_row = crumb_row.push(
                 button(text(label).size(12).color(pal.fg))
                     .padding(Padding::from([3, 6]))
-                    .style(move |_, status| button::Style {
-                        background: match status {
-                            button::Status::Hovered => Some(Background::Color(pal.hover())),
-                            _ => None,
-                        },
-                        text_color: pal.fg,
-                        border: Border {
-                            radius: theme::radius::SM.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
+                    .style(move |_, status| hover_style(status, pal.fg, pal))
                     .on_press(Message::PickerNavigate(path)),
             );
         }
@@ -60,44 +48,26 @@ pub(in crate::app) fn folder_picker_overlay<'a>(
         if let Some(err) = &pk.error {
             list = list.push(text(err.clone()).color(pal.muted).size(13));
         } else if pk.entries.is_empty() {
-            list =
-                list.push(container(text("Empty folder").color(pal.subtle).size(13)).padding(14));
+            list = list.push(empty_note("Empty folder", pal));
         } else {
             for (i, e) in pk.entries.iter().enumerate() {
                 let is_sel = i == selected;
-                let path_clone = e.path.clone();
-                let name = e.name.clone();
-                let glyph = if e.is_dir { ic::FOLDER } else { ic::FILE_TEXT };
-                let on_press = if e.is_dir {
-                    Message::PickerNavigate(path_clone)
+                let (glyph, on_press) = if e.is_dir {
+                    (ic::FOLDER, Message::PickerNavigate(e.path.clone()))
                 } else {
-                    Message::PickerOpenFile(path_clone)
+                    (ic::FILE_TEXT, Message::PickerOpenFile(e.path.clone()))
                 };
-                let row = button(
-                    irow![
-                        icon::glyph(glyph, 13.0, pal.subtle),
-                        text(name).size(13).color(pal.fg),
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding(Padding::from([7, 12]))
-                .width(Length::Fill)
-                .height(Length::Fixed(32.0))
-                .style(list_row_style(is_sel, pal))
-                .on_press(on_press);
+                let content = irow![
+                    icon::glyph(glyph, 13.0, pal.subtle),
+                    text(e.name.clone()).size(13).color(pal.fg),
+                ]
+                .spacing(10)
+                .align_y(iced::Alignment::Center);
+                let row = overlay_row(content, is_sel, on_press, pal);
                 list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
             }
         }
-        let body = scrollable(list)
-            .id(App::overlay_scroll_id())
-            .height(Length::Fill)
-            .on_scroll(Message::OverlayScrolled)
-            .direction(slim_scroll_direction())
-            .style(move |_, status| sleek_scrollable_style(status, pal, true));
-
-        let footer = picker_hint_footer(pal);
-        column![header, body, footer].into()
+        column![header, overlay_list(list, pal), picker_hint_footer(pal)].into()
     } else {
         text("No picker").into()
     };
@@ -111,33 +81,15 @@ pub(in crate::app) fn file_finder_overlay<'a>(
     selected: usize,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let input = overlay_query_row(
-        text_input("Find file… (fuzzy)", query)
-            .id(App::overlay_input_id())
-            .on_input(Message::OverlayQueryChanged)
-            .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
-            .style(move |_, _| iced::widget::text_input::Style {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                icon: pal.muted,
-                placeholder: pal.subtle,
-                value: pal.fg,
-                selection: pal.selection,
-            }),
-        query,
-        pal,
-    );
+    let input = overlay_query_row("Find file… (fuzzy)", query, pal);
 
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
     let more = file_finder_more_label(files.len());
     if files.is_empty() {
-        list = list.push(container(text("No matches").color(pal.subtle).size(13)).padding(14));
+        list = list.push(empty_note("No matches", pal));
     } else {
         for (i, (p, rel, _)) in files.into_iter().enumerate().take(FILE_FINDER_ROW_CAP) {
             let is_sel = i == selected;
-            let path_clone = p.clone();
             let parent = std::path::Path::new(&rel)
                 .parent()
                 .map(|x| x.to_string_lossy().into_owned())
@@ -152,12 +104,7 @@ pub(in crate::app) fn file_finder_overlay<'a>(
                 text(parent).size(12).color(pal.subtle),
             ]
             .align_y(iced::Alignment::Center);
-            let row = button(inner)
-                .padding(Padding::from([7, 12]))
-                .width(Length::Fill)
-                .height(Length::Fixed(32.0))
-                .style(list_row_style(is_sel, pal))
-                .on_press(Message::OpenFileFinderPath(path_clone));
+            let row = overlay_row(inner, is_sel, Message::OpenFileFinderPath(p.clone()), pal);
             let row = mouse_area(row).on_right_press(Message::FileFinderContextMenu(p));
             list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
         }
@@ -166,21 +113,7 @@ pub(in crate::app) fn file_finder_overlay<'a>(
         list = list
             .push(container(text(more).size(12).color(pal.subtle)).padding(Padding::from([8, 12])));
     }
-    let body = scrollable(list)
-        .id(App::overlay_scroll_id())
-        .on_scroll(Message::OverlayScrolled)
-        .height(Length::Fill)
-        .direction(slim_scroll_direction())
-        .style(move |_, status| sleek_scrollable_style(status, pal, true));
-
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
-            ..Default::default()
-        });
-
-    overlay_frame(column![input, divider, body].into(), pal, 600.0, 460.0)
+    query_overlay(input, list, pal, 600.0, 460.0)
 }
 
 /// Line under a capped file-finder list; `None` when every result shows.
@@ -360,8 +293,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         let mut col = Column::new().width(Length::Fixed(300.0));
         for (gi, (title, rows)) in col_groups.into_iter().enumerate() {
             let top = if gi == 0 { 0.0 } else { 16.0 };
-            let mut header_font = iced::Font::with_name("Inter");
-            header_font.weight = iced::font::Weight::Semibold;
+            let header_font = inter(iced::font::Weight::Semibold);
             col = col.push(
                 container(text(title).size(11).color(pal.muted).font(header_font)).padding(
                     Padding {
@@ -384,7 +316,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         ghost_lu(ic::X, pal).on_press(Message::CloseOverlay),
         "Close",
         Some("Esc"),
-        iced::widget::tooltip::Position::Left,
+        Position::Left,
         pal,
     ))
     .id(SHORTCUTS_CLOSE_ID);
@@ -402,26 +334,23 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         .id(SHORTCUTS_SHEET_ID)
         .max_width(1060.0)
         .max_height(630.0)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::LG.into(),
-            },
-            shadow: theme::shadow::SHEET,
-            ..Default::default()
-        });
+        .style(move |_| framed(pal.popover(), theme::radius::LG, pal).shadow(theme::shadow::SHEET));
+    modal(panel, [60, 40], Message::CloseOverlay)
+}
 
-    let scrim = modal_scrim(Message::CloseOverlay);
-
-    // Opaque: a click on the sheet itself must not reach the scrim.
+/// `panel` centered over the dimming scrim, `margin` from the window's
+/// edges. A press on the scrim sends `on_dismiss`.
+fn modal<'a>(
+    panel: impl Into<Element<'a, Message>>,
+    margin: [u16; 2],
+    on_dismiss: Message,
+) -> Element<'a, Message> {
+    // Opaque: a click on blank panel space must not reach the scrim.
     let centered = container(iced::widget::opaque(panel))
-        .padding(Padding::from([60, 40]))
+        .padding(Padding::from(margin))
         .center_x(Length::Fill)
         .center_y(Length::Fill);
-
-    stack![scrim, centered].into()
+    stack![modal_scrim(on_dismiss), centered].into()
 }
 
 /// One sheet row, 28 px tall. A row with an action is a button that
@@ -438,19 +367,7 @@ fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
         Some(action) => button(content)
             .padding(padding)
             .width(Length::Fill)
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
-                },
-                text_color: pal.fg,
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
+            .style(move |_, status| flat_style(status, pal.fg, theme::radius::SM, pal))
             .on_press(Message::ShortcutSheetRun(Box::new(action)))
             .into(),
         None => container(content).padding(padding).into(),
@@ -528,15 +445,7 @@ pub(in crate::app) fn key_caps_sized<'a>(
                 })
                 .align_x(iced::alignment::Horizontal::Center)
                 .align_y(iced::alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::SM.into(),
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_| framed(pal.chip(), theme::radius::SM, pal)),
         );
     }
     row.into()
@@ -559,7 +468,7 @@ pub(in crate::app) fn query_clear_button<'a>(
             ghost_lu(ic::X, pal).on_press(on_press),
             "Clear",
             None,
-            iced::widget::tooltip::Position::Bottom,
+            Position::Bottom,
             pal,
         ))
         .id(id)
@@ -567,13 +476,29 @@ pub(in crate::app) fn query_clear_button<'a>(
     })
 }
 
+/// An overlay's query field.
+fn overlay_query_input<'a>(
+    placeholder: &'a str,
+    query: &'a str,
+    pal: Palette,
+) -> iced::widget::TextInput<'a, Message> {
+    text_input(placeholder, query)
+        .id(App::overlay_input_id())
+        .on_input(Message::OverlayQueryChanged)
+        .on_submit(Message::OverlayConfirm)
+        .padding(Padding::from([10, 14]))
+        .size(14)
+        .style(move |_, _| field_style(Color::TRANSPARENT, Border::default(), pal))
+}
+
 /// An overlay's query field with its clear button at the right end.
 fn overlay_query_row<'a>(
-    field: iced::widget::TextInput<'a, Message>,
-    query: &str,
+    placeholder: &'a str,
+    query: &'a str,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let mut row = irow![field].align_y(iced::Alignment::Center);
+    let mut row =
+        irow![overlay_query_input(placeholder, query, pal)].align_y(iced::Alignment::Center);
     if let Some(clear) = query_clear_button(
         query,
         OVERLAY_QUERY_CLEAR_ID,
@@ -585,34 +510,56 @@ fn overlay_query_row<'a>(
     container(row).into()
 }
 
+/// One 32 px row of an overlay's result list.
+fn overlay_row<'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+    on_press: Message,
+    pal: Palette,
+) -> button::Button<'a, Message> {
+    button(content)
+        .padding(Padding::from([7, 12]))
+        .width(Length::Fill)
+        .height(Length::Fixed(32.0))
+        .style(list_row_style(selected, pal))
+        .on_press(on_press)
+}
+
+/// An overlay's result list, which scrolls.
+fn overlay_list<'a>(list: Column<'a, Message>, pal: Palette) -> Element<'a, Message> {
+    scrollable(list)
+        .id(App::overlay_scroll_id())
+        .on_scroll(Message::OverlayScrolled)
+        .height(Length::Fill)
+        .direction(slim_scroll_direction())
+        .style(move |_, status| sleek_scrollable_style(status, pal, true))
+        .into()
+}
+
+/// The frame of an overlay that filters a list: the query field, a rule, and
+/// the results.
+fn query_overlay<'a>(
+    input: Element<'a, Message>,
+    list: Column<'a, Message>,
+    pal: Palette,
+    max_w: f32,
+    max_h: f32,
+) -> Element<'a, Message> {
+    let content = column![input, rule(pal.rule), overlay_list(list, pal)];
+    overlay_frame(content.into(), pal, max_w, max_h)
+}
+
 pub(in crate::app) fn command_overlay<'a>(
     query: &'a str,
     cmds: Vec<(&'static str, Message, i32)>,
     selected: usize,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let input = overlay_query_row(
-        text_input("Run a command…", query)
-            .id(App::overlay_input_id())
-            .on_input(Message::OverlayQueryChanged)
-            .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
-            .style(move |_, _| iced::widget::text_input::Style {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                icon: pal.muted,
-                placeholder: pal.subtle,
-                value: pal.fg,
-                selection: pal.selection,
-            }),
-        query,
-        pal,
-    );
+    let input = overlay_query_row("Run a command…", query, pal);
 
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
     if cmds.is_empty() {
-        list = list.push(container(text("No commands").color(pal.subtle).size(13)).padding(14));
+        list = list.push(empty_note("No commands", pal));
     } else {
         for (i, (label, _, _)) in cmds.into_iter().enumerate() {
             let is_sel = i == selected;
@@ -625,31 +572,11 @@ pub(in crate::app) fn command_overlay<'a>(
                     .push(Space::new().width(Length::Fill))
                     .push(key_caps_sized(keys, pal, PALETTE_KEY_CAP));
             }
-            let row = button(content)
-                .padding(Padding::from([7, 12]))
-                .width(Length::Fill)
-                .height(Length::Fixed(32.0))
-                .style(list_row_style(is_sel, pal))
-                .on_press(Message::OverlayPick(i));
+            let row = overlay_row(content, is_sel, Message::OverlayPick(i), pal);
             list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
         }
     }
-
-    let body = scrollable(list)
-        .id(App::overlay_scroll_id())
-        .on_scroll(Message::OverlayScrolled)
-        .height(Length::Fill)
-        .direction(slim_scroll_direction())
-        .style(move |_, status| sleek_scrollable_style(status, pal, true));
-
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
-            ..Default::default()
-        });
-
-    overlay_frame(column![input, divider, body].into(), pal, 560.0, 420.0)
+    query_overlay(input, list, pal, 560.0, 420.0)
 }
 
 pub(in crate::app) fn theme_overlay<'a>(
@@ -659,56 +586,22 @@ pub(in crate::app) fn theme_overlay<'a>(
     current: theme::ThemeId,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let input = container(
-        text_input("Pick theme…", query)
-            .id(App::overlay_input_id())
-            .on_input(Message::OverlayQueryChanged)
-            .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
-            .style(move |_, _| iced::widget::text_input::Style {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                icon: pal.muted,
-                placeholder: pal.subtle,
-                value: pal.fg,
-                selection: pal.selection,
-            }),
-    );
+    let input = container(overlay_query_input("Pick theme…", query, pal));
 
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
     for (i, t) in themes.into_iter().enumerate() {
         let is_sel = i == selected;
         let is_current = t.matches_current(&current);
         let swatch_pal = t.palette();
-        let swatch = container(
-            Space::new()
-                .width(Length::Fixed(14.0))
-                .height(Length::Fixed(14.0)),
-        )
-        .style(move |_| container::Style {
-            background: Some(swatch_pal.accent.into()),
-            border: Border {
-                color: swatch_pal.border(),
-                width: 1.0,
-                radius: theme::radius::XS.into(),
-            },
-            ..Default::default()
-        });
-        let bg_swatch = container(
-            Space::new()
-                .width(Length::Fixed(14.0))
-                .height(Length::Fixed(14.0)),
-        )
-        .style(move |_| container::Style {
-            background: Some(swatch_pal.bg.into()),
-            border: Border {
-                color: swatch_pal.border(),
-                width: 1.0,
-                radius: theme::radius::XS.into(),
-            },
-            ..Default::default()
-        });
+        // A swatch wears its own theme's border, not the current one's.
+        let swatch = |color: Color| {
+            container(
+                Space::new()
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0)),
+            )
+            .style(move |_| framed(color, theme::radius::XS, swatch_pal))
+        };
         let label = t.label().to_string();
         let marker: Element<'a, Message> = if is_current {
             icon::glyph(ic::CHECK, 12.0, pal.accent).into()
@@ -719,9 +612,9 @@ pub(in crate::app) fn theme_overlay<'a>(
             irow![
                 marker,
                 Space::new().width(4),
-                bg_swatch,
+                swatch(swatch_pal.bg),
                 Space::new().width(2),
-                swatch,
+                swatch(swatch_pal.accent),
                 Space::new().width(8),
                 text(label).size(13).color(pal.fg),
             ]
@@ -733,50 +626,24 @@ pub(in crate::app) fn theme_overlay<'a>(
         .on_press(Message::OverlayPick(i));
         list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
     }
+    query_overlay(input.into(), list, pal, 480.0, 420.0)
+}
 
-    let body = scrollable(list)
-        .id(App::overlay_scroll_id())
-        .on_scroll(Message::OverlayScrolled)
-        .height(Length::Fill)
-        .direction(slim_scroll_direction())
-        .style(move |_, status| sleek_scrollable_style(status, pal, true));
-
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
-            ..Default::default()
-        });
-
-    overlay_frame(column![input, divider, body].into(), pal, 480.0, 420.0)
+/// One `key — label` hint: the key on a chip cap, then the subtle label.
+fn hint_pill<'a>(key: &'a str, label: &'a str, pal: Palette) -> Element<'a, Message> {
+    irow![
+        container(text(key).size(11).color(pal.fg))
+            .padding(Padding::from([2, 6]))
+            .style(move |_| framed(pal.chip(), theme::radius::XS, pal)),
+        Space::new().width(6),
+        text(label).size(11).color(pal.subtle),
+    ]
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {
-    let hint = |k: &'static str, label: &'static str| -> Element<'a, Message> {
-        irow![
-            container(text(k).size(11).color(pal.fg))
-                .padding(Padding::from([2, 6]))
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::XS.into(),
-                    },
-                    ..Default::default()
-                }),
-            Space::new().width(6),
-            text(label).size(11).color(pal.subtle),
-        ]
-        .align_y(iced::Alignment::Center)
-        .into()
-    };
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
-            ..Default::default()
-        });
+    let hint = |key, label| hint_pill(key, label, pal);
     let row = irow![
         hint("↑↓", "navigate"),
         Space::new().width(14),
@@ -793,7 +660,7 @@ pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Messag
     ]
     .align_y(iced::Alignment::Center);
     column![
-        divider,
+        rule(pal.rule),
         container(row)
             .padding(Padding::from([8, 14]))
             .width(Length::Fill),
@@ -809,27 +676,11 @@ pub(in crate::app) fn hint_pills<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     let mut row = irow![].align_y(iced::Alignment::Center);
-    for (i, (k, label)) in items.iter().enumerate() {
+    for (i, &(key, label)) in items.iter().enumerate() {
         if i > 0 {
             row = row.push(Space::new().width(12));
         }
-        let pill = irow![
-            container(text(k.to_string()).size(11).color(pal.fg))
-                .padding(Padding::from([2, 6]))
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::XS.into(),
-                    },
-                    ..Default::default()
-                }),
-            Space::new().width(6),
-            text(label.to_string()).size(11).color(pal.subtle),
-        ]
-        .align_y(iced::Alignment::Center);
-        row = row.push(pill);
+        row = row.push(hint_pill(key, label, pal));
     }
     row.into()
 }
@@ -847,29 +698,40 @@ pub(in crate::app) fn overlay_frame<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::LG.into(),
-            },
-            shadow: theme::shadow::DIALOG,
-            ..Default::default()
-        });
-
-    let scrim = modal_scrim(Message::CloseOverlay);
-
+        .style(move |_| dialog_style(pal));
     // The panel is `Fill` tall up to `max_h`, so its box has a fixed height
     // and a fixed top while the result list filters. Centering that box (not
     // the content) keeps the input row still.
-    // Opaque: a click on blank panel space must not reach the scrim.
-    let centered = container(iced::widget::opaque(panel))
-        .padding(Padding::from([40, 40]))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+    modal(panel, [40, 40], Message::CloseOverlay)
+}
 
-    iced::widget::stack![scrim, centered].into()
+/// A dialog's box: the popover fill, the hairline border, and a shadow.
+fn dialog_style(pal: Palette) -> container::Style {
+    framed(pal.popover(), theme::radius::LG, pal).shadow(theme::shadow::DIALOG)
+}
+
+/// A confirmation card over the scrim: `title`, `body`, then `rows` (the
+/// buttons and the key hints). A press on the scrim sends `on_cancel`.
+fn confirm_dialog<'a>(
+    title: String,
+    body: impl text::IntoFragment<'a>,
+    rows: impl IntoIterator<Item = Element<'a, Message>>,
+    on_cancel: Message,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let title = text(title)
+        .size(15)
+        .font(inter(iced::font::Weight::Semibold))
+        .color(pal.fg);
+    let body = text(body).size(13).color(pal.muted);
+    let content = column![title, body, Space::new().height(8)]
+        .extend(rows)
+        .spacing(8);
+    let card = container(content)
+        .padding(Padding::from([20, 22]))
+        .max_width(440.0)
+        .style(move |_| dialog_style(pal));
+    modal(card, [40, 40], on_cancel)
 }
 
 /// "Replace Quick Slot N?" confirmation. Esc or a backdrop click cancels;
@@ -886,68 +748,30 @@ pub(in crate::app) fn quick_slot_replace_overlay<'a>(
             .map(str::to_owned)
             .unwrap_or_else(|| relative.to_owned())
     };
-    let mut title_font = iced::Font::with_name("Inter");
-    title_font.weight = iced::font::Weight::Semibold;
-    let title = text(format!("Replace Quick Slot {slot}?"))
-        .size(15)
-        .font(title_font)
-        .color(pal.fg);
     // A slot of another workspace names it, as the rail tooltip does.
     let current = match pending.current_workspace.as_deref() {
         Some(workspace) => format!("{} — {workspace}", file_name(&pending.current)),
         None => file_name(&pending.current),
     };
-    let body = text(format!(
+    let body = format!(
         "Slot {slot} holds {current}. Replace it with {}?",
         file_name(&pending.incoming)
-    ))
-    .size(13)
-    .color(pal.muted);
-    let cancel = button(text("Cancel").size(13).color(pal.fg))
-        .padding(Padding::from([8, 14]))
-        .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                button::Status::Pressed => Some(Background::Color(pal.active())),
-                _ => None,
-            },
-            text_color: pal.fg,
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::PILL.into(),
-            },
-            ..Default::default()
-        })
-        .on_press(Message::QuickSlotReplaceCancel);
-    let replace = primary_button("Replace", pal).on_press(Message::QuickSlotReplaceConfirm);
+    );
     let actions = irow![
         hint_pills(&[("Esc", "cancel"), ("Enter", "replace")], pal),
         Space::new().width(Length::Fill),
-        cancel,
-        replace,
+        outlined_pill("Cancel", pal.fg, pal).on_press(Message::QuickSlotReplaceCancel),
+        primary_button("Replace", pal).on_press(Message::QuickSlotReplaceConfirm),
     ]
     .spacing(8)
     .align_y(iced::Alignment::Center);
-    let card = container(column![title, body, Space::new().height(8), actions].spacing(8))
-        .padding(Padding::from([20, 22]))
-        .max_width(440.0)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::LG.into(),
-            },
-            shadow: theme::shadow::DIALOG,
-            ..Default::default()
-        });
-    let scrim = modal_scrim(Message::QuickSlotReplaceCancel);
-    let centered = container(iced::widget::opaque(card))
-        .padding(Padding::from([40, 40]))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
-    stack![scrim, centered].into()
+    confirm_dialog(
+        format!("Replace Quick Slot {slot}?"),
+        body,
+        [actions.into()],
+        Message::QuickSlotReplaceCancel,
+        pal,
+    )
 }
 
 /// "Save changes before closing?" confirmation for the red close button and
@@ -961,15 +785,6 @@ pub(in crate::app) fn close_confirm_overlay<'a>(
         .and_then(|path| path.file_name())
         .and_then(|name| name.to_str())
         .unwrap_or("this document");
-    let mut title_font = iced::Font::with_name("Inter");
-    title_font.weight = iced::font::Weight::Semibold;
-    let title = text(format!("Save changes to {name}?"))
-        .size(15)
-        .font(title_font)
-        .color(pal.fg);
-    let body = text("Your edits are lost if you close without saving.")
-        .size(13)
-        .color(pal.muted);
     let actions = irow![
         secondary_button("Don't Save", pal).on_press(Message::CloseConfirmDiscard),
         Space::new().width(Length::Fill),
@@ -982,24 +797,11 @@ pub(in crate::app) fn close_confirm_overlay<'a>(
         &[("Esc", "cancel"), ("⌘D", "don't save"), ("Enter", "save")],
         pal,
     );
-    let card = container(column![title, body, Space::new().height(8), actions, hints].spacing(8))
-        .padding(Padding::from([20, 22]))
-        .max_width(440.0)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::LG.into(),
-            },
-            shadow: theme::shadow::DIALOG,
-            ..Default::default()
-        });
-    let scrim = modal_scrim(Message::CloseConfirmCancel);
-    // Opaque: a click on blank card space must not reach the scrim.
-    let centered = container(iced::widget::opaque(card))
-        .padding(Padding::from([40, 40]))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
-    stack![scrim, centered].into()
+    confirm_dialog(
+        format!("Save changes to {name}?"),
+        "Your edits are lost if you close without saving.",
+        [actions.into(), hints],
+        Message::CloseConfirmCancel,
+        pal,
+    )
 }

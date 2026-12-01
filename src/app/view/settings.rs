@@ -47,17 +47,7 @@ pub(in crate::app) fn settings_page<'a>(
                 }),
             );
         } else {
-            page = page.push(
-                container(
-                    container(Space::new().height(1.0))
-                        .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(pal.border().into()),
-                            ..Default::default()
-                        }),
-                )
-                .padding(Padding::from([0, 14])),
-            );
+            page = page.push(container(rule(pal.border())).padding(Padding::from([0, 14])));
         }
         page = page.push(settings_row(
             index,
@@ -100,10 +90,7 @@ pub(in crate::app) fn settings_page<'a>(
     container(body)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            ..Default::default()
-        })
+        .style(move |_| container::background(fill))
         .into()
 }
 
@@ -143,10 +130,7 @@ fn settings_row<'a>(
             .padding(Padding::from([12, 14]))
             .style(move |_| container::Style {
                 background: cursor.then(|| pal.active().into()),
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
+                border: iced::border::rounded(theme::radius::SM),
                 ..Default::default()
             }),
     )
@@ -192,13 +176,17 @@ fn labeled<'a>(
 }
 
 fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Element<'a, Message> {
+    // A switch row: its switch sends what a press on the row does.
+    let switch_row = |label: &'a str, hint: &str, on: bool| {
+        let toggle = switch_toggle(row).expect("a switch row");
+        labeled(label, hint.into(), switch(on, toggle, pal), pal)
+    };
     match row {
         SettingsRow::Theme => theme_row(app, pal),
-        SettingsRow::SoftSyntax => labeled(
+        SettingsRow::SoftSyntax => switch_row(
             "Soft syntax colors",
-            "Desaturated code colors on top of any theme.".into(),
-            switch(app.prefs.soft_syntax, Message::ToggleSoftSyntax, pal),
-            pal,
+            "Desaturated code colors on top of any theme.",
+            app.prefs.soft_syntax,
         ),
         SettingsRow::Glass => glass_row(app, pal),
         SettingsRow::GlassOpacity => {
@@ -255,7 +243,16 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
         SettingsRow::LineSpacing => labeled(
             "Line spacing",
             "Space between lines of body text.".into(),
-            line_spacing_control(app.line_spacing, pal),
+            segmented(
+                LineSpacing::ALL.map(|spacing| {
+                    (
+                        spacing.label(),
+                        spacing == app.line_spacing,
+                        Message::SetLineSpacing(spacing),
+                    )
+                }),
+                pal,
+            ),
             pal,
         ),
         SettingsRow::Toolbar => labeled(
@@ -280,50 +277,42 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
         SettingsRow::ReadingWidth => labeled(
             "Reading width",
             "Width of the text column. It grows with the font size. ⌘⌥[ and ⌘⌥] step it.".into(),
-            reading_width_control(app.prefs.reading_width, pal),
+            segmented(
+                ReadingWidth::ALL.map(|width| {
+                    (
+                        width.label(),
+                        width == app.prefs.reading_width,
+                        Message::SetReadingWidth(width),
+                    )
+                }),
+                pal,
+            ),
             pal,
         ),
-        SettingsRow::Footer => labeled(
+        SettingsRow::Footer => switch_row(
             "Status footer",
-            "Word count and reading time below the document.".into(),
-            switch(app.show_footer, Message::ToggleFooter, pal),
-            pal,
+            "Word count and reading time below the document.",
+            app.show_footer,
         ),
-        SettingsRow::HiddenFiles => labeled(
+        SettingsRow::HiddenFiles => switch_row(
             "Show hidden files",
-            "Dot files and folders in the sidebar. Same as ⌘⇧.".into(),
-            switch(app.show_hidden, Message::ToggleHidden, pal),
-            pal,
+            "Dot files and folders in the sidebar. Same as ⌘⇧.",
+            app.show_hidden,
         ),
-        SettingsRow::MindmapAutocenter => labeled(
+        SettingsRow::MindmapAutocenter => switch_row(
             "Mindmap auto-center",
-            "Keep the selected node in view while you move.".into(),
-            switch(
-                app.mindmap_autocenter,
-                Message::ToggleMindmapAutocenter,
-                pal,
-            ),
-            pal,
+            "Keep the selected node in view while you move.",
+            app.mindmap_autocenter,
         ),
-        SettingsRow::MindmapScrollPans => labeled(
+        SettingsRow::MindmapScrollPans => switch_row(
             "Scroll pans the mind map",
-            "Off: scrolling zooms. On: it pans; pinch or ⌘+scroll zooms.".into(),
-            switch(
-                app.prefs.mindmap_scroll_pans,
-                Message::ToggleMindmapScrollPans,
-                pal,
-            ),
-            pal,
+            "Off: scrolling zooms. On: it pans; pinch or ⌘+scroll zooms.",
+            app.prefs.mindmap_scroll_pans,
         ),
-        SettingsRow::AutoFocus => labeled(
+        SettingsRow::AutoFocus => switch_row(
             "Focus window on agent navigation",
-            "Bring rmdv to the front when an agent opens a file over the CLI.".into(),
-            switch(
-                app.prefs.auto_focus_on_nav,
-                Message::ToggleAutoFocusOnNav,
-                pal,
-            ),
-            pal,
+            "Bring rmdv to the front when an agent opens a file over the CLI.",
+            app.prefs.auto_focus_on_nav,
         ),
         SettingsRow::Cli => {
             let offer = crate::cli_install::should_offer();
@@ -417,13 +406,8 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
         irow![
             container(Space::new().height(height))
                 .width(Length::FillPortion(fill))
-                .style(move |_| container::Style {
-                    background: Some(color.into()),
-                    border: Border {
-                        radius: (height / 2.0).into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
+                .style(move |_| {
+                    container::background(color).border(iced::border::rounded(height / 2.0))
                 }),
             Space::new().width(Length::FillPortion(rest)),
         ]
@@ -433,10 +417,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
         container(Space::new())
             .width(Length::Fixed(16.0))
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(tp.sidebar.into()),
-                ..Default::default()
-            }),
+            .style(move |_| container::background(tp.sidebar)),
         column![
             bar(tp.accent, 4.0, 3, 2),
             bar(ink(0.55), 3.0, 5, 1),
@@ -447,10 +428,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
     ])
     .height(Length::Fixed(46.0))
     .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(tp.bg.into()),
-        ..Default::default()
-    });
+    .style(move |_| container::background(tp.bg));
     let mut label = irow![container(
         text(entry.label().to_string())
             .size(11.5)
@@ -467,10 +445,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
     let label = container(label)
         .padding(Padding::from([5, 8]))
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(tp.sidebar.into()),
-            ..Default::default()
-        });
+        .style(move |_| container::background(tp.sidebar));
     button(column![preview, label])
         .padding(0)
         .width(Length::Fill)
@@ -485,11 +460,9 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
             };
             button::Style {
                 background: Some(tp.bg.into()),
-                border: Border {
-                    color: ring,
-                    width: if selected { 2.0 } else { 1.0 },
-                    radius: theme::radius::MD.into(),
-                },
+                border: iced::border::rounded(theme::radius::MD)
+                    .color(ring)
+                    .width(if selected { 2.0 } else { 1.0 }),
                 ..Default::default()
             }
         })
@@ -532,43 +505,12 @@ fn glass_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
             .align_y(iced::Alignment::Center),
         )
         .padding(Padding::from([8, 10]))
-        .style(move |_| container::Style {
-            background: Some(pal.hover().into()),
-            border: Border {
-                radius: theme::radius::SM.into(),
-                ..Default::default()
-            },
-            ..Default::default()
+        .style(move |_| {
+            container::background(pal.hover()).border(iced::border::rounded(theme::radius::SM))
         }),
     ]
     .spacing(10)
     .into()
-}
-
-fn line_spacing_control<'a>(current: LineSpacing, pal: Palette) -> Element<'a, Message> {
-    segmented(
-        LineSpacing::ALL.map(|spacing| {
-            (
-                spacing.label(),
-                spacing == current,
-                Message::SetLineSpacing(spacing),
-            )
-        }),
-        pal,
-    )
-}
-
-fn reading_width_control<'a>(current: ReadingWidth, pal: Palette) -> Element<'a, Message> {
-    segmented(
-        ReadingWidth::ALL.map(|width| {
-            (
-                width.label(),
-                width == current,
-                Message::SetReadingWidth(width),
-            )
-        }),
-        pal,
-    )
 }
 
 /// A segmented control: one button per `(label, selected, message)`.
@@ -582,51 +524,25 @@ fn segmented<'a, const N: usize>(
             button(text(label).size(12.5))
                 .padding(Padding::from([5, 12]))
                 .on_press(press)
-                .style(move |_, status| button::Style {
-                    background: if on {
-                        Some(pal.surface_alt.into())
-                    } else if matches!(status, button::Status::Hovered) {
-                        Some(pal.hover().into())
-                    } else {
-                        None
-                    },
-                    text_color: if on { pal.fg } else { pal.muted },
-                    border: Border {
-                        radius: theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_, status| segment_style(on, true, status, pal)),
         );
     }
     container(modes)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| segment_track(pal))
         .into()
 }
 
 /// An on/off switch: a pill track with a sliding knob.
 fn switch<'a>(on: bool, toggle: Message, pal: Palette) -> Element<'a, Message> {
-    let knob = container(Space::new().width(16.0).height(16.0)).style(move |_| container::Style {
-        background: Some(Color::WHITE.into()),
-        border: Border {
-            radius: theme::radius::PILL.into(),
-            ..Default::default()
-        },
-        shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
-            offset: iced::Vector::new(0.0, 1.0),
-            blur_radius: 2.0,
-        },
-        ..Default::default()
+    let knob = container(Space::new().width(16.0).height(16.0)).style(move |_| {
+        container::background(Color::WHITE)
+            .border(iced::border::rounded(theme::radius::PILL))
+            .shadow(iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                offset: iced::Vector::new(0.0, 1.0),
+                blur_radius: 2.0,
+            })
     });
     let track = if on {
         irow![Space::new().width(Length::Fill), knob]
@@ -644,10 +560,7 @@ fn switch<'a>(on: bool, toggle: Message, pal: Palette) -> Element<'a, Message> {
             });
             button::Style {
                 background: Some(if on { pal.accent } else { off }.into()),
-                border: Border {
-                    radius: theme::radius::PILL.into(),
-                    ..Default::default()
-                },
+                border: iced::border::rounded(theme::radius::PILL),
                 ..Default::default()
             }
         })
@@ -696,20 +609,16 @@ fn text_button<'a>(label: &'a str, press: Message, pal: Palette) -> Element<'a, 
 }
 
 fn outline_style(status: button::Status, enabled: bool, pal: Palette) -> button::Style {
-    let background = match status {
-        _ if !enabled => None,
-        button::Status::Hovered => Some(pal.hover().into()),
-        button::Status::Pressed => Some(pal.active().into()),
-        _ => None,
-    };
     button::Style {
-        background,
-        text_color: if enabled { pal.fg } else { pal.subtle },
-        border: Border {
-            color: pal.border_strong(),
-            width: 1.0,
-            radius: theme::radius::SM.into(),
+        background: if enabled {
+            hover_fill(status, pal)
+        } else {
+            None
         },
+        text_color: if enabled { pal.fg } else { pal.subtle },
+        border: iced::border::rounded(theme::radius::SM)
+            .color(pal.border_strong())
+            .width(1.0),
         ..Default::default()
     }
 }
@@ -724,10 +633,7 @@ fn slider_style(status: iced::widget::slider::Status, pal: Palette) -> iced::wid
         rail: slider::Rail {
             backgrounds: (pal.accent.into(), pal.ink(0.18).into()),
             width: 4.0,
-            border: Border {
-                radius: theme::radius::PILL.into(),
-                ..Default::default()
-            },
+            border: iced::border::rounded(theme::radius::PILL),
         },
         handle: slider::Handle {
             shape: slider::HandleShape::Circle { radius: 8.0 },
