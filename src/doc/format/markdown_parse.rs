@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
+use super::markdown_write::fence_open;
 use super::Parsed;
 use crate::doc::model::{
     Alignment, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table, TableSyntax,
@@ -21,12 +22,10 @@ use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
 /// The reader's options without smart punctuation, which would change the
 /// text.
 pub(super) fn options() -> Options {
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TASKLISTS);
-    opts.insert(Options::ENABLE_MATH);
-    opts
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
 }
 
 /// Length of a byte-order mark plus a YAML frontmatter block at the start,
@@ -59,17 +58,6 @@ struct Seed {
     path: Vec<Container>,
     kind: Kind,
     syntax: Syntax,
-}
-
-impl Seed {
-    fn opaque(range: Range<usize>) -> Self {
-        Seed {
-            range,
-            path: Vec::new(),
-            kind: Kind::Opaque,
-            syntax: Syntax::default(),
-        }
-    }
 }
 
 type Ev<'a> = (Md<'a>, Range<usize>);
@@ -133,7 +121,12 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
     let ordered = seeds.windows(2).all(|w| w[0].range.end <= w[1].range.start)
         && seeds.iter().all(|s| s.range.start <= s.range.end);
     if !ordered {
-        seeds = vec![Seed::opaque(0..body.len())];
+        seeds = vec![Seed {
+            range: 0..body.len(),
+            path: Vec::new(),
+            kind: Kind::Opaque,
+            syntax: Syntax::default(),
+        }];
     }
 
     let prefix_end = fm + seeds.first().map_or(body.len(), |s| s.range.start);
@@ -176,6 +169,19 @@ fn matching_end(events: &[Ev<'_>], i: usize) -> usize {
         }
     }
     events.len() - 1
+}
+
+/// The `Start`..`End` groups that follow one another in `events`: the
+/// start event of each and the events inside it.
+fn children<'a, 'e>(events: &'a [Ev<'e>]) -> impl Iterator<Item = (&'a Ev<'e>, &'a [Ev<'e>])> {
+    let mut k = 0;
+    std::iter::from_fn(move || {
+        let start = events.get(k)?;
+        let close = k + matching_end(&events[k..], 0);
+        let inner = &events[k + 1..close];
+        k = close + 1;
+        Some((start, inner))
+    })
 }
 
 fn delim_at(src: &str, at: usize) -> Delim {
@@ -318,7 +324,7 @@ fn eol_trimmed(s: &str) -> &str {
     s.trim_end_matches(['\n', '\r'])
 }
 
-fn heading(src: &str, range: Range<usize>, level: u8, inner: &[Ev<'_>]) -> Option<Seed> {
+fn heading(src: &str, range: &Range<usize>, level: u8, inner: &[Ev<'_>]) -> Option<(Kind, Syntax)> {
     let rich = inline(src, inner)?;
     let text = &src[range.clone()];
     let setext = !text.trim_start_matches([' ', '\t']).starts_with('#');
@@ -343,15 +349,8 @@ fn heading(src: &str, range: Range<usize>, level: u8, inner: &[Ev<'_>]) -> Optio
             _ => return None,
         }
     }
-    Some(Seed {
-        range,
-        path: Vec::new(),
-        kind: Kind::Text {
-            role: Role::Heading(level),
-            rich,
-        },
-        syntax,
-    })
+    let role = Role::Heading(level);
+    Some((Kind::Text { role, rich }, syntax))
 }
 
 /// Width in columns of a list marker, tabs to the next multiple of 4.
@@ -514,17 +513,20 @@ impl Walk<'_, '_> {
     fn push(&mut self, range: Range<usize>, prefix_end: usize, kind: Kind, mut syntax: Syntax) {
         let line_start = self.line_start(range.start);
         syntax.levels = self.levels(line_start, prefix_end);
+        self.seed(line_start..range.end, kind, syntax);
+    }
+
+    /// A leaf with `range` (from the start of its first line) and `syntax`,
+    /// whose levels are recorded.
+    fn seed(&mut self, range: Range<usize>, kind: Kind, mut syntax: Syntax) {
         if let (Some(Container::Item { .. }), Some(last)) =
             (self.stack.last().map(|o| &o.c), syntax.levels.last())
         {
             syntax.opener = last.first.clone();
             syntax.indent = last.cont.clone();
         }
-        if self.stack.is_empty() {
-            syntax.levels.clear();
-        }
         self.seeds.push(Seed {
-            range: line_start..range.end,
+            range,
             path: self.path(),
             kind,
             syntax,
@@ -534,6 +536,15 @@ impl Walk<'_, '_> {
     fn opaque(&mut self, range: Range<usize>) {
         let at = range.start;
         self.push(range, at, Kind::Opaque, Syntax::default());
+    }
+
+    /// The leaf read from `range`, or an opaque one when it could not be
+    /// read.
+    fn leaf(&mut self, range: Range<usize>, prefix_end: usize, leaf: Option<(Kind, Syntax)>) {
+        match leaf {
+            Some((kind, syntax)) => self.push(range, prefix_end, kind, syntax),
+            None => self.opaque(range),
+        }
     }
 
     /// For indented code starting on the same line as a list item's marker,
@@ -567,11 +578,7 @@ impl Walk<'_, '_> {
                 return range.start;
             }
         };
-        if self.src.as_bytes().get(after) == Some(&b' ') {
-            after + 1
-        } else {
-            after
-        }
+        after + (self.src.as_bytes().get(after) == Some(&b' ')) as usize
     }
 
     /// A paragraph (or a tight item's text): `events` are its inline
@@ -595,30 +602,21 @@ impl Walk<'_, '_> {
             prefix_end = r.start;
             events = rest;
         }
-        if let Some((kind, mut syntax)) = self.try_special_inline(events) {
-            // A task item's image or math keeps its box (`- [ ] ![a](u)`).
-            syntax.task = task;
-            self.push(range, prefix_end, kind, syntax);
-            return;
-        }
-        match inline(self.src, events) {
-            Some(rich) => self.push(
-                range,
-                prefix_end,
-                Kind::Text {
-                    role: Role::Paragraph,
-                    rich,
-                },
-                Syntax {
-                    task,
-                    ..Syntax::default()
-                },
-            ),
-            None => self.opaque(range),
-        }
+        let kind = self.try_special_inline(events).or_else(|| {
+            let (role, rich) = (Role::Paragraph, inline(self.src, events)?);
+            Some(Kind::Text { role, rich })
+        });
+        // A task item's image or math keeps its box (`- [ ] ![a](u)`).
+        let syntax = Syntax {
+            task,
+            ..Syntax::default()
+        };
+        self.leaf(range, prefix_end, kind.map(|kind| (kind, syntax)));
     }
 
-    fn try_special_inline(&self, events: &[Ev<'_>]) -> Option<(Kind, Syntax)> {
+    /// A paragraph that is only display math, or only an image (with a
+    /// link around it or not).
+    fn try_special_inline(&self, events: &[Ev<'_>]) -> Option<Kind> {
         let is_ws = |ev: &Md<'_>| match ev {
             Md::Text(t) => t.trim().is_empty(),
             Md::SoftBreak => true,
@@ -630,16 +628,11 @@ impl Walk<'_, '_> {
 
         if let [(Md::DisplayMath(source), r)] = trimmed {
             let raw = &self.src[r.clone()];
-            if raw.starts_with("$$") && raw.ends_with("$$") && raw.len() >= 4 {
-                return Some((
-                    Kind::Diagram {
-                        kind: DiagramKind::Math,
-                        source: unprotect_math(source),
-                    },
-                    Syntax::default(),
-                ));
-            }
-            return None;
+            let framed = raw.starts_with("$$") && raw.ends_with("$$") && raw.len() >= 4;
+            return framed.then(|| Kind::Diagram {
+                kind: DiagramKind::Math,
+                source: unprotect_math(source),
+            });
         }
 
         let (link, img_slice) = match trimmed {
@@ -679,109 +672,65 @@ impl Walk<'_, '_> {
                 _ => return None,
             }
         }
-        Some((
-            Kind::Image {
-                url: dest_url.to_string(),
-                alt,
-                title: title.to_string(),
-                link,
-            },
-            Syntax::default(),
-        ))
+        Some(Kind::Image {
+            url: dest_url.to_string(),
+            alt,
+            title: title.to_string(),
+            link,
+        })
     }
 
+    /// A code block whose events are all text; a fenced one is a diagram
+    /// when its info string names one.
     fn code_block(
-        &mut self,
-        range: Range<usize>,
-        cb_kind: &pulldown_cmark::CodeBlockKind<'_>,
+        &self,
+        range: &Range<usize>,
+        cb_kind: &CodeBlockKind<'_>,
         inner: &[Ev<'_>],
-    ) {
+    ) -> Option<(Kind, Syntax)> {
         let mut body = String::new();
         for (ev, _) in inner {
-            match ev {
-                Md::Text(t) => body.push_str(t),
-                _ => {
-                    self.opaque(range);
-                    return;
-                }
-            }
+            let Md::Text(t) = ev else { return None };
+            body.push_str(t);
         }
         let text = body.strip_suffix('\n').unwrap_or(&body).to_string();
-        match cb_kind {
-            pulldown_cmark::CodeBlockKind::Indented => {
-                let at = self.indented_code_prefix_end(&range);
-                self.push(
-                    range,
-                    at,
-                    Kind::Code {
-                        lang: String::new(),
-                        text,
-                    },
-                    Syntax {
-                        indented: true,
-                        ..Syntax::default()
-                    },
-                );
-            }
-            pulldown_cmark::CodeBlockKind::Fenced(info) => {
-                let first_line = eol_trimmed(self.src[range.clone()].lines().next().unwrap_or(""));
-                let indent_len = first_line.len() - first_line.trim_start_matches(' ').len();
-                let after = &first_line[indent_len..];
-                let Some(fence_ch) = after.chars().next().filter(|&c| c == '`' || c == '~') else {
-                    self.opaque(range);
-                    return;
-                };
-                let run = after.bytes().take_while(|&b| b == fence_ch as u8).count();
-                if indent_len > 3 || run < 3 {
-                    self.opaque(range);
-                    return;
-                }
-                let after_fence = &after[run..];
-                let ws_len = after_fence.len() - after_fence.trim_start_matches([' ', '\t']).len();
-                let fence_indent = first_line[..indent_len].to_string();
-                let fence = after[..run].to_string();
-                let fence_ws = after_fence[..ws_len].to_string();
-                let code_empty_fence = inner.is_empty();
-                let info_str = info.as_ref();
-                let (kind, diagram_info) = match info_str {
-                    "mermaid" => (
-                        Kind::Diagram {
-                            kind: DiagramKind::Mermaid,
-                            source: text,
-                        },
-                        String::from("mermaid"),
-                    ),
-                    "dot" | "graphviz" => (
-                        Kind::Diagram {
-                            kind: DiagramKind::Dot,
-                            source: text,
-                        },
-                        info_str.to_string(),
-                    ),
-                    _ => (
-                        Kind::Code {
-                            lang: info_str.to_string(),
-                            text,
-                        },
-                        String::new(),
-                    ),
-                };
-                let at = range.start;
-                self.push(
-                    range,
-                    at,
-                    kind,
-                    Syntax {
-                        fence,
-                        fence_indent,
-                        fence_ws,
-                        code_empty_fence,
-                        diagram_info,
-                        ..Syntax::default()
-                    },
-                );
-            }
-        }
+        let CodeBlockKind::Fenced(info) = cb_kind else {
+            let lang = String::new();
+            let syntax = Syntax {
+                indented: true,
+                ..Syntax::default()
+            };
+            return Some((Kind::Code { lang, text }, syntax));
+        };
+        let first_line = eol_trimmed(self.src[range.clone()].lines().next().unwrap_or(""));
+        let (indent_len, _, run) = fence_open(first_line)?;
+        let (fence_indent, after) = first_line.split_at(indent_len);
+        let (fence, after_fence) = after.split_at(run);
+        let ws_len = after_fence.len() - after_fence.trim_start_matches([' ', '\t']).len();
+        let diagram = match info.as_ref() {
+            "mermaid" => Some(DiagramKind::Mermaid),
+            "dot" | "graphviz" => Some(DiagramKind::Dot),
+            _ => None,
+        };
+        let (kind, diagram_info) = match diagram {
+            Some(kind) => (Kind::Diagram { kind, source: text }, info.to_string()),
+            None => (
+                Kind::Code {
+                    lang: info.to_string(),
+                    text,
+                },
+                String::new(),
+            ),
+        };
+        let syntax = Syntax {
+            fence: fence.to_string(),
+            fence_indent: fence_indent.to_string(),
+            fence_ws: after_fence[..ws_len].to_string(),
+            code_empty_fence: inner.is_empty(),
+            diagram_info,
+            ..Syntax::default()
+        };
+        Some((kind, syntax))
     }
 
     fn table_block(
@@ -790,17 +739,15 @@ impl Walk<'_, '_> {
         aligns: &[pulldown_cmark::Alignment],
         inner: &[Ev<'_>],
     ) {
-        let Some((head, rows)) = self.parse_table_rows(inner) else {
+        let table = self.parse_table_rows(inner).filter(|(head, rows)| {
+            !head.is_empty()
+                && rows.iter().all(|r| r.len() == head.len())
+                && !self.has_extra_cells(inner)
+        });
+        let Some((head, rows)) = table else {
             self.opaque(range);
             return;
         };
-        if head.is_empty()
-            || rows.iter().any(|r| r.len() != head.len())
-            || self.has_extra_cells(inner)
-        {
-            self.opaque(range);
-            return;
-        }
         let align = aligns
             .iter()
             .map(|a| match a {
@@ -816,60 +763,37 @@ impl Walk<'_, '_> {
             vec![Alignment::None; head.len()]
         };
 
-        let at = range.start;
         let line_start = self.line_start(range.start);
-        let levels = self.levels(line_start, at);
+        let levels = self.levels(line_start, range.start);
         // Each line as written, with its container prefixes and its own
         // line end (none on the last): a clean row is written back as is.
         let lines: Vec<String> = eol_trimmed(&self.src[line_start..range.end])
             .split_inclusive('\n')
             .map(ToString::to_string)
             .collect();
+        let mut syntax = Syntax {
+            levels,
+            ..Syntax::default()
+        };
         if lines.len() != 2 + rows.len() {
             // Re-using Opaque still needs clean levels without duplicating work.
             self.seeds.push(Seed {
                 range: line_start..range.end,
                 path: self.path(),
                 kind: Kind::Opaque,
-                syntax: Syntax {
-                    levels,
-                    ..Syntax::default()
-                },
+                syntax,
             });
             return;
         }
-        let table_syntax = TableSyntax {
+        syntax.table = Some(TableSyntax {
             head_line: lines[0].clone(),
-            head_dirty: false,
             delim_line: lines[1].clone(),
-            delim_dirty: false,
             body_lines: lines[2..].iter().map(|l| (l.clone(), false)).collect(),
-            levels: if self.stack.is_empty() {
-                Vec::new()
-            } else {
-                levels.clone()
-            },
-        };
-        let mut syntax = Syntax {
-            levels,
-            table: Some(table_syntax),
-            ..Syntax::default()
-        };
-        if let (Some(Container::Item { .. }), Some(last)) =
-            (self.stack.last().map(|o| &o.c), syntax.levels.last())
-        {
-            syntax.opener = last.first.clone();
-            syntax.indent = last.cont.clone();
-        }
-        if self.stack.is_empty() {
-            syntax.levels.clear();
-        }
-        self.seeds.push(Seed {
-            range: line_start..range.end,
-            path: self.path(),
-            kind: Kind::Table(Table { align, head, rows }),
-            syntax,
+            levels: syntax.levels.clone(),
+            ..TableSyntax::default()
         });
+        let kind = Kind::Table(Table { align, head, rows });
+        self.seed(line_start..range.end, kind, syntax);
     }
 
     /// A row with more cells than the header: the reader drops the extra
@@ -905,61 +829,41 @@ impl Walk<'_, '_> {
     fn parse_table_rows(&self, inner: &[Ev<'_>]) -> Option<(Vec<Rich>, Vec<Vec<Rich>>)> {
         let mut head: Option<Vec<Rich>> = None;
         let mut rows: Vec<Vec<Rich>> = Vec::new();
-        let mut k = 0;
-        while k < inner.len() {
-            let (ev, _) = &inner[k];
-            match ev {
-                Md::Start(Tag::TableHead) => {
-                    let close = k + matching_end(&inner[k..], 0);
-                    let cells = self.parse_table_cells(&inner[k + 1..close])?;
-                    head = Some(cells);
-                    k = close + 1;
-                }
-                Md::Start(Tag::TableRow) => {
-                    let close = k + matching_end(&inner[k..], 0);
-                    let cells = self.parse_table_cells(&inner[k + 1..close])?;
-                    rows.push(cells);
-                    k = close + 1;
-                }
+        for ((ev, _), row) in children(inner) {
+            let is_head = match ev {
+                Md::Start(Tag::TableHead) => true,
+                Md::Start(Tag::TableRow) => false,
                 _ => return None,
+            };
+            let cells = children(row)
+                .map(|((ev, _), cell)| match ev {
+                    Md::Start(Tag::TableCell) => inline(self.src, cell),
+                    _ => None,
+                })
+                .collect::<Option<Vec<Rich>>>()?;
+            if is_head {
+                head = Some(cells);
+            } else {
+                rows.push(cells);
             }
         }
         Some((head?, rows))
-    }
-
-    fn parse_table_cells(&self, row_events: &[Ev<'_>]) -> Option<Vec<Rich>> {
-        let mut cells = Vec::new();
-        let mut k = 0;
-        while k < row_events.len() {
-            let Md::Start(Tag::TableCell) = &row_events[k].0 else {
-                return None;
-            };
-            let close = k + matching_end(&row_events[k..], 0);
-            cells.push(inline(self.src, &row_events[k + 1..close])?);
-            k = close + 1;
-        }
-        Some(cells)
     }
 
     fn blocks(&mut self, events: &[Ev<'_>]) {
         let mut i = 0;
         while i < events.len() {
             let (event, range) = &events[i];
+            if let [(Md::TaskListMarker(c), _), (Md::Start(Tag::Paragraph), _), ..] = &events[i..] {
+                self.task = Some((*c, range.clone()));
+                i += 1;
+                continue;
+            }
             if is_inline(event) {
                 let j = i + events[i..]
                     .iter()
                     .position(|(e, _)| !is_inline(e))
                     .unwrap_or(events.len() - i);
-                if j == i + 1
-                    && matches!(event, Md::TaskListMarker(_))
-                    && matches!(events.get(j), Some((Md::Start(Tag::Paragraph), _)))
-                {
-                    if let Md::TaskListMarker(c) = event {
-                        self.task = Some((*c, range.clone()));
-                    }
-                    i = j;
-                    continue;
-                }
                 let r = events[i].1.start..events[i..j].iter().map(|e| e.1.end).max().unwrap();
                 self.text(r, &events[i..j]);
                 i = j;
@@ -987,13 +891,8 @@ impl Walk<'_, '_> {
             match tag {
                 Tag::Paragraph => self.text(range.clone(), inner),
                 Tag::Heading { level, .. } => {
-                    match heading(self.src, range.clone(), *level as u8, inner) {
-                        Some(seed) => {
-                            let at = range.start;
-                            self.push(seed.range, at, seed.kind, seed.syntax)
-                        }
-                        None => self.opaque(range.clone()),
-                    }
+                    let leaf = heading(self.src, range, *level as u8, inner);
+                    self.leaf(range.clone(), range.start, leaf);
                 }
                 Tag::BlockQuote(_) if !inner.is_empty() => {
                     let key = self.ids.key();
@@ -1005,7 +904,14 @@ impl Walk<'_, '_> {
                     self.stack.pop();
                 }
                 Tag::List(start) => self.list(range.clone(), start.is_some(), inner),
-                Tag::CodeBlock(kind) => self.code_block(range.clone(), kind, inner),
+                Tag::CodeBlock(kind) => {
+                    let at = match kind {
+                        CodeBlockKind::Indented => self.indented_code_prefix_end(range),
+                        CodeBlockKind::Fenced(_) => range.start,
+                    };
+                    let leaf = self.code_block(range, kind, inner);
+                    self.leaf(range.clone(), at, leaf);
+                }
                 Tag::Table(aligns) => self.table_block(range.clone(), aligns, inner),
                 _ => self.opaque(range.clone()),
             }
@@ -1015,13 +921,9 @@ impl Walk<'_, '_> {
 
     fn list(&mut self, range: Range<usize>, ordered: bool, inner: &[Ev<'_>]) {
         // The items, and whether a paragraph is a direct child of one.
-        let mut items: Vec<(Range<usize>, &[Ev<'_>])> = Vec::new();
-        let mut k = 0;
-        while k < inner.len() {
-            let close = k + matching_end(&inner[k..], 0);
-            items.push((inner[k].1.clone(), &inner[k + 1..close]));
-            k = close + 1;
-        }
+        let items: Vec<(Range<usize>, &[Ev<'_>])> = children(inner)
+            .map(|(item, body)| (item.1.clone(), body))
+            .collect();
         let loose = items.iter().any(|(_, body)| {
             let mut j = 0;
             while j < body.len() {
@@ -1050,13 +952,10 @@ impl Walk<'_, '_> {
                 c: Container::Item { key },
                 start: item.start,
             });
-            let first_line = |item: &Range<usize>| {
-                let line = &self.src[item.clone()];
-                let end = line.find('\n').unwrap_or(line.len());
-                item.start + eol_trimmed(&line[..end]).trim_end().len()
-            };
             let empty = |walk: &mut Self, item: &Range<usize>| {
-                let end = first_line(item);
+                let line = &walk.src[item.clone()];
+                let end = line.find('\n').unwrap_or(line.len());
+                let end = item.start + line[..end].trim_end().len();
                 walk.push(
                     item.start..end,
                     end,
