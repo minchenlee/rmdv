@@ -216,7 +216,6 @@ pub enum Message {
     /// The pointer entered (true) or left (false) the outline list.
     OutlineHovered(bool),
     ScrollToLine(u32),
-    TreeToggleAtCursor,
     CopyTreePath,
     /// The file tree's context menu: a right press on a row (`Some((path,
     /// is_dir))`) or on the empty tree space, the workspace root (`None`).

@@ -1745,7 +1745,7 @@ impl App {
 
                 let mut accepted_exact_empty = false;
                 let result = expect_path(result, &request.folder, "Loaded unexpected folder");
-                let accepted_files = match result {
+                let (materialized, accepted_files) = match result {
                     Ok((_, snapshot)) => {
                         accepted_exact_empty = matches!(
                             snapshot.recursive_supported_file_count,
@@ -1763,35 +1763,23 @@ impl App {
                             let position = snapshot.folders.len() + index + 1;
                             shown = position.div_ceil(tree::DIRECT_PAGE) * tree::DIRECT_PAGE;
                         }
-                        let folders = std::sync::Arc::new(snapshot.folders);
                         let files = std::sync::Arc::new(snapshot.files);
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            full.pending_folder_loads.remove(&request.folder);
-                            full.materialized_folders.insert(
-                                request.folder.clone(),
-                                workspace_mindmap::MaterializedFolder::Loaded {
-                                    folders,
-                                    files: std::sync::Arc::clone(&files),
-                                    recursive_supported_file_count: snapshot
-                                        .recursive_supported_file_count,
-                                    truncated: snapshot.listing_truncated,
-                                    shown,
-                                },
-                            );
-                        }
-                        Some(files)
+                        let loaded = workspace_mindmap::MaterializedFolder::Loaded {
+                            folders: std::sync::Arc::new(snapshot.folders),
+                            files: std::sync::Arc::clone(&files),
+                            recursive_supported_file_count: snapshot.recursive_supported_file_count,
+                            truncated: snapshot.listing_truncated,
+                            shown,
+                        };
+                        (loaded, Some(files))
                     }
-                    Err(error) => {
-                        if let Some(full) = self.full_mindmap.as_mut() {
-                            full.pending_folder_loads.remove(&request.folder);
-                            full.materialized_folders.insert(
-                                request.folder.clone(),
-                                workspace_mindmap::MaterializedFolder::Error(error),
-                            );
-                        }
-                        None
-                    }
+                    Err(error) => (workspace_mindmap::MaterializedFolder::Error(error), None),
                 };
+                if let Some(full) = self.full_mindmap.as_mut() {
+                    full.pending_folder_loads.remove(&request.folder);
+                    full.materialized_folders
+                        .insert(request.folder.clone(), materialized);
+                }
                 self.invalidate_full_mindmap_layout();
                 if accepted_exact_empty {
                     // A formerly unknown shell is no longer a valid visible
@@ -3278,12 +3266,6 @@ impl App {
                 Task::none()
             }
             Message::ScrollToLine(line) => self.scroll_to_line_top(line),
-            Message::TreeToggleAtCursor => {
-                if let Some((folder, true)) = self.tree_cursor_row() {
-                    self.toggle_tree_folder(folder);
-                }
-                Task::none()
-            }
             Message::CopyTreePath => match self.tree_cursor_row() {
                 Some((path, _)) => self.copy_with_toast(path.display().to_string(), "Path copied"),
                 None => Task::none(),

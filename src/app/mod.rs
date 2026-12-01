@@ -4108,7 +4108,7 @@ impl App {
         // Floating cheatsheet button, bottom-right of the active reader or mindmap.
         // Sits just above the word-count pill when the footer is visible; drops to
         // the corner when it's off. Hidden only while an overlay is open.
-        let kb_button_layer: Element<'_, Message> = if self.overlay == Overlay::None {
+        let kb_button_layer = layer((self.overlay == Overlay::None).then(|| {
             container(iced::widget::tooltip(
                 ghost_lu(ic::KEYBOARD, pal).on_press(Message::ToggleShortcuts),
                 container(text("Keyboard shortcuts  ⌘/").size(12).color(pal.fg))
@@ -4135,9 +4135,7 @@ impl App {
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Bottom)
             .into()
-        } else {
-            Space::new().into()
-        };
+        }));
         let rail_shown = (self.quick_slots_rail_revealed || self.quick_slots_pinned)
             && self.quick_slots_rail_allowed();
         let quick_slots_layer = layer(rail_shown.then(|| {
@@ -4148,18 +4146,14 @@ impl App {
             );
             quick_slots_rail(self, pal, left)
         }));
-        let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
-            Some(link) => link_pill(
-                &link.label,
-                pal,
-                if sidebar_visible {
-                    self.sidebar_width
-                } else {
-                    0.0
-                },
-            ),
-            None => Space::new().into(),
-        };
+        let link_pill_layer = layer(self.hovered_link.as_ref().map(|link| {
+            let left = if sidebar_visible {
+                self.sidebar_width
+            } else {
+                0.0
+            };
+            link_pill(&link.label, pal, left)
+        }));
         // The hidden sidebar peeks over the content from the left edge. The
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
