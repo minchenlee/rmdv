@@ -42,9 +42,40 @@ fn open_document(app: &mut App, path: impl Into<PathBuf>, source: &str) {
     app.saved_source = app.source.clone();
 }
 
+/// A fresh `App` showing `source` as `path`; nothing is recorded as saved.
+fn app_with_source(path: &str, source: &str) -> App {
+    let mut app = App::default();
+    app.file = Some(PathBuf::from(path));
+    app.source = source.into();
+    app
+}
+
+/// Makes `path` the open document with unsaved `source` over `saved_source`.
+fn open_dirty_document(app: &mut App, path: impl Into<PathBuf>, source: &str, saved_source: &str) {
+    app.file = Some(path.into());
+    app.source = source.into();
+    app.saved_source = saved_source.into();
+    app.dirty = true;
+}
+
+/// `open_document`, shown as a Document Mindmap with its first heading focused.
+fn open_in_document_mindmap(app: &mut App, path: impl Into<PathBuf>, source: &str) {
+    open_document(app, path, source);
+    app.view_mode = ViewMode::Mindmap;
+    app.load_ast_from_source();
+    app.mindmap_focus_first_child();
+}
+
+/// A unique temp folder holding one file; returns the folder and the file.
+fn test_dir_with_file(label: &str, name: &str, contents: &str) -> (PathBuf, PathBuf) {
+    let dir = full_mindmap_test_dir(label);
+    let file = dir.join(name);
+    write_file(&file, contents);
+    (dir, file)
+}
+
 /// Writes a file, creating its parent folders first.
-fn write_file(path: impl AsRef<Path>, contents: &str) {
-    let path = path.as_ref();
+fn write_file(path: &Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, contents).unwrap();
 }
@@ -674,7 +705,7 @@ fn dotdot_workspace_open_uses_canonical_full_preview_identity() {
 fn directory_open_event_opens_workspace_without_error_card() {
     let root = full_mindmap_test_dir("dir-open-event");
     let docs = root.join("docs");
-    write_file(docs.join("note.md"), "# Note\n");
+    write_file(&docs.join("note.md"), "# Note\n");
     let mut app = App::default();
     let _ = app.update(Message::OpenFileFinderPath(root.clone()));
     assert_eq!(app.workspace, Some(root.clone()));
@@ -1053,7 +1084,7 @@ fn document_mindmap_slot_activation_from_full_mindmap_exits_navigator() {
         quick_slot_restore_test_app("document-mindmap-from-full-mindmap");
     let root = app.workspace.clone().unwrap();
     let parent = root.join("parent");
-    write_file(parent.join("child.md"), "# Child\n");
+    write_file(&parent.join("child.md"), "# Child\n");
     let old_file = std::fs::canonicalize(old_file).unwrap();
     let new_file = std::fs::canonicalize(new_file).unwrap();
     open_document(&mut app, new_file, "# New\n");
@@ -1098,7 +1129,7 @@ fn selecting_full_mindmap_parent_does_not_rewrite_document_slot_mode() {
         quick_slot_restore_test_app("full-mindmap-parent-keeps-document-slot");
     let root = app.workspace.clone().unwrap();
     let parent = root.join("parent");
-    write_file(parent.join("child.md"), "# Child\n");
+    write_file(&parent.join("child.md"), "# Child\n");
     let old_file = std::fs::canonicalize(old_file).unwrap();
 
     open_document(&mut app, old_file.clone(), "# Old\n");
@@ -1421,9 +1452,7 @@ fn full_mindmap_non_file_panel_keeps_default_scrollbar_style() {
 
 #[test]
 fn folder_only_snapshot_sidebar_activates_indexed_file_through_dirty_guard() {
-    let dir = full_mindmap_test_dir("sidebar-indexed-activate");
-    let target = dir.join("target.md");
-    write_file(&target, "# Target\n");
+    let (dir, target) = test_dir_with_file("sidebar-indexed-activate", "target.md", "# Target\n");
 
     let mut app = workspace_app(&dir);
     assert!(app
@@ -1442,10 +1471,12 @@ fn folder_only_snapshot_sidebar_activates_indexed_file_through_dirty_guard() {
         .iter()
         .position(|row| row.node.path() == target)
         .expect("indexed root file should remain a standard sidebar row");
-    app.file = Some(dir.join("current.md"));
-    app.source = "unsaved current".into();
-    app.saved_source = "saved current".into();
-    app.dirty = true;
+    open_dirty_document(
+        &mut app,
+        dir.join("current.md"),
+        "unsaved current",
+        "saved current",
+    );
 
     let _ = app.update(Message::TreeActivate);
 
@@ -1490,7 +1521,7 @@ fn manual_refresh_rebuilds_workspace_in_background_and_preserves_expansion() {
     let dir = full_mindmap_test_dir("manual-refresh-workspace");
     let docs = dir.join("docs");
     let added = docs.join("added.md");
-    write_file(docs.join("existing.md"), "# Existing\n");
+    write_file(&docs.join("existing.md"), "# Existing\n");
 
     let mut app = workspace_app(&dir);
     app.expanded.insert(docs.clone());
@@ -1521,7 +1552,7 @@ fn stale_manual_workspace_refresh_completion_is_ignored() {
     let dir = full_mindmap_test_dir("stale-manual-refresh-workspace");
     let docs = dir.join("docs");
     let added = docs.join("added.md");
-    write_file(docs.join("existing.md"), "# Existing\n");
+    write_file(&docs.join("existing.md"), "# Existing\n");
 
     let mut app = workspace_app(&dir);
 
@@ -1559,7 +1590,7 @@ fn stale_manual_workspace_refresh_completion_is_ignored() {
 fn manual_workspace_refresh_is_cancelled_across_full_mindmap_entry_and_exit() {
     let dir = full_mindmap_test_dir("manual-refresh-full-mindmap-transition");
     let added = dir.join("added.md");
-    write_file(dir.join("existing.md"), "# Existing\n");
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
     let mut app = workspace_app(&dir);
     write_file(&added, "# Added\n");
@@ -1595,7 +1626,7 @@ fn manual_workspace_refresh_is_cancelled_across_full_mindmap_entry_and_exit() {
 fn full_mindmap_refresh_is_cancelled_by_normal_exit() {
     let dir = full_mindmap_test_dir("full-mindmap-refresh-exit");
     let added = dir.join("added.md");
-    write_file(dir.join("existing.md"), "# Existing\n");
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
     let mut app = full_mindmap_app(&dir);
     write_file(&added, "# Added\n");
@@ -1628,10 +1659,7 @@ fn full_mindmap_refresh_is_cancelled_by_normal_exit() {
 fn manual_refresh_does_not_discard_unsaved_file_edits() {
     let file = PathBuf::from("/tmp/rmdv-manual-refresh.md");
     let mut app = App::default();
-    app.file = Some(file);
-    app.source = "unsaved".into();
-    app.saved_source = "saved".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, file, "unsaved", "saved");
 
     let _ = app.update(Message::Refresh);
 
@@ -1752,9 +1780,7 @@ fn manual_refresh_preserves_workspace_failure_after_file_success() {
 
 #[test]
 fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
-    let dir = full_mindmap_test_dir("refresh-stale-after-save");
-    let file = dir.join("current.md");
-    write_file(&file, "# Original\n");
+    let (dir, file) = test_dir_with_file("refresh-stale-after-save", "current.md", "# Original\n");
 
     let mut app = App::default();
     open_document(&mut app, file.clone(), "# Original\n");
@@ -1794,7 +1820,7 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
 #[test]
 fn successful_full_mindmap_refresh_clears_previous_refresh_error() {
     let dir = full_mindmap_test_dir("full-mindmap-refresh-retry");
-    write_file(dir.join("existing.md"), "# Existing\n");
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
     let mut app = full_mindmap_app(&dir);
 
@@ -1818,10 +1844,7 @@ fn successful_full_mindmap_refresh_clears_previous_refresh_error() {
     workspace_loaded(&mut app, retry, Ok((dir.clone(), snapshot)));
 
     assert!(app.error.is_none());
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .is_some_and(|full| full.load_error.is_none()));
+    assert!(app.full().load_error.is_none());
     assert_eq!(toast_text(&app), Some("Folder refreshed"));
     assert!(app.pending_refresh.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1994,9 +2017,7 @@ fn copy_file_path_uses_full_mindmap_file_focus() {
 
 #[test]
 fn copy_file_path_uses_focused_file_sidebar_row() {
-    let dir = full_mindmap_test_dir("copy-focused-sidebar");
-    let focused = dir.join("focused.md");
-    write_file(&focused, "# Focused\n");
+    let (dir, focused) = test_dir_with_file("copy-focused-sidebar", "focused.md", "# Focused\n");
 
     let mut app = workspace_app(&dir);
     app.sidebar_open = true;
@@ -2515,9 +2536,7 @@ fn zen_editor_bottom_inset_clears_floating_shortcut_layers() {
 
 #[test]
 fn zen_entry_hides_sidebar_search_and_preserves_footer() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "# Title\n\nBody".into();
+    let mut app = app_with_source("note.md", "# Title\n\nBody");
     app.sidebar_open = true;
     app.show_footer = true;
     app.search_open = true;
@@ -2536,9 +2555,7 @@ fn zen_entry_hides_sidebar_search_and_preserves_footer() {
 
 #[test]
 fn zen_exit_restores_saved_chrome_state() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "before".into();
+    let mut app = app_with_source("note.md", "before");
     app.sidebar_open = true;
     app.show_footer = false;
     app.search_open = true;
@@ -2556,9 +2573,7 @@ fn zen_exit_restores_saved_chrome_state() {
 
 #[test]
 fn footer_visibility_persists_across_zen_view_cycles() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "before".into();
+    let mut app = app_with_source("note.md", "before");
     app.show_footer = true;
 
     let _ = app.enter_zen_edit_mode();
@@ -2576,9 +2591,7 @@ fn footer_visibility_persists_across_zen_view_cycles() {
 
 #[test]
 fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("old.md"));
-    app.source = "old file".into();
+    let mut app = app_with_source("old.md", "old file");
     app.sidebar_open = true;
     app.show_footer = false;
     app.search_open = true;
@@ -2668,9 +2681,7 @@ fn zen_exit_and_reentry_preserve_unsaved_document_state() {
 
 #[test]
 fn failed_save_keeps_file_switch_guard_armed() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "unsaved text".into();
+    let mut app = app_with_source("note.md", "unsaved text");
     app.saved_source = "saved text".into();
     app.dirty = false; // Mimic the old optimistic-save state.
 
@@ -2689,10 +2700,7 @@ fn failed_save_keeps_file_switch_guard_armed() {
 #[test]
 fn completed_save_updates_the_persisted_baseline() {
     let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "saved text".into();
-    app.saved_source = "old text".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, "note.md", "saved text", "old text");
 
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
@@ -2734,9 +2742,7 @@ fn file_finder_open_while_dirty_blocks_load_and_returns_to_editor() {
 
 #[test]
 fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("old.md"));
-    app.source = "old file".into();
+    let mut app = app_with_source("old.md", "old file");
     app.dirty = true;
     app.vault_open = true;
     app.vault_results.push(crate::vault_search::VaultHit {
@@ -2758,7 +2764,7 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
 fn dirty_local_link_does_not_queue_navigation() {
     let dir = std::env::temp_dir().join(format!("rmdv-dirty-link-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    write_file(dir.join("target.md"), "# Target\n");
+    write_file(&dir.join("target.md"), "# Target\n");
 
     let mut app = App::default();
     let current = dir.join("current.md");
@@ -2777,9 +2783,7 @@ fn dirty_local_link_does_not_queue_navigation() {
 
 #[test]
 fn scroll_to_line_while_in_zen_syncs_editor_and_restores_chrome() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "# One\n\nBody\n\n# Two\n".into();
+    let mut app = app_with_source("note.md", "# One\n\nBody\n\n# Two\n");
     app.load_ast_from_source();
     app.sidebar_open = true;
     app.show_footer = false;
@@ -3329,9 +3333,7 @@ fn full_mindmap_without_workspace_adopts_home_in_background() {
 
 #[test]
 fn full_mindmap_without_project_adopts_current_file_parent_and_preview() {
-    let dir = full_mindmap_test_dir("current-parent");
-    let file = dir.join("readme.md");
-    write_file(&file, "# Project\n");
+    let (dir, file) = test_dir_with_file("current-parent", "readme.md", "# Project\n");
 
     let mut app = App::default();
     app.file = Some(file.clone());
@@ -3368,9 +3370,7 @@ fn full_mindmap_without_project_adopts_current_file_parent_and_preview() {
 
 #[test]
 fn full_mindmap_standard_picker_file_waits_for_parent_index_before_opening() {
-    let dir = full_mindmap_test_dir("picker-file-index");
-    let file = dir.join("readme.md");
-    write_file(&file, "# Project\n");
+    let (dir, file) = test_dir_with_file("picker-file-index", "readme.md", "# Project\n");
 
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
@@ -3438,7 +3438,7 @@ fn full_mindmap_workspace_navigation_checkpoints_active_preview_before_index() {
         "{}-next",
         root.file_name().expect("workspace name").to_string_lossy()
     ));
-    write_file(next_root.join("next.md"), "# Next\n");
+    write_file(&next_root.join("next.md"), "# Next\n");
 
     let mut full = App::new_full_mindmap_state();
     full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
@@ -3474,7 +3474,7 @@ fn full_mindmap_toggle_folder_checkpoints_and_clears_active_slot() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("toggle-folder-checkpoint");
     let root = app.workspace.clone().expect("workspace root");
     let folder = root.join("notes");
-    write_file(folder.join("note.md"), "# Note\n");
+    write_file(&folder.join("note.md"), "# Note\n");
     let mut full = full_workspace_state(&root);
     full.selected = Some(WorkspaceNodeId::File(old_file));
     app.full_mindmap = Some(full);
@@ -3524,7 +3524,7 @@ fn full_mindmap_enter_makes_selected_folder_the_new_root() {
     let dir = full_mindmap_test_dir("keyboard-root");
     let parent = dir.join("parent");
     let project = parent.join("project");
-    write_file(project.join("readme.md"), "# Project\n");
+    write_file(&project.join("readme.md"), "# Project\n");
 
     let mut app = full_mindmap_app(&parent);
     app.full_mut().selected = Some(WorkspaceNodeId::Folder(project.clone()));
@@ -3635,13 +3635,8 @@ fn full_mindmap_lazy_exact_empty_shell_is_pruned_and_selection_normalized() {
 
     let mut app = workspace_app(&dir);
     let tree = app.workspace_tree.as_mut().unwrap();
-    tree.children.push(Node {
-        path: empty.clone(),
-        name: "empty".into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(RecursiveFileCount::LowerBound(0)),
-    });
+    let shell = folder_node(&empty, Vec::new(), RecursiveFileCount::LowerBound(0));
+    tree.children.push(shell);
     tree.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     app.workspace_truncated = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
@@ -3669,7 +3664,7 @@ fn full_mindmap_lazy_exact_empty_nested_shell_selects_nearest_ancestor() {
     let documents = dir.join("Documents");
     let shell = documents.join("Archive");
     std::fs::create_dir_all(&shell).unwrap();
-    write_file(documents.join("guide.md"), "# Guide\n");
+    write_file(&documents.join("guide.md"), "# Guide\n");
 
     let mut app = workspace_app(&dir);
     let tree = app.workspace_tree.as_mut().unwrap();
@@ -3678,13 +3673,8 @@ fn full_mindmap_lazy_exact_empty_nested_shell_selects_nearest_ancestor() {
         .iter_mut()
         .find(|node| node.path == documents)
         .unwrap();
-    documents_node.children.push(Node {
-        path: shell.clone(),
-        name: "Archive".into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(RecursiveFileCount::LowerBound(0)),
-    });
+    let shell_node = folder_node(&shell, Vec::new(), RecursiveFileCount::LowerBound(0));
+    documents_node.children.push(shell_node);
     documents_node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     tree.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     app.workspace_truncated = true;
@@ -3765,7 +3755,7 @@ fn full_mindmap_folder_results_are_stale_across_filter_root_and_reentry() {
     let dir = full_mindmap_test_dir("lazy-generation-stale");
     let other = full_mindmap_test_dir("lazy-generation-other");
     std::fs::create_dir_all(&other).unwrap();
-    write_file(dir.join("a.md"), "# A\n");
+    write_file(&dir.join("a.md"), "# A\n");
     let snapshot = tree::load_expanded_folder(&dir, false).unwrap();
 
     let pending_root = |app: &App| app.full().pending_folder_loads.get(&dir).cloned().unwrap();
@@ -3834,7 +3824,7 @@ fn full_mindmap_left_at_workspace_root_moves_to_parent_workspace() {
     let dir = full_mindmap_test_dir("workspace-parent");
     let parent = dir.join("parent");
     let project = parent.join("project");
-    write_file(project.join("readme.md"), "# Project\n");
+    write_file(&project.join("readme.md"), "# Project\n");
 
     let mut app = workspace_app(&project);
     let mut full = full_workspace_state(&project);
@@ -4003,9 +3993,7 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
 
 #[test]
 fn full_mindmap_dirty_file_enter_still_blocks_open() {
-    let dir = full_mindmap_test_dir("file-enter-dirty");
-    let file = dir.join("guide.md");
-    write_file(&file, "# Guide\n");
+    let (dir, file) = test_dir_with_file("file-enter-dirty", "guide.md", "# Guide\n");
 
     let mut app = full_mindmap_app(&dir);
     app.full_mut().selected = Some(WorkspaceNodeId::File(file));
@@ -4022,15 +4010,10 @@ fn full_mindmap_dirty_file_enter_still_blocks_open() {
 
 #[test]
 fn document_mindmap_root_left_returns_and_focuses_current_file() {
-    let dir = full_mindmap_test_dir("document-root-left");
-    let file = dir.join("guide.md");
-    write_file(&file, "# Guide\n## Details\n");
+    let (dir, file) = test_dir_with_file("document-root-left", "guide.md", "# Guide\n## Details\n");
 
     let mut app = workspace_app(&dir);
-    open_document(&mut app, file.clone(), "# Guide\n## Details\n");
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n## Details\n");
     let top_heading = app
         .mindmap_selected
         .expect("first heading should be selected");
@@ -4090,15 +4073,10 @@ fn document_mindmap_root_left_checkpoints_active_slot_before_full_mindmap() {
 
 #[test]
 fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
-    let dir = full_mindmap_test_dir("document-root-left-deselect");
-    let file = dir.join("guide.md");
-    write_file(&file, "# Guide\n");
+    let (dir, file) = test_dir_with_file("document-root-left-deselect", "guide.md", "# Guide\n");
 
     let mut app = workspace_app(&dir);
-    open_document(&mut app, file.clone(), "# Guide\n");
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     let full = app.full();
@@ -4132,13 +4110,10 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     let file = dir.join("guide.md");
     let other = dir.join("other");
     write_file(&file, "# Guide\n");
-    write_file(other.join("note.md"), "# Other\n");
+    write_file(&other.join("note.md"), "# Other\n");
 
     let mut app = workspace_app(&dir);
-    open_document(&mut app, file.clone(), "# Guide\n");
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     assert_eq!(app.full().deferred_file_selection, Some(file));
@@ -4172,8 +4147,8 @@ fn full_mindmap_toggle_cancels_non_preserve_workspace_loads() {
         let dir = full_mindmap_test_dir(label);
         let old_root = dir.join("old");
         let next_root = dir.join("next");
-        write_file(old_root.join("old.md"), "# Old\n");
-        write_file(next_root.join("next.md"), "# Next\n");
+        write_file(&old_root.join("old.md"), "# Old\n");
+        write_file(&next_root.join("next.md"), "# Next\n");
 
         let mut app = full_mindmap_app(&old_root);
         let old_id = WorkspaceNodeId::Root(old_root.clone());
@@ -4217,8 +4192,8 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         let dir = full_mindmap_test_dir(label);
         let old_root = dir.join("old");
         let next_root = dir.join("next");
-        write_file(old_root.join("old.md"), "# Old\n");
-        write_file(next_root.join("next.md"), "# Next\n");
+        write_file(&old_root.join("old.md"), "# Old\n");
+        write_file(&next_root.join("next.md"), "# Next\n");
 
         let mut app = full_mindmap_app(&old_root);
         let _ = app.begin_full_mindmap_workspace_load(
@@ -4259,10 +4234,7 @@ fn document_mindmap_root_left_adopts_current_file_parent_outside_workspace() {
     write_file(&file, "# Guide\n");
 
     let mut app = workspace_app(&old_root);
-    open_document(&mut app, file.clone(), "# Guide\n");
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     let request = app
@@ -4300,10 +4272,7 @@ fn document_mindmap_root_left_adopts_parent_from_broad_unindexed_workspace() {
     // index and therefore cannot be guaranteed to materialize in the
     // rendered WorkspaceGraph.
     app.workspace_files.retain(|path| path != &file);
-    open_document(&mut app, file.clone(), "# Design\n");
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Design\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     let request = app
@@ -4350,9 +4319,8 @@ fn document_mindmap_nested_left_remains_document_navigation() {
 
 #[test]
 fn document_root_left_has_consistent_no_selection_boundary() {
-    let dir = full_mindmap_test_dir("document-root-left-no-selection");
-    let file = dir.join("guide.md");
-    write_file(&file, "# Guide\n");
+    let (dir, file) =
+        test_dir_with_file("document-root-left-no-selection", "guide.md", "# Guide\n");
 
     let mut app = App::default();
     open_document(&mut app, file, "# Guide\n");
@@ -4403,10 +4371,7 @@ fn stale_full_mindmap_file_and_workspace_loads_cannot_switch_modes() {
     // A separate stale workspace completion must not strand the bridge or
     // alter the document mode while a newer root request owns Full Mindmap.
     let mut bridge = workspace_app(&old_root);
-    open_document(&mut bridge, current.clone(), "# Current\n");
-    bridge.view_mode = ViewMode::Mindmap;
-    bridge.load_ast_from_source();
-    bridge.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut bridge, current.clone(), "# Current\n");
     let _ = bridge.update(Message::MindmapNavigate(MindmapDir::Left));
     let stale_workspace = bridge.full().pending_workspace_load.clone().unwrap();
     let _ = bridge.update(Message::FullMindmapSetRoot(next_root.clone()));
@@ -4493,7 +4458,7 @@ fn full_mindmap_normal_exit_messages_reconcile_hidden_snapshot_before_exit() {
     ] {
         let dir = full_mindmap_test_dir(label);
         let hidden = dir.join(".hidden.md");
-        write_file(dir.join("visible.md"), "# Visible\n");
+        write_file(&dir.join("visible.md"), "# Visible\n");
         write_file(&hidden, "# Hidden\n");
 
         let mut app = workspace_app(&dir);
@@ -4648,10 +4613,9 @@ fn full_mindmap_hidden_refresh_survives_selection_and_keeps_latest_valid_node() 
 
 #[test]
 fn full_mindmap_hidden_refresh_preserves_pending_preview_and_completion() {
-    let dir = full_mindmap_test_dir("workspace-hidden-preview-race");
-    let file = dir.join("preview.md");
-    write_file(&file, "# Preview\n");
-    write_file(dir.join(".hidden.md"), "# Hidden\n");
+    let (dir, file) =
+        test_dir_with_file("workspace-hidden-preview-race", "preview.md", "# Preview\n");
+    write_file(&dir.join(".hidden.md"), "# Hidden\n");
 
     let mut app = full_mindmap_app(&dir);
     let _ = app.update(Message::ToggleHidden);
@@ -4753,10 +4717,8 @@ fn full_mindmap_hidden_refresh_serializes_open_in_both_completion_orders() {
 
 #[test]
 fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
-    let dir = full_mindmap_test_dir("workspace-hidden-open-guards");
-    let file = dir.join("open.md");
-    write_file(&file, "# Open\n");
-    write_file(dir.join(".hidden.md"), "# Hidden\n");
+    let (dir, file) = test_dir_with_file("workspace-hidden-open-guards", "open.md", "# Open\n");
+    write_file(&dir.join(".hidden.md"), "# Hidden\n");
 
     let mut dirty_app = full_mindmap_app(&dir);
     dirty_app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
@@ -4790,7 +4752,7 @@ fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
 #[test]
 fn full_mindmap_hidden_refresh_failure_reverts_filter_and_remains_visible() {
     let dir = full_mindmap_test_dir("workspace-hidden-refresh-failure");
-    write_file(dir.join("visible.md"), "# Visible\n");
+    write_file(&dir.join("visible.md"), "# Visible\n");
 
     let mut app = full_mindmap_app(&dir);
     let _ = app.update(Message::ToggleHidden);
@@ -4822,7 +4784,7 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
         ("files-exit-error", Message::FullMindmapReturnToFiles, true),
     ] {
         let dir = full_mindmap_test_dir(label);
-        write_file(dir.join("visible.md"), "# Visible\n");
+        write_file(&dir.join("visible.md"), "# Visible\n");
 
         let mut app = full_mindmap_app(&dir);
         let _ = app.update(Message::ToggleHidden);
@@ -4855,7 +4817,7 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
 #[test]
 fn full_mindmap_cycles_its_own_panel_width() {
     let dir = full_mindmap_test_dir("panel-width");
-    write_file(dir.join("readme.md"), "# Project\n");
+    write_file(&dir.join("readme.md"), "# Project\n");
 
     let mut app = full_mindmap_app(&dir);
     app.full_mut().panel_open = false;
@@ -4943,15 +4905,15 @@ fn full_mindmap_panel_width_uses_default_before_first_resize() {
 
 #[test]
 fn full_mindmap_file_selection_previews_without_mutating_dirty_document() {
-    let dir = full_mindmap_test_dir("preview");
-    let preview_file = dir.join("preview.md");
-    write_file(&preview_file, "# Preview\n\nContent\n");
+    let (dir, preview_file) = test_dir_with_file("preview", "preview.md", "# Preview\n\nContent\n");
 
     let mut app = workspace_app(&dir);
-    app.file = Some(PathBuf::from("current.md"));
-    app.source = "unsaved current document".into();
-    app.saved_source = "saved current document".into();
-    app.dirty = true;
+    open_dirty_document(
+        &mut app,
+        "current.md",
+        "unsaved current document",
+        "saved current document",
+    );
     app.full_mindmap = Some(full_workspace_state(&dir));
 
     select_file(&mut app, &preview_file);
@@ -4977,9 +4939,7 @@ fn full_mindmap_file_selection_previews_without_mutating_dirty_document() {
 
 #[test]
 fn full_mindmap_preview_selection_waits_for_settle_before_read() {
-    let dir = full_mindmap_test_dir("preview-settle");
-    let file = dir.join("preview.md");
-    write_file(&file, "# Preview\n");
+    let (dir, file) = test_dir_with_file("preview-settle", "preview.md", "# Preview\n");
 
     let mut app = full_mindmap_app(&dir);
 
@@ -5457,9 +5417,8 @@ fn full_mindmap_stale_preview_settle_after_new_selection_is_ignored() {
 
 #[test]
 fn full_mindmap_preview_reset_keeps_settle_worker_alive() {
-    let dir = full_mindmap_test_dir("preview-settle-worker-rearm");
-    let file = dir.join("preview.md");
-    write_file(&file, "# Preview\n");
+    let (dir, file) =
+        test_dir_with_file("preview-settle-worker-rearm", "preview.md", "# Preview\n");
 
     let mut app = full_mindmap_app(&dir);
     select_file(&mut app, &file);
@@ -5590,9 +5549,7 @@ fn full_mindmap_stale_preview_parse_after_new_selection_is_ignored() {
 
 #[test]
 fn full_mindmap_preview_loaded_defers_parse_for_short_source() {
-    let dir = full_mindmap_test_dir("preview-parse-deferred");
-    let file = dir.join("preview.md");
-    write_file(&file, "# Preview\n");
+    let (dir, file) = test_dir_with_file("preview-parse-deferred", "preview.md", "# Preview\n");
 
     let mut app = full_mindmap_app(&dir);
     select_file(&mut app, &file);
@@ -5684,9 +5641,7 @@ fn full_mindmap_stale_preview_worker_exits_before_parsing() {
 
 #[test]
 fn full_mindmap_preview_settle_cancels_on_folder_selection_and_exit() {
-    let dir = full_mindmap_test_dir("preview-settle-cancel");
-    let file = dir.join("preview.md");
-    write_file(&file, "# Preview\n");
+    let (dir, file) = test_dir_with_file("preview-settle-cancel", "preview.md", "# Preview\n");
 
     let mut folder_app = full_mindmap_app(&dir);
     select_file(&mut folder_app, &file);
@@ -5714,9 +5669,7 @@ fn full_mindmap_preview_settle_cancels_on_folder_selection_and_exit() {
 
 #[test]
 fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
-    let dir = full_mindmap_test_dir("preview-settle-enter");
-    let file = dir.join("open.md");
-    write_file(&file, "# Open\n");
+    let (dir, file) = test_dir_with_file("preview-settle-enter", "open.md", "# Open\n");
 
     let mut app = full_mindmap_app(&dir);
     app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
@@ -5747,9 +5700,7 @@ fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
 
 #[test]
 fn full_mindmap_ready_preview_selection_does_not_duplicate_request() {
-    let dir = full_mindmap_test_dir("preview-ready");
-    let file = dir.join("ready.md");
-    write_file(&file, "# Ready\n");
+    let (dir, file) = test_dir_with_file("preview-ready", "ready.md", "# Ready\n");
 
     let mut app = workspace_app(&dir);
     let mut full = full_workspace_state(&dir);
@@ -5778,9 +5729,8 @@ fn full_mindmap_ready_preview_selection_does_not_duplicate_request() {
 
 #[test]
 fn full_mindmap_entry_previews_the_already_open_workspace_file() {
-    let dir = full_mindmap_test_dir("initial-preview");
-    let file = dir.join("current.md");
-    write_file(&file, "# Current\n\nPreview me\n");
+    let (dir, file) =
+        test_dir_with_file("initial-preview", "current.md", "# Current\n\nPreview me\n");
 
     let mut app = workspace_app(&dir);
     open_document(&mut app, file.clone(), "# Current\n\nPreview me\n");
@@ -5842,7 +5792,7 @@ fn full_mindmap_view_builds_while_loading_and_after_workspace_acceptance() {
     }
 
     let dir = full_mindmap_test_dir("view");
-    write_file(dir.join("readme.md"), "# Project\n");
+    write_file(&dir.join("readme.md"), "# Project\n");
     app.set_workspace(dir.clone(), false);
     {
         let _workspace_view = app.view();
@@ -5857,25 +5807,16 @@ fn full_mindmap_expansion_is_independent_from_document_and_sidebar_state() {
     let folder = root.join("src");
     let mut app = App::default();
     app.workspace = Some(root.clone());
-    app.workspace_tree = Some(Node {
-        path: root.clone(),
-        name: "workspace".into(),
-        is_dir: true,
-        children: vec![Node {
-            path: folder.clone(),
-            name: "src".into(),
-            is_dir: true,
-            children: vec![Node {
-                path: folder.join("app.rs"),
-                name: "app.rs".into(),
-                is_dir: false,
-                children: Vec::new(),
-                recursive_supported_file_count: None,
-            }],
-            recursive_supported_file_count: Some(RecursiveFileCount::Exact(1)),
-        }],
-        recursive_supported_file_count: Some(RecursiveFileCount::Exact(1)),
-    });
+    let file_node = Node {
+        path: folder.join("app.rs"),
+        name: "app.rs".into(),
+        is_dir: false,
+        children: Vec::new(),
+        recursive_supported_file_count: None,
+    };
+    let one_file = RecursiveFileCount::Exact(1);
+    let folder_tree = folder_node(&folder, vec![file_node], one_file);
+    app.workspace_tree = Some(folder_node(&root, vec![folder_tree], one_file));
     app.full_mindmap = Some(full_workspace_state(&root));
     app.expanded.insert(root.clone());
     app.mindmap_collapsed.insert(BlockId(99));
@@ -6246,7 +6187,7 @@ fn full_mindmap_ignores_stale_workspace_index_completion() {
 #[test]
 fn full_mindmap_layout_cache_reuses_graph_and_node_allocations() {
     let dir = full_mindmap_test_dir("graph-cache-arc");
-    write_file(dir.join("readme.md"), "# Project\n");
+    write_file(&dir.join("readme.md"), "# Project\n");
 
     let app = full_mindmap_app(&dir);
 
@@ -6288,9 +6229,7 @@ fn full_mindmap_request_ids_survive_exit_and_reentry() {
 
 #[test]
 fn full_mindmap_exit_restores_underlying_navigation_state_unchanged() {
-    let mut app = App::default();
-    app.file = Some(PathBuf::from("note.md"));
-    app.source = "draft".into();
+    let mut app = app_with_source("note.md", "draft");
     app.saved_source = "saved".into();
     app.view_mode = ViewMode::Raw;
     set_editor_text(&mut app, "draft");
@@ -6367,8 +6306,8 @@ fn oversized_documents_are_refused_before_reading() {
 fn file_finder_results_follow_query_and_workspace_reindex() {
     let dir = std::env::temp_dir().join(format!("rmdv-file-finder-memo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    write_file(dir.join("alpha.md"), "# a\n");
-    write_file(dir.join("beta.md"), "# b\n");
+    write_file(&dir.join("alpha.md"), "# a\n");
+    write_file(&dir.join("beta.md"), "# b\n");
 
     let mut app = workspace_app(&dir);
     let names = |app: &App| -> Vec<String> {
@@ -6733,10 +6672,7 @@ fn dirty_document_can_be_reopened_but_blocks_other_files() {
     write_file(&b, "b");
 
     let mut app = App::default();
-    app.file = Some(a.clone());
-    app.source = "a edited".into();
-    app.saved_source = "a".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, a.clone(), "a edited", "a");
     app.vault_open = true;
 
     // Returning to the document being edited keeps the edits and leaves the
@@ -6829,11 +6765,11 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
     std::fs::create_dir_all(&early).unwrap();
     std::fs::create_dir_all(&inner).unwrap();
     for name in ["1.md", "2.md", "3.md"] {
-        write_file(early.join(name), "# Early\n");
+        write_file(&early.join(name), "# Early\n");
     }
     let note = late.join("note.md");
     write_file(&note, "# Note\n");
-    write_file(inner.join("deep.md"), "# Deep\n");
+    write_file(&inner.join("deep.md"), "# Deep\n");
 
     let mut app = App::default();
     let snapshot = tree::build_workspace_with_limits(&dir, false, 12, 8, 100, 5).unwrap();
@@ -7029,53 +6965,43 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
         let _ = app.update(Message::SettingsCursor(settings_row_index(row)));
         let _ = app.update(msg);
     };
+    let step = |app: &mut App, row, by| at(app, row, Message::SettingsStep(by));
+    let activate = |app: &mut App, row| at(app, row, Message::SettingsActivate);
 
     // Switches: Space toggles; → sets on, ← sets off, and a repeat is a no-op.
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsActivate);
+    activate(&mut app, SettingsRow::SoftSyntax);
     assert!(app.prefs.soft_syntax && saved_prefs(&app).soft_syntax);
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::SoftSyntax, 1);
     assert!(app.prefs.soft_syntax);
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsStep(-1));
+    step(&mut app, SettingsRow::SoftSyntax, -1);
     assert!(!app.prefs.soft_syntax && !saved_prefs(&app).soft_syntax);
 
-    at(&mut app, SettingsRow::Footer, Message::SettingsActivate);
+    activate(&mut app, SettingsRow::Footer);
     assert!(!app.show_footer && !saved_prefs(&app).show_footer);
-    at(&mut app, SettingsRow::HiddenFiles, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::HiddenFiles, 1);
     assert!(app.show_hidden && saved_prefs(&app).show_hidden);
-    at(
-        &mut app,
-        SettingsRow::MindmapAutocenter,
-        Message::SettingsStep(-1),
-    );
+    step(&mut app, SettingsRow::MindmapAutocenter, -1);
     assert!(!app.mindmap_autocenter && !saved_prefs(&app).mindmap_autocenter);
-    at(&mut app, SettingsRow::AutoFocus, Message::SettingsActivate);
+    activate(&mut app, SettingsRow::AutoFocus);
     assert!(app.prefs.auto_focus_on_nav && saved_prefs(&app).auto_focus_on_nav);
 
     // Font size: → zooms in like ⌘+, Space resets like ⌘0.
-    at(&mut app, SettingsRow::FontSize, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::FontSize, 1);
     assert!((app.font_scale - 1.1).abs() < 1e-6);
     assert!((saved_prefs(&app).font_scale - 1.1).abs() < 1e-6);
-    at(&mut app, SettingsRow::FontSize, Message::SettingsActivate);
+    activate(&mut app, SettingsRow::FontSize);
     assert_eq!(app.font_scale, 1.0);
     assert_eq!(saved_prefs(&app).font_scale, 1.0);
 
     // Line spacing: → / ← step the three settings and save; Space resets.
     use crate::theme::LineSpacing;
     assert_eq!(app.line_spacing, LineSpacing::Default);
-    at(&mut app, SettingsRow::LineSpacing, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::LineSpacing, 1);
     assert_eq!(app.line_spacing, LineSpacing::Relaxed);
     assert_eq!(saved_prefs(&app).line_spacing, LineSpacing::Relaxed);
     assert!((app.typography.line_height - 1.725).abs() < 1e-5);
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsStep(-1),
-    );
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsStep(-1),
-    );
+    step(&mut app, SettingsRow::LineSpacing, -1);
+    step(&mut app, SettingsRow::LineSpacing, -1);
     assert_eq!(app.line_spacing, LineSpacing::Compact);
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
     // Font zoom keeps the chosen line spacing.
@@ -7083,11 +7009,7 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
     let _ = app.update(Message::FontSizeReset);
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsActivate,
-    );
+    activate(&mut app, SettingsRow::LineSpacing);
     assert_eq!(app.line_spacing, LineSpacing::Default);
     assert_eq!(saved_prefs(&app).line_spacing, LineSpacing::Default);
     assert_eq!(app.typography.line_height, 1.5);
@@ -7096,28 +7018,16 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     // follows the font size, and ⌘⌥] / ⌘⌥[ step it too.
     use crate::theme::ReadingWidth;
     assert_eq!(app.reading_max_width(), 832.0);
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsStep(1),
-    );
+    step(&mut app, SettingsRow::ReadingWidth, 1);
     assert_eq!(app.prefs.reading_width, ReadingWidth::Wide);
     assert_eq!(saved_prefs(&app).reading_width, ReadingWidth::Wide);
     assert_eq!(app.reading_max_width(), 960.0);
     let _ = app.update(Message::FontSizeUp);
     assert!((app.reading_max_width() - 1056.0).abs() < 1e-3);
     let _ = app.update(Message::FontSizeReset);
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsStep(1),
-    );
+    step(&mut app, SettingsRow::ReadingWidth, 1);
     assert!(app.reading_max_width().is_infinite());
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsActivate,
-    );
+    activate(&mut app, SettingsRow::ReadingWidth);
     assert_eq!(saved_prefs(&app).reading_width, ReadingWidth::Default);
     let mods = Modifiers::COMMAND | Modifiers::ALT;
     let bracket = |c: &str, code| {
@@ -7147,11 +7057,11 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
         .iter()
         .position(|e| e.matches_current(&app.theme_id))
         .unwrap();
-    at(&mut app, SettingsRow::Theme, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::Theme, 1);
     assert!(app.theme_entries()[start + 1].matches_current(&app.theme_id));
     assert_eq!(saved_prefs(&app).theme, Some(app.theme_id.slug()));
     for _ in 0..start + 3 {
-        at(&mut app, SettingsRow::Theme, Message::SettingsStep(-1));
+        step(&mut app, SettingsRow::Theme, -1);
     }
     assert!(app.theme_entries()[0].matches_current(&app.theme_id));
 
@@ -7161,26 +7071,18 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     let _ = app.update(Message::SetGlass(Glass::Off));
     let _ = app.update(Message::SetGlassOpacity(0.8));
     if cfg!(target_os = "macos") {
-        at(
-            &mut app,
-            SettingsRow::GlassOpacity,
-            Message::SettingsStep(-1),
-        );
+        step(&mut app, SettingsRow::GlassOpacity, -1);
         assert_eq!(app.prefs.glass_opacity, 0.8);
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
+        step(&mut app, SettingsRow::Glass, 1);
         assert_eq!(saved_prefs(&app).glass, Glass::Sidebar);
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
+        step(&mut app, SettingsRow::Glass, 1);
+        step(&mut app, SettingsRow::Glass, 1);
         assert_eq!(app.prefs.glass, Glass::Window);
         // This launch was not transparent, so the page offers a restart.
         assert!(app.glass_needs_restart());
-        at(
-            &mut app,
-            SettingsRow::GlassOpacity,
-            Message::SettingsStep(-1),
-        );
+        step(&mut app, SettingsRow::GlassOpacity, -1);
         assert!((saved_prefs(&app).glass_opacity - 0.75).abs() < 1e-6);
-        at(&mut app, SettingsRow::Glass, Message::SettingsActivate);
+        activate(&mut app, SettingsRow::Glass);
         assert_eq!(app.prefs.glass, Glass::Off);
         assert!(!app.glass_needs_restart());
     }
@@ -7877,7 +7779,7 @@ fn full_mindmap_scan_budget_exhaustion_adds_no_not_indexed_node() {
     let dir = full_mindmap_test_dir("no-not-indexed");
     for i in 0..4 {
         std::fs::create_dir_all(dir.join(format!("d{i}"))).unwrap();
-        write_file(dir.join(format!("d{i}/a.md")), "# A\n");
+        write_file(&dir.join(format!("d{i}/a.md")), "# A\n");
     }
     let mut app = workspace_app(&dir);
     // Budget ran out below the root, but the root's own listing was complete.
@@ -7934,13 +7836,7 @@ fn full_mindmap_deferred_selection_beyond_first_page_stays_visible() {
 fn full_mindmap_show_more_skips_verification_hidden_first_item() {
     let dir = full_mindmap_test_dir("more-hidden");
     std::fs::create_dir_all(&dir).unwrap();
-    let mk = |name: &str, count| Node {
-        path: dir.join(name),
-        name: name.into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(count),
-    };
+    let mk = |name: &str, count| folder_node(&dir.join(name), Vec::new(), count);
     let folders = vec![
         mk("a", RecursiveFileCount::Exact(1)),
         mk("b", RecursiveFileCount::LowerBound(0)),
