@@ -26,15 +26,6 @@ const MAX_DEPTH: usize = 64;
 /// The path of every visible node, for its preview.
 type Paths = HashMap<BlockId, Vec<PathSeg>>;
 
-/// Returns (text, is_string) for a JSON scalar.
-fn json_scalar(v: &serde_json::Value) -> (String, bool) {
-    match v {
-        serde_json::Value::String(s) => (s.clone(), true),
-        serde_json::Value::Null => ("null".to_string(), false),
-        other => (other.to_string(), false),
-    }
-}
-
 pub(crate) fn from_json(v: &serde_json::Value) -> DataValue {
     match v {
         serde_json::Value::Array(a) => DataValue::Array(a.iter().map(from_json).collect()),
@@ -43,10 +34,9 @@ pub(crate) fn from_json(v: &serde_json::Value) -> DataValue {
                 .map(|(k, val)| (k.clone(), from_json(val)))
                 .collect(),
         ),
-        scalar => {
-            let (text, is_str) = json_scalar(scalar);
-            DataValue::Scalar(text, is_str)
-        }
+        serde_json::Value::String(s) => DataValue::Scalar(s.clone(), true),
+        // Numbers, booleans, and `null` print as they are written.
+        scalar => DataValue::Scalar(scalar.to_string(), false),
     }
 }
 

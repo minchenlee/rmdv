@@ -84,14 +84,12 @@ impl ZoomRequest {
     }
 }
 
+/// One node's move to its layout position, as world `(x, y)` points.
 #[derive(Debug, Clone, Copy)]
 struct Anim {
-    start_x: f32,
-    start_y: f32,
-    target_x: f32,
-    target_y: f32,
-    current_x: f32,
-    current_y: f32,
+    start: (f32, f32),
+    target: (f32, f32),
+    current: (f32, f32),
     start_at: Instant,
     done: bool,
 }
@@ -847,7 +845,7 @@ where
         let prev_current: HashMap<Id, (f32, f32)> = state
             .anim
             .iter()
-            .map(|(k, v)| (k.clone(), (v.current_x, v.current_y)))
+            .map(|(k, v)| (k.clone(), v.current))
             .collect();
         let present: HashSet<Id> = self.nodes.iter().filter_map(|n| n.id.clone()).collect();
         state.anim.retain(|k, _| present.contains(k));
@@ -857,32 +855,27 @@ where
             let target = (n.x, n.y);
             match state.anim.get_mut(&id) {
                 Some(a) => {
-                    if (a.target_x - target.0).abs() > 0.001
-                        || (a.target_y - target.1).abs() > 0.001
+                    if (a.target.0 - target.0).abs() > 0.001
+                        || (a.target.1 - target.1).abs() > 0.001
                     {
-                        a.start_x = a.current_x;
-                        a.start_y = a.current_y;
-                        a.target_x = target.0;
-                        a.target_y = target.1;
+                        a.start = a.current;
+                        a.target = target;
                         a.start_at = now;
                         a.done = false;
                     }
                 }
                 None => {
                     // New node — seed from parent's current pos if known, else target.
-                    let (sx, sy) = parents[i]
+                    let seed = parents[i]
                         .and_then(|pi| self.nodes[pi].id.as_ref())
                         .and_then(|pid| prev_current.get(pid).copied())
                         .unwrap_or(target);
                     state.anim.insert(
                         id,
                         Anim {
-                            start_x: sx,
-                            start_y: sy,
-                            target_x: target.0,
-                            target_y: target.1,
-                            current_x: sx,
-                            current_y: sy,
+                            start: seed,
+                            target,
+                            current: seed,
                             start_at: now,
                             done: false,
                         },
@@ -902,12 +895,13 @@ where
             }
             let (k, done) = anim_progress(now, a.start_at, ANIM_DURATION);
             if done {
-                a.current_x = a.target_x;
-                a.current_y = a.target_y;
+                a.current = a.target;
                 a.done = true;
             } else {
-                a.current_x = lerp(a.start_x, a.target_x, k);
-                a.current_y = lerp(a.start_y, a.target_y, k);
+                a.current = (
+                    lerp(a.start.0, a.target.0, k),
+                    lerp(a.start.1, a.target.1, k),
+                );
                 running = true;
             }
         }
@@ -1168,7 +1162,7 @@ where
     fn pos(&self, state: &MindmapState<Id>, idx: usize) -> (f32, f32) {
         let n = &self.nodes[idx];
         match n.id.as_ref().and_then(|id| state.anim.get(id)) {
-            Some(a) => (a.current_x, a.current_y),
+            Some(a) => a.current,
             None => (n.x, n.y),
         }
     }
@@ -2116,8 +2110,7 @@ mod tests {
     /// Ends every node animation at its target and drops the focus pan.
     fn finish_node_anims<Id>(state: &mut MindmapState<Id>) {
         for anim in state.anim.values_mut() {
-            anim.current_x = anim.target_x;
-            anim.current_y = anim.target_y;
+            anim.current = anim.target;
             anim.done = true;
         }
         state.pan_anim = None;
