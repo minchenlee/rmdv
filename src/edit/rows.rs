@@ -243,6 +243,16 @@ impl RowSpec {
         } else {
             vec![(text.len(), InlineStyle::default())]
         };
+        Self::from_runs(key, role, text, runs)
+    }
+
+    /// A top-level text row whose `runs` (lengths in bytes) cover `text`.
+    pub(crate) fn from_runs(
+        key: RowKey,
+        role: TextRole,
+        text: String,
+        runs: Vec<(usize, InlineStyle)>,
+    ) -> Self {
         Self {
             key,
             levels: Vec::new(),
@@ -267,17 +277,7 @@ impl RowSpec {
             text.push_str(&part);
             out.push((part.len(), style));
         }
-        Self {
-            key,
-            levels: Vec::new(),
-            lead: Lead::Block,
-            content: RowContent::Text {
-                role,
-                text,
-                runs: out,
-                breaks: Vec::new(),
-            },
-        }
+        Self::from_runs(key, role, text, out)
     }
 
     /// A top-level embedded row.

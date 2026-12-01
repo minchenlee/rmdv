@@ -124,35 +124,19 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
     }
 }
 
-/// Left edge of a row's content, relative to the reading column.
-pub fn indent(levels: &[Level]) -> f32 {
-    levels
-        .iter()
-        .map(|l| match l {
-            Level::Quote => QUOTE_INDENT,
-            Level::Item { .. } => ITEM_INDENT,
-        })
-        .sum()
-}
-
 /// Right inset of a row's content (quotes pad their right side).
 pub fn inset_right(levels: &[Level]) -> f32 {
-    levels.iter().filter(|l| **l == Level::Quote).count() as f32 * QUOTE_RIGHT
+    quote_depth(levels) as f32 * QUOTE_RIGHT
 }
 
 fn quote_depth(levels: &[Level]) -> usize {
     levels.iter().filter(|l| **l == Level::Quote).count()
 }
 
-/// Space between the bottom of `prev` and the top of `row`.
-pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32 {
-    let (base, heading) = gap_above_parts(prev, row, typ);
-    base + heading
-}
-
-/// Splits `gap_above` into `(outer_gap, heading_space_above)` so `View::layout_pass`
-/// can associate `heading_space_above` with `row.height` in `f32`, matching how
-/// Iced's `Container` + `Column` accumulate vertical positions.
+/// The space between the bottom of `prev` and the top of `row`, split into
+/// `(outer_gap, heading_space_above)` so `View::layout_pass` can associate
+/// `heading_space_above` with `row.height` in `f32`, matching how Iced's
+/// `Container` + `Column` accumulate vertical positions.
 pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
     // A code row's text sits inside its box: the box's padding is part
     // of the space above it and below it.
@@ -255,6 +239,23 @@ pub const TABLE_LINE_HEIGHT: f32 = 1.3;
 pub const TABLE_RULE: f32 = 1.0;
 
 impl Shaped {
+    /// A shaping of `buffer` with no decorations, links, gaps or cells.
+    fn plain(buffer: ct::Buffer, height: f32, line_height: f32, line_starts: Vec<usize>) -> Self {
+        Self {
+            buffer: Arc::new(buffer),
+            height,
+            line_height,
+            decos: Vec::new(),
+            links: Vec::new(),
+            line_starts,
+            pads: Vec::new(),
+            reused: 0,
+            line_sigs: Vec::new(),
+            cells: Vec::new(),
+            grid: None,
+        }
+    }
+
     /// The cell holding row byte `byte` (a table row), if any.
     pub fn cell_at(&self, byte: usize) -> Option<&CellShape> {
         let k = self
@@ -285,7 +286,7 @@ impl Shaped {
                 p.y < y
             })
             .unwrap_or(grid.rows.len().saturating_sub(1));
-        self.cells.iter().find(|c| c.row == row && c.col == col)
+        self.cell(row, col)
     }
 
     /// The cell in grid place (`row`, `col`).
@@ -385,14 +386,8 @@ impl Shaped {
         s
     }
 
-    /// The buffer cursor of row byte `byte`, outside a code gap. A break's
-    /// own byte is the end of the line it ends.
-    pub fn cursor(&self, byte: usize, aff: ct::Affinity) -> ct::Cursor {
-        self.cursor_side(byte, aff, false)
-    }
-
     /// The buffer cursor of row byte `byte`, on the `inside` edge of a
-    /// code gap there.
+    /// code gap there. A break's own byte is the end of the line it ends.
     pub fn cursor_side(&self, byte: usize, aff: ct::Affinity, inside: bool) -> ct::Cursor {
         let s = self.shown_of(byte, inside);
         let line = self
@@ -414,7 +409,7 @@ impl Shaped {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct SpanDeco {
     code: bool,
     underline: bool,
@@ -476,17 +471,8 @@ fn shape_table(
                     out.push((y - x, st.clone()));
                 }
             }
-            RowSpec {
-                key: row.key,
-                levels: Vec::new(),
-                lead: Lead::Block,
-                content: RowContent::Text {
-                    role: TextRole::Table { cols: 1 },
-                    text: text[a..b].to_string(),
-                    runs: out,
-                    breaks: Vec::new(),
-                },
-            }
+            let role = TextRole::Table { cols: 1 };
+            RowSpec::from_runs(row.key, role, text[a..b].to_string(), out)
         })
         .collect();
     // The previous shaping's cells by signature: a key shapes only the
@@ -573,20 +559,15 @@ fn shape_table(
         .first()
         .map_or(m.line_height, |c| c.shaped.line_height);
     Some(Shaped {
-        buffer: Arc::new(ct::Buffer::new_empty(m)),
-        height,
-        line_height,
         decos,
         links,
-        line_starts: vec![0],
-        pads: Vec::new(),
         reused,
-        line_sigs: Vec::new(),
         cells,
         grid: Some(TableGrid {
             cols: col_w,
             rows: row_h,
         }),
+        ..Shaped::plain(ct::Buffer::new_empty(m), height, line_height, vec![0])
     })
 }
 
@@ -614,10 +595,7 @@ fn mono_family(fs: &mut ct::FontSystem) -> ct::Family<'static> {
         let name = fs.db().face(id)?.families.first()?.0.clone();
         Some(&*Box::leak(name.into_boxed_str()))
     });
-    match name {
-        Some(n) => ct::Family::Name(n),
-        None => ct::Family::Monospace,
-    }
+    name.map_or(ct::Family::Monospace, ct::Family::Name)
 }
 
 /// The buffer line of code line `line` (`start` is its first byte in the
@@ -784,23 +762,11 @@ fn shape_code(
     buffer.set_size(fs, Some(width), None);
     buffer.lines = new;
     buffer.shape_until_scroll(fs, false);
-    let height = buffer
-        .layout_runs()
-        .map(|r| r.line_height)
-        .sum::<f32>()
-        .max(m.line_height);
+    let height = lines_height(&buffer, m);
     Some(Shaped {
-        buffer: Arc::new(buffer),
-        height,
-        line_height: m.line_height,
-        decos: Vec::new(),
-        links: Vec::new(),
-        line_starts,
-        pads: Vec::new(),
         reused: head + tail,
         line_sigs: sigs,
-        cells: Vec::new(),
-        grid: None,
+        ..Shaped::plain(buffer, height, m.line_height, line_starts)
     })
 }
 
@@ -823,7 +789,7 @@ pub fn shape(
     // A soft break is a one-byte space drawn as a line break, and a hard
     // break is a '\n' in the text (`doc::Rich::hard_breaks`): the shaped
     // text has '\n' at both and each starts a buffer line (see
-    // `Shaped::cursor`). Each inline code span has a gap glyph on both
+    // `Shaped::cursor_side`). Each inline code span has a gap glyph on both
     // sides, which has no row byte (see `Pad`).
     let is_break = |b: usize| match text.as_bytes().get(b) {
         Some(b'\n') => true,
@@ -890,11 +856,7 @@ pub fn shape(
         let part = &shown[range.clone()];
         let Some(i) = run else {
             spans.push((part, pad_attrs.clone().metadata(span_decos.len())));
-            span_decos.push(SpanDeco {
-                code: false,
-                underline: false,
-                strike: false,
-            });
+            span_decos.push(SpanDeco::default());
             continue;
         };
         let (len, st) = &runs[*i];
@@ -910,25 +872,19 @@ pub fn shape(
         buffer.set_rich_text(fs, spans, &base, ct::Shaping::Advanced, None);
     }
     buffer.shape_until_scroll(fs, false);
-    let height = buffer
-        .layout_runs()
-        .map(|r| r.line_height)
-        .sum::<f32>()
-        .max(m.line_height);
-    let decos = decorations(&buffer, &span_decos, m);
+    let height = lines_height(&buffer, m);
     Some(Shaped {
-        buffer: Arc::new(buffer),
-        height,
-        line_height: m.line_height,
-        decos,
+        decos: decorations(&buffer, &span_decos, m),
         links,
-        line_starts,
         pads,
-        reused: 0,
-        line_sigs: Vec::new(),
-        cells: Vec::new(),
-        grid: None,
+        ..Shaped::plain(buffer, height, m.line_height, line_starts)
     })
+}
+
+/// The height of a shaped buffer's lines; an empty one is one line tall.
+fn lines_height(buffer: &ct::Buffer, m: ct::Metrics) -> f32 {
+    let lines = buffer.layout_runs().map(|r| r.line_height);
+    lines.sum::<f32>().max(m.line_height)
 }
 
 /// The signature of a table cell's content: its text, its runs' styles
@@ -1076,10 +1032,9 @@ pub fn marker_col_width_for_label(label: &str, body_size: f32) -> f32 {
 
 /// Marker column width for `marker` at `body_size`.
 pub fn marker_col_width(marker: Marker, body_size: f32) -> f32 {
-    match marker_label(marker) {
-        Some(label) => marker_col_width_for_label(&label, body_size),
-        None => ITEM_MARKER_W,
-    }
+    marker_label(marker).map_or(ITEM_MARKER_W, |label| {
+        marker_col_width_for_label(&label, body_size)
+    })
 }
 
 /// Total indent contributed by one list item level (`marker_col_width + 6 px`).
