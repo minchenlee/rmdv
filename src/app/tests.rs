@@ -154,6 +154,13 @@ fn preview_parsed(
     let _ = app.update(Message::FullMindmapPreviewParsed { request, result });
 }
 
+/// Parses the open document for the pending preview request and delivers it.
+fn parse_pending_preview(app: &mut App, file: &Path, expectation: &str) {
+    let request = app.full().pending_preview.clone().expect(expectation);
+    let parsed = parse_full_mindmap_preview_blocking(file.to_path_buf(), app.source.clone());
+    preview_parsed(app, request, Ok(parsed));
+}
+
 fn refresh_file_loaded(
     app: &mut App,
     request: PendingRefreshFile,
@@ -658,13 +665,7 @@ fn dotdot_workspace_open_uses_canonical_full_preview_identity() {
         .join("..")
         .join(root.file_name().expect("workspace name"));
     let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(opened, &root);
-    let request = app
-        .full()
-        .pending_preview
-        .clone()
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    preview_parsed(&mut app, request, Ok(parsed));
+    parse_pending_preview(&mut app, &file, "canonical preview request");
     assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
     let _ = std::fs::remove_dir_all(root);
 }
@@ -702,13 +703,7 @@ fn symlink_workspace_open_uses_canonical_full_preview_identity() {
     symlink(&root, &alias).unwrap();
 
     let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(alias.clone(), &root);
-    let request = app
-        .full()
-        .pending_preview
-        .clone()
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    preview_parsed(&mut app, request, Ok(parsed));
+    parse_pending_preview(&mut app, &file, "canonical preview request");
     assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_dir_all(root);
@@ -910,13 +905,11 @@ fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
     assert_eq!(app.quick_slot_preview_restore, Some(0.75));
     assert_eq!(app.quick_slot_preview_restore_guard, Some(guarded.clone()));
 
-    let preview_request = app
-        .full()
-        .pending_preview
-        .clone()
-        .expect("source reparse should own a preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    preview_parsed(&mut app, preview_request, Ok(parsed));
+    parse_pending_preview(
+        &mut app,
+        &file,
+        "source reparse should own a preview request",
+    );
     assert_eq!(
         app.take_current_quick_slot_preview_restore(),
         Some(0.75),
@@ -957,9 +950,7 @@ fn clean_zen_activation_leaves_editor_and_restores_active_reader_slot() {
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -989,9 +980,7 @@ fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -1008,15 +997,7 @@ fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
             .occupied(0),
         Some(&slot)
     );
-    let stored = saved_prefs(&app);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
+    assert_eq!(persisted_slots(&app).occupied(0), Some(&slot));
 
     let _ = app.update(Message::QuickSlotRestorePending);
     let _ = app.exit_full_mindmap(false);
@@ -1044,9 +1025,7 @@ fn clean_zen_document_mindmap_activation_preserves_slot_context_in_bank_and_pref
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -1059,15 +1038,7 @@ fn clean_zen_document_mindmap_activation_preserves_slot_context_in_bank_and_pref
             .occupied(0),
         Some(&slot)
     );
-    let stored = saved_prefs(&app);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
+    assert_eq!(persisted_slots(&app).occupied(0), Some(&slot));
 
     quick_slot_file_loaded(&mut app, 0, slot.clone(), Ok((old_file, "# Old\n".into())));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
@@ -3375,13 +3346,11 @@ fn full_mindmap_without_project_adopts_current_file_parent_and_preview() {
         Some(dir.as_path())
     );
     complete_full_mindmap_workspace_load(&mut app);
-    let preview_request = app
-        .full()
-        .pending_preview
-        .clone()
-        .expect("current-file preview should own a parse request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    preview_parsed(&mut app, preview_request, Ok(parsed));
+    parse_pending_preview(
+        &mut app,
+        &file,
+        "current-file preview should own a parse request",
+    );
 
     assert_eq!(app.workspace.as_deref(), Some(dir.as_path()));
     assert!(!app.sidebar_open);
@@ -3557,10 +3526,8 @@ fn full_mindmap_enter_makes_selected_folder_the_new_root() {
     let project = parent.join("project");
     write_file(project.join("readme.md"), "# Project\n");
 
-    let mut app = workspace_app(&parent);
-    let mut full = full_workspace_state(&parent);
-    full.selected = Some(WorkspaceNodeId::Folder(project.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&parent);
+    app.full_mut().selected = Some(WorkspaceNodeId::Folder(project.clone()));
 
     let _ = app.update(Message::FullMindmapActivate);
     assert_eq!(
@@ -3955,10 +3922,8 @@ fn full_mindmap_file_enter_opens_document_mindmap_and_focuses_first_child() {
     let file = dir.join("guide.md");
     write_file(&file, "# Guide\n## Details\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
     assert_eq!(app.view_mode, ViewMode::Rendered);
 
     let _ = app.update(Message::FullMindmapActivate);
@@ -4042,10 +4007,8 @@ fn full_mindmap_dirty_file_enter_still_blocks_open() {
     let file = dir.join("guide.md");
     write_file(&file, "# Guide\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file));
     app.source = "unsaved current".into();
     app.saved_source = "saved current".into();
     app.dirty = true;
@@ -4569,10 +4532,8 @@ fn full_mindmap_hidden_workspace_refresh_is_background_additive_and_stale_safe()
     write_file(&visible, "# Visible\n");
     write_file(&hidden, "# Hidden\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(visible.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(visible.clone()));
 
     let _ = app.update(Message::ToggleHidden);
     let shown_request = app
@@ -4664,10 +4625,8 @@ fn full_mindmap_hidden_refresh_survives_selection_and_keeps_latest_valid_node() 
     write_file(&second, "# Second\n");
     write_file(&hidden, "# Hidden\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(first.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(first.clone()));
 
     let _ = app.update(Message::ToggleHidden);
     let request = app.full().pending_workspace_load.clone().unwrap();
@@ -4730,10 +4689,8 @@ fn full_mindmap_hidden_refresh_serializes_open_in_both_completion_orders() {
         write_file(&file, "# Open\n");
         write_file(&hidden, "# Hidden\n");
 
-        let mut app = workspace_app(&dir);
-        let mut full = full_workspace_state(&dir);
-        full.selected = Some(WorkspaceNodeId::File(file.clone()));
-        app.full_mindmap = Some(full);
+        let mut app = full_mindmap_app(&dir);
+        app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
         let _ = app.update(Message::ToggleHidden);
         let stale_refresh = app.full().pending_workspace_load.clone().unwrap();
 
@@ -4801,10 +4758,8 @@ fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
     write_file(&file, "# Open\n");
     write_file(dir.join(".hidden.md"), "# Hidden\n");
 
-    let mut dirty_app = workspace_app(&dir);
-    let mut dirty_full = full_workspace_state(&dir);
-    dirty_full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    dirty_app.full_mindmap = Some(dirty_full);
+    let mut dirty_app = full_mindmap_app(&dir);
+    dirty_app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
     dirty_app.dirty = true;
     let _ = dirty_app.update(Message::ToggleHidden);
     let refresh = dirty_app.full().pending_workspace_load.clone().unwrap();
@@ -4814,10 +4769,8 @@ fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
     assert!(dirty_full.pending_open.is_none());
     assert!(dirty_app.toast.is_some());
 
-    let mut exiting_app = workspace_app(&dir);
-    let mut exiting_full = full_workspace_state(&dir);
-    exiting_full.selected = Some(WorkspaceNodeId::File(file));
-    exiting_app.full_mindmap = Some(exiting_full);
+    let mut exiting_app = full_mindmap_app(&dir);
+    exiting_app.full_mut().selected = Some(WorkspaceNodeId::File(file));
     let _ = exiting_app.update(Message::ToggleHidden);
     let _ = exiting_app.update(Message::ExitFullMindmap);
     let exit_refresh = exiting_app.full().pending_workspace_load.clone().unwrap();
@@ -4904,11 +4857,9 @@ fn full_mindmap_cycles_its_own_panel_width() {
     let dir = full_mindmap_test_dir("panel-width");
     write_file(dir.join("readme.md"), "# Project\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.panel_open = false;
-    full.panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().panel_open = false;
+    app.full_mut().panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
     app.window_size = Some(iced::Size::new(1200.0, 800.0));
     app.mindmap_panel_width = 333.0;
 
@@ -5105,32 +5056,78 @@ fn full_mindmap_preview_keeps_blocks_beyond_legacy_caps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `count` paragraph blocks that each hold `text`.
+fn paragraphs(count: u64, text: &str) -> Vec<(BlockId, Block)> {
+    (0..count)
+        .map(|index| {
+            let paragraph = Block::Paragraph(vec![Inline::Text(text.into())]);
+            (BlockId(index), paragraph)
+        })
+        .collect()
+}
+
+/// An asset index in which each listed block needs the image at its URL.
+fn image_assets(
+    images: impl IntoIterator<Item = (BlockId, String)>,
+) -> Option<Arc<FullMindmapPreviewAssetIndex>> {
+    let by_block = images
+        .into_iter()
+        .map(|(id, url)| (id, vec![FullMindmapPreviewAsset::Image(url)]))
+        .collect();
+    Some(Arc::new(FullMindmapPreviewAssetIndex { by_block }))
+}
+
+/// A parsed, untruncated preview of `path` without a worker-built shape.
+fn document_preview(
+    path: &Path,
+    blocks: Vec<(BlockId, Block)>,
+    assets: Option<Arc<FullMindmapPreviewAssetIndex>>,
+) -> FullMindmapPreview {
+    FullMindmapPreview::Document {
+        path: path.to_path_buf(),
+        blocks,
+        truncated: false,
+        shape: None,
+        assets,
+    }
+}
+
+/// An app whose Full Mindmap has `file` selected and already previewed as
+/// request 1; the preview window is not built yet.
+fn previewing_app(
+    file: &Path,
+    blocks: Vec<(BlockId, Block)>,
+    assets: Option<Arc<FullMindmapPreviewAssetIndex>>,
+) -> App {
+    let mut full = App::new_full_mindmap_state();
+    full.selected = Some(WorkspaceNodeId::File(file.to_path_buf()));
+    full.preview_identity = Some(PendingFullMindmapPreview {
+        id: 1,
+        path: file.to_path_buf(),
+    });
+    full.preview = document_preview(file, blocks, assets);
+    let mut app = App::default();
+    app.full_mindmap = Some(full);
+    app
+}
+
+fn preview_identity(app: &App) -> FullMindmapPreviewIdentity {
+    FullMindmapPreviewIdentity {
+        namespace: app.full().preview_namespace,
+        request: app.full().preview_identity.clone().unwrap(),
+    }
+}
+
 #[test]
 fn full_mindmap_preview_virtual_window_is_owned_and_ranges_large_documents() {
     let file = PathBuf::from("preview.md");
-    let blocks = (0..320)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("x".repeat(80))]),
-            )
-        })
-        .collect::<Vec<_>>();
+    let blocks = paragraphs(320, &"x".repeat(80));
     let mut app = App::default();
     app.virt_window.range = (7, 9);
     app.virt_window.active = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    {
-        let full = app.full_mut();
-        full.selected = Some(WorkspaceNodeId::File(file.clone()));
-        full.preview = FullMindmapPreview::Document {
-            path: file,
-            blocks: blocks.clone(),
-            truncated: false,
-            shape: None,
-            assets: None,
-        };
-    }
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
+    app.full_mut().preview = document_preview(&file, blocks.clone(), None);
     app.rebuild_full_mindmap_preview_here();
 
     let full = app.full();
@@ -5144,30 +5141,7 @@ fn full_mindmap_preview_virtual_window_is_owned_and_ranges_large_documents() {
 
 #[test]
 fn full_mindmap_preview_geometry_refresh_discards_sparse_height_adjustments() {
-    let file = PathBuf::from("geometry.md");
-    let blocks = (0..320)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("x".into())]),
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut app = App::default();
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    app.full_mindmap = Some(full);
+    let mut app = previewing_app(Path::new("geometry.md"), paragraphs(320, "x"), None);
     app.rebuild_full_mindmap_preview_here();
     let dpos = 10;
     let base = app.full().preview_window.prefix_at(dpos + 1);
@@ -5185,40 +5159,13 @@ fn full_mindmap_preview_geometry_refresh_discards_sparse_height_adjustments() {
 
 #[test]
 fn full_mindmap_preview_asset_prime_is_visible_range_bounded() {
-    let file = PathBuf::from("asset-heavy.md");
-    let blocks = (0..320u64)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("visible".into())]),
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut by_block = HashMap::new();
-    for (id, _) in &blocks {
-        by_block.insert(
-            *id,
-            vec![FullMindmapPreviewAsset::Image(format!(
-                "https://example.test/{}.png",
-                id.0
-            ))],
-        );
-    }
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
-    };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let blocks = paragraphs(320, "visible");
+    let assets = image_assets(
+        blocks
+            .iter()
+            .map(|(id, _)| (*id, format!("https://example.test/{}.png", id.0))),
+    );
+    let mut app = previewing_app(Path::new("asset-heavy.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
     let _ = app.prime_full_mindmap_preview_assets();
     let full = app.full();
@@ -5228,7 +5175,6 @@ fn full_mindmap_preview_asset_prime_is_visible_range_bounded() {
 
 #[test]
 fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
-    let file = PathBuf::from("asset-failure.md");
     let url = "https://example.test/permanent.png".to_string();
     let blocks = vec![(
         BlockId(0),
@@ -5238,32 +5184,11 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
             link: None,
         },
     )];
-    let mut by_block = HashMap::new();
-    by_block.insert(
-        BlockId(0),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
-    };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let assets = image_assets([(BlockId(0), url.clone())]);
+    let mut app = previewing_app(Path::new("asset-failure.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
     let _ = app.prime_full_mindmap_preview_assets();
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full().preview_namespace,
-        request: app.full().preview_identity.clone().unwrap(),
-    };
+    let identity = preview_identity(&app);
     assert!(app.full().preview_loading_images.contains_key(&url));
     let range = app.full().preview_window.range;
     let wave = app.full().preview_asset_wave_id;
@@ -5311,57 +5236,22 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
 
 #[test]
 fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
-    let file = PathBuf::from("asset-wave-reentry.md");
     let url = "https://example.test/retry-on-range.png".to_string();
-    let blocks = vec![
-        (
-            BlockId(0),
-            Block::Image {
-                url: url.clone(),
-                alt: "range A".into(),
-                link: None,
-            },
-        ),
-        (
-            BlockId(1),
-            Block::Image {
-                url: url.clone(),
-                alt: "range B".into(),
-                link: None,
-            },
-        ),
-    ];
-    let mut by_block = HashMap::new();
-    by_block.insert(
-        BlockId(0),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    by_block.insert(
-        BlockId(1),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
+    let image = |alt: &str| Block::Image {
+        url: url.clone(),
+        alt: alt.into(),
+        link: None,
     };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let blocks = vec![
+        (BlockId(0), image("range A")),
+        (BlockId(1), image("range B")),
+    ];
+    let assets = image_assets([(BlockId(0), url.clone()), (BlockId(1), url.clone())]);
+    let mut app = previewing_app(Path::new("asset-wave-reentry.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
     app.full_mut().preview_window.range = (0, 1);
     let _ = app.prime_full_mindmap_preview_assets();
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full().preview_namespace,
-        request: app.full().preview_identity.clone().unwrap(),
-    };
+    let identity = preview_identity(&app);
     let wave_a = app.full().preview_asset_wave_id;
     assert_eq!(
         app.full().preview_loading_images.get(&url).unwrap().range,
@@ -5432,29 +5322,11 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
 
 #[test]
 fn full_mindmap_preview_duplicate_diagram_completion_cannot_overwrite_ready() {
-    let file = PathBuf::from("diagram-wave.md");
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks: Vec::new(),
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    full.preview_window.range = (0, 1);
-    let mut app = App::default();
+    let mut app = previewing_app(Path::new("diagram-wave.md"), Vec::new(), None);
+    app.full_mut().preview_window.range = (0, 1);
     let theme_id = app.diagram_theme_id;
     let key = (77, theme_id);
-    app.full_mindmap = Some(full);
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full().preview_namespace,
-        request: app.full().preview_identity.clone().unwrap(),
-    };
+    let identity = preview_identity(&app);
     let range = (0, 1);
     let wave = app.full().preview_asset_wave_id;
     let owner = FullMindmapPreviewAssetIdentity {
@@ -5745,31 +5617,8 @@ fn full_mindmap_preview_loaded_defers_parse_for_short_source() {
 
 #[test]
 fn full_mindmap_preview_measurement_coalesces_and_releases_empty_result() {
-    let root = PathBuf::from("/preview-measurement-coalesced");
-    let file = root.join("preview.md");
-    let blocks = (0..320u64)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("x".into())]),
-            )
-        })
-        .collect();
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview = FullMindmapPreview::Document {
-        path: file.clone(),
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let file = PathBuf::from("/preview-measurement-coalesced/preview.md");
+    let mut app = previewing_app(&file, paragraphs(320, "x"), None);
     app.rebuild_full_mindmap_preview_here();
     assert!(app.full().preview_window.active);
 
@@ -5802,14 +5651,7 @@ fn full_mindmap_preview_measurement_coalesces_and_releases_empty_result() {
     let generation = full.preview_generation;
     let namespace = full.preview_namespace;
     let identity = full.preview_identity.as_ref().unwrap().id;
-    let file = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| match &full.preview {
-            FullMindmapPreview::Document { path, .. } => Some(path.clone()),
-            _ => None,
-        })
-        .unwrap();
+    let file = previewed_document(&app).unwrap().to_path_buf();
     let range = app.full().preview_window.range;
     assert_eq!(app.full().preview_measurement_range, Some(range));
     let _ = app.update(Message::FullMindmapPreviewBlockHeightsMeasured {
@@ -5876,10 +5718,8 @@ fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
     let file = dir.join("open.md");
     write_file(&file, "# Open\n");
 
-    let mut app = workspace_app(&dir);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
     select_file(&mut app, &file);
     let stale_settle = app.full().pending_preview_settle.clone().unwrap();
 
@@ -5947,13 +5787,7 @@ fn full_mindmap_entry_previews_the_already_open_workspace_file() {
 
     let _ = app.enter_full_mindmap();
     complete_full_mindmap_folder_loads(&mut app);
-    let preview_request = app
-        .full()
-        .pending_preview
-        .clone()
-        .expect("entry preview should own a parse request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    preview_parsed(&mut app, preview_request, Ok(parsed));
+    parse_pending_preview(&mut app, &file, "entry preview should own a parse request");
 
     let full = app.full();
     assert_eq!(full.selected, Some(WorkspaceNodeId::File(file.clone())));
@@ -7533,44 +7367,8 @@ fn reader_select_all_keys_leave_inputs_and_the_editor_alone() {
 /// text in between too. Red until the document-level selection exists.
 #[test]
 fn dragging_across_paragraphs_copies_the_text_in_between() {
-    use iced::advanced::clipboard::{Clipboard, Kind};
-    use iced::advanced::renderer::Headless;
-    use iced::keyboard;
-    use iced::{mouse, Event, Font, Pixels, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    #[derive(Default)]
-    struct Rec(Option<String>);
-    impl Clipboard for Rec {
-        fn read(&self, _kind: Kind) -> Option<String> {
-            self.0.clone()
-        }
-        fn write(&mut self, _kind: Kind, contents: String) {
-            self.0 = Some(contents);
-        }
-    }
-
-    let source = "alpha one two\n\nbravo three four\n\ncharlie five six\n".to_string();
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/xblock.md"),
-        source,
-    ))));
-
-    let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-        Font::DEFAULT,
-        Pixels(16.0),
-        Some("tiny-skia"),
-    ))
-    .expect("headless tiny-skia renderer");
-    let mut clipboard = Rec::default();
-    let mut messages: Vec<Message> = Vec::new();
-    let mut ui = UserInterface::build(
-        app.view(),
-        Size::new(1280.0, 800.0),
-        Cache::default(),
-        &mut renderer,
-    );
+    let app = reader_app("alpha one two\n\nbravo three four\n\ncharlie five six\n");
+    let mut r = ReaderUi::new(&app);
 
     // The reading column is centred (max `READING_MAX_PX`) under a 56 px top
     // padding; paragraphs are 24 px lines with an 8 px gap. Start inside the
@@ -7579,62 +7377,11 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
     // "alpha", so the copy starts before it (285 lands after it). A wider
     // column moves the text left by half the difference.
     let shift = (crate::theme::READING_MAX_PX - 720.0) / 2.0;
-    let start = Point::new(281.0 - shift, 66.0);
-    let end = Point::new(330.0 - shift, 66.0 + 2.0 * 32.0);
-    let mut send = |at: Point, events: Vec<Event>| {
-        let _ = ui.update(
-            &events,
-            mouse::Cursor::Available(at),
-            &mut renderer,
-            &mut clipboard,
-            &mut messages,
-        );
-    };
-    send(
-        start,
-        vec![Event::Mouse(mouse::Event::CursorMoved { position: start })],
-    );
-    send(
-        start,
-        vec![Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))],
-    );
-    for step in 1..=8 {
-        let t = step as f32 / 8.0;
-        let at = Point::new(
-            start.x + (end.x - start.x) * t,
-            start.y + (end.y - start.y) * t,
-        );
-        send(
-            at,
-            vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
-        );
-    }
-    send(
-        end,
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Left,
-        ))],
-    );
-    let c = Key::Character("c".into());
-    send(
-        end,
-        vec![
-            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: c.clone(),
-                modified_key: c,
-                physical_key: Physical::Code(Code::KeyC),
-                location: keyboard::Location::Standard,
-                modifiers: Modifiers::COMMAND,
-                text: None,
-                repeat: false,
-            }),
-        ],
-    );
+    let start = iced::Point::new(281.0 - shift, 66.0);
+    let end = iced::Point::new(330.0 - shift, 66.0 + 2.0 * 32.0);
+    r.drag(start, end);
 
-    let copied = clipboard.0.unwrap_or_default();
+    let copied = r.copy_at(end, "c");
     assert!(
         copied.contains("bravo three four"),
         "the middle paragraph must be copied, got {copied:?}"
@@ -7733,32 +7480,22 @@ impl<'a> ReaderUi<'a> {
         self.mouse(to, Event::ButtonReleased(Button::Left));
     }
 
-    /// Presses ⌘ and a key whose character is `key` on the physical C key,
-    /// then returns the clipboard.
-    fn cmd_c_as(&mut self, key: &str) -> String {
-        use iced::keyboard;
-        let k = Key::Character(key.into());
-        let at = iced::Point::ORIGIN;
+    /// With the pointer at `at`, presses ⌘ and a key whose character is `key`
+    /// on the physical C key, then returns the clipboard.
+    fn copy_at(&mut self, at: iced::Point, key: &str) -> String {
+        let command = iced::keyboard::Event::ModifiersChanged(Modifiers::COMMAND);
         self.send(
             at,
             vec![
-                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: k.clone(),
-                    modified_key: k,
-                    physical_key: Physical::Code(Code::KeyC),
-                    location: keyboard::Location::Standard,
-                    modifiers: Modifiers::COMMAND,
-                    text: None,
-                    repeat: false,
-                }),
+                iced::Event::Keyboard(command),
+                command_key_press(key, Code::KeyC),
             ],
         );
         self.clipboard.0.clone().unwrap_or_default()
     }
 
     fn cmd_c(&mut self) -> String {
-        self.cmd_c_as("c")
+        self.copy_at(iced::Point::ORIGIN, "c")
     }
 
     /// Layout bounds of every selectable reader text widget, top to bottom.
@@ -7806,6 +7543,20 @@ impl<'a> ReaderUi<'a> {
             iced::Color::WHITE,
         )
     }
+}
+
+/// A ⌘ chord: the key whose character is `character`, on the physical `code`.
+fn command_key_press(character: &str, code: Code) -> iced::Event {
+    let key = Key::Character(character.into());
+    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: iced::keyboard::Location::Standard,
+        modifiers: Modifiers::COMMAND,
+        text: None,
+        repeat: false,
+    })
 }
 
 /// A point inside `r`, `fx` of the way across its first line.
@@ -7922,7 +7673,10 @@ fn cross_block_copy_works_under_a_zhuyin_input_source() {
     let rows = r.text_bounds();
     let end = iced::Point::new(rows[1].x + rows[1].width - 1.0, rows[1].y + 8.0);
     r.drag(on_first_line(rows[0], 0.0), end);
-    assert_eq!(r.cmd_c_as("ㄏ"), "alpha one two\n\nbravo three four");
+    assert_eq!(
+        r.copy_at(iced::Point::ORIGIN, "ㄏ"),
+        "alpha one two\n\nbravo three four"
+    );
 }
 
 #[test]
@@ -7978,24 +7732,14 @@ fn cross_block_copy_leaves_out_a_folded_section() {
 
 #[test]
 fn cmd_a_drops_the_cross_block_range_for_the_whole_document_select() {
-    use iced::keyboard;
     let app = reader_app("alpha one two\n\nbravo three four\n");
     let mut r = ReaderUi::new(&app);
     let rows = r.text_bounds();
     let end = iced::Point::new(rows[1].x + rows[1].width - 1.0, rows[1].y + 8.0);
     r.drag(on_first_line(rows[0], 0.0), end);
-    let a = Key::Character("a".into());
     r.send(
         iced::Point::ORIGIN,
-        vec![iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: a.clone(),
-            modified_key: a,
-            physical_key: Physical::Code(Code::KeyA),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::COMMAND,
-            text: None,
-            repeat: false,
-        })],
+        vec![command_key_press("a", Code::KeyA)],
     );
     // The app's subscription handles ⌘A and ⌘C for the whole document; the
     // reader widgets no longer hold a selection to copy.
