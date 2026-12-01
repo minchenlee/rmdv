@@ -91,7 +91,7 @@ impl MenuEntry {
 }
 
 /// The open context menu.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct ContextMenu {
     /// The right press that opened it, in window coordinates.
     pub(super) at: iced::Point,
@@ -133,13 +133,6 @@ impl ContextMenu {
         };
         self.entries[..idx].iter().map(MenuEntry::height).sum()
     }
-
-    /// The enabled item `delta` steps from the highlighted one, wrapping
-    /// around; separators and disabled items are skipped. With nothing
-    /// highlighted, Down goes to the first item and Up to the last.
-    fn step(&self, delta: isize) -> Option<usize> {
-        step_entries(&self.entries, self.highlighted, delta)
-    }
 }
 
 pub(super) fn menu_box_size(entries: &[MenuEntry]) -> iced::Size {
@@ -147,6 +140,9 @@ pub(super) fn menu_box_size(entries: &[MenuEntry]) -> iced::Size {
     iced::Size::new(MENU_WIDTH, rows + 2.0 * MENU_PAD)
 }
 
+/// The enabled item `delta` steps from the highlighted one, wrapping
+/// around; separators and disabled items are skipped. With nothing
+/// highlighted, Down goes to the first item and Up to the last.
 fn step_entries(entries: &[MenuEntry], highlighted: Option<usize>, delta: isize) -> Option<usize> {
     let enabled: Vec<usize> = entries
         .iter()
@@ -184,6 +180,23 @@ pub(super) fn menu_item(label: &str, message: Option<Message>) -> MenuEntry {
         Some(message) => MenuEntry::item(label, message),
         None => MenuEntry::disabled(label),
     }
+}
+
+/// Copy `path` as text; greyed out without a path, or for one that is not
+/// UTF-8.
+pub(super) fn copy_path_item(label: &str, path: Option<&Path>) -> MenuEntry {
+    let text = path.and_then(Path::to_str);
+    menu_item(label, text.map(|text| Message::CopyPath(text.to_owned())))
+}
+
+/// A file or folder row's items: Open (`open`, what a click does; greyed
+/// out when `None`), Reveal in Finder, Copy Path.
+pub(super) fn file_row_entries(open: Option<Message>, path: &Path) -> Vec<MenuEntry> {
+    vec![
+        menu_item("Open", open),
+        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf())),
+        copy_path_item("Copy Path", Some(path)),
+    ]
 }
 
 /// Where a menu of `menu` size opened by a press at `at` goes in a window
@@ -250,12 +263,8 @@ impl App {
         self.context_menu = Some(ContextMenu {
             at,
             entries,
-            highlighted: None,
-            pointer: ListPointer::default(),
-            submenu_open: None,
-            submenu_highlighted: None,
-            submenu_pointer: ListPointer::default(),
             tree_target,
+            ..Default::default()
         });
     }
 
@@ -350,7 +359,8 @@ impl App {
                             menu.submenu_pointer.settle();
                         }
                     } else {
-                        menu.highlighted = menu.step(*delta).or(menu.highlighted);
+                        menu.highlighted = step_entries(&menu.entries, menu.highlighted, *delta)
+                            .or(menu.highlighted);
                         menu.submenu_open = None;
                         menu.submenu_highlighted = None;
                         menu.pointer.settle();

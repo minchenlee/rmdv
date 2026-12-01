@@ -45,25 +45,16 @@ impl App {
     }
 
     fn document_node_entries(&self, id: BlockId) -> Vec<MenuEntry> {
-        let show = vec![MenuEntry::item(
+        let mut first = vec![MenuEntry::item(
             "Show in Reader",
             Message::MindmapActivateNode(id),
         )];
         // The root is the document, not a heading.
-        let copy = if id == DOC_ROOT {
-            Vec::new()
-        } else {
-            vec![
-                menu_item(
-                    "Copy Heading Text",
-                    self.heading_text(id).map(Message::CopyCode),
-                ),
-                menu_item(
-                    "Copy Link to Heading",
-                    self.heading_link(id).map(Message::CopyCode),
-                ),
-            ]
-        };
+        if id != DOC_ROOT {
+            let copy = |label, text: Option<String>| menu_item(label, text.map(Message::CopyCode));
+            first.push(copy("Copy Heading Text", self.heading_text(id)));
+            first.push(copy("Copy Link to Heading", self.heading_link(id)));
+        }
         let (collapse, expand) = match crate::mindmap::subtree_below(&self.ast, id) {
             Some((all, branches)) => {
                 let folded = |id: &BlockId| self.mindmap_collapsed.contains(id);
@@ -81,8 +72,6 @@ impl App {
             menu_item("Collapse All Below", collapse),
             menu_item("Expand All Below", expand),
         ];
-        let mut first = show;
-        first.extend(copy);
         menu_sections(vec![first, fold])
     }
 
@@ -173,14 +162,7 @@ fn workspace_node_entries(id: WorkspaceNodeId) -> Vec<MenuEntry> {
         WorkspaceNodeId::Root(_) => None,
         _ => Some(Message::FullMindmapActivateNode(id.clone())),
     };
-    let first = vec![
-        menu_item("Open", open),
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.clone())),
-        menu_item(
-            "Copy Path",
-            path.to_str().map(|text| Message::CopyPath(text.to_owned())),
-        ),
-    ];
+    let first = file_row_entries(open, &path);
     let slot = match id {
         WorkspaceNodeId::File(_) => vec![MenuEntry::item(
             "Add to Quick Slot",
