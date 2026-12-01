@@ -8,7 +8,7 @@
 //! deltas up, and one short timer applies the whole steps it holds, at most
 //! [`MAX_STEPS_PER_FLUSH`] at a time.
 
-use super::{App, Message};
+use super::{send_after, App, Message};
 use iced::Task;
 use std::time::{Duration, Instant};
 
@@ -134,9 +134,7 @@ impl App {
             return Task::none();
         }
         if self.reader_zoom.add(steps, Instant::now()) {
-            Task::perform(async { tokio::time::sleep(FLUSH_DELAY).await }, |_| {
-                Message::ReaderZoomFlush
-            })
+            send_after(FLUSH_DELAY, (), |()| Message::ReaderZoomFlush)
         } else {
             Task::none()
         }
@@ -159,10 +157,7 @@ impl App {
             return Task::none();
         }
         self.reader_zoom_save = self.reader_zoom_save.wrapping_add(1);
-        let seq = self.reader_zoom_save;
-        let save = Task::perform(async { tokio::time::sleep(GESTURE_GAP).await }, move |_| {
-            Message::ReaderZoomSave(seq)
-        });
+        let save = send_after(GESTURE_GAP, self.reader_zoom_save, Message::ReaderZoomSave);
         Task::batch([self.font_size_changed(format!("Font {:.0} px", size)), save])
     }
 

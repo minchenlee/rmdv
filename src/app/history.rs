@@ -90,10 +90,7 @@ impl App {
         // a file too short to scroll, the old viewport repeats exactly and
         // no report would come, so start from the top: that change always
         // reports, and then the restore applies.
-        iced::widget::operation::scroll_to(
-            Self::scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-        )
+        scroll_to_y(Self::scroll_id(), 0.0)
     }
 
     /// A stop in the open file (a `#fragment` jump): no reload, only the
@@ -107,10 +104,8 @@ impl App {
             return Task::none();
         }
         self.history.arriving = Some(entry.position);
-        let max = self.body_viewport.as_ref().map_or(0.0, |viewport| {
-            (viewport.content_bounds().height - viewport.bounds().height).max(0.0)
-        });
-        if max > 0.0 {
+        let scrollable = |viewport| scroll_range(viewport) > 0.0;
+        if self.body_viewport.as_ref().is_some_and(scrollable) {
             self.quick_slot_body_restore = None;
             return self.quick_slot_restore_position(entry.position);
         }
@@ -194,12 +189,7 @@ impl App {
                 break Some(top.clone());
             }
             let missing = from.pop().map(|e| e.path).unwrap_or_default();
-            skipped.push(
-                missing
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| missing.display().to_string()),
-            );
+            skipped.push(display_name(&missing));
         };
         let mut tasks = Vec::new();
         if !skipped.is_empty() {

@@ -127,17 +127,16 @@ impl App {
                 Response::ok(id)
             }
             Cmd::OpenFolder { dir } => {
-                follow_up = Task::done(Message::OpenWorkspace(std::path::PathBuf::from(dir)));
+                follow_up = Task::done(Message::OpenWorkspace(PathBuf::from(dir)));
                 Response::ok(id)
             }
+            Cmd::Reveal { .. } | Cmd::Open { .. } if self.dirty => {
+                Response::err(id, self.unsaved_edits_open_message())
+            }
             Cmd::Reveal { file, focus } => {
-                if self.dirty {
-                    Response::err(id, self.unsaved_edits_open_message())
-                } else {
-                    follow_up = self.begin_ipc_file_open(std::path::PathBuf::from(file), None);
-                    nav_focus = Some(focus);
-                    Response::ok(id)
-                }
+                follow_up = self.begin_ipc_file_open(PathBuf::from(file), None);
+                nav_focus = Some(focus);
+                Response::ok(id)
             }
             Cmd::Open {
                 file,
@@ -145,21 +144,14 @@ impl App {
                 section,
                 focus,
             } => {
-                if self.dirty {
-                    Response::err(id, self.unsaved_edits_open_message())
-                } else {
-                    let path = std::path::PathBuf::from(file);
-                    follow_up = self.begin_ipc_file_open(
-                        path,
-                        Some(PendingNav {
-                            line,
-                            section,
-                            ..Default::default()
-                        }),
-                    );
-                    nav_focus = Some(focus);
-                    Response::ok(id)
-                }
+                let nav = PendingNav {
+                    line,
+                    section,
+                    ..Default::default()
+                };
+                follow_up = self.begin_ipc_file_open(PathBuf::from(file), Some(nav));
+                nav_focus = Some(focus);
+                Response::ok(id)
             }
             Cmd::Goto {
                 line,
@@ -172,10 +164,8 @@ impl App {
             Cmd::Screenshot { path } => {
                 // Capture is async: stash the path + sender, fire the
                 // window screenshot, and reply once the PNG is written.
-                self.pending_screenshot = Some((
-                    std::path::PathBuf::from(path),
-                    Some(std::sync::Arc::clone(&tx)),
-                ));
+                self.pending_screenshot =
+                    Some((PathBuf::from(path), Some(std::sync::Arc::clone(&tx))));
                 follow_up = iced::window::latest()
                     .and_then(iced::window::screenshot)
                     .map(Message::ScreenshotCaptured);
@@ -202,7 +192,7 @@ impl App {
                 self.pending_update = Some(crate::update::ReadyUpdate {
                     version,
                     notes_url: None,
-                    artifact: std::path::PathBuf::new(),
+                    artifact: PathBuf::new(),
                     sha256: String::new(),
                 });
                 Response::ok(id)
@@ -213,9 +203,8 @@ impl App {
         }
         let should_focus = match nav_focus {
             Some(FocusBehavior::Force) => true,
-            Some(FocusBehavior::Suppress) => false,
             Some(FocusBehavior::Default) => self.prefs.auto_focus_on_nav,
-            None => false,
+            Some(FocusBehavior::Suppress) | None => false,
         };
         if should_focus {
             let raise = iced::window::latest().and_then(|wid| iced::window::gain_focus(wid));
@@ -280,7 +269,7 @@ pub(super) fn apply_goto(
         // The WYSIWYG surface scrolls by its own row geometry.
         let _ = app.rich_reveal_entry(idx, true);
         app.nav_anchor = Some(idx);
-        return crate::ipc::Response::ok(id);
+        return Response::ok(id);
     }
     app.rebuild_virt_around_block(idx);
     let Some(dpos) = app.virt_window.display_pos(idx) else {
@@ -307,7 +296,7 @@ pub(super) fn apply_goto(
     app.queued_snap = Some(rel);
     app.queued_goto = app.ast.get(idx).map(|(bid, _)| *bid);
     app.nav_anchor = Some(idx);
-    crate::ipc::Response::ok(id)
+    Response::ok(id)
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {

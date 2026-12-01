@@ -1,6 +1,19 @@
 //! Scroll, height-measurement, and window-mode tasks issued from update.
 
 use super::*;
+use iced::advanced::widget::operation::{Outcome, Scrollable};
+use iced::advanced::widget::Operation;
+
+/// How far `viewport` can scroll down.
+pub(super) fn scroll_range(viewport: &iced::widget::scrollable::Viewport) -> f32 {
+    (viewport.content_bounds().height - viewport.bounds().height).max(0.0)
+}
+
+/// Scroll `id` to the vertical offset `y`.
+pub(super) fn scroll_to_y(id: iced::widget::Id, y: f32) -> Task<Message> {
+    let offset = iced::widget::scrollable::AbsoluteOffset { x: 0.0, y };
+    iced::widget::operation::scroll_to(id, offset)
+}
 
 pub(super) fn edge_scroll(
     id: iced::widget::Id,
@@ -35,85 +48,36 @@ pub(super) fn edge_scroll(
     } else {
         return Task::none();
     };
-    iced::widget::operation::scroll_to(
-        id,
-        iced::widget::scrollable::AbsoluteOffset {
-            x: 0.0,
-            y: new_y.max(0.0),
-        },
-    )
+    scroll_to_y(id, new_y.max(0.0))
 }
 
-pub(super) fn scroll_block_to_top(id: crate::ast::BlockId) -> Task<Message> {
-    struct ScrollBlockToTop {
-        body_id: iced::widget::Id,
+/// Where to scroll for a target container, from its top and height in
+/// content coordinates and the viewport's top and height. `None` leaves the
+/// scroll where it is.
+type Place = fn(f32, f32, f32, f32) -> Option<f32>;
+
+/// Measure the container `target_id` inside the scrollable `scroll_id` by
+/// their real laid-out bounds (not height estimates), and report where
+/// `place` puts the scroll as `message`.
+fn scroll_to_anchor(
+    scroll_id: iced::widget::Id,
+    target_id: iced::widget::Id,
+    message: fn(f32) -> Message,
+    place: Place,
+) -> Task<Message> {
+    struct ScrollToAnchor {
+        scroll_id: iced::widget::Id,
         target_id: iced::widget::Id,
+        message: fn(f32) -> Message,
+        place: Place,
         content_top: Option<f32>,
-        target_top: Option<f32>,
-    }
-
-    impl iced::advanced::widget::Operation<Message> for ScrollBlockToTop {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
-            operate(self);
-        }
-
-        fn scrollable(
-            &mut self,
-            id: Option<&iced::widget::Id>,
-            _bounds: iced::Rectangle,
-            content_bounds: iced::Rectangle,
-            _translation: iced::Vector,
-            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
-        ) {
-            if id == Some(&self.body_id) {
-                self.content_top = Some(content_bounds.y);
-            }
-        }
-
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if id == Some(&self.target_id) {
-                if let Some(content_top) = self.content_top {
-                    self.target_top = Some((bounds.y - content_top).max(0.0));
-                }
-            }
-        }
-
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            self.target_top
-                .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::RestoreBodyScroll(y))
-                })
-        }
-    }
-
-    iced::advanced::widget::operate(ScrollBlockToTop {
-        body_id: App::scroll_id(),
-        target_id: crate::render::block_anchor_id(id),
-        content_top: None,
-        target_top: None,
-    })
-}
-
-/// Scroll the body so the given block lands slightly above center, using real
-/// laid-out widget bounds (not height estimates). Used by find/highlight nav so
-/// the matched word is always actually visible.
-pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
-    struct ScrollBlockToCenter {
-        body_id: iced::widget::Id,
-        target_id: iced::widget::Id,
-        content_top: Option<f32>,
+        view_top: f32,
         view_h: f32,
         target_y: Option<f32>,
     }
 
-    impl iced::advanced::widget::Operation<Message> for ScrollBlockToCenter {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
+    impl Operation<Message> for ScrollToAnchor {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
             operate(self);
         }
 
@@ -122,11 +86,12 @@ pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
             id: Option<&iced::widget::Id>,
             bounds: iced::Rectangle,
             content_bounds: iced::Rectangle,
-            _translation: iced::Vector,
-            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            translation: iced::Vector,
+            _state: &mut dyn Scrollable,
         ) {
-            if id == Some(&self.body_id) {
+            if id == Some(&self.scroll_id) {
                 self.content_top = Some(content_bounds.y);
+                self.view_top = translation.y;
                 self.view_h = bounds.height;
             }
         }
@@ -134,28 +99,92 @@ pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
         fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
             if id == Some(&self.target_id) {
                 if let Some(content_top) = self.content_top {
-                    let block_top = bounds.y - content_top;
-                    // Place block slightly above center so following context shows.
-                    let y = block_top + bounds.height * 0.5 - self.view_h * 0.38;
-                    self.target_y = Some(y.max(0.0));
+                    let top = bounds.y - content_top;
+                    if let Some(y) = (self.place)(top, bounds.height, self.view_top, self.view_h) {
+                        self.target_y = Some(y.max(0.0));
+                    }
                 }
             }
         }
 
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        fn finish(&self) -> Outcome<Message> {
             self.target_y
-                .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::RestoreBodyScroll(y))
-                })
+                .map_or(Outcome::None, |y| Outcome::Some((self.message)(y)))
         }
     }
 
-    iced::advanced::widget::operate(ScrollBlockToCenter {
-        body_id: App::scroll_id(),
-        target_id: crate::render::block_anchor_id(id),
+    iced::advanced::widget::operate(ScrollToAnchor {
+        scroll_id,
+        target_id,
+        message,
+        place,
         content_top: None,
+        view_top: 0.0,
         view_h: 0.0,
         target_y: None,
+    })
+}
+
+pub(super) fn scroll_block_to_top(id: crate::ast::BlockId) -> Task<Message> {
+    scroll_to_anchor(
+        App::scroll_id(),
+        crate::render::block_anchor_id(id),
+        Message::RestoreBodyScroll,
+        |top, _, _, _| Some(top),
+    )
+}
+
+/// Scroll the body so the given block lands slightly above center, using real
+/// laid-out widget bounds (not height estimates). Used by find/highlight nav so
+/// the matched word is always actually visible.
+pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
+    scroll_to_anchor(
+        App::scroll_id(),
+        crate::render::block_anchor_id(id),
+        Message::RestoreBodyScroll,
+        // Place block slightly above center so following context shows.
+        |top, height, _, view_h| Some(top + height * 0.5 - view_h * 0.38),
+    )
+}
+
+/// Collects the laid-out heights of the anchored block containers in
+/// `targets`; `report` makes the message from them, or none.
+struct MeasureHeights<F> {
+    targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
+    out: Vec<(crate::ast::BlockId, f32)>,
+    report: F,
+}
+
+impl<F> Operation<Message> for MeasureHeights<F>
+where
+    F: Fn(&[(crate::ast::BlockId, f32)]) -> Option<Message> + Send,
+{
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
+        if let Some(bid) = id.and_then(|i| self.targets.get(i)) {
+            self.out.push((*bid, bounds.height));
+        }
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        (self.report)(&self.out).map_or(Outcome::None, Outcome::Some)
+    }
+}
+
+fn measure_heights(
+    targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
+    report: impl Fn(&[(crate::ast::BlockId, f32)]) -> Option<Message> + Send + 'static,
+) -> Task<Message> {
+    if targets.is_empty() {
+        return Task::none();
+    }
+    iced::advanced::widget::operate(MeasureHeights {
+        targets,
+        out: Vec::new(),
+        report,
     })
 }
 
@@ -165,45 +194,8 @@ pub(super) fn measure_block_heights(
     targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
     at_offset: f32,
 ) -> Task<Message> {
-    struct MeasureHeights {
-        targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
-        at_offset: f32,
-        out: Vec<(crate::ast::BlockId, f32)>,
-    }
-
-    impl iced::advanced::widget::Operation<Message> for MeasureHeights {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
-            operate(self);
-        }
-
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if let Some(bid) = id.and_then(|i| self.targets.get(i)) {
-                self.out.push((*bid, bounds.height));
-            }
-        }
-
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            if self.out.is_empty() {
-                iced::advanced::widget::operation::Outcome::None
-            } else {
-                iced::advanced::widget::operation::Outcome::Some(Message::BlockHeightsMeasured(
-                    self.out.clone(),
-                    self.at_offset,
-                ))
-            }
-        }
-    }
-
-    if targets.is_empty() {
-        return Task::none();
-    }
-    iced::advanced::widget::operate(MeasureHeights {
-        targets,
-        at_offset,
-        out: Vec::new(),
+    measure_heights(targets, move |out| {
+        (!out.is_empty()).then(|| Message::BlockHeightsMeasured(out.to_vec(), at_offset))
     })
 }
 
@@ -218,55 +210,15 @@ pub(super) fn measure_full_mindmap_preview_block_heights(
     targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
     at_offset: f32,
 ) -> Task<Message> {
-    struct MeasurePreviewHeights {
-        path: PathBuf,
-        namespace: u64,
-        identity: u64,
-        generation: u64,
-        targets: HashMap<iced::widget::Id, crate::ast::BlockId>,
-        at_offset: f32,
-        out: Vec<(crate::ast::BlockId, f32)>,
-    }
-
-    impl iced::advanced::widget::Operation<Message> for MeasurePreviewHeights {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
-            operate(self);
-        }
-
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if let Some(block_id) = id.and_then(|widget_id| self.targets.get(widget_id)) {
-                self.out.push((*block_id, bounds.height));
-            }
-        }
-
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            iced::advanced::widget::operation::Outcome::Some(
-                Message::FullMindmapPreviewBlockHeightsMeasured {
-                    path: self.path.clone(),
-                    namespace: self.namespace,
-                    identity: self.identity,
-                    generation: self.generation,
-                    measured: self.out.clone(),
-                    at_offset: self.at_offset,
-                },
-            )
-        }
-    }
-
-    if targets.is_empty() {
-        return Task::none();
-    }
-    iced::advanced::widget::operate(MeasurePreviewHeights {
-        path,
-        namespace,
-        identity,
-        generation,
-        targets,
-        at_offset,
-        out: Vec::new(),
+    measure_heights(targets, move |measured| {
+        Some(Message::FullMindmapPreviewBlockHeightsMeasured {
+            path: path.clone(),
+            namespace,
+            identity,
+            generation,
+            measured: measured.to_vec(),
+            at_offset,
+        })
     })
 }
 
@@ -288,79 +240,39 @@ pub(super) fn scroll_anchor_into_view(
     target_id: iced::widget::Id,
     scroll_to: fn(f32) -> Message,
 ) -> Task<Message> {
-    struct ScrollAnchorIntoView {
-        scroll_id: iced::widget::Id,
-        target_id: iced::widget::Id,
-        scroll_to: fn(f32) -> Message,
-        content_top: Option<f32>,
-        view_top: f32,
-        view_h: f32,
-        target_y: Option<f32>,
-    }
-
-    impl iced::advanced::widget::Operation<Message> for ScrollAnchorIntoView {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
-            operate(self);
-        }
-
-        fn scrollable(
-            &mut self,
-            id: Option<&iced::widget::Id>,
-            bounds: iced::Rectangle,
-            content_bounds: iced::Rectangle,
-            translation: iced::Vector,
-            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
-        ) {
-            if id == Some(&self.scroll_id) {
-                self.content_top = Some(content_bounds.y);
-                self.view_top = translation.y;
-                self.view_h = bounds.height;
-            }
-        }
-
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if id == Some(&self.target_id) {
-                if let Some(content_top) = self.content_top {
-                    const PAD: f32 = 12.0;
-                    let block_top = bounds.y - content_top;
-                    let block_bot = block_top + bounds.height;
-                    let view_top = self.view_top;
-                    let view_bot = view_top + self.view_h;
-                    let y = if block_top < view_top {
-                        block_top - PAD
-                    } else if block_bot > view_bot {
-                        // Reveal the block's bottom; if taller than the viewport,
-                        // pin its top so the match line stays visible.
-                        let candidate = block_bot - self.view_h + PAD;
-                        candidate.min(block_top - PAD)
-                    } else {
-                        return; // already fully visible — don't move
-                    };
-                    self.target_y = Some(y.max(0.0));
-                }
-            }
-        }
-
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            self.target_y
-                .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some((self.scroll_to)(y))
-                })
-        }
-    }
-
-    iced::advanced::widget::operate(ScrollAnchorIntoView {
+    scroll_to_anchor(
         scroll_id,
         target_id,
         scroll_to,
-        content_top: None,
-        view_top: 0.0,
-        view_h: 0.0,
-        target_y: None,
-    })
+        |top, height, view_top, view_h| {
+            const PAD: f32 = 12.0;
+            let bottom = top + height;
+            if top < view_top {
+                Some(top - PAD)
+            } else if bottom > view_top + view_h {
+                // Reveal the block's bottom; if taller than the viewport,
+                // pin its top so the match line stays visible.
+                Some((bottom - view_h + PAD).min(top - PAD))
+            } else {
+                None // already fully visible — don't move
+            }
+        },
+    )
+}
+
+/// `message(value)` once `delay` has passed.
+pub(super) fn send_after<T: Send + 'static>(
+    delay: std::time::Duration,
+    value: T,
+    message: fn(T) -> Message,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::time::sleep(delay).await;
+            value
+        },
+        message,
+    )
 }
 
 pub(super) fn refresh_window_mode(id: iced::window::Id) -> Task<Message> {
@@ -388,16 +300,6 @@ pub(super) fn window_mode_settle_step(
     }
 }
 
-fn window_mode_settle_after(id: iced::window::Id, delay: std::time::Duration) -> Task<Message> {
-    Task::perform(
-        async move {
-            tokio::time::sleep(delay).await;
-            id
-        },
-        Message::RefreshWindowModeSettled,
-    )
-}
-
 impl App {
     /// Sample the window mode now and again after the native transition settles.
     ///
@@ -422,15 +324,18 @@ impl App {
         self.window_mode_settle_armed = true;
         Task::batch([
             refresh_window_mode(id),
-            window_mode_settle_after(id, WINDOW_MODE_SETTLE_FIRST),
+            send_after(
+                WINDOW_MODE_SETTLE_FIRST,
+                id,
+                Message::RefreshWindowModeSettled,
+            ),
         ])
     }
 
     pub(super) fn window_mode_settle_fired(&mut self, id: iced::window::Id) -> Task<Message> {
         let since = self
             .window_mode_last_trigger
-            .map(|at| at.elapsed())
-            .unwrap_or(WINDOW_MODE_SETTLE_FINAL);
+            .map_or(WINDOW_MODE_SETTLE_FINAL, |at| at.elapsed());
         let (sample, again) = window_mode_settle_step(since);
         self.window_mode_settle_armed = again.is_some();
         let sample = if sample {
@@ -439,7 +344,10 @@ impl App {
             Task::none()
         };
         match again {
-            Some(delay) => Task::batch([sample, window_mode_settle_after(id, delay)]),
+            Some(delay) => Task::batch([
+                sample,
+                send_after(delay, id, Message::RefreshWindowModeSettled),
+            ]),
             None => sample,
         }
     }

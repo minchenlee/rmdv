@@ -16,10 +16,10 @@ impl App {
         if !self.toolbar_revealed {
             return Task::none();
         }
-        let generation = self.toolbar_hover_generation;
-        Task::perform(
-            async { tokio::time::sleep(TOOLBAR_HIDE_DELAY).await },
-            move |_| Message::ToolbarHideAfter(generation),
+        send_after(
+            TOOLBAR_HIDE_DELAY,
+            self.toolbar_hover_generation,
+            Message::ToolbarHideAfter,
         )
     }
 

@@ -215,19 +215,16 @@ pub(super) fn close_confirm_key_message(key: &Key, modifiers: Modifiers) -> Mess
 }
 
 pub(super) fn quick_slot_digit_index(physical: Physical) -> Option<usize> {
-    let Physical::Code(code) = physical else {
-        return None;
-    };
-    Some(match code {
-        Code::Digit1 => 0,
-        Code::Digit2 => 1,
-        Code::Digit3 => 2,
-        Code::Digit4 => 3,
-        Code::Digit5 => 4,
-        Code::Digit6 => 5,
-        Code::Digit7 => 6,
-        Code::Digit8 => 7,
-        Code::Digit9 => 8,
+    Some(match physical {
+        Physical::Code(Code::Digit1) => 0,
+        Physical::Code(Code::Digit2) => 1,
+        Physical::Code(Code::Digit3) => 2,
+        Physical::Code(Code::Digit4) => 3,
+        Physical::Code(Code::Digit5) => 4,
+        Physical::Code(Code::Digit6) => 5,
+        Physical::Code(Code::Digit7) => 6,
+        Physical::Code(Code::Digit8) => 7,
+        Physical::Code(Code::Digit9) => 8,
         _ => return None,
     })
 }

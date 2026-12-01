@@ -5,10 +5,7 @@ use super::*;
 pub(super) async fn load_file(p: PathBuf) -> Result<(PathBuf, String), String> {
     let p = canonicalize_existing_path(p);
     #[cfg(feature = "pdf")]
-    if p.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-    {
+    if is_pdf_path(Some(&p)) {
         let path = p.clone();
         // PDFium is sync + holds a process-global lock; run off the async runtime.
         let md = tokio::task::spawn_blocking(move || crate::pdf::pdf_to_markdown(&path))

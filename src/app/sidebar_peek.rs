@@ -55,10 +55,10 @@ impl App {
             }
             return Task::none();
         }
-        let generation = self.sidebar_peek_generation;
-        Task::perform(
-            async { tokio::time::sleep(SIDEBAR_PEEK_HIDE_DELAY).await },
-            move |_| Message::SidebarPeekHideAfter(generation),
+        send_after(
+            SIDEBAR_PEEK_HIDE_DELAY,
+            self.sidebar_peek_generation,
+            Message::SidebarPeekHideAfter,
         )
     }
 
