@@ -955,7 +955,7 @@ impl ParseState {
             }) => {
                 let inlines = std::mem::take(loose_inlines);
                 let offset = loose_offset.take();
-                if !inlines.is_empty() && !(drop_blank && is_blank(&inlines)) {
+                if !(inlines.is_empty() || drop_blank && is_blank(&inlines)) {
                     blocks.push(Block::Paragraph(inlines));
                     if self.record_locs {
                         locs.push(BlockLoc::Leaf(offset.unwrap_or_else(|| loc.offset())));

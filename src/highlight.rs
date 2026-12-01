@@ -40,7 +40,7 @@ fn captures(
     let mut matches = cursor.matches(query, tree.root_node(), code.as_bytes());
     while let Some(m) = matches.next() {
         for cap in m.captures {
-            let style = capture_to_style(&query.capture_names()[cap.index as usize]);
+            let style = capture_to_style(query.capture_names()[cap.index as usize]);
             if matches!(style, HlStyle::Plain) {
                 continue;
             }

@@ -670,7 +670,7 @@ mod tests {
         assert!(snapshot.root.children.iter().all(|node| node.is_dir));
         assert_eq!(count(&snapshot.root), Some(Exact(2)));
         let docs = child(&snapshot.root, "docs");
-        assert_eq!(count(&docs), Some(Exact(1)));
+        assert_eq!(count(docs), Some(Exact(1)));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -844,8 +844,8 @@ mod tests {
         let snapshot = scan(&root, false, 2, 20);
         let exact = child(&snapshot.root, "a-exact");
         let interrupted = child(&snapshot.root, "b-interrupted");
-        assert_eq!(count(&exact), Some(Exact(1)));
-        assert_eq!(count(&interrupted), Some(LowerBound(1)));
+        assert_eq!(count(exact), Some(Exact(1)));
+        assert_eq!(count(interrupted), Some(LowerBound(1)));
         assert_eq!(count(&snapshot.root), Some(LowerBound(2)));
 
         let _ = std::fs::remove_dir_all(root);
@@ -906,7 +906,7 @@ mod tests {
         assert!(snapshot.truncated);
         assert!(snapshot.root.children.iter().all(|node| node.path != empty));
         let unknown = child(&snapshot.root, "b-unknown");
-        assert_eq!(count(&unknown), Some(LowerBound(0)));
+        assert_eq!(count(unknown), Some(LowerBound(0)));
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -932,7 +932,7 @@ mod tests {
         // inside the first subtree before Documents is visited recursively.
         let ancestor = scan(&root, false, 100, 28);
         let documents_shell = child(child(&ancestor.root, "liminchen"), "Documents");
-        assert_eq!(count(&documents_shell), Some(LowerBound(0)));
+        assert_eq!(count(documents_shell), Some(LowerBound(0)));
         assert!(documents_shell.children.is_empty());
 
         let expanded = expanded_folder(&documents, scan(&documents, false, 100, 100));
