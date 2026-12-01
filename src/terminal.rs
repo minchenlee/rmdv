@@ -171,13 +171,9 @@ fn valid_temp_dir(path: &Path) -> bool {
 /// needed here.
 fn valid_tmux_value(value: &str) -> bool {
     let mut fields = value.rsplitn(3, ',');
-    let Some(session_id) = fields.next() else {
-        return false;
-    };
-    let Some(server_pid) = fields.next() else {
-        return false;
-    };
-    let Some(socket_path) = fields.next() else {
+    let (Some(session_id), Some(server_pid), Some(socket_path)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
         return false;
     };
 

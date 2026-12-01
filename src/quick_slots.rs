@@ -26,33 +26,17 @@ pub enum SlotMode {
     FullMindmap,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SlotContext {
-    #[serde(default)]
     pub mode: SlotMode,
     /// Rendered/document-Mindmap body position as a relative [0, 1] offset.
-    #[serde(default)]
     pub body_position: f32,
     /// Document-Mindmap selection, represented by the stable parser block id.
-    #[serde(default)]
     pub mindmap_selection: Option<u64>,
-    #[serde(default)]
     pub mindmap_panel_open: bool,
     /// Full Mindmap selected-file preview position as a relative [0, 1] offset.
-    #[serde(default)]
     pub preview_position: f32,
-}
-
-impl Default for SlotContext {
-    fn default() -> Self {
-        Self {
-            mode: SlotMode::Rendered,
-            body_position: 0.0,
-            mindmap_selection: None,
-            mindmap_panel_open: false,
-            preview_position: 0.0,
-        }
-    }
 }
 
 impl SlotContext {
@@ -63,18 +47,17 @@ impl SlotContext {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct QuickSlot {
     /// The workspace root the slot was assigned in, as [`workspace_key`]
     /// wrote it. Every slot of the global bank has one; slots of the older
     /// per-workspace banks have none (their bank's key is their root).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub root: String,
     /// Path relative to `root`. Absolute paths are rejected by
     /// [`relative_path`] and never written by the application.
-    #[serde(default)]
     pub relative_path: String,
-    #[serde(default)]
     pub context: SlotContext,
 }
 
@@ -106,19 +89,21 @@ impl QuickSlot {
 
     /// The slot's title: its file name.
     pub fn file_name(&self) -> String {
-        Path::new(&self.relative_path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.relative_path.clone())
+        last_component(&self.relative_path)
     }
 
     /// The name of the workspace folder the slot was assigned in.
     pub fn workspace_name(&self) -> String {
-        Path::new(&self.root)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.root.clone())
+        last_component(&self.root)
     }
+}
+
+/// The last component of a saved path, or all of it when it has none.
+fn last_component(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,7 +127,6 @@ impl WorkspaceSlots {
     /// Normalize malformed/older config at the boundary: exactly nine slots,
     /// invalid paths dropped, and active indices constrained to the bank.
     pub fn normalized(mut self) -> Self {
-        self.slots.truncate(SLOT_COUNT);
         self.slots.resize(SLOT_COUNT, None);
         self.slots = self
             .slots
@@ -162,9 +146,7 @@ impl WorkspaceSlots {
     /// without an absolute workspace root is dropped (it cannot be opened).
     pub fn normalized_global(mut self) -> Self {
         for slot in self.slots.iter_mut() {
-            if slot.as_ref().is_some_and(|slot| slot.root.is_empty()) {
-                *slot = None;
-            }
+            *slot = slot.take().filter(|slot| !slot.root.is_empty());
         }
         self.normalized()
     }
@@ -197,13 +179,9 @@ impl WorkspaceSlots {
     }
 
     pub fn clear_all(&mut self) -> Vec<(usize, QuickSlot)> {
-        let mut removed = Vec::new();
-        for index in 0..SLOT_COUNT {
-            if let Some(slot) = self.clear(index) {
-                removed.push((index, slot));
-            }
-        }
-        removed
+        (0..SLOT_COUNT)
+            .filter_map(|index| Some((index, self.clear(index)?)))
+            .collect()
     }
 }
 
@@ -313,31 +291,27 @@ pub fn relative_path(root: &Path, file: &Path) -> Option<String> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let relative = file.strip_prefix(&root).ok()?;
-    if relative.as_os_str().is_empty()
-        || relative.is_absolute()
-        || relative.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    if relative.as_os_str().is_empty() || can_escape(relative) {
         return None;
     }
     Some(relative.to_string_lossy().into_owned())
 }
 
-pub fn resolve_path(root: &Path, relative: &str) -> Option<PathBuf> {
-    let candidate = Path::new(relative);
-    if candidate.is_absolute()
-        || relative.is_empty()
-        || candidate.components().any(|component| {
+/// Whether a path meant to stay under a root is absolute or has a component
+/// that could leave that root.
+fn can_escape(path: &Path) -> bool {
+    path.is_absolute()
+        || path.components().any(|component| {
             matches!(
                 component,
                 Component::ParentDir | Component::RootDir | Component::Prefix(_)
             )
         })
-    {
+}
+
+pub fn resolve_path(root: &Path, relative: &str) -> Option<PathBuf> {
+    let candidate = Path::new(relative);
+    if relative.is_empty() || can_escape(candidate) {
         return None;
     }
     let root = std::fs::canonicalize(root).ok()?;
@@ -395,20 +369,22 @@ mod tests {
         ))
     }
 
+    /// A slot of the older per-workspace shape: no root of its own.
+    fn legacy(relative_path: &str) -> QuickSlot {
+        QuickSlot {
+            root: String::new(),
+            relative_path: relative_path.into(),
+            context: SlotContext::default(),
+        }
+    }
+
     #[test]
     fn banks_are_separate_and_always_have_nine_slots() {
         let mut store = QuickSlotsStore::default();
         let first = test_root("first");
         let second = test_root("second");
         let mut bank = WorkspaceSlots::default();
-        assert!(bank.set(
-            8,
-            QuickSlot {
-                root: String::new(),
-                relative_path: "README.md".into(),
-                context: SlotContext::default(),
-            }
-        ));
+        assert!(bank.set(8, legacy("README.md")));
         store.put_bank(&first, bank.clone());
         assert_eq!(store.bank(&first), bank);
         assert_eq!(store.bank(&second), WorkspaceSlots::default());
@@ -493,27 +469,16 @@ mod tests {
         );
         assert!(normalize_relative_path("../today.md").is_none());
         assert!(normalize_relative_path("/tmp/today.md").is_none());
-        let slot = QuickSlot {
-            root: String::new(),
-            relative_path: "./notes/./today.md".into(),
-            context: SlotContext::default(),
-        }
-        .normalized()
-        .expect("safe CurDir path");
+        let slot = legacy("./notes/./today.md")
+            .normalized()
+            .expect("safe CurDir path");
         assert_eq!(slot.relative_path, "notes/today.md");
     }
 
     #[test]
     fn clear_and_undo_payload_is_bounded() {
         let mut bank = WorkspaceSlots::default();
-        bank.set(
-            0,
-            QuickSlot {
-                root: String::new(),
-                relative_path: "a.md".into(),
-                context: SlotContext::default(),
-            },
-        );
+        bank.set(0, legacy("a.md"));
         let removed = bank.clear(0).unwrap();
         assert_eq!(removed.relative_path, "a.md");
         assert!(bank.slots.iter().all(Option::is_none));
@@ -524,14 +489,6 @@ mod tests {
         };
         bank.set(undo.index, undo.slot);
         assert!(bank.occupied(0).is_some());
-    }
-
-    fn legacy(relative_path: &str) -> QuickSlot {
-        QuickSlot {
-            root: String::new(),
-            relative_path: relative_path.into(),
-            context: SlotContext::default(),
-        }
     }
 
     #[test]

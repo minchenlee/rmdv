@@ -12,18 +12,13 @@ pub enum Mode {
 ///
 /// `Default` means: follow the user's `auto_focus_on_nav` preference.
 /// `Force` always raises; `Suppress` never raises.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FocusBehavior {
+    #[default]
     Default,
     Force,
     Suppress,
-}
-
-impl Default for FocusBehavior {
-    fn default() -> Self {
-        FocusBehavior::Default
-    }
 }
 
 impl FocusBehavior {
