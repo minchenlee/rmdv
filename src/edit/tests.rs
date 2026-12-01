@@ -54,47 +54,21 @@ fn style() -> SurfaceStyle {
 
 fn flatten(inlines: &[Inline], st: &InlineStyle, out: &mut Vec<(String, InlineStyle)>) {
     for i in inlines {
+        let mut st = st.clone();
         match i {
-            Inline::Text(t) => out.push((t.clone(), st.clone())),
-            Inline::Code(t) => out.push((
-                t.clone(),
-                InlineStyle {
-                    code: true,
-                    ..st.clone()
-                },
-            )),
-            Inline::Emph(c) => flatten(
-                c,
-                &InlineStyle {
-                    italic: true,
-                    ..st.clone()
-                },
-                out,
-            ),
-            Inline::Strong(c) => flatten(
-                c,
-                &InlineStyle {
-                    bold: true,
-                    ..st.clone()
-                },
-                out,
-            ),
-            Inline::Strike(c) => flatten(
-                c,
-                &InlineStyle {
-                    strike: true,
-                    ..st.clone()
-                },
-                out,
-            ),
-            Inline::Link { url, children } => flatten(
-                children,
-                &InlineStyle {
-                    link: Some(Arc::from(url.as_str())),
-                    ..st.clone()
-                },
-                out,
-            ),
+            Inline::Text(_) => {}
+            Inline::Code(_) => st.code = true,
+            Inline::Emph(_) => st.italic = true,
+            Inline::Strong(_) => st.bold = true,
+            Inline::Strike(_) => st.strike = true,
+            Inline::Link { url, .. } => st.link = Some(Arc::from(url.as_str())),
+        }
+        match i {
+            Inline::Text(t) | Inline::Code(t) => out.push((t.clone(), st)),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Link { children: c, .. } => flatten(c, &st, out),
         }
     }
 }
@@ -188,8 +162,6 @@ struct Model {
     doc: Doc,
     images: ImageCache,
     diagrams: DiagramCache,
-    /// How often each embed key was built (a frame counts once).
-    built: std::cell::RefCell<std::collections::HashMap<RowKey, usize>>,
 }
 
 struct Harness {
@@ -238,7 +210,6 @@ impl Harness {
                 doc,
                 images: ImageCache::default(),
                 diagrams: DiagramCache::new(8),
-                built: Default::default(),
             },
             renderer,
             cache: Some(Cache::default()),
@@ -248,40 +219,94 @@ impl Harness {
     }
 }
 
-impl Model {
-    fn embed_element(&self, key: RowKey) -> Option<Element<'_, ReaderMessage>> {
-        let (id, block) = self.doc.embeds.get(&key)?;
-        *self.built.borrow_mut().entry(key).or_default() += 1;
-        let _ = id;
-        let slice = std::slice::from_ref(self.doc.embeds.get(&key)?);
-        Some(crate::render::render(
-            slice,
-            &PAL,
-            &Typography::DEFAULT,
-            &crate::render::Highlight::default(),
-            None,
-            &self.images,
-            None,
-            &EMPTY_FOLDED,
-            None,
-            &self.diagrams,
-            0,
-            true,
-            (0, 0),
-            false,
-            crate::render::ReadingWidth::Fill,
-            None,
-        ))
-        .map(|e| {
-            let _ = block;
-            e
-        })
-    }
+/// The reader's widgets for `blocks`.
+fn reader<'a>(
+    blocks: &'a [(BlockId, Block)],
+    images: &'a ImageCache,
+    diagrams: &'a DiagramCache,
+) -> Element<'a, ReaderMessage> {
+    crate::render::render(
+        blocks,
+        &PAL,
+        &Typography::DEFAULT,
+        &crate::render::Highlight::default(),
+        None,
+        images,
+        None,
+        &EMPTY_FOLDED,
+        None,
+        diagrams,
+        0,
+        true,
+        (0, 0),
+        false,
+        crate::render::ReadingWidth::Fill,
+        None,
+    )
+}
 
+/// Draws `ui` and returns the frame's pixels.
+fn screenshot<M>(
+    ui: &mut UserInterface<'_, M, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+) -> Vec<u8> {
+    ui.draw(
+        renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style { text_color: PAL.fg },
+        mouse::Cursor::Unavailable,
+    );
+    renderer.screenshot(
+        Size::new(SIZE.width as u32, SIZE.height as u32),
+        1.0,
+        PAL.bg,
+    )
+}
+
+fn text_pos(key: RowKey, byte: usize) -> TextPos {
+    TextPos { key, byte }
+}
+
+/// A key press as the window reports it.
+fn key_press(
+    key: Key,
+    code: key::Code,
+    modifiers: Modifiers,
+    text: Option<&str>,
+) -> keyboard::Event {
+    keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    }
+}
+
+fn modifiers_changed(modifiers: Modifiers) -> Event {
+    Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers))
+}
+
+fn moved(position: Point) -> Event {
+    Event::Mouse(mouse::Event::CursorMoved { position })
+}
+
+fn left_down() -> Event {
+    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+}
+
+fn left_up() -> Event {
+    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+}
+
+impl Model {
     fn element(&self) -> Element<'_, Msg> {
         let mut s = Surface::new(&self.view, Msg::Act);
         for key in self.view.band() {
-            if let Some(el) = self.embed_element(key) {
+            if let Some(embed) = self.doc.embeds.get(&key) {
+                let el = reader(std::slice::from_ref(embed), &self.images, &self.diagrams);
                 s = s.embed(key, el.map(|_| Msg::Reader));
             }
         }
@@ -365,10 +390,7 @@ impl Harness {
                     };
                 }
                 self.m.view.replace(pos.key, spec);
-                self.m.view.set_caret(Some(TextPos {
-                    key: pos.key,
-                    byte: caret,
-                }));
+                self.m.view.set_caret(Some(text_pos(pos.key, caret)));
             }
         }
         self.requests.push(req);
@@ -378,24 +400,64 @@ impl Harness {
         self.send(at, vec![Event::Mouse(e)])
     }
 
+    /// The pointer moves to `at`.
+    fn hover(&mut self, at: Point) -> Vec<Action> {
+        self.send(at, vec![moved(at)])
+    }
+
+    /// The left button goes down at `at`.
+    fn press(&mut self, at: Point) -> Vec<Action> {
+        self.send(at, vec![left_down()])
+    }
+
+    /// The left button comes up at `at`.
+    fn release(&mut self, at: Point) -> Vec<Action> {
+        self.send(at, vec![left_up()])
+    }
+
     fn click(&mut self, at: Point) -> Vec<Action> {
-        use mouse::{Button, Event as M};
-        let mut a = self.mouse(at, M::CursorMoved { position: at });
-        a.extend(self.mouse(at, M::ButtonPressed(Button::Left)));
-        a.extend(self.mouse(at, M::ButtonReleased(Button::Left)));
+        let mut a = self.hover(at);
+        a.extend(self.press(at));
+        a.extend(self.release(at));
         a
     }
 
     fn drag(&mut self, from: Point, to: Point) {
-        use mouse::{Button, Event as M};
-        self.mouse(from, M::CursorMoved { position: from });
-        self.mouse(from, M::ButtonPressed(Button::Left));
+        self.hover(from);
+        self.press(from);
         for step in 1..=8 {
             let t = step as f32 / 8.0;
             let at = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-            self.mouse(at, M::CursorMoved { position: at });
+            self.hover(at);
         }
-        self.mouse(to, M::ButtonReleased(Button::Left));
+        self.release(to);
+    }
+
+    /// A key press with no modifier held.
+    fn press_key(&mut self, key: Key, code: key::Code, text: Option<&str>) -> Vec<Action> {
+        let press = key_press(key, code, Modifiers::empty(), text);
+        self.send(Point::ORIGIN, vec![Event::Keyboard(press)])
+    }
+
+    fn mv(&self, motion: Motion) {
+        self.m.view.apply(Action::Move {
+            motion,
+            select: false,
+        });
+    }
+
+    /// A caret motion with Shift held.
+    fn select(&self, motion: Motion) {
+        self.m.view.apply(Action::Move {
+            motion,
+            select: true,
+        });
+    }
+
+    /// Puts the caret at `byte` of row `key`; returns where it is drawn.
+    fn caret_rect_at(&self, key: RowKey, byte: usize) -> Rectangle {
+        self.m.view.set_caret(Some(text_pos(key, byte)));
+        self.m.view.caret_rect().unwrap()
     }
 
     fn wheel(&mut self, at: Point, dx: f32, dy: f32) -> Vec<Action> {
@@ -408,21 +470,13 @@ impl Harness {
     }
 
     fn cmd(&mut self, ch: &str, code: key::Code) -> Vec<Action> {
-        let k = Key::Character(ch.into());
+        let press = key_press(Key::Character(ch.into()), code, Modifiers::COMMAND, None);
         self.send(
             Point::ORIGIN,
             vec![
-                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: k.clone(),
-                    modified_key: k,
-                    physical_key: key::Physical::Code(code),
-                    location: keyboard::Location::Standard,
-                    modifiers: Modifiers::COMMAND,
-                    text: None,
-                    repeat: false,
-                }),
-                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+                modifiers_changed(Modifiers::COMMAND),
+                Event::Keyboard(press),
+                modifiers_changed(Modifiers::empty()),
             ],
         )
     }
@@ -435,30 +489,13 @@ impl Harness {
     }
 
     fn shot(&mut self) -> Vec<u8> {
-        self.with_ui(|ui, renderer, _| {
-            ui.draw(
-                renderer,
-                &iced::Theme::Light,
-                &iced::advanced::renderer::Style { text_color: PAL.fg },
-                mouse::Cursor::Unavailable,
-            );
-            renderer.screenshot(
-                Size::new(SIZE.width as u32, SIZE.height as u32),
-                1.0,
-                PAL.bg,
-            )
-        })
+        self.with_ui(|ui, renderer, _| screenshot(ui, renderer))
     }
 
     /// Screen rectangle of the content of row `key`.
     fn row_rect(&self, key: RowKey) -> Rectangle {
         let inner = self.m.view.0.borrow();
-        let i = inner.find(key).unwrap();
-        let r = &inner.rows[i];
-        Rectangle::new(
-            Point::new(inner.row_x(i), r.top - inner.scroll),
-            Size::new(inner.row_width(i), r.height),
-        )
+        inner.row_rect(inner.find(key).unwrap())
     }
 
     fn key(&self, i: usize) -> RowKey {
@@ -515,38 +552,28 @@ fn save(name: &str, rgba: &[u8]) {
     }
 }
 
+/// The byte offsets of the screenshot pixels inside `r`.
+fn pixels(r: Rectangle) -> impl Iterator<Item = usize> {
+    let w = SIZE.width as usize;
+    let (x0, x1) = (
+        r.x.max(0.0) as usize,
+        (r.x + r.width).min(SIZE.width) as usize,
+    );
+    let (y0, y1) = (
+        r.y.max(0.0) as usize,
+        (r.y + r.height).min(SIZE.height) as usize,
+    );
+    (y0..y1).flat_map(move |y| (x0..x1).map(move |x| (y * w + x) * 4))
+}
+
 /// Pixels that differ from the page background inside `r`.
 fn ink(rgba: &[u8], r: Rectangle) -> usize {
     let bg = PAL.bg.into_rgba8();
-    let w = SIZE.width as usize;
-    let (x0, x1) = (
-        r.x.max(0.0) as usize,
-        (r.x + r.width).min(SIZE.width) as usize,
-    );
-    let (y0, y1) = (
-        r.y.max(0.0) as usize,
-        (r.y + r.height).min(SIZE.height) as usize,
-    );
-    (y0..y1)
-        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
-        .filter(|&i| rgba[i..i + 3] != bg[..3])
-        .count()
+    pixels(r).filter(|&i| rgba[i..i + 3] != bg[..3]).count()
 }
 
 fn changed(a: &[u8], b: &[u8], r: Rectangle) -> usize {
-    let w = SIZE.width as usize;
-    let (x0, x1) = (
-        r.x.max(0.0) as usize,
-        (r.x + r.width).min(SIZE.width) as usize,
-    );
-    let (y0, y1) = (
-        r.y.max(0.0) as usize,
-        (r.y + r.height).min(SIZE.height) as usize,
-    );
-    (y0..y1)
-        .flat_map(|y| (x0..x1).map(move |x| (y * w + x) * 4))
-        .filter(|&i| a[i..i + 3] != b[i..i + 3])
-        .count()
+    pixels(r).filter(|&i| a[i..i + 3] != b[i..i + 3]).count()
 }
 
 const MIXED: &str = "# Editing surface\n\nA paragraph with **bold words**, *italic*, `inline code` and a [link](https://example.com). It is long enough to wrap onto a second line in the reading column.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n- first item\n- second item with **bold**\n- [x] a done task\n\n| Name | Value | Notes |\n| --- | --- | --- |\n| alpha | 1 | the first row |\n| beta | 2 | the second row |\n\n> A quote that the surface draws with its rule.\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n---\n\n## 中文標題\n\n這是一段中文，裡面有**粗體**和`程式碼`。「引號」，標點擠壓。\n";
@@ -664,10 +691,9 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
 
 #[test]
 fn rich_edit_band_rows_rebuild_and_leave() {
-    let mut src = String::new();
-    for i in 0..200 {
-        src.push_str(&format!("Paragraph {i}.\n\n```\ncode {i}\n```\n\n"));
-    }
+    let src: String = (0..200)
+        .map(|i| format!("Paragraph {i}.\n\n```\ncode {i}\n```\n\n"))
+        .collect();
     let mut h = Harness::new(&src);
     let band = h.m.view.band();
     assert!(!band.is_empty() && band.len() < 60, "band {}", band.len());
@@ -696,12 +722,11 @@ fn rich_edit_click_places_the_caret() {
     let mut h = Harness::new("alpha bravo charlie\n\nsecond paragraph\n");
     let k0 = h.key(0);
     // Where byte 6 ("b") is drawn.
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 6 }));
-    let at = h.m.view.caret_rect().unwrap();
+    let at = h.caret_rect_at(k0, 6);
     h.m.view.apply(Action::Escape);
     assert!(!h.m.view.editing());
     h.click(Point::new(at.x + 2.0, at.y + at.height / 2.0));
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k0, byte: 6 }));
+    assert_eq!(h.m.view.caret(), Some(text_pos(k0, 6)));
     assert!(h.m.view.editing());
     // Far right of the line: the end of the row.
     let r = h.row_rect(k0);
@@ -712,18 +737,7 @@ fn rich_edit_click_places_the_caret() {
     h.click(Point::new(r1.x + 1.0, r1.y - 2.0));
     assert_eq!(h.m.view.caret().unwrap().key, h.key(1));
     // Esc leaves the editing state.
-    h.send(
-        Point::ORIGIN,
-        vec![Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(key::Named::Escape),
-            modified_key: Key::Named(key::Named::Escape),
-            physical_key: key::Physical::Code(key::Code::Escape),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: None,
-            repeat: false,
-        })],
-    );
+    h.press_key(Key::Named(key::Named::Escape), key::Code::Escape, None);
     assert!(!h.m.view.editing());
 }
 
@@ -731,8 +745,7 @@ fn rich_edit_click_places_the_caret() {
 fn rich_edit_double_and_triple_click_select_word_and_row() {
     let mut h = Harness::new("alpha bravo charlie\n");
     let k = h.key(0);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 8 }));
-    let at = h.m.view.caret_rect().unwrap();
+    let at = h.caret_rect_at(k, 8);
     h.m.view.apply(Action::Escape);
     let p = Point::new(at.x, at.y + at.height / 2.0);
     h.click(p);
@@ -754,10 +767,8 @@ fn rich_edit_drag_selects_across_rows_and_embeds() {
     let r0 = h.row_rect(k0);
     let r2 = h.row_rect(k2);
     let before = h.shot();
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 4 }));
-    let from = h.m.view.caret_rect().unwrap();
-    h.m.view.set_caret(Some(TextPos { key: k2, byte: 4 }));
-    let to = h.m.view.caret_rect().unwrap();
+    let from = h.caret_rect_at(k0, 4);
+    let to = h.caret_rect_at(k2, 4);
     h.m.view.apply(Action::Escape);
     h.drag(
         Point::new(from.x + 0.5, from.y + from.height / 2.0),
@@ -770,8 +781,8 @@ fn rich_edit_drag_selects_across_rows_and_embeds() {
     assert_eq!(
         h.m.view.target(),
         Some(Target::Range {
-            start: TextPos { key: k0, byte: 4 },
-            end: TextPos { key: k2, byte: 4 },
+            start: text_pos(k0, 4),
+            end: text_pos(k2, 4),
         })
     );
     let during = h.shot();
@@ -809,21 +820,14 @@ fn rich_edit_click_on_an_embed_selects_the_block() {
     assert!(h.m.view.editing());
     std::thread::sleep(Duration::from_millis(600));
     let r = h.row_rect(rule);
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.click(r.center());
     assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
     assert!(h.m.view.editing());
     // Backspace asks the owner to delete the block.
-    h.send(
-        Point::ORIGIN,
-        vec![Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(key::Named::Backspace),
-            modified_key: Key::Named(key::Named::Backspace),
-            physical_key: key::Physical::Code(key::Code::Backspace),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: None,
-            repeat: false,
-        })],
+    h.press_key(
+        Key::Named(key::Named::Backspace),
+        key::Code::Backspace,
+        None,
     );
     assert_eq!(
         h.requests.last(),
@@ -833,25 +837,15 @@ fn rich_edit_click_on_an_embed_selects_the_block() {
         })
     );
     // An arrow key leaves the block to the next text row.
-    h.m.view.apply(Action::Move {
-        motion: Motion::Down,
-        select: false,
-    });
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: h.key(2),
-            byte: 0
-        })
-    );
+    h.mv(Motion::Down);
+    assert_eq!(h.m.view.caret(), Some(text_pos(h.key(2), 0)));
 }
 
 #[test]
 fn rich_edit_link_click_opens_and_task_click_toggles() {
     let mut h = Harness::new("see [the docs](https://example.com/docs) here\n\n- [ ] todo\n");
     let k = h.key(0);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 6 }));
-    let at = h.m.view.caret_rect().unwrap();
+    let at = h.caret_rect_at(k, 6);
     h.m.view.apply(Action::Escape);
     h.click(Point::new(at.x + 1.0, at.y + at.height / 2.0));
     assert_eq!(
@@ -869,29 +863,14 @@ fn rich_edit_link_click_opens_and_task_click_toggles() {
 fn rich_edit_arrow_keys_cross_rows_and_skip_embeds() {
     let h = Harness::new("first row\n\n```\ncode\n```\n\nsecond row\n");
     let (k0, k2) = (h.key(0), h.key(2));
-    h.m.view.set_caret(Some(TextPos {
-        key: k0,
-        byte: "first row".len(),
-    }));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Right,
-        select: false,
-    });
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k2, byte: 0 }));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Left,
-        select: false,
-    });
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k0, byte: 9 }));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Down,
-        select: false,
-    });
+    h.m.view.set_caret(Some(text_pos(k0, "first row".len())));
+    h.mv(Motion::Right);
+    assert_eq!(h.m.view.caret(), Some(text_pos(k2, 0)));
+    h.mv(Motion::Left);
+    assert_eq!(h.m.view.caret(), Some(text_pos(k0, 9)));
+    h.mv(Motion::Down);
     assert_eq!(h.m.view.caret().unwrap().key, k2);
-    h.m.view.apply(Action::Move {
-        motion: Motion::Up,
-        select: true,
-    });
+    h.select(Motion::Up);
     assert_eq!(
         h.m.view
             .selection_text()
@@ -903,35 +882,30 @@ fn rich_edit_arrow_keys_cross_rows_and_skip_embeds() {
 
 // ---- keyboard and input method ----------------------------------------
 
+/// What the surface makes of a character key that types `ch` on the key
+/// at `code`.
+fn char_outcome(ch: &str, code: key::Code, modifiers: Modifiers) -> input::KeyOutcome {
+    input::from_event(&key_press(Key::Character(ch.into()), code, modifiers, None))
+}
+
 #[test]
 fn rich_edit_cmd_shortcuts_use_the_physical_key_under_a_cjk_layout() {
     // Zhuyin: the B key types ㄖ, the Z key ㄈ.
-    let press = |ch: &str, code: key::Code, modifiers: Modifiers| {
-        input::from_event(&keyboard::Event::KeyPressed {
-            key: Key::Character(ch.into()),
-            modified_key: Key::Character(ch.into()),
-            physical_key: key::Physical::Code(code),
-            location: keyboard::Location::Standard,
-            modifiers,
-            text: None,
-            repeat: false,
-        })
-    };
     assert_eq!(
-        press("ㄖ", key::Code::KeyB, Modifiers::COMMAND),
+        char_outcome("ㄖ", key::Code::KeyB, Modifiers::COMMAND),
         input::KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Bold)))
     );
     assert_eq!(
-        press("ㄈ", key::Code::KeyZ, Modifiers::COMMAND | Modifiers::SHIFT),
+        char_outcome("ㄈ", key::Code::KeyZ, Modifiers::COMMAND | Modifiers::SHIFT),
         input::KeyOutcome::Action(Action::Edit(Edit::Redo))
     );
     assert_eq!(
-        press("ㄏ", key::Code::KeyC, Modifiers::COMMAND),
+        char_outcome("ㄏ", key::Code::KeyC, Modifiers::COMMAND),
         input::KeyOutcome::Copy
     );
     // ⌘S is the app's.
     assert_eq!(
-        press("ㄋ", key::Code::KeyS, Modifiers::COMMAND),
+        char_outcome("ㄋ", key::Code::KeyS, Modifiers::COMMAND),
         input::KeyOutcome::Ignore
     );
 }
@@ -939,18 +913,7 @@ fn rich_edit_cmd_shortcuts_use_the_physical_key_under_a_cjk_layout() {
 #[test]
 fn rich_edit_keys_do_nothing_without_a_caret() {
     let mut h = Harness::new("text\n");
-    let typed = h.send(
-        Point::ORIGIN,
-        vec![Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Character("j".into()),
-            modified_key: Key::Character("j".into()),
-            physical_key: key::Physical::Code(key::Code::KeyJ),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: Some("j".into()),
-            repeat: false,
-        })],
-    );
+    let typed = h.press_key(Key::Character("j".into()), key::Code::KeyJ, Some("j"));
     assert!(
         typed.is_empty(),
         "the reading state must not type: {typed:?}"
@@ -964,13 +927,7 @@ fn rich_edit_ime_commit_inserts_and_preedit_hides_the_caret() {
     let k = h.key(0);
     let r = h.row_rect(k);
     h.click(Point::new(r.x + r.width - 2.0, r.y + 4.0));
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: k,
-            byte: "中文".len()
-        })
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(k, "中文".len())));
     let t0 = Instant::now();
     h.redraw(t0);
     let caret = h.m.view.caret_rect().unwrap();
@@ -995,13 +952,7 @@ fn rich_edit_ime_commit_inserts_and_preedit_hides_the_caret() {
     );
     assert_eq!(acts, vec![Action::Edit(Edit::Insert("輸入".into()))]);
     assert_eq!(h.m.view.spec(0).unwrap().text_str(), "中文輸入");
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: k,
-            byte: "中文輸入".len()
-        })
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(k, "中文輸入".len())));
     let after = h.shot();
     save("rich-edit-ime.png", &after);
 }
@@ -1024,10 +975,7 @@ fn rich_edit_caret_blinks() {
     let on2 = h.shot();
     assert_eq!(changed(&on, &on2, area), 0, "caret did not blink back on");
     // Any caret move restarts the blink visible.
-    h.m.view.apply(Action::Move {
-        motion: Motion::Right,
-        select: false,
-    });
+    h.mv(Motion::Right);
     h.redraw(t0 + surface::BLINK * 3 + Duration::from_millis(10));
     let c2 = h.m.view.caret_rect().unwrap();
     let moved = h.shot();
@@ -1144,10 +1092,7 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
             runs[0].0 += 1;
         }
         view.splice(i..i + 1, vec![spec]);
-        view.set_caret(Some(TextPos {
-            key: pos.key,
-            byte: pos.byte + 1,
-        }));
+        view.set_caret(Some(text_pos(pos.key, pos.byte + 1)));
         times.push(t.elapsed().as_secs_f64() * 1e3);
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -1204,24 +1149,7 @@ fn rich_edit_reader_side_by_side_screenshots() {
     let images = ImageCache::default();
     let diagrams = DiagramCache::new(8);
     let mut renderer = renderer();
-    let body = crate::render::render(
-        &blocks,
-        &PAL,
-        &Typography::DEFAULT,
-        &crate::render::Highlight::default(),
-        None,
-        &images,
-        None,
-        &EMPTY_FOLDED,
-        None,
-        &diagrams,
-        0,
-        true,
-        (0, 0),
-        false,
-        crate::render::ReadingWidth::Fill,
-        None,
-    );
+    let body = reader(&blocks, &images, &diagrams);
     let page: Element<'_, ReaderMessage> = iced::widget::container(
         iced::widget::container(body)
             .max_width(crate::theme::READING_MAX_PX)
@@ -1232,17 +1160,7 @@ fn rich_edit_reader_side_by_side_screenshots() {
     .width(iced::Length::Fill)
     .into();
     let mut ui = UserInterface::build(page, SIZE, Cache::default(), &mut renderer);
-    ui.draw(
-        &mut renderer,
-        &iced::Theme::Light,
-        &iced::advanced::renderer::Style { text_color: PAL.fg },
-        mouse::Cursor::Unavailable,
-    );
-    let reader = renderer.screenshot(
-        Size::new(SIZE.width as u32, SIZE.height as u32),
-        1.0,
-        PAL.bg,
-    );
+    let reader = screenshot(&mut ui, &mut renderer);
     save("rich-edit-reader.png", &reader);
     // Same first heading and paragraph band: the surface's text is not
     // blank where the reader has text.
@@ -1273,26 +1191,12 @@ impl Harness {
             .collect()
     }
 
-    fn named_key(&mut self, named: key::Named, code: key::Code, text: Option<&str>) {
-        self.send(
-            Point::ORIGIN,
-            vec![Event::Keyboard(keyboard::Event::KeyPressed {
-                key: Key::Named(named),
-                modified_key: Key::Named(named),
-                physical_key: key::Physical::Code(code),
-                location: keyboard::Location::Standard,
-                modifiers: Modifiers::empty(),
-                text: text.map(Into::into),
-                repeat: false,
-            })],
-        );
-    }
-
-    fn mv(&self, motion: Motion) {
-        self.m.view.apply(Action::Move {
-            motion,
-            select: false,
-        });
+    /// Asserts that the caret is drawn on the line whose top is at screen
+    /// y `top`; `what` says what went wrong when it is not.
+    #[track_caller]
+    fn assert_caret_on_line(&self, top: f32, what: &str) {
+        let c = self.m.view.caret_rect().unwrap();
+        assert!((c.y - top).abs() < 0.5, "{what}: {c:?}, line top {top}");
     }
 }
 
@@ -1317,43 +1221,18 @@ fn rich_edit_soft_wrap_boundary_keeps_the_caret_affinity() {
 
     // A click past the end of line 1: the caret is at the end of line 1.
     h.click(Point::new(r.x + r.width - 1.0, r.y + l1_top + 4.0));
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: k,
-            byte: l1_end
-        })
-    );
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l1_top)).abs() < 0.5,
-        "caret drawn on line 2: {c:?}, line 1 top {}",
-        r.y + l1_top
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(k, l1_end)));
+    h.assert_caret_on_line(r.y + l1_top, "caret drawn on line 2");
     // End there stays at the end of line 1.
     h.mv(Motion::LineEnd);
     assert_eq!(h.m.view.caret().unwrap().byte, l1_end);
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l1_top)).abs() < 0.5,
-        "End moved the caret off line 1: {c:?}"
-    );
+    h.assert_caret_on_line(r.y + l1_top, "End moved the caret off line 1");
 
     // A click at the start of line 2: the caret is at the start of line 2.
     std::thread::sleep(Duration::from_millis(600));
     h.click(Point::new(r.x + 1.0, r.y + l2_top + 4.0));
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: k,
-            byte: l2_start
-        })
-    );
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l2_top)).abs() < 0.5,
-        "caret not on line 2: {c:?}"
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(k, l2_start)));
+    h.assert_caret_on_line(r.y + l2_top, "caret not on line 2");
     // Home stays on line 2; End goes to the end of line 2.
     h.mv(Motion::LineStart);
     assert_eq!(
@@ -1361,15 +1240,10 @@ fn rich_edit_soft_wrap_boundary_keeps_the_caret_affinity() {
         l2_start,
         "Home jumped to line 1"
     );
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l2_top)).abs() < 0.5,
-        "Home left line 2: {c:?}"
-    );
+    h.assert_caret_on_line(r.y + l2_top, "Home left line 2");
     h.mv(Motion::LineEnd);
     assert_eq!(h.m.view.caret().unwrap().byte, l2_end, "End is stuck");
-    let c = h.m.view.caret_rect().unwrap();
-    assert!((c.y - (r.y + l2_top)).abs() < 0.5, "End left line 2: {c:?}");
+    h.assert_caret_on_line(r.y + l2_top, "End left line 2");
 }
 
 /// Review #2: in the reading state a click on an embedded row places no
@@ -1379,14 +1253,18 @@ fn rich_edit_reading_state_click_on_an_embed_does_not_enter_editing() {
     let mut h = Harness::new("before\n\n---\n\nafter\n");
     let _ = h.shot();
     let r = h.row_rect(h.key(1));
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.click(r.center());
     assert!(
         !h.m.view.editing(),
         "a click on an embed entered the editing state"
     );
     assert_eq!(h.m.view.target(), None);
-    h.named_key(key::Named::Space, key::Code::Space, Some(" "));
-    h.named_key(key::Named::Backspace, key::Code::Backspace, None);
+    h.press_key(Key::Named(key::Named::Space), key::Code::Space, Some(" "));
+    h.press_key(
+        Key::Named(key::Named::Backspace),
+        key::Code::Backspace,
+        None,
+    );
     assert!(
         h.requests.is_empty(),
         "a key changed the document: {:?}",
@@ -1402,32 +1280,30 @@ fn rich_edit_word_and_row_drag_shrink_back_to_the_first_unit() {
     let _ = h.shot();
     let k = h.key(0);
     let at = |h: &Harness, key, byte| {
-        h.m.view.set_caret(Some(TextPos { key, byte }));
-        let c = h.m.view.caret_rect().unwrap();
+        let c = h.caret_rect_at(key, byte);
         Point::new(c.x + 2.0, c.y + c.height / 2.0)
     };
     let charlie = at(&h, k, 13);
     let alpha = at(&h, k, 1);
     let delta = at(&h, k, 21);
     h.m.view.apply(Action::Escape);
-    use mouse::{Button, Event as M};
-    h.mouse(charlie, M::CursorMoved { position: charlie });
-    h.mouse(charlie, M::ButtonPressed(Button::Left));
-    h.mouse(charlie, M::ButtonReleased(Button::Left));
-    h.mouse(charlie, M::ButtonPressed(Button::Left));
+    h.hover(charlie);
+    h.press(charlie);
+    h.release(charlie);
+    h.press(charlie);
     assert_eq!(h.m.view.selection_text().as_deref(), Some("charlie"));
-    h.mouse(alpha, M::CursorMoved { position: alpha });
+    h.hover(alpha);
     assert_eq!(
         h.m.view.selection_text().as_deref(),
         Some("alpha bravo charlie")
     );
-    h.mouse(delta, M::CursorMoved { position: delta });
+    h.hover(delta);
     assert_eq!(
         h.m.view.selection_text().as_deref(),
         Some("charlie delta"),
         "word drag did not shrink back"
     );
-    h.mouse(delta, M::ButtonReleased(Button::Left));
+    h.release(delta);
 
     // Row drag: triple click on row 2, drag to row 1, then to row 3.
     let k1 = h.key(1);
@@ -1436,19 +1312,19 @@ fn rich_edit_word_and_row_drag_shrink_back_to_the_first_unit() {
     let row3 = at(&h, h.key(2), 3);
     h.m.view.apply(Action::Escape);
     std::thread::sleep(Duration::from_millis(5));
-    h.mouse(row2, M::CursorMoved { position: row2 });
+    h.hover(row2);
     for _ in 0..2 {
-        h.mouse(row2, M::ButtonPressed(Button::Left));
-        h.mouse(row2, M::ButtonReleased(Button::Left));
+        h.press(row2);
+        h.release(row2);
     }
-    h.mouse(row2, M::ButtonPressed(Button::Left));
+    h.press(row2);
     assert_eq!(h.m.view.selection_text().as_deref(), Some("second row"));
-    h.mouse(row1, M::CursorMoved { position: row1 });
+    h.hover(row1);
     assert_eq!(
         h.m.view.selection_text().as_deref(),
         Some("alpha bravo charlie delta\nsecond row")
     );
-    h.mouse(row3, M::CursorMoved { position: row3 });
+    h.hover(row3);
     assert_eq!(
         h.m.view.selection_text().as_deref(),
         Some("second row\nthird row"),
@@ -1464,13 +1340,8 @@ fn rich_edit_link_hit_uses_the_glyph_under_the_pointer() {
     let _ = h.shot();
     let k = h.key(0);
     let (start, end) = (4, 4 + "the docs".len());
-    h.m.view.set_caret(Some(TextPos {
-        key: k,
-        byte: start,
-    }));
-    let s = h.m.view.caret_rect().unwrap();
-    h.m.view.set_caret(Some(TextPos { key: k, byte: end }));
-    let e = h.m.view.caret_rect().unwrap();
+    let s = h.caret_rect_at(k, start);
+    let e = h.caret_rect_at(k, end);
     h.m.view.apply(Action::Escape);
     let y = s.y + s.height / 2.0;
     // The right half of the space before the link: no link.
@@ -1498,7 +1369,7 @@ fn rich_edit_link_hit_uses_the_glyph_under_the_pointer() {
 fn rich_edit_vertical_moves_keep_the_screen_column_across_indents() {
     let h = Harness::new("abcdefghijklmnop\n\n- abcdefghijklmnop\n\nabcdefghijklmnop\n");
     let (k0, k1) = (h.key(0), h.key(1));
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 12 }));
+    h.m.view.set_caret(Some(text_pos(k0, 12)));
     let x0 = h.m.view.caret_rect().unwrap().x;
     h.mv(Motion::Down);
     assert_eq!(h.m.view.caret().unwrap().key, k1);
@@ -1516,33 +1387,21 @@ fn rich_edit_vertical_moves_keep_the_screen_column_across_indents() {
 /// the block when there is no text to go to, and extend with Shift.
 #[test]
 fn rich_edit_arrow_keys_leaving_a_block_selection() {
-    let mut src = String::new();
-    for i in 0..40 {
-        src.push_str(&format!("Paragraph {i}.\n\n"));
-    }
+    let mut src: String = (0..40).map(|i| format!("Paragraph {i}.\n\n")).collect();
     src.push_str("---\n\nafter the rule\n\n---\n");
     let mut h = Harness::new(&src);
     let n = h.m.view.row_count();
     let (rule, after, last) = (h.key(n - 3), h.key(n - 2), h.key(n - 1));
     // Enter the editing state, then select the first rule as a block.
-    h.m.view.set_caret(Some(TextPos {
-        key: after,
-        byte: 0,
-    }));
+    h.m.view.set_caret(Some(text_pos(after, 0)));
     let _ = h.shot();
     let r = h.row_rect(rule);
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.click(r.center());
     assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
     // Scroll away; Down reveals the caret on the next text row.
     h.m.view.apply(Action::ScrollTo(0.0));
     h.mv(Motion::Down);
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: after,
-            byte: 0
-        })
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(after, 0)));
     let c = h.m.view.caret_rect().unwrap();
     assert!(
         c.y >= 0.0 && c.y + c.height <= SIZE.height,
@@ -1551,23 +1410,14 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
     // Shift+Up from the block selects across it.
     let _ = h.shot();
     let r = h.row_rect(rule);
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Up,
-        select: true,
-    });
+    h.click(r.center());
+    h.select(Motion::Up);
     let p39 = h.key(n - 4);
     assert_eq!(
         h.m.view.target(),
         Some(Target::Range {
-            start: TextPos {
-                key: p39,
-                byte: "Paragraph 39.".len()
-            },
-            end: TextPos {
-                key: after,
-                byte: 0
-            },
+            start: text_pos(p39, "Paragraph 39.".len()),
+            end: text_pos(after, 0),
         }),
         "Shift+Up from a block does not select across it"
     );
@@ -1579,7 +1429,7 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
         r.y > 0.0 && r.y + r.height < SIZE.height,
         "last rule off screen: {r:?}"
     );
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.click(r.center());
     assert_eq!(h.m.view.target(), Some(Target::Block(last)));
     h.mv(Motion::Down);
     assert_eq!(
@@ -1593,15 +1443,9 @@ fn rich_edit_arrow_keys_leaving_a_block_selection() {
 /// cannot scroll that far.
 #[test]
 fn rich_edit_page_keys_move_the_caret_a_page() {
-    let mut src = String::new();
-    for i in 0..80 {
-        src.push_str(&format!("Paragraph {i}.\n\n"));
-    }
+    let src: String = (0..80).map(|i| format!("Paragraph {i}.\n\n")).collect();
     let h = Harness::new(&src);
-    h.m.view.set_caret(Some(TextPos {
-        key: h.key(5),
-        byte: 0,
-    }));
+    h.m.view.set_caret(Some(text_pos(h.key(5), 0)));
     assert_eq!(h.m.view.scroll(), 0.0);
     h.mv(Motion::PageUp);
     assert_eq!(
@@ -1644,25 +1488,21 @@ fn rich_edit_splice_during_a_row_drag_leaves_no_stale_origin() {
     let (k0, k1) = (h.key(0), h.key(1));
     let last = h.row_rect(h.key(2));
     let p = Point::new(last.x + 10.0, last.y + 4.0);
-    use mouse::{Button, Event as M};
-    h.mouse(p, M::CursorMoved { position: p });
+    h.hover(p);
     for _ in 0..2 {
-        h.mouse(p, M::ButtonPressed(Button::Left));
-        h.mouse(p, M::ButtonReleased(Button::Left));
+        h.press(p);
+        h.release(p);
     }
-    h.mouse(p, M::ButtonPressed(Button::Left));
+    h.press(p);
     assert_eq!(h.m.view.selection_text().as_deref(), Some("last row"));
     // The owner deletes the row's text and merges it into the row above,
     // with the button still down.
     let merged = h.m.view.spec(1).unwrap();
     h.m.view.splice(1..3, vec![merged]);
-    h.m.view.set_caret(Some(TextPos {
-        key: k1,
-        byte: "second row".len(),
-    }));
+    h.m.view.set_caret(Some(text_pos(k1, "second row".len())));
     let first = h.row_rect(k0);
     let up = Point::new(first.x + 10.0, first.y + 4.0);
-    h.mouse(up, M::CursorMoved { position: up });
+    h.hover(up);
     let text = h.m.view.selection_text();
     h.cmd("c", key::Code::KeyC);
     assert_eq!(text.as_deref(), Some("first row\nsecond row"));
@@ -1675,18 +1515,13 @@ fn rich_edit_splice_during_a_word_drag_remaps_the_origin() {
     let mut h = Harness::new("above\n\n中文 字詞 選取\n");
     let _ = h.shot();
     let k = h.key(1);
-    h.m.view.set_caret(Some(TextPos {
-        key: k,
-        byte: "中文 ".len() + 3,
-    }));
-    let c = h.m.view.caret_rect().unwrap();
+    let c = h.caret_rect_at(k, "中文 ".len() + 3);
     h.m.view.apply(Action::Escape);
     let p = Point::new(c.x + 2.0, c.y + c.height / 2.0);
-    use mouse::{Button, Event as M};
-    h.mouse(p, M::CursorMoved { position: p });
-    h.mouse(p, M::ButtonPressed(Button::Left));
-    h.mouse(p, M::ButtonReleased(Button::Left));
-    h.mouse(p, M::ButtonPressed(Button::Left));
+    h.hover(p);
+    h.press(p);
+    h.release(p);
+    h.press(p);
     // Each CJK character is its own word: the press selected "詞".
     assert_eq!(h.m.view.selection_text().as_deref(), Some("詞"));
     // The owner removes the row above; the dragged row moves to index 0
@@ -1698,10 +1533,10 @@ fn rich_edit_splice_during_a_word_drag_remaps_the_origin() {
         *runs = vec![(text.len(), InlineStyle::default())];
     }
     h.m.view.splice(0..2, vec![spec]);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k, 0)));
     let r = h.row_rect(k);
     let end = Point::new(r.x + r.width - 2.0, r.y + 4.0);
-    h.mouse(end, M::CursorMoved { position: end });
+    h.hover(end);
     let inner = h.m.view.0.borrow();
     let len = inner.rows[0].spec.text_str().len();
     for p in [inner.caret, inner.anchor].into_iter().flatten() {
@@ -1729,7 +1564,7 @@ fn rich_edit_set_caret_at_the_same_place_keeps_the_affinity() {
     let (b, l2_top) = (lines[1].0, lines[1].2);
     let r = h.row_rect(k);
     h.click(Point::new(r.x + 1.0, r.y + l2_top + 4.0));
-    assert_eq!(h.m.view.caret(), Some(TextPos { key: k, byte: b }));
+    assert_eq!(h.m.view.caret(), Some(text_pos(k, b)));
     // Forward Delete: the owner removes the character after the caret,
     // re-sends the row and puts the caret back at the same byte.
     let mut spec = h.m.view.spec(0).unwrap();
@@ -1739,19 +1574,11 @@ fn rich_edit_set_caret_at_the_same_place_keeps_the_affinity() {
         *runs = vec![(text.len(), InlineStyle::default())];
     }
     h.m.view.replace(k, spec);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: b }));
+    h.m.view.set_caret(Some(text_pos(k, b)));
     assert_eq!(h.lines(k)[1].0, b, "the edit moved the wrap boundary");
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l2_top)).abs() < 0.5,
-        "caret moved to line 1: {c:?}"
-    );
+    h.assert_caret_on_line(r.y + l2_top, "caret moved to line 1");
     h.mv(Motion::LineEnd);
-    let c = h.m.view.caret_rect().unwrap();
-    assert!(
-        (c.y - (r.y + l2_top)).abs() < 0.5,
-        "End stayed on line 1: {c:?}"
-    );
+    h.assert_caret_on_line(r.y + l2_top, "End stayed on line 1");
 }
 
 /// Recheck #3: Shift+Down from a block-selected first row keeps that row in
@@ -1760,26 +1587,17 @@ fn rich_edit_set_caret_at_the_same_place_keeps_the_affinity() {
 fn rich_edit_shift_down_from_a_first_row_block_keeps_the_block() {
     let mut h = Harness::new("---\n\nafter the rule\n");
     let (rule, after) = (h.key(0), h.key(1));
-    h.m.view.set_caret(Some(TextPos {
-        key: after,
-        byte: 0,
-    }));
+    h.m.view.set_caret(Some(text_pos(after, 0)));
     let _ = h.shot();
     let r = h.row_rect(rule);
-    h.click(Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    h.click(r.center());
     assert_eq!(h.m.view.target(), Some(Target::Block(rule)));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Down,
-        select: true,
-    });
+    h.select(Motion::Down);
     assert_eq!(
         h.m.view.target(),
         Some(Target::Range {
-            start: TextPos { key: rule, byte: 0 },
-            end: TextPos {
-                key: after,
-                byte: 0
-            },
+            start: text_pos(rule, 0),
+            end: text_pos(after, 0),
         }),
         "the block left the selection"
     );
@@ -1789,13 +1607,7 @@ fn rich_edit_shift_down_from_a_first_row_block_keeps_the_block() {
     );
     // Left collapses to a text row, never onto the embed.
     h.mv(Motion::Left);
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: after,
-            byte: 0
-        })
-    );
+    assert_eq!(h.m.view.caret(), Some(text_pos(after, 0)));
 }
 
 // ---- WP3: review items #4 and #9 of WP2.
@@ -1804,13 +1616,8 @@ fn rich_edit_shift_down_from_a_first_row_block_keeps_the_block() {
 fn rich_edit_press_outside_the_surface_ends_editing() {
     let mut h = Harness::new("text\n");
     let k = h.key(0);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
-    let a = h.send(
-        Point::new(-5.0, -5.0),
-        vec![Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))],
-    );
+    h.m.view.set_caret(Some(text_pos(k, 0)));
+    let a = h.send(Point::new(-5.0, -5.0), vec![left_down()]);
     assert!(a.contains(&Action::Escape), "{a:?}");
     assert!(!h.m.view.editing());
 }
@@ -1823,7 +1630,7 @@ fn rich_edit_press_in_an_embed_never_strands_the_caret() {
     let mut h = Harness::new("text\n\n```\ncode line here\n```\n");
     let _ = h.shot();
     let (k, code) = (h.key(0), h.key(1));
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k, 0)));
     let r = h.row_rect(code);
     h.click(Point::new(r.x + 30.0, r.y + r.height / 2.0));
     match h.m.view.target() {
@@ -1839,19 +1646,8 @@ fn rich_edit_keys_type_after_a_caret_set_without_a_click() {
     // on the surface: typing must still reach it.
     let mut h = Harness::new("text\n");
     let k = h.key(0);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
-    let a = h.send(
-        Point::ORIGIN,
-        vec![Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Character("j".into()),
-            modified_key: Key::Character("j".into()),
-            physical_key: key::Physical::Code(key::Code::KeyJ),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: Some("j".into()),
-            repeat: false,
-        })],
-    );
+    h.m.view.set_caret(Some(text_pos(k, 0)));
+    let a = h.press_key(Key::Character("j".into()), key::Code::KeyJ, Some("j"));
     assert!(a.contains(&Action::Edit(Edit::Insert("j".into()))), "{a:?}");
 }
 
@@ -1871,15 +1667,7 @@ fn rich_edit_a_press_on_the_scroll_bar_places_no_caret() {
 // ---- M2 WP6: text structure --------------------------------------------
 
 fn named(n: key::Named, modifiers: Modifiers) -> input::KeyOutcome {
-    input::from_event(&keyboard::Event::KeyPressed {
-        key: Key::Named(n),
-        modified_key: Key::Named(n),
-        physical_key: key::Physical::Code(key::Code::Tab),
-        location: keyboard::Location::Standard,
-        modifiers,
-        text: None,
-        repeat: false,
-    })
+    input::from_event(&key_press(Key::Named(n), key::Code::Tab, modifiers, None))
 }
 
 #[test]
@@ -1911,23 +1699,12 @@ fn rich_text_structure_edit_tab_shift_tab_and_shift_enter() {
 #[test]
 fn rich_text_structure_edit_cmd_k_and_cmd_shift_x_under_a_cjk_layout() {
     // Zhuyin: the K key types ㄜ, the X key ㄌ.
-    let press = |ch: &str, code: key::Code, modifiers: Modifiers| {
-        input::from_event(&keyboard::Event::KeyPressed {
-            key: Key::Character(ch.into()),
-            modified_key: Key::Character(ch.into()),
-            physical_key: key::Physical::Code(code),
-            location: keyboard::Location::Standard,
-            modifiers,
-            text: None,
-            repeat: false,
-        })
-    };
     assert_eq!(
-        press("ㄜ", key::Code::KeyK, Modifiers::COMMAND),
+        char_outcome("ㄜ", key::Code::KeyK, Modifiers::COMMAND),
         input::KeyOutcome::Action(Action::EditLink)
     );
     assert_eq!(
-        press("ㄌ", key::Code::KeyX, Modifiers::COMMAND | Modifiers::SHIFT),
+        char_outcome("ㄌ", key::Code::KeyX, Modifiers::COMMAND | Modifiers::SHIFT),
         input::KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Strike)))
     );
 }
@@ -1936,11 +1713,10 @@ fn rich_text_structure_edit_cmd_k_and_cmd_shift_x_under_a_cjk_layout() {
 fn rich_text_structure_edit_link_click_while_editing_places_the_caret() {
     let mut h = Harness::new("see [the docs](https://example.com/docs) here\n");
     let k = h.key(0);
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 6 }));
-    let at = h.m.view.caret_rect().unwrap();
+    let at = h.caret_rect_at(k, 6);
     let p = Point::new(at.x + 1.0, at.y + at.height / 2.0);
     // Editing: a plain click on the link places the caret.
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k, 0)));
     h.click(p);
     assert!(
         !h.requests.iter().any(|r| matches!(r, Request::OpenLink(_))),
@@ -1951,16 +1727,15 @@ fn rich_text_structure_edit_link_click_while_editing_places_the_caret() {
     assert_eq!(c.key, k);
     assert!((5..=7).contains(&c.byte), "caret at {}", c.byte);
     // ⌘-click opens it.
-    use mouse::{Button, Event as M};
     let cmd_click = |h: &mut Harness| {
         h.send(
             p,
             vec![
-                Event::Mouse(M::CursorMoved { position: p }),
-                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                Event::Mouse(M::ButtonPressed(Button::Left)),
-                Event::Mouse(M::ButtonReleased(Button::Left)),
-                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+                moved(p),
+                modifiers_changed(Modifiers::COMMAND),
+                left_down(),
+                left_up(),
+                modifiers_changed(Modifiers::empty()),
             ],
         );
     };
@@ -1978,43 +1753,36 @@ fn rich_text_structure_edit_cmd_k_targets_the_link_or_the_selection() {
     let k = h.key(0);
     let link = "see ".len().."see the docs".len();
     // Caret inside a link: the whole link, with its URL.
-    h.m.view.set_caret(Some(TextPos { key: k, byte: 7 }));
+    h.m.view.set_caret(Some(text_pos(k, 7)));
     assert_eq!(
         h.m.view.apply(Action::EditLink),
         Some(Request::EditLink {
             target: Target::Range {
-                start: TextPos {
-                    key: k,
-                    byte: link.start
-                },
-                end: TextPos {
-                    key: k,
-                    byte: link.end
-                },
+                start: text_pos(k, link.start),
+                end: text_pos(k, link.end),
             },
             url: Some(Arc::from("https://example.com/docs")),
         })
     );
     // A selection of plain text: that range, no URL yet.
-    h.m.view
-        .set_selection(TextPos { key: k, byte: 0 }, TextPos { key: k, byte: 3 });
+    h.m.view.set_selection(text_pos(k, 0), text_pos(k, 3));
     assert_eq!(
         h.m.view.apply(Action::EditLink),
         Some(Request::EditLink {
             target: Target::Range {
-                start: TextPos { key: k, byte: 0 },
-                end: TextPos { key: k, byte: 3 },
+                start: text_pos(k, 0),
+                end: text_pos(k, 3),
             },
             url: None,
         })
     );
     // A caret in plain text: insert a link at the caret.
     let end = h.m.view.spec(0).unwrap().text_str().len();
-    h.m.view.set_caret(Some(TextPos { key: k, byte: end }));
+    h.m.view.set_caret(Some(text_pos(k, end)));
     assert_eq!(
         h.m.view.apply(Action::EditLink),
         Some(Request::EditLink {
-            target: Target::Caret(TextPos { key: k, byte: end }),
+            target: Target::Caret(text_pos(k, end)),
             url: None,
         })
     );
@@ -2037,111 +1805,49 @@ fn rich_text_structure_edit_hard_break_starts_a_line() {
     let nl = text.find('\n').unwrap();
     assert!(lines[1].2 > lines[0].2, "{lines:?}");
     // The caret after the break is on the second line, at its left edge.
-    h.m.view.set_caret(Some(TextPos {
-        key: 7,
-        byte: nl + 1,
-    }));
-    let c = h.m.view.caret_rect().unwrap();
-    h.m.view.set_caret(Some(TextPos { key: 7, byte: 0 }));
-    let c0 = h.m.view.caret_rect().unwrap();
+    let c = h.caret_rect_at(7, nl + 1);
+    let c0 = h.caret_rect_at(7, 0);
     assert!(c.y > c0.y + 10.0, "{c:?} vs {c0:?}");
     assert!((c.x - c0.x).abs() < 1.0, "{c:?} vs {c0:?}");
     // Right from the end of the first line goes over the break.
-    h.m.view.set_caret(Some(TextPos { key: 7, byte: nl }));
-    h.m.view.apply(Action::Move {
-        motion: Motion::Right,
-        select: false,
-    });
-    assert_eq!(
-        h.m.view.caret(),
-        Some(TextPos {
-            key: 7,
-            byte: nl + 1
-        })
-    );
-}
-
-fn alt_named(named: key::Named, code: key::Code) -> keyboard::Event {
-    keyboard::Event::KeyPressed {
-        key: Key::Named(named),
-        modified_key: Key::Named(named),
-        physical_key: key::Physical::Code(code),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::ALT,
-        text: None,
-        repeat: false,
-    }
-}
-
-fn alt_shift_named(named: key::Named, code: key::Code) -> keyboard::Event {
-    keyboard::Event::KeyPressed {
-        key: Key::Named(named),
-        modified_key: Key::Named(named),
-        physical_key: key::Physical::Code(code),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::ALT | Modifiers::SHIFT,
-        text: None,
-        repeat: false,
-    }
+    h.m.view.set_caret(Some(text_pos(7, nl)));
+    h.mv(Motion::Right);
+    assert_eq!(h.m.view.caret(), Some(text_pos(7, nl + 1)));
 }
 
 #[test]
 fn rich_block_ops_edit_option_arrow_key_outcomes() {
-    let ev_up = alt_named(key::Named::ArrowUp, key::Code::ArrowUp);
-    let ev_down = alt_named(key::Named::ArrowDown, key::Code::ArrowDown);
-    let ev_shift_up = alt_shift_named(key::Named::ArrowUp, key::Code::ArrowUp);
-    let ev_shift_down = alt_shift_named(key::Named::ArrowDown, key::Code::ArrowDown);
-
-    assert_eq!(
-        input::from_event(&ev_up),
-        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitUp))
-    );
-    assert_eq!(
-        input::from_event(&ev_down),
-        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitDown))
-    );
-    assert_eq!(
-        input::from_event(&ev_shift_up),
-        input::KeyOutcome::Action(Action::Move {
-            motion: Motion::Up,
+    use input::KeyOutcome::Action as A;
+    use key::{Code, Named};
+    let alt = Modifiers::ALT;
+    let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+    let unit_up = || A(Action::Edit(Edit::MoveUnitUp));
+    let unit_down = || A(Action::Edit(Edit::MoveUnitDown));
+    let select = |motion| {
+        A(Action::Move {
+            motion,
             select: true,
         })
-    );
-    assert_eq!(
-        input::from_event(&ev_shift_down),
-        input::KeyOutcome::Action(Action::Move {
-            motion: Motion::Down,
-            select: true,
-        })
-    );
-
-    // macOS NSEvent may attach private-use arrow text (`\u{F700}`/`\u{F701}`) on Option+Arrow.
-    let mac_up = keyboard::Event::KeyPressed {
-        key: Key::Named(key::Named::ArrowUp),
-        modified_key: Key::Named(key::Named::ArrowUp),
-        physical_key: key::Physical::Code(key::Code::ArrowUp),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::ALT,
-        text: Some("\u{F700}".into()),
-        repeat: false,
     };
-    let mac_down = keyboard::Event::KeyPressed {
-        key: Key::Named(key::Named::ArrowDown),
-        modified_key: Key::Named(key::Named::ArrowDown),
-        physical_key: key::Physical::Code(key::Code::ArrowDown),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::ALT,
-        text: Some("\u{F701}".into()),
-        repeat: false,
-    };
-    assert_eq!(
-        input::from_event(&mac_up),
-        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitUp))
-    );
-    assert_eq!(
-        input::from_event(&mac_down),
-        input::KeyOutcome::Action(Action::Edit(Edit::MoveUnitDown))
-    );
+    // The last two: macOS NSEvent may attach private-use arrow text
+    // (`\u{F700}`/`\u{F701}`) on Option+Arrow.
+    let up = (Named::ArrowUp, Code::ArrowUp);
+    let down = (Named::ArrowDown, Code::ArrowDown);
+    for ((named, code), modifiers, text, want) in [
+        (up, alt, None, unit_up()),
+        (down, alt, None, unit_down()),
+        (up, alt_shift, None, select(Motion::Up)),
+        (down, alt_shift, None, select(Motion::Down)),
+        (up, alt, Some("\u{F700}"), unit_up()),
+        (down, alt, Some("\u{F701}"), unit_down()),
+    ] {
+        let event = key_press(Key::Named(named), code, modifiers, text);
+        assert_eq!(
+            input::from_event(&event),
+            want,
+            "{named:?} with {modifiers:?} and text {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -2155,24 +1861,10 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
     // Reading state (D13): hovering a row shows no drag handle.
     let (top0, _) = h.m.view.row_extent(k0).unwrap();
     let col_x = h.m.view.column_x();
-    h.mouse(
-        Point::new(col_x + 10.0, top0 + 6.0),
-        mouse::Event::CursorMoved {
-            position: Point::new(col_x + 10.0, top0 + 6.0),
-        },
-    );
+    h.hover(Point::new(col_x + 10.0, top0 + 6.0));
     assert!(!h.m.view.editing());
     let handle_pt = Point::new(col_x - 12.0, top0 + 8.0);
-    let actions = h.send(
-        handle_pt,
-        vec![
-            Event::Mouse(mouse::Event::CursorMoved {
-                position: handle_pt,
-            }),
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-    );
+    let actions = h.send(handle_pt, vec![moved(handle_pt), left_down(), left_up()]);
     assert!(
         !actions
             .iter()
@@ -2181,22 +1873,14 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
     );
 
     // Editing state: clicking handle opens block menu.
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k0, 0)));
     let hr = h.m.view.row_handle_rect(k0).expect("handle rect for row 0");
     assert_eq!(hr.width, 16.0);
     assert!((hr.x - (col_x - 20.0)).abs() < 0.5);
     let interaction = h.with_ui(|ui, renderer, clip| {
         let mut msgs = Vec::new();
         let cursor = mouse::Cursor::Available(hr.center());
-        let (ui_state, _) = ui.update(
-            &[Event::Mouse(mouse::Event::CursorMoved {
-                position: hr.center(),
-            })],
-            cursor,
-            renderer,
-            clip,
-            &mut msgs,
-        );
+        let (ui_state, _) = ui.update(&[moved(hr.center())], cursor, renderer, clip, &mut msgs);
         match ui_state {
             iced_runtime::user_interface::State::Updated {
                 mouse_interaction, ..
@@ -2206,13 +1890,7 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
     });
     assert_eq!(interaction, mouse::Interaction::Grab);
 
-    let click_acts = h.send(
-        hr.center(),
-        vec![
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-    );
+    let click_acts = h.send(hr.center(), vec![left_down(), left_up()]);
     assert!(
         click_acts
             .iter()
@@ -2222,34 +1900,17 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
 
     // Dragging handle down and pressing Esc cancels drag without leaving editing state.
     let (top1, h1) = h.m.view.row_extent(k1).unwrap();
-    let esc = Event::Keyboard(keyboard::Event::KeyPressed {
-        key: Key::Named(key::Named::Escape),
-        modified_key: Key::Named(key::Named::Escape),
-        physical_key: key::Physical::Code(key::Code::Escape),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::empty(),
-        text: None,
-        repeat: false,
-    });
+    let esc = Event::Keyboard(key_press(
+        Key::Named(key::Named::Escape),
+        key::Code::Escape,
+        Modifiers::empty(),
+        None,
+    ));
     let drop_pt = Point::new(hr.center_x(), top1 + h1 + 2.0);
-    let mut cancel_acts = h.mouse(
-        hr.center(),
-        mouse::Event::CursorMoved {
-            position: hr.center(),
-        },
-    );
-    cancel_acts.extend(h.mouse(
-        hr.center(),
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-    ));
-    cancel_acts.extend(h.send(
-        drop_pt,
-        vec![
-            Event::Mouse(mouse::Event::CursorMoved { position: drop_pt }),
-            esc,
-        ],
-    ));
-    cancel_acts.extend(h.mouse(drop_pt, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    let mut cancel_acts = h.hover(hr.center());
+    cancel_acts.extend(h.press(hr.center()));
+    cancel_acts.extend(h.send(drop_pt, vec![moved(drop_pt), esc]));
+    cancel_acts.extend(h.release(drop_pt));
     assert!(h.m.view.editing(), "Esc during drag must keep caret");
     assert!(
         !cancel_acts
@@ -2261,18 +1922,10 @@ fn rich_block_ops_edit_drag_handle_hover_drag_drop_cancel_and_click() {
     // Dragging embedded row's handle emits DropUnit without opening block menu.
     let h_code = h.m.view.row_handle_rect(k_code).expect("embed handle rect");
     let drop_at = Point::new(h_code.center_x(), top0 + 1.0);
-    let mut drop_acts = h.mouse(
-        h_code.center(),
-        mouse::Event::CursorMoved {
-            position: h_code.center(),
-        },
-    );
-    drop_acts.extend(h.mouse(
-        h_code.center(),
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-    ));
-    drop_acts.extend(h.mouse(drop_at, mouse::Event::CursorMoved { position: drop_at }));
-    drop_acts.extend(h.mouse(drop_at, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    let mut drop_acts = h.hover(h_code.center());
+    drop_acts.extend(h.press(h_code.center()));
+    drop_acts.extend(h.hover(drop_at));
+    drop_acts.extend(h.release(drop_at));
     assert!(
         drop_acts
             .iter()
@@ -2307,13 +1960,7 @@ fn rich_block_ops_edit_heading_fold_chevron_and_click() {
     h.m.view.set_folded_rows(HashSet::new());
     let acts = h.send(
         chev.center(),
-        vec![
-            Event::Mouse(mouse::Event::CursorMoved {
-                position: chev.center(),
-            }),
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
+        vec![moved(chev.center()), left_down(), left_up()],
     );
     assert!(
         acts.iter()
@@ -2333,40 +1980,28 @@ fn rich_block_ops_edit_copy_release_and_right_press() {
     let k0 = keys[0];
     let k1 = keys[1];
 
-    h.m.view
-        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k0, byte: 5 });
+    h.m.view.set_selection(text_pos(k0, 0), text_pos(k0, 5));
     assert!(h.m.view.selection_rect().is_some());
     assert!(!h.m.view.selection_crosses_embed());
 
     // Selection reaching embedded row marks selection_crosses_embed.
-    h.m.view
-        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k1, byte: 0 });
+    h.m.view.set_selection(text_pos(k0, 0), text_pos(k1, 0));
     assert!(h.m.view.selection_crosses_embed());
 
-    h.m.view
-        .set_selection(TextPos { key: k0, byte: 0 }, TextPos { key: k0, byte: 5 });
-    let copy_ev = Event::Keyboard(keyboard::Event::KeyPressed {
-        key: Key::Character("c".into()),
-        modified_key: Key::Character("c".into()),
-        physical_key: key::Physical::Code(key::Code::KeyC),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::COMMAND,
-        text: None,
-        repeat: false,
-    });
+    h.m.view.set_selection(text_pos(k0, 0), text_pos(k0, 5));
+    let copy_ev = Event::Keyboard(key_press(
+        Key::Character("c".into()),
+        key::Code::KeyC,
+        Modifiers::COMMAND,
+        None,
+    ));
     let acts = h.send(Point::new(100.0, 40.0), vec![copy_ev]);
     assert_eq!(h.clipboard.0.as_deref(), Some("Hello"));
     assert!(acts.iter().any(|a| matches!(a, Action::Copy)));
 
     let (top0, _) = h.m.view.row_extent(k0).unwrap();
     let pt = Point::new(h.m.view.column_x() + 10.0, top0 + 8.0);
-    let rel_acts = h.send(
-        pt,
-        vec![
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
-    );
+    let rel_acts = h.send(pt, vec![left_down(), left_up()]);
     assert!(rel_acts.iter().any(|a| matches!(a, Action::Release)));
 
     let rp_acts = h.mouse(pt, mouse::Event::ButtonPressed(mouse::Button::Right));
@@ -2377,43 +2012,27 @@ fn rich_block_ops_edit_copy_release_and_right_press() {
 
 #[test]
 fn rich_block_ops_edit_autoscroll_recomputes_drop_slot() {
-    let mut src = String::new();
-    for i in 0..50 {
-        src.push_str(&format!("Paragraph {i}\n\n"));
-    }
+    let src: String = (0..50).map(|i| format!("Paragraph {i}\n\n")).collect();
     let mut h = Harness::new(&src);
     let keys = h.m.view.keys();
     let k0 = keys[0];
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k0, 0)));
 
     let hr = h.m.view.row_handle_rect(k0).expect("row 0 handle rect");
     let edge_pt = Point::new(h.m.view.column_x() + 10.0, SIZE.height - 10.0);
-    let initial_before = {
-        let mut acts = h.mouse(
-            hr.center(),
-            mouse::Event::CursorMoved {
-                position: hr.center(),
-            },
-        );
-        acts.extend(h.mouse(
-            hr.center(),
-            mouse::Event::ButtonPressed(mouse::Button::Left),
-        ));
-        acts.extend(h.mouse(edge_pt, mouse::Event::CursorMoved { position: edge_pt }));
-        let _ = acts;
-        // Target row before scroll: whichever row was around `edge_pt.y`.
-        let mut before_key = None;
-        for &k in &keys {
-            if let Some((top, height)) = h.m.view.row_extent(k) {
-                if edge_pt.y < top + height * 0.5 {
-                    before_key = Some(k);
-                    break;
-                }
-            }
-        }
-        before_key
+    h.hover(hr.center());
+    h.press(hr.center());
+    h.hover(edge_pt);
+    // Target row before scroll: whichever row was around `edge_pt.y`.
+    let around_edge = |k: &RowKey| {
+        let extent = h.m.view.row_extent(*k);
+        extent.is_some_and(|(top, height)| edge_pt.y < top + height * 0.5)
     };
-    let initial_before = initial_before.expect("initial slot must be before some visible row");
+    let initial_before = keys
+        .iter()
+        .copied()
+        .find(around_edge)
+        .expect("initial slot must be before some visible row");
 
     // RedrawRequested near bottom edge must request auto-scroll, then after applying
     // Action::Scroll on View, the next RedrawRequested must recompute drop_slot_at.
@@ -2439,7 +2058,7 @@ fn rich_block_ops_edit_autoscroll_recomputes_drop_slot() {
             now + Duration::from_millis(16),
         ))],
     );
-    let drop_acts = h.mouse(edge_pt, mouse::Event::ButtonReleased(mouse::Button::Left));
+    let drop_acts = h.release(edge_pt);
     let dropped_before = drop_acts
         .iter()
         .find_map(|a| match a {
@@ -2458,33 +2077,22 @@ fn rich_block_ops_edit_window_unfocused_cancels_handle_drag() {
     let mut h = Harness::new("Alpha\n\nBeta\n\nGamma\n");
     let keys = h.m.view.keys();
     let k0 = keys[0];
-    h.m.view.set_caret(Some(TextPos { key: k0, byte: 0 }));
+    h.m.view.set_caret(Some(text_pos(k0, 0)));
     let k2 = keys[2];
 
     let hr = h.m.view.row_handle_rect(k0).expect("row 0 handle rect");
     let (top2, _) = h.m.view.row_extent(k2).unwrap();
     let drag_pt = Point::new(hr.center_x(), top2 + 2.0);
-    let _ = h.mouse(
-        hr.center(),
-        mouse::Event::CursorMoved {
-            position: hr.center(),
-        },
-    );
-    let _ = h.mouse(
-        hr.center(),
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-    );
-    let _ = h.mouse(drag_pt, mouse::Event::CursorMoved { position: drag_pt });
+    let _ = h.hover(hr.center());
+    let _ = h.press(hr.center());
+    let _ = h.hover(drag_pt);
 
     // WindowUnfocused must abort active handle drag so subsequent release/clicks cannot DropUnit.
     let mut after_acts = h.send(drag_pt, vec![Event::Window(iced::window::Event::Unfocused)]);
-    after_acts.extend(h.mouse(drag_pt, mouse::Event::ButtonReleased(mouse::Button::Left)));
+    after_acts.extend(h.release(drag_pt));
     after_acts.extend(h.send(
         Point::new(h.m.view.column_x() + 10.0, top2 + 4.0),
-        vec![
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-        ],
+        vec![left_down(), left_up()],
     ));
     assert!(
         !after_acts

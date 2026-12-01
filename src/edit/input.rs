@@ -2,7 +2,7 @@
 //! physical key (`Key::to_latin`), so they work under a CJK layout.
 
 use super::view::{Action, Edit, Mark, Motion};
-use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::keyboard::{self, key::Named, Key};
 
 /// What a ⌘ shortcut asks the widget for, besides an [`Action`].
 #[derive(Debug, PartialEq)]
@@ -15,13 +15,19 @@ pub enum KeyOutcome {
     Ignore,
 }
 
-pub fn key_outcome(
-    key: &Key,
-    latin: Option<char>,
-    modifiers: Modifiers,
-    text: Option<&str>,
-) -> KeyOutcome {
+/// What a key event asks for; only a press asks for anything.
+pub fn from_event(event: &keyboard::Event) -> KeyOutcome {
     use KeyOutcome::{Action as A, Ignore};
+    let keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        text,
+        ..
+    } = event
+    else {
+        return Ignore;
+    };
     let cmd = modifiers.command();
     let alt = modifiers.alt();
     let shift = modifiers.shift();
@@ -64,7 +70,7 @@ pub fn key_outcome(
             Named::Space if !cmd => A(Action::Edit(Edit::Insert(" ".into()))),
             _ => Ignore,
         },
-        _ if cmd => match latin.map(|c| c.to_ascii_lowercase()) {
+        _ if cmd => match key.to_latin(*physical_key).map(|c| c.to_ascii_lowercase()) {
             Some('a') if !shift => A(Action::SelectAll),
             Some('b') if !shift => A(Action::Edit(Edit::ToggleMark(Mark::Bold))),
             Some('i') if !shift => A(Action::Edit(Edit::ToggleMark(Mark::Italic))),
@@ -79,28 +85,12 @@ pub fn key_outcome(
             _ => Ignore,
         },
         _ if modifiers.control() => Ignore,
-        _ => match text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+        _ => match text
+            .as_deref()
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+        {
             Some(t) => A(Action::Edit(Edit::Insert(t.to_string()))),
             None => Ignore,
         },
-    }
-}
-
-/// Convenience for tests and callers holding a key event.
-pub fn from_event(event: &keyboard::Event) -> KeyOutcome {
-    match event {
-        keyboard::Event::KeyPressed {
-            key,
-            physical_key,
-            modifiers,
-            text,
-            ..
-        } => key_outcome(
-            key,
-            key.to_latin(*physical_key),
-            *modifiers,
-            text.as_deref(),
-        ),
-        _ => KeyOutcome::Ignore,
     }
 }

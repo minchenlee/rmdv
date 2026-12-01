@@ -11,7 +11,7 @@ use super::embed;
 use super::input::{self, KeyOutcome};
 use super::rows::{Level, Marker, RowContent, RowKey};
 use super::text_layout::{self, Deco};
-use super::view::{Action, Edit, Pos, TextPos, View};
+use super::view::{Action, DropSlot, Edit, TextPos, View};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -81,14 +81,21 @@ struct HandleDrag {
     source: RowKey,
     start: Point,
     moved: bool,
-    before: Option<RowKey>,
-    line_x: f32,
-    line_y: f32,
-    depth: Option<usize>,
+    /// Where a release would drop the unit.
+    slot: DropSlot,
 }
 
+/// The rows the pointer is over: a row (its gutter or the column), its
+/// drag handle, a heading's fold chevron.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Hover {
+    row: Option<RowKey>,
+    handle: Option<RowKey>,
+    chevron: Option<RowKey>,
+}
+
+#[derive(Default)]
 pub(crate) struct State {
-    pub focused: bool,
     dragging: bool,
     /// Grab offset inside the scroll bar thumb while it is dragged.
     bar_grab: Option<f32>,
@@ -98,38 +105,14 @@ pub(crate) struct State {
     last_click: Option<mouse::Click>,
     pub keys: Vec<RowKey>,
     blink_start: Option<Instant>,
-    pub blink_on: bool,
+    /// The caret is in the hidden half of its blink.
+    blink_off: bool,
     seen_epoch: u64,
     /// The keyboard modifiers last reported (⌘-click opens a link).
     modifiers: keyboard::Modifiers,
-    hover_row: Option<RowKey>,
-    hover_handle: Option<RowKey>,
-    hover_chevron: Option<RowKey>,
+    hover: Hover,
     handle_drag: Option<HandleDrag>,
     cursor_pos: Option<Point>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            focused: false,
-            dragging: false,
-            bar_grab: None,
-            bar_hover: false,
-            preedit: None,
-            last_click: None,
-            keys: Vec::new(),
-            blink_start: None,
-            blink_on: true,
-            seen_epoch: 0,
-            modifiers: keyboard::Modifiers::empty(),
-            hover_row: None,
-            hover_handle: None,
-            hover_chevron: None,
-            handle_drag: None,
-            cursor_pos: None,
-        }
-    }
 }
 
 fn thumb(view: &View, bounds: Rectangle) -> Option<Rectangle> {
@@ -283,19 +266,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
         // Active handle drag captures Escape before children or surface key handling,
         // and owns pointer events so dragging over embedded widgets stays smooth.
-        if tree.state.downcast_ref::<State>().handle_drag.is_some() {
-            if matches!(
+        if tree.state.downcast_ref::<State>().handle_drag.is_some()
+            && matches!(
                 event,
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 })
-            ) {
-                tree.state.downcast_mut::<State>().handle_drag = None;
-                shell.request_redraw();
-                shell.capture_event();
-                return;
-            }
+            )
+        {
+            tree.state.downcast_mut::<State>().handle_drag = None;
+            shell.request_redraw();
+            shell.capture_event();
+            return;
         }
         if matches!(
             event,
@@ -317,16 +300,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     return;
                 }
                 if let Some(key) = handle {
-                    let s = tree.state.downcast_mut::<State>();
-                    s.focused = true;
-                    s.handle_drag = Some(HandleDrag {
+                    tree.state.downcast_mut::<State>().handle_drag = Some(HandleDrag {
                         source: key,
                         start: lp,
                         moved: false,
-                        before: None,
-                        line_x: self.view.column_x(),
-                        line_y: lp.y,
-                        depth: None,
+                        slot: DropSlot {
+                            before: None,
+                            line_x: self.view.column_x(),
+                            line_y: lp.y,
+                            depth: None,
+                        },
                     });
                     shell.capture_event();
                     return;
@@ -380,12 +363,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     // has the pointer now, and the document goes back to
                     // the reading state (spec 6.1: editing is exactly a
                     // caret, and keys must not be stranded).
-                    if is_press {
-                        let s = tree.state.downcast_mut::<State>();
-                        s.focused = false;
-                        if editing {
-                            shell.publish((self.on_action)(Action::Escape));
-                        }
+                    if is_press && editing {
+                        shell.publish((self.on_action)(Action::Escape));
                     }
                     return;
                 }
@@ -398,13 +377,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 let Some(p) = cursor.position_over(bounds) else {
                     // A press elsewhere in the window ends editing, so no
                     // caret is left that no key can reach.
-                    state.focused = false;
                     if editing {
                         publish(shell, Action::Escape);
                     }
                     return;
                 };
-                state.focused = true;
                 if on_bar {
                     if let Some(t) = thumb(self.view, bounds) {
                         let grab = if t.contains(Point::new(t.center_x(), p.y)) {
@@ -452,40 +429,31 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
-                } else if state.handle_drag.is_some() {
+                } else if let Some(drag) = state.handle_drag.as_mut() {
                     let slot = self.view.drop_slot_at(lp);
-                    let drag = state.handle_drag.as_mut().unwrap();
                     let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
                     if dist >= DRAG_THRESHOLD {
                         drag.moved = true;
                     }
                     if drag.moved {
-                        drag.before = slot.before;
-                        drag.line_x = slot.line_x;
-                        drag.line_y = slot.line_y;
-                        drag.depth = slot.depth;
+                        drag.slot = slot;
                         shell.request_redraw();
                     }
                 } else if state.dragging {
                     publish(shell, Action::Drag(lp));
                 } else {
-                    let (new_row, new_handle, new_chevron) =
-                        if bounds.contains(*position) && !on_bar {
-                            let inner = self.view.0.borrow();
-                            let chev = inner.chevron_at(lp);
-                            let row = inner.gutter_row_at(lp);
-                            let handle = if editing { inner.handle_at(lp) } else { None };
-                            (row, handle, chev)
-                        } else {
-                            (None, None, None)
-                        };
-                    if state.hover_row != new_row
-                        || state.hover_handle != new_handle
-                        || state.hover_chevron != new_chevron
-                    {
-                        state.hover_row = new_row;
-                        state.hover_handle = new_handle;
-                        state.hover_chevron = new_chevron;
+                    let hover = if bounds.contains(*position) && !on_bar {
+                        let inner = self.view.0.borrow();
+                        Hover {
+                            chevron: inner.chevron_at(lp),
+                            row: inner.gutter_row_at(lp),
+                            handle: if editing { inner.handle_at(lp) } else { None },
+                        }
+                    } else {
+                        Hover::default()
+                    };
+                    if state.hover != hover {
+                        state.hover = hover;
                         shell.request_redraw();
                     }
                 }
@@ -494,16 +462,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 state.bar_grab = None;
                 if let Some(drag) = state.handle_drag.take() {
                     if drag.moved {
-                        let (before, depth) = state
+                        let slot = state
                             .cursor_pos
-                            .map(|lp| self.view.drop_slot_at(lp))
-                            .map_or((drag.before, drag.depth), |s| (s.before, s.depth));
+                            .map_or(drag.slot, |lp| self.view.drop_slot_at(lp));
                         publish(
                             shell,
                             Action::DropUnit {
                                 source: drag.source,
-                                before,
-                                depth,
+                                before: slot.before,
+                                depth: slot.depth,
                             },
                         );
                     } else {
@@ -525,61 +492,46 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                let dy = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => {
-                        if *y == 0.0 {
-                            return;
-                        }
-                        Action::wheel(*y)
-                    }
-                    mouse::ScrollDelta::Pixels { y, .. } => {
-                        if *y == 0.0 {
-                            return;
-                        }
-                        Action::Scroll(-*y)
-                    }
+                let scroll = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => Action::wheel(y),
+                    mouse::ScrollDelta::Pixels { y, .. } => Action::Scroll(-y),
                 };
-                publish(shell, dy);
+                // No vertical movement (a sideways wheel): not the surface's.
+                if scroll == Action::Scroll(0.0) {
+                    return;
+                }
+                publish(shell, scroll);
                 shell.capture_event();
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
                 state.modifiers = *m;
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { .. }) if editing => {
-                let Event::Keyboard(key_event) = event else {
-                    return;
+            Event::Keyboard(key_event @ keyboard::Event::KeyPressed { .. }) if editing => {
+                use iced::advanced::clipboard::Kind::Standard;
+                let action = match input::from_event(key_event) {
+                    KeyOutcome::Ignore => return,
+                    KeyOutcome::Action(action) => Some(action),
+                    // Copy and cut write the selection's plain text; without
+                    // a selection the key is taken and does nothing.
+                    outcome @ (KeyOutcome::Copy | KeyOutcome::Cut) => {
+                        self.view.selection_text().map(|text| {
+                            clipboard.write(Standard, text);
+                            if outcome == KeyOutcome::Copy {
+                                Action::Copy
+                            } else {
+                                Action::Edit(Edit::Cut)
+                            }
+                        })
+                    }
+                    KeyOutcome::Paste => Some(match clipboard.read(Standard) {
+                        Some(text) => Action::Edit(Edit::Paste(text)),
+                        None => Action::PasteImage,
+                    }),
                 };
-                match input::from_event(key_event) {
-                    KeyOutcome::Action(action) => {
-                        publish(shell, action);
-                        shell.capture_event();
-                    }
-                    KeyOutcome::Copy => {
-                        if let Some(text) = self.view.selection_text() {
-                            clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
-                            publish(shell, Action::Copy);
-                        }
-                        shell.capture_event();
-                    }
-                    KeyOutcome::Cut => {
-                        if let Some(text) = self.view.selection_text() {
-                            clipboard.write(iced::advanced::clipboard::Kind::Standard, text);
-                            publish(shell, Action::Edit(Edit::Cut));
-                        }
-                        shell.capture_event();
-                    }
-                    KeyOutcome::Paste => {
-                        if let Some(text) =
-                            clipboard.read(iced::advanced::clipboard::Kind::Standard)
-                        {
-                            publish(shell, Action::Edit(Edit::Paste(text)));
-                        } else {
-                            publish(shell, Action::PasteImage);
-                        }
-                        shell.capture_event();
-                    }
-                    KeyOutcome::Ignore => {}
+                if let Some(action) = action {
+                    publish(shell, action);
                 }
+                shell.capture_event();
             }
             Event::InputMethod(ime) if editing => {
                 use iced::advanced::input_method::{Event as Ime, Preedit};
@@ -615,15 +567,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     if let Some(lp) = state.cursor_pos {
                         let slot = self.view.drop_slot_at(lp);
                         if let Some(drag) = state.handle_drag.as_mut() {
-                            if drag.before != slot.before
-                                || (drag.line_x - slot.line_x).abs() > 0.01
-                                || (drag.line_y - slot.line_y).abs() > 0.01
-                                || drag.depth != slot.depth
+                            let old = drag.slot;
+                            if old.before != slot.before
+                                || (old.line_x - slot.line_x).abs() > 0.01
+                                || (old.line_y - slot.line_y).abs() > 0.01
+                                || old.depth != slot.depth
                             {
-                                drag.before = slot.before;
-                                drag.line_x = slot.line_x;
-                                drag.line_y = slot.line_y;
-                                drag.depth = slot.depth;
+                                drag.slot = slot;
                                 shell.request_redraw();
                             }
                         }
@@ -648,22 +598,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     let start = state.blink_start.unwrap_or(*now);
                     let phases =
                         now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
-                    state.blink_on = phases % 2 == 0;
+                    state.blink_off = phases % 2 == 1;
                     let next = start + BLINK * (phases as u32 + 1);
                     shell.request_redraw_at(next);
                     if let Some(caret) = self.view.caret_rect() {
                         use iced::advanced::input_method::{InputMethod, Purpose};
                         shell.request_input_method(&InputMethod::Enabled {
-                            cursor: Rectangle::new(
-                                Point::new(bounds.x + caret.x, bounds.y + caret.y),
-                                caret.size(),
-                            ),
+                            cursor: caret + Vector::new(bounds.x, bounds.y),
                             purpose: Purpose::Normal,
                             preedit: state.preedit.as_ref().map(|p| p.as_ref()),
                         });
                     }
                 } else {
-                    state.blink_on = true;
+                    state.blink_off = false;
                 }
             }
             _ => {}
@@ -690,19 +637,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         let st = inner.style;
         let origin = Vector::new(bounds.x, bounds.y - inner.scroll);
         let quad = |renderer: &mut iced::Renderer, r: Rectangle, radius: f32, color: Color| {
-            if let Some(b) = r.intersection(&clip) {
-                let _ = b;
-                renderer.fill_quad(
-                    renderer::Quad {
-                        bounds: r,
-                        border: iced::Border {
-                            radius: radius.into(),
-                            ..iced::Border::default()
-                        },
-                        ..renderer::Quad::default()
-                    },
-                    color,
-                );
+            if r.intersection(&clip).is_some() {
+                let quad = renderer::Quad {
+                    bounds: r,
+                    border: iced::border::rounded(radius),
+                    ..renderer::Quad::default()
+                };
+                renderer.fill_quad(quad, color);
             }
         };
         let view = inner.scroll..inner.scroll + bounds.height;
@@ -711,14 +652,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             .partition_point(|r| r.top + r.height < view.start);
         let selection = inner.selection().or_else(|| {
             let (start, end) = self.pinned_selection?;
-            let a = inner.find(start.key).map(|row| Pos {
-                row,
-                byte: inner.clamp_byte(row, start.byte),
-            })?;
-            let b = inner.find(end.key).map(|row| Pos {
-                row,
-                byte: inner.clamp_byte(row, end.byte),
-            })?;
+            let (a, b) = (inner.pos_of(start)?, inner.pos_of(end)?);
             Some(if a <= b { (a, b) } else { (b, a) })
         });
         let mut embeds_tinted = Vec::new();
@@ -728,8 +662,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 if row.top - row.gap > view.end {
                     break;
                 }
-                let x = inner.row_x(i);
-                let at = Point::new(x, row.top) + origin;
+                let at = Point::new(inner.row_x(i), row.top) + origin;
+                let shift = Vector::new(at.x, at.y);
                 // Quote rules: one per quote level, beside the row.
                 let mut level_x = inner.column_x;
                 for (depth, level) in row.spec.levels.iter().enumerate() {
@@ -778,7 +712,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 if let Some(b) = inner.code_box(i) {
                     renderer.fill_quad(
                         renderer::Quad {
-                            bounds: b + Vector::new(origin.x, origin.y),
+                            bounds: b + origin,
                             border: iced::Border {
                                 color: st.code_border,
                                 width: 1.0,
@@ -806,30 +740,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         st.match_bg
                     };
                     for r in run_rects(shaped, range.start, range.end) {
-                        quad(renderer, r + Vector::new(at.x, at.y), 0.0, color);
+                        quad(renderer, r + shift, 0.0, color);
                     }
                 }
                 for d in &shaped.decos {
                     if let Deco::Chip(r) = d {
-                        quad(
-                            renderer,
-                            *r + Vector::new(at.x, at.y),
-                            crate::theme::radius::XS,
-                            st.chip,
-                        );
+                        quad(renderer, *r + shift, crate::theme::radius::XS, st.chip);
                     }
                 }
                 if let Some((a, b)) = selection.filter(|(a, b)| a.row <= i && i <= b.row) {
-                    let from = if i == a.row { a.byte } else { 0 };
-                    let to = if i == b.row {
-                        b.byte
-                    } else {
-                        row.spec.text_str().len()
-                    };
+                    let (from, to) = inner.selected_bytes(i, a, b);
                     let rects = run_rects(shaped, from, to);
                     let empty = rects.is_empty();
                     for r in rects {
-                        quad(renderer, r + Vector::new(at.x, at.y), 0.0, st.selection);
+                        quad(renderer, r + shift, 0.0, st.selection);
                     }
                     // An empty row inside the selection still shows a sliver.
                     if empty && i < b.row {
@@ -867,36 +791,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     } else {
                         st.fg
                     };
-                    quad(renderer, *r + Vector::new(at.x, at.y), 0.0, color);
+                    quad(renderer, *r + shift, 0.0, color);
                 }
                 if inner.is_heading_row(i) {
                     let key = row.spec.key;
                     let is_folded = inner.folded_rows.contains(&key);
                     let show_chev = is_folded
-                        || state.hover_chevron == Some(key)
-                        || state.hover_row == Some(key);
+                        || state.hover.chevron == Some(key)
+                        || state.hover.row == Some(key);
                     if show_chev {
                         if let Some(chev) = inner.chevron_rect(i) {
-                            use iced::advanced::text::{
-                                Alignment, LineHeight, Shaping, Text, Wrapping,
-                            };
-                            let icon_char = if is_folded {
+                            let icon = if is_folded {
                                 crate::icon::ic::CHEVRON_RIGHT
                             } else {
                                 crate::icon::ic::CHEVRON_DOWN
                             };
                             renderer.fill_text(
-                                Text {
-                                    content: icon_char.to_string(),
-                                    bounds: Size::INFINITE,
-                                    size: iced::Pixels(14.0),
-                                    line_height: LineHeight::default(),
-                                    font: crate::icon::font(),
-                                    align_x: Alignment::Center,
-                                    align_y: iced::alignment::Vertical::Center,
-                                    shaping: Shaping::Advanced,
-                                    wrapping: Wrapping::None,
-                                },
+                                icon_text(icon, 14.0),
                                 Point::new(bounds.x + chev.center_x(), bounds.y + chev.center_y()),
                                 st.muted,
                                 clip,
@@ -927,20 +838,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 });
             }
         }
+        let widget = Vector::new(bounds.x, bounds.y);
         renderer.with_layer(clip, |renderer| {
             for r in embeds_tinted {
                 quad(renderer, r, crate::theme::radius::MD, st.embed_tint);
             }
             // While composing, the input method's preedit layer draws its
             // own caret.
-            if self.view.caret().is_some() && state.preedit.is_none() && state.blink_on {
+            if self.view.caret().is_some() && state.preedit.is_none() && !state.blink_off {
                 if let Some(c) = self.view.caret_rect() {
-                    quad(
-                        renderer,
-                        Rectangle::new(Point::new(bounds.x + c.x, bounds.y + c.y), c.size()),
-                        0.0,
-                        st.fg,
-                    );
+                    quad(renderer, c + widget, 0.0, st.fg);
                 }
             }
             if self.view.editing() {
@@ -949,21 +856,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     .handle_drag
                     .as_ref()
                     .map(|d| d.source)
-                    .or(state.hover_handle)
-                    .or(state.hover_row);
+                    .or(state.hover.handle)
+                    .or(state.hover.row);
                 if let Some(key) = handle_key {
                     if let Some(hr) = inner.find(key).and_then(|i| inner.handle_rect(i)) {
-                        let win_hr =
-                            Rectangle::new(Point::new(bounds.x + hr.x, bounds.y + hr.y), hr.size());
-                        if state.hover_handle == Some(key) || state.handle_drag.is_some() {
+                        let win_hr = hr + widget;
+                        let active = state.hover.handle == Some(key) || state.handle_drag.is_some();
+                        if active {
                             quad(renderer, win_hr, 4.0, st.embed_tint);
                         }
-                        let dot_color =
-                            if state.hover_handle == Some(key) || state.handle_drag.is_some() {
-                                st.fg
-                            } else {
-                                st.muted
-                            };
+                        let dot_color = if active { st.fg } else { st.muted };
                         let dx0 = win_hr.x + (win_hr.width - 7.0) * 0.5;
                         let dy0 = win_hr.y + (win_hr.height - 10.0) * 0.5;
                         for r in 0..3 {
@@ -983,9 +885,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 if let Some(drag) = state.handle_drag.as_ref().filter(|d| d.moved) {
                     let right = inner.column_x + inner.column_w;
+                    let DropSlot { line_x, line_y, .. } = drag.slot;
                     let line = Rectangle::new(
-                        Point::new(bounds.x + drag.line_x, bounds.y + drag.line_y - 1.0),
-                        Size::new((right - drag.line_x).max(0.0), 2.0),
+                        Point::new(bounds.x + line_x, bounds.y + line_y - 1.0),
+                        Size::new((right - line_x).max(0.0), 2.0),
                     );
                     quad(renderer, line, 1.0, st.accent);
                 }
@@ -1020,10 +923,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
             return mouse::Interaction::default();
         }
-        if state.hover_chevron.is_some() {
+        if state.hover.chevron.is_some() {
             return mouse::Interaction::Pointer;
         }
-        if self.view.editing() && state.hover_handle.is_some() {
+        if self.view.editing() && state.hover.handle.is_some() {
             return mouse::Interaction::Grab;
         }
         for ((child, state), child_layout) in self
@@ -1127,37 +1030,28 @@ fn draw_table_back(
     use iced::advanced::Renderer as _;
     let size = table_size(grid);
     let radius = crate::theme::radius::TABLE;
-    renderer.fill_quad(
-        renderer::Quad {
-            bounds: Rectangle::new(at, size),
-            border: iced::Border {
-                radius: radius.into(),
-                ..Default::default()
-            },
-            snap: true,
-            ..renderer::Quad::default()
-        },
-        st.table_bg,
-    );
+    let body = iced::border::rounded(radius);
+    renderer.fill_quad(snapped(Rectangle::new(at, size), body), st.table_bg);
     if let Some(&h) = grid.rows.first() {
         let bottom = if grid.rows.len() <= 1 { radius } else { 0.0 };
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds: Rectangle::new(at, Size::new(size.width, h)),
-                border: iced::Border {
-                    radius: iced::border::Radius {
-                        top_left: radius,
-                        top_right: radius,
-                        bottom_right: bottom,
-                        bottom_left: bottom,
-                    },
-                    ..Default::default()
-                },
-                snap: true,
-                ..renderer::Quad::default()
-            },
-            st.table_header_bg,
-        );
+        let header = iced::border::rounded(iced::border::Radius {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: bottom,
+            bottom_left: bottom,
+        });
+        let bounds = Rectangle::new(at, Size::new(size.width, h));
+        renderer.fill_quad(snapped(bounds, header), st.table_header_bg);
+    }
+}
+
+/// A quad snapped to the pixel grid, as the reader's table draws its parts.
+fn snapped(bounds: Rectangle, border: iced::Border) -> renderer::Quad {
+    renderer::Quad {
+        bounds,
+        border,
+        snap: true,
+        ..renderer::Quad::default()
     }
 }
 
@@ -1173,32 +1067,19 @@ fn draw_table_front(
     let mut y = at.y;
     for h in grid.rows.iter().take(grid.rows.len().saturating_sub(1)) {
         y += h;
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds: Rectangle::new(
-                    Point::new(at.x + 1.0, y),
-                    Size::new((size.width - 2.0).max(0.0), text_layout::TABLE_RULE),
-                ),
-                snap: true,
-                ..renderer::Quad::default()
-            },
-            st.table_border,
+        let rule = Rectangle::new(
+            Point::new(at.x + 1.0, y),
+            Size::new((size.width - 2.0).max(0.0), text_layout::TABLE_RULE),
         );
+        renderer.fill_quad(snapped(rule, iced::Border::default()), st.table_border);
         y += text_layout::TABLE_RULE;
     }
-    renderer.fill_quad(
-        renderer::Quad {
-            bounds: Rectangle::new(at, size),
-            border: iced::Border {
-                color: st.table_border,
-                width: 1.0,
-                radius: crate::theme::radius::TABLE.into(),
-            },
-            snap: true,
-            ..renderer::Quad::default()
-        },
-        iced::Color::TRANSPARENT,
-    );
+    let frame = iced::Border {
+        color: st.table_border,
+        width: 1.0,
+        radius: crate::theme::radius::TABLE.into(),
+    };
+    renderer.fill_quad(snapped(Rectangle::new(at, size), frame), Color::TRANSPARENT);
 }
 
 fn table_size(grid: &text_layout::TableGrid) -> Size {
@@ -1242,22 +1123,8 @@ fn draw_marker(
                 },
             );
             if checked {
-                renderer.fill_text(
-                    Text {
-                        content: crate::icon::ic::CHECK.to_string(),
-                        bounds: Size::INFINITE,
-                        size: iced::Pixels(11.0),
-                        line_height: LineHeight::default(),
-                        font: crate::icon::font(),
-                        align_x: Alignment::Center,
-                        align_y: iced::alignment::Vertical::Center,
-                        shaping: Shaping::Advanced,
-                        wrapping: Wrapping::None,
-                    },
-                    r.center(),
-                    st.accent_fg,
-                    clip,
-                );
+                let check = icon_text(crate::icon::ic::CHECK, 11.0);
+                renderer.fill_text(check, r.center(), st.accent_fg, clip);
             }
         }
         _ => {
@@ -1280,6 +1147,22 @@ fn draw_marker(
                 clip,
             );
         }
+    }
+}
+
+/// An icon-font glyph, centred on the point it is drawn at.
+fn icon_text(icon: char, size: f32) -> iced::advanced::text::Text {
+    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
+    Text {
+        content: icon.to_string(),
+        bounds: Size::INFINITE,
+        size: iced::Pixels(size),
+        line_height: LineHeight::default(),
+        font: crate::icon::font(),
+        align_x: Alignment::Center,
+        align_y: iced::alignment::Vertical::Center,
+        shaping: Shaping::Advanced,
+        wrapping: Wrapping::None,
     }
 }
 
