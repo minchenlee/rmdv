@@ -24,7 +24,7 @@ use crate::edit::{
     self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
     SurfaceStyle, Target, TextPos, TextRole, View,
 };
-use iced::widget::column;
+use iced::widget::{column, opaque, pin};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -2907,12 +2907,8 @@ impl App {
 
     fn rich_edit(&mut self, edit: Edit, target: Target) -> Task<Message> {
         if matches!(edit, Edit::Cut) {
-            let cut = self
-                .rich
-                .doc
-                .as_mut()
-                .and_then(|rd| rd.fragment_of(&target));
-            if let Some(frag) = cut {
+            let doc = self.rich.doc.as_mut();
+            if let Some(frag) = doc.and_then(|rd| rd.fragment_of(&target)) {
                 self.rich.copied_fragment = Some(frag);
             }
         }
@@ -4237,6 +4233,16 @@ pub(super) fn save_new_asset(
     }
 }
 
+/// The descriptor a libc call opened, or the call's error.
+#[cfg(unix)]
+fn owned_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor the caller owns.
+    Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
+}
+
 /// A temporary file of the app's own in a document's `assets` folder.
 #[cfg(unix)]
 struct TempAsset {
@@ -4269,7 +4275,7 @@ impl TempAsset {
     /// temporary name.
     fn create(dest: &Path) -> std::io::Result<Self> {
         use std::ffi::CString;
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::fd::AsRawFd;
         use std::os::unix::ffi::OsStrExt;
         let bad = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
         let dir = dest.parent().ok_or_else(bad)?;
@@ -4279,17 +4285,9 @@ impl TempAsset {
         );
         let c = |s: &std::ffi::OsStr| CString::new(s.as_bytes()).map_err(|_| bad());
         let (doc_c, sub_c) = (c(doc_dir.as_os_str())?, c(sub)?);
-        let open = |fd: libc::c_int| {
-            if fd < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                // SAFETY: a new descriptor this function owns.
-                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-            }
-        };
         // SAFETY (this block): valid C strings and descriptors; each
         // result is checked.
-        let doc_fd = open(unsafe {
+        let doc_fd = owned_fd(unsafe {
             libc::open(
                 doc_c.as_ptr(),
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
@@ -4301,7 +4299,7 @@ impl TempAsset {
                 return Err(e);
             }
         }
-        let dir_fd = open(unsafe {
+        let dir_fd = owned_fd(unsafe {
             libc::openat(
                 doc_fd.as_raw_fd(),
                 sub_c.as_ptr(),
@@ -4322,7 +4320,7 @@ impl TempAsset {
                     0o644 as libc::c_uint,
                 )
             };
-            match open(fd) {
+            match owned_fd(fd) {
                 Ok(fd) => {
                     return Ok(TempAsset {
                         file: std::fs::File::from(fd),
@@ -4411,15 +4409,7 @@ impl TempAsset {
     /// decisions.md).
     #[cfg(not(target_os = "macos"))]
     fn copy_publish(&self, dir: libc::c_int, to: &std::ffi::CStr) -> std::io::Result<()> {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        let open = |fd: libc::c_int| {
-            if fd < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                // SAFETY: a new descriptor this function owns.
-                Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
-            }
-        };
+        let open = |fd: libc::c_int| owned_fd(fd).map(std::fs::File::from);
         // SAFETY (this function): valid descriptor and C strings; each
         // result is checked.
         let mut src = open(unsafe {
@@ -4714,12 +4704,92 @@ impl App {
 pub(super) const SEL_TOOLBAR_H: f32 = MENU_ITEM_H + 2.0 * MENU_PAD;
 pub(super) const SEL_TURN_INTO_W: f32 = 180.0;
 
+/// A one-line label at the menus' text size.
+fn menu_label<'a>(label: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(label)
+        .size(view::MENU_LABEL_SIZE)
+        .wrapping(iced::widget::text::Wrapping::None)
+}
+
+/// The panel of a floating menu around `content`.
+fn menu_panel<'a>(
+    content: impl Into<Element<'a, Message>>,
+    pal: Palette,
+) -> container::Container<'a, Message> {
+    container(content)
+        .padding(MENU_PAD)
+        .style(move |_| view::floating_menu_panel_style(pal))
+}
+
+/// A full-width item of a floating list, highlighted when `lit`; the
+/// pointer over it sends `on_enter`, which moves the highlight to it.
+fn list_item<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+    lit: bool,
+    pal: Palette,
+    on_press: Message,
+    on_enter: Message,
+) -> Element<'a, Message> {
+    let item = button(menu_label(label))
+        .padding(view::MENU_ITEM_PADDING)
+        .width(Length::Fill)
+        .height(Length::Fixed(MENU_ITEM_H))
+        .style(move |_, _| view::floating_menu_item_style(true, lit, pal))
+        .on_press(on_press);
+    mouse_area(item).on_enter(on_enter).into()
+}
+
+/// A text field of a floating panel.
+fn menu_field<'a>(
+    placeholder: &str,
+    value: &str,
+    pal: Palette,
+) -> iced::widget::TextInput<'a, Message> {
+    text_input(placeholder, value)
+        .padding(Padding::from([6, 10]))
+        .size(view::MENU_LABEL_SIZE)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::XS.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.floating_menu_fg(),
+            selection: pal.selection,
+        })
+}
+
+/// The top of a menu `menu_h` tall in a surface `height` tall: below the
+/// span `from..to`, or above it when there is no room below and there is
+/// above.
+fn menu_top(from: f32, to: f32, menu_h: f32, height: f32) -> f32 {
+    let below = to + 4.0;
+    if below + menu_h > height - 8.0 && from - menu_h - 4.0 >= 8.0 {
+        from - menu_h - 4.0
+    } else {
+        below.clamp(8.0, (height - menu_h - 8.0).max(8.0))
+    }
+}
+
 fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
-    use iced::widget::button;
-    let anchor = sb.anchor;
-    let inline_enabled = sb.inline_enabled;
-    let turn_into_open = sb.turn_into_open;
+    let &SelectionToolbar {
+        anchor,
+        inline_enabled,
+        turn_into_open,
+    } = sb;
     iced::widget::responsive(move |window| {
+        // A button of the bar: lit under the pointer, and while `active`.
+        let cell = |label: &'static str, enabled: bool, active: bool| {
+            button(menu_label(label))
+                .padding(Padding::from([3, 8]))
+                .height(Length::Fixed(MENU_ITEM_H))
+                .style(move |_, status| {
+                    view::floating_menu_hover_button_style(enabled, active, status, pal)
+                })
+        };
         let mut row = irow![].spacing(2).align_y(iced::Alignment::Center);
         for (label, op) in [
             ("B", RichSelectionOp::Bold),
@@ -4728,42 +4798,14 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             ("</>", RichSelectionOp::Code),
             ("Link", RichSelectionOp::Link),
         ] {
-            let cell = button(
-                text(label)
-                    .size(view::MENU_LABEL_SIZE)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding(Padding::from([3, 8]))
-            .height(Length::Fixed(MENU_ITEM_H))
-            .style(move |_, status| {
-                view::floating_menu_hover_button_style(inline_enabled, false, status, pal)
-            })
-            .on_press_maybe(inline_enabled.then_some(Message::RichSelectionOp(op)));
-            row = row.push(cell);
+            let on_press = inline_enabled.then_some(Message::RichSelectionOp(op));
+            row = row.push(cell(label, inline_enabled, false).on_press_maybe(on_press));
         }
-        let divider = container(iced::widget::Space::new().width(1).height(16)).style(move |_| {
-            container::Style {
-                background: Some(pal.border().into()),
-                ..Default::default()
-            }
-        });
-        let turn_btn = button(
-            text("Turn into ▾")
-                .size(view::MENU_LABEL_SIZE)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .padding(Padding::from([3, 8]))
-        .height(Length::Fixed(MENU_ITEM_H))
-        .style(move |_, status| {
-            view::floating_menu_hover_button_style(true, turn_into_open, status, pal)
-        })
-        .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
-        row = row.push(divider).push(turn_btn);
-        let bar = iced::widget::opaque(
-            container(row)
-                .padding(MENU_PAD)
-                .style(move |_| view::floating_menu_panel_style(pal)),
-        );
+        let divider = container(Space::new().width(1).height(16))
+            .style(move |_| container::background(pal.border()));
+        let turn_into = cell("Turn into ▾", true, turn_into_open)
+            .on_press(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
+        let bar = opaque(menu_panel(row.push(divider).push(turn_into), pal));
         let above = anchor.y - SEL_TOOLBAR_H - 6.0;
         let top = if above >= 8.0 {
             above
@@ -4771,14 +4813,12 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             (anchor.y + anchor.height + 6.0)
                 .clamp(8.0, (window.height - SEL_TOOLBAR_H - 8.0).max(8.0))
         };
-        if turn_into_open {
-            let mut drop_col = column![].width(Length::Fill);
-            for &kind in &edit::BlockKind::CONVERTIBLE {
-                let item = button(
-                    text(kind.label())
-                        .size(view::MENU_LABEL_SIZE)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
+        if !turn_into_open {
+            return clamped_pin(bar, anchor.x, top);
+        }
+        let mut drop_col = column![].width(Length::Fill);
+        for &kind in &edit::BlockKind::CONVERTIBLE {
+            let item = button(menu_label(kind.label()))
                 .padding(view::MENU_ITEM_PADDING)
                 .width(Length::Fill)
                 .height(Length::Fixed(MENU_ITEM_H))
@@ -4786,55 +4826,43 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                     view::floating_menu_hover_button_style(true, false, status, pal)
                 })
                 .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
-                drop_col = drop_col.push(item);
-            }
-            let drop_card = iced::widget::opaque(
-                container(drop_col)
-                    .padding(MENU_PAD)
-                    .width(Length::Fixed(SEL_TURN_INTO_W))
-                    .style(move |_| view::floating_menu_panel_style(pal)),
-            );
-            let drop_est_h =
-                (edit::BlockKind::CONVERTIBLE.len() as f32) * MENU_ITEM_H + 2.0 * MENU_PAD;
-            let drop_below = top + SEL_TOOLBAR_H + 4.0;
-            let flip_above =
-                drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0;
-            let (stacked, pin_y) = if flip_above {
-                (column![drop_card, bar], top - drop_est_h - 4.0)
-            } else {
-                (column![bar, drop_card], top)
-            };
-            clamped_pin(
-                stacked.spacing(4).align_x(iced::Alignment::End),
-                anchor.x,
-                pin_y,
-                8.0,
-            )
-        } else {
-            clamped_pin(bar, anchor.x, top, 8.0)
+            drop_col = drop_col.push(item);
         }
+        let drop_card = menu_panel(drop_col, pal).width(Length::Fixed(SEL_TURN_INTO_W));
+        let drop_card = opaque(drop_card);
+        let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32) * MENU_ITEM_H + 2.0 * MENU_PAD;
+        let drop_below = top + SEL_TOOLBAR_H + 4.0;
+        let flip_above =
+            drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0;
+        let (stacked, pin_y) = if flip_above {
+            (column![drop_card, bar], top - drop_est_h - 4.0)
+        } else {
+            (column![bar, drop_card], top)
+        };
+        let stacked = stacked.spacing(4).align_x(iced::Alignment::End);
+        clamped_pin(stacked, anchor.x, pin_y)
     })
     .into()
 }
 
-/// Positions `content` at `(anchor_x, y)` clamped inside `[margin, max - size - margin]`
+/// Positions `content` at `(anchor_x, y)` clamped inside `[MARGIN, max - size - MARGIN]`
 /// using the child's actual laid-out dimensions rather than a hardcoded width.
 fn clamped_pin<'a>(
     content: impl Into<Element<'a, Message>>,
     anchor_x: f32,
     y: f32,
-    margin: f32,
 ) -> Element<'a, Message> {
     use iced::advanced::{
         layout, mouse, overlay, renderer, widget, Clipboard, Layout, Shell, Widget,
     };
     use iced::{Event, Point, Rectangle, Size, Vector};
 
+    const MARGIN: f32 = 8.0;
+
     struct ClampedPin<'a, Message> {
         content: Element<'a, Message>,
         anchor_x: f32,
         y: f32,
-        margin: f32,
     }
 
     impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ClampedPin<'_, Message> {
@@ -4865,31 +4893,21 @@ fn clamped_pin<'a>(
             limits: &layout::Limits,
         ) -> layout::Node {
             let max = limits.max();
-            let avail = Size::new((max.width - 2.0 * self.margin).max(0.0), max.height);
+            let avail = Size::new((max.width - 2.0 * MARGIN).max(0.0), max.height);
             let child = self.content.as_widget_mut().layout(
                 tree,
                 renderer,
                 &layout::Limits::new(Size::ZERO, avail),
             );
             let size = child.size();
-            let x = self
-                .anchor_x
-                .clamp(
-                    self.margin,
-                    (max.width - size.width - self.margin)
-                        .floor()
-                        .max(self.margin),
-                )
-                .round();
-            let y = self
-                .y
-                .clamp(
-                    self.margin,
-                    (max.height - size.height - self.margin)
-                        .floor()
-                        .max(self.margin),
-                )
-                .round();
+            // `at` kept inside `room`, the space the child leaves, less the
+            // margins.
+            let inside = |at: f32, room: f32| {
+                at.clamp(MARGIN, (room - MARGIN).floor().max(MARGIN))
+                    .round()
+            };
+            let x = inside(self.anchor_x, max.width - size.width);
+            let y = inside(self.y, max.height - size.height);
             layout::Node::with_children(max, vec![child.move_to(Point::new(x, y))])
         }
 
@@ -4993,7 +5011,6 @@ fn clamped_pin<'a>(
         content: content.into(),
         anchor_x,
         y,
-        margin,
     })
 }
 
@@ -5004,24 +5021,16 @@ fn code_lang_button(
     height: f32,
     pal: Palette,
 ) -> Element<'static, Message> {
-    use iced::widget::button;
-    let b = button(
-        text(label)
-            .size(view::MENU_LABEL_SIZE)
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .padding(Padding::from([2, 8]))
-    .style(move |_, status| {
-        view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
-    })
-    .on_press(Message::RichLangOpen);
-    let row = container(iced::widget::opaque(b))
+    let b = button(menu_label(label))
+        .padding(Padding::from([2, 8]))
+        .style(move |_, status| {
+            view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
+        })
+        .on_press(Message::RichLangOpen);
+    let row = container(opaque(b))
         .width(Length::Fixed((bx.width - 8.0).max(0.0)))
         .align_x(iced::Alignment::End);
-    iced::widget::pin(row)
-        .x(bx.x + 4.0)
-        .y(lang_button_y(bx, height))
-        .into()
+    pin(row).x(bx.x + 4.0).y(lang_button_y(bx, height)).into()
 }
 
 /// Height of the language button.
@@ -5039,101 +5048,41 @@ pub(super) fn lang_button_y(bx: iced::Rectangle, height: f32) -> f32 {
 /// The language menu below the language button, right-aligned to the
 /// code box: a filter field, then the items.
 fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, Message> {
-    use iced::widget::{button, text_input};
-    let input = text_input("Filter languages", &menu.query)
+    let input = menu_field("Filter languages", &menu.query, pal)
         .id(App::rich_lang_input_id())
-        .on_input(Message::RichLangInput)
-        .padding(Padding::from([6, 10]))
-        .size(view::MENU_LABEL_SIZE)
-        .style(move |_, _| text_input::Style {
-            background: pal.field().into(),
-            border: iced::Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: crate::theme::radius::XS.into(),
-            },
-            icon: pal.muted,
-            placeholder: pal.subtle,
-            value: pal.floating_menu_fg(),
-            selection: pal.selection,
-        });
+        .on_input(Message::RichLangInput);
     let items = lang_items(&menu.query);
-    let n = items.len();
+    let list_h = (items.len().min(8) as f32) * MENU_ITEM_H;
     let mut list = column![].width(Length::Fill);
     for (idx, (label, _)) in items.into_iter().enumerate() {
-        let selected = idx == menu.selected;
-        let item = button(
-            text(label)
-                .size(view::MENU_LABEL_SIZE)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .padding(view::MENU_ITEM_PADDING)
-        .width(Length::Fill)
-        .height(Length::Fixed(MENU_ITEM_H))
-        .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
-        .on_press(Message::RichLangPick(idx));
-        list = list.push(iced::widget::mouse_area(item).on_enter(Message::RichLangHover(idx)));
+        let (pick, hover) = (Message::RichLangPick(idx), Message::RichLangHover(idx));
+        list = list.push(list_item(label, idx == menu.selected, pal, pick, hover));
     }
-    let list_h = (n.min(8) as f32) * MENU_ITEM_H;
-    let list = iced::widget::scrollable(list).height(Length::Fixed(list_h));
-    let card = container(column![input, list].spacing(4))
-        .padding(MENU_PAD)
-        .width(Length::Fixed(MENU_WIDTH))
-        .style(move |_| view::floating_menu_panel_style(pal));
+    let list = scrollable(list).height(Length::Fixed(list_h));
+    let card = menu_panel(column![input, list].spacing(4), pal).width(Length::Fixed(MENU_WIDTH));
     let a = menu.anchor;
     let left = (a.x + a.width - 4.0 - MENU_WIDTH).max(8.0);
     // Below the button; above it when there is no room below.
     let est_h = 2.0 * MENU_PAD + 34.0 + 4.0 + list_h;
     let button = lang_button_y(a, height);
-    let below = button + LANG_BUTTON_H + 4.0;
-    let top = if below + est_h > height - 8.0 && button - est_h - 4.0 >= 8.0 {
-        button - est_h - 4.0
-    } else {
-        below.min((height - est_h - 8.0).max(8.0))
-    };
-    iced::widget::pin(iced::widget::opaque(card))
-        .x(left)
-        .y(top)
-        .into()
+    let top = menu_top(button, button + LANG_BUTTON_H, est_h, height);
+    pin(opaque(card)).x(left).y(top).into()
 }
 
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
-    use iced::widget::button;
     let items = slash.filtered();
-    let selected_idx = slash.selected;
-    let anchor = slash.anchor;
+    let (selected, anchor) = (slash.selected, slash.anchor);
     let est_h = (items.len() as f32) * MENU_ITEM_H + 2.0 * MENU_PAD;
     iced::widget::responsive(move |window| {
         let mut col = column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
-            let selected = idx == selected_idx;
-            let item = button(
-                text(kind.label())
-                    .size(view::MENU_LABEL_SIZE)
-                    .wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding(view::MENU_ITEM_PADDING)
-            .width(Length::Fill)
-            .height(Length::Fixed(MENU_ITEM_H))
-            .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
-            .on_press(Message::RichSlashSelect(kind));
-            col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
+            let (pick, hover) = (Message::RichSlashSelect(kind), Message::RichSlashHover(idx));
+            col = col.push(list_item(kind.label(), idx == selected, pal, pick, hover));
         }
-        let card = container(col)
-            .padding(MENU_PAD)
-            .width(Length::Fixed(MENU_WIDTH))
-            .style(move |_| view::floating_menu_panel_style(pal));
+        let card = menu_panel(col, pal).width(Length::Fixed(MENU_WIDTH));
         let left = (anchor.x - 4.0).clamp(8.0, (window.width - MENU_WIDTH - 8.0).max(8.0));
-        let below = anchor.y + anchor.height + 4.0;
-        let top = if below + est_h > window.height - 8.0 && anchor.y - est_h - 4.0 >= 8.0 {
-            anchor.y - est_h - 4.0
-        } else {
-            below.clamp(8.0, (window.height - est_h - 8.0).max(8.0))
-        };
-        iced::widget::pin(iced::widget::opaque(card))
-            .x(left)
-            .y(top)
-            .into()
+        let top = menu_top(anchor.y, anchor.y + anchor.height, est_h, window.height);
+        pin(opaque(card)).x(left).y(top).into()
     })
     .into()
 }
@@ -5144,42 +5093,21 @@ const LINK_FIELD_W: f32 = 360.0;
 /// The ⌘K link field, below the caret where it opened. Enter applies the
 /// URL, an empty URL removes the link, Esc closes it.
 fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
-    use iced::widget::text_input;
-    let input = text_input("Paste or type a link", &link.url)
+    let input = menu_field("Paste or type a link", &link.url, pal)
         .id(App::rich_link_input_id())
         .on_input(Message::RichLinkInput)
-        .on_submit(Message::RichLinkSubmit)
-        .padding(Padding::from([6, 10]))
-        .size(view::MENU_LABEL_SIZE)
-        .style(move |_, _| text_input::Style {
-            background: pal.field().into(),
-            border: iced::Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: crate::theme::radius::XS.into(),
-            },
-            icon: pal.muted,
-            placeholder: pal.subtle,
-            value: pal.floating_menu_fg(),
-            selection: pal.selection,
-        });
+        .on_submit(Message::RichLinkSubmit);
     let hint = if link.had {
         "Enter to apply · empty to remove · Esc to cancel"
     } else {
         "Enter to apply · Esc to cancel"
     };
-    let card = container(
-        column![
-            input,
-            text(hint)
-                .size(view::MENU_HINT_SIZE)
-                .color(pal.floating_menu_muted())
-        ]
-        .spacing(6),
-    )
-    .padding(8)
-    .width(Length::Fixed(LINK_FIELD_W))
-    .style(move |_| view::floating_menu_panel_style(pal));
+    let hint = text(hint)
+        .size(view::MENU_HINT_SIZE)
+        .color(pal.floating_menu_muted());
+    let card = menu_panel(column![input, hint].spacing(6), pal)
+        .padding(8)
+        .width(Length::Fixed(LINK_FIELD_W));
     let a = link.anchor;
     container(card)
         .padding(Padding {
