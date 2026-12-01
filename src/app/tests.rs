@@ -1,43 +1,274 @@
 use super::image_cache::image_state_cost;
 use super::*;
 use crate::ast::{Block, DiagramKind, ListItem};
+use crate::quick_slots::{QuickSlot, SlotContext, SlotMode};
+use crate::tree::RecursiveFileCount;
+use crate::workspace_mindmap::{MaterializedFolder, WorkspaceStatus};
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{Key, Modifiers};
+
+/// Shorthand for the Full Mindmap navigator state a test has open.
+trait FullMindmapAccess {
+    fn full(&self) -> &FullMindmapState;
+    fn full_mut(&mut self) -> &mut FullMindmapState;
+}
+
+impl FullMindmapAccess for App {
+    fn full(&self) -> &FullMindmapState {
+        self.full_mindmap.as_ref().expect("Full Mindmap is open")
+    }
+
+    fn full_mut(&mut self) -> &mut FullMindmapState {
+        self.full_mindmap.as_mut().expect("Full Mindmap is open")
+    }
+}
+
+fn toast_text(app: &App) -> Option<&str> {
+    app.toast.as_ref().map(|toast| toast.text.as_str())
+}
+
+fn editor_text(app: &App) -> Option<String> {
+    app.editor.as_ref().map(|editor| editor.text())
+}
+
+fn set_editor_text(app: &mut App, text: &str) {
+    app.editor = Some(iced::widget::text_editor::Content::with_text(text));
+}
+
+/// Makes `path` the open document, with `source` both shown and saved.
+fn open_document(app: &mut App, path: impl Into<PathBuf>, source: &str) {
+    app.file = Some(path.into());
+    app.source = source.into();
+    app.saved_source = app.source.clone();
+}
+
+/// A fresh `App` showing `source` as `path`; nothing is recorded as saved.
+fn app_with_source(path: &str, source: &str) -> App {
+    let mut app = App::default();
+    app.file = Some(PathBuf::from(path));
+    app.source = source.into();
+    app
+}
+
+/// Makes `path` the open document with unsaved `source` over `saved_source`.
+fn open_dirty_document(app: &mut App, path: impl Into<PathBuf>, source: &str, saved_source: &str) {
+    app.file = Some(path.into());
+    app.source = source.into();
+    app.saved_source = saved_source.into();
+    app.dirty = true;
+}
+
+/// `open_document`, shown as a Document Mindmap with its first heading focused.
+fn open_in_document_mindmap(app: &mut App, path: impl Into<PathBuf>, source: &str) {
+    open_document(app, path, source);
+    app.view_mode = ViewMode::Mindmap;
+    app.load_ast_from_source();
+    app.mindmap_focus_first_child();
+}
+
+/// A unique temp folder holding one file; returns the folder and the file.
+fn test_dir_with_file(label: &str, name: &str, contents: &str) -> (PathBuf, PathBuf) {
+    let dir = full_mindmap_test_dir(label);
+    let file = dir.join(name);
+    write_file(&file, contents);
+    (dir, file)
+}
+
+/// Writes a file, creating its parent folders first.
+fn write_file(path: &Path, contents: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+/// A fresh `App` with `root` opened as its workspace.
+fn workspace_app(root: &Path) -> App {
+    let mut app = App::default();
+    app.set_workspace(root.to_path_buf(), false);
+    app
+}
+
+/// `workspace_app` with Full Mindmap open on the fully materialized `root`.
+fn full_mindmap_app(root: &Path) -> App {
+    let mut app = workspace_app(root);
+    app.full_mindmap = Some(full_workspace_state(root));
+    app
+}
+
+fn quick_slot(app: &App, relative_path: &str, context: SlotContext) -> QuickSlot {
+    QuickSlot {
+        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
+        relative_path: relative_path.into(),
+        context,
+    }
+}
+
+/// Stores `relative_path` in slot `index` and returns the stored slot.
+fn set_slot(app: &mut App, index: usize, relative_path: &str, context: SlotContext) -> QuickSlot {
+    let slot = quick_slot(app, relative_path, context);
+    app.quick_slots.set(index, slot.clone());
+    slot
+}
+
+/// A slot context that restores Full Mindmap with the preview at `preview_position`.
+fn full_mindmap_context(preview_position: f32) -> SlotContext {
+    SlotContext {
+        mode: SlotMode::FullMindmap,
+        preview_position,
+        ..Default::default()
+    }
+}
+
+/// Preferences as last written to this app's isolated test store.
+fn saved_prefs(app: &App) -> crate::prefs::Prefs {
+    crate::prefs::load_from(app.quick_slots_persistence_path.as_ref().unwrap())
+}
+
+fn persisted_slots(app: &App) -> crate::quick_slots::WorkspaceSlots {
+    saved_prefs(app).global_quick_slots.unwrap_or_default()
+}
+
+/// Whether the Full Mindmap graph currently shows `id`.
+fn graph_has(app: &App, id: &WorkspaceNodeId) -> bool {
+    app.full_mindmap_graph().unwrap().node(id).is_some()
+}
+
+fn select_file(app: &mut App, file: &Path) {
+    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
+        file.to_path_buf(),
+    )));
+}
+
+// Background completions: each helper below delivers the message its task
+// would send for `request` and drops the follow-up task.
+
+fn workspace_loaded(
+    app: &mut App,
+    request: PendingFullMindmapWorkspaceLoad,
+    result: Result<(PathBuf, tree::WorkspaceSnapshot), String>,
+) {
+    let _ = app.update(Message::FullMindmapWorkspaceLoaded { request, result });
+}
+
+fn folder_loaded(
+    app: &mut App,
+    request: PendingFullMindmapFolderLoad,
+    result: Result<(PathBuf, tree::ExpandedFolderSnapshot), String>,
+) {
+    let _ = app.update(Message::FullMindmapFolderLoaded { request, result });
+}
+
+fn verification_loaded(
+    app: &mut App,
+    request: PendingFullMindmapVerification,
+    result: Result<(PathBuf, tree::ExpandedFolderSnapshot), String>,
+) {
+    let _ = app.update(Message::FullMindmapVerificationLoaded { request, result });
+}
+
+fn file_loaded(
+    app: &mut App,
+    request: PendingFullMindmapOpen,
+    result: Result<(PathBuf, String), String>,
+) {
+    let _ = app.update(Message::FullMindmapFileLoaded { request, result });
+}
+
+fn preview_loaded(
+    app: &mut App,
+    request: PendingFullMindmapPreview,
+    result: Result<(PathBuf, String), String>,
+) {
+    let _ = app.update(Message::FullMindmapPreviewLoaded { request, result });
+}
+
+fn preview_parsed(
+    app: &mut App,
+    request: PendingFullMindmapPreview,
+    result: Result<FullMindmapPreview, String>,
+) {
+    let _ = app.update(Message::FullMindmapPreviewParsed { request, result });
+}
+
+/// Parses the open document for the pending preview request and delivers it.
+fn parse_pending_preview(app: &mut App, file: &Path, expectation: &str) {
+    let request = app.full().pending_preview.clone().expect(expectation);
+    let parsed = parse_full_mindmap_preview_blocking(file.to_path_buf(), app.source.clone());
+    preview_parsed(app, request, Ok(parsed));
+}
+
+fn refresh_file_loaded(
+    app: &mut App,
+    request: PendingRefreshFile,
+    result: Result<(PathBuf, String), String>,
+) {
+    let _ = app.update(Message::RefreshFileLoaded { request, result });
+}
+
+fn quick_slot_file_loaded(
+    app: &mut App,
+    index: usize,
+    slot: QuickSlot,
+    result: Result<(PathBuf, String), String>,
+) {
+    let _ = app.update(Message::QuickSlotFileLoaded {
+        index,
+        slot,
+        result,
+    });
+}
+
+fn ipc_request(id: u64, cmd: crate::ipc::Cmd) -> Message {
+    Message::Ipc(
+        crate::ipc::Request { id, cmd },
+        Arc::new(std::sync::Mutex::new(None)),
+    )
+}
+
+/// An IPC `open` of `file` at `line` under `section`, without stealing focus.
+fn ipc_open(id: u64, file: &Path, line: u32, section: &str) -> Message {
+    ipc_request(
+        id,
+        crate::ipc::Cmd::Open {
+            file: file.to_string_lossy().into_owned(),
+            line: Some(line),
+            section: Some(section.into()),
+            focus: crate::ipc::FocusBehavior::Suppress,
+        },
+    )
+}
+
+/// Path of the document shown in the Full Mindmap preview panel.
+fn previewed_document(app: &App) -> Option<&Path> {
+    match &app.full().preview {
+        FullMindmapPreview::Document { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
+/// Path of the document the Full Mindmap preview panel is still loading.
+fn loading_preview(app: &App) -> Option<&Path> {
+    match &app.full().preview {
+        FullMindmapPreview::Loading(path) => Some(path),
+        _ => None,
+    }
+}
 
 #[test]
 fn quick_slot_physical_digits_and_arrows_are_layout_safe() {
-    use iced::keyboard::key::{Code, Physical};
-
-    assert_eq!(
-        quick_slot_digit_index(Physical::Code(Code::Digit1)),
-        Some(0)
-    );
-    assert_eq!(
-        quick_slot_digit_index(Physical::Code(Code::Digit9)),
-        Some(8)
-    );
-    assert_eq!(quick_slot_digit_index(Physical::Code(Code::Digit0)), None);
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::ArrowUp)),
-        Some(-1)
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::ArrowDown)),
-        Some(1)
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::BracketLeft)),
-        None
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::BracketRight)),
-        None
-    );
-    assert_eq!(quick_slot_cycle_delta(Physical::Code(Code::Slash)), None);
+    let digit = |code| quick_slot_digit_index(Physical::Code(code));
+    let delta = |code| quick_slot_cycle_delta(Physical::Code(code));
+    assert_eq!(digit(Code::Digit1), Some(0));
+    assert_eq!(digit(Code::Digit9), Some(8));
+    assert_eq!(digit(Code::Digit0), None);
+    assert_eq!(delta(Code::ArrowUp), Some(-1));
+    assert_eq!(delta(Code::ArrowDown), Some(1));
+    assert_eq!(delta(Code::BracketLeft), None);
+    assert_eq!(delta(Code::BracketRight), None);
+    assert_eq!(delta(Code::Slash), None);
 }
 
 #[test]
 fn quick_slot_primary_modifier_matches_platform_command() {
-    use iced::keyboard::Modifiers;
-
     assert!(quick_slots_primary_modifier(Modifiers::COMMAND));
     #[cfg(target_os = "macos")]
     assert!(!quick_slots_primary_modifier(Modifiers::CTRL));
@@ -82,162 +313,81 @@ fn clean_zen_quick_slot_shortcuts_and_rail_yield_to_editor() {
 
 #[test]
 fn clean_zen_quick_slot_arrows_yield_to_editor_native_motion() {
-    use iced::keyboard::{key::Code, key::Physical, Modifiers};
-
     let command = Modifiers::COMMAND;
+    let message = |code, modifiers, quick_slots_allowed| {
+        quick_slot_physical_message(
+            Physical::Code(code),
+            modifiers,
+            quick_slots_allowed,
+            true,
+            true,
+        )
+    };
     // Clean Zen keeps the rail and explicit slot digits available while
     // editor-native arrows continue to own document/line motion.
     let quick_slots_allowed = true;
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowUp),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowDown),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowLeft),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_some_and(|message| matches!(message, Message::QuickSlotActivate(0))));
-    // Extra modifiers beyond the assign chord do nothing.
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | Modifiers::SHIFT | Modifiers::ALT,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | QUICK_SLOT_ASSIGN_EXTRA,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_some_and(|message| matches!(message, Message::QuickSlotAssign(0))));
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::KeyN),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
+    assert!(message(Code::ArrowUp, command, quick_slots_allowed).is_none());
+    assert!(message(Code::ArrowDown, command, quick_slots_allowed).is_none());
+    assert!(message(Code::ArrowLeft, command, quick_slots_allowed).is_none());
     assert!(matches!(
-        quick_slot_physical_message(
-            Physical::Code(Code::KeyW),
-            command,
-            quick_slots_allowed,
-            true,
-            true,
+        message(Code::Digit1, command, quick_slots_allowed),
+        Some(Message::QuickSlotActivate(0))
+    ));
+    // Extra modifiers beyond the assign chord do nothing.
+    let extra_modifiers = command | Modifiers::SHIFT | Modifiers::ALT;
+    assert!(message(Code::Digit1, extra_modifiers, quick_slots_allowed).is_none());
+    assert!(matches!(
+        message(
+            Code::Digit1,
+            command | QUICK_SLOT_ASSIGN_EXTRA,
+            quick_slots_allowed
         ),
+        Some(Message::QuickSlotAssign(0))
+    ));
+    assert!(message(Code::KeyN, command, quick_slots_allowed).is_none());
+    assert!(matches!(
+        message(Code::KeyW, command, quick_slots_allowed),
         Some(Message::QuickSlotClose)
     ));
     assert!(matches!(
-        quick_slot_physical_message(
-            Physical::Code(Code::KeyW),
-            command | Modifiers::SHIFT,
-            quick_slots_allowed,
-            true,
-            true,
-        ),
+        message(Code::KeyW, command | Modifiers::SHIFT, quick_slots_allowed),
         Some(Message::QuickSlotCloseWindow)
     ));
 
     // A dirty Zen buffer keeps editor-native digit chords intact too;
     // slot actions must not steal them or emit a toast.
     let dirty_quick_slots_allowed = false;
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command,
-        dirty_quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | QUICK_SLOT_ASSIGN_EXTRA,
-        dirty_quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
+    assert!(message(Code::Digit1, command, dirty_quick_slots_allowed).is_none());
+    let assign_chord = command | QUICK_SLOT_ASSIGN_EXTRA;
+    assert!(message(Code::Digit1, assign_chord, dirty_quick_slots_allowed).is_none());
 }
 
 #[test]
 fn quick_slot_navigation_and_new_tab_remain_available_outside_editor() {
-    use iced::keyboard::{key::Code, key::Physical, Modifiers};
-
     let command = Modifiers::COMMAND;
+    let message = |code, modifiers| {
+        quick_slot_physical_message(Physical::Code(code), modifiers, true, false, true)
+    };
     for _surface in ["rendered", "document-mindmap", "full-mindmap"] {
         assert!(matches!(
-            quick_slot_physical_message(Physical::Code(Code::ArrowUp), command, true, false, true,),
+            message(Code::ArrowUp, command),
             Some(Message::QuickSlotCycle(-1))
         ));
         assert!(matches!(
-            quick_slot_physical_message(
-                Physical::Code(Code::ArrowDown),
-                command,
-                true,
-                false,
-                true,
-            ),
+            message(Code::ArrowDown, command),
             Some(Message::QuickSlotCycle(1))
         ));
         assert!(matches!(
-            quick_slot_physical_message(
-                Physical::Code(Code::Digit9),
-                command | QUICK_SLOT_ASSIGN_EXTRA,
-                true,
-                false,
-                true,
-            ),
+            message(Code::Digit9, command | QUICK_SLOT_ASSIGN_EXTRA),
             Some(Message::QuickSlotAssign(8))
         ));
         assert!(matches!(
-            quick_slot_physical_message(Physical::Code(Code::Digit9), command, true, false, true,),
+            message(Code::Digit9, command),
             Some(Message::QuickSlotActivate(8))
         ));
         // ⌘N no longer assigns and has no other binding.
-        assert!(quick_slot_physical_message(
-            Physical::Code(Code::KeyN),
-            command,
-            true,
-            false,
-            true,
-        )
-        .is_none());
-        assert!(quick_slot_physical_message(
-            Physical::Code(Code::ArrowLeft),
-            command,
-            true,
-            false,
-            true,
-        )
-        .is_none());
+        assert!(message(Code::KeyN, command).is_none());
+        assert!(message(Code::ArrowLeft, command).is_none());
     }
 }
 
@@ -319,28 +469,17 @@ fn quick_slot_restore_test_app(label: &str) -> (App, PathBuf, PathBuf) {
     let root = full_mindmap_test_dir(label);
     let old_file = root.join("old.md");
     let new_file = root.join("new.md");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(&old_file, "# Old\n").unwrap();
-    std::fs::write(&new_file, "# New\n").unwrap();
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
+    write_file(&old_file, "# Old\n");
+    write_file(&new_file, "# New\n");
+    let app = workspace_app(&root);
     (app, old_file, new_file)
 }
 
 #[test]
 fn quick_slot_activation_rejects_older_generic_load_and_refresh() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("slot-supersedes");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    open_document(&mut app, old_file.clone(), "# Old\n");
+    set_slot(&mut app, 0, "new.md", SlotContext::default());
     let other = old_file.with_file_name("other.md");
     let _ = app.load_file_unless_dirty(other.clone());
     let generic_generation = app.file_refresh_generation;
@@ -357,17 +496,15 @@ fn quick_slot_activation_rejects_older_generic_load_and_refresh() {
         generation: generic_generation,
         result: Ok((other, "stale generic load".into())),
     });
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: refresh_request,
-        result: Ok((old_file.clone(), "stale refresh".into())),
-    });
+    refresh_file_loaded(
+        &mut app,
+        refresh_request,
+        Ok((old_file.clone(), "stale refresh".into())),
+    );
     assert_eq!(app.file.as_deref(), Some(old_file.as_path()));
     assert_eq!(app.source, "# Old\n");
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let root = app.workspace.take().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
+    quick_slot_test_cleanup(app);
 }
 
 fn quick_slot_test_cleanup(mut app: App) {
@@ -379,9 +516,7 @@ fn quick_slot_test_cleanup(mut app: App) {
 
 fn quick_slot_assign_test_app(name: &str) -> App {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app(name);
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file, "# Old\n");
     app
 }
 
@@ -392,14 +527,8 @@ fn slot_path(app: &App, index: usize) -> Option<&str> {
 }
 
 fn occupy_slot(app: &mut App, index: usize, relative_path: &str) {
-    assert!(app.quick_slots.set(
-        index,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: relative_path.into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    ));
+    let slot = quick_slot(app, relative_path, SlotContext::default());
+    assert!(app.quick_slots.set(index, slot));
 }
 
 #[test]
@@ -443,8 +572,6 @@ fn cancel_replace_keeps_occupied_slot() {
 
 #[test]
 fn replace_modal_keys_map_escape_and_enter_and_swallow_the_rest() {
-    use iced::keyboard::{key::Named, Key};
-
     assert!(matches!(
         quick_slot_replace_key_message(&Key::Named(Named::Escape)),
         Message::QuickSlotReplaceCancel
@@ -465,8 +592,6 @@ fn replace_modal_keys_map_escape_and_enter_and_swallow_the_rest() {
 
 #[test]
 fn escape_key_through_modal_mapping_cancels_replace() {
-    use iced::keyboard::{key::Named, Key};
-
     let mut app = quick_slot_assign_test_app("assign-occupied-escape");
     occupy_slot(&mut app, 4, "new.md");
     let _ = app.update(Message::QuickSlotAssign(4));
@@ -494,20 +619,13 @@ fn assign_same_file_skips_confirmation() {
     let mut app = quick_slot_assign_test_app("assign-same-file");
     app.view_mode = ViewMode::Mindmap;
     // A legacy CurDir segment still names the same file.
-    app.quick_slots.slots[0] = Some(crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "./old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    });
+    app.quick_slots.slots[0] = Some(quick_slot(&app, "./old.md", SlotContext::default()));
 
     let _ = app.update(Message::QuickSlotAssign(0));
 
     assert!(app.quick_slot_replace.is_none());
     let slot = app.quick_slots.occupied(0).expect("slot stays assigned");
-    assert_eq!(
-        slot.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(slot.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(app.quick_slots.active, Some(0));
     quick_slot_test_cleanup(app);
 }
@@ -527,7 +645,7 @@ fn dirty_assign_keeps_unsaved_edits_toast_without_modal() {
 
 fn deferred_full_preview_restore_for_workspace(
     opened_root: PathBuf,
-    canonical_root: &std::path::Path,
+    canonical_root: &Path,
 ) -> (App, PathBuf, PendingQuickSlotRestore) {
     let folder = canonical_root.join("notes");
     let file = folder.join("note.md");
@@ -537,36 +655,23 @@ fn deferred_full_preview_restore_for_workspace(
 
     let mut app = App::default();
     app.set_workspace(opened_root, false);
-    app.file = Some(file.clone());
-    app.source = "# Note\n\nPreview body\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, file.clone(), "# Note\n\nPreview body\n");
     let mut full = App::new_full_mindmap_state();
     full.expanded.insert(folder.clone());
     app.full_mindmap = Some(full);
 
     let _folder_task = app.begin_full_mindmap_folder_load(folder.clone());
     let folder_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_folder_loads.get(&folder).cloned())
+        .full()
+        .pending_folder_loads
+        .get(&folder)
+        .cloned()
         .expect("deferred folder should own a materialization request");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "notes/note.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot);
+    set_slot(&mut app, 0, "notes/note.md", full_mindmap_context(0.75));
     let _ = app.begin_quick_slot_activation(0);
     let _ = app.update(Message::QuickSlotRestorePending);
     let snapshot = tree::load_expanded_folder(&folder, false).unwrap();
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: folder_request,
-        result: Ok((folder, snapshot)),
-    });
+    folder_loaded(&mut app, folder_request, Ok((folder, snapshot)));
     let guard = app
         .quick_slot_preview_restore_guard
         .clone()
@@ -581,22 +686,12 @@ fn dotdot_workspace_open_uses_canonical_full_preview_identity() {
     let root = full_mindmap_test_dir("workspace-dotdot-alias");
     let folder = root.join("notes");
     let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
+    write_file(&file, "# Note\n\nPreview body\n");
     let opened = root
         .join("..")
         .join(root.file_name().expect("workspace name"));
     let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(opened, &root);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
+    parse_pending_preview(&mut app, &file, "canonical preview request");
     assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
     let _ = std::fs::remove_dir_all(root);
 }
@@ -605,8 +700,7 @@ fn dotdot_workspace_open_uses_canonical_full_preview_identity() {
 fn directory_open_event_opens_workspace_without_error_card() {
     let root = full_mindmap_test_dir("dir-open-event");
     let docs = root.join("docs");
-    std::fs::create_dir_all(&docs).unwrap();
-    std::fs::write(docs.join("note.md"), "# Note\n").unwrap();
+    write_file(&docs.join("note.md"), "# Note\n");
     let mut app = App::default();
     let _ = app.update(Message::OpenFileFinderPath(root.clone()));
     assert_eq!(app.workspace, Some(root.clone()));
@@ -631,21 +725,11 @@ fn symlink_workspace_open_uses_canonical_full_preview_identity() {
     let alias = full_mindmap_test_dir("workspace-symlink-alias");
     let folder = root.join("notes");
     let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
+    write_file(&file, "# Note\n\nPreview body\n");
     symlink(&root, &alias).unwrap();
 
     let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(alias.clone(), &root);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
+    parse_pending_preview(&mut app, &file, "canonical preview request");
     assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_dir_all(root);
@@ -654,21 +738,12 @@ fn symlink_workspace_open_uses_canonical_full_preview_identity() {
 #[test]
 fn clearing_during_inflight_slot_restore_drops_stale_completion() {
     let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("stale-clear");
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, old_slot.clone());
+    let old_slot = set_slot(&mut app, 0, "old.md", SlotContext::default());
     let _load = app.begin_quick_slot_activation(0);
     let _ = app.clear_quick_slot(0);
     let old_path =
         crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md").unwrap();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: old_slot,
-        result: Ok((old_path, "# stale\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, old_slot, Ok((old_path, "# stale\n".into())));
     assert_eq!(app.file, None);
     assert!(app.quick_slots.occupied(0).is_none());
     let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
@@ -677,26 +752,15 @@ fn clearing_during_inflight_slot_restore_drops_stale_completion() {
 #[test]
 fn overwriting_during_inflight_slot_restore_drops_stale_completion() {
     let (mut app, _old_file, new_file) = quick_slot_restore_test_app("stale-overwrite");
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, old_slot.clone());
+    let old_slot = set_slot(&mut app, 0, "old.md", SlotContext::default());
     let _load = app.begin_quick_slot_activation(0);
-    app.file = Some(new_file.clone());
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, new_file.clone(), "# New\n");
     let _ = app.assign_quick_slot(0);
     // Slot 0 holds another file, so the overwrite waits for confirmation.
     let _ = app.update(Message::QuickSlotReplaceConfirm);
     let old_path =
         crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md").unwrap();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: old_slot,
-        result: Ok((old_path, "# stale\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, old_slot, Ok((old_path, "# stale\n".into())));
     assert_eq!(app.file, Some(new_file));
     assert_eq!(
         app.quick_slots
@@ -710,21 +774,14 @@ fn overwriting_during_inflight_slot_restore_drops_stale_completion() {
 #[test]
 fn stale_watcher_completion_cannot_supersede_pending_slot_restore() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("watcher-slot-race");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file.clone(), "# Old\n");
     let _ = app.update(Message::FileChanged(old_file.clone()));
     let watcher = app
         .pending_watcher_reload
         .clone()
         .expect("watcher should own the old reload");
 
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot);
+    set_slot(&mut app, 0, "new.md", SlotContext::default());
     let _ = app.begin_quick_slot_activation(0);
     assert!(app.pending_quick_slot_restore.is_some());
     let _ = app.update(Message::FileChangedLoaded {
@@ -742,27 +799,16 @@ fn stale_watcher_completion_cannot_supersede_pending_slot_restore() {
 #[test]
 fn slot_completion_wins_over_pending_watcher_reload() {
     let (mut app, old_file, new_file) = quick_slot_restore_test_app("watcher-slot-order");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file.clone(), "# Old\n");
     let _ = app.update(Message::FileChanged(old_file.clone()));
     let watcher = app
         .pending_watcher_reload
         .clone()
         .expect("watcher should own the old reload");
 
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot.clone());
+    let slot = set_slot(&mut app, 0, "new.md", SlotContext::default());
     let _ = app.begin_quick_slot_activation(0);
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((new_file.clone(), "# New\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, slot, Ok((new_file.clone(), "# New\n".into())));
     let _ = app.update(Message::FileChangedLoaded {
         request: watcher,
         result: Ok((old_file, "# Stale watcher\n".into())),
@@ -777,17 +823,8 @@ fn slot_completion_wins_over_pending_watcher_reload() {
 #[test]
 fn same_current_watcher_reload_applies_without_changing_slot_identity() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("watcher-same-file");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    open_document(&mut app, old_file.clone(), "# Old\n");
+    set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
     let _ = app.update(Message::FileChanged(old_file.clone()));
     let watcher = app
@@ -811,41 +848,24 @@ fn close_window_blocks_dirty_reader_and_full_mindmap() {
     let mut app = App::default();
     app.dirty = true;
     let _ = app.update(Message::QuickSlotCloseWindow);
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved")));
 
     let mut full = App::default();
     full.full_mindmap = Some(App::new_full_mindmap_state());
     full.dirty = true;
     let _ = full.update(Message::QuickSlotCloseWindow);
-    assert!(full
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved")));
+    assert!(toast_text(&full).is_some_and(|text| text.contains("unsaved")));
 }
 
 #[test]
 fn clean_close_window_persists_active_slot_before_close_task() {
     let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("close-persist");
     let root = app.workspace.clone().unwrap();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
     let _ = app.close_quick_slot_window();
     let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored.global_quick_slots.clone().unwrap_or_default().active,
-        Some(0)
-    );
+    assert_eq!(persisted_slots(&app).active, Some(0));
     let _ = std::fs::remove_file(isolated);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -854,16 +874,7 @@ fn clean_close_window_persists_active_slot_before_close_task() {
 fn full_preview_restore_guard_rejects_overwrite() {
     let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("stale-preview");
     let root = app.workspace.clone().unwrap();
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, old_slot.clone());
+    let old_slot = set_slot(&mut app, 0, "old.md", full_mindmap_context(0.75));
     app.quick_slots.active = Some(0);
     app.quick_slot_activation_generation = 1;
     app.quick_slot_preview_restore_guard = Some(PendingQuickSlotRestore {
@@ -873,14 +884,7 @@ fn full_preview_restore_guard_rejects_overwrite() {
         root_key: crate::quick_slots::workspace_key(&root),
     });
     app.quick_slot_preview_restore = Some(0.75);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "new.md", SlotContext::default());
     assert_eq!(app.take_current_quick_slot_preview_restore(), None);
     assert_eq!(app.quick_slot_preview_restore_guard, None);
     assert_eq!(app.quick_slot_preview_restore, None);
@@ -892,38 +896,26 @@ fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
     let root = full_mindmap_test_dir("deferred-preview-restore");
     let folder = root.join("notes");
     let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
+    write_file(&file, "# Note\n\nPreview body\n");
     let root = std::fs::canonicalize(root).unwrap();
     let folder = std::fs::canonicalize(folder).unwrap();
     let file = std::fs::canonicalize(file).unwrap();
 
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Note\n\nPreview body\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&root);
+    open_document(&mut app, file.clone(), "# Note\n\nPreview body\n");
     let mut full = App::new_full_mindmap_state();
     full.expanded.insert(folder.clone());
     app.full_mindmap = Some(full);
 
     let _folder_task = app.begin_full_mindmap_folder_load(folder.clone());
     let folder_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_folder_loads.get(&folder).cloned())
+        .full()
+        .pending_folder_loads
+        .get(&folder)
+        .cloned()
         .expect("deferred folder should own a materialization request");
 
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "notes/note.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
+    set_slot(&mut app, 0, "notes/note.md", full_mindmap_context(0.75));
     let _ = app.begin_quick_slot_activation(0);
     let _ = app.update(Message::QuickSlotRestorePending);
     let guarded = app
@@ -933,25 +925,17 @@ fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
     assert_eq!(app.quick_slot_preview_restore, Some(0.75));
 
     let snapshot = tree::load_expanded_folder(&folder, false).unwrap();
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: folder_request,
-        result: Ok((folder.clone(), snapshot)),
-    });
+    folder_loaded(&mut app, folder_request, Ok((folder.clone(), snapshot)));
     // The deferred folder completion reparses the already-open source. The
     // current slot's position and identity guard must survive that handoff.
     assert_eq!(app.quick_slot_preview_restore, Some(0.75));
     assert_eq!(app.quick_slot_preview_restore_guard, Some(guarded.clone()));
 
-    let preview_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("source reparse should own a preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: preview_request,
-        result: Ok(parsed),
-    });
+    parse_pending_preview(
+        &mut app,
+        &file,
+        "source reparse should own a preview request",
+    );
     assert_eq!(
         app.take_current_quick_slot_preview_restore(),
         Some(0.75),
@@ -961,14 +945,7 @@ fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
     // A changed slot identity must not consume the same saved value.
     app.quick_slot_preview_restore_guard = Some(guarded);
     app.quick_slot_preview_restore = Some(0.75);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "notes/other.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "notes/other.md", SlotContext::default());
     assert_eq!(app.take_current_quick_slot_preview_restore(), None);
     assert_eq!(app.quick_slot_preview_restore, None);
 
@@ -979,17 +956,13 @@ fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
 fn quick_slot_context_never_persists_raw_zen_mode() {
     let root = full_mindmap_test_dir("quick-slot-context");
     let file = root.join("notes.md");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(&file, "# Notes\n").unwrap();
+    write_file(&file, "# Notes\n");
 
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Notes\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&root);
+    open_document(&mut app, file.clone(), "# Notes\n");
     app.view_mode = ViewMode::Raw;
     let (_, context) = app.current_quick_slot_context().expect("context");
-    assert_eq!(context.mode, crate::quick_slots::SlotMode::Rendered);
+    assert_eq!(context.mode, SlotMode::Rendered);
     assert_eq!(context.body_position, 0.0);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -998,20 +971,12 @@ fn quick_slot_context_never_persists_raw_zen_mode() {
 fn clean_zen_activation_leaves_editor_and_restores_active_reader_slot() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-activate");
     let old_file = std::fs::canonicalize(old_file).unwrap();
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let slot = quick_slot(&app, "old.md", SlotContext::default());
+    open_document(&mut app, old_file.clone(), "# Old\n");
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -1024,11 +989,7 @@ fn clean_zen_activation_leaves_editor_and_restores_active_reader_slot() {
         crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md"),
         Some(old_file.clone())
     );
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file, "# Old\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, slot, Ok((old_file, "# Old\n".into())));
 
     assert_eq!(app.view_mode, ViewMode::Rendered);
     assert!(app.editor.is_none());
@@ -1040,24 +1001,12 @@ fn clean_zen_activation_leaves_editor_and_restores_active_reader_slot() {
 #[test]
 fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-full-mindmap");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.5,
-            ..Default::default()
-        },
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let slot = quick_slot(&app, "old.md", full_mindmap_context(0.5));
+    open_document(&mut app, old_file.clone(), "# Old\n");
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -1074,16 +1023,7 @@ fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
             .occupied(0),
         Some(&slot)
     );
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
+    assert_eq!(persisted_slots(&app).occupied(0), Some(&slot));
 
     let _ = app.update(Message::QuickSlotRestorePending);
     let _ = app.exit_full_mindmap(false);
@@ -1091,32 +1031,27 @@ fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
     assert_eq!(app.view_mode, ViewMode::Rendered);
     assert!(app.editor.is_none());
     assert!(app.zen_restore.is_none());
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn clean_zen_document_mindmap_activation_preserves_slot_context_in_bank_and_prefs() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-document-mindmap");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
+    let slot = quick_slot(
+        &app,
+        "old.md",
+        SlotContext {
+            mode: SlotMode::DocumentMindmap,
             body_position: 0.75,
             mindmap_panel_open: true,
             ..Default::default()
         },
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    );
+    open_document(&mut app, old_file.clone(), "# Old\n");
     app.quick_slots.set(0, slot.clone());
     app.quick_slots.active = Some(0);
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
+    set_editor_text(&mut app, "# Old\n");
     app.dirty = false;
 
     let _ = app.begin_quick_slot_activation(0);
@@ -1129,27 +1064,13 @@ fn clean_zen_document_mindmap_activation_preserves_slot_context_in_bank_and_pref
             .occupied(0),
         Some(&slot)
     );
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
+    assert_eq!(persisted_slots(&app).occupied(0), Some(&slot));
 
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: slot.clone(),
-        result: Ok((old_file, "# Old\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, slot.clone(), Ok((old_file, "# Old\n".into())));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     assert!(app.editor.is_none());
     assert_eq!(app.quick_slots.occupied(0), Some(&slot));
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
@@ -1158,27 +1079,22 @@ fn document_mindmap_slot_activation_from_full_mindmap_exits_navigator() {
         quick_slot_restore_test_app("document-mindmap-from-full-mindmap");
     let root = app.workspace.clone().unwrap();
     let parent = root.join("parent");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::write(parent.join("child.md"), "# Child\n").unwrap();
+    write_file(&parent.join("child.md"), "# Child\n");
     let old_file = std::fs::canonicalize(old_file).unwrap();
     let new_file = std::fs::canonicalize(new_file).unwrap();
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, new_file, "# New\n");
     app.view_mode = ViewMode::Mindmap;
     let mut full = full_workspace_state(&root);
     full.selected = Some(WorkspaceNodeId::Folder(parent));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
+    set_slot(
+        &mut app,
         0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::DocumentMindmap,
-                mindmap_panel_open: true,
-                ..Default::default()
-            },
+        "old.md",
+        SlotContext {
+            mode: SlotMode::DocumentMindmap,
+            mindmap_panel_open: true,
+            ..Default::default()
         },
     );
     // Selecting the parent folder clears the current active marker while
@@ -1191,11 +1107,7 @@ fn document_mindmap_slot_activation_from_full_mindmap_exits_navigator() {
         "switching to a document slot must leave Full Mindmap"
     );
     let slot = app.quick_slots.occupied(0).unwrap().clone();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file.clone(), "# Old\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, slot, Ok((old_file.clone(), "# Old\n".into())));
 
     assert_eq!(app.file, Some(old_file));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
@@ -1212,25 +1124,22 @@ fn selecting_full_mindmap_parent_does_not_rewrite_document_slot_mode() {
         quick_slot_restore_test_app("full-mindmap-parent-keeps-document-slot");
     let root = app.workspace.clone().unwrap();
     let parent = root.join("parent");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::write(parent.join("child.md"), "# Child\n").unwrap();
+    write_file(&parent.join("child.md"), "# Child\n");
     let old_file = std::fs::canonicalize(old_file).unwrap();
 
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file.clone(), "# Old\n");
     app.view_mode = ViewMode::Mindmap;
     app.load_ast_from_source();
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
+    let slot = set_slot(
+        &mut app,
+        0,
+        "old.md",
+        SlotContext {
+            mode: SlotMode::DocumentMindmap,
             mindmap_panel_open: true,
             ..Default::default()
         },
-    };
-    app.quick_slots.set(0, slot.clone());
+    );
     app.quick_slots.active = Some(0);
     let mut full = full_workspace_state(&root);
     full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
@@ -1244,11 +1153,7 @@ fn selecting_full_mindmap_parent_does_not_rewrite_document_slot_mode() {
     assert_eq!(app.quick_slots.active, None);
     let _ = app.begin_quick_slot_activation(0);
     assert!(app.full_mindmap.is_none());
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file.clone(), "# Old\n".into())),
-    });
+    quick_slot_file_loaded(&mut app, 0, slot, Ok((old_file.clone(), "# Old\n".into())));
     assert_eq!(app.file, Some(old_file));
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     assert!(app.full_mindmap.is_none());
@@ -1260,21 +1165,11 @@ fn selecting_full_mindmap_parent_does_not_rewrite_document_slot_mode() {
 #[test]
 fn switching_quick_slots_checkpoints_outgoing_context_before_restore() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("switch-checkpoints-outgoing");
-    let outgoing = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    let incoming = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let outgoing = quick_slot(&app, "old.md", SlotContext::default());
+    let incoming = quick_slot(&app, "new.md", SlotContext::default());
+    open_document(&mut app, old_file, "# Old\n");
     app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(7));
+    app.mindmap_selected = Some(BlockId(7));
     app.mindmap_panel_open = true;
     app.quick_slots.set(0, outgoing);
     app.quick_slots.set(1, incoming);
@@ -1283,66 +1178,43 @@ fn switching_quick_slots_checkpoints_outgoing_context_before_restore() {
 
     let _ = app.begin_quick_slot_activation(1);
     let checkpointed = app.quick_slots.occupied(0).expect("outgoing slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(checkpointed.context.mindmap_selection, Some(7));
     assert!(checkpointed.context.mindmap_panel_open);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let stored_bank = stored.global_quick_slots.clone().unwrap_or_default();
+    let stored_bank = persisted_slots(&app);
     let persisted = stored_bank.occupied(0).expect("persisted outgoing slot");
-    assert_eq!(
-        persisted.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(persisted.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(persisted.context.mindmap_selection, Some(7));
     assert!(persisted.context.mindmap_panel_open);
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn picker_file_navigation_checkpoints_active_slot_before_load() {
     let (mut app, old_file, new_file) = quick_slot_restore_test_app("picker-checkpoints-outgoing");
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file, "# Old\n");
     app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(17));
+    app.mindmap_selected = Some(BlockId(17));
     app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
     let _ = app.update(Message::PickerOpenFile(new_file.clone()));
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(checkpointed.context.mindmap_selection, Some(17));
     assert!(checkpointed.context.mindmap_panel_open);
     // Complete the asynchronous picker read: manual navigation must clear
     // the active marker in memory and in the persisted workspace bank.
     let _ = app.update(Message::FileLoaded(Ok((new_file, "# New\n".into()))));
     assert_eq!(app.quick_slots.active, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let persisted = stored.global_quick_slots.clone().unwrap_or_default();
+    let persisted = persisted_slots(&app);
     assert_eq!(persisted.active, None);
     assert_eq!(
         persisted.occupied(0).map(|slot| slot.context.mode),
-        Some(crate::quick_slots::SlotMode::DocumentMindmap)
+        Some(SlotMode::DocumentMindmap)
     );
     assert_eq!(
         persisted
@@ -1350,74 +1222,37 @@ fn picker_file_navigation_checkpoints_active_slot_before_load() {
             .and_then(|slot| slot.context.mindmap_selection),
         Some(17)
     );
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn ipc_file_navigation_checkpoints_active_slot_before_load() {
     let (mut app, old_file, new_file) = quick_slot_restore_test_app("ipc-checkpoints-outgoing");
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file, "# Old\n");
     app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(23));
+    app.mindmap_selected = Some(BlockId(23));
     app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 17,
-            cmd: crate::ipc::Cmd::Open {
-                file: new_file.to_string_lossy().into_owned(),
-                line: Some(8),
-                section: Some("Target".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
+    let _ = app.update(ipc_open(17, &new_file, 8, "Target"));
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(checkpointed.context.mindmap_selection, Some(23));
     assert!(checkpointed.context.mindmap_panel_open);
     assert_eq!(app.pending_nav.as_ref().and_then(|nav| nav.line), Some(8));
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn active_full_mindmap_slot_reactivates_after_manual_navigation() {
     let (mut app, _old_file, new_file) =
         quick_slot_restore_test_app("active-full-mindmap-manual-nav");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.6,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
+    let slot = set_slot(&mut app, 0, "old.md", full_mindmap_context(0.6));
     app.quick_slots.active = Some(0);
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, new_file, "# New\n");
     app.view_mode = ViewMode::Rendered;
     app.dirty = false;
 
@@ -1428,23 +1263,15 @@ fn active_full_mindmap_slot_reactivates_after_manual_navigation() {
         .expect("manual navigation must not suppress Full Mindmap restore");
     assert_eq!(pending.slot, slot);
     assert!(app.full_mindmap.is_some());
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn active_rendered_slot_reactivates_after_manual_navigation() {
     let (mut app, _old_file, new_file) = quick_slot_restore_test_app("active-rendered-manual-nav");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot.clone());
+    let slot = set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, new_file, "# New\n");
     app.view_mode = ViewMode::Rendered;
     app.dirty = false;
 
@@ -1455,27 +1282,24 @@ fn active_rendered_slot_reactivates_after_manual_navigation() {
         .expect("manual navigation must not suppress Rendered restore");
     assert_eq!(pending.slot, slot);
     assert_eq!(app.quick_slots.active, Some(0));
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn active_document_mindmap_slot_reactivates_when_mode_differs() {
     let (mut app, old_file, _new_file) =
         quick_slot_restore_test_app("active-document-mindmap-mode-mismatch");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
+    let slot = set_slot(
+        &mut app,
+        0,
+        "old.md",
+        SlotContext {
+            mode: SlotMode::DocumentMindmap,
             ..Default::default()
         },
-    };
-    app.quick_slots.set(0, slot.clone());
+    );
     app.quick_slots.active = Some(0);
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file, "# Old\n");
     app.view_mode = ViewMode::Rendered;
     app.dirty = false;
 
@@ -1485,29 +1309,25 @@ fn active_document_mindmap_slot_reactivates_when_mode_differs() {
         .clone()
         .expect("mode mismatch must restore Document Mindmap");
     assert_eq!(pending.slot, slot);
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn full_mindmap_activation_of_content_slots_exits_to_saved_content_mode() {
     for (label, mode) in [
-        ("rendered", crate::quick_slots::SlotMode::Rendered),
-        (
-            "document-mindmap",
-            crate::quick_slots::SlotMode::DocumentMindmap,
-        ),
+        ("rendered", SlotMode::Rendered),
+        ("document-mindmap", SlotMode::DocumentMindmap),
     ] {
         let (mut app, old_file, new_file) =
             quick_slot_restore_test_app(&format!("full-to-content-{label}"));
-        let slot = crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext {
+        let slot = quick_slot(
+            &app,
+            "new.md",
+            SlotContext {
                 mode,
                 ..Default::default()
             },
-        };
+        );
         let mut full = App::new_full_mindmap_state();
         full.selected = Some(WorkspaceNodeId::File(old_file));
         app.full_mindmap = Some(full);
@@ -1527,15 +1347,14 @@ fn full_mindmap_activation_of_content_slots_exits_to_saved_content_mode() {
             Some(mode)
         );
         assert!(new_file.is_file());
-        let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-        let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+        quick_slot_test_cleanup(app);
     }
 }
 
 #[test]
 fn diagram_hash_present_finds_nested_list_math() {
     let blocks = vec![(
-        crate::ast::BlockId(1),
+        BlockId(1),
         Block::List {
             ordered: true,
             start: 1,
@@ -1628,13 +1447,9 @@ fn full_mindmap_non_file_panel_keeps_default_scrollbar_style() {
 
 #[test]
 fn folder_only_snapshot_sidebar_activates_indexed_file_through_dirty_guard() {
-    let dir = full_mindmap_test_dir("sidebar-indexed-activate");
-    let target = dir.join("target.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&target, "# Target\n").unwrap();
+    let (dir, target) = test_dir_with_file("sidebar-indexed-activate", "target.md", "# Target\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     assert!(app
         .workspace_tree
         .as_ref()
@@ -1651,20 +1466,19 @@ fn folder_only_snapshot_sidebar_activates_indexed_file_through_dirty_guard() {
         .iter()
         .position(|row| row.node.path() == target)
         .expect("indexed root file should remain a standard sidebar row");
-    app.file = Some(dir.join("current.md"));
-    app.source = "unsaved current".into();
-    app.saved_source = "saved current".into();
-    app.dirty = true;
+    open_dirty_document(
+        &mut app,
+        dir.join("current.md"),
+        "unsaved current",
+        "saved current",
+    );
 
     let _ = app.update(Message::TreeActivate);
 
     assert_eq!(app.source, "unsaved current");
     assert_eq!(app.file.as_deref(), Some(dir.join("current.md").as_path()));
     assert!(app.dirty);
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1673,12 +1487,10 @@ fn standard_sidebar_rows_follow_hidden_snapshot_refresh() {
     let dir = full_mindmap_test_dir("sidebar-hidden-refresh");
     let visible = dir.join("visible.md");
     let hidden = dir.join(".hidden.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&visible, "# Visible\n").unwrap();
-    std::fs::write(&hidden, "# Hidden\n").unwrap();
+    write_file(&visible, "# Visible\n");
+    write_file(&hidden, "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let before = tree::flatten_with_files(
         app.workspace_tree.as_ref().unwrap(),
         &app.workspace_sidebar_files,
@@ -1704,13 +1516,11 @@ fn manual_refresh_rebuilds_workspace_in_background_and_preserves_expansion() {
     let dir = full_mindmap_test_dir("manual-refresh-workspace");
     let docs = dir.join("docs");
     let added = docs.join("added.md");
-    std::fs::create_dir_all(&docs).unwrap();
-    std::fs::write(docs.join("existing.md"), "# Existing\n").unwrap();
+    write_file(&docs.join("existing.md"), "# Existing\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     app.expanded.insert(docs.clone());
-    std::fs::write(&added, "# Added\n").unwrap();
+    write_file(&added, "# Added\n");
 
     let _ = app.update(Message::Refresh);
     let request = app
@@ -1737,18 +1547,16 @@ fn stale_manual_workspace_refresh_completion_is_ignored() {
     let dir = full_mindmap_test_dir("stale-manual-refresh-workspace");
     let docs = dir.join("docs");
     let added = docs.join("added.md");
-    std::fs::create_dir_all(&docs).unwrap();
-    std::fs::write(docs.join("existing.md"), "# Existing\n").unwrap();
+    write_file(&docs.join("existing.md"), "# Existing\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
 
     let _ = app.update(Message::Refresh);
     let stale_request = app
         .pending_refresh_workspace
         .clone()
         .expect("first workspace refresh should be pending");
-    std::fs::write(&added, "# Added\n").unwrap();
+    write_file(&added, "# Added\n");
 
     let _ = app.update(Message::Refresh);
     let current_request = app
@@ -1777,12 +1585,10 @@ fn stale_manual_workspace_refresh_completion_is_ignored() {
 fn manual_workspace_refresh_is_cancelled_across_full_mindmap_entry_and_exit() {
     let dir = full_mindmap_test_dir("manual-refresh-full-mindmap-transition");
     let added = dir.join("added.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("existing.md"), "# Existing\n").unwrap();
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    std::fs::write(&added, "# Added\n").unwrap();
+    let mut app = workspace_app(&dir);
+    write_file(&added, "# Added\n");
 
     let _ = app.update(Message::Refresh);
     let request = app
@@ -1815,19 +1621,16 @@ fn manual_workspace_refresh_is_cancelled_across_full_mindmap_entry_and_exit() {
 fn full_mindmap_refresh_is_cancelled_by_normal_exit() {
     let dir = full_mindmap_test_dir("full-mindmap-refresh-exit");
     let added = dir.join("added.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("existing.md"), "# Existing\n").unwrap();
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    std::fs::write(&added, "# Added\n").unwrap();
+    let mut app = full_mindmap_app(&dir);
+    write_file(&added, "# Added\n");
 
     let _ = app.update(Message::Refresh);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("Full Mindmap workspace refresh should be pending");
     assert_eq!(
         app.pending_refresh_full_mindmap_workspace.as_ref(),
@@ -1841,10 +1644,7 @@ fn full_mindmap_refresh_is_cancelled_by_normal_exit() {
     assert!(app.pending_refresh_full_mindmap_workspace.is_none());
     assert!(app.pending_refresh_file.is_none());
 
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    workspace_loaded(&mut app, request, Ok((dir.clone(), snapshot)));
     assert!(!app.workspace_files.contains(&added));
     assert!(app.toast.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1854,26 +1654,19 @@ fn full_mindmap_refresh_is_cancelled_by_normal_exit() {
 fn manual_refresh_does_not_discard_unsaved_file_edits() {
     let file = PathBuf::from("/tmp/rmdv-manual-refresh.md");
     let mut app = App::default();
-    app.file = Some(file);
-    app.source = "unsaved".into();
-    app.saved_source = "saved".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, file, "unsaved", "saved");
 
     let _ = app.update(Message::Refresh);
 
     assert_eq!(app.source, "unsaved");
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| { toast.text.contains("unsaved edits") }));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
 }
 
 #[test]
 fn manual_refresh_shows_file_refreshed_toast() {
     let dir = full_mindmap_test_dir("manual-refresh-file-toast");
     let file = dir.join("manual-refresh.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Original\n").unwrap();
+    write_file(&file, "# Original\n");
     let mut app = App::default();
     app.file = Some(file.clone());
 
@@ -1884,15 +1677,9 @@ fn manual_refresh_shows_file_refreshed_toast() {
         .expect("file refresh should be pending");
     assert!(app.toast.is_none());
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request,
-        result: Ok((file, "# Refreshed\n".into())),
-    });
+    refresh_file_loaded(&mut app, request, Ok((file, "# Refreshed\n".into())));
 
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("File refreshed")
-    );
+    assert_eq!(toast_text(&app), Some("File refreshed"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1907,29 +1694,19 @@ fn manual_refresh_reports_file_failure_after_load() {
         .pending_refresh_file
         .clone()
         .expect("file refresh should be pending");
-    let _ = app.update(Message::RefreshFileLoaded {
-        request,
-        result: Err("read failed".into()),
-    });
+    refresh_file_loaded(&mut app, request, Err("read failed".into()));
 
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("File refresh failed: read failed")
-    );
+    assert_eq!(toast_text(&app), Some("File refresh failed: read failed"));
 }
 
 #[test]
 fn manual_refresh_preserves_file_failure_after_workspace_success() {
     let dir = full_mindmap_test_dir("refresh-file-failure-workspace-success");
     let file = dir.join("current.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Current\n").unwrap();
+    write_file(&file, "# Current\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Current\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&dir);
+    open_document(&mut app, file.clone(), "# Current\n");
 
     let _ = app.update(Message::Refresh);
     let file_request = app
@@ -1941,10 +1718,7 @@ fn manual_refresh_preserves_file_failure_after_workspace_success() {
         .clone()
         .expect("workspace refresh should be pending");
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: file_request,
-        result: Err("read failed".into()),
-    });
+    refresh_file_loaded(&mut app, file_request, Err("read failed".into()));
     assert!(app.toast.is_none());
 
     let snapshot =
@@ -1956,10 +1730,7 @@ fn manual_refresh_preserves_file_failure_after_workspace_success() {
 
     let expected = "File refresh failed: read failed";
     assert_eq!(app.error.as_deref(), Some(expected));
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some(expected)
-    );
+    assert_eq!(toast_text(&app), Some(expected));
     assert!(app.pending_refresh.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1968,14 +1739,10 @@ fn manual_refresh_preserves_file_failure_after_workspace_success() {
 fn manual_refresh_preserves_workspace_failure_after_file_success() {
     let dir = full_mindmap_test_dir("refresh-workspace-failure-file-success");
     let file = dir.join("current.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Current\n").unwrap();
+    write_file(&file, "# Current\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Current\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&dir);
+    open_document(&mut app, file.clone(), "# Current\n");
 
     let _ = app.update(Message::Refresh);
     let file_request = app
@@ -1993,10 +1760,7 @@ fn manual_refresh_preserves_workspace_failure_after_file_success() {
     });
     assert!(app.toast.is_none());
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: file_request,
-        result: Ok((file, "# Refreshed\n".into())),
-    });
+    refresh_file_loaded(&mut app, file_request, Ok((file, "# Refreshed\n".into())));
 
     let expected = format!(
         "Folder refresh failed: Couldn't refresh {}: scan failed",
@@ -2004,25 +1768,17 @@ fn manual_refresh_preserves_workspace_failure_after_file_success() {
     );
     assert_eq!(app.source, "# Refreshed\n");
     assert_eq!(app.error.as_deref(), Some(expected.as_str()));
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some(expected.as_str())
-    );
+    assert_eq!(toast_text(&app), Some(expected.as_str()));
     assert!(app.pending_refresh.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
-    let dir = full_mindmap_test_dir("refresh-stale-after-save");
-    let file = dir.join("current.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Original\n").unwrap();
+    let (dir, file) = test_dir_with_file("refresh-stale-after-save", "current.md", "# Original\n");
 
     let mut app = App::default();
-    app.file = Some(file.clone());
-    app.source = "# Original\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, file.clone(), "# Original\n");
 
     let _ = app.update(Message::Refresh);
     let request = app
@@ -2030,9 +1786,7 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
         .clone()
         .expect("file refresh should be pending");
 
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "# Saved edit\n",
-    ));
+    set_editor_text(&mut app, "# Saved edit\n");
     let _ = app.update(Message::SaveFile);
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
@@ -2040,16 +1794,17 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
     });
     assert!(!app.dirty);
 
-    let _ = app.update(Message::RefreshFileLoaded {
+    refresh_file_loaded(
+        &mut app,
         request,
-        result: Ok((file, "# Stale pre-save read\n".into())),
-    });
+        Ok((file, "# Stale pre-save read\n".into())),
+    );
 
     assert_eq!(app.source, "# Saved edit\n");
     assert_eq!(app.saved_source, "# Saved edit\n");
     assert!(!app.dirty);
     assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        toast_text(&app),
         Some("File refresh skipped (document changed)")
     );
     assert!(app.pending_refresh.is_none());
@@ -2060,51 +1815,32 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
 #[test]
 fn successful_full_mindmap_refresh_clears_previous_refresh_error() {
     let dir = full_mindmap_test_dir("full-mindmap-refresh-retry");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("existing.md"), "# Existing\n").unwrap();
+    write_file(&dir.join("existing.md"), "# Existing\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let mut app = full_mindmap_app(&dir);
 
     let _ = app.update(Message::Refresh);
     let failed_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("first Full Mindmap refresh should be pending");
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: failed_request,
-        result: Err("scan failed".into()),
-    });
+    workspace_loaded(&mut app, failed_request, Err("scan failed".into()));
     assert!(app.error.is_some());
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.load_error.as_ref())
-        .is_some());
+    assert!(app.full().load_error.as_ref().is_some());
 
     let _ = app.update(Message::Refresh);
     let retry = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("retry should replace the failed refresh");
     let snapshot = tree::build_workspace(&retry.path, app.show_hidden).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: retry,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    workspace_loaded(&mut app, retry, Ok((dir.clone(), snapshot)));
 
     assert!(app.error.is_none());
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .is_some_and(|full| full.load_error.is_none()));
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("Folder refreshed")
-    );
+    assert!(app.full().load_error.is_none());
+    assert_eq!(toast_text(&app), Some("Folder refreshed"));
     assert!(app.pending_refresh.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2114,9 +1850,7 @@ fn newer_refresh_rejects_an_older_generic_file_load_completion() {
     let old = PathBuf::from("/tmp/rmdv-refresh-current.md");
     let new = PathBuf::from("/tmp/rmdv-generic-load-target.md");
     let mut app = App::default();
-    app.file = Some(old.clone());
-    app.source = "current".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old.clone(), "current");
 
     let _ = app.load_file_unless_dirty(new.clone());
     let generic_generation = app.file_refresh_generation;
@@ -2135,10 +1869,11 @@ fn newer_refresh_rejects_an_older_generic_file_load_completion() {
     assert_eq!(app.source, "current");
     assert!(app.pending_refresh.is_some());
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: refresh_request,
-        result: Ok((old.clone(), "refreshed current".into())),
-    });
+    refresh_file_loaded(
+        &mut app,
+        refresh_request,
+        Ok((old.clone(), "refreshed current".into())),
+    );
     assert_eq!(app.file.as_deref(), Some(old.as_path()));
     assert_eq!(app.source, "refreshed current");
     assert!(app.pending_refresh.is_none());
@@ -2149,9 +1884,7 @@ fn newer_generic_file_load_cancels_refresh_without_stranding_tracker() {
     let old = PathBuf::from("/tmp/rmdv-refresh-before-navigation.md");
     let new = PathBuf::from("/tmp/rmdv-navigation-after-refresh.md");
     let mut app = App::default();
-    app.file = Some(old.clone());
-    app.source = "current".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old.clone(), "current");
 
     let _ = app.update(Message::Refresh);
     let stale_refresh = app
@@ -2162,10 +1895,7 @@ fn newer_generic_file_load_cancels_refresh_without_stranding_tracker() {
     let generic_generation = app.file_refresh_generation;
     assert!(app.pending_refresh.is_none());
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: stale_refresh,
-        result: Ok((old, "stale refresh".into())),
-    });
+    refresh_file_loaded(&mut app, stale_refresh, Ok((old, "stale refresh".into())));
     assert_eq!(app.source, "current");
     assert!(app.pending_refresh.is_none());
 
@@ -2193,10 +1923,7 @@ fn stale_manual_refresh_completion_is_ignored_after_navigation() {
         .clone()
         .expect("file refresh should be pending");
     let _ = app.update(Message::Open(new));
-    let _ = app.update(Message::RefreshFileLoaded {
-        request,
-        result: Ok((old, "stale refresh".into())),
-    });
+    refresh_file_loaded(&mut app, request, Ok((old, "stale refresh".into())));
 
     assert_eq!(app.source, "old");
     assert!(app.pending_refresh.is_none());
@@ -2204,9 +1931,6 @@ fn stale_manual_refresh_completion_is_ignored_after_navigation() {
 
 #[test]
 fn command_alt_file_shortcuts_accept_logical_and_physical_keys() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
-
     let modifiers = Modifiers::COMMAND | Modifiers::ALT;
     assert!(is_reveal_file_key(
         &Key::Character("r".into()),
@@ -2235,10 +1959,7 @@ fn copy_file_path_shows_feedback_for_current_file() {
 
     let _ = app.update(Message::CopyFilePath);
 
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("Copying file path…")
-    );
+    assert_eq!(toast_text(&app), Some("Copying file path…"));
 }
 
 #[cfg(unix)]
@@ -2253,10 +1974,7 @@ fn copy_file_path_rejects_non_unicode_path() {
 
     let _ = app.update(Message::CopyFilePath);
 
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("File path cannot be copied as text")
-    );
+    assert_eq!(toast_text(&app), Some("File path cannot be copied as text"));
     assert!(app.pending_clipboard_copy.is_none());
 }
 
@@ -2269,10 +1987,7 @@ fn clipboard_copy_verification_shows_success_or_failure_feedback() {
         expected: expected.clone(),
         actual: Some(expected.clone()),
     });
-    assert_eq!(
-        success.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("File path copied")
-    );
+    assert_eq!(toast_text(&success), Some("File path copied"));
 
     let mut failure = App::default();
     failure.pending_clipboard_copy = Some(expected.clone());
@@ -2280,10 +1995,7 @@ fn clipboard_copy_verification_shows_success_or_failure_feedback() {
         expected,
         actual: None,
     });
-    assert_eq!(
-        failure.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("Couldn't copy file path")
-    );
+    assert_eq!(toast_text(&failure), Some("Couldn't copy file path"));
 }
 
 #[test]
@@ -2293,20 +2005,16 @@ fn copy_file_path_uses_full_mindmap_file_focus() {
     let mut app = App::default();
     app.file = Some(current);
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    app.full_mindmap.as_mut().unwrap().selected = Some(WorkspaceNodeId::File(focused.clone()));
+    app.full_mut().selected = Some(WorkspaceNodeId::File(focused.clone()));
 
     assert_eq!(app.focused_file_path(), Some(focused));
 }
 
 #[test]
 fn copy_file_path_uses_focused_file_sidebar_row() {
-    let dir = full_mindmap_test_dir("copy-focused-sidebar");
-    let focused = dir.join("focused.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&focused, "# Focused\n").unwrap();
+    let (dir, focused) = test_dir_with_file("copy-focused-sidebar", "focused.md", "# Focused\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     app.sidebar_open = true;
     app.sidebar_tab = SidebarTab::Files;
     app.file = Some(dir.join("current.md"));
@@ -2332,16 +2040,13 @@ fn reveal_file_without_open_document_shows_feedback() {
 
     let _ = app.update(Message::RevealFileInFinder);
 
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("No file open")
-    );
+    assert_eq!(toast_text(&app), Some("No file open"));
 }
 
 fn editor_key_press(
     key: iced::keyboard::Key,
-    physical_key: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
+    physical_key: Physical,
+    modifiers: Modifiers,
 ) -> iced::widget::text_editor::KeyPress {
     iced::widget::text_editor::KeyPress {
         key: key.clone(),
@@ -2353,74 +2058,58 @@ fn editor_key_press(
     }
 }
 
+fn editor_arrow_binding(
+    named: Named,
+    code: Code,
+    modifiers: Modifiers,
+) -> Option<iced::widget::text_editor::Binding<Message>> {
+    editor_key_binding(editor_key_press(
+        Key::Named(named),
+        Physical::Code(code),
+        modifiers,
+    ))
+}
+
 #[test]
 fn editor_key_binding_maps_command_arrows_to_cursor_motion() {
-    use iced::keyboard::key::{Code, Named, Physical};
-    use iced::keyboard::{Key, Modifiers};
     use iced::widget::text_editor::{Binding, Motion};
 
+    let command = Modifiers::COMMAND;
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowLeft),
-            Physical::Code(Code::ArrowLeft),
-            Modifiers::COMMAND,
-        )),
+        editor_arrow_binding(Named::ArrowLeft, Code::ArrowLeft, command),
         Some(Binding::Move(Motion::Home))
     ));
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowRight),
-            Physical::Code(Code::ArrowRight),
-            Modifiers::COMMAND,
-        )),
+        editor_arrow_binding(Named::ArrowRight, Code::ArrowRight, command),
         Some(Binding::Move(Motion::End))
     ));
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowUp),
-            Physical::Code(Code::ArrowUp),
-            Modifiers::COMMAND,
-        )),
+        editor_arrow_binding(Named::ArrowUp, Code::ArrowUp, command),
         Some(Binding::Move(Motion::DocumentStart))
     ));
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowDown),
-            Physical::Code(Code::ArrowDown),
-            Modifiers::COMMAND,
-        )),
+        editor_arrow_binding(Named::ArrowDown, Code::ArrowDown, command),
         Some(Binding::Move(Motion::DocumentEnd))
     ));
 }
 
 #[test]
 fn editor_key_binding_maps_shift_command_arrows_to_selection_motion() {
-    use iced::keyboard::key::{Code, Named, Physical};
-    use iced::keyboard::{Key, Modifiers};
     use iced::widget::text_editor::{Binding, Motion};
 
+    let shift_command = Modifiers::COMMAND | Modifiers::SHIFT;
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowLeft),
-            Physical::Code(Code::ArrowLeft),
-            Modifiers::COMMAND | Modifiers::SHIFT,
-        )),
+        editor_arrow_binding(Named::ArrowLeft, Code::ArrowLeft, shift_command),
         Some(Binding::Select(Motion::Home))
     ));
     assert!(matches!(
-        editor_key_binding(editor_key_press(
-            Key::Named(Named::ArrowDown),
-            Physical::Code(Code::ArrowDown),
-            Modifiers::COMMAND | Modifiers::SHIFT,
-        )),
+        editor_arrow_binding(Named::ArrowDown, Code::ArrowDown, shift_command),
         Some(Binding::Select(Motion::DocumentEnd))
     ));
 }
 
 #[test]
 fn editor_key_binding_leaves_undo_chords_to_the_app() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
     use iced::widget::text_editor::Binding;
 
     // macOS reports the letter as the key's text even with ⌘ held, so a
@@ -2454,9 +2143,19 @@ fn heading(id: u64, level: u8, label: &str) -> (BlockId, Block) {
         Block::Heading {
             level,
             id: label.to_lowercase(),
-            inlines: vec![crate::ast::Inline::Text(label.to_string())],
+            inlines: vec![Inline::Text(label.to_string())],
         },
     )
+}
+
+/// The deepest level among laid-out Document Mindmap `nodes`.
+fn deepest_level(nodes: &[crate::mindmap::MNode]) -> Option<u8> {
+    nodes.iter().map(|node| node.level).max()
+}
+
+/// Block ids of the laid-out Document Mindmap `nodes` below the root, in order.
+fn ids_below_root(nodes: &[crate::mindmap::MNode]) -> Vec<BlockId> {
+    nodes.iter().skip(1).filter_map(|node| node.id).collect()
 }
 
 #[test]
@@ -2471,7 +2170,7 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
     ];
 
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(3));
+    assert_eq!(deepest_level(&nodes), Some(3));
 
     app.mindmap_selected = Some(BlockId(3));
     app.mindmap_panel_shown = Some(BlockId(3));
@@ -2479,15 +2178,8 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
     let initial_generation = app.mindmap_layout_generation.get();
     let _ = app.update(Message::FoldToLevel(1));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(1));
-    assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
-        vec![BlockId(1), BlockId(4)]
-    );
+    assert_eq!(deepest_level(&nodes), Some(1));
+    assert_eq!(ids_below_root(&nodes), vec![BlockId(1), BlockId(4)]);
     assert!(app.folded.is_empty());
     assert_eq!(
         app.mindmap_collapsed,
@@ -2503,14 +2195,14 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
 
     let _ = app.update(Message::FoldToLevel(2));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(2));
+    assert_eq!(deepest_level(&nodes), Some(2));
     assert!(nodes.iter().any(|node| node.id == Some(BlockId(2))));
     assert!(nodes.iter().all(|node| node.id != Some(BlockId(3))));
 
     let _ = app.update(Message::FoldToLevel(0));
     let (nodes, _, _) = app.mindmap_layout();
     assert!(app.mindmap_collapsed.is_empty());
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(3));
+    assert_eq!(deepest_level(&nodes), Some(3));
     assert!(nodes.iter().any(|node| node.id == Some(BlockId(3))));
 
     app.mindmap_collapsed.insert(BlockId(1));
@@ -2533,34 +2225,19 @@ fn document_mindmap_fold_levels_use_structural_depth_when_headings_skip_ranks() 
 
     let _ = app.update(Message::FoldToLevel(1));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
-        vec![BlockId(1), BlockId(4)]
-    );
+    assert_eq!(ids_below_root(&nodes), vec![BlockId(1), BlockId(4)]);
 
     let _ = app.update(Message::FoldToLevel(2));
     let (nodes, _, _) = app.mindmap_layout();
     assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
+        ids_below_root(&nodes),
         vec![BlockId(1), BlockId(2), BlockId(4)]
     );
 
     let _ = app.update(Message::FoldToLevel(0));
     let (nodes, _, _) = app.mindmap_layout();
     assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
+        ids_below_root(&nodes),
         vec![BlockId(1), BlockId(2), BlockId(3), BlockId(4)]
     );
 }
@@ -2599,11 +2276,7 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
         app.invalidate_mindmap_layout();
 
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} full graph"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} full graph");
 
         let _ = app.update(Message::FoldToLevel(1));
         assert!(
@@ -2611,20 +2284,12 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
             "{extension} depth update should cache its single-pass layout"
         );
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(1),
-            "{extension} depth 1"
-        );
+        assert_eq!(deepest_level(&nodes), Some(1), "{extension} depth 1");
 
         let _ = app.update(Message::FoldToLevel(0));
         let (nodes, _, _) = app.mindmap_layout();
         assert!(app.mindmap_collapsed.is_empty());
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} reset"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} reset");
 
         app.mindmap_selected = Some(BlockId(0));
         let _ = app.update(Message::MindmapToggleSelected);
@@ -2635,18 +2300,12 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
 
         let _ = app.update(Message::MindmapToggleSelected);
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} expanded root"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} expanded root");
     }
 }
 
 #[test]
 fn fold_level_shortcut_accepts_document_depths_zero_through_six() {
-    use iced::keyboard::Key;
-
     for depth in 0..=6 {
         assert!(matches!(
             fold_level_shortcut(&Key::Character(depth.to_string().into())),
@@ -2660,8 +2319,6 @@ fn fold_level_shortcut_accepts_document_depths_zero_through_six() {
 fn command_palette_switches_the_toolbar_mode() {
     use crate::prefs::ToolbarMode;
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let saved = |path: &Path| crate::prefs::load_from(path);
     let toolbar_command = |app: &App| {
         app.command_items()
             .into_iter()
@@ -2673,7 +2330,7 @@ fn command_palette_switches_the_toolbar_mode() {
     assert_eq!(label, "Toolbar: Show on Hover Only");
     let _ = app.update(msg);
     assert_eq!(app.prefs.toolbar, ToolbarMode::OnHover);
-    assert_eq!(saved(&isolated).toolbar, ToolbarMode::OnHover);
+    assert_eq!(saved_prefs(&app).toolbar, ToolbarMode::OnHover);
     let (label, msg) = toolbar_command(&app);
     assert_eq!(label, "Toolbar: Always Show");
     let _ = app.update(msg);
@@ -2722,9 +2379,6 @@ fn command_palette_exposes_node_depths_only_in_document_mindmap() {
 
 #[test]
 fn editor_key_binding_still_blocks_non_editor_command_chords() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
-
     assert!(editor_key_binding(editor_key_press(
         Key::Character("b".into()),
         Physical::Code(Code::KeyB),
@@ -2735,8 +2389,6 @@ fn editor_key_binding_still_blocks_non_editor_command_chords() {
 
 #[test]
 fn mindmap_preserves_reader_font_chords_and_guards_obscured_surfaces() {
-    use iced::keyboard::{Key, Modifiers};
-
     assert!(reader_font_shortcuts_enabled(
         false, true, false, false, false
     ));
@@ -2803,9 +2455,6 @@ fn quick_slot_shortcut_hints_include_close_active_slot() {
 
 #[test]
 fn shortcuts_key_accepts_logical_and_physical_slash() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
-
     assert!(is_shortcuts_key(
         &Key::Character("/".into()),
         Physical::Code(Code::Slash),
@@ -2825,9 +2474,6 @@ fn shortcuts_key_accepts_logical_and_physical_slash() {
 
 #[test]
 fn refresh_key_accepts_logical_and_physical_key_r() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
-
     assert!(is_refresh_key(
         &Key::Character("r".into()),
         Physical::Code(Code::KeyR),
@@ -2857,9 +2503,7 @@ fn zen_editor_bottom_inset_clears_floating_shortcut_layers() {
 
 #[test]
 fn zen_entry_hides_sidebar_search_and_preserves_footer() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "# Title\n\nBody".into();
+    let mut app = app_with_source("note.md", "# Title\n\nBody");
     app.sidebar_open = true;
     app.show_footer = true;
     app.search_open = true;
@@ -2878,9 +2522,7 @@ fn zen_entry_hides_sidebar_search_and_preserves_footer() {
 
 #[test]
 fn zen_exit_restores_saved_chrome_state() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "before".into();
+    let mut app = app_with_source("note.md", "before");
     app.sidebar_open = true;
     app.show_footer = false;
     app.search_open = true;
@@ -2898,9 +2540,7 @@ fn zen_exit_restores_saved_chrome_state() {
 
 #[test]
 fn footer_visibility_persists_across_zen_view_cycles() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "before".into();
+    let mut app = app_with_source("note.md", "before");
     app.show_footer = true;
 
     let _ = app.enter_zen_edit_mode();
@@ -2918,18 +2558,16 @@ fn footer_visibility_persists_across_zen_view_cycles() {
 
 #[test]
 fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("old.md"));
-    app.source = "old file".into();
+    let mut app = app_with_source("old.md", "old file");
     app.sidebar_open = true;
     app.show_footer = false;
     app.search_open = true;
 
     let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text("old file"));
+    set_editor_text(&mut app, "old file");
     app.dirty = false;
 
-    let new_path = std::path::PathBuf::from("new.md");
+    let new_path = PathBuf::from("new.md");
     let _ = app.update(Message::FileLoaded(Ok((
         new_path.clone(),
         "new file".into(),
@@ -2949,7 +2587,7 @@ fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
 #[test]
 fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     let mut app = App::default();
-    let old_path = std::path::PathBuf::from("old.md");
+    let old_path = PathBuf::from("old.md");
     app.file = Some(old_path.clone());
     app.source = "old file".into();
     app.sidebar_open = true;
@@ -2957,9 +2595,7 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     app.search_open = true;
 
     let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "old edited text",
-    ));
+    set_editor_text(&mut app, "old edited text");
     app.dirty = true;
     app.pending_nav = Some(PendingNav {
         line: Some(12),
@@ -2967,41 +2603,31 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     });
 
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("new.md"),
+        PathBuf::from("new.md"),
         "new file".into(),
     ))));
 
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert_eq!(app.file.as_deref(), Some(old_path.as_path()));
     assert_eq!(app.source, "old file");
-    assert_eq!(
-        app.editor.as_ref().map(|ed| ed.text()),
-        Some("old edited text".to_string())
-    );
+    assert_eq!(editor_text(&app).as_deref(), Some("old edited text"));
     assert!(app.dirty);
     assert!(app.pending_nav.is_none());
     assert!(!app.sidebar_open);
     assert!(!app.show_footer);
     assert!(!app.search_open);
     assert!(app.zen_restore.is_some());
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved edits")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
 }
 
 #[test]
 fn zen_exit_and_reentry_preserve_unsaved_document_state() {
     let mut app = App::default();
-    let old_path = std::path::PathBuf::from("old.md");
-    app.file = Some(old_path.clone());
-    app.source = "saved text".into();
-    app.saved_source = app.source.clone();
+    let old_path = PathBuf::from("old.md");
+    open_document(&mut app, old_path.clone(), "saved text");
 
     let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "unsaved text",
-    ));
+    set_editor_text(&mut app, "unsaved text");
     app.dirty = true;
     let _ = app.exit_zen_edit_mode();
 
@@ -3011,7 +2637,7 @@ fn zen_exit_and_reentry_preserve_unsaved_document_state() {
     let _ = app.enter_zen_edit_mode();
     assert!(app.dirty);
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("new.md"),
+        PathBuf::from("new.md"),
         "new file".into(),
     ))));
 
@@ -3022,9 +2648,7 @@ fn zen_exit_and_reentry_preserve_unsaved_document_state() {
 
 #[test]
 fn failed_save_keeps_file_switch_guard_armed() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "unsaved text".into();
+    let mut app = app_with_source("note.md", "unsaved text");
     app.saved_source = "saved text".into();
     app.dirty = false; // Mimic the old optimistic-save state.
 
@@ -3043,10 +2667,7 @@ fn failed_save_keeps_file_switch_guard_armed() {
 #[test]
 fn completed_save_updates_the_persisted_baseline() {
     let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "saved text".into();
-    app.saved_source = "old text".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, "note.md", "saved text", "old text");
 
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
@@ -3060,11 +2681,11 @@ fn completed_save_updates_the_persisted_baseline() {
 #[test]
 fn file_finder_open_while_dirty_blocks_load_and_returns_to_editor() {
     let mut app = App::default();
-    let old_path = std::path::PathBuf::from("old.md");
-    let new_path = std::path::PathBuf::from("new.md");
+    let old_path = PathBuf::from("old.md");
+    let new_path = PathBuf::from("new.md");
     app.file = Some(old_path.clone());
     app.source = "old file".into();
-    app.workspace = Some(std::path::PathBuf::from("."));
+    app.workspace = Some(PathBuf::from("."));
     app.workspace_files = vec![new_path];
     app.sidebar_open = true;
     app.show_footer = false;
@@ -3073,36 +2694,26 @@ fn file_finder_open_while_dirty_blocks_load_and_returns_to_editor() {
     let _ = app.enter_zen_edit_mode();
     app.overlay = Overlay::FileFinder;
     app.overlay_selected = 0;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "old edited text",
-    ));
+    set_editor_text(&mut app, "old edited text");
     app.dirty = true;
 
     let _ = app.update(Message::OverlayConfirm);
 
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert_eq!(app.file.as_deref(), Some(old_path.as_path()));
-    assert_eq!(
-        app.editor.as_ref().map(|ed| ed.text()),
-        Some("old edited text".to_string())
-    );
+    assert_eq!(editor_text(&app).as_deref(), Some("old edited text"));
     assert!(app.dirty);
     assert_eq!(app.overlay, Overlay::None);
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved edits")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
 }
 
 #[test]
 fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("old.md"));
-    app.source = "old file".into();
+    let mut app = app_with_source("old.md", "old file");
     app.dirty = true;
     app.vault_open = true;
     app.vault_results.push(crate::vault_search::VaultHit {
-        path: std::path::PathBuf::from("new.md"),
+        path: PathBuf::from("new.md"),
         line: 7,
         col_start: 0,
         col_end: 4,
@@ -3113,18 +2724,14 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
 
     assert!(app.vault_open);
     assert!(app.pending_nav.is_none());
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved edits")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
 }
 
 #[test]
 fn dirty_local_link_does_not_queue_navigation() {
     let dir = std::env::temp_dir().join(format!("rmdv-dirty-link-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("target.md"), "# Target\n").unwrap();
+    write_file(&dir.join("target.md"), "# Target\n");
 
     let mut app = App::default();
     let current = dir.join("current.md");
@@ -3137,18 +2744,13 @@ fn dirty_local_link_does_not_queue_navigation() {
     assert_eq!(app.file.as_deref(), Some(current.as_path()));
     assert!(app.dirty);
     assert!(app.pending_nav.is_none());
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved edits")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn scroll_to_line_while_in_zen_syncs_editor_and_restores_chrome() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "# One\n\nBody\n\n# Two\n".into();
+    let mut app = app_with_source("note.md", "# One\n\nBody\n\n# Two\n");
     app.load_ast_from_source();
     app.sidebar_open = true;
     app.show_footer = false;
@@ -3156,9 +2758,7 @@ fn scroll_to_line_while_in_zen_syncs_editor_and_restores_chrome() {
 
     let target_line = line_for_fragment(&app.source, "two", false).unwrap();
     let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "# One\n\nEdited body\n\n# Two\n",
-    ));
+    set_editor_text(&mut app, "# One\n\nEdited body\n\n# Two\n");
 
     let _ = app.update(Message::ScrollToLine(target_line));
 
@@ -3224,20 +2824,20 @@ fn image_cache_reinsert_does_not_duplicate_order() {
 fn image_cache_svg_cost_counts_payload_twice_plus_raster() {
     let state = ImageState::LoadedSvg {
         svg: iced::widget::svg::Handle::from_memory(vec![0u8; 100]),
-        bytes: std::sync::Arc::new(vec![0u8; 100]),
+        bytes: Arc::new(vec![0u8; 100]),
         raster: Some(iced::widget::image::Handle::from_rgba(5, 5, vec![0u8; 100])),
     };
     assert_eq!(image_state_cost(&state), 300);
 }
 
-fn full_workspace_state(root: &std::path::Path) -> FullMindmapState {
-    fn materialize(path: &std::path::Path, state: &mut FullMindmapState) {
+fn full_workspace_state(root: &Path) -> FullMindmapState {
+    fn materialize(path: &Path, state: &mut FullMindmapState) {
         if let Ok(snapshot) = tree::load_expanded_folder(path, true) {
             state.materialized_folders.insert(
                 path.to_path_buf(),
-                workspace_mindmap::MaterializedFolder::Loaded {
-                    folders: std::sync::Arc::new(snapshot.folders),
-                    files: std::sync::Arc::new(snapshot.files),
+                MaterializedFolder::Loaded {
+                    folders: Arc::new(snapshot.folders),
+                    files: Arc::new(snapshot.files),
                     recursive_supported_file_count: snapshot.recursive_supported_file_count,
                     truncated: snapshot.truncated,
                     shown: crate::tree::DIRECT_PAGE,
@@ -3260,7 +2860,7 @@ fn full_workspace_state(root: &std::path::Path) -> FullMindmapState {
     state
 }
 
-fn full_mindmap_test_dir(label: &str) -> std::path::PathBuf {
+fn full_mindmap_test_dir(label: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -3273,43 +2873,70 @@ fn full_mindmap_test_dir(label: &str) -> std::path::PathBuf {
     ))
 }
 
-fn verification_test_app(
-    candidate_count: usize,
-) -> (App, std::path::PathBuf, Vec<std::path::PathBuf>) {
-    let root = std::path::PathBuf::from("/verification-root");
+/// A folder node named after the last component of `path`.
+fn folder_node(path: &Path, children: Vec<Node>, count: RecursiveFileCount) -> Node {
+    Node {
+        path: path.to_path_buf(),
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        is_dir: true,
+        children,
+        recursive_supported_file_count: Some(count),
+    }
+}
+
+/// An app whose workspace is the in-memory tree `root_node`, with Full
+/// Mindmap open on the `expanded` folders and `selected` selected.
+fn in_memory_full_mindmap_app(
+    root_node: Node,
+    expanded: impl IntoIterator<Item = PathBuf>,
+    selected: WorkspaceNodeId,
+) -> App {
+    let mut app = App::default();
+    app.workspace = Some(root_node.path.clone());
+    app.workspace_tree = Some(root_node);
+    app.workspace_snapshot_show_hidden = false;
+    let mut full = App::new_full_mindmap_state();
+    full.expanded.extend(expanded);
+    full.selected = Some(selected);
+    app.full_mindmap = Some(full);
+    app
+}
+
+/// A complete folder listing with no direct children and exactly `files`
+/// supported files below it.
+fn exact_listing(files: usize) -> tree::ExpandedFolderSnapshot {
+    tree::ExpandedFolderSnapshot {
+        folders: Vec::new(),
+        files: Vec::new(),
+        recursive_supported_file_count: RecursiveFileCount::Exact(files),
+        truncated: false,
+        listing_truncated: false,
+    }
+}
+
+/// Answers `request` for its own folder with `exact_listing(files)`.
+fn verification_counted(app: &mut App, request: PendingFullMindmapVerification, files: usize) {
+    let folder = request.folder.clone();
+    verification_loaded(app, request, Ok((folder, exact_listing(files))));
+}
+
+fn verification_test_app(candidate_count: usize) -> (App, PathBuf, Vec<PathBuf>) {
+    let root = PathBuf::from("/verification-root");
     let candidates = (0..candidate_count)
         .map(|index| root.join(format!("candidate-{index}")))
         .collect::<Vec<_>>();
     let children = candidates
         .iter()
-        .map(|path| Node {
-            path: path.clone(),
-            name: path.file_name().unwrap().to_string_lossy().into_owned(),
-            is_dir: true,
-            children: Vec::new(),
-            recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-        })
+        .map(|path| folder_node(path, Vec::new(), RecursiveFileCount::LowerBound(0)))
         .collect();
-    let root_node = Node {
-        path: root.clone(),
-        name: "verification-root".into(),
-        is_dir: true,
-        children,
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-    };
-    let mut app = App::default();
-    app.workspace = Some(root.clone());
-    app.workspace_tree = Some(root_node);
-    app.workspace_snapshot_show_hidden = false;
-    let mut full = App::new_full_mindmap_state();
-    full.expanded.insert(root.clone());
-    full.selected = Some(WorkspaceNodeId::Root(root.clone()));
-    app.full_mindmap = Some(full);
+    let root_node = folder_node(&root, children, RecursiveFileCount::LowerBound(0));
+    let selected = WorkspaceNodeId::Root(root.clone());
+    let app = in_memory_full_mindmap_app(root_node, [root.clone()], selected);
     (app, root, candidates)
 }
 
-fn verification_request_for(app: &App, folder: &std::path::Path) -> PendingFullMindmapVerification {
-    let full = app.full_mindmap.as_ref().unwrap();
+fn verification_request_for(app: &App, folder: &Path) -> PendingFullMindmapVerification {
+    let full = app.full();
     let wave = full.verification_wave.as_ref().unwrap();
     PendingFullMindmapVerification {
         id: *wave.request_ids.get(folder).unwrap(),
@@ -3329,68 +2956,44 @@ fn verification_request_for(app: &App, folder: &std::path::Path) -> PendingFullM
 #[test]
 fn full_mindmap_verification_wave_hides_unknowns_and_reveals_positive_counts() {
     let (mut app, root, candidates) = verification_test_app(1);
+    let candidate = WorkspaceNodeId::Folder(candidates[0].clone());
     let _ = app.begin_full_mindmap_verification_wave();
     assert_eq!(
         app.full_mindmap_progress,
         Some(FullMindmapProgress {
-            wave_id: app
-                .full_mindmap
-                .as_ref()
-                .unwrap()
-                .verification_wave
-                .as_ref()
-                .unwrap()
-                .id,
+            wave_id: app.full().verification_wave.as_ref().unwrap().id,
             checked: 0,
             total: 1,
         })
     );
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(candidates[0].clone()))
-        .is_none());
+    assert!(!graph_has(&app, &candidate));
 
     let request = verification_request_for(&app, &candidates[0]);
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request,
-        result: Ok((
-            candidates[0].clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: vec![candidates[0].join("readme.md"); 3],
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(3),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
+    let listing = tree::ExpandedFolderSnapshot {
+        files: vec![candidates[0].join("readme.md"); 3],
+        ..exact_listing(3)
+    };
+    verification_loaded(&mut app, request, Ok((candidates[0].clone(), listing)));
     let graph = app.full_mindmap_graph().unwrap();
     assert_eq!(
         graph
             .nodes
             .iter()
-            .find(|node| node.id.as_ref() == Some(&WorkspaceNodeId::Folder(candidates[0].clone())))
+            .find(|node| node.id.as_ref() == Some(&candidate))
             .map(|node| node.full_label.as_str()),
         Some("candidate-0 · 3 files")
     );
     assert!(matches!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .materialized_folders
-            .get(&candidates[0]),
-        Some(workspace_mindmap::MaterializedFolder::Verified {
-            recursive_supported_file_count: tree::RecursiveFileCount::Exact(3),
+        app.full().materialized_folders.get(&candidates[0]),
+        Some(MaterializedFolder::Verified {
+            recursive_supported_file_count: RecursiveFileCount::Exact(3),
             ..
         })
     ));
     // Verification reveals only the recursive count. Expanding the
     // folder removes that count-only fact and owns the real branch load.
-    let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
-        candidates[0].clone(),
-    )));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let _ = app.update(Message::FullMindmapToggleNode(candidate));
+    let full = app.full();
     assert!(full.pending_folder_loads.contains_key(&candidates[0]));
     assert!(!full.materialized_folders.contains_key(&candidates[0]));
     assert_eq!(app.full_mindmap_progress, None);
@@ -3404,26 +3007,14 @@ fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let request = verification_request_for(&app, &candidates[0]);
 
     let _ = app.update(Message::FullMindmapDeselect);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert!(!full.panel_open);
     assert!(full.verification_wave.is_some());
 
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request,
-        result: Ok((
-            candidates[0].clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(0),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
-    let full = app.full_mindmap.as_ref().unwrap();
+    verification_counted(&mut app, request, 0);
+    let full = app.full();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert!(!full.panel_open);
@@ -3434,13 +3025,7 @@ fn full_mindmap_verification_wave_is_fixed_and_bounded() {
     let (mut app, _root, candidates) =
         verification_test_app(FULL_MINDMAP_VERIFICATION_CONCURRENCY + 1);
     let _ = app.begin_full_mindmap_verification_wave();
-    let wave = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .verification_wave
-        .as_ref()
-        .unwrap();
+    let wave = app.full().verification_wave.as_ref().unwrap();
     assert_eq!(
         wave.candidates.len(),
         FULL_MINDMAP_VERIFICATION_CONCURRENCY + 1
@@ -3450,17 +3035,8 @@ fn full_mindmap_verification_wave_is_fixed_and_bounded() {
     assert_eq!(app.full_mindmap_progress.unwrap().total, candidates.len());
 
     let request = verification_request_for(&app, &candidates[0]);
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request,
-        result: Err("permission denied".into()),
-    });
-    let wave = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .verification_wave
-        .as_ref()
-        .unwrap();
+    verification_loaded(&mut app, request, Err("permission denied".into()));
+    let wave = app.full().verification_wave.as_ref().unwrap();
     assert_eq!(wave.checked, 1);
     assert_eq!(wave.next_index, candidates.len());
     assert_eq!(app.full_mindmap_progress.unwrap().checked, 1);
@@ -3481,13 +3057,7 @@ fn full_mindmap_verification_overflow_leaves_exact_unqueued_excess_visible() {
     let total = FULL_MINDMAP_VERIFICATION_MAX_CANDIDATES + excess;
     let (mut app, _root, candidates) = verification_test_app(total);
     let _ = app.begin_full_mindmap_verification_wave();
-    let wave = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .verification_wave
-        .as_ref()
-        .unwrap();
+    let wave = app.full().verification_wave.as_ref().unwrap();
     assert_eq!(
         wave.candidates.len(),
         FULL_MINDMAP_VERIFICATION_MAX_CANDIDATES
@@ -3524,129 +3094,61 @@ fn followup_verification_test_app() -> (
     let branch = root.join("branch");
     let child = branch.join("new-child");
     let other = root.join("other");
-    let root_node = Node {
-        path: root.clone(),
-        name: "followup-root".into(),
-        is_dir: true,
-        children: vec![
-            Node {
-                path: branch.clone(),
-                name: "branch".into(),
-                is_dir: true,
-                children: Vec::new(),
-                recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(1)),
-            },
-            Node {
-                path: other.clone(),
-                name: "other".into(),
-                is_dir: true,
-                children: Vec::new(),
-                recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-            },
+    let root_node = folder_node(
+        &root,
+        vec![
+            folder_node(&branch, Vec::new(), RecursiveFileCount::LowerBound(1)),
+            folder_node(&other, Vec::new(), RecursiveFileCount::LowerBound(0)),
         ],
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(1)),
-    };
-    let mut app = App::default();
-    app.workspace = Some(root.clone());
-    app.workspace_tree = Some(root_node);
-    app.workspace_snapshot_show_hidden = false;
-    let mut full = App::new_full_mindmap_state();
-    full.expanded.extend([root.clone(), branch.clone()]);
-    full.selected = Some(WorkspaceNodeId::Folder(branch.clone()));
+        RecursiveFileCount::LowerBound(1),
+    );
+    let mut app = in_memory_full_mindmap_app(
+        root_node,
+        [root.clone(), branch.clone()],
+        WorkspaceNodeId::Folder(branch.clone()),
+    );
     let pending = PendingFullMindmapFolderLoad {
         id: 900,
         workspace_root: root.clone(),
         folder: branch.clone(),
         show_hidden: false,
     };
-    full.pending_folder_loads
+    app.full_mut()
+        .pending_folder_loads
         .insert(branch.clone(), pending.clone());
-    app.full_mindmap = Some(full);
     (app, root, branch, child, other, pending)
 }
 
 #[test]
 fn full_mindmap_materialized_child_stays_hidden_until_followup_exact_zero() {
     let (mut app, root, branch, child, other, pending) = followup_verification_test_app();
+    let child_id = WorkspaceNodeId::Folder(child.clone());
     let _ = app.begin_full_mindmap_verification_wave();
-    let old_wave_id = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .verification_wave
-        .as_ref()
-        .unwrap()
-        .id;
+    let old_wave_id = app.full().verification_wave.as_ref().unwrap().id;
     let branch_snapshot = tree::ExpandedFolderSnapshot {
-        folders: vec![Node {
-            path: child.clone(),
-            name: "new-child".into(),
-            is_dir: true,
-            children: Vec::new(),
-            recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-        }],
+        folders: vec![folder_node(
+            &child,
+            Vec::new(),
+            RecursiveFileCount::LowerBound(0),
+        )],
         files: Vec::new(),
-        recursive_supported_file_count: tree::RecursiveFileCount::LowerBound(1),
+        recursive_supported_file_count: RecursiveFileCount::LowerBound(1),
         truncated: false,
         listing_truncated: false,
     };
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: pending,
-        result: Ok((branch.clone(), branch_snapshot)),
-    });
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(child.clone()))
-        .is_none());
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .verification_followup_pending
-    );
+    folder_loaded(&mut app, pending, Ok((branch.clone(), branch_snapshot)));
+    assert!(!graph_has(&app, &child_id));
+    assert!(app.full().verification_followup_pending);
 
     let old_request = verification_request_for(&app, &other);
     assert_eq!(old_request.wave_id, old_wave_id);
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request: old_request,
-        result: Ok((
-            other.clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(2),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
+    verification_counted(&mut app, old_request, 2);
     let followup_request = verification_request_for(&app, &child);
     assert_ne!(followup_request.wave_id, old_wave_id);
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(child.clone()))
-        .is_none());
+    assert!(!graph_has(&app, &child_id));
 
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request: followup_request,
-        result: Ok((
-            child.clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(0),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(child))
-        .is_none());
+    verification_counted(&mut app, followup_request, 0);
+    assert!(!graph_has(&app, &child_id));
     assert_eq!(app.workspace.as_deref(), Some(root.as_path()));
 }
 
@@ -3657,60 +3159,30 @@ fn full_mindmap_collapse_restarts_wave_for_other_expanded_parents() {
     let right = root.join("right");
     let left_child = left.join("left-child");
     let right_child = right.join("right-child");
-    let child = |path: PathBuf| Node {
-        name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        path,
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-    };
-    let root_node = Node {
-        path: root.clone(),
-        name: "collapse-restart-root".into(),
-        is_dir: true,
-        children: vec![
-            Node {
-                path: left.clone(),
-                name: "left".into(),
-                is_dir: true,
-                children: vec![child(left_child.clone())],
-                recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(1)),
-            },
-            Node {
-                path: right.clone(),
-                name: "right".into(),
-                is_dir: true,
-                children: vec![child(right_child.clone())],
-                recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(1)),
-            },
+    let child = |path: &Path| folder_node(path, Vec::new(), RecursiveFileCount::LowerBound(0));
+    let one_file = RecursiveFileCount::LowerBound(1);
+    let root_node = folder_node(
+        &root,
+        vec![
+            folder_node(&left, vec![child(&left_child)], one_file),
+            folder_node(&right, vec![child(&right_child)], one_file),
         ],
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(2)),
-    };
-    let mut app = App::default();
-    app.workspace = Some(root.clone());
-    app.workspace_tree = Some(root_node);
-    app.workspace_snapshot_show_hidden = false;
-    let mut full = App::new_full_mindmap_state();
-    full.expanded
-        .extend([root.clone(), left.clone(), right.clone()]);
-    full.selected = Some(WorkspaceNodeId::Folder(left.clone()));
-    app.full_mindmap = Some(full);
+        RecursiveFileCount::LowerBound(2),
+    );
+    let mut app = in_memory_full_mindmap_app(
+        root_node,
+        [root, left.clone(), right],
+        WorkspaceNodeId::Folder(left.clone()),
+    );
+    let right_child = WorkspaceNodeId::Folder(right_child);
     let _ = app.begin_full_mindmap_verification_wave();
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(right_child.clone()))
-        .is_none());
+    assert!(!graph_has(&app, &right_child));
 
     let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
         left.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().expanded.contains(&left));
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(right_child))
-        .is_none());
+    assert!(!app.full().expanded.contains(&left));
+    assert!(!graph_has(&app, &right_child));
 }
 
 #[test]
@@ -3722,66 +3194,23 @@ fn full_mindmap_stale_prior_wave_completion_cannot_reveal_after_restart() {
     let _ = app.begin_full_mindmap_verification_wave();
     let current = verification_request_for(&app, &candidates[0]);
     assert_ne!(current.wave_id, old_wave_id);
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request: stale,
-        result: Ok((
-            candidates[0].clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(9),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .verification_wave
-            .as_ref()
-            .unwrap()
-            .checked,
-        0
-    );
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(candidates[0].clone()))
-        .is_none());
+    verification_counted(&mut app, stale, 9);
+    assert_eq!(app.full().verification_wave.as_ref().unwrap().checked, 0);
+    let candidate = WorkspaceNodeId::Folder(candidates[0].clone());
+    assert!(!graph_has(&app, &candidate));
 }
 
 #[test]
 fn full_mindmap_verification_stale_result_cannot_reveal_after_cancel() {
     let (mut app, _root, candidates) = verification_test_app(1);
+    let candidate = WorkspaceNodeId::Folder(candidates[0].clone());
     let _ = app.begin_full_mindmap_verification_wave();
     let request = verification_request_for(&app, &candidates[0]);
     app.cancel_full_mindmap_verification();
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(candidates[0].clone()))
-        .is_some());
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request,
-        result: Ok((
-            candidates[0].clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(4),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
+    assert!(graph_has(&app, &candidate));
+    verification_counted(&mut app, request, 4);
     assert!(app.full_mindmap_progress.is_none());
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(candidates[0].clone()))
-        .is_some());
+    assert!(graph_has(&app, &candidate));
 }
 
 #[test]
@@ -3790,38 +3219,20 @@ fn full_mindmap_verification_rejects_same_wave_wrong_request_id() {
     let _ = app.begin_full_mindmap_verification_wave();
     let mut request = verification_request_for(&app, &candidates[0]);
     request.id = request.id.wrapping_add(1);
-    let _ = app.update(Message::FullMindmapVerificationLoaded {
-        request,
-        result: Ok((
-            candidates[0].clone(),
-            tree::ExpandedFolderSnapshot {
-                folders: Vec::new(),
-                files: Vec::new(),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(1),
-                truncated: false,
-                listing_truncated: false,
-            },
-        )),
-    });
+    verification_counted(&mut app, request, 1);
     assert_eq!(app.full_mindmap_progress.unwrap().checked, 0);
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(candidates[0].clone()))
-        .is_none());
+    let candidate = WorkspaceNodeId::Folder(candidates[0].clone());
+    assert!(!graph_has(&app, &candidate));
 }
 
 fn complete_full_mindmap_workspace_load(app: &mut App) -> PendingFullMindmapWorkspaceLoad {
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("expected a pending Full Mindmap workspace load");
     let snapshot = tree::build_workspace(&request.path, app.show_hidden).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: request.clone(),
-        result: Ok((request.path.clone(), snapshot)),
-    });
+    workspace_loaded(app, request.clone(), Ok((request.path.clone(), snapshot)));
     complete_full_mindmap_folder_loads(app);
     request
 }
@@ -3844,24 +3255,21 @@ fn complete_full_mindmap_folder_loads(app: &mut App) {
         for request in requests {
             let snapshot =
                 tree::load_expanded_folder(&request.folder, request.show_hidden).unwrap();
-            let _ = app.update(Message::FullMindmapFolderLoaded {
-                request: request.clone(),
-                result: Ok((request.folder.clone(), snapshot)),
-            });
+            folder_loaded(app, request.clone(), Ok((request.folder.clone(), snapshot)));
         }
     }
 }
 
 fn settle_full_mindmap_preview(app: &mut App) -> PendingFullMindmapPreview {
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview_settle.clone())
+        .full()
+        .pending_preview_settle
+        .clone()
         .expect("expected a pending Full Mindmap preview settle");
     let _ = app.update(Message::FullMindmapPreviewSettle { request });
-    app.full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
+    app.full()
+        .pending_preview
+        .clone()
         .expect("settled preview should own a read request")
 }
 
@@ -3872,14 +3280,8 @@ fn accept_full_mindmap_preview(
     source: String,
 ) {
     let parsed = parse_full_mindmap_preview_blocking(path.clone(), source.clone());
-    let _ = app.update(Message::FullMindmapPreviewLoaded {
-        request: request.clone(),
-        result: Ok((path.clone(), source)),
-    });
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: request.clone(),
-        result: Ok(parsed),
-    });
+    preview_loaded(app, request.clone(), Ok((path.clone(), source)));
+    preview_parsed(app, request.clone(), Ok(parsed));
 }
 
 #[test]
@@ -3887,7 +3289,7 @@ fn full_mindmap_without_workspace_adopts_home_in_background() {
     let mut app = App::default();
     let _ = app.enter_full_mindmap();
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(
         full.pending_workspace_load.as_ref().map(|load| &load.path),
         Picker::home().as_ref()
@@ -3898,10 +3300,7 @@ fn full_mindmap_without_workspace_adopts_home_in_background() {
 
 #[test]
 fn full_mindmap_without_project_adopts_current_file_parent_and_preview() {
-    let dir = full_mindmap_test_dir("current-parent");
-    let file = dir.join("readme.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Project\n").unwrap();
+    let (dir, file) = test_dir_with_file("current-parent", "readme.md", "# Project\n");
 
     let mut app = App::default();
     app.file = Some(file.clone());
@@ -3909,69 +3308,52 @@ fn full_mindmap_without_project_adopts_current_file_parent_and_preview() {
     let _ = app.enter_full_mindmap();
 
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_workspace_load
             .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
             .map(|load| load.path.as_path()),
         Some(dir.as_path())
     );
     complete_full_mindmap_workspace_load(&mut app);
-    let preview_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("current-file preview should own a parse request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: preview_request,
-        result: Ok(parsed),
-    });
+    parse_pending_preview(
+        &mut app,
+        &file,
+        "current-file preview should own a parse request",
+    );
 
     assert_eq!(app.workspace.as_deref(), Some(dir.as_path()));
     assert!(!app.sidebar_open);
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(file.clone()))
     );
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().focus_request,
+        app.full().focus_request,
         Some(WorkspaceNodeId::File(file.clone()))
     );
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { ref path, .. } if path == &file
-    ));
+    assert_eq!(previewed_document(&app), Some(file.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_standard_picker_file_waits_for_parent_index_before_opening() {
-    let dir = full_mindmap_test_dir("picker-file-index");
-    let file = dir.join("readme.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Project\n").unwrap();
+    let (dir, file) = test_dir_with_file("picker-file-index", "readme.md", "# Project\n");
 
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
 
     let _ = app.update(Message::PickerOpenFile(file.clone()));
-    let pending = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .as_ref()
-        .unwrap();
+    let pending = app.full().pending_workspace_load.as_ref().unwrap();
     assert_eq!(pending.path, dir);
     assert_eq!(pending.open_after.as_ref(), Some(&file));
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
 
     complete_full_mindmap_workspace_load(&mut app);
     assert_eq!(app.workspace.as_deref(), Some(dir.as_path()));
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_open
             .as_ref()
-            .and_then(|full| full.pending_open.as_ref())
             .map(|pending| pending.path.as_path()),
         Some(file.as_path())
     );
@@ -3986,18 +3368,7 @@ fn full_mindmap_picker_file_checkpoints_active_preview_before_index() {
     let mut full = App::new_full_mindmap_state();
     full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
+    set_slot(&mut app, 0, "old.md", full_mindmap_context(0.75));
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
@@ -4005,31 +3376,24 @@ fn full_mindmap_picker_file_checkpoints_active_preview_before_index() {
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
     assert_eq!(checkpointed.relative_path, "old.md");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(
         checkpointed.context.preview_position, 0.0,
         "a viewport-less preview checkpoints its normalized relative position"
     );
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.selected.clone()),
+        app.full().selected,
         Some(WorkspaceNodeId::File(old_file.clone()))
     );
     let pending = app
-        .full_mindmap
+        .full()
+        .pending_workspace_load
         .as_ref()
-        .and_then(|full| full.pending_workspace_load.as_ref())
         .expect("picker should wait for parent indexing");
     assert_eq!(pending.path, root);
     assert_eq!(pending.open_after.as_ref(), Some(&new_file));
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
@@ -4041,24 +3405,12 @@ fn full_mindmap_workspace_navigation_checkpoints_active_preview_before_index() {
         "{}-next",
         root.file_name().expect("workspace name").to_string_lossy()
     ));
-    std::fs::create_dir_all(&next_root).unwrap();
-    std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
+    write_file(&next_root.join("next.md"), "# Next\n");
 
     let mut full = App::new_full_mindmap_state();
     full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.5,
-                ..Default::default()
-            },
-        },
-    );
+    set_slot(&mut app, 0, "old.md", full_mindmap_context(0.5));
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
@@ -4066,28 +3418,18 @@ fn full_mindmap_workspace_navigation_checkpoints_active_preview_before_index() {
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
     assert_eq!(checkpointed.relative_path, "old.md");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(checkpointed.context.preview_position, 0.0);
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::File(old_file)));
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_workspace_load
             .as_ref()
-            .and_then(|full| full.selected.clone()),
-        Some(WorkspaceNodeId::File(old_file))
-    );
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
             .map(|pending| pending.path.as_path()),
         Some(next_root.as_path())
     );
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
     let _ = std::fs::remove_dir_all(next_root);
 }
 
@@ -4096,23 +3438,11 @@ fn full_mindmap_toggle_folder_checkpoints_and_clears_active_slot() {
     let (mut app, old_file, _new_file) = quick_slot_restore_test_app("toggle-folder-checkpoint");
     let root = app.workspace.clone().expect("workspace root");
     let folder = root.join("notes");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("note.md"), "# Note\n").unwrap();
+    write_file(&folder.join("note.md"), "# Note\n");
     let mut full = full_workspace_state(&root);
     full.selected = Some(WorkspaceNodeId::File(old_file));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
+    set_slot(&mut app, 0, "old.md", full_mindmap_context(0.75));
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
@@ -4121,20 +3451,14 @@ fn full_mindmap_toggle_folder_checkpoints_and_clears_active_slot() {
     )));
 
     let checkpointed = app.quick_slots.occupied(0).expect("slot remains stored");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(checkpointed.context.preview_position, 0.0);
     assert_eq!(app.quick_slots.active, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let persisted = stored.global_quick_slots.clone().unwrap_or_default();
+    let persisted = persisted_slots(&app);
     assert_eq!(persisted.active, None);
     assert_eq!(persisted.occupied(0), Some(checkpointed));
 
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
@@ -4143,40 +3467,20 @@ fn full_mindmap_deselect_checkpoints_and_clears_active_slot() {
     let mut full = App::new_full_mindmap_state();
     full.selected = Some(WorkspaceNodeId::File(old_file));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.5,
-                ..Default::default()
-            },
-        },
-    );
+    set_slot(&mut app, 0, "old.md", full_mindmap_context(0.5));
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
     let _ = app.update(Message::FullMindmapDeselect);
 
     let checkpointed = app.quick_slots.occupied(0).expect("slot remains stored");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(checkpointed.context.preview_position, 0.0);
     assert_eq!(app.quick_slots.active, None);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().selected, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored.global_quick_slots.clone().unwrap_or_default().active,
-        None
-    );
+    assert_eq!(app.full().selected, None);
+    assert_eq!(persisted_slots(&app).active, None);
 
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
@@ -4184,27 +3488,23 @@ fn full_mindmap_enter_makes_selected_folder_the_new_root() {
     let dir = full_mindmap_test_dir("keyboard-root");
     let parent = dir.join("parent");
     let project = parent.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("readme.md"), "# Project\n").unwrap();
+    write_file(&project.join("readme.md"), "# Project\n");
 
-    let mut app = App::default();
-    app.set_workspace(parent.clone(), false);
-    let mut full = full_workspace_state(&parent);
-    full.selected = Some(WorkspaceNodeId::Folder(project.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&parent);
+    app.full_mut().selected = Some(WorkspaceNodeId::Folder(project.clone()));
 
     let _ = app.update(Message::FullMindmapActivate);
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_workspace_load
             .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
             .map(|load| load.path.as_path()),
         Some(project.as_path())
     );
     complete_full_mindmap_workspace_load(&mut app);
     assert_eq!(app.workspace.as_deref(), Some(project.as_path()));
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::Root(project.clone()))
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -4215,13 +3515,10 @@ fn full_mindmap_space_toggles_workspace_folder_and_keeps_selection() {
     let dir = full_mindmap_test_dir("keyboard-workspace");
     let folder = dir.join("notes");
     let file = folder.join("guide.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    write_file(&file, "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    app.full_mindmap.as_mut().unwrap().selected = Some(WorkspaceNodeId::Folder(folder.clone()));
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::Folder(folder.clone()));
 
     assert!(matches!(
         full_mindmap_space_message(),
@@ -4229,24 +3526,16 @@ fn full_mindmap_space_toggles_workspace_folder_and_keeps_selection() {
     ));
     let _ = app.update(full_mindmap_space_message());
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.expanded.contains(&folder));
     assert_eq!(full.selected, Some(WorkspaceNodeId::Folder(folder.clone())));
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::File(file.clone()))
-        .is_some());
+    assert!(graph_has(&app, &WorkspaceNodeId::File(file.clone())));
 
     let _ = app.update(full_mindmap_space_message());
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(!full.expanded.contains(&folder));
     assert_eq!(full.selected, Some(WorkspaceNodeId::Folder(folder.clone())));
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::File(file))
-        .is_none());
+    assert!(!graph_has(&app, &WorkspaceNodeId::File(file)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4257,12 +3546,10 @@ fn full_mindmap_expands_interrupted_shell_without_rerooting() {
     let notes = documents.join("Notes");
     let guide = notes.join("guide.md");
     let overview = documents.join("overview.md");
-    std::fs::create_dir_all(&notes).unwrap();
-    std::fs::write(&guide, "# Guide\n").unwrap();
-    std::fs::write(&overview, "# Overview\n").unwrap();
+    write_file(&guide, "# Guide\n");
+    write_file(&overview, "# Overview\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let tree = app.workspace_tree.as_mut().unwrap();
     let documents_node = tree
         .children
@@ -4270,32 +3557,23 @@ fn full_mindmap_expands_interrupted_shell_without_rerooting() {
         .find(|node| node.path == documents)
         .unwrap();
     documents_node.children.clear();
-    documents_node.recursive_supported_file_count = Some(tree::RecursiveFileCount::LowerBound(0));
-    tree.recursive_supported_file_count = Some(tree::RecursiveFileCount::LowerBound(0));
+    documents_node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+    tree.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     app.workspace_truncated = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.selected = Some(WorkspaceNodeId::Folder(documents.clone()));
     }
 
     let _ = app.update(Message::FullMindmapToggleSelected);
     assert_eq!(app.workspace.as_deref(), Some(dir.as_path()));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_folder_loads
-        .contains_key(&documents));
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Status(
-            documents.clone(),
-            workspace_mindmap::WorkspaceStatus::LoadingFiles,
-        ))
-        .is_some());
+    assert!(app.full().pending_folder_loads.contains_key(&documents));
+    assert!(graph_has(
+        &app,
+        &WorkspaceNodeId::Status(documents.clone(), WorkspaceStatus::LoadingFiles,)
+    ));
 
     complete_full_mindmap_folder_loads(&mut app);
     let graph = app.full_mindmap_graph().unwrap();
@@ -4308,10 +3586,7 @@ fn full_mindmap_expands_interrupted_shell_without_rerooting() {
     assert_eq!(app.workspace.as_deref(), Some(dir.as_path()));
 
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Right));
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::Folder(notes))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::Folder(notes)));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4322,21 +3597,15 @@ fn full_mindmap_lazy_exact_empty_shell_is_pruned_and_selection_normalized() {
     let empty = dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let tree = app.workspace_tree.as_mut().unwrap();
-    tree.children.push(Node {
-        path: empty.clone(),
-        name: "empty".into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-    });
-    tree.recursive_supported_file_count = Some(tree::RecursiveFileCount::LowerBound(0));
+    let shell = folder_node(&empty, Vec::new(), RecursiveFileCount::LowerBound(0));
+    tree.children.push(shell);
+    tree.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     app.workspace_truncated = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.selected = Some(WorkspaceNodeId::Folder(empty.clone()));
     }
@@ -4344,13 +3613,9 @@ fn full_mindmap_lazy_exact_empty_shell_is_pruned_and_selection_normalized() {
     let _ = app.update(Message::FullMindmapToggleSelected);
     complete_full_mindmap_folder_loads(&mut app);
 
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(empty))
-        .is_none());
+    assert!(!graph_has(&app, &WorkspaceNodeId::Folder(empty)));
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::Root(dir.clone()))
     );
 
@@ -4363,29 +3628,23 @@ fn full_mindmap_lazy_exact_empty_nested_shell_selects_nearest_ancestor() {
     let documents = dir.join("Documents");
     let shell = documents.join("Archive");
     std::fs::create_dir_all(&shell).unwrap();
-    std::fs::write(documents.join("guide.md"), "# Guide\n").unwrap();
+    write_file(&documents.join("guide.md"), "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let tree = app.workspace_tree.as_mut().unwrap();
     let documents_node = tree
         .children
         .iter_mut()
         .find(|node| node.path == documents)
         .unwrap();
-    documents_node.children.push(Node {
-        path: shell.clone(),
-        name: "Archive".into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::LowerBound(0)),
-    });
-    documents_node.recursive_supported_file_count = Some(tree::RecursiveFileCount::LowerBound(0));
-    tree.recursive_supported_file_count = Some(tree::RecursiveFileCount::LowerBound(0));
+    let shell_node = folder_node(&shell, Vec::new(), RecursiveFileCount::LowerBound(0));
+    documents_node.children.push(shell_node);
+    documents_node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+    tree.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
     app.workspace_truncated = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.expanded.insert(documents.clone());
         full.selected = Some(WorkspaceNodeId::Folder(shell.clone()));
@@ -4400,7 +3659,7 @@ fn full_mindmap_lazy_exact_empty_nested_shell_selects_nearest_ancestor() {
         .node(&WorkspaceNodeId::Folder(documents.clone()))
         .is_some());
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::Folder(documents))
     );
 
@@ -4412,77 +3671,45 @@ fn full_mindmap_collapse_evicts_branch_and_rejects_pre_reexpand_result() {
     let dir = full_mindmap_test_dir("lazy-collapse-stale");
     let folder = dir.join("notes");
     let file = folder.join("a.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# A\n").unwrap();
+    write_file(&file, "# A\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let _ = app.enter_full_mindmap();
     complete_full_mindmap_folder_loads(&mut app);
     let folder_id = WorkspaceNodeId::Folder(folder.clone());
 
     let _ = app.update(Message::FullMindmapToggleNode(folder_id.clone()));
     let first = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
+        .full()
         .pending_folder_loads
         .get(&folder)
         .cloned()
         .unwrap();
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Status(
-            folder.clone(),
-            workspace_mindmap::WorkspaceStatus::LoadingFiles,
-        ))
-        .is_some());
+    assert!(graph_has(
+        &app,
+        &WorkspaceNodeId::Status(folder.clone(), WorkspaceStatus::LoadingFiles,)
+    ));
 
     let _ = app.update(Message::FullMindmapToggleNode(folder_id.clone()));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(!full.pending_folder_loads.contains_key(&folder));
     assert!(!full.materialized_folders.contains_key(&folder));
 
     let _ = app.update(Message::FullMindmapToggleNode(folder_id));
     let second = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
+        .full()
         .pending_folder_loads
         .get(&folder)
         .cloned()
         .unwrap();
     assert_ne!(first, second);
     let snapshot = tree::load_expanded_folder(&folder, false).unwrap();
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: first,
-        result: Ok((folder.clone(), snapshot.clone())),
-    });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_folder_loads
-            .get(&folder),
-        Some(&second)
-    );
-    assert!(!app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .materialized_folders
-        .contains_key(&folder));
+    folder_loaded(&mut app, first, Ok((folder.clone(), snapshot.clone())));
+    assert_eq!(app.full().pending_folder_loads.get(&folder), Some(&second));
+    assert!(!app.full().materialized_folders.contains_key(&folder));
 
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: second,
-        result: Ok((folder, snapshot)),
-    });
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::File(file))
-        .is_some());
+    folder_loaded(&mut app, second, Ok((folder, snapshot)));
+    assert!(graph_has(&app, &WorkspaceNodeId::File(file)));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4491,86 +3718,46 @@ fn full_mindmap_collapse_evicts_branch_and_rejects_pre_reexpand_result() {
 fn full_mindmap_folder_results_are_stale_across_filter_root_and_reentry() {
     let dir = full_mindmap_test_dir("lazy-generation-stale");
     let other = full_mindmap_test_dir("lazy-generation-other");
-    std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(dir.join("a.md"), "# A\n").unwrap();
+    write_file(&dir.join("a.md"), "# A\n");
     let snapshot = tree::load_expanded_folder(&dir, false).unwrap();
 
-    let pending_root = |app: &App| {
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_folder_loads
-            .get(&dir)
-            .cloned()
-            .unwrap()
-    };
+    let pending_root = |app: &App| app.full().pending_folder_loads.get(&dir).cloned().unwrap();
 
-    let mut hidden_app = App::default();
-    hidden_app.set_workspace(dir.clone(), false);
+    let mut hidden_app = workspace_app(&dir);
     let _ = hidden_app.enter_full_mindmap();
     let hidden_stale = pending_root(&hidden_app);
     let _ = hidden_app.update(Message::ToggleHidden);
-    let _ = hidden_app.update(Message::FullMindmapFolderLoaded {
-        request: hidden_stale,
-        result: Ok((dir.clone(), snapshot.clone())),
-    });
-    assert!(!hidden_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .materialized_folders
-        .contains_key(&dir));
+    folder_loaded(
+        &mut hidden_app,
+        hidden_stale,
+        Ok((dir.clone(), snapshot.clone())),
+    );
+    assert!(!hidden_app.full().materialized_folders.contains_key(&dir));
 
-    let mut root_app = App::default();
-    root_app.set_workspace(dir.clone(), false);
+    let mut root_app = workspace_app(&dir);
     let _ = root_app.enter_full_mindmap();
     let root_stale = pending_root(&root_app);
     let _ = root_app.update(Message::FullMindmapSetRoot(other.clone()));
-    let workspace_request = root_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone();
-    let _ = root_app.update(Message::FullMindmapFolderLoaded {
-        request: root_stale,
-        result: Ok((dir.clone(), snapshot.clone())),
-    });
-    assert_eq!(
-        root_app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_workspace_load,
-        workspace_request
+    let workspace_request = root_app.full().pending_workspace_load.clone();
+    folder_loaded(
+        &mut root_app,
+        root_stale,
+        Ok((dir.clone(), snapshot.clone())),
     );
-    assert!(!root_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .materialized_folders
-        .contains_key(&dir));
+    assert_eq!(root_app.full().pending_workspace_load, workspace_request);
+    assert!(!root_app.full().materialized_folders.contains_key(&dir));
 
-    let mut reentry_app = App::default();
-    reentry_app.set_workspace(dir.clone(), false);
+    let mut reentry_app = workspace_app(&dir);
     let _ = reentry_app.enter_full_mindmap();
     let reentry_stale = pending_root(&reentry_app);
     let _ = reentry_app.update(Message::ExitFullMindmap);
     let _ = reentry_app.enter_full_mindmap();
     let replacement = pending_root(&reentry_app);
     assert_ne!(reentry_stale, replacement);
-    let _ = reentry_app.update(Message::FullMindmapFolderLoaded {
-        request: reentry_stale,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    folder_loaded(&mut reentry_app, reentry_stale, Ok((dir.clone(), snapshot)));
     assert_eq!(
-        reentry_app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_folder_loads
-            .get(&dir),
+        reentry_app.full().pending_folder_loads.get(&dir),
         Some(&replacement)
     );
 
@@ -4583,17 +3770,14 @@ fn full_mindmap_right_expands_and_selects_first_child_in_one_step() {
     let dir = full_mindmap_test_dir("keyboard-right");
     let folder = dir.join("notes");
     let first = folder.join("a.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&first, "# A\n").unwrap();
+    write_file(&first, "# A\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    app.full_mindmap.as_mut().unwrap().selected = Some(WorkspaceNodeId::Folder(folder.clone()));
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::Folder(folder.clone()));
 
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Right));
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.expanded.contains(&folder));
     assert_eq!(full.selected, Some(WorkspaceNodeId::File(first)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4604,11 +3788,9 @@ fn full_mindmap_left_at_workspace_root_moves_to_parent_workspace() {
     let dir = full_mindmap_test_dir("workspace-parent");
     let parent = dir.join("parent");
     let project = parent.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("readme.md"), "# Project\n").unwrap();
+    write_file(&project.join("readme.md"), "# Project\n");
 
-    let mut app = App::default();
-    app.set_workspace(project.clone(), false);
+    let mut app = workspace_app(&project);
     let mut full = full_workspace_state(&project);
     full.pending_open = Some(PendingFullMindmapOpen {
         id: 1,
@@ -4622,23 +3804,14 @@ fn full_mindmap_left_at_workspace_root_moves_to_parent_workspace() {
     app.full_mindmap = Some(full);
 
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Left));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .is_some());
+    assert!(app.full().pending_workspace_load.is_some());
     complete_full_mindmap_workspace_load(&mut app);
 
     assert_eq!(app.workspace.as_deref(), Some(parent.as_path()));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, Some(WorkspaceNodeId::Root(parent.clone())));
     assert_eq!(full.expanded, HashSet::from([parent.clone()]));
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::Folder(project))
-        .is_some());
+    assert!(graph_has(&app, &WorkspaceNodeId::Folder(project)));
     assert!(full.pending_open.is_none());
     assert!(full.pending_preview.is_none());
     assert!(matches!(full.preview, FullMindmapPreview::None));
@@ -4651,15 +3824,13 @@ fn full_mindmap_root_parent_navigation_preserves_dirty_document() {
     let parent = dir.join("parent");
     let project = parent.join("project");
     let current = project.join("current.md");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(&current, "# Current\n").unwrap();
+    write_file(&current, "# Current\n");
 
-    let mut app = App::default();
-    app.set_workspace(project.clone(), false);
+    let mut app = workspace_app(&project);
     app.file = Some(current.clone());
     app.source = "# Draft\n".into();
     app.saved_source = "# Saved\n".into();
-    app.editor = Some(iced::widget::text_editor::Content::with_text("# Draft\n"));
+    set_editor_text(&mut app, "# Draft\n");
     app.dirty = true;
     app.full_mindmap = Some(full_workspace_state(&project));
 
@@ -4670,15 +3841,9 @@ fn full_mindmap_root_parent_navigation_preserves_dirty_document() {
     assert_eq!(app.file.as_deref(), Some(current.as_path()));
     assert_eq!(app.source, "# Draft\n");
     assert_eq!(app.saved_source, "# Saved\n");
-    assert_eq!(
-        app.editor.as_ref().map(|editor| editor.text()),
-        Some("# Draft\n".into())
-    );
+    assert_eq!(editor_text(&app).as_deref(), Some("# Draft\n"));
     assert!(app.dirty);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::Root(parent))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::Root(parent)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4688,35 +3853,20 @@ fn full_mindmap_root_parent_navigation_ignores_late_file_open() {
     let parent = dir.join("parent");
     let project = parent.join("project");
     let next = project.join("next.md");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(&next, "# Next\n").unwrap();
+    write_file(&next, "# Next\n");
 
-    let mut app = App::default();
-    app.set_workspace(project.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&project));
+    let mut app = full_mindmap_app(&project);
     let _ = app.begin_full_mindmap_open(next.clone());
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let request = app.full().pending_open.clone().unwrap();
 
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Left));
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request,
-        result: Ok((next, "# Stale\n".into())),
-    });
+    file_loaded(&mut app, request, Ok((next, "# Stale\n".into())));
     complete_full_mindmap_workspace_load(&mut app);
 
     assert_eq!(app.workspace.as_deref(), Some(parent.as_path()));
     assert!(app.full_mindmap.is_some());
     assert_eq!(app.file, None);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::Root(parent))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::Root(parent)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4724,26 +3874,23 @@ fn full_mindmap_root_parent_navigation_ignores_late_file_open() {
 fn full_mindmap_file_enter_opens_document_mindmap_and_focuses_first_child() {
     let dir = full_mindmap_test_dir("file-enter-document-mindmap");
     let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Guide\n## Details\n").unwrap();
+    write_file(&file, "# Guide\n## Details\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
     assert_eq!(app.view_mode, ViewMode::Rendered);
 
     let _ = app.update(Message::FullMindmapActivate);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
+        .full()
+        .pending_open
+        .clone()
         .expect("Enter should own a background file request");
-    let _ = app.update(Message::FullMindmapFileLoaded {
+    file_loaded(
+        &mut app,
         request,
-        result: Ok((file.clone(), "# Guide\n## Details\n".into())),
-    });
+        Ok((file.clone(), "# Guide\n## Details\n".into())),
+    );
 
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
@@ -4762,14 +3909,11 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     let dir = full_mindmap_test_dir("file-enter-clean-zen");
     let old_file = dir.join("old.md");
     let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&old_file, "# Old\n").unwrap();
-    std::fs::write(&file, "# Guide\n## Details\n").unwrap();
+    write_file(&old_file, "# Old\n");
+    write_file(&file, "# Guide\n## Details\n");
 
     let mut app = App::default();
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file, "# Old\n");
     app.sidebar_open = true;
     app.show_footer = false;
     app.search_open = true;
@@ -4785,14 +3929,15 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
 
     let _ = app.update(Message::FullMindmapActivate);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
+        .full()
+        .pending_open
+        .clone()
         .expect("Enter should own a background file request");
-    let _ = app.update(Message::FullMindmapFileLoaded {
+    file_loaded(
+        &mut app,
         request,
-        result: Ok((file.clone(), "# Guide\n## Details\n".into())),
-    });
+        Ok((file.clone(), "# Guide\n## Details\n".into())),
+    );
 
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
@@ -4812,45 +3957,27 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
 
 #[test]
 fn full_mindmap_dirty_file_enter_still_blocks_open() {
-    let dir = full_mindmap_test_dir("file-enter-dirty");
-    let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    let (dir, file) = test_dir_with_file("file-enter-dirty", "guide.md", "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file));
     app.source = "unsaved current".into();
     app.saved_source = "saved current".into();
     app.dirty = true;
 
     let _ = app.update(Message::FullMindmapActivate);
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
     assert!(app.full_mindmap.is_some());
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("unsaved edits")));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("unsaved edits")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn document_mindmap_root_left_returns_and_focuses_current_file() {
-    let dir = full_mindmap_test_dir("document-root-left");
-    let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Guide\n## Details\n").unwrap();
+    let (dir, file) = test_dir_with_file("document-root-left", "guide.md", "# Guide\n## Details\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Guide\n## Details\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    let mut app = workspace_app(&dir);
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n## Details\n");
     let top_heading = app
         .mindmap_selected
         .expect("first heading should be selected");
@@ -4863,7 +3990,7 @@ fn document_mindmap_root_left_returns_and_focuses_current_file() {
     // selection remains on the visible root until its branch listing is
     // accepted, so the first rendered graph cannot consume root focus.
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().focus_request,
+        app.full().focus_request,
         Some(WorkspaceNodeId::File(file.clone()))
     );
     // Document and Full Mindmap selections are intentionally distinct; the
@@ -4873,18 +4000,14 @@ fn document_mindmap_root_left_returns_and_focuses_current_file() {
 
     complete_full_mindmap_folder_loads(&mut app);
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(file.clone()))
     );
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().focus_request,
+        app.full().focus_request,
         Some(WorkspaceNodeId::File(file.clone()))
     );
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::File(file))
-        .is_some());
+    assert!(graph_has(&app, &WorkspaceNodeId::File(file)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4892,63 +4015,40 @@ fn document_mindmap_root_left_returns_and_focuses_current_file() {
 fn document_mindmap_root_left_checkpoints_active_slot_before_full_mindmap() {
     let (mut app, old_file, _new_file) =
         quick_slot_restore_test_app("document-root-left-checkpoint");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old_file.clone(), "# Old\n");
     app.view_mode = ViewMode::Mindmap;
     app.load_ast_from_source();
-    app.mindmap_selected = Some(crate::ast::BlockId(31));
+    app.mindmap_selected = Some(BlockId(31));
     app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
+    set_slot(&mut app, 0, "old.md", SlotContext::default());
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::DocumentMindmap);
     assert_eq!(checkpointed.context.mindmap_selection, Some(31));
     assert!(checkpointed.context.mindmap_panel_open);
     assert!(app.full_mindmap.is_some());
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
 fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
-    let dir = full_mindmap_test_dir("document-root-left-deselect");
-    let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    let (dir, file) = test_dir_with_file("document-root-left-deselect", "guide.md", "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Guide\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    let mut app = workspace_app(&dir);
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.deferred_file_selection, Some(file.clone()));
     assert!(full.pending_folder_loads.values().next().is_some());
 
     let _ = app.update(Message::FullMindmapDeselect);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
@@ -4957,7 +4057,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     // A late accepted folder result must not resurrect the bridge's stale
     // file selection or schedule a read-only preview after cancellation.
     complete_full_mindmap_folder_loads(&mut app);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
@@ -4973,34 +4073,24 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     let dir = full_mindmap_test_dir("document-root-left-toggle");
     let file = dir.join("guide.md");
     let other = dir.join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
-    std::fs::write(other.join("note.md"), "# Other\n").unwrap();
+    write_file(&file, "# Guide\n");
+    write_file(&other.join("note.md"), "# Other\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Guide\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    let mut app = workspace_app(&dir);
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().deferred_file_selection,
-        Some(file)
-    );
+    assert_eq!(app.full().deferred_file_selection, Some(file));
 
     let other_id = WorkspaceNodeId::Folder(other.clone());
     let _ = app.update(Message::FullMindmapToggleNode(other_id.clone()));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.deferred_file_selection, None);
     assert_eq!(full.selected, Some(other_id.clone()));
     assert_eq!(full.focus_request, Some(other_id.clone()));
 
     complete_full_mindmap_folder_loads(&mut app);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, Some(other_id.clone()));
     assert_eq!(full.focus_request, Some(other_id));
     assert!(!full.panel_open);
@@ -5021,16 +4111,12 @@ fn full_mindmap_toggle_cancels_non_preserve_workspace_loads() {
         let dir = full_mindmap_test_dir(label);
         let old_root = dir.join("old");
         let next_root = dir.join("next");
-        std::fs::create_dir_all(&old_root).unwrap();
-        std::fs::create_dir_all(&next_root).unwrap();
-        std::fs::write(old_root.join("old.md"), "# Old\n").unwrap();
-        std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
+        write_file(&old_root.join("old.md"), "# Old\n");
+        write_file(&next_root.join("next.md"), "# Next\n");
 
-        let mut app = App::default();
-        app.set_workspace(old_root.clone(), false);
-        app.full_mindmap = Some(full_workspace_state(&old_root));
+        let mut app = full_mindmap_app(&old_root);
         let old_id = WorkspaceNodeId::Root(old_root.clone());
-        app.full_mindmap.as_mut().unwrap().focus_request = Some(old_id.clone());
+        app.full_mut().focus_request = Some(old_id.clone());
 
         let _ = app.begin_full_mindmap_workspace_load(
             next_root.clone(),
@@ -5040,27 +4126,18 @@ fn full_mindmap_toggle_cancels_non_preserve_workspace_loads() {
             false,
             false,
         );
-        let request = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_workspace_load
-            .clone()
-            .unwrap();
+        let request = app.full().pending_workspace_load.clone().unwrap();
 
         let _ = app.update(Message::FullMindmapToggleNode(old_id.clone()));
-        let full = app.full_mindmap.as_ref().unwrap();
+        let full = app.full();
         assert!(full.pending_workspace_load.is_none());
         assert_eq!(full.deferred_file_selection, None);
         assert_eq!(full.selected, Some(old_id.clone()));
         assert_eq!(full.focus_request, Some(old_id.clone()));
 
         let snapshot = tree::build_workspace(&next_root, false).unwrap();
-        let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-            request,
-            result: Ok((next_root, snapshot)),
-        });
-        let full = app.full_mindmap.as_ref().unwrap();
+        workspace_loaded(&mut app, request, Ok((next_root, snapshot)));
+        let full = app.full();
         assert_eq!(app.workspace.as_deref(), Some(old_root.as_path()));
         assert_eq!(full.selected, Some(old_id.clone()));
         assert_eq!(full.focus_request, Some(old_id));
@@ -5079,14 +4156,10 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         let dir = full_mindmap_test_dir(label);
         let old_root = dir.join("old");
         let next_root = dir.join("next");
-        std::fs::create_dir_all(&old_root).unwrap();
-        std::fs::create_dir_all(&next_root).unwrap();
-        std::fs::write(old_root.join("old.md"), "# Old\n").unwrap();
-        std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
+        write_file(&old_root.join("old.md"), "# Old\n");
+        write_file(&next_root.join("next.md"), "# Next\n");
 
-        let mut app = App::default();
-        app.set_workspace(old_root.clone(), false);
-        app.full_mindmap = Some(full_workspace_state(&old_root));
+        let mut app = full_mindmap_app(&old_root);
         let _ = app.begin_full_mindmap_workspace_load(
             next_root.clone(),
             select_root,
@@ -5095,27 +4168,18 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
             false,
             false,
         );
-        let request = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_workspace_load
-            .clone()
-            .unwrap();
+        let request = app.full().pending_workspace_load.clone().unwrap();
 
         let _ = app.update(Message::FullMindmapDeselect);
-        let full = app.full_mindmap.as_ref().unwrap();
+        let full = app.full();
         assert!(full.pending_workspace_load.is_none());
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
         assert!(!full.panel_open);
 
         let snapshot = tree::build_workspace(&next_root, false).unwrap();
-        let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-            request,
-            result: Ok((next_root, snapshot)),
-        });
-        let full = app.full_mindmap.as_ref().unwrap();
+        workspace_loaded(&mut app, request, Ok((next_root, snapshot)));
+        let full = app.full();
         assert_eq!(app.workspace.as_deref(), Some(old_root.as_path()));
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
@@ -5131,41 +4195,30 @@ fn document_mindmap_root_left_adopts_current_file_parent_outside_workspace() {
     let current_root = dir.join("current-root");
     let file = current_root.join("guide.md");
     std::fs::create_dir_all(&old_root).unwrap();
-    std::fs::create_dir_all(&current_root).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    write_file(&file, "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(old_root.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Guide\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    let mut app = workspace_app(&old_root);
+    open_in_document_mindmap(&mut app, file.clone(), "# Guide\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     let request = app
-        .full_mindmap
+        .full()
+        .pending_workspace_load
         .as_ref()
-        .and_then(|full| full.pending_workspace_load.as_ref())
         .expect("outside-workspace return should adopt the current parent");
     assert_eq!(request.path, current_root);
 
     complete_full_mindmap_workspace_load(&mut app);
     assert_eq!(app.workspace.as_deref(), Some(current_root.as_path()));
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(file.clone()))
     );
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().focus_request,
+        app.full().focus_request,
         Some(WorkspaceNodeId::File(file.clone()))
     );
-    assert!(app
-        .full_mindmap_graph()
-        .unwrap()
-        .node(&WorkspaceNodeId::File(file))
-        .is_some());
+    assert!(graph_has(&app, &WorkspaceNodeId::File(file)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5175,28 +4228,21 @@ fn document_mindmap_root_left_adopts_parent_from_broad_unindexed_workspace() {
     let broad_root = dir.join("broad-root");
     let file_parent = broad_root.join("deep/project/docs/plans");
     let file = file_parent.join("design.md");
-    std::fs::create_dir_all(&file_parent).unwrap();
-    std::fs::write(&file, "# Design\n").unwrap();
+    write_file(&file, "# Design\n");
 
-    let mut app = App::default();
-    app.set_workspace(broad_root.clone(), false);
+    let mut app = workspace_app(&broad_root);
     // Model a bounded workspace such as `/`: the current file is
     // lexically beneath the root, but it is not in the accepted file
     // index and therefore cannot be guaranteed to materialize in the
     // rendered WorkspaceGraph.
     app.workspace_files.retain(|path| path != &file);
-    app.file = Some(file.clone());
-    app.source = "# Design\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_focus_first_child();
+    open_in_document_mindmap(&mut app, file.clone(), "# Design\n");
 
     let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
     let request = app
-        .full_mindmap
+        .full()
+        .pending_workspace_load
         .as_ref()
-        .and_then(|full| full.pending_workspace_load.as_ref())
         .expect("an unindexed file must adopt its directly renderable parent");
     assert_eq!(request.path, file_parent);
     assert_ne!(request.path, broad_root);
@@ -5204,13 +4250,10 @@ fn document_mindmap_root_left_adopts_parent_from_broad_unindexed_workspace() {
     complete_full_mindmap_workspace_load(&mut app);
     assert_eq!(app.workspace.as_deref(), file.parent());
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(file.clone()))
     );
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().focus_request,
-        Some(WorkspaceNodeId::File(file))
-    );
+    assert_eq!(app.full().focus_request, Some(WorkspaceNodeId::File(file)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5218,9 +4261,7 @@ fn document_mindmap_root_left_adopts_parent_from_broad_unindexed_workspace() {
 fn document_mindmap_nested_left_remains_document_navigation() {
     let file = PathBuf::from("/nested-left.md");
     let mut app = App::default();
-    app.file = Some(file);
-    app.source = "# Top\n## Nested\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, file, "# Top\n## Nested\n");
     app.view_mode = ViewMode::Mindmap;
     app.load_ast_from_source();
     let headings = app
@@ -5242,15 +4283,11 @@ fn document_mindmap_nested_left_remains_document_navigation() {
 
 #[test]
 fn document_root_left_has_consistent_no_selection_boundary() {
-    let dir = full_mindmap_test_dir("document-root-left-no-selection");
-    let file = dir.join("guide.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    let (dir, file) =
+        test_dir_with_file("document-root-left-no-selection", "guide.md", "# Guide\n");
 
     let mut app = App::default();
-    app.file = Some(file);
-    app.source = "# Guide\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, file, "# Guide\n");
     app.view_mode = ViewMode::Mindmap;
     app.load_ast_from_source();
     app.mindmap_selected = None;
@@ -5270,86 +4307,46 @@ fn stale_full_mindmap_file_and_workspace_loads_cannot_switch_modes() {
     let first = old_root.join("first.md");
     let second = old_root.join("second.md");
     let current = current_root.join("current.md");
-    std::fs::create_dir_all(&old_root).unwrap();
-    std::fs::create_dir_all(&current_root).unwrap();
     std::fs::create_dir_all(&next_root).unwrap();
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
-    std::fs::write(&current, "# Current\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
+    write_file(&current, "# Current\n");
 
-    let mut app = App::default();
-    app.set_workspace(old_root.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&old_root));
-    app.full_mindmap.as_mut().unwrap().selected = Some(WorkspaceNodeId::File(first.clone()));
+    let mut app = full_mindmap_app(&old_root);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(first.clone()));
     let _ = app.update(Message::FullMindmapActivate);
-    let stale_file = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let stale_file = app.full().pending_open.clone().unwrap();
     let _ = app.begin_full_mindmap_open(second.clone());
-    let current_file_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: stale_file,
-        result: Ok((first, "# Stale\n".into())),
-    });
+    let current_file_request = app.full().pending_open.clone().unwrap();
+    file_loaded(&mut app, stale_file, Ok((first, "# Stale\n".into())));
     assert!(app.full_mindmap.is_some());
     assert_eq!(app.view_mode, ViewMode::Rendered);
     assert_eq!(app.file, None);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_open,
-        Some(current_file_request.clone())
+    assert_eq!(app.full().pending_open, Some(current_file_request.clone()));
+    file_loaded(
+        &mut app,
+        current_file_request,
+        Ok((second.clone(), "# Second\n".into())),
     );
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: current_file_request,
-        result: Ok((second.clone(), "# Second\n".into())),
-    });
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     assert_eq!(app.file.as_deref(), Some(second.as_path()));
 
     // A separate stale workspace completion must not strand the bridge or
     // alter the document mode while a newer root request owns Full Mindmap.
-    let mut bridge = App::default();
-    bridge.set_workspace(old_root.clone(), false);
-    bridge.file = Some(current.clone());
-    bridge.source = "# Current\n".into();
-    bridge.saved_source = bridge.source.clone();
-    bridge.view_mode = ViewMode::Mindmap;
-    bridge.load_ast_from_source();
-    bridge.mindmap_focus_first_child();
+    let mut bridge = workspace_app(&old_root);
+    open_in_document_mindmap(&mut bridge, current.clone(), "# Current\n");
     let _ = bridge.update(Message::MindmapNavigate(MindmapDir::Left));
-    let stale_workspace = bridge
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
-        .unwrap();
+    let stale_workspace = bridge.full().pending_workspace_load.clone().unwrap();
     let _ = bridge.update(Message::FullMindmapSetRoot(next_root.clone()));
-    let replacement = bridge
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
-        .unwrap();
+    let replacement = bridge.full().pending_workspace_load.clone().unwrap();
     let stale_snapshot = tree::build_workspace(&stale_workspace.path, false).unwrap();
-    let _ = bridge.update(Message::FullMindmapWorkspaceLoaded {
-        request: stale_workspace,
-        result: Ok((replacement.path.clone(), stale_snapshot)),
-    });
-    assert_eq!(
-        bridge
-            .full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.clone()),
-        Some(replacement)
+    workspace_loaded(
+        &mut bridge,
+        stale_workspace,
+        Ok((replacement.path.clone(), stale_snapshot)),
     );
+    assert_eq!(bridge.full().pending_workspace_load, Some(replacement));
     assert!(bridge.full_mindmap.is_some());
     assert_eq!(bridge.view_mode, ViewMode::Mindmap);
     assert_eq!(bridge.workspace.as_deref(), Some(old_root.as_path()));
@@ -5362,13 +4359,10 @@ fn full_mindmap_return_to_files_refreshes_stale_hidden_sidebar_off_thread() {
     let dir = full_mindmap_test_dir("return-hidden-refresh");
     let visible = dir.join("visible.md");
     let hidden = dir.join(".hidden.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&visible, "# Visible\n").unwrap();
-    std::fs::write(&hidden, "# Hidden\n").unwrap();
+    write_file(&visible, "# Visible\n");
+    write_file(&hidden, "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let mut app = full_mindmap_app(&dir);
     let _ = app.update(Message::ToggleHidden);
     assert!(app.show_hidden);
     assert!(!app.workspace_files.contains(&hidden));
@@ -5376,9 +4370,9 @@ fn full_mindmap_return_to_files_refreshes_stale_hidden_sidebar_off_thread() {
 
     let _ = app.update(Message::FullMindmapReturnToFiles);
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("return should wait for a background sidebar refresh");
     assert!(request.return_to_files_after);
     assert!(app.full_mindmap.is_some());
@@ -5401,36 +4395,20 @@ fn full_mindmap_return_to_files_checkpoints_active_preview_before_exit() {
     let mut full = App::new_full_mindmap_state();
     full.selected = Some(WorkspaceNodeId::File(old_file));
     app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
+    set_slot(&mut app, 0, "old.md", full_mindmap_context(0.75));
     app.quick_slots.active = Some(0);
     app.dirty = false;
 
     let _ = app.update(Message::FullMindmapReturnToFiles);
 
     let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
+    assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(checkpointed.context.preview_position, 0.0);
     assert!(app.full_mindmap.is_none());
     assert!(app.sidebar_open);
     assert_eq!(app.sidebar_tab, SidebarTab::Files);
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
+    quick_slot_test_cleanup(app);
 }
 
 #[test]
@@ -5441,12 +4419,10 @@ fn full_mindmap_normal_exit_messages_reconcile_hidden_snapshot_before_exit() {
     ] {
         let dir = full_mindmap_test_dir(label);
         let hidden = dir.join(".hidden.md");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("visible.md"), "# Visible\n").unwrap();
-        std::fs::write(&hidden, "# Hidden\n").unwrap();
+        write_file(&dir.join("visible.md"), "# Visible\n");
+        write_file(&hidden, "# Hidden\n");
 
-        let mut app = App::default();
-        app.set_workspace(dir.clone(), false);
+        let mut app = workspace_app(&dir);
         app.dirty = true;
         app.source = "unsaved".into();
         app.full_mindmap = Some(full_workspace_state(&dir));
@@ -5454,9 +4430,9 @@ fn full_mindmap_normal_exit_messages_reconcile_hidden_snapshot_before_exit() {
 
         let _ = app.update(exit_message);
         let request = app
-            .full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.clone())
+            .full()
+            .pending_workspace_load
+            .clone()
             .expect("exit should wait for the reconciled snapshot");
         assert!(request.exit_after_refresh);
         assert!(!request.return_to_files_after);
@@ -5479,21 +4455,15 @@ fn full_mindmap_hidden_workspace_refresh_is_background_additive_and_stale_safe()
     let visible = dir.join("visible.md");
     let hidden_dir = dir.join(".hidden");
     let hidden = hidden_dir.join("secret.md");
-    std::fs::create_dir_all(&hidden_dir).unwrap();
-    std::fs::write(&visible, "# Visible\n").unwrap();
-    std::fs::write(&hidden, "# Hidden\n").unwrap();
+    write_file(&visible, "# Visible\n");
+    write_file(&hidden, "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(visible.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(visible.clone()));
 
     let _ = app.update(Message::ToggleHidden);
     let shown_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
+        .full()
         .pending_workspace_load
         .clone()
         .expect("hidden toggle must schedule a background workspace refresh");
@@ -5504,29 +4474,17 @@ fn full_mindmap_hidden_workspace_refresh_is_background_additive_and_stale_safe()
     // must not reintroduce hidden files under the newer hidden-off intent.
     let shown_snapshot = tree::build_workspace(&dir, true).unwrap();
     let _ = app.update(Message::ToggleHidden);
-    let hidden_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let hidden_request = app.full().pending_workspace_load.clone().unwrap();
     assert_ne!(shown_request, hidden_request);
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: shown_request,
-        result: Ok((dir.clone(), shown_snapshot)),
-    });
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_workspace_load,
-        Some(hidden_request)
-    );
+    workspace_loaded(&mut app, shown_request, Ok((dir.clone(), shown_snapshot)));
+    assert_eq!(app.full().pending_workspace_load, Some(hidden_request));
     assert!(!app.workspace_files.contains(&hidden));
 
     complete_full_mindmap_workspace_load(&mut app);
     assert!(app.workspace_files.contains(&visible));
     assert!(!app.workspace_files.contains(&hidden));
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(visible.clone()))
     );
 
@@ -5538,10 +4496,7 @@ fn full_mindmap_hidden_workspace_refresh_is_background_additive_and_stale_safe()
         .is_some());
     assert!(app.workspace_files.contains(&hidden));
     assert!(graph.node(&WorkspaceNodeId::Folder(hidden_dir)).is_some());
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::File(visible))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::File(visible)));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5551,12 +4506,10 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     let dir = full_mindmap_test_dir("workspace-hidden-deselect-race");
     let visible = dir.join("visible.md");
     let hidden = dir.join(".hidden.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&visible, "# Visible\n").unwrap();
-    std::fs::write(&hidden, "# Hidden\n").unwrap();
+    write_file(&visible, "# Visible\n");
+    write_file(&hidden, "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let mut full = full_workspace_state(&dir);
     let visible_id = WorkspaceNodeId::File(visible.clone());
     full.selected = Some(visible_id.clone());
@@ -5564,17 +4517,11 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     app.full_mindmap = Some(full);
 
     let _ = app.update(Message::ToggleHidden);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let request = app.full().pending_workspace_load.clone().unwrap();
     assert!(request.preserve_navigation);
 
     let _ = app.update(Message::FullMindmapDeselect);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.pending_workspace_load, Some(request));
     assert_eq!(full.deferred_file_selection, None);
     assert_eq!(full.selected, None);
@@ -5586,7 +4533,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     assert!(app.workspace_files.contains(&visible));
     assert!(app.workspace_files.contains(&hidden));
     assert!(app.workspace_snapshot_show_hidden);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.pending_workspace_load.is_none());
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
@@ -5600,85 +4547,46 @@ fn full_mindmap_hidden_refresh_survives_selection_and_keeps_latest_valid_node() 
     let first = dir.join("first.md");
     let second = dir.join("second.md");
     let hidden = dir.join(".secret.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
-    std::fs::write(&hidden, "# Hidden\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
+    write_file(&hidden, "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(first.clone()));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(first.clone()));
 
     let _ = app.update(Message::ToggleHidden);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        second.clone(),
-    )));
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_workspace_load,
-        Some(request.clone())
-    );
+    let request = app.full().pending_workspace_load.clone().unwrap();
+    select_file(&mut app, &second);
+    assert_eq!(app.full().pending_workspace_load, Some(request.clone()));
 
     let snapshot = tree::build_workspace(&dir, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    workspace_loaded(&mut app, request, Ok((dir.clone(), snapshot)));
     complete_full_mindmap_folder_loads(&mut app);
 
     let graph = app.full_mindmap_graph().unwrap();
     assert!(graph.node(&WorkspaceNodeId::File(first)).is_some());
     assert!(graph.node(&WorkspaceNodeId::File(second.clone())).is_some());
     assert!(graph.node(&WorkspaceNodeId::File(hidden)).is_some());
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::File(second))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::File(second)));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_hidden_refresh_preserves_pending_preview_and_completion() {
-    let dir = full_mindmap_test_dir("workspace-hidden-preview-race");
-    let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
-    std::fs::write(dir.join(".hidden.md"), "# Hidden\n").unwrap();
+    let (dir, file) =
+        test_dir_with_file("workspace-hidden-preview-race", "preview.md", "# Preview\n");
+    write_file(&dir.join(".hidden.md"), "# Hidden\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let mut app = full_mindmap_app(&dir);
     let _ = app.update(Message::ToggleHidden);
-    let workspace_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
+    let workspace_request = app.full().pending_workspace_load.clone().unwrap();
+    select_file(&mut app, &file);
     let preview_request = settle_full_mindmap_preview(&mut app);
 
     let snapshot = tree::build_workspace(&dir, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: workspace_request,
-        result: Ok((dir.clone(), snapshot)),
-    });
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_preview,
-        Some(preview_request.clone())
-    );
+    workspace_loaded(&mut app, workspace_request, Ok((dir.clone(), snapshot)));
+    assert_eq!(app.full().pending_preview, Some(preview_request.clone()));
 
     accept_full_mindmap_preview(
         &mut app,
@@ -5686,11 +4594,8 @@ fn full_mindmap_hidden_refresh_preserves_pending_preview_and_completion() {
         file.clone(),
         "# Preview\n".into(),
     );
-    assert!(app.full_mindmap.as_ref().unwrap().pending_preview.is_none());
-    assert!(matches!(
-        &app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { path, .. } if path == &file
-    ));
+    assert!(app.full().pending_preview.is_none());
+    assert_eq!(previewed_document(&app), Some(file.as_path()));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5706,57 +4611,45 @@ fn full_mindmap_hidden_refresh_serializes_open_in_both_completion_orders() {
         let dir = full_mindmap_test_dir(label);
         let file = dir.join("open.md");
         let hidden = dir.join(".hidden.md");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, "# Open\n").unwrap();
-        std::fs::write(&hidden, "# Hidden\n").unwrap();
+        write_file(&file, "# Open\n");
+        write_file(&hidden, "# Hidden\n");
 
-        let mut app = App::default();
-        app.set_workspace(dir.clone(), false);
-        let mut full = full_workspace_state(&dir);
-        full.selected = Some(WorkspaceNodeId::File(file.clone()));
-        app.full_mindmap = Some(full);
+        let mut app = full_mindmap_app(&dir);
+        app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
         let _ = app.update(Message::ToggleHidden);
-        let stale_refresh = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .pending_workspace_load
-            .clone()
-            .unwrap();
+        let stale_refresh = app.full().pending_workspace_load.clone().unwrap();
 
         let _ = app.update(Message::FullMindmapActivate);
         let accepted_refresh = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
+            .full()
             .pending_workspace_load
             .clone()
             .expect("activation should supersede the filter refresh");
         assert_ne!(stale_refresh, accepted_refresh);
         assert_eq!(accepted_refresh.open_after.as_ref(), Some(&file));
-        assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+        assert!(app.full().pending_open.is_none());
 
         let hidden_snapshot = tree::build_workspace(&dir, true).unwrap();
         if stale_first {
-            let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-                request: stale_refresh.clone(),
-                result: Ok((dir.clone(), hidden_snapshot.clone())),
-            });
+            workspace_loaded(
+                &mut app,
+                stale_refresh.clone(),
+                Ok((dir.clone(), hidden_snapshot.clone())),
+            );
             assert_eq!(
-                app.full_mindmap.as_ref().unwrap().pending_workspace_load,
+                app.full().pending_workspace_load,
                 Some(accepted_refresh.clone())
             );
-            assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+            assert!(app.full().pending_open.is_none());
         }
 
-        let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-            request: accepted_refresh,
-            result: Ok((dir.clone(), hidden_snapshot.clone())),
-        });
+        workspace_loaded(
+            &mut app,
+            accepted_refresh,
+            Ok((dir.clone(), hidden_snapshot.clone())),
+        );
         let open_request = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
+            .full()
             .pending_open
             .clone()
             .expect("file read starts only after the snapshot is accepted");
@@ -5764,20 +4657,15 @@ fn full_mindmap_hidden_refresh_serializes_open_in_both_completion_orders() {
         assert!(app.workspace_files.contains(&hidden));
 
         if !stale_first {
-            let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-                request: stale_refresh,
-                result: Ok((dir.clone(), hidden_snapshot)),
-            });
-            assert_eq!(
-                app.full_mindmap.as_ref().unwrap().pending_open,
-                Some(open_request.clone())
-            );
+            workspace_loaded(&mut app, stale_refresh, Ok((dir.clone(), hidden_snapshot)));
+            assert_eq!(app.full().pending_open, Some(open_request.clone()));
         }
 
-        let _ = app.update(Message::FullMindmapFileLoaded {
-            request: open_request,
-            result: Ok((file.clone(), "# Open\n".into())),
-        });
+        file_loaded(
+            &mut app,
+            open_request,
+            Ok((file.clone(), "# Open\n".into())),
+        );
         assert!(app.full_mindmap.is_none());
         assert_eq!(app.file.as_deref(), Some(file.as_path()));
         assert_eq!(app.source, "# Open\n");
@@ -5790,49 +4678,28 @@ fn full_mindmap_hidden_refresh_serializes_open_in_both_completion_orders() {
 
 #[test]
 fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
-    let dir = full_mindmap_test_dir("workspace-hidden-open-guards");
-    let file = dir.join("open.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Open\n").unwrap();
-    std::fs::write(dir.join(".hidden.md"), "# Hidden\n").unwrap();
+    let (dir, file) = test_dir_with_file("workspace-hidden-open-guards", "open.md", "# Open\n");
+    write_file(&dir.join(".hidden.md"), "# Hidden\n");
 
-    let mut dirty_app = App::default();
-    dirty_app.set_workspace(dir.clone(), false);
-    let mut dirty_full = full_workspace_state(&dir);
-    dirty_full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    dirty_app.full_mindmap = Some(dirty_full);
+    let mut dirty_app = full_mindmap_app(&dir);
+    dirty_app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
     dirty_app.dirty = true;
     let _ = dirty_app.update(Message::ToggleHidden);
-    let refresh = dirty_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let refresh = dirty_app.full().pending_workspace_load.clone().unwrap();
     let _ = dirty_app.update(Message::FullMindmapActivate);
-    let dirty_full = dirty_app.full_mindmap.as_ref().unwrap();
+    let dirty_full = dirty_app.full();
     assert_eq!(dirty_full.pending_workspace_load, Some(refresh));
     assert!(dirty_full.pending_open.is_none());
     assert!(dirty_app.toast.is_some());
 
-    let mut exiting_app = App::default();
-    exiting_app.set_workspace(dir.clone(), false);
-    let mut exiting_full = full_workspace_state(&dir);
-    exiting_full.selected = Some(WorkspaceNodeId::File(file));
-    exiting_app.full_mindmap = Some(exiting_full);
+    let mut exiting_app = full_mindmap_app(&dir);
+    exiting_app.full_mut().selected = Some(WorkspaceNodeId::File(file));
     let _ = exiting_app.update(Message::ToggleHidden);
     let _ = exiting_app.update(Message::ExitFullMindmap);
-    let exit_refresh = exiting_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let exit_refresh = exiting_app.full().pending_workspace_load.clone().unwrap();
     assert!(exit_refresh.exit_after_refresh);
     let _ = exiting_app.update(Message::FullMindmapActivate);
-    let exiting_full = exiting_app.full_mindmap.as_ref().unwrap();
+    let exiting_full = exiting_app.full();
     assert_eq!(
         exiting_full.pending_workspace_load,
         Some(exit_refresh.clone())
@@ -5846,25 +4713,13 @@ fn full_mindmap_refresh_open_respects_dirty_guard_and_pending_exit() {
 #[test]
 fn full_mindmap_hidden_refresh_failure_reverts_filter_and_remains_visible() {
     let dir = full_mindmap_test_dir("workspace-hidden-refresh-failure");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("visible.md"), "# Visible\n").unwrap();
+    write_file(&dir.join("visible.md"), "# Visible\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let mut app = full_mindmap_app(&dir);
     let _ = app.update(Message::ToggleHidden);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let request = app.full().pending_workspace_load.clone().unwrap();
 
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request,
-        result: Err("permission denied".into()),
-    });
+    workspace_loaded(&mut app, request, Err("permission denied".into()));
 
     let full = app
         .full_mindmap
@@ -5890,27 +4745,19 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
         ("files-exit-error", Message::FullMindmapReturnToFiles, true),
     ] {
         let dir = full_mindmap_test_dir(label);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("visible.md"), "# Visible\n").unwrap();
+        write_file(&dir.join("visible.md"), "# Visible\n");
 
-        let mut app = App::default();
-        app.set_workspace(dir.clone(), false);
-        app.full_mindmap = Some(full_workspace_state(&dir));
+        let mut app = full_mindmap_app(&dir);
         let _ = app.update(Message::ToggleHidden);
         let _ = app.update(exit_message);
         let request = app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
+            .full()
             .pending_workspace_load
             .clone()
             .expect("exit should wait for reconciliation");
         assert!(request.exit_after_refresh);
 
-        let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-            request,
-            result: Err("workspace disappeared".into()),
-        });
+        workspace_loaded(&mut app, request, Err("workspace disappeared".into()));
 
         assert!(app.full_mindmap.is_none());
         assert_eq!(app.show_hidden, app.workspace_snapshot_show_hidden);
@@ -5931,29 +4778,25 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
 #[test]
 fn full_mindmap_cycles_its_own_panel_width() {
     let dir = full_mindmap_test_dir("panel-width");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("readme.md"), "# Project\n").unwrap();
+    write_file(&dir.join("readme.md"), "# Project\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.panel_open = false;
-    full.panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
-    app.full_mindmap = Some(full);
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().panel_open = false;
+    app.full_mut().panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
     app.window_size = Some(iced::Size::new(1200.0, 800.0));
     app.mindmap_panel_width = 333.0;
 
     let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.panel_open);
     assert!(full.panel_drag.is_none());
     assert_eq!(full.panel_step, 1);
     assert_eq!(full.panel_width, 600.0);
 
     let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 800.0);
+    assert_eq!(app.full().panel_width, 800.0);
     let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 400.0);
+    assert_eq!(app.full().panel_width, 400.0);
     assert_eq!(app.mindmap_panel_width, 333.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5992,28 +4835,23 @@ fn full_mindmap_focus_preserves_user_panel_visibility() {
     let dir = full_mindmap_test_dir("panel-visibility");
     let folder = dir.join("notes");
     let file = folder.join("guide.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Guide\n").unwrap();
+    write_file(&file, "# Guide\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    let mut app = full_mindmap_app(&dir);
+    assert!(!app.full().panel_open);
 
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    select_file(&mut app, &file);
+    assert!(!app.full().panel_open);
 
     let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
         folder.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.full().panel_open);
 
     let _ = app.update(Message::FullMindmapTogglePanel);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.full().panel_open);
     let _ = app.update(Message::FullMindmapDeselect);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.full().panel_open);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6023,42 +4861,27 @@ fn full_mindmap_panel_width_uses_default_before_first_resize() {
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
     let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().panel_width,
-        MIND_PANEL_DEFAULT
-    );
+    assert_eq!(app.full().panel_width, MIND_PANEL_DEFAULT);
 }
 
 #[test]
 fn full_mindmap_file_selection_previews_without_mutating_dirty_document() {
-    let dir = full_mindmap_test_dir("preview");
-    std::fs::create_dir_all(&dir).unwrap();
-    let preview_file = dir.join("preview.md");
-    std::fs::write(&preview_file, "# Preview\n\nContent\n").unwrap();
+    let (dir, preview_file) = test_dir_with_file("preview", "preview.md", "# Preview\n\nContent\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(std::path::PathBuf::from("current.md"));
-    app.source = "unsaved current document".into();
-    app.saved_source = "saved current document".into();
-    app.dirty = true;
+    let mut app = workspace_app(&dir);
+    open_dirty_document(
+        &mut app,
+        "current.md",
+        "unsaved current document",
+        "saved current document",
+    );
     app.full_mindmap = Some(full_workspace_state(&dir));
 
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        preview_file.clone(),
-    )));
-    assert!(app.full_mindmap.as_ref().unwrap().pending_preview.is_none());
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .is_some());
+    select_file(&mut app, &preview_file);
+    assert!(app.full().pending_preview.is_none());
+    assert!(app.full().pending_preview_settle.is_some());
     let request = settle_full_mindmap_preview(&mut app);
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Loading(_)
-    ));
+    assert!(matches!(app.full().preview, FullMindmapPreview::Loading(_)));
 
     accept_full_mindmap_preview(
         &mut app,
@@ -6067,14 +4890,8 @@ fn full_mindmap_file_selection_previews_without_mutating_dirty_document() {
         "# Preview\n\nContent\n".into(),
     );
 
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { ref path, .. } if path == &preview_file
-    ));
-    assert_eq!(
-        app.file.as_deref(),
-        Some(std::path::Path::new("current.md"))
-    );
+    assert_eq!(previewed_document(&app), Some(preview_file.as_path()));
+    assert_eq!(app.file.as_deref(), Some(Path::new("current.md")));
     assert_eq!(app.source, "unsaved current document");
     assert!(app.dirty);
     let _preview_view = app.view();
@@ -6083,55 +4900,33 @@ fn full_mindmap_file_selection_previews_without_mutating_dirty_document() {
 
 #[test]
 fn full_mindmap_preview_selection_waits_for_settle_before_read() {
-    let dir = full_mindmap_test_dir("preview-settle");
-    let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
+    let (dir, file) = test_dir_with_file("preview-settle", "preview.md", "# Preview\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let mut app = full_mindmap_app(&dir);
 
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
+    select_file(&mut app, &file);
     let settle = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
+        .full()
         .pending_preview_settle
         .clone()
         .expect("file selection should own a settle timer");
-    assert!(app.full_mindmap.as_ref().unwrap().pending_preview.is_none());
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Loading(ref path) if path == &file
-    ));
+    assert!(app.full().pending_preview.is_none());
+    assert_eq!(loading_preview(&app), Some(file.as_path()));
 
     let _ = app.update(Message::FullMindmapPreviewSettle { request: settle });
     let preview_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
+        .full()
         .pending_preview
         .clone()
         .expect("settle should start the bounded read");
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .is_none());
+    assert!(app.full().pending_preview_settle.is_none());
     accept_full_mindmap_preview(
         &mut app,
         &preview_request,
         file.clone(),
         "# Preview\n".into(),
     );
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { ref path, .. } if path == &file
-    ));
+    assert_eq!(previewed_document(&app), Some(file.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6153,27 +4948,21 @@ fn full_mindmap_preview_keeps_blocks_beyond_legacy_caps() {
     }
     std::fs::write(&file, &source).unwrap();
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &file);
     let request = settle_full_mindmap_preview(&mut app);
-    let _ = app.update(Message::FullMindmapPreviewLoaded {
-        request: request.clone(),
-        result: Ok((file.clone(), source.clone())),
-    });
+    preview_loaded(
+        &mut app,
+        request.clone(),
+        Ok((file.clone(), source.clone())),
+    );
     // Large complete previews parse off-thread in production. Feed the
     // accepted worker result directly here so this regression remains
     // deterministic without waiting on the runtime task scheduler.
     let parsed = parse_full_mindmap_preview_blocking(file.clone(), source);
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
+    preview_parsed(&mut app, request, Ok(parsed));
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     match &full.preview {
         FullMindmapPreview::Document {
             blocks, truncated, ..
@@ -6188,35 +4977,81 @@ fn full_mindmap_preview_keeps_blocks_beyond_legacy_caps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `count` paragraph blocks that each hold `text`.
+fn paragraphs(count: u64, text: &str) -> Vec<(BlockId, Block)> {
+    (0..count)
+        .map(|index| {
+            let paragraph = Block::Paragraph(vec![Inline::Text(text.into())]);
+            (BlockId(index), paragraph)
+        })
+        .collect()
+}
+
+/// An asset index in which each listed block needs the image at its URL.
+fn image_assets(
+    images: impl IntoIterator<Item = (BlockId, String)>,
+) -> Option<Arc<FullMindmapPreviewAssetIndex>> {
+    let by_block = images
+        .into_iter()
+        .map(|(id, url)| (id, vec![FullMindmapPreviewAsset::Image(url)]))
+        .collect();
+    Some(Arc::new(FullMindmapPreviewAssetIndex { by_block }))
+}
+
+/// A parsed, untruncated preview of `path` without a worker-built shape.
+fn document_preview(
+    path: &Path,
+    blocks: Vec<(BlockId, Block)>,
+    assets: Option<Arc<FullMindmapPreviewAssetIndex>>,
+) -> FullMindmapPreview {
+    FullMindmapPreview::Document {
+        path: path.to_path_buf(),
+        blocks,
+        truncated: false,
+        shape: None,
+        assets,
+    }
+}
+
+/// An app whose Full Mindmap has `file` selected and already previewed as
+/// request 1; the preview window is not built yet.
+fn previewing_app(
+    file: &Path,
+    blocks: Vec<(BlockId, Block)>,
+    assets: Option<Arc<FullMindmapPreviewAssetIndex>>,
+) -> App {
+    let mut full = App::new_full_mindmap_state();
+    full.selected = Some(WorkspaceNodeId::File(file.to_path_buf()));
+    full.preview_identity = Some(PendingFullMindmapPreview {
+        id: 1,
+        path: file.to_path_buf(),
+    });
+    full.preview = document_preview(file, blocks, assets);
+    let mut app = App::default();
+    app.full_mindmap = Some(full);
+    app
+}
+
+fn preview_identity(app: &App) -> FullMindmapPreviewIdentity {
+    FullMindmapPreviewIdentity {
+        namespace: app.full().preview_namespace,
+        request: app.full().preview_identity.clone().unwrap(),
+    }
+}
+
 #[test]
 fn full_mindmap_preview_virtual_window_is_owned_and_ranges_large_documents() {
     let file = PathBuf::from("preview.md");
-    let blocks = (0..320)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("x".repeat(80))]),
-            )
-        })
-        .collect::<Vec<_>>();
+    let blocks = paragraphs(320, &"x".repeat(80));
     let mut app = App::default();
     app.virt_window.range = (7, 9);
     app.virt_window.active = true;
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    {
-        let full = app.full_mindmap.as_mut().unwrap();
-        full.selected = Some(WorkspaceNodeId::File(file.clone()));
-        full.preview = FullMindmapPreview::Document {
-            path: file,
-            blocks: blocks.clone(),
-            truncated: false,
-            shape: None,
-            assets: None,
-        };
-    }
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
+    app.full_mut().preview = document_preview(&file, blocks.clone(), None);
     app.rebuild_full_mindmap_preview_here();
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.preview_window.active);
     assert!(full.preview_window.range.1 - full.preview_window.range.0 < blocks.len());
     assert!(full.preview_window.bottom_spacer().is_some());
@@ -6227,112 +5062,40 @@ fn full_mindmap_preview_virtual_window_is_owned_and_ranges_large_documents() {
 
 #[test]
 fn full_mindmap_preview_geometry_refresh_discards_sparse_height_adjustments() {
-    let file = PathBuf::from("geometry.md");
-    let blocks = (0..320)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("x".into())]),
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut app = App::default();
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    app.full_mindmap = Some(full);
+    let mut app = previewing_app(Path::new("geometry.md"), paragraphs(320, "x"), None);
     app.rebuild_full_mindmap_preview_here();
     let dpos = 10;
-    let base = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_window
-        .prefix_at(dpos + 1);
-    app.full_mindmap
-        .as_mut()
-        .unwrap()
+    let base = app.full().preview_window.prefix_at(dpos + 1);
+    app.full_mut()
         .preview_window
         .apply_height_delta(dpos, 120.0);
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_window
-            .prefix_at(dpos + 1),
-        base + 120.0
-    );
+    assert_eq!(app.full().preview_window.prefix_at(dpos + 1), base + 120.0);
 
     // Theme/font/panel-width/window-bound changes all route through this
     // helper. They invalidate real measured heights and sparse deltas
     // before rebuilding the retained worker shape.
     let _ = app.refresh_full_mindmap_preview_heights();
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_window
-            .prefix_at(dpos + 1),
-        base
-    );
+    assert_eq!(app.full().preview_window.prefix_at(dpos + 1), base);
 }
 
 #[test]
 fn full_mindmap_preview_asset_prime_is_visible_range_bounded() {
-    let file = PathBuf::from("asset-heavy.md");
-    let blocks = (0..320u64)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![Inline::Text("visible".into())]),
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut by_block = HashMap::new();
-    for (id, _) in &blocks {
-        by_block.insert(
-            *id,
-            vec![FullMindmapPreviewAsset::Image(format!(
-                "https://example.test/{}.png",
-                id.0
-            ))],
-        );
-    }
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
-    };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let blocks = paragraphs(320, "visible");
+    let assets = image_assets(
+        blocks
+            .iter()
+            .map(|(id, _)| (*id, format!("https://example.test/{}.png", id.0))),
+    );
+    let mut app = previewing_app(Path::new("asset-heavy.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
     let _ = app.prime_full_mindmap_preview_assets();
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.preview_loading_images.len() <= FULL_MINDMAP_PREVIEW_ASSET_BATCH);
     assert!(full.preview_asset_cursor <= FULL_MINDMAP_PREVIEW_ASSET_BATCH);
 }
 
 #[test]
 fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
-    let file = PathBuf::from("asset-failure.md");
     let url = "https://example.test/permanent.png".to_string();
     let blocks = vec![(
         BlockId(0),
@@ -6342,46 +5105,14 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
             link: None,
         },
     )];
-    let mut by_block = HashMap::new();
-    by_block.insert(
-        BlockId(0),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
-    };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let assets = image_assets([(BlockId(0), url.clone())]);
+    let mut app = previewing_app(Path::new("asset-failure.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
     let _ = app.prime_full_mindmap_preview_assets();
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full_mindmap.as_ref().unwrap().preview_namespace,
-        request: app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_identity
-            .clone()
-            .unwrap(),
-    };
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_loading_images
-        .contains_key(&url));
-    let range = app.full_mindmap.as_ref().unwrap().preview_window.range;
-    let wave = app.full_mindmap.as_ref().unwrap().preview_asset_wave_id;
+    let identity = preview_identity(&app);
+    assert!(app.full().preview_loading_images.contains_key(&url));
+    let range = app.full().preview_window.range;
+    let wave = app.full().preview_asset_wave_id;
 
     // The accepted failure is terminal for this identity/range. The
     // handler still primes the next descriptor, but never re-dispatches
@@ -6393,7 +5124,7 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
         url: url.clone(),
         result: Err("permanent failure".into()),
     });
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.preview_failed_images.contains(&url));
     assert!(full.preview_loading_images.is_empty());
     assert!(matches!(
@@ -6404,12 +5135,7 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
     // Identity-less legacy document completion cannot replace a
     // preview-owned terminal failure with a late successful fetch.
     let _ = app.update(Message::ImageFetched(url.clone(), Ok(vec![1, 2, 3])));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_failed_images
-        .contains(&url));
+    assert!(app.full().preview_failed_images.contains(&url));
     assert!(matches!(
         app.image_cache.get(&url),
         Some(ImageState::Failed)
@@ -6418,9 +5144,9 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
     // A same-range prime (including a cursor replay caused by another
     // layout callback) keeps the failed sentinel terminal rather than
     // deleting it and starting an unbounded retry loop.
-    app.full_mindmap.as_mut().unwrap().preview_asset_cursor = 0;
+    app.full_mut().preview_asset_cursor = 0;
     let _ = app.prime_full_mindmap_preview_assets();
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.preview_loading_images.is_empty());
     assert!(full.preview_failed_images.contains(&url));
     assert!(matches!(
@@ -6431,108 +5157,49 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
 
 #[test]
 fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
-    let file = PathBuf::from("asset-wave-reentry.md");
     let url = "https://example.test/retry-on-range.png".to_string();
+    let image = |alt: &str| Block::Image {
+        url: url.clone(),
+        alt: alt.into(),
+        link: None,
+    };
     let blocks = vec![
-        (
-            BlockId(0),
-            Block::Image {
-                url: url.clone(),
-                alt: "range A".into(),
-                link: None,
-            },
-        ),
-        (
-            BlockId(1),
-            Block::Image {
-                url: url.clone(),
-                alt: "range B".into(),
-                link: None,
-            },
-        ),
+        (BlockId(0), image("range A")),
+        (BlockId(1), image("range B")),
     ];
-    let mut by_block = HashMap::new();
-    by_block.insert(
-        BlockId(0),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    by_block.insert(
-        BlockId(1),
-        vec![FullMindmapPreviewAsset::Image(url.clone())],
-    );
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: Some(Arc::new(FullMindmapPreviewAssetIndex { by_block })),
-    };
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let assets = image_assets([(BlockId(0), url.clone()), (BlockId(1), url.clone())]);
+    let mut app = previewing_app(Path::new("asset-wave-reentry.md"), blocks, assets);
     app.rebuild_full_mindmap_preview_here();
-    app.full_mindmap.as_mut().unwrap().preview_window.range = (0, 1);
+    app.full_mut().preview_window.range = (0, 1);
     let _ = app.prime_full_mindmap_preview_assets();
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full_mindmap.as_ref().unwrap().preview_namespace,
-        request: app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_identity
-            .clone()
-            .unwrap(),
-    };
-    let wave_a = app.full_mindmap.as_ref().unwrap().preview_asset_wave_id;
+    let identity = preview_identity(&app);
+    let wave_a = app.full().preview_asset_wave_id;
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_loading_images
-            .get(&url)
-            .unwrap()
-            .range,
+        app.full().preview_loading_images.get(&url).unwrap().range,
         (0, 1)
     );
 
     // Move off-screen. The old Loading sentinel is drained before the
     // new wave, so a hung A request cannot consume the 64-item cap.
-    app.full_mindmap.as_mut().unwrap().preview_window.range = (1, 2);
+    app.full_mut().preview_window.range = (1, 2);
     let _ = app.prime_full_mindmap_preview_assets();
-    let wave_b = app.full_mindmap.as_ref().unwrap().preview_asset_wave_id;
+    let wave_b = app.full().preview_asset_wave_id;
     assert_ne!(wave_a, wave_b);
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_loading_images
-            .get(&url)
-            .unwrap()
-            .range,
+        app.full().preview_loading_images.get(&url).unwrap().range,
         (1, 2)
     );
 
     // Re-enter A before its original request completes. The monotonic
     // wave id distinguishes this A from the old A even though the range
     // and URL are identical.
-    app.full_mindmap.as_mut().unwrap().preview_window.range = (0, 1);
+    app.full_mut().preview_window.range = (0, 1);
     let _ = app.prime_full_mindmap_preview_assets();
-    let wave_a2 = app.full_mindmap.as_ref().unwrap().preview_asset_wave_id;
+    let wave_a2 = app.full().preview_asset_wave_id;
     assert_ne!(wave_a, wave_a2);
     assert_ne!(wave_b, wave_a2);
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_loading_images
-            .get(&url)
-            .unwrap()
-            .wave,
+        app.full().preview_loading_images.get(&url).unwrap().wave,
         wave_a2
     );
 
@@ -6545,7 +5212,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
         url: url.clone(),
         result: Err("old range failure".into()),
     });
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(!full.preview_failed_images.contains(&url));
     assert_eq!(full.preview_loading_images.get(&url).unwrap().wave, wave_a2);
     assert!(matches!(
@@ -6562,56 +5229,27 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
         url: url.clone(),
         result: Err("current range failure".into()),
     });
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert!(full.preview_failed_images.contains(&url));
     assert!(full.preview_loading_images.is_empty());
     assert!(matches!(
         app.image_cache.get(&url),
         Some(ImageState::Failed)
     ));
-    app.full_mindmap.as_mut().unwrap().preview_asset_cursor = 0;
+    app.full_mut().preview_asset_cursor = 0;
     let _ = app.prime_full_mindmap_preview_assets();
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_loading_images
-        .is_empty());
+    assert!(app.full().preview_loading_images.is_empty());
 }
 
 #[test]
 fn full_mindmap_preview_duplicate_diagram_completion_cannot_overwrite_ready() {
-    let file = PathBuf::from("diagram-wave.md");
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    full.preview = FullMindmapPreview::Document {
-        path: file,
-        blocks: Vec::new(),
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    full.preview_window.range = (0, 1);
-    let mut app = App::default();
+    let mut app = previewing_app(Path::new("diagram-wave.md"), Vec::new(), None);
+    app.full_mut().preview_window.range = (0, 1);
     let theme_id = app.diagram_theme_id;
     let key = (77, theme_id);
-    app.full_mindmap = Some(full);
-    let identity = FullMindmapPreviewIdentity {
-        namespace: app.full_mindmap.as_ref().unwrap().preview_namespace,
-        request: app
-            .full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_identity
-            .clone()
-            .unwrap(),
-    };
+    let identity = preview_identity(&app);
     let range = (0, 1);
-    let wave = app.full_mindmap.as_ref().unwrap().preview_asset_wave_id;
+    let wave = app.full().preview_asset_wave_id;
     let owner = FullMindmapPreviewAssetIdentity {
         preview: identity.clone(),
         range,
@@ -6619,11 +5257,7 @@ fn full_mindmap_preview_duplicate_diagram_completion_cannot_overwrite_ready() {
     };
     app.diagram_cache
         .put(key, crate::diagram::DiagramState::Pending);
-    app.full_mindmap
-        .as_mut()
-        .unwrap()
-        .preview_pending_diagrams
-        .insert(key, owner);
+    app.full_mut().preview_pending_diagrams.insert(key, owner);
     let rendered = crate::diagram::RenderOutput {
         svg: vec![1, 2, 3],
         rgba: vec![255, 0, 0, 255],
@@ -6638,12 +5272,7 @@ fn full_mindmap_preview_duplicate_diagram_completion_cannot_overwrite_ready() {
         theme_id,
         result: Ok(rendered),
     });
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_pending_diagrams
-        .is_empty());
+    assert!(app.full().preview_pending_diagrams.is_empty());
     assert!(matches!(
         app.diagram_cache.peek(&key),
         Some(crate::diagram::DiagramState::Ready { .. })
@@ -6668,30 +5297,21 @@ fn full_mindmap_preview_duplicate_diagram_completion_cannot_overwrite_ready() {
 #[test]
 fn full_mindmap_preview_selection_resets_window_and_stale_measurement() {
     let dir = full_mindmap_test_dir("preview-window-stale");
-    std::fs::create_dir_all(&dir).unwrap();
     let first = dir.join("first.md");
     let second = dir.join("second.md");
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        first.clone(),
-    )));
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &first);
     let first_request = settle_full_mindmap_preview(&mut app);
     accept_full_mindmap_preview(&mut app, &first_request, first.clone(), "# First\n".into());
-    app.full_mindmap
-        .as_mut()
-        .unwrap()
+    app.full_mut()
         .preview_height_cache
         .set_measured(BlockId(0), 777.0);
-    let old_generation = app.full_mindmap.as_ref().unwrap().preview_generation;
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        second.clone(),
-    )));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let old_generation = app.full().preview_generation;
+    select_file(&mut app, &second);
+    let full = app.full();
     assert!(full.preview_generation > old_generation);
     assert!(full.preview_window.display.is_empty());
     assert_ne!(
@@ -6701,7 +5321,7 @@ fn full_mindmap_preview_selection_resets_window_and_stale_measurement() {
 
     let current = settle_full_mindmap_preview(&mut app);
     accept_full_mindmap_preview(&mut app, &current, second.clone(), "# Second\n".into());
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     let generation = full.preview_generation;
     let namespace = full.preview_namespace;
     let identity = full.preview_identity.as_ref().unwrap().id;
@@ -6713,14 +5333,9 @@ fn full_mindmap_preview_selection_resets_window_and_stale_measurement() {
         measured: vec![(BlockId(0), 9999.0)],
         at_offset: 0.0,
     });
-    assert!(matches!(
-        &app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { path, .. } if path == &second
-    ));
+    assert_eq!(previewed_document(&app), Some(second.as_path()));
     assert_ne!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
+        app.full()
             .preview_height_cache
             .get(BlockId(0), &Block::Rule),
         9999.0
@@ -6733,47 +5348,26 @@ fn full_mindmap_stale_preview_settle_after_new_selection_is_ignored() {
     let dir = full_mindmap_test_dir("preview-settle-stale");
     let first = dir.join("first.md");
     let second = dir.join("second.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(first)));
-    let stale = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .clone()
-        .unwrap();
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        second.clone(),
-    )));
-    let current = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .clone()
-        .unwrap();
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &first);
+    let stale = app.full().pending_preview_settle.clone().unwrap();
+    select_file(&mut app, &second);
+    let current = app.full().pending_preview_settle.clone().unwrap();
     assert_ne!(stale, current);
 
     let _ = app.update(Message::FullMindmapPreviewSettle { request: stale });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_preview_settle.clone()),
-        Some(current.clone())
-    );
-    assert!(app.full_mindmap.as_ref().unwrap().pending_preview.is_none());
+    assert_eq!(app.full().pending_preview_settle, Some(current.clone()));
+    assert!(app.full().pending_preview.is_none());
 
     let _ = app.update(Message::FullMindmapPreviewSettle { request: current });
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_preview
             .as_ref()
-            .and_then(|full| full.pending_preview.as_ref().map(|request| &request.path)),
+            .map(|request| &request.path),
         Some(&second)
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -6781,18 +5375,12 @@ fn full_mindmap_stale_preview_settle_after_new_selection_is_ignored() {
 
 #[test]
 fn full_mindmap_preview_reset_keeps_settle_worker_alive() {
-    let dir = full_mindmap_test_dir("preview-settle-worker-rearm");
-    let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
+    let (dir, file) =
+        test_dir_with_file("preview-settle-worker-rearm", "preview.md", "# Preview\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let full = app.full_mindmap.as_ref().unwrap();
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &file);
+    let full = app.full();
     assert!(full.pending_preview_settle.is_some());
     assert!(full.preview_settle_worker_started);
     assert!(matches!(&full.preview, FullMindmapPreview::Loading(path) if path == &file));
@@ -6800,21 +5388,9 @@ fn full_mindmap_preview_reset_keeps_settle_worker_alive() {
     // value. The persistent stream remains the sole worker and can own a
     // later selection without leaving a dead receiver behind.
     app.reset_full_mindmap_preview_window();
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_settle_worker_started
-    );
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .is_some());
+    assert!(app.full().preview_settle_worker_started);
+    select_file(&mut app, &file);
+    assert!(app.full().pending_preview_settle.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6822,18 +5398,10 @@ fn full_mindmap_preview_reset_keeps_settle_worker_alive() {
 fn full_mindmap_first_preview_selection_delivers_settle_to_worker() {
     let dir = full_mindmap_test_dir("preview-settle-worker-first-selection");
     let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
+    write_file(&file, "# Preview\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    assert!(
-        !app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_settle_worker_started
-    );
+    let mut app = full_mindmap_app(&dir);
+    assert!(!app.full().preview_settle_worker_started);
 
     // This is the production call order: the first selection starts the
     // persistent worker and publishes its request in one update. Observe
@@ -6841,22 +5409,12 @@ fn full_mindmap_first_preview_selection_delivers_settle_to_worker() {
     // no test-only send after subscription can hide a missed first wake.
     let _worker_task = app.schedule_full_mindmap_preview(Some(file.clone()));
     let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview_settle.clone())
+        .full()
+        .pending_preview_settle
+        .clone()
         .expect("first selection should own a pending settle");
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_settle_worker_started
-    );
-    let receiver = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_settle_tx
-        .subscribe();
+    assert!(app.full().preview_settle_worker_started);
+    let receiver = app.full().preview_settle_tx.subscribe();
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
@@ -6915,146 +5473,76 @@ fn full_mindmap_stale_preview_parse_after_new_selection_is_ignored() {
     let dir = full_mindmap_test_dir("preview-parse-stale");
     let first = dir.join("first.md");
     let second = dir.join("second.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        first.clone(),
-    )));
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &first);
     let first_request = settle_full_mindmap_preview(&mut app);
     let large_source = format!(
         "# First\n\n{}",
         "x".repeat(FULL_MINDMAP_PREVIEW_STALE_SOURCE_BYTES)
     );
-    let _ = app.update(Message::FullMindmapPreviewLoaded {
-        request: first_request.clone(),
-        result: Ok((first.clone(), large_source)),
-    });
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_preview.as_ref(),
-        Some(&first_request)
+    preview_loaded(
+        &mut app,
+        first_request.clone(),
+        Ok((first.clone(), large_source)),
     );
+    assert_eq!(app.full().pending_preview.as_ref(), Some(&first_request));
 
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        second.clone(),
-    )));
+    select_file(&mut app, &second);
     let _second_request = settle_full_mindmap_preview(&mut app);
     let stale_preview = parse_full_mindmap_preview_blocking(first.clone(), "# First\n".into());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: first_request,
-        result: Ok(stale_preview),
-    });
+    preview_parsed(&mut app, first_request, Ok(stale_preview));
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
+        app.full()
             .pending_preview
             .as_ref()
             .map(|pending| &pending.path),
         Some(&second)
     );
-    assert!(matches!(
-        &app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Loading(path) if path == &second
-    ));
+    assert_eq!(loading_preview(&app), Some(second.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_preview_loaded_defers_parse_for_short_source() {
-    let dir = full_mindmap_test_dir("preview-parse-deferred");
-    let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
+    let (dir, file) = test_dir_with_file("preview-parse-deferred", "preview.md", "# Preview\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &file);
     let request = settle_full_mindmap_preview(&mut app);
     let source = "# Preview\n".to_string();
 
     // Loaded only hands source ownership to the worker. It must not parse
     // or materialize blocks synchronously on the update thread.
-    let _ = app.update(Message::FullMindmapPreviewLoaded {
-        request: request.clone(),
-        result: Ok((file.clone(), source.clone())),
-    });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_preview.as_ref()),
-        Some(&request)
+    preview_loaded(
+        &mut app,
+        request.clone(),
+        Ok((file.clone(), source.clone())),
     );
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Loading(ref path) if path == &file
-    ));
+    assert_eq!(app.full().pending_preview.as_ref(), Some(&request));
+    assert_eq!(loading_preview(&app), Some(file.as_path()));
 
     let parsed = parse_full_mindmap_preview_blocking(file.clone(), source);
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Document { ref path, .. } if path == &file
-    ));
+    preview_parsed(&mut app, request, Ok(parsed));
+    assert_eq!(previewed_document(&app), Some(file.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_preview_measurement_coalesces_and_releases_empty_result() {
-    let root = PathBuf::from("/preview-measurement-coalesced");
-    let file = root.join("preview.md");
-    let blocks = (0..320u64)
-        .map(|index| {
-            (
-                BlockId(index),
-                Block::Paragraph(vec![crate::ast::Inline::Text("x".into())]),
-            )
-        })
-        .collect();
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview = FullMindmapPreview::Document {
-        path: file.clone(),
-        blocks,
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
-    full.preview_identity = Some(PendingFullMindmapPreview {
-        id: 1,
-        path: file.clone(),
-    });
-    let mut app = App::default();
-    app.full_mindmap = Some(full);
+    let file = PathBuf::from("/preview-measurement-coalesced/preview.md");
+    let mut app = previewing_app(&file, paragraphs(320, "x"), None);
     app.rebuild_full_mindmap_preview_here();
-    assert!(app.full_mindmap.as_ref().unwrap().preview_window.active);
+    assert!(app.full().preview_window.active);
 
     let _first = app.measure_full_mindmap_preview_heights();
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_measurement_pending
-    );
+    assert!(app.full().preview_measurement_pending);
     let _second = app.measure_full_mindmap_preview_heights();
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_measurement_pending
-    );
+    assert!(app.full().preview_measurement_pending);
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     let generation = full.preview_generation;
     let namespace = full.preview_namespace;
     let identity = full.preview_identity.as_ref().unwrap().id;
@@ -7066,46 +5554,21 @@ fn full_mindmap_preview_measurement_coalesces_and_releases_empty_result() {
         measured: vec![(BlockId(0), 24.0)],
         at_offset: 0.0,
     });
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .preview_height_cache
-        .is_measured(BlockId(0)));
-    assert!(
-        !app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_measurement_pending
-    );
+    assert!(app.full().preview_height_cache.is_measured(BlockId(0)));
+    assert!(!app.full().preview_measurement_pending);
 
     // A later operation may find no new IDs (for example while the
     // widget tree is being replaced); its empty completion still clears
     // the guard without creating a dispatch loop.
     let _third = app.measure_full_mindmap_preview_heights();
-    assert!(
-        app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_measurement_pending
-    );
-    let full = app.full_mindmap.as_ref().unwrap();
+    assert!(app.full().preview_measurement_pending);
+    let full = app.full();
     let generation = full.preview_generation;
     let namespace = full.preview_namespace;
     let identity = full.preview_identity.as_ref().unwrap().id;
-    let file = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| match &full.preview {
-            FullMindmapPreview::Document { path, .. } => Some(path.clone()),
-            _ => None,
-        })
-        .unwrap();
-    let range = app.full_mindmap.as_ref().unwrap().preview_window.range;
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().preview_measurement_range,
-        Some(range)
-    );
+    let file = previewed_document(&app).unwrap().to_path_buf();
+    let range = app.full().preview_window.range;
+    assert_eq!(app.full().preview_measurement_range, Some(range));
     let _ = app.update(Message::FullMindmapPreviewBlockHeightsMeasured {
         path: file,
         namespace,
@@ -7114,12 +5577,7 @@ fn full_mindmap_preview_measurement_coalesces_and_releases_empty_result() {
         measured: Vec::new(),
         at_offset: 0.0,
     });
-    assert!(
-        !app.full_mindmap
-            .as_ref()
-            .unwrap()
-            .preview_measurement_pending
-    );
+    assert!(!app.full().preview_measurement_pending);
 }
 
 #[test]
@@ -7141,56 +5599,23 @@ fn full_mindmap_stale_preview_worker_exits_before_parsing() {
 
 #[test]
 fn full_mindmap_preview_settle_cancels_on_folder_selection_and_exit() {
-    let dir = full_mindmap_test_dir("preview-settle-cancel");
-    let file = dir.join("preview.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Preview\n").unwrap();
+    let (dir, file) = test_dir_with_file("preview-settle-cancel", "preview.md", "# Preview\n");
 
-    let mut folder_app = App::default();
-    folder_app.set_workspace(dir.clone(), false);
-    folder_app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = folder_app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let stale_folder = folder_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .clone()
-        .unwrap();
+    let mut folder_app = full_mindmap_app(&dir);
+    select_file(&mut folder_app, &file);
+    let stale_folder = folder_app.full().pending_preview_settle.clone().unwrap();
     let _ = folder_app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::Root(
         dir.clone(),
     )));
-    assert!(folder_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .is_none());
+    assert!(folder_app.full().pending_preview_settle.is_none());
     let _ = folder_app.update(Message::FullMindmapPreviewSettle {
         request: stale_folder,
     });
-    assert!(folder_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview
-        .is_none());
+    assert!(folder_app.full().pending_preview.is_none());
 
-    let mut exit_app = App::default();
-    exit_app.set_workspace(dir.clone(), false);
-    exit_app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = exit_app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let stale_exit = exit_app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .clone()
-        .unwrap();
+    let mut exit_app = full_mindmap_app(&dir);
+    select_file(&mut exit_app, &file);
+    let stale_exit = exit_app.full().pending_preview_settle.clone().unwrap();
     let _ = exit_app.update(Message::ExitFullMindmap);
     assert!(exit_app.full_mindmap.is_none());
     let _ = exit_app.update(Message::FullMindmapPreviewSettle {
@@ -7202,53 +5627,30 @@ fn full_mindmap_preview_settle_cancels_on_folder_selection_and_exit() {
 
 #[test]
 fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
-    let dir = full_mindmap_test_dir("preview-settle-enter");
-    let file = dir.join("open.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Open\n").unwrap();
+    let (dir, file) = test_dir_with_file("preview-settle-enter", "open.md", "# Open\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    app.full_mindmap = Some(full);
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let stale_settle = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .clone()
-        .unwrap();
+    let mut app = full_mindmap_app(&dir);
+    app.full_mut().selected = Some(WorkspaceNodeId::File(file.clone()));
+    select_file(&mut app, &file);
+    let stale_settle = app.full().pending_preview_settle.clone().unwrap();
 
     let _ = app.update(Message::FullMindmapActivate);
     let open_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_open.clone())
+        .full()
+        .pending_open
+        .clone()
         .expect("Enter should start file activation immediately");
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_preview_settle
-        .is_none());
-    assert!(app.full_mindmap.as_ref().unwrap().pending_preview.is_none());
+    assert!(app.full().pending_preview_settle.is_none());
+    assert!(app.full().pending_preview.is_none());
     let _ = app.update(Message::FullMindmapPreviewSettle {
         request: stale_settle,
     });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.clone()),
-        Some(open_request.clone())
+    assert_eq!(app.full().pending_open, Some(open_request.clone()));
+    file_loaded(
+        &mut app,
+        open_request,
+        Ok((file.clone(), "# Open\n".into())),
     );
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: open_request,
-        result: Ok((file.clone(), "# Open\n".into())),
-    });
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     let _ = std::fs::remove_dir_all(&dir);
@@ -7256,29 +5658,17 @@ fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
 
 #[test]
 fn full_mindmap_ready_preview_selection_does_not_duplicate_request() {
-    let dir = full_mindmap_test_dir("preview-ready");
-    let file = dir.join("ready.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&file, "# Ready\n").unwrap();
+    let (dir, file) = test_dir_with_file("preview-ready", "ready.md", "# Ready\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let mut full = full_workspace_state(&dir);
     full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview = FullMindmapPreview::Document {
-        path: file.clone(),
-        blocks: Vec::new(),
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
+    full.preview = document_preview(&file, Vec::new(), None);
     app.full_mindmap = Some(full);
     app.full_mindmap_request_seq = 41;
 
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
-    let full = app.full_mindmap.as_ref().unwrap();
+    select_file(&mut app, &file);
+    let full = app.full();
     assert_eq!(app.full_mindmap_request_seq, 41);
     assert!(full.pending_preview_settle.is_none());
     assert!(full.pending_preview.is_none());
@@ -7291,31 +5681,17 @@ fn full_mindmap_ready_preview_selection_does_not_duplicate_request() {
 
 #[test]
 fn full_mindmap_entry_previews_the_already_open_workspace_file() {
-    let dir = full_mindmap_test_dir("initial-preview");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("current.md");
-    std::fs::write(&file, "# Current\n\nPreview me\n").unwrap();
+    let (dir, file) =
+        test_dir_with_file("initial-preview", "current.md", "# Current\n\nPreview me\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Current\n\nPreview me\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&dir);
+    open_document(&mut app, file.clone(), "# Current\n\nPreview me\n");
 
     let _ = app.enter_full_mindmap();
     complete_full_mindmap_folder_loads(&mut app);
-    let preview_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("entry preview should own a parse request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: preview_request,
-        result: Ok(parsed),
-    });
+    parse_pending_preview(&mut app, &file, "entry preview should own a parse request");
 
-    let full = app.full_mindmap.as_ref().unwrap();
+    let full = app.full();
     assert_eq!(full.selected, Some(WorkspaceNodeId::File(file.clone())));
     assert!(matches!(
         &full.preview,
@@ -7328,39 +5704,21 @@ fn full_mindmap_entry_previews_the_already_open_workspace_file() {
 #[test]
 fn full_mindmap_ignores_stale_preview_completion() {
     let dir = full_mindmap_test_dir("stale-preview");
-    std::fs::create_dir_all(&dir).unwrap();
     let first = dir.join("first.md");
     let second = dir.join("second.md");
-    std::fs::write(&first, "# First\n").unwrap();
-    std::fs::write(&second, "# Second\n").unwrap();
+    write_file(&first, "# First\n");
+    write_file(&second, "# Second\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        first.clone(),
-    )));
+    let mut app = full_mindmap_app(&dir);
+    select_file(&mut app, &first);
     let stale = settle_full_mindmap_preview(&mut app);
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
-        second.clone(),
-    )));
+    select_file(&mut app, &second);
     let current = settle_full_mindmap_preview(&mut app);
 
-    let _ = app.update(Message::FullMindmapPreviewLoaded {
-        request: stale,
-        result: Ok((first, "# Stale\n".into())),
-    });
+    preview_loaded(&mut app, stale, Ok((first, "# Stale\n".into())));
 
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_preview.clone()),
-        Some(current)
-    );
-    assert!(matches!(
-        app.full_mindmap.as_ref().unwrap().preview,
-        FullMindmapPreview::Loading(ref path) if path == &second
-    ));
+    assert_eq!(app.full().pending_preview, Some(current));
+    assert_eq!(loading_preview(&app), Some(second.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7386,8 +5744,7 @@ fn full_mindmap_view_builds_while_loading_and_after_workspace_acceptance() {
     }
 
     let dir = full_mindmap_test_dir("view");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("readme.md"), "# Project\n").unwrap();
+    write_file(&dir.join("readme.md"), "# Project\n");
     app.set_workspace(dir.clone(), false);
     {
         let _workspace_view = app.view();
@@ -7398,29 +5755,20 @@ fn full_mindmap_view_builds_while_loading_and_after_workspace_acceptance() {
 
 #[test]
 fn full_mindmap_expansion_is_independent_from_document_and_sidebar_state() {
-    let root = std::path::PathBuf::from("/workspace");
+    let root = PathBuf::from("/workspace");
     let folder = root.join("src");
     let mut app = App::default();
     app.workspace = Some(root.clone());
-    app.workspace_tree = Some(Node {
-        path: root.clone(),
-        name: "workspace".into(),
-        is_dir: true,
-        children: vec![Node {
-            path: folder.clone(),
-            name: "src".into(),
-            is_dir: true,
-            children: vec![Node {
-                path: folder.join("app.rs"),
-                name: "app.rs".into(),
-                is_dir: false,
-                children: Vec::new(),
-                recursive_supported_file_count: None,
-            }],
-            recursive_supported_file_count: Some(tree::RecursiveFileCount::Exact(1)),
-        }],
-        recursive_supported_file_count: Some(tree::RecursiveFileCount::Exact(1)),
-    });
+    let file_node = Node {
+        path: folder.join("app.rs"),
+        name: "app.rs".into(),
+        is_dir: false,
+        children: Vec::new(),
+        recursive_supported_file_count: None,
+    };
+    let one_file = RecursiveFileCount::Exact(1);
+    let folder_tree = folder_node(&folder, vec![file_node], one_file);
+    app.workspace_tree = Some(folder_node(&root, vec![folder_tree], one_file));
     app.full_mindmap = Some(full_workspace_state(&root));
     app.expanded.insert(root.clone());
     app.mindmap_collapsed.insert(BlockId(99));
@@ -7429,12 +5777,7 @@ fn full_mindmap_expansion_is_independent_from_document_and_sidebar_state() {
         folder.clone(),
     )));
 
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .expanded
-        .contains(&folder));
+    assert!(app.full().expanded.contains(&folder));
     assert!(!app.expanded.contains(&folder));
     assert!(app.mindmap_collapsed.contains(&BlockId(99)));
 }
@@ -7442,32 +5785,20 @@ fn full_mindmap_expansion_is_independent_from_document_and_sidebar_state() {
 #[test]
 fn full_mindmap_file_open_successfully_loads_and_exits() {
     let dir = full_mindmap_test_dir("open");
-    std::fs::create_dir_all(&dir).unwrap();
     let old = dir.join("old.md");
     let new = dir.join("new.md");
-    std::fs::write(&old, "# Old\n").unwrap();
-    std::fs::write(&new, "# New\n").unwrap();
+    write_file(&old, "# Old\n");
+    write_file(&new, "# New\n");
 
     let mut app = App::default();
     app.workspace = Some(dir.clone());
     app.workspace_tree = Some(tree::build(&dir, false));
-    app.file = Some(old.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    open_document(&mut app, old.clone(), "# Old\n");
     app.full_mindmap = Some(full_workspace_state(&dir));
 
     let _ = app.begin_full_mindmap_open(new.clone());
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request,
-        result: Ok((new.clone(), "# New\n".into())),
-    });
+    let request = app.full().pending_open.clone().unwrap();
+    file_loaded(&mut app, request, Ok((new.clone(), "# New\n".into())));
 
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.file.as_deref(), Some(new.as_path()));
@@ -7478,26 +5809,13 @@ fn full_mindmap_file_open_successfully_loads_and_exits() {
 
 #[test]
 fn ipc_open_exits_full_mindmap_before_loading_document() {
-    let old = std::path::PathBuf::from("/workspace/old.md");
-    let new = std::path::PathBuf::from("/workspace/new.md");
+    let old = PathBuf::from("/workspace/old.md");
+    let new = PathBuf::from("/workspace/new.md");
     let mut app = App::default();
-    app.file = Some(old);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    open_document(&mut app, old, "# Old\n");
+    app.full_mindmap = Some(full_workspace_state(Path::new("/workspace")));
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 1,
-            cmd: crate::ipc::Cmd::Open {
-                file: new.to_string_lossy().into_owned(),
-                line: Some(4),
-                section: Some("Target".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
+    let _ = app.update(ipc_open(1, &new, 4, "Target"));
 
     assert!(app.full_mindmap.is_none());
     assert!(app.pending_ipc_file_open.is_none());
@@ -7521,23 +5839,18 @@ fn ipc_open_exits_full_mindmap_before_loading_document() {
 
 #[test]
 fn ipc_reveal_exits_full_mindmap_before_loading_document() {
-    let old = std::path::PathBuf::from("/workspace/old.md");
-    let new = std::path::PathBuf::from("/workspace/new.md");
+    let old = PathBuf::from("/workspace/old.md");
+    let new = PathBuf::from("/workspace/new.md");
     let mut app = App::default();
-    app.file = Some(old);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    open_document(&mut app, old, "# Old\n");
+    app.full_mindmap = Some(full_workspace_state(Path::new("/workspace")));
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 1,
-            cmd: crate::ipc::Cmd::Reveal {
-                file: new.to_string_lossy().into_owned(),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
+    let _ = app.update(ipc_request(
+        1,
+        crate::ipc::Cmd::Reveal {
+            file: new.to_string_lossy().into_owned(),
+            focus: crate::ipc::FocusBehavior::Suppress,
         },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
     ));
 
     assert!(app.full_mindmap.is_none());
@@ -7555,46 +5868,28 @@ fn ipc_open_waits_for_stale_full_mindmap_snapshot_before_loading() {
     let dir = full_mindmap_test_dir("ipc-open-stale-snapshot");
     let old = dir.join("old.md");
     let new = dir.join("new.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&old, "# Old\n").unwrap();
-    std::fs::write(&new, "# New\n").unwrap();
+    write_file(&old, "# Old\n");
+    write_file(&new, "# New\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(old);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&dir);
+    open_document(&mut app, old, "# Old\n");
     app.full_mindmap = Some(full_workspace_state(&dir));
     app.show_hidden = true;
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 1,
-            cmd: crate::ipc::Cmd::Open {
-                file: new.to_string_lossy().into_owned(),
-                line: Some(3),
-                section: Some("New".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
+    let _ = app.update(ipc_open(1, &new, 3, "New"));
 
     assert!(app.full_mindmap.is_some());
     assert!(app.pending_nav.is_none());
     assert!(app.pending_ipc_file_open.is_some());
     let workspace_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("stale snapshot should delay the exit");
     assert!(workspace_request.exit_after_refresh);
 
     let snapshot = tree::build_workspace(&dir, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: workspace_request,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    workspace_loaded(&mut app, workspace_request, Ok((dir.clone(), snapshot)));
 
     assert!(app.full_mindmap.is_none());
     assert!(app.pending_ipc_file_open.is_none());
@@ -7613,43 +5908,28 @@ fn ipc_open_survives_manual_refresh_during_full_mindmap_reconciliation() {
     let dir = full_mindmap_test_dir("ipc-open-manual-refresh");
     let old = dir.join("old.md");
     let new = dir.join("new.md");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&old, "# Old\n").unwrap();
-    std::fs::write(&new, "# New\n").unwrap();
+    write_file(&old, "# Old\n");
+    write_file(&new, "# New\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.file = Some(old.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&dir);
+    open_document(&mut app, old.clone(), "# Old\n");
     app.full_mindmap = Some(full_workspace_state(&dir));
     app.show_hidden = true;
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 1,
-            cmd: crate::ipc::Cmd::Open {
-                file: new.to_string_lossy().into_owned(),
-                line: Some(3),
-                section: Some("New".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
+    let _ = app.update(ipc_open(1, &new, 3, "New"));
     let stale_reconciliation = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("IPC open should wait for hidden-snapshot reconciliation");
     assert!(stale_reconciliation.exit_after_refresh);
     assert!(app.pending_ipc_file_open.is_some());
 
     let _ = app.update(Message::Refresh);
     let active_reconciliation = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("manual refresh should preserve the reconciliation request");
     assert_eq!(active_reconciliation, stale_reconciliation);
     assert!(active_reconciliation.exit_after_refresh);
@@ -7659,19 +5939,17 @@ fn ipc_open_survives_manual_refresh_during_full_mindmap_reconciliation() {
         .expect("the old visible file refresh may still be in flight");
 
     let snapshot = tree::build_workspace(&dir, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: active_reconciliation,
-        result: Ok((dir.clone(), snapshot)),
-    });
+    workspace_loaded(&mut app, active_reconciliation, Ok((dir.clone(), snapshot)));
     assert!(app.full_mindmap.is_none());
     assert!(app.pending_ipc_file_open.is_none());
     assert_eq!(app.pending_nav.as_ref().and_then(|nav| nav.line), Some(3));
     assert!(app.pending_refresh.is_none());
 
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: stale_file_refresh,
-        result: Ok((old, "# Stale refresh\n".into())),
-    });
+    refresh_file_loaded(
+        &mut app,
+        stale_file_refresh,
+        Ok((old, "# Stale refresh\n".into())),
+    );
     assert_eq!(app.source, "# Old\n");
 
     let ipc_generation = app.file_refresh_generation;
@@ -7692,67 +5970,51 @@ fn ipc_open_survives_full_mindmap_root_change_during_reconciliation() {
     let new_root = dir.join("new-root");
     let old = old_root.join("old.md");
     let new = new_root.join("new.md");
-    std::fs::create_dir_all(&old_root).unwrap();
-    std::fs::create_dir_all(&new_root).unwrap();
-    std::fs::write(&old, "# Old\n").unwrap();
-    std::fs::write(&new, "# New\n").unwrap();
+    write_file(&old, "# Old\n");
+    write_file(&new, "# New\n");
 
-    let mut app = App::default();
-    app.set_workspace(old_root.clone(), false);
-    app.file = Some(old);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
+    let mut app = workspace_app(&old_root);
+    open_document(&mut app, old, "# Old\n");
     app.full_mindmap = Some(full_workspace_state(&old_root));
     app.show_hidden = true;
 
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 1,
-            cmd: crate::ipc::Cmd::Open {
-                file: new.to_string_lossy().into_owned(),
-                line: Some(3),
-                section: Some("New".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
+    let _ = app.update(ipc_open(1, &new, 3, "New"));
 
     let stale_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("stale snapshot should delay the exit");
     assert!(stale_request.exit_after_refresh);
     assert!(app.pending_ipc_file_open.is_some());
 
     let _ = app.update(Message::FullMindmapSetRoot(new_root.clone()));
     let root_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.clone())
+        .full()
+        .pending_workspace_load
+        .clone()
         .expect("root change should replace the stale refresh");
     assert_eq!(root_request.path, new_root);
     assert!(root_request.exit_after_refresh);
     assert!(app.pending_ipc_file_open.is_some());
 
     let stale_snapshot = tree::build_workspace(&old_root, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: stale_request,
-        result: Ok((old_root.clone(), stale_snapshot)),
-    });
+    workspace_loaded(
+        &mut app,
+        stale_request,
+        Ok((old_root.clone(), stale_snapshot)),
+    );
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.clone()),
+        app.full().pending_workspace_load,
         Some(root_request.clone())
     );
 
     let root_snapshot = tree::build_workspace(&new_root, true).unwrap();
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: root_request,
-        result: Ok((new_root.clone(), root_snapshot)),
-    });
+    workspace_loaded(
+        &mut app,
+        root_request,
+        Ok((new_root.clone(), root_snapshot)),
+    );
 
     assert!(app.full_mindmap.is_none());
     assert!(app.pending_ipc_file_open.is_none());
@@ -7766,7 +6028,7 @@ fn ipc_open_survives_full_mindmap_root_change_during_reconciliation() {
 
 #[test]
 fn full_mindmap_dirty_open_and_late_completion_preserve_current_editor() {
-    let root = std::path::PathBuf::from("/workspace");
+    let root = PathBuf::from("/workspace");
     let old = root.join("old.md");
     let new = root.join("new.md");
     let mut app = App::default();
@@ -7777,75 +6039,41 @@ fn full_mindmap_dirty_open_and_late_completion_preserve_current_editor() {
     app.dirty = true;
 
     let _ = app.begin_full_mindmap_open(new.clone());
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
     assert_eq!(app.file.as_deref(), Some(old.as_path()));
     assert!(app.full_mindmap.is_some());
 
     app.dirty = false;
     let _ = app.begin_full_mindmap_open(new.clone());
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "unsaved editor",
-    ));
+    let request = app.full().pending_open.clone().unwrap();
+    set_editor_text(&mut app, "unsaved editor");
     app.dirty = true;
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request,
-        result: Ok((new, "new file".into())),
-    });
+    file_loaded(&mut app, request, Ok((new, "new file".into())));
 
     assert!(app.full_mindmap.is_some());
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
     assert_eq!(app.file.as_deref(), Some(old.as_path()));
-    assert_eq!(
-        app.editor.as_ref().map(|editor| editor.text()),
-        Some("unsaved editor".into())
-    );
+    assert_eq!(editor_text(&app).as_deref(), Some("unsaved editor"));
     assert!(app.dirty);
 }
 
 #[test]
 fn full_mindmap_ignores_stale_async_file_completion() {
-    let root = std::path::PathBuf::from("/workspace");
+    let root = PathBuf::from("/workspace");
     let mut app = App::default();
     app.full_mindmap = Some(full_workspace_state(&root));
     let first = root.join("first.md");
     let second = root.join("second.md");
 
     let _ = app.begin_full_mindmap_open(first.clone());
-    let stale = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let stale = app.full().pending_open.clone().unwrap();
     let _ = app.begin_full_mindmap_open(second.clone());
-    let current = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let current = app.full().pending_open.clone().unwrap();
 
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: stale,
-        result: Err("stale failure".into()),
-    });
+    file_loaded(&mut app, stale, Err("stale failure".into()));
 
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.clone()),
-        Some(current)
-    );
-    assert!(app.full_mindmap.as_ref().unwrap().load_error.is_none());
+    assert_eq!(app.full().pending_open, Some(current));
+    assert!(app.full().load_error.is_none());
 }
 
 #[test]
@@ -7854,41 +6082,29 @@ fn full_mindmap_workspace_switch_cancels_inflight_file_open() {
     let first_workspace = dir.join("first");
     let second_workspace = dir.join("second");
     let first_file = first_workspace.join("first.md");
-    std::fs::create_dir_all(&first_workspace).unwrap();
     std::fs::create_dir_all(&second_workspace).unwrap();
-    std::fs::write(&first_file, "# First\n").unwrap();
+    write_file(&first_file, "# First\n");
 
-    let mut app = App::default();
-    app.set_workspace(first_workspace.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&first_workspace));
+    let mut app = full_mindmap_app(&first_workspace);
     let _ = app.begin_full_mindmap_open(first_file.clone());
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let request = app.full().pending_open.clone().unwrap();
 
     // This is the normal \"Open Folder…\" fallback while Full Mindmap is
     // active. It must supersede the old pending file read.
     let _ = app.update(Message::OpenWorkspace(second_workspace.clone()));
     assert_eq!(app.workspace.as_deref(), Some(first_workspace.as_path()));
     assert_eq!(
-        app.full_mindmap
+        app.full()
+            .pending_workspace_load
             .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
             .map(|pending| pending.path.as_path()),
         Some(second_workspace.as_path())
     );
     complete_full_mindmap_workspace_load(&mut app);
     assert_eq!(app.workspace.as_deref(), Some(second_workspace.as_path()));
-    assert!(app.full_mindmap.as_ref().unwrap().pending_open.is_none());
+    assert!(app.full().pending_open.is_none());
 
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request,
-        result: Ok((first_file, "# Stale\n".into())),
-    });
+    file_loaded(&mut app, request, Ok((first_file, "# Stale\n".into())));
     assert!(app.full_mindmap.is_some());
     assert!(app.file.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -7905,128 +6121,78 @@ fn full_mindmap_ignores_stale_workspace_index_completion() {
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
     let _ = app.begin_full_mindmap_workspace_load(first.clone(), false, None, false, false, false);
-    let stale = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let stale = app.full().pending_workspace_load.clone().unwrap();
     let _ = app.begin_full_mindmap_workspace_load(second.clone(), false, None, false, false, false);
-    let current = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_workspace_load
-        .clone()
-        .unwrap();
+    let current = app.full().pending_workspace_load.clone().unwrap();
 
-    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
-        request: stale,
-        result: Ok((first.clone(), tree::build_workspace(&first, false).unwrap())),
-    });
+    workspace_loaded(
+        &mut app,
+        stale,
+        Ok((first.clone(), tree::build_workspace(&first, false).unwrap())),
+    );
 
     assert!(app.workspace.is_none());
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().pending_workspace_load,
-        Some(current)
-    );
+    assert_eq!(app.full().pending_workspace_load, Some(current));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_layout_cache_reuses_graph_and_node_allocations() {
     let dir = full_mindmap_test_dir("graph-cache-arc");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("readme.md"), "# Project\n").unwrap();
+    write_file(&dir.join("readme.md"), "# Project\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
-    app.full_mindmap = Some(full_workspace_state(&dir));
+    let app = full_mindmap_app(&dir);
 
     let first = app.full_mindmap_graph().unwrap();
     let second = app.full_mindmap_graph().unwrap();
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-    assert!(std::sync::Arc::ptr_eq(&first.nodes, &second.nodes));
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.nodes, &second.nodes));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn full_mindmap_request_ids_survive_exit_and_reentry() {
-    let root = std::path::PathBuf::from("/workspace");
+    let root = PathBuf::from("/workspace");
     let path = root.join("same.md");
     let mut app = App::default();
     app.full_mindmap = Some(full_workspace_state(&root));
     let _ = app.begin_full_mindmap_open(path.clone());
-    let old_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let old_request = app.full().pending_open.clone().unwrap();
 
     let _ = app.update(Message::ExitFullMindmap);
     app.full_mindmap = Some(full_workspace_state(&root));
     let _ = app.begin_full_mindmap_open(path.clone());
-    let current_request = app
-        .full_mindmap
-        .as_ref()
-        .unwrap()
-        .pending_open
-        .clone()
-        .unwrap();
+    let current_request = app.full().pending_open.clone().unwrap();
     assert_ne!(old_request.id, current_request.id);
 
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: old_request.clone(),
-        result: Err("stale failure".into()),
-    });
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.clone()),
-        Some(current_request.clone())
-    );
-    assert!(app.full_mindmap.as_ref().unwrap().load_error.is_none());
+    file_loaded(&mut app, old_request.clone(), Err("stale failure".into()));
+    assert_eq!(app.full().pending_open, Some(current_request.clone()));
+    assert!(app.full().load_error.is_none());
 
-    let _ = app.update(Message::FullMindmapFileLoaded {
-        request: old_request,
-        result: Ok((path, "# Stale\n".into())),
-    });
+    file_loaded(&mut app, old_request, Ok((path, "# Stale\n".into())));
     assert!(app.full_mindmap.is_some());
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.clone()),
-        Some(current_request)
-    );
+    assert_eq!(app.full().pending_open, Some(current_request));
     assert!(app.file.is_none());
 }
 
 #[test]
 fn full_mindmap_exit_restores_underlying_navigation_state_unchanged() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "draft".into();
+    let mut app = app_with_source("note.md", "draft");
     app.saved_source = "saved".into();
     app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text("draft"));
+    set_editor_text(&mut app, "draft");
     app.sidebar_open = true;
     app.sidebar_tab = SidebarTab::Outline;
     app.search_open = true;
     app.show_footer = false;
-    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    app.full_mindmap = Some(full_workspace_state(Path::new("/workspace")));
 
     let _ = app.update(Message::ExitFullMindmap);
 
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Raw);
-    assert_eq!(
-        app.editor.as_ref().map(|editor| editor.text()),
-        Some("draft".into())
-    );
+    assert_eq!(editor_text(&app).as_deref(), Some("draft"));
     assert!(app.sidebar_open);
     assert_eq!(app.sidebar_tab, SidebarTab::Outline);
     assert!(app.search_open);
@@ -8089,12 +6255,10 @@ fn oversized_documents_are_refused_before_reading() {
 fn file_finder_results_follow_query_and_workspace_reindex() {
     let dir = std::env::temp_dir().join(format!("rmdv-file-finder-memo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("alpha.md"), "# a\n").unwrap();
-    std::fs::write(dir.join("beta.md"), "# b\n").unwrap();
+    write_file(&dir.join("alpha.md"), "# a\n");
+    write_file(&dir.join("beta.md"), "# b\n");
 
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     let names = |app: &App| -> Vec<String> {
         app.filtered_files()
             .into_iter()
@@ -8130,7 +6294,7 @@ fn chosen_theme_is_saved_and_restored_on_next_launch() {
     let mut app = App::default();
     let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::Nord));
-    let saved = crate::prefs::load_from(&isolated);
+    let saved = saved_prefs(&app);
     assert_eq!(
         saved.theme.as_deref(),
         Some(theme::preset_slug(ThemePreset::Nord))
@@ -8155,7 +6319,7 @@ fn chosen_custom_theme_is_saved_and_restored_on_next_launch() {
     app.custom_themes = crate::theme_load::bundled().clone();
     let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetCustomTheme(custom.slug.clone()));
-    let saved = crate::prefs::load_from(&isolated);
+    let saved = saved_prefs(&app);
     assert_eq!(saved.theme.as_deref(), Some(custom.slug.as_str()));
 
     let mut next = App::default();
@@ -8172,7 +6336,7 @@ fn cycled_theme_is_saved() {
     let mut app = App::default();
     let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::ToggleTheme);
-    let saved = crate::prefs::load_from(&isolated);
+    let saved = saved_prefs(&app);
     assert_eq!(saved.theme, Some(app.theme_id.slug()));
     let _ = std::fs::remove_file(isolated);
 }
@@ -8451,17 +6615,13 @@ fn window_mode_settle_samples_at_250_and_600_ms_after_the_last_event() {
 #[test]
 fn dirty_document_can_be_reopened_but_blocks_other_files() {
     let dir = std::env::temp_dir().join(format!("rmdv-dirty-reopen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a.md");
     let b = dir.join("b.md");
-    std::fs::write(&a, "a").unwrap();
-    std::fs::write(&b, "b").unwrap();
+    write_file(&a, "a");
+    write_file(&b, "b");
 
     let mut app = App::default();
-    app.file = Some(a.clone());
-    app.source = "a edited".into();
-    app.saved_source = "a".into();
-    app.dirty = true;
+    open_dirty_document(&mut app, a.clone(), "a edited", "a");
     app.vault_open = true;
 
     // Returning to the document being edited keeps the edits and leaves the
@@ -8554,11 +6714,11 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
     std::fs::create_dir_all(&early).unwrap();
     std::fs::create_dir_all(&inner).unwrap();
     for name in ["1.md", "2.md", "3.md"] {
-        std::fs::write(early.join(name), "# Early\n").unwrap();
+        write_file(&early.join(name), "# Early\n");
     }
     let note = late.join("note.md");
-    std::fs::write(&note, "# Note\n").unwrap();
-    std::fs::write(inner.join("deep.md"), "# Deep\n").unwrap();
+    write_file(&note, "# Note\n");
+    write_file(&inner.join("deep.md"), "# Deep\n");
 
     let mut app = App::default();
     let snapshot = tree::build_workspace_with_limits(&dir, false, 12, 8, 100, 5).unwrap();
@@ -8605,13 +6765,12 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
 #[test]
 fn soft_syntax_option_follows_theme_changes_and_turns_off_cleanly() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::Nord));
     let nord = theme::palette_for(ThemePreset::Nord);
     assert_eq!(app.palette, nord);
 
     let _ = app.update(Message::ToggleSoftSyntax);
-    assert!(crate::prefs::load_from(&isolated).soft_syntax);
+    assert!(saved_prefs(&app).soft_syntax);
     assert_eq!(app.palette.syntax.variable, nord.fg);
     assert_ne!(app.palette.syntax.keyword, nord.syntax.keyword);
 
@@ -8626,7 +6785,6 @@ fn soft_syntax_option_follows_theme_changes_and_turns_off_cleanly() {
 #[test]
 fn window_glass_modes_paint_one_tint_per_panel_and_sync_the_blur_view() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::OneDark));
     let pal = theme::palette_for(ThemePreset::OneDark);
     // Start from an opaque launch with glass off.
@@ -8642,7 +6800,7 @@ fn window_glass_modes_paint_one_tint_per_panel_and_sync_the_blur_view() {
 
     // A saved mode stays off when the window was not created transparent.
     let _ = app.update(Message::CycleGlass);
-    assert_eq!(crate::prefs::load_from(&isolated).glass, Glass::Sidebar);
+    assert_eq!(saved_prefs(&app).glass, Glass::Sidebar);
     assert_eq!(app.glass(), Glass::Off);
 
     app.glass_capable = true;
@@ -8668,7 +6826,7 @@ fn window_glass_modes_paint_one_tint_per_panel_and_sync_the_blur_view() {
     // Dim text moves toward the body color as the tint thins.
     let _ = app.update(Message::CycleGlassOpacity);
     let _ = app.update(Message::CycleGlassOpacity);
-    assert_eq!(crate::prefs::load_from(&isolated).glass_opacity, 0.6);
+    assert_eq!(saved_prefs(&app).glass_opacity, 0.6);
     let view = app.view_palette();
     assert!(theme::contrast_ratio(view.muted, pal.bg) > theme::contrast_ratio(pal.muted, pal.bg));
 
@@ -8749,62 +6907,50 @@ fn settings_cursor_moves_within_the_visible_rows() {
 #[test]
 fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::OneDark));
     let _ = app.update(Message::OpenSettings);
-    let saved = |path: &Path| crate::prefs::load_from(path);
 
     let at = |app: &mut App, row: SettingsRow, msg: Message| {
         let _ = app.update(Message::SettingsCursor(settings_row_index(row)));
         let _ = app.update(msg);
     };
+    let step = |app: &mut App, row, by| at(app, row, Message::SettingsStep(by));
+    let activate = |app: &mut App, row| at(app, row, Message::SettingsActivate);
 
     // Switches: Space toggles; → sets on, ← sets off, and a repeat is a no-op.
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsActivate);
-    assert!(app.prefs.soft_syntax && saved(&isolated).soft_syntax);
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsStep(1));
+    activate(&mut app, SettingsRow::SoftSyntax);
+    assert!(app.prefs.soft_syntax && saved_prefs(&app).soft_syntax);
+    step(&mut app, SettingsRow::SoftSyntax, 1);
     assert!(app.prefs.soft_syntax);
-    at(&mut app, SettingsRow::SoftSyntax, Message::SettingsStep(-1));
-    assert!(!app.prefs.soft_syntax && !saved(&isolated).soft_syntax);
+    step(&mut app, SettingsRow::SoftSyntax, -1);
+    assert!(!app.prefs.soft_syntax && !saved_prefs(&app).soft_syntax);
 
-    at(&mut app, SettingsRow::Footer, Message::SettingsActivate);
-    assert!(!app.show_footer && !saved(&isolated).show_footer);
-    at(&mut app, SettingsRow::HiddenFiles, Message::SettingsStep(1));
-    assert!(app.show_hidden && saved(&isolated).show_hidden);
-    at(
-        &mut app,
-        SettingsRow::MindmapAutocenter,
-        Message::SettingsStep(-1),
-    );
-    assert!(!app.mindmap_autocenter && !saved(&isolated).mindmap_autocenter);
-    at(&mut app, SettingsRow::AutoFocus, Message::SettingsActivate);
-    assert!(app.prefs.auto_focus_on_nav && saved(&isolated).auto_focus_on_nav);
+    activate(&mut app, SettingsRow::Footer);
+    assert!(!app.show_footer && !saved_prefs(&app).show_footer);
+    step(&mut app, SettingsRow::HiddenFiles, 1);
+    assert!(app.show_hidden && saved_prefs(&app).show_hidden);
+    step(&mut app, SettingsRow::MindmapAutocenter, -1);
+    assert!(!app.mindmap_autocenter && !saved_prefs(&app).mindmap_autocenter);
+    activate(&mut app, SettingsRow::AutoFocus);
+    assert!(app.prefs.auto_focus_on_nav && saved_prefs(&app).auto_focus_on_nav);
 
     // Font size: → zooms in like ⌘+, Space resets like ⌘0.
-    at(&mut app, SettingsRow::FontSize, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::FontSize, 1);
     assert!((app.font_scale - 1.1).abs() < 1e-6);
-    assert!((saved(&isolated).font_scale - 1.1).abs() < 1e-6);
-    at(&mut app, SettingsRow::FontSize, Message::SettingsActivate);
+    assert!((saved_prefs(&app).font_scale - 1.1).abs() < 1e-6);
+    activate(&mut app, SettingsRow::FontSize);
     assert_eq!(app.font_scale, 1.0);
-    assert_eq!(saved(&isolated).font_scale, 1.0);
+    assert_eq!(saved_prefs(&app).font_scale, 1.0);
 
     // Line spacing: → / ← step the three settings and save; Space resets.
     use crate::theme::LineSpacing;
     assert_eq!(app.line_spacing, LineSpacing::Default);
-    at(&mut app, SettingsRow::LineSpacing, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::LineSpacing, 1);
     assert_eq!(app.line_spacing, LineSpacing::Relaxed);
-    assert_eq!(saved(&isolated).line_spacing, LineSpacing::Relaxed);
+    assert_eq!(saved_prefs(&app).line_spacing, LineSpacing::Relaxed);
     assert!((app.typography.line_height - 1.725).abs() < 1e-5);
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsStep(-1),
-    );
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsStep(-1),
-    );
+    step(&mut app, SettingsRow::LineSpacing, -1);
+    step(&mut app, SettingsRow::LineSpacing, -1);
     assert_eq!(app.line_spacing, LineSpacing::Compact);
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
     // Font zoom keeps the chosen line spacing.
@@ -8812,51 +6958,34 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
     let _ = app.update(Message::FontSizeReset);
     assert!((app.typography.line_height - 1.35).abs() < 1e-5);
-    at(
-        &mut app,
-        SettingsRow::LineSpacing,
-        Message::SettingsActivate,
-    );
+    activate(&mut app, SettingsRow::LineSpacing);
     assert_eq!(app.line_spacing, LineSpacing::Default);
-    assert_eq!(saved(&isolated).line_spacing, LineSpacing::Default);
+    assert_eq!(saved_prefs(&app).line_spacing, LineSpacing::Default);
     assert_eq!(app.typography.line_height, 1.5);
 
     // Reading width: → / ← step the presets and save; Space resets. The cap
     // follows the font size, and ⌘⌥] / ⌘⌥[ step it too.
     use crate::theme::ReadingWidth;
     assert_eq!(app.reading_max_width(), 832.0);
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsStep(1),
-    );
+    step(&mut app, SettingsRow::ReadingWidth, 1);
     assert_eq!(app.prefs.reading_width, ReadingWidth::Wide);
-    assert_eq!(saved(&isolated).reading_width, ReadingWidth::Wide);
+    assert_eq!(saved_prefs(&app).reading_width, ReadingWidth::Wide);
     assert_eq!(app.reading_max_width(), 960.0);
     let _ = app.update(Message::FontSizeUp);
     assert!((app.reading_max_width() - 1056.0).abs() < 1e-3);
     let _ = app.update(Message::FontSizeReset);
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsStep(1),
-    );
+    step(&mut app, SettingsRow::ReadingWidth, 1);
     assert!(app.reading_max_width().is_infinite());
-    at(
-        &mut app,
-        SettingsRow::ReadingWidth,
-        Message::SettingsActivate,
-    );
-    assert_eq!(saved(&isolated).reading_width, ReadingWidth::Default);
-    let mods = iced::keyboard::Modifiers::COMMAND | iced::keyboard::Modifiers::ALT;
+    activate(&mut app, SettingsRow::ReadingWidth);
+    assert_eq!(saved_prefs(&app).reading_width, ReadingWidth::Default);
+    let mods = Modifiers::COMMAND | Modifiers::ALT;
     let bracket = |c: &str, code| {
         super::keys::reading_width_key_message(
-            &iced::keyboard::Key::Character(c.into()),
-            iced::keyboard::key::Physical::Code(code),
+            &Key::Character(c.into()),
+            Physical::Code(code),
             mods,
         )
     };
-    use iced::keyboard::key::Code;
     assert!(matches!(
         bracket("“", Code::BracketLeft),
         Some(Message::ReadingWidthStep(-1))
@@ -8866,7 +6995,7 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
         Some(Message::ReadingWidthStep(1))
     ));
     let _ = app.update(Message::ReadingWidthStep(-1));
-    assert_eq!(saved(&isolated).reading_width, ReadingWidth::Narrow);
+    assert_eq!(saved_prefs(&app).reading_width, ReadingWidth::Narrow);
     let _ = app.update(Message::ReadingWidthStep(-1));
     assert_eq!(app.prefs.reading_width, ReadingWidth::Narrow);
     let _ = app.update(Message::SetReadingWidth(ReadingWidth::Default));
@@ -8877,11 +7006,11 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
         .iter()
         .position(|e| e.matches_current(&app.theme_id))
         .unwrap();
-    at(&mut app, SettingsRow::Theme, Message::SettingsStep(1));
+    step(&mut app, SettingsRow::Theme, 1);
     assert!(app.theme_entries()[start + 1].matches_current(&app.theme_id));
-    assert_eq!(saved(&isolated).theme, Some(app.theme_id.slug()));
+    assert_eq!(saved_prefs(&app).theme, Some(app.theme_id.slug()));
     for _ in 0..start + 3 {
-        at(&mut app, SettingsRow::Theme, Message::SettingsStep(-1));
+        step(&mut app, SettingsRow::Theme, -1);
     }
     assert!(app.theme_entries()[0].matches_current(&app.theme_id));
 
@@ -8891,26 +7020,18 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     let _ = app.update(Message::SetGlass(Glass::Off));
     let _ = app.update(Message::SetGlassOpacity(0.8));
     if cfg!(target_os = "macos") {
-        at(
-            &mut app,
-            SettingsRow::GlassOpacity,
-            Message::SettingsStep(-1),
-        );
+        step(&mut app, SettingsRow::GlassOpacity, -1);
         assert_eq!(app.prefs.glass_opacity, 0.8);
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
-        assert_eq!(saved(&isolated).glass, Glass::Sidebar);
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
-        at(&mut app, SettingsRow::Glass, Message::SettingsStep(1));
+        step(&mut app, SettingsRow::Glass, 1);
+        assert_eq!(saved_prefs(&app).glass, Glass::Sidebar);
+        step(&mut app, SettingsRow::Glass, 1);
+        step(&mut app, SettingsRow::Glass, 1);
         assert_eq!(app.prefs.glass, Glass::Window);
         // This launch was not transparent, so the page offers a restart.
         assert!(app.glass_needs_restart());
-        at(
-            &mut app,
-            SettingsRow::GlassOpacity,
-            Message::SettingsStep(-1),
-        );
-        assert!((saved(&isolated).glass_opacity - 0.75).abs() < 1e-6);
-        at(&mut app, SettingsRow::Glass, Message::SettingsActivate);
+        step(&mut app, SettingsRow::GlassOpacity, -1);
+        assert!((saved_prefs(&app).glass_opacity - 0.75).abs() < 1e-6);
+        activate(&mut app, SettingsRow::Glass);
         assert_eq!(app.prefs.glass, Glass::Off);
         assert!(!app.glass_needs_restart());
     }
@@ -8921,7 +7042,6 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
 
 #[test]
 fn settings_key_is_command_comma_only() {
-    use iced::keyboard::{Key, Modifiers};
     let comma = Key::Character(",".into());
     assert!(is_settings_key(&comma, Modifiers::COMMAND));
     assert!(is_settings_key(&comma, Modifiers::CTRL));
@@ -8971,9 +7091,6 @@ fn restart_relaunches_the_bundle_or_the_executable_with_the_open_path() {
 
 #[test]
 fn non_latin_input_source_shortcuts_resolve_to_physical_latin_key() {
-    use iced::keyboard::key::{Code, Physical};
-    use iced::keyboard::{Key, Modifiers};
-
     let cases: [(&str, Code, Modifiers, &str); 7] = [
         ("ㄖ", Code::KeyB, Modifiers::COMMAND, "b"),
         ("ㄎ", Code::KeyF, Modifiers::COMMAND | Modifiers::SHIFT, "F"),
@@ -9013,7 +7130,7 @@ fn non_latin_input_source_shortcuts_resolve_to_physical_latin_key() {
     );
 }
 
-fn select_all_test_app() -> (App, crate::ast::BlockId) {
+fn select_all_test_app() -> (App, BlockId) {
     let mut source =
         String::from("# Intro\n\nfirst paragraph\n\n## Folded\n\nhidden under the fold\n\n");
     for i in 0..300 {
@@ -9046,10 +7163,7 @@ fn select_all_then_copy_takes_the_whole_document_including_hidden_blocks() {
     assert!(copied.ends_with("paragraph 298\n\nparagraph 299"));
 
     let _ = app.update(Message::CopyDocument);
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("Copied the whole document")
-    );
+    assert_eq!(toast_text(&app), Some("Copied the whole document"));
     // macOS keeps a selection after copying it.
     assert!(app.reader_select_all);
 }
@@ -9070,7 +7184,6 @@ fn select_all_ends_on_clear_and_outside_the_reader() {
 
 #[test]
 fn reader_select_all_keys_leave_inputs_and_the_editor_alone() {
-    use iced::keyboard::{key::Named, Key, Modifiers};
     let a = Key::Character("a".into());
     let c = Key::Character("c".into());
     let esc = Key::Named(Named::Escape);
@@ -9105,44 +7218,8 @@ fn reader_select_all_keys_leave_inputs_and_the_editor_alone() {
 /// text in between too. Red until the document-level selection exists.
 #[test]
 fn dragging_across_paragraphs_copies_the_text_in_between() {
-    use iced::advanced::clipboard::{Clipboard, Kind};
-    use iced::advanced::renderer::Headless;
-    use iced::keyboard::{self, Key, Modifiers};
-    use iced::{mouse, Event, Font, Pixels, Point, Size};
-    use iced_runtime::user_interface::{Cache, UserInterface};
-
-    #[derive(Default)]
-    struct Rec(Option<String>);
-    impl Clipboard for Rec {
-        fn read(&self, _kind: Kind) -> Option<String> {
-            self.0.clone()
-        }
-        fn write(&mut self, _kind: Kind, contents: String) {
-            self.0 = Some(contents);
-        }
-    }
-
-    let source = "alpha one two\n\nbravo three four\n\ncharlie five six\n".to_string();
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/xblock.md"),
-        source,
-    ))));
-
-    let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-        Font::DEFAULT,
-        Pixels(16.0),
-        Some("tiny-skia"),
-    ))
-    .expect("headless tiny-skia renderer");
-    let mut clipboard = Rec::default();
-    let mut messages: Vec<Message> = Vec::new();
-    let mut ui = UserInterface::build(
-        app.view(),
-        Size::new(1280.0, 800.0),
-        Cache::default(),
-        &mut renderer,
-    );
+    let app = reader_app("alpha one two\n\nbravo three four\n\ncharlie five six\n");
+    let mut r = ReaderUi::new(&app);
 
     // The reading column is centred (max `READING_MAX_PX`) under a 56 px top
     // padding; paragraphs are 24 px lines with an 8 px gap. Start inside the
@@ -9151,62 +7228,11 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
     // "alpha", so the copy starts before it (285 lands after it). A wider
     // column moves the text left by half the difference.
     let shift = (crate::theme::READING_MAX_PX - 720.0) / 2.0;
-    let start = Point::new(281.0 - shift, 66.0);
-    let end = Point::new(330.0 - shift, 66.0 + 2.0 * 32.0);
-    let mut send = |at: Point, events: Vec<Event>| {
-        let _ = ui.update(
-            &events,
-            mouse::Cursor::Available(at),
-            &mut renderer,
-            &mut clipboard,
-            &mut messages,
-        );
-    };
-    send(
-        start,
-        vec![Event::Mouse(mouse::Event::CursorMoved { position: start })],
-    );
-    send(
-        start,
-        vec![Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Left,
-        ))],
-    );
-    for step in 1..=8 {
-        let t = step as f32 / 8.0;
-        let at = Point::new(
-            start.x + (end.x - start.x) * t,
-            start.y + (end.y - start.y) * t,
-        );
-        send(
-            at,
-            vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
-        );
-    }
-    send(
-        end,
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Left,
-        ))],
-    );
-    let c = Key::Character("c".into());
-    send(
-        end,
-        vec![
-            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: c.clone(),
-                modified_key: c,
-                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyC),
-                location: keyboard::Location::Standard,
-                modifiers: Modifiers::COMMAND,
-                text: None,
-                repeat: false,
-            }),
-        ],
-    );
+    let start = iced::Point::new(281.0 - shift, 66.0);
+    let end = iced::Point::new(330.0 - shift, 66.0 + 2.0 * 32.0);
+    r.drag(start, end);
 
-    let copied = clipboard.0.unwrap_or_default();
+    let copied = r.copy_at(end, "c");
     assert!(
         copied.contains("bravo three four"),
         "the middle paragraph must be copied, got {copied:?}"
@@ -9241,7 +7267,7 @@ impl iced::advanced::Clipboard for ReaderClipboard {
 fn reader_app(source: &str) -> App {
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
-        std::path::PathBuf::from("/tmp/xblock.md"),
+        PathBuf::from("/tmp/xblock.md"),
         source.to_string(),
     ))));
     app
@@ -9305,32 +7331,22 @@ impl<'a> ReaderUi<'a> {
         self.mouse(to, Event::ButtonReleased(Button::Left));
     }
 
-    /// Presses ⌘ and a key whose character is `key` on the physical C key,
-    /// then returns the clipboard.
-    fn cmd_c_as(&mut self, key: &str) -> String {
-        use iced::keyboard::{self, Key, Modifiers};
-        let k = Key::Character(key.into());
-        let at = iced::Point::ORIGIN;
+    /// With the pointer at `at`, presses ⌘ and a key whose character is `key`
+    /// on the physical C key, then returns the clipboard.
+    fn copy_at(&mut self, at: iced::Point, key: &str) -> String {
+        let command = iced::keyboard::Event::ModifiersChanged(Modifiers::COMMAND);
         self.send(
             at,
             vec![
-                iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: k.clone(),
-                    modified_key: k,
-                    physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyC),
-                    location: keyboard::Location::Standard,
-                    modifiers: Modifiers::COMMAND,
-                    text: None,
-                    repeat: false,
-                }),
+                iced::Event::Keyboard(command),
+                command_key_press(key, Code::KeyC),
             ],
         );
         self.clipboard.0.clone().unwrap_or_default()
     }
 
     fn cmd_c(&mut self) -> String {
-        self.cmd_c_as("c")
+        self.copy_at(iced::Point::ORIGIN, "c")
     }
 
     /// Layout bounds of every selectable reader text widget, top to bottom.
@@ -9378,6 +7394,20 @@ impl<'a> ReaderUi<'a> {
             iced::Color::WHITE,
         )
     }
+}
+
+/// A ⌘ chord: the key whose character is `character`, on the physical `code`.
+fn command_key_press(character: &str, code: Code) -> iced::Event {
+    let key = Key::Character(character.into());
+    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: iced::keyboard::Location::Standard,
+        modifiers: Modifiers::COMMAND,
+        text: None,
+        repeat: false,
+    })
 }
 
 /// A point inside `r`, `fx` of the way across its first line.
@@ -9494,7 +7524,10 @@ fn cross_block_copy_works_under_a_zhuyin_input_source() {
     let rows = r.text_bounds();
     let end = iced::Point::new(rows[1].x + rows[1].width - 1.0, rows[1].y + 8.0);
     r.drag(on_first_line(rows[0], 0.0), end);
-    assert_eq!(r.cmd_c_as("ㄏ"), "alpha one two\n\nbravo three four");
+    assert_eq!(
+        r.copy_at(iced::Point::ORIGIN, "ㄏ"),
+        "alpha one two\n\nbravo three four"
+    );
 }
 
 #[test]
@@ -9550,24 +7583,14 @@ fn cross_block_copy_leaves_out_a_folded_section() {
 
 #[test]
 fn cmd_a_drops_the_cross_block_range_for_the_whole_document_select() {
-    use iced::keyboard::{self, Key, Modifiers};
     let app = reader_app("alpha one two\n\nbravo three four\n");
     let mut r = ReaderUi::new(&app);
     let rows = r.text_bounds();
     let end = iced::Point::new(rows[1].x + rows[1].width - 1.0, rows[1].y + 8.0);
     r.drag(on_first_line(rows[0], 0.0), end);
-    let a = Key::Character("a".into());
     r.send(
         iced::Point::ORIGIN,
-        vec![iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: a.clone(),
-            modified_key: a,
-            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::COMMAND,
-            text: None,
-            repeat: false,
-        })],
+        vec![command_key_press("a", Code::KeyA)],
     );
     // The app's subscription handles ⌘A and ⌘C for the whole document; the
     // reader widgets no longer hold a selection to copy.
@@ -9657,23 +7680,22 @@ fn cross_block_drag_cost_per_event_on_300_blocks() {
 fn full_mindmap_more_node_reveals_next_page_on_activate() {
     let dir = full_mindmap_test_dir("more-page");
     std::fs::create_dir_all(&dir).unwrap();
-    let files: Vec<std::path::PathBuf> = (0..5).map(|i| dir.join(format!("n{i}.md"))).collect();
+    let files: Vec<PathBuf> = (0..5).map(|i| dir.join(format!("n{i}.md"))).collect();
     for file in &files {
-        std::fs::write(file, "# N\n").unwrap();
+        write_file(file, "# N\n");
     }
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    let more = WorkspaceNodeId::Status(dir.clone(), workspace_mindmap::WorkspaceStatus::MoreItems);
+    let more = WorkspaceNodeId::Status(dir.clone(), WorkspaceStatus::MoreItems);
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.materialized_folders.insert(
             dir.clone(),
-            workspace_mindmap::MaterializedFolder::Loaded {
-                folders: std::sync::Arc::new(Vec::new()),
-                files: std::sync::Arc::new(files.clone()),
-                recursive_supported_file_count: tree::RecursiveFileCount::Exact(5),
+            MaterializedFolder::Loaded {
+                folders: Arc::new(Vec::new()),
+                files: Arc::new(files.clone()),
+                recursive_supported_file_count: RecursiveFileCount::Exact(5),
                 truncated: false,
                 shown: 2,
             },
@@ -9694,7 +7716,7 @@ fn full_mindmap_more_node_reveals_next_page_on_activate() {
     }
     assert!(graph.node(&more).is_none(), "all items shown, no More node");
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::File(files[2].clone())),
         "selection moves to the first newly shown item"
     );
@@ -9706,18 +7728,13 @@ fn full_mindmap_scan_budget_exhaustion_adds_no_not_indexed_node() {
     let dir = full_mindmap_test_dir("no-not-indexed");
     for i in 0..4 {
         std::fs::create_dir_all(dir.join(format!("d{i}"))).unwrap();
-        std::fs::write(dir.join(format!("d{i}/a.md")), "# A\n").unwrap();
+        write_file(&dir.join(format!("d{i}/a.md")), "# A\n");
     }
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     // Budget ran out below the root, but the root's own listing was complete.
     app.workspace_truncated = false;
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    app.full_mindmap
-        .as_mut()
-        .unwrap()
-        .expanded
-        .insert(dir.clone());
+    app.full_mut().expanded.insert(dir.clone());
     complete_full_mindmap_folder_loads(&mut app);
     let graph = app.full_mindmap_graph().unwrap();
     for i in 0..4 {
@@ -9728,7 +7745,7 @@ fn full_mindmap_scan_budget_exhaustion_adds_no_not_indexed_node() {
     assert!(graph
         .node(&WorkspaceNodeId::Status(
             dir.clone(),
-            workspace_mindmap::WorkspaceStatus::Truncated
+            WorkspaceStatus::Truncated
         ))
         .is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -9739,18 +7756,17 @@ fn full_mindmap_deferred_selection_beyond_first_page_stays_visible() {
     let dir = full_mindmap_test_dir("deferred-page");
     std::fs::create_dir_all(&dir).unwrap();
     let total = tree::DIRECT_PAGE + 50;
-    let files: Vec<std::path::PathBuf> = (0..total)
+    let files: Vec<PathBuf> = (0..total)
         .map(|i| dir.join(format!("n{i:05}.md")))
         .collect();
     for file in &files {
-        std::fs::write(file, "# N\n").unwrap();
+        write_file(file, "# N\n");
     }
     let last = files.last().unwrap().clone();
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     app.full_mindmap = Some(App::new_full_mindmap_state());
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.deferred_file_selection = Some(last.clone());
     }
@@ -9761,10 +7777,7 @@ fn full_mindmap_deferred_selection_beyond_first_page_stays_visible() {
         graph.node(&WorkspaceNodeId::File(last.clone())).is_some(),
         "deferred file must be inside the shown page"
     );
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
-        Some(WorkspaceNodeId::File(last))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::File(last)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -9772,32 +7785,25 @@ fn full_mindmap_deferred_selection_beyond_first_page_stays_visible() {
 fn full_mindmap_show_more_skips_verification_hidden_first_item() {
     let dir = full_mindmap_test_dir("more-hidden");
     std::fs::create_dir_all(&dir).unwrap();
-    let mk = |name: &str, count| Node {
-        path: dir.join(name),
-        name: name.into(),
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: Some(count),
-    };
+    let mk = |name: &str, count| folder_node(&dir.join(name), Vec::new(), count);
     let folders = vec![
-        mk("a", tree::RecursiveFileCount::Exact(1)),
-        mk("b", tree::RecursiveFileCount::LowerBound(0)),
-        mk("c", tree::RecursiveFileCount::Exact(1)),
+        mk("a", RecursiveFileCount::Exact(1)),
+        mk("b", RecursiveFileCount::LowerBound(0)),
+        mk("c", RecursiveFileCount::Exact(1)),
     ];
-    let mut app = App::default();
-    app.set_workspace(dir.clone(), false);
+    let mut app = workspace_app(&dir);
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    let more = WorkspaceNodeId::Status(dir.clone(), workspace_mindmap::WorkspaceStatus::MoreItems);
+    let more = WorkspaceNodeId::Status(dir.clone(), WorkspaceStatus::MoreItems);
     {
-        let full = app.full_mindmap.as_mut().unwrap();
+        let full = app.full_mut();
         full.expanded.insert(dir.clone());
         full.verification_hidden.insert(dir.join("b"));
         full.materialized_folders.insert(
             dir.clone(),
-            workspace_mindmap::MaterializedFolder::Loaded {
-                folders: std::sync::Arc::new(folders),
-                files: std::sync::Arc::new(Vec::new()),
-                recursive_supported_file_count: tree::RecursiveFileCount::LowerBound(2),
+            MaterializedFolder::Loaded {
+                folders: Arc::new(folders),
+                files: Arc::new(Vec::new()),
+                recursive_supported_file_count: RecursiveFileCount::LowerBound(2),
                 truncated: false,
                 shown: 1,
             },
@@ -9806,7 +7812,7 @@ fn full_mindmap_show_more_skips_verification_hidden_first_item() {
     }
     let _ = app.update(Message::FullMindmapActivate);
     assert_eq!(
-        app.full_mindmap.as_ref().unwrap().selected,
+        app.full().selected,
         Some(WorkspaceNodeId::Folder(dir.join("c"))),
         "selection lands on the first visible new item, not the parent"
     );
