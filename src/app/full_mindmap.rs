@@ -4,12 +4,10 @@ use super::*;
 
 impl App {
     pub(super) fn full_mindmap_selected_file(&self) -> Option<PathBuf> {
-        self.full_mindmap.as_ref().and_then(|full| {
-            full.selected.as_ref().and_then(|selected| match selected {
-                WorkspaceNodeId::File(path) => Some(path.clone()),
-                _ => None,
-            })
-        })
+        match self.full_mindmap.as_ref()?.selected.as_ref()? {
+            WorkspaceNodeId::File(path) => Some(path.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn new_full_mindmap_state() -> FullMindmapState {
@@ -106,11 +104,10 @@ impl App {
     /// the cancellation boundary; completion handlers then fail the strict
     /// identity check and cannot reveal stale nodes.
     pub(super) fn cancel_full_mindmap_verification(&mut self) {
-        let had_hidden = self.full_mindmap.as_ref().is_some_and(|full| {
-            full.verification_wave.is_some() || !full.verification_hidden.is_empty()
-        });
+        let mut had_hidden = false;
         if let Some(full) = self.full_mindmap.as_mut() {
-            full.verification_wave = None;
+            had_hidden =
+                full.verification_wave.take().is_some() || !full.verification_hidden.is_empty();
             full.verification_followup_pending = false;
             full.verification_hidden.clear();
         }
@@ -132,19 +129,7 @@ impl App {
     ) -> Option<tree::RecursiveFileCount> {
         let full = self.full_mindmap.as_ref()?;
         if let Some(materialized) = full.materialized_folders.get(path) {
-            return Some(match materialized {
-                workspace_mindmap::MaterializedFolder::Verified {
-                    recursive_supported_file_count,
-                    ..
-                } => *recursive_supported_file_count,
-                workspace_mindmap::MaterializedFolder::Loaded {
-                    recursive_supported_file_count,
-                    ..
-                } => *recursive_supported_file_count,
-                workspace_mindmap::MaterializedFolder::Error(_) => {
-                    tree::RecursiveFileCount::Unavailable
-                }
-            });
+            return Some(materialized.recursive_count());
         }
         // A lazily expanded parent owns shallow child skeletons that are no
         // longer reachable through the retained workspace tree. Resolve the
@@ -168,17 +153,15 @@ impl App {
     pub(super) fn full_mindmap_verification_candidates(
         &self,
     ) -> (Vec<PathBuf>, HashMap<PathBuf, PathBuf>) {
-        let Some(full) = self.full_mindmap.as_ref() else {
-            return (Vec::new(), HashMap::new());
+        let (Some(full), Some(graph)) = (self.full_mindmap.as_ref(), self.full_mindmap_graph())
+        else {
+            return Default::default();
         };
-        let Some(graph) = self.full_mindmap_graph() else {
-            return (Vec::new(), HashMap::new());
-        };
-        let expanded = full.expanded.clone();
+        let expanded = &full.expanded;
         let mut candidates = Vec::new();
         let mut parent_by_candidate = HashMap::new();
         for node in graph.nodes.iter() {
-            let Some(WorkspaceNodeId::Folder(path)) = node.id.as_ref() else {
+            let Some(id @ WorkspaceNodeId::Folder(path)) = node.id.as_ref() else {
                 continue;
             };
             // The acted-on folder itself stays visible while its explicit
@@ -202,7 +185,7 @@ impl App {
             ) {
                 continue;
             }
-            let Some(parent) = graph.parent(&WorkspaceNodeId::Folder(path.clone())) else {
+            let Some(parent) = graph.parent(id) else {
                 continue;
             };
             if !matches!(
@@ -233,33 +216,22 @@ impl App {
     /// is active, start that snapshot immediately in this same update so the
     /// shells cannot flash for one rendered frame.
     pub(super) fn schedule_full_mindmap_verification_followup(&mut self) -> Task<Message> {
-        let active = self
-            .full_mindmap
-            .as_ref()
-            .is_some_and(|full| full.verification_wave.is_some());
-        if !active {
-            return self.begin_full_mindmap_verification_wave();
-        }
-
-        let (candidates, _) = self.full_mindmap_verification_candidates();
-        let active_candidates = self
+        let Some(wave) = self
             .full_mindmap
             .as_ref()
             .and_then(|full| full.verification_wave.as_ref())
-            .map(|wave| wave.candidates.iter().collect::<HashSet<_>>())
-            .unwrap_or_default();
+        else {
+            return self.begin_full_mindmap_verification_wave();
+        };
+
+        // The snapshot already leaves out every path whose count/status a
+        // verification result owns, so none is scheduled again on each
+        // sibling materialization.
+        let (candidates, _) = self.full_mindmap_verification_candidates();
+        let active_candidates = wave.candidates.iter().collect::<HashSet<_>>();
         let new_candidates = candidates
             .into_iter()
-            .filter(|path| {
-                // A verification result already owns only count/status for
-                // this path; it must not be scheduled repeatedly on every
-                // sibling materialization.
-                !self
-                    .full_mindmap
-                    .as_ref()
-                    .is_some_and(|full| full.materialized_folders.contains_key(path))
-                    && !active_candidates.contains(path)
-            })
+            .filter(|path| !active_candidates.contains(path))
             .collect::<Vec<_>>();
         if new_candidates.is_empty() {
             return Task::none();
@@ -275,17 +247,15 @@ impl App {
     /// Start one fixed wave. The denominator is frozen before any worker is
     /// launched and therefore cannot change when a result exposes new shells.
     pub(super) fn begin_full_mindmap_verification_wave(&mut self) -> Task<Message> {
-        let Some(workspace_root) = self.workspace.clone() else {
-            self.cancel_full_mindmap_verification();
-            return Task::none();
-        };
-        if self.workspace_snapshot_show_hidden != self.show_hidden {
-            self.cancel_full_mindmap_verification();
-            return Task::none();
-        }
         // Rebuild the candidate snapshot from the currently visible frontier,
         // never from a graph whose old wave still hides shells.
         self.cancel_full_mindmap_verification();
+        let Some(workspace_root) = self.workspace.clone() else {
+            return Task::none();
+        };
+        if self.workspace_snapshot_show_hidden != self.show_hidden {
+            return Task::none();
+        }
         let (candidates, parent_by_candidate) = self.full_mindmap_verification_candidates();
         if candidates.is_empty() {
             return Task::none();
@@ -296,8 +266,7 @@ impl App {
         let parent_expansion_generation = self
             .full_mindmap
             .as_ref()
-            .map(|full| full.expansion_generation)
-            .unwrap_or_default();
+            .map_or(0, |full| full.expansion_generation);
         let total = candidates.len();
         if let Some(full) = self.full_mindmap.as_mut() {
             full.verification_hidden = candidates.iter().cloned().collect();
@@ -326,62 +295,36 @@ impl App {
     /// Fill the fixed worker window from the wave's immutable candidate queue.
     pub(super) fn launch_full_mindmap_verification_tasks(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
-        loop {
-            let next = {
-                let Some(full) = self.full_mindmap.as_mut() else {
-                    break;
-                };
-                let Some(wave) = full.verification_wave.as_mut() else {
-                    break;
-                };
-                if wave.in_flight.len() >= FULL_MINDMAP_VERIFICATION_CONCURRENCY
-                    || wave.next_index >= wave.candidates.len()
-                {
-                    break;
-                }
-                let folder = wave.candidates[wave.next_index].clone();
-                wave.next_index += 1;
-                wave.in_flight.insert(folder.clone());
-                Some((
-                    wave.id,
-                    wave.workspace_root.clone(),
-                    wave.show_hidden,
-                    wave.parent_expansion_generation,
-                    wave.parent_by_candidate
-                        .get(&folder)
-                        .cloned()
-                        .unwrap_or_else(|| wave.workspace_root.clone()),
-                    folder,
-                ))
-            };
-            let Some((
-                wave_id,
-                workspace_root,
-                show_hidden,
-                parent_expansion_generation,
-                parent,
-                folder,
-            )) = next
-            else {
+        while let Some(wave) = self
+            .full_mindmap
+            .as_mut()
+            .and_then(|full| full.verification_wave.as_mut())
+        {
+            if wave.in_flight.len() >= FULL_MINDMAP_VERIFICATION_CONCURRENCY
+                || wave.next_index >= wave.candidates.len()
+            {
                 break;
-            };
+            }
+            let folder = wave.candidates[wave.next_index].clone();
+            wave.next_index += 1;
+            wave.in_flight.insert(folder.clone());
             self.full_mindmap_request_seq = self.full_mindmap_request_seq.wrapping_add(1);
             let request = PendingFullMindmapVerification {
                 id: self.full_mindmap_request_seq,
-                wave_id,
-                workspace_root,
-                parent,
-                parent_expansion_generation,
+                wave_id: wave.id,
+                workspace_root: wave.workspace_root.clone(),
+                parent: wave
+                    .parent_by_candidate
+                    .get(&folder)
+                    .cloned()
+                    .unwrap_or_else(|| wave.workspace_root.clone()),
+                parent_expansion_generation: wave.parent_expansion_generation,
                 folder: folder.clone(),
-                show_hidden,
+                show_hidden: wave.show_hidden,
             };
-            if let Some(full) = self.full_mindmap.as_mut() {
-                if let Some(wave) = full.verification_wave.as_mut() {
-                    wave.request_ids.insert(folder.clone(), request.id);
-                }
-            }
+            wave.request_ids.insert(folder.clone(), request.id);
             tasks.push(Task::perform(
-                load_full_mindmap_folder(folder, show_hidden),
+                load_full_mindmap_folder(folder, request.show_hidden),
                 move |result| Message::FullMindmapVerificationLoaded { request, result },
             ));
         }
@@ -433,51 +376,47 @@ impl App {
             Err(error) => workspace_mindmap::MaterializedFolder::Error(error),
         };
 
-        let (done, followup_pending) = if let Some(full) = self.full_mindmap.as_mut() {
-            full.verification_hidden.remove(&request.folder);
-            full.materialized_folders
-                .insert(request.folder.clone(), materialized);
-            let wave = full
-                .verification_wave
-                .as_mut()
-                .expect("verified request owns a wave");
-            wave.in_flight.remove(&request.folder);
-            wave.request_ids.remove(&request.folder);
-            // Each accepted result advances exactly once. This monotonic
-            // counter drives both the determinate bar and remaining label.
-            wave.checked = wave.checked.saturating_add(1);
-            let done = wave.checked >= wave.candidates.len() && wave.in_flight.is_empty();
-            let followup_pending = done && full.verification_followup_pending;
-            if done {
-                full.verification_wave = None;
-                full.verification_followup_pending = false;
-                if !followup_pending {
-                    full.verification_hidden.clear();
-                    self.full_mindmap_progress = None;
-                }
-            } else {
-                self.full_mindmap_progress = Some(FullMindmapProgress {
-                    wave_id: wave.id,
-                    checked: wave.checked,
-                    total: wave.candidates.len(),
-                });
-            }
-            (done, followup_pending)
-        } else {
+        let Some(full) = self.full_mindmap.as_mut() else {
             return Task::none();
         };
+        full.verification_hidden.remove(&request.folder);
+        full.materialized_folders
+            .insert(request.folder.clone(), materialized);
+        let wave = full
+            .verification_wave
+            .as_mut()
+            .expect("verified request owns a wave");
+        wave.in_flight.remove(&request.folder);
+        wave.request_ids.remove(&request.folder);
+        // Each accepted result advances exactly once. This monotonic
+        // counter drives both the determinate bar and remaining label.
+        wave.checked = wave.checked.saturating_add(1);
+        let done = wave.checked >= wave.candidates.len() && wave.in_flight.is_empty();
+        let followup_pending = done && full.verification_followup_pending;
+        if done {
+            full.verification_wave = None;
+            full.verification_followup_pending = false;
+            if !followup_pending {
+                full.verification_hidden.clear();
+                self.full_mindmap_progress = None;
+            }
+        } else {
+            self.full_mindmap_progress = Some(FullMindmapProgress {
+                wave_id: wave.id,
+                checked: wave.checked,
+                total: wave.candidates.len(),
+            });
+        }
         self.invalidate_full_mindmap_layout();
         if accepted_exact_empty {
             self.normalize_full_mindmap_workspace();
         }
-        if done {
-            if followup_pending {
-                self.schedule_full_mindmap_verification_followup()
-            } else {
-                Task::none()
-            }
-        } else {
+        if !done {
             self.launch_full_mindmap_verification_tasks()
+        } else if followup_pending {
+            self.schedule_full_mindmap_verification_followup()
+        } else {
+            Task::none()
         }
     }
 
@@ -591,16 +530,14 @@ impl App {
             .as_ref()
             .map(|file| tree::ancestors_of(&root, file))
             .unwrap_or_default();
-        self.reset_full_mindmap_preview_window();
+        self.drop_full_mindmap_preview();
         {
             let Some(full) = self.full_mindmap.as_mut() else {
                 return;
             };
             full.expanded.clear();
             full.expanded.insert(root.clone());
-            for ancestor in ancestors {
-                full.expanded.insert(ancestor);
-            }
+            full.expanded.extend(ancestors);
             let root_id = WorkspaceNodeId::Root(root);
             full.selected = Some(root_id.clone());
             // The document-Mindmap root-Left bridge already knows which file
@@ -621,8 +558,6 @@ impl App {
             // in-flight file read from the prior workspace must not later exit
             // the navigator into that old document.
             full.pending_open = None;
-            full.pending_preview_settle = None;
-            full.pending_preview = None;
             full.pending_workspace_load = None;
             full.pending_folder_loads.clear();
             full.verification_wave = None;
@@ -631,7 +566,6 @@ impl App {
             full.expansion_generation = full.expansion_generation.wrapping_add(1);
             full.materialized_folders.clear();
             full.deferred_file_selection = current_file;
-            full.preview = FullMindmapPreview::None;
             full.load_error = None;
             full.layout_generation = full.layout_generation.wrapping_add(1);
             *full.layout_cache.borrow_mut() = None;
@@ -643,67 +577,45 @@ impl App {
     /// Keep a Full Mindmap selection valid after rebuilding the source tree
     /// (for example after toggling hidden files) without sharing sidebar state.
     pub(super) fn normalize_full_mindmap_workspace(&mut self) {
-        let selected = match self.full_mindmap.as_ref() {
-            Some(FullMindmapState { selected, .. }) => selected.clone(),
-            _ => return,
+        let Some(full) = self.full_mindmap.as_mut() else {
+            return;
         };
-        if selected.is_none() {
+        let Some(selected) = full.selected.clone() else {
             // Explicit canvas deselection is a valid latest navigation state.
             // A preserve-navigation snapshot refresh may replace graph data,
             // but it must not manufacture a root selection/focus afterward.
-            if let Some(full) = self.full_mindmap.as_mut() {
-                full.focus_request = None;
-            }
+            full.focus_request = None;
             return;
-        }
+        };
+        let deferred_file = matches!(
+            (&selected, &full.deferred_file_selection),
+            (WorkspaceNodeId::File(path), Some(deferred)) if path == deferred
+        );
         let Some(graph) = self.full_mindmap_graph() else {
             return;
         };
-        let deferred = self
-            .full_mindmap
-            .as_ref()
-            .and_then(|full| full.deferred_file_selection.as_ref());
-        let deferred_file = selected
-            .as_ref()
-            .is_some_and(|id| matches!(id, WorkspaceNodeId::File(path) if deferred == Some(path)));
-        let next = selected
-            .clone()
-            .filter(|id| graph.node(id).is_some() || deferred_file)
-            .or_else(|| {
-                selected
-                    .as_ref()
-                    .and_then(|id| graph.nearest_visible_ancestor(id.path()))
-            })
-            .unwrap_or_else(|| graph.root_id());
-        let selection_changed = self
-            .full_mindmap
-            .as_ref()
-            .is_some_and(|full| full.selected.as_ref() != Some(&next));
-        // A bridge entry records a file focus before its parent listing is
-        // accepted. Normalization may run for an intermediate root/sibling
-        // snapshot, but it must not replace that still-pending file request
-        // with the currently visible root. Explicit user navigation clears
-        // `deferred_file_selection` first, so this preservation cannot block
-        // a newer selection.
-        let preserve_deferred_file_focus = self.full_mindmap.as_ref().is_some_and(|full| {
-            matches!(
-                    (&full.focus_request, &full.deferred_file_selection),
-                    (
-                        Some(WorkspaceNodeId::File(focus)),
-                        Some(deferred),
-                    ) if focus == deferred
-            )
-        });
-        if selection_changed {
-            self.reset_full_mindmap_preview_window();
+        let next = if graph.node(&selected).is_some() || deferred_file {
+            selected.clone()
+        } else {
+            graph
+                .nearest_visible_ancestor(selected.path())
+                .unwrap_or_else(|| graph.root_id())
+        };
+        if next != selected {
+            self.drop_full_mindmap_preview();
         }
         if let Some(full) = self.full_mindmap.as_mut() {
-            if selection_changed {
-                full.pending_preview_settle = None;
-                full.pending_preview = None;
-                full.preview = FullMindmapPreview::None;
-            }
-            if !preserve_deferred_file_focus && full.focus_request.as_ref() != Some(&next) {
+            // A bridge entry records a file focus before its parent listing is
+            // accepted. Normalization may run for an intermediate root/sibling
+            // snapshot, but it must not replace that still-pending file request
+            // with the currently visible root. Explicit user navigation clears
+            // `deferred_file_selection` first, so this preservation cannot block
+            // a newer selection.
+            let preserve_deferred_file_focus = matches!(
+                (&full.focus_request, &full.deferred_file_selection),
+                (Some(WorkspaceNodeId::File(focus)), Some(deferred)) if focus == deferred
+            );
+            if !preserve_deferred_file_focus {
                 full.focus_request = Some(next.clone());
             }
             full.selected = Some(next);
@@ -764,7 +676,7 @@ impl App {
         self.cancel_full_mindmap_verification();
         self.bump_full_mindmap_expansion_generation();
         if !preserve_navigation {
-            self.reset_full_mindmap_preview_window();
+            self.drop_full_mindmap_preview();
         }
         self.full_mindmap_request_seq = self.full_mindmap_request_seq.wrapping_add(1);
         let request = PendingFullMindmapWorkspaceLoad {
@@ -789,19 +701,10 @@ impl App {
             }
         } else {
             full.deferred_file_selection = None;
+            full.pending_open = None;
         }
         full.pending_folder_loads.clear();
         full.materialized_folders.clear();
-        if !preserve_navigation {
-            full.pending_open = None;
-        }
-        if !preserve_navigation {
-            full.pending_preview_settle = None;
-            full.pending_preview = None;
-            full.load_error = None;
-            full.preview = FullMindmapPreview::None;
-            full.preview_shape_ready = false;
-        }
         self.invalidate_full_mindmap_layout();
         let show_hidden = self.show_hidden;
         Task::batch([
@@ -833,16 +736,13 @@ impl App {
         let eligible = self.full_mindmap.as_ref().is_some_and(|full| {
             full.expanded.contains(&folder)
                 && folder.starts_with(&workspace_root)
-                && !full
-                    .materialized_folders
-                    .get(&folder)
-                    .is_some_and(|materialized| {
-                        matches!(
-                            materialized,
-                            workspace_mindmap::MaterializedFolder::Loaded { .. }
-                                | workspace_mindmap::MaterializedFolder::Error(_)
-                        )
-                    })
+                && !matches!(
+                    full.materialized_folders.get(&folder),
+                    Some(
+                        workspace_mindmap::MaterializedFolder::Loaded { .. }
+                            | workspace_mindmap::MaterializedFolder::Error(_)
+                    )
+                )
                 && !full.pending_folder_loads.contains_key(&folder)
                 // A delayed-reveal wave owns unresolved shells, including an
                 // expanded ancestor. Avoid a duplicate branch scan whose
@@ -867,8 +767,8 @@ impl App {
                     Some(tree::RecursiveFileCount::Exact(_))
                 )
             })
-            .map(|node| {
-                let folders = node
+            .map(|node| tree::ExpandedFolderSnapshot {
+                folders: node
                     .children
                     .iter()
                     .cloned()
@@ -876,12 +776,13 @@ impl App {
                         child.children.clear();
                         child
                     })
-                    .collect();
-                let files = self.workspace_sidebar_files.files_for(&folder).to_vec();
-                let count = node
+                    .collect(),
+                files: self.workspace_sidebar_files.files_for(&folder).to_vec(),
+                recursive_supported_file_count: node
                     .recursive_supported_file_count
-                    .expect("filtered exact retained folder");
-                (folders, files, count)
+                    .expect("filtered exact retained folder"),
+                truncated: false,
+                listing_truncated: false,
             });
 
         self.full_mindmap_request_seq = self.full_mindmap_request_seq.wrapping_add(1);
@@ -896,23 +797,15 @@ impl App {
             .insert(folder.clone(), request.clone());
         full.materialized_folders.remove(&folder);
         self.invalidate_full_mindmap_layout();
-        if let Some((folders, files, recursive_supported_file_count)) = retained_snapshot {
-            let result = Ok((
-                folder,
-                tree::ExpandedFolderSnapshot {
-                    folders,
-                    files,
-                    recursive_supported_file_count,
-                    truncated: false,
-                    listing_truncated: false,
-                },
-            ));
-            Task::done(Message::FullMindmapFolderLoaded { request, result })
-        } else {
-            Task::perform(
+        match retained_snapshot {
+            Some(snapshot) => Task::done(Message::FullMindmapFolderLoaded {
+                request,
+                result: Ok((folder, snapshot)),
+            }),
+            None => Task::perform(
                 load_full_mindmap_folder(folder, request.show_hidden),
                 move |result| Message::FullMindmapFolderLoaded { request, result },
-            )
+            ),
         }
     }
 
@@ -939,8 +832,14 @@ impl App {
     /// timer/read cannot always be aborted, so its request identity remains
     /// the final stale-result guard in the message handlers.
     pub(super) fn cancel_full_mindmap_preview(&mut self) {
-        self.reset_full_mindmap_preview_window();
         self.quick_slot_preview_restore = None;
+        self.drop_full_mindmap_preview();
+    }
+
+    /// Reset the preview window and forget the preview with every request
+    /// for one.
+    fn drop_full_mindmap_preview(&mut self) {
+        self.reset_full_mindmap_preview_window();
         if let Some(full) = self.full_mindmap.as_mut() {
             full.pending_preview_settle = None;
             full.pending_preview = None;
@@ -979,6 +878,11 @@ impl App {
             .as_ref()
             .and_then(|full| full.pending_workspace_load.clone())
             .filter(|request| request.preserve_navigation);
+        // Enter is deliberate activation, even while a refresh is queued:
+        // cancel any read-only preview settle or in-flight preview only after
+        // its outgoing slot context is saved.
+        let checkpoint = self.checkpoint_active_quick_slot();
+        self.cancel_full_mindmap_preview();
         if let Some(request) = pending_refresh {
             // A hidden-filter refresh and file read must not race: accepting
             // the file first would exit Full Mindmap and make the snapshot
@@ -987,14 +891,8 @@ impl App {
             if request.exit_after_refresh {
                 // Esc/toggle/Return to Files already owns the terminal intent.
                 // A queued activation must not turn that exit into a file open.
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.cancel_full_mindmap_preview();
                 return checkpoint;
             }
-            // Enter is deliberate activation even while a refresh is queued:
-            // save the outgoing slot context, then cancel the preview.
-            let checkpoint = self.checkpoint_active_quick_slot();
-            self.cancel_full_mindmap_preview();
             let load = self.begin_full_mindmap_workspace_load(
                 request.path,
                 request.select_root,
@@ -1005,10 +903,6 @@ impl App {
             );
             return Task::batch([checkpoint, load]);
         }
-        // Enter is deliberate activation: cancel any read-only preview settle
-        // or in-flight preview only after its outgoing slot context is saved.
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.cancel_full_mindmap_preview();
         // Full Mindmap file activation is app-owned navigation away from the
         // current preview. Preserve its outgoing Quick Slot context before
         // replacing the pending preview/open request.
@@ -1087,11 +981,8 @@ impl App {
             .and_then(|graph| graph.node(&id).cloned());
         let preview_path = node
             .as_ref()
-            .and_then(|node| {
-                matches!(&node.kind, WorkspaceNodeKind::File)
-                    .then(|| node.path.clone())
-                    .flatten()
-            })
+            .filter(|node| node.kind == WorkspaceNodeKind::File)
+            .and_then(|node| node.path.clone())
             .or_else(|| match &id {
                 WorkspaceNodeId::File(path)
                     if self.workspace_files.contains(path)
@@ -1181,17 +1072,10 @@ impl App {
                 .pending_preview
                 .as_ref()
                 .is_some_and(|pending| pending.path == path);
-        let already_ready = full.pending_preview.is_none()
-            && matches!(
-                &full.preview,
-                FullMindmapPreview::Document { path: current, .. }
-                    | FullMindmapPreview::Data { path: current, .. }
-                    if current == &path
-            );
         if already_owned {
             return Task::none();
         }
-        if already_ready {
+        if full.preview_ready_for(&path) {
             // Re-selection must not reread/reparse a retained preview, but a
             // soft cache trim may have evicted one of its remote assets. The
             // preview identity remains stable while this lightweight pass
@@ -1251,30 +1135,17 @@ impl App {
 
     pub(super) fn begin_full_mindmap_preview(&mut self, path: Option<PathBuf>) -> Task<Message> {
         let Some(path) = path else {
-            self.reset_full_mindmap_preview_window();
-            if let Some(full) = self.full_mindmap.as_mut() {
-                full.pending_preview_settle = None;
-                full.pending_preview = None;
-                full.preview = FullMindmapPreview::None;
-            }
+            self.drop_full_mindmap_preview();
             return Task::none();
         };
-        let already_ready = self.full_mindmap.as_ref().is_some_and(|full| {
-            full.pending_preview
-                .as_ref()
-                .is_some_and(|pending| pending.path == path)
-                || (full.pending_preview.is_none()
-                    && matches!(
-                    &full.preview,
-                    FullMindmapPreview::Document { path: current, .. }
-                        | FullMindmapPreview::Data { path: current, .. }
-                        if current == &path
-                    ))
-        });
-        if already_ready {
+        let Some(full) = self.full_mindmap.as_mut() else {
             return Task::none();
-        }
-        if self.full_mindmap.is_none() {
+        };
+        let already_reading = full
+            .pending_preview
+            .as_ref()
+            .is_some_and(|pending| pending.path == path);
+        if already_reading || full.preview_ready_for(&path) {
             return Task::none();
         }
         self.full_mindmap_request_seq = self.full_mindmap_request_seq.wrapping_add(1);
@@ -1282,22 +1153,9 @@ impl App {
             id: self.full_mindmap_request_seq,
             path: path.clone(),
         };
-        let Some(full) = self.full_mindmap.as_mut() else {
-            return Task::none();
-        };
-        let preview_work_epoch = full.preview_work_epoch.load(Ordering::Acquire);
-        let preview_work_cancel = Arc::clone(&full.preview_work_epoch);
-        // This direct path bypasses the settle timer; clear the watch value
-        // as well as the compatibility field so an old worker cannot emit its
-        // request again after this accepted read starts.
-        let _ = full.preview_settle_tx.send(None);
-        full.pending_preview_settle = None;
-        full.pending_preview = Some(request.clone());
-        full.preview_identity = Some(request.clone());
-        full.preview_measurement_generation = None;
-        full.preview = FullMindmapPreview::Loading(path.clone());
+        let (cancel, epoch) = full.accept_preview(&request);
         Task::perform(
-            load_full_mindmap_preview_guarded(path, preview_work_cancel, preview_work_epoch),
+            load_full_mindmap_preview_guarded(path, cancel, epoch),
             move |result| Message::FullMindmapPreviewLoaded { request, result },
         )
     }
@@ -1340,25 +1198,10 @@ impl App {
             id: self.full_mindmap_request_seq,
             path: path.clone(),
         };
-        let epoch = full.preview_work_epoch.load(Ordering::Acquire);
-        let cancel = Arc::clone(&full.preview_work_epoch);
         let parse_gate = Arc::clone(&full.preview_parse_gate);
-        // Source-backed previews also bypass debounce. Explicitly cancel any
-        // prior watch value before assigning this accepted identity.
-        let _ = full.preview_settle_tx.send(None);
-        full.pending_preview_settle = None;
-        full.pending_preview = Some(request.clone());
-        full.preview_identity = Some(request.clone());
-        full.preview_measurement_generation = None;
-        full.preview = FullMindmapPreview::Loading(path);
+        let (cancel, epoch) = full.accept_preview(&request);
         Task::perform(
-            parse_full_mindmap_preview_guarded(
-                request.path.clone(),
-                source,
-                cancel,
-                epoch,
-                parse_gate,
-            ),
+            parse_full_mindmap_preview_guarded(path, source, cancel, epoch, parse_gate),
             move |result| Message::FullMindmapPreviewParsed { request, result },
         )
     }
@@ -1368,61 +1211,38 @@ impl App {
     /// untouched. A generation bump makes already-dispatched measurement
     /// operations harmless when selection changes.
     pub(super) fn reset_full_mindmap_preview_window(&mut self) {
-        let stale_loading = self
-            .full_mindmap
-            .as_mut()
-            .map(|full| full.preview_loading_images.drain().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let stale_diagrams = self
-            .full_mindmap
-            .as_ref()
-            .map(|full| {
-                full.preview_pending_diagrams
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for (url, _owner) in stale_loading {
-            if matches!(self.image_cache.get(&url), Some(ImageState::Loading)) {
-                self.image_cache.remove(&url);
-            }
+        let Some(full) = self.full_mindmap.as_mut() else {
+            return;
+        };
+        for (url, _owner) in full.preview_loading_images.drain() {
+            drop_loading_image(&mut self.image_cache, &url);
         }
-        for key in stale_diagrams {
-            if matches!(
-                self.diagram_cache.peek(&key),
-                Some(crate::diagram::DiagramState::Pending)
-            ) {
-                self.diagram_cache.remove(&key);
-            }
+        for (key, _owner) in full.preview_pending_diagrams.drain() {
+            drop_pending_diagram(&mut self.diagram_cache, &key);
         }
-        if let Some(full) = self.full_mindmap.as_mut() {
-            let _ = full.preview_settle_tx.send(None);
-            full.preview_generation = full.preview_generation.wrapping_add(1);
-            full.preview_window = crate::virt::VirtWindow::default();
-            full.preview_viewport = None;
-            full.preview_height_cache.clear();
-            full.preview_measurement_pending = false;
-            full.preview_measurement_range = None;
-            full.preview_measurement_generation = None;
-            full.preview_identity = None;
-            full.preview_shape_ready = false;
-            full.preview_work_epoch.fetch_add(1, Ordering::AcqRel);
-            full.preview_pending_diagrams.clear();
-            full.preview_asset_images.clear();
-            full.preview_failed_images.clear();
-            full.preview_asset_diagrams.clear();
-            full.preview_asset_cursor = 0;
-            full.preview_asset_cursor_tag = None;
-            full.preview_asset_wave_id = full.preview_asset_wave_id.wrapping_add(1);
-        }
+        let _ = full.preview_settle_tx.send(None);
+        full.preview_generation = full.preview_generation.wrapping_add(1);
+        full.preview_window = crate::virt::VirtWindow::default();
+        full.preview_viewport = None;
+        full.preview_height_cache.clear();
+        full.preview_measurement_pending = false;
+        full.preview_measurement_range = None;
+        full.preview_measurement_generation = None;
+        full.preview_identity = None;
+        full.preview_shape_ready = false;
+        full.preview_work_epoch.fetch_add(1, Ordering::AcqRel);
+        full.preview_asset_images.clear();
+        full.preview_failed_images.clear();
+        full.preview_asset_diagrams.clear();
+        full.preview_asset_cursor = 0;
+        full.preview_asset_cursor_tag = None;
+        full.preview_asset_wave_id = full.preview_asset_wave_id.wrapping_add(1);
     }
 
     pub(super) fn full_mindmap_preview_body_offset(full: &FullMindmapState) -> f32 {
         full.preview_viewport
             .as_ref()
-            .map(|viewport| viewport.absolute_offset().y.max(0.0))
-            .unwrap_or(0.0)
+            .map_or(0.0, |viewport| viewport.absolute_offset().y.max(0.0))
     }
 
     /// Rebuild the preview's shared virtual window from its own viewport and
@@ -1522,8 +1342,7 @@ impl App {
             full.preview_namespace,
             full.preview_identity
                 .as_ref()
-                .map(|request| request.id)
-                .unwrap_or(0),
+                .map_or(0, |request| request.id),
             full.preview_generation,
             targets,
             Self::full_mindmap_preview_body_offset(full),
@@ -1546,47 +1365,23 @@ impl App {
         &mut self,
         asset_identity: &FullMindmapPreviewAssetIdentity,
     ) {
-        let stale_images = self
-            .full_mindmap
-            .as_ref()
-            .map(|full| {
-                full.preview_loading_images
-                    .iter()
-                    .filter(|(_, owner)| *owner != asset_identity)
-                    .map(|(url, _)| url.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let stale_diagrams = self
-            .full_mindmap
-            .as_ref()
-            .map(|full| {
-                full.preview_pending_diagrams
-                    .iter()
-                    .filter(|(_, owner)| *owner != asset_identity)
-                    .map(|(key, _)| *key)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for url in stale_images {
-            if let Some(full) = self.full_mindmap.as_mut() {
-                full.preview_loading_images.remove(&url);
+        let Some(full) = self.full_mindmap.as_mut() else {
+            return;
+        };
+        full.preview_loading_images.retain(|url, owner| {
+            let current = owner == asset_identity;
+            if !current {
+                drop_loading_image(&mut self.image_cache, url);
             }
-            if matches!(self.image_cache.get(&url), Some(ImageState::Loading)) {
-                self.image_cache.remove(&url);
+            current
+        });
+        full.preview_pending_diagrams.retain(|key, owner| {
+            let current = owner == asset_identity;
+            if !current {
+                drop_pending_diagram(&mut self.diagram_cache, key);
             }
-        }
-        for key in stale_diagrams {
-            if let Some(full) = self.full_mindmap.as_mut() {
-                full.preview_pending_diagrams.remove(&key);
-            }
-            if matches!(
-                self.diagram_cache.peek(&key),
-                Some(crate::diagram::DiagramState::Pending)
-            ) {
-                self.diagram_cache.remove(&key);
-            }
-        }
+            current
+        });
     }
 
     /// Prime the same remote-image and diagram caches used by normal document
@@ -1594,7 +1389,7 @@ impl App {
     /// namespace/request identity. Stale preview assets are therefore dropped
     /// without mutating a newer file's lifecycle.
     pub(super) fn prime_full_mindmap_preview_assets(&mut self) -> Task<Message> {
-        let Some(full) = self.full_mindmap.as_ref() else {
+        let Some(full) = self.full_mindmap.as_mut() else {
             return Task::none();
         };
         let Some(request) = full.preview_identity.as_ref() else {
@@ -1614,91 +1409,62 @@ impl App {
         } else {
             0
         };
-        let display_len = full.preview_window.display.len();
-        let visible_start = range.0.min(display_len);
-        let visible_end = range.1.min(display_len);
-        // Copy only the currently materialized virtual slice. Cloning the
-        // worker-built display vector here would reintroduce an O(all-blocks)
-        // UI allocation on every scroll/asset completion.
-        let visible_indices = full.preview_window.display[visible_start..visible_end].to_vec();
-        let visible_ids = visible_indices
+        // Walk only the currently materialized virtual slice. Scanning the
+        // whole worker-built display vector here would reintroduce an
+        // O(all-blocks) pass on every scroll/asset completion.
+        let display = &full.preview_window.display;
+        let visible = display[range.0.min(display.len())..range.1.min(display.len())]
             .iter()
-            .filter_map(|&idx| blocks.get(idx).map(|(id, _)| *id))
-            .collect::<Vec<_>>();
-        let index = assets.clone();
-        let visible_blocks = if index.is_none() {
-            visible_indices
-                .iter()
-                .filter_map(|&idx| blocks.get(idx).cloned())
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let mut total = 0usize;
-        let mut skipped = 0usize;
-        let mut descriptors = Vec::new();
-        if let Some(index) = &index {
-            total = visible_ids
-                .iter()
-                .filter_map(|id| index.by_block.get(id))
-                .map(Vec::len)
-                .sum();
-            'indexed: for id in &visible_ids {
-                let Some(assets) = index.by_block.get(id) else {
-                    continue;
-                };
-                for asset in assets {
-                    if skipped < cursor {
-                        skipped += 1;
-                        continue;
-                    }
-                    if descriptors.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH {
-                        break 'indexed;
-                    }
-                    skipped += 1;
-                    descriptors.push(asset.clone());
-                }
+            .filter_map(|&idx| blocks.get(idx));
+        // This pass takes the next batch of the range's descriptors, after
+        // the `cursor` that earlier passes consumed.
+        let (total, descriptors): (usize, Vec<FullMindmapPreviewAsset>) = match assets {
+            Some(index) => {
+                let indexed = visible
+                    .filter_map(|(id, _)| index.by_block.get(id))
+                    .flatten();
+                (
+                    indexed.clone().count(),
+                    indexed
+                        .skip(cursor)
+                        .take(FULL_MINDMAP_PREVIEW_ASSET_BATCH)
+                        .cloned()
+                        .collect(),
+                )
             }
-        } else {
-            for (_, block) in &visible_blocks {
-                let mut images = Vec::new();
-                let mut diagrams = Vec::new();
-                collect_preview_assets(block, &mut images, &mut diagrams);
-                let assets = images
-                    .into_iter()
-                    .map(FullMindmapPreviewAsset::Image)
-                    .chain(diagrams.into_iter().map(|(hash, kind, source)| {
-                        FullMindmapPreviewAsset::Diagram { hash, kind, source }
-                    }))
+            None => {
+                let all = visible
+                    .flat_map(|(_, block)| block_preview_assets(block))
                     .collect::<Vec<_>>();
-                total = total.saturating_add(assets.len());
-                for asset in assets {
-                    if skipped < cursor {
-                        skipped += 1;
-                        continue;
-                    }
-                    if descriptors.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH {
-                        skipped += 1;
-                        continue;
-                    }
-                    skipped += 1;
-                    descriptors.push(asset);
-                }
+                (
+                    all.len(),
+                    all.into_iter()
+                        .skip(cursor)
+                        .take(FULL_MINDMAP_PREVIEW_ASSET_BATCH)
+                        .collect(),
+                )
             }
-        }
+        };
 
         // A changed visible range starts a fresh lazy wave and drops off-screen
         // keep-set ownership. Subsequent waves for the same tag append only
         // descriptors from this range.
-        if let Some(full) = self.full_mindmap.as_mut() {
-            if full.preview_asset_cursor_tag != Some(tag) {
-                full.preview_asset_wave_id = full.preview_asset_wave_id.wrapping_add(1);
-                full.preview_asset_images.clear();
-                full.preview_failed_images.clear();
-                full.preview_asset_diagrams.clear();
-                full.preview_asset_cursor_tag = Some(tag);
-            }
+        if full.preview_asset_cursor_tag != Some(tag) {
+            full.preview_asset_wave_id = full.preview_asset_wave_id.wrapping_add(1);
+            full.preview_asset_images.clear();
+            full.preview_failed_images.clear();
+            full.preview_asset_diagrams.clear();
+            full.preview_asset_cursor_tag = Some(tag);
         }
+        let asset_identity = FullMindmapPreviewAssetIdentity {
+            preview: identity.clone(),
+            range,
+            wave: full.preview_asset_wave_id,
+        };
+        self.reconcile_full_mindmap_preview_asset_wave(&asset_identity);
+        let Some(full) = self.full_mindmap.as_mut() else {
+            return Task::none();
+        };
 
         let mut tasks = Vec::new();
         let mut seen_images = HashSet::new();
@@ -1708,16 +1474,6 @@ impl App {
         let mut blocked = false;
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
-        let asset_identity = FullMindmapPreviewAssetIdentity {
-            preview: identity.clone(),
-            range,
-            wave: self
-                .full_mindmap
-                .as_ref()
-                .map(|full| full.preview_asset_wave_id)
-                .unwrap_or(0),
-        };
-        self.reconcile_full_mindmap_preview_asset_wave(&asset_identity);
         for asset in descriptors {
             match asset {
                 FullMindmapPreviewAsset::Image(url) => {
@@ -1725,14 +1481,8 @@ impl App {
                         consumed += 1;
                         continue;
                     }
-                    if let Some(full) = self.full_mindmap.as_mut() {
-                        full.preview_asset_images.insert(url.clone());
-                    }
-                    let preview_failed = self
-                        .full_mindmap
-                        .as_ref()
-                        .is_some_and(|full| full.preview_failed_images.contains(&url));
-                    if preview_failed {
+                    full.preview_asset_images.insert(url.clone());
+                    if full.preview_failed_images.contains(&url) {
                         consumed += 1;
                         continue;
                     }
@@ -1742,18 +1492,13 @@ impl App {
                         self.image_cache.get(&url),
                         Some(ImageState::Loaded(_) | ImageState::LoadedSvg { .. })
                     );
-                    let preview_owns_loading = self.full_mindmap.as_ref().is_some_and(|full| {
-                        full.preview_loading_images
-                            .get(&url)
-                            .is_some_and(|owner| owner == &asset_identity)
-                    });
+                    let preview_owns_loading =
+                        full.preview_loading_images.get(&url) == Some(&asset_identity);
                     if cache_is_loaded || (cache_is_loading && preview_owns_loading) {
                         consumed += 1;
                         continue;
                     }
-                    if self.full_mindmap.as_ref().is_some_and(|full| {
-                        full.preview_loading_images.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH
-                    }) {
+                    if full.preview_loading_images.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH {
                         blocked = true;
                         break;
                     }
@@ -1761,10 +1506,8 @@ impl App {
                         self.image_cache.remove(&url);
                     }
                     self.image_cache.insert(url.clone(), ImageState::Loading);
-                    if let Some(full) = self.full_mindmap.as_mut() {
-                        full.preview_loading_images
-                            .insert(url.clone(), asset_identity.clone());
-                    }
+                    full.preview_loading_images
+                        .insert(url.clone(), asset_identity.clone());
                     let task_identity = identity.clone();
                     let task_url = url.clone();
                     tasks.push(Task::perform(
@@ -1786,27 +1529,20 @@ impl App {
                         consumed += 1;
                         continue;
                     }
-                    if let Some(full) = self.full_mindmap.as_mut() {
-                        full.preview_asset_diagrams.insert(key);
-                    }
+                    full.preview_asset_diagrams.insert(key);
                     let cache_is_pending = matches!(
                         self.diagram_cache.peek(&key),
                         Some(crate::diagram::DiagramState::Pending)
                     );
-                    let preview_owns_pending = self.full_mindmap.as_ref().is_some_and(|full| {
-                        full.preview_pending_diagrams
-                            .get(&key)
-                            .is_some_and(|owner| owner == &asset_identity)
-                    });
+                    let preview_owns_pending =
+                        full.preview_pending_diagrams.get(&key) == Some(&asset_identity);
                     if self.diagram_cache.peek(&key).is_some()
                         && (!cache_is_pending || preview_owns_pending)
                     {
                         consumed += 1;
                         continue;
                     }
-                    if self.full_mindmap.as_ref().is_some_and(|full| {
-                        full.preview_pending_diagrams.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH
-                    }) {
+                    if full.preview_pending_diagrams.len() >= FULL_MINDMAP_PREVIEW_ASSET_BATCH {
                         blocked = true;
                         break;
                     }
@@ -1815,10 +1551,8 @@ impl App {
                     }
                     self.diagram_cache
                         .put(key, crate::diagram::DiagramState::Pending);
-                    if let Some(full) = self.full_mindmap.as_mut() {
-                        full.preview_pending_diagrams
-                            .insert(key, asset_identity.clone());
-                    }
+                    full.preview_pending_diagrams
+                        .insert(key, asset_identity.clone());
                     let task_identity = identity.clone();
                     tasks.push(Task::perform(
                         crate::diagram::render_blocking_async(
@@ -1842,11 +1576,8 @@ impl App {
             }
         }
         let next_cursor = cursor.saturating_add(consumed);
-        let has_more = next_cursor < total;
-        if let Some(full) = self.full_mindmap.as_mut() {
-            full.preview_asset_cursor = next_cursor;
-        }
-        let next_wave = if has_more && dispatched == 0 && !blocked {
+        full.preview_asset_cursor = next_cursor;
+        let next_wave = if next_cursor < total && dispatched == 0 && !blocked {
             Task::done(Message::FullMindmapPreviewAssetWave {
                 identity,
                 range,
@@ -1867,29 +1598,15 @@ impl App {
     /// the retained preview's diagram asset set under the new key immediately.
     /// Loaded image assets remain reusable across theme changes.
     pub(super) fn refresh_full_mindmap_preview_assets_for_theme(&mut self) -> Task<Message> {
-        let stale = self
-            .full_mindmap
-            .as_ref()
-            .map(|full| {
-                full.preview_pending_diagrams
-                    .keys()
-                    .filter(|(_, theme_id)| *theme_id != self.diagram_theme_id)
-                    .copied()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for key in stale {
-            if matches!(
-                self.diagram_cache.peek(&key),
-                Some(crate::diagram::DiagramState::Pending)
-            ) {
-                self.diagram_cache.remove(&key);
-            }
-        }
         let theme_id = self.diagram_theme_id;
         if let Some(full) = self.full_mindmap.as_mut() {
-            full.preview_pending_diagrams
-                .retain(|(_, id), _| *id == theme_id);
+            full.preview_pending_diagrams.retain(|key, _| {
+                let current = key.1 == theme_id;
+                if !current {
+                    drop_pending_diagram(&mut self.diagram_cache, key);
+                }
+                current
+            });
             full.preview_asset_diagrams
                 .retain(|(_, id)| *id == theme_id);
             full.preview_failed_images.clear();
@@ -1897,5 +1614,48 @@ impl App {
             full.preview_asset_cursor_tag = None;
         }
         self.prime_full_mindmap_preview_assets()
+    }
+}
+
+impl FullMindmapState {
+    /// Whether the retained preview already shows `path` and no newer read
+    /// is in flight.
+    fn preview_ready_for(&self, path: &Path) -> bool {
+        self.pending_preview.is_none()
+            && matches!(
+                &self.preview,
+                FullMindmapPreview::Document { path: current, .. }
+                    | FullMindmapPreview::Data { path: current, .. }
+                    if current == path
+            )
+    }
+
+    /// Make `request` the accepted preview read or parse and return its
+    /// cancellation token and epoch. Such work bypasses the settle timer, so
+    /// this clears the watch value as well as the compatibility field: an old
+    /// worker cannot emit its request again after the accepted work starts.
+    fn accept_preview(&mut self, request: &PendingFullMindmapPreview) -> (Arc<AtomicU64>, u64) {
+        let epoch = self.preview_work_epoch.load(Ordering::Acquire);
+        let _ = self.preview_settle_tx.send(None);
+        self.pending_preview_settle = None;
+        self.pending_preview = Some(request.clone());
+        self.preview_identity = Some(request.clone());
+        self.preview_measurement_generation = None;
+        self.preview = FullMindmapPreview::Loading(request.path.clone());
+        (Arc::clone(&self.preview_work_epoch), epoch)
+    }
+}
+
+/// Forget a remote image whose cache entry is still a loading sentinel.
+fn drop_loading_image(cache: &mut ImageCache, url: &str) {
+    if matches!(cache.get(url), Some(ImageState::Loading)) {
+        cache.remove(url);
+    }
+}
+
+/// Forget a diagram whose cache entry is still a pending sentinel.
+fn drop_pending_diagram(cache: &mut crate::diagram::DiagramCache, key: &(u64, u32)) {
+    if matches!(cache.peek(key), Some(crate::diagram::DiagramState::Pending)) {
+        cache.remove(key);
     }
 }

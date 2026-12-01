@@ -28,29 +28,29 @@ pub(super) fn collect_preview_assets(
     }
 }
 
+/// The assets of one top-level block: its images, then its diagrams.
+pub(super) fn block_preview_assets(block: &Block) -> Vec<FullMindmapPreviewAsset> {
+    let mut images = Vec::new();
+    let mut diagrams = Vec::new();
+    collect_preview_assets(block, &mut images, &mut diagrams);
+    let diagrams = diagrams
+        .into_iter()
+        .map(|(hash, kind, source)| FullMindmapPreviewAsset::Diagram { hash, kind, source });
+    images
+        .into_iter()
+        .map(FullMindmapPreviewAsset::Image)
+        .chain(diagrams)
+        .collect()
+}
+
 pub(super) fn build_full_mindmap_preview_asset_index(
     blocks: &[(BlockId, Block)],
 ) -> FullMindmapPreviewAssetIndex {
-    let mut by_block = HashMap::new();
-    for (id, block) in blocks {
-        let mut images = Vec::new();
-        let mut diagrams = Vec::new();
-        collect_preview_assets(block, &mut images, &mut diagrams);
-        let mut assets = Vec::with_capacity(images.len() + diagrams.len());
-        assets.extend(images.into_iter().map(FullMindmapPreviewAsset::Image));
-        assets.extend(
-            diagrams
-                .into_iter()
-                .map(|(hash, kind, source)| FullMindmapPreviewAsset::Diagram {
-                    hash,
-                    kind,
-                    source,
-                }),
-        );
-        if !assets.is_empty() {
-            by_block.insert(*id, assets);
-        }
-    }
+    let by_block = blocks
+        .iter()
+        .map(|(id, block)| (*id, block_preview_assets(block)))
+        .filter(|(_, assets)| !assets.is_empty())
+        .collect();
     FullMindmapPreviewAssetIndex { by_block }
 }
 
