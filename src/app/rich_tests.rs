@@ -7,9 +7,13 @@
 //!
 //! Set `RICH_APP_SHOTS=<dir>` to write the screenshots.
 
+use super::context_menu::{MenuEntry, MENU_ITEM_H, MENU_PAD, MENU_SEPARATOR_H};
+use super::message::{RichBlockOp, RichSelectionOp};
+use super::rich::SEL_TOOLBAR_H;
 use super::*;
-use crate::doc::NodeId;
-use crate::edit::{Action, TextPos};
+use crate::doc::{Kind, NodeId, Role};
+use crate::edit::text_layout::{CODE_PAD_X, ITEM_INDENT};
+use crate::edit::{Action, BlockKind, Edit, Mark, RowContent, Target, TextPos};
 use iced::keyboard::{self, key, Key, Modifiers};
 use iced::{mouse, Event, Point, Rectangle, Size, Vector};
 use iced_runtime::user_interface::{Cache, UserInterface};
@@ -154,8 +158,8 @@ fn row_with(app: &App, needle: &str) -> u64 {
     (0..view.row_count())
         .filter_map(|i| view.spec(i))
         .find(|s| match &s.content {
-            crate::edit::RowContent::Text { text, .. } => text.contains(needle),
-            crate::edit::RowContent::Embed { plain } => plain.contains(needle),
+            RowContent::Text { text, .. } => text.contains(needle),
+            RowContent::Embed { plain } => plain.contains(needle),
         })
         .map(|s| s.key)
         .unwrap_or_else(|| panic!("no row with {needle:?}"))
@@ -163,6 +167,47 @@ fn row_with(app: &App, needle: &str) -> u64 {
 
 fn pos(key: u64, byte: usize) -> TextPos {
     TextPos { key, byte }
+}
+
+/// The reader with the flag off, `source` open.
+fn reader_app(source: &str) -> App {
+    let mut app = App::default();
+    assert!(!app.rich.enabled);
+    let _ = app.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/rich-off.md"),
+        source.to_string(),
+    ))));
+    app
+}
+
+/// The labels of the items of the open context menu.
+fn menu_labels(app: &App) -> Vec<&str> {
+    let menu = app.context_menu.as_ref().expect("context menu open");
+    let items = menu.entries.iter().filter_map(|e| match e {
+        MenuEntry::Item { label, .. } => Some(label.as_str()),
+        _ => None,
+    });
+    items.collect()
+}
+
+/// The message of item `label` of the open context menu.
+fn menu_message(app: &App, label: &str) -> Option<Message> {
+    let menu = app.context_menu.as_ref().expect("context menu open");
+    menu.entries.iter().find_map(|e| match e {
+        MenuEntry::Item {
+            label: l, message, ..
+        } if l == label => message.clone(),
+        _ => None,
+    })
+}
+
+/// Chooses item `label` of the open context menu; gives the messages its
+/// task gives at once.
+fn choose_menu_item(h: &mut H, label: &str) -> Vec<Message> {
+    let menu = h.app.context_menu.as_ref().expect("context menu open");
+    let is_item = |e: &MenuEntry| matches!(e, MenuEntry::Item { label: l, .. } if l == label);
+    let i = menu.entries.iter().position(is_item).expect("the item");
+    outputs(h.app.update(Message::ContextMenuChoose(i)))
 }
 
 fn ast_text(app: &App) -> String {
@@ -178,6 +223,14 @@ fn long(n: usize) -> String {
 impl H {
     fn new(source: &str) -> Self {
         Self::with(App::rich_for_test(source))
+    }
+
+    /// A harness on `source` drawn with the theme `preset`.
+    fn themed(source: &str, preset: ThemePreset) -> Self {
+        let mut app = App::rich_for_test(source);
+        app.theme_id = crate::theme::ThemeId::Preset(preset);
+        app.palette = crate::theme::palette_for(preset);
+        Self::with(app)
     }
 
     fn with(app: App) -> Self {
@@ -277,6 +330,13 @@ impl H {
         rd(&self.app).view.set_caret(Some(pos(key, byte)));
     }
 
+    /// Puts the caret at `byte` of the row with `needle`; gives its key.
+    fn caret_at(&self, needle: &str, byte: usize) -> u64 {
+        let key = row_with(&self.app, needle);
+        self.set_caret(key, byte);
+        key
+    }
+
     /// Selects from `a` to `b`, as a drag would.
     fn select(&self, a: TextPos, b: TextPos) {
         rd(&self.app).view.set_selection(a, b);
@@ -287,6 +347,23 @@ impl H {
         let _ = self.app.update(message);
     }
 
+    /// Applies `action`, as the surface reports it.
+    fn act(&mut self, action: Action) {
+        self.apply(Message::Rich(action));
+    }
+
+    /// Screen point of the middle of row `key`'s drag handle.
+    fn handle_point(&self, key: u64) -> Point {
+        let handle = rd(&self.app).view.row_handle_rect(key).expect("a handle");
+        handle.center() + self.origin
+    }
+
+    /// Puts the caret in a new empty row after the row with `needle`.
+    fn new_row_after(&mut self, needle: &str) {
+        self.click_in(needle, 200.0);
+        self.key(named(key::Named::Enter, key::Code::Enter));
+    }
+
     fn click(&mut self, at: Point) -> Vec<Message> {
         self.send(at, click_events(at))
     }
@@ -295,6 +372,14 @@ impl H {
     fn row_rect(&self, key: u64) -> Rectangle {
         let inner = rd(&self.app).view.0.borrow();
         inner.row_rect(inner.find(key).expect("row")) + self.origin
+    }
+
+    /// Drags along the middle of the row with `needle`, from `x0` to `x1`
+    /// in the row.
+    fn drag_in(&mut self, needle: &str, x0: f32, x1: f32) {
+        let r = self.row_rect(row_with(&self.app, needle));
+        let y = r.y + r.height * 0.5;
+        self.drag(Point::new(r.x + x0, y), Point::new(r.x + x1, y));
     }
 
     /// Presses the left button at `from` and releases it at `to`.
@@ -310,6 +395,13 @@ impl H {
     fn click_row(&mut self, key: u64, dx: f32) -> Vec<Message> {
         let r = self.row_rect(key);
         self.click(Point::new(r.x + dx, r.y + r.height.min(20.0) * 0.5))
+    }
+
+    /// Clicks `dx` into the row with `needle`; gives its key.
+    fn click_in(&mut self, needle: &str, dx: f32) -> u64 {
+        let key = row_with(&self.app, needle);
+        self.click_row(key, dx);
+        key
     }
 
     fn pixels(&mut self) -> Vec<u8> {
@@ -379,12 +471,7 @@ fn save(name: &str, rgba: &[u8]) {
 #[test]
 fn rich_app_flag_off_leaves_the_reader_unchanged() {
     let source = "# Title\n\nSome text.\n\n- a\n- b\n";
-    let mut app = App::default();
-    assert!(!app.rich.enabled);
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
-        source.to_string(),
-    ))));
+    let app = reader_app(source);
     assert!(app.rich.doc.is_none());
     assert!(!app.rich_shown());
     let (parsed, _) = parser::parse(source);
@@ -409,8 +496,7 @@ fn rich_app_opens_in_the_reading_state() {
 #[test]
 fn rich_app_click_places_the_caret() {
     let mut h = H::new("# Title\n\nSome text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    let k = h.click_in("Some text", 2.0);
     let caret = h.caret().expect("a caret");
     assert_eq!(caret.key, k);
     assert!(h.app.rich_editing());
@@ -422,13 +508,12 @@ fn rich_app_click_places_the_caret() {
 fn rich_app_typing_updates_ast_and_rows_and_keeps_block_ids() {
     let mut h = H::new("# Title\n\nSome text.\n\nLast.\n");
     let ids_before: Vec<BlockId> = h.app.ast.iter().map(|(id, _)| *id).collect();
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 1.0);
+    let k = h.click_in("Some text", 1.0);
     h.set_caret(k, 0);
-    h.apply(Message::Rich(Action::Move {
+    h.act(Action::Move {
         motion: crate::edit::Motion::LineEnd,
         select: false,
-    }));
+    });
     h.type_text(" more");
     assert!(
         ast_text(&h.app).contains("Some text. more"),
@@ -461,13 +546,7 @@ fn rich_app_enter_in_reading_places_a_caret() {
     ));
     h.key(named(key::Named::Enter, key::Code::Enter));
     let caret = h.caret().expect("Enter places a caret");
-    assert_eq!(
-        caret,
-        TextPos {
-            key: row_with(&h.app, "First text"),
-            byte: 0
-        }
-    );
+    assert_eq!(caret, pos(row_with(&h.app, "First text"), 0));
     // And typing works at once, with no click (the surface has no focus).
     h.type_text("X");
     assert!(ast_text(&h.app).contains("XFirst text."));
@@ -476,8 +555,7 @@ fn rich_app_enter_in_reading_places_a_caret() {
 #[test]
 fn rich_app_escape_returns_to_reading() {
     let mut h = H::new("Some text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    h.click_in("Some text", 2.0);
     assert!(h.app.rich_editing());
     h.key(named(key::Named::Escape, key::Code::Escape));
     assert!(!h.app.rich_editing());
@@ -501,8 +579,7 @@ fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
     h.key(named(key::Named::Home, key::Code::Home));
     assert_eq!(rd(&h.app).view.scroll(), 0.0);
 
-    let k = row_with(&h.app, "number 0 ");
-    h.click_row(k, 2.0);
+    let k = h.click_in("number 0 ", 2.0);
     let ctx = h.app.key_context();
     assert!(ctx.rich_editing);
     for ev in [
@@ -536,8 +613,7 @@ fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
 #[test]
 fn rich_app_save_writes_markdown_and_clears_dirty() {
     let mut h = H::new("# Title\n\nSome *text*.\n");
-    let k = row_with(&h.app, "Some text");
-    h.set_caret(k, 0);
+    h.caret_at("Some text", 0);
     h.type_text("A ");
     assert!(h.app.dirty);
     h.apply(Message::SaveFile);
@@ -555,8 +631,7 @@ fn rich_app_save_writes_markdown_and_clears_dirty() {
 fn rich_app_zen_round_trip_keeps_ids() {
     let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
     let before = ids(&h.app);
-    let k = row_with(&h.app, "One");
-    h.set_caret(k, 0);
+    h.caret_at("One", 0);
     h.type_text("Z");
     // Zen takes the edit still in the debounce.
     h.apply(Message::ToggleViewMode);
@@ -598,8 +673,7 @@ fn rich_app_watcher_reload_keeps_ids() {
 fn rich_app_dirty_external_change_offers_both_choices() {
     let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
     let path = h.app.file.clone().unwrap();
-    let k = row_with(&h.app, "One");
-    h.set_caret(k, 0);
+    h.caret_at("One", 0);
     h.type_text("Mine ");
     assert!(h.app.dirty);
     h.apply(Message::FileChanged(path.clone()));
@@ -708,8 +782,7 @@ fn rich_app_a_window_drag_press_keeps_the_caret_and_its_keys() {
     // native editor, and typing still reaches it. A press the surface does
     // see outside its bounds ends editing (`rich_edit_press_outside_*`).
     let mut h = H::new("Some text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    let k = h.click_in("Some text", 2.0);
     assert!(
         h.origin.y >= 4.0,
         "the surface sits below the toolbar: {:?}",
@@ -729,8 +802,7 @@ fn rich_app_a_window_drag_press_keeps_the_caret_and_its_keys() {
 #[test]
 fn rich_app_find_field_keeps_its_keys() {
     let mut h = H::new("Some text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    h.click_in("Some text", 2.0);
     h.apply(Message::ToggleSearch);
     assert!(h.app.search_open);
     assert!(!h.app.rich_editing(), "the find field has the keys");
@@ -745,16 +817,11 @@ fn rich_app_find_field_keeps_its_keys() {
 fn rich_app_backspace_on_a_selected_embed_deletes_it() {
     let mut h = H::new("before\n\n---\n\nafter\n");
     let _ = h.shot("09-embed-before");
-    let before = row_with(&h.app, "before");
-    h.click_row(before, 2.0);
+    let before = h.click_in("before", 2.0);
     std::thread::sleep(std::time::Duration::from_millis(400));
     let rule = rd(&h.app).view.spec(1).unwrap().key;
-    let r = h.row_rect(rule);
-    h.click(Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5));
-    assert_eq!(
-        rd(&h.app).view.target(),
-        Some(crate::edit::Target::Block(rule))
-    );
+    click_embed(&mut h, rule);
+    assert_eq!(rd(&h.app).view.target(), Some(Target::Block(rule)));
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     h.app.rich_settle();
     assert_eq!(h.app.source, "before\n\nafter\n");
@@ -769,7 +836,7 @@ fn rich_app_a_range_ending_on_an_embed_deletes_through_it() {
     let before = row_with(&h.app, "before");
     let rule = rd(&h.app).view.spec(1).unwrap().key;
     h.select(pos(before, 3), pos(rule, 0));
-    h.apply(Message::Rich(Action::Edit(crate::edit::Edit::Backspace)));
+    h.act(Action::Edit(Edit::Backspace));
     h.app.rich_settle();
     assert_eq!(h.app.source, "bef\n\nafter\n");
     assert_eq!(rd(&h.app).view.row_count(), 2);
@@ -778,8 +845,7 @@ fn rich_app_a_range_ending_on_an_embed_deletes_through_it() {
 #[test]
 fn rich_app_enter_splits_and_undo_restores() {
     let mut h = H::new("alpha beta\n");
-    let k = row_with(&h.app, "alpha");
-    h.set_caret(k, 5);
+    h.caret_at("alpha", 5);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(rd(&h.app).view.row_count(), 2);
     assert_eq!(h.app.ast.len(), 2);
@@ -796,11 +862,8 @@ fn rich_app_enter_splits_and_undo_restores() {
 #[test]
 fn rich_app_paste_splits_lines_into_paragraphs() {
     let mut h = H::new("start\n");
-    let k = row_with(&h.app, "start");
-    h.set_caret(k, 5);
-    h.apply(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
-        " one\ntwo\r\nthree".into(),
-    ))));
+    h.caret_at("start", 5);
+    h.act(Action::Edit(Edit::Paste(" one\ntwo\r\nthree".into())));
     h.app.rich_settle();
     assert_eq!(h.app.source, "start one\n\ntwo\n\nthree\n");
     assert_eq!(rd(&h.app).view.row_count(), 3);
@@ -808,11 +871,6 @@ fn rich_app_paste_splits_lines_into_paragraphs() {
 }
 
 // ---- WP3 review (wp3-review.md) ----
-
-fn caret_at(h: &H, needle: &str, byte: usize) {
-    let key = row_with(&h.app, needle);
-    h.set_caret(key, byte);
-}
 
 #[test]
 fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
@@ -831,7 +889,7 @@ fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
     assert_eq!(h.md(), "# T\n\nOne!\n");
     assert_eq!(h.app.ast.len(), 2);
     assert_eq!(rd(&h.app).view.row_count(), 2);
-    caret_at(&h, "One!", 4);
+    h.caret_at("One!", 4);
     h.type_text("?");
     h.app.rich_settle();
     assert_eq!(h.app.source, "# T\n\nOne!?\n");
@@ -866,8 +924,7 @@ fn rich_app_review_1_ipc_mindmap_from_zen_keeps_the_zen_edits() {
 fn rich_app_review_2_modal_layers_take_the_caret() {
     // A context menu.
     let mut h = H::new("Some text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    h.click_in("Some text", 2.0);
     assert!(h.app.rich_editing());
     h.apply(Message::ReaderContextMenu(ReaderHit::default()));
     assert!(h.app.context_menu.is_some());
@@ -876,7 +933,7 @@ fn rich_app_review_2_modal_layers_take_the_caret() {
 
     // The close confirmation (⌘Q with unsaved edits).
     let mut h = H::new("Some text.\n");
-    caret_at(&h, "Some text", 0);
+    h.caret_at("Some text", 0);
     h.type_text("A");
     assert!(h.app.dirty);
     h.apply(Message::QuitRequested);
@@ -898,7 +955,7 @@ fn rich_app_review_2_modal_layers_take_the_caret() {
 fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
     let mut h = H::new("One.\n");
     let path = h.app.file.clone().unwrap();
-    caret_at(&h, "One", 0);
+    h.caret_at("One", 0);
     h.type_text("M");
     h.apply(Message::RichDiskLoaded(Ok((path, "Other.\n".to_string()))));
     assert!(rd(&h.app).disk.is_some());
@@ -920,7 +977,7 @@ fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
 fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
     let mut h = H::new("One.\n");
     let path = h.app.file.clone().unwrap();
-    caret_at(&h, "One", 0);
+    h.caret_at("One", 0);
     h.type_text("M");
     h.apply(Message::ToggleViewMode);
     assert!(h.app.dirty);
@@ -935,7 +992,7 @@ fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
 #[test]
 fn rich_app_review_5_a_stale_settle_timer_does_nothing() {
     let mut h = H::new("beta one\n\nbeta two\n");
-    caret_at(&h, "one", 0);
+    h.caret_at("one", 0);
     h.type_text("X");
     let generation = h.app.rich_generation();
     h.apply(Message::SaveFile); // settles now
@@ -956,7 +1013,7 @@ fn rich_app_review_6_edit_during_a_watcher_read_offers_the_bar() {
         .pending_watcher_reload
         .clone()
         .expect("a watcher read is pending");
-    caret_at(&h, "One", 0);
+    h.caret_at("One", 0);
     h.type_text("M");
     assert!(h.app.dirty);
     h.apply(Message::FileChangedLoaded {
@@ -983,7 +1040,7 @@ fn rich_app_review_8_reference_links_resolve_after_an_edit() {
         "{}",
         table(&h.app)
     );
-    caret_at(&h, "para", 4);
+    h.caret_at("para", 4);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(rd(&h.app).view.row_count(), 3);
     assert!(
@@ -1000,8 +1057,7 @@ fn rich_app_recheck_1_a_caret_ends_a_pending_fold_chord() {
     let mut h = H::new("# A\n\nSome text.\n");
     h.apply(Message::FoldChordStart);
     assert!(h.app.fold_chord_pending);
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    h.click_in("Some text", 2.0);
     assert!(h.app.rich_editing());
     assert!(
         !h.app.fold_chord_pending,
@@ -1023,7 +1079,7 @@ fn rich_app_recheck_2_an_open_fence_does_not_take_the_definitions() {
             .expect("a code block")
     };
     assert!(!code(&h.app).contains("[x]"), "{}", code(&h.app));
-    caret_at(&h, "para", 4);
+    h.caret_at("para", 4);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert!(
         !code(&h.app).contains("[x]"),
@@ -1036,7 +1092,7 @@ fn rich_app_recheck_2_an_open_fence_does_not_take_the_definitions() {
 fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
     let mut h = H::new("One.\n");
     let path = h.app.file.clone().unwrap();
-    caret_at(&h, "One", 0);
+    h.caret_at("One", 0);
     h.type_text("M");
     // The watcher starts a read of the file another program wrote...
     let read = h.app.rich_external_change(&path).expect("a read");
@@ -1091,7 +1147,7 @@ fn rich_app_soft_break_row_has_two_lines_and_the_caret_follows_bytes() {
     let _ = h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
     assert_eq!(h.caret().unwrap().byte, "first line".len());
     // ↓ goes to the second line of the same row.
-    caret_at(&h, "second", 2);
+    h.caret_at("second", 2);
     let _ = h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
     let c = h.caret().unwrap();
     assert_eq!(c.key, k);
@@ -1117,7 +1173,7 @@ fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
             "{what}: chars"
         );
         let table = crate::ipc::lines::build_byte_to_line(&app.source);
-        let (_, offsets) = crate::parser::parse(&app.source);
+        let (_, offsets) = parser::parse(&app.source);
         let full: Vec<u32> = offsets
             .iter()
             .map(|&o| table.line_for_byte(o as usize))
@@ -1125,24 +1181,24 @@ fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
         assert_eq!(app.block_lines, full, "{what}: block lines");
     };
     // Join two words, split one, add a line, type CJK, delete across marks.
-    caret_at(&h, "alpha", 5);
+    h.caret_at("alpha", 5);
     h.key(named(key::Named::Delete, key::Code::Delete));
     h.app.rich_settle();
     check(&h.app, "join");
-    caret_at(&h, "alphabeta", 2);
+    h.caret_at("alphabeta", 2);
     h.type_text(" ");
     h.app.rich_settle();
     check(&h.app, "split");
-    caret_at(&h, "two", 3);
+    h.caret_at("two", 3);
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.type_text("新的字");
     h.app.rich_settle();
     check(&h.app, "new item");
-    caret_at(&h, "Title", 0);
+    h.caret_at("Title", 0);
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.app.rich_settle();
     check(&h.app, "split heading");
-    caret_at(&h, "last words", 15);
+    h.caret_at("last words", 15);
     for _ in 0..6 {
         h.key(named(key::Named::Backspace, key::Code::Backspace));
     }
@@ -1153,7 +1209,7 @@ fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
 #[test]
 fn rich_app_reader_window_catches_up_when_the_surface_hides() {
     let mut h = H::new("One.\n\nTwo.\n");
-    caret_at(&h, "One", 4);
+    h.caret_at("One", 4);
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.type_text("Mid.");
     h.app.rich_settle();
@@ -1195,8 +1251,7 @@ fn sidebar_menu_shortcut(app: &App) -> Option<crate::native_menu::Shortcut> {
 #[test]
 fn rich_app_m1keys_cmd_backslash_toggles_the_sidebar_while_editing() {
     let mut h = H::new("# Title\n\nSome text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    h.click_in("Some text", 2.0);
     let caret = h.caret().expect("a caret");
     let open = h.app.sidebar_open;
     for c in ["\\", "、"] {
@@ -1226,8 +1281,7 @@ fn rich_app_m1keys_cmd_backslash_toggles_the_sidebar_while_editing() {
 #[test]
 fn rich_app_m1keys_cmd_b_is_bold_while_editing() {
     let mut h = H::new("# Title\n\nSome text.\n");
-    let k = row_with(&h.app, "Some text");
-    h.click_row(k, 2.0);
+    let k = h.click_in("Some text", 2.0);
     h.select(pos(k, 0), pos(k, 4));
     let open = h.app.sidebar_open;
     let msgs = h.key(cmd("b", key::Code::KeyB));
@@ -1237,12 +1291,8 @@ fn rich_app_m1keys_cmd_b_is_bold_while_editing() {
     );
     assert_eq!(h.app.sidebar_open, open);
     assert!(
-        msgs.iter().any(|m| matches!(
-            m,
-            Message::Rich(Action::Edit(crate::edit::Edit::ToggleMark(
-                crate::edit::Mark::Bold
-            )))
-        )),
+        msgs.iter()
+            .any(|m| matches!(m, Message::Rich(Action::Edit(Edit::ToggleMark(Mark::Bold))))),
         "⌘B is bold: {msgs:?}"
     );
 }
@@ -1260,12 +1310,7 @@ fn rich_app_m1keys_cmd_b_toggles_the_sidebar_while_reading() {
 
 #[test]
 fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
-    let mut app = App::default();
-    assert!(!app.rich.enabled);
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
-        "# A\n\nText.\n".to_string(),
-    ))));
+    let mut app = reader_app("# A\n\nText.\n");
     let open = app.sidebar_open;
     let key = |app: &App, ev: Event| key_message(app.key_context(), ev, false);
     let m = key(&app, cmd("b", key::Code::KeyB));
@@ -1374,8 +1419,7 @@ fn rich_app_m1pad_code_has_a_gap_on_each_side() {
 #[test]
 fn rich_app_m1pad_caret_at_the_code_end_is_outside_the_box() {
     let mut h = H::new(CODE_ROW);
-    let k = row_with(&h.app, "ab cd ef");
-    caret_at(&h, "ab cd ef", 5);
+    let k = h.caret_at("ab cd ef", 5);
     let g = code_geom(&h, k);
     let right = g.chip.x + g.chip.width;
     let out = caret_x(&h, k);
@@ -1395,7 +1439,7 @@ fn rich_app_m1pad_caret_at_the_code_end_is_outside_the_box() {
     );
     let _ = h.shot("m1pad-03-end-inside");
     // The start, the other way round.
-    caret_at(&h, "ab cd ef", 3);
+    h.caret_at("ab cd ef", 3);
     let out = caret_x(&h, k);
     assert!(
         out + 1.5 <= g.chip.x && out >= g.lead.0 - 0.01,
@@ -1592,12 +1636,7 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
 fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
     // No spaces: any room between the box and the letters is the gap.
     let src = "ab`cd`ef\n";
-    let mut off = App::default();
-    assert!(!off.rich.enabled);
-    let _ = off.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
-        src.to_string(),
-    ))));
+    let off = reader_app(src);
     let on = App::rich_for_test(src);
     assert!(on.rich_shown());
     for (name, app) in [("off", &off), ("on", &on)] {
@@ -1645,30 +1684,16 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
     let h =
         H::new("3. three\n4. four\n\n- [ ] todo\n- [x] done\n\n- outer\n  - inner\n\n> - quoted\n");
     let item = |m| Level::Item { marker: Some(m) };
+    let levels = |needle| spec_of(&h.app, needle).levels;
+    assert_eq!(levels("three"), vec![item(Marker::Number(3))]);
+    assert_eq!(levels("four"), vec![item(Marker::Number(4))]);
+    assert_eq!(levels("todo"), vec![item(Marker::Task(false))]);
+    assert_eq!(levels("done"), vec![item(Marker::Task(true))]);
     assert_eq!(
-        spec_of(&h.app, "three").levels,
-        vec![item(Marker::Number(3))]
-    );
-    assert_eq!(
-        spec_of(&h.app, "four").levels,
-        vec![item(Marker::Number(4))]
-    );
-    assert_eq!(
-        spec_of(&h.app, "todo").levels,
-        vec![item(Marker::Task(false))]
-    );
-    assert_eq!(
-        spec_of(&h.app, "done").levels,
-        vec![item(Marker::Task(true))]
-    );
-    assert_eq!(
-        spec_of(&h.app, "inner").levels,
+        levels("inner"),
         vec![Level::Item { marker: None }, item(Marker::Bullet)]
     );
-    assert_eq!(
-        spec_of(&h.app, "quoted").levels,
-        vec![Level::Quote, item(Marker::Bullet)]
-    );
+    assert_eq!(levels("quoted"), vec![Level::Quote, item(Marker::Bullet)]);
 }
 
 #[test]
@@ -1677,10 +1702,7 @@ fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
     let mut h = H::new(src);
     let k = row_with(&h.app, "todo");
     let r = h.row_rect(k);
-    h.click(Point::new(
-        r.x - crate::edit::text_layout::ITEM_INDENT + 7.0,
-        r.y + 10.0,
-    ));
+    h.click(Point::new(r.x - ITEM_INDENT + 7.0, r.y + 10.0));
     assert_eq!(h.md(), "- [x] todo\n");
     assert!(!h.app.rich_editing(), "a box click places no caret");
     assert!(h.app.dirty);
@@ -1693,8 +1715,7 @@ fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
 #[test]
 fn rich_text_structure_app_tab_and_shift_tab_change_the_depth() {
     let mut h = H::new("- a\n- b\n");
-    let k = row_with(&h.app, "b");
-    h.click_row(k, 2.0);
+    h.click_in("b", 2.0);
     h.key(named(key::Named::Tab, key::Code::Tab));
     assert_eq!(spec_of(&h.app, "b").levels.len(), 2, "{}", h.md());
     assert_ne!(h.md(), "- a\n- b\n");
@@ -1706,14 +1727,13 @@ fn rich_text_structure_app_tab_and_shift_tab_change_the_depth() {
 #[test]
 fn rich_text_structure_app_shift_enter_breaks_the_line() {
     let mut h = H::new("ab\n");
-    let k = row_with(&h.app, "ab");
-    h.click_row(k, 2.0);
+    let k = h.click_in("ab", 2.0);
     h.set_caret(k, 1);
     h.key(shift_named(key::Named::Enter, key::Code::Enter));
     assert_eq!(spec_of(&h.app, "a").text_str(), "a\nb");
     assert_eq!(rd(&h.app).view.row_count(), 1, "one paragraph");
     let md = h.md();
-    let (blocks, _) = crate::parser::parse(&md);
+    let (blocks, _) = parser::parse(&md);
     assert_eq!(blocks.len(), 1, "{md:?}");
 }
 
@@ -1741,8 +1761,7 @@ fn rich_text_structure_app_cmd_k_sets_changes_and_removes_a_link() {
     assert_eq!(h.md(), "see [docs](https://x.dev) here\n");
     assert!(h.app.rich_editing(), "the caret comes back");
     // ⌘K on the link shows its URL; Esc cancels.
-    let k = row_with(&h.app, "docs");
-    h.set_caret(k, 6);
+    let k = h.caret_at("docs", 6);
     h.key(cmd("k", key::Code::KeyK));
     assert_eq!(h.app.rich_link_field(), Some("https://x.dev"));
     h.key(named(key::Named::Escape, key::Code::Escape));
@@ -1760,8 +1779,7 @@ fn rich_text_structure_app_cmd_k_sets_changes_and_removes_a_link() {
 #[test]
 fn rich_text_structure_app_cmd_k_at_a_caret_inserts_a_link() {
     let mut h = H::new("see it\n");
-    let k = row_with(&h.app, "see");
-    h.click_row(k, 2.0);
+    let k = h.click_in("see", 2.0);
     h.set_caret(k, 4);
     h.key(cmd("k", key::Code::KeyK));
     h.apply(Message::RichLinkInput("https://x.dev".into()));
@@ -1775,8 +1793,7 @@ fn rich_text_structure_app_cmd_k_at_a_caret_inserts_a_link() {
 #[test]
 fn rich_text_structure_app_link_click_while_editing_places_the_caret() {
     let mut h = H::new("see [the docs](https://example.com/docs) here\n");
-    let k = row_with(&h.app, "the docs");
-    h.click_row(k, 2.0);
+    let k = h.click_in("the docs", 2.0);
     assert!(h.app.rich_editing());
     let out = h.click_row(k, 50.0);
     assert!(
@@ -1804,13 +1821,10 @@ fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
     assert!((box_x - item.x).abs() < 0.5, "{code_box:?} vs {item:?}");
     // The code text sits inside the box by the box padding.
     assert!(
-        (code.x - (box_x + crate::edit::text_layout::CODE_PAD_X)).abs() < 0.5,
+        (code.x - (box_x + CODE_PAD_X)).abs() < 0.5,
         "{code:?} vs {code_box:?}"
     );
-    assert!(
-        code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
-        "{code:?} vs {top:?}"
-    );
+    assert!(code.x - top.x > ITEM_INDENT - 0.5, "{code:?} vs {top:?}");
 }
 
 #[test]
@@ -1832,8 +1846,7 @@ fn rich_text_structure_app_screenshots() {
 fn rich_text_structure_app_numbers_follow_an_inserted_item() {
     use crate::edit::{Level, Marker};
     let mut h = H::new("1. a\n2. b\n3. c\n");
-    let k = row_with(&h.app, "a");
-    h.click_row(k, 2.0);
+    let k = h.click_in("a", 2.0);
     h.set_caret(k, 1);
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.type_text("x");
@@ -1872,9 +1885,7 @@ fn rich_text_structure_app_pressing_surface_or_edit_closes_link_field() {
     select_in(&mut h, "see docs", 4, 8);
     h.key(cmd("k", key::Code::KeyK));
     assert!(h.app.rich_link_field().is_some());
-    h.apply(Message::Rich(crate::edit::Action::Edit(
-        crate::edit::Edit::Insert("text".into()),
-    )));
+    h.act(Action::Edit(Edit::Insert("text".into())));
     assert!(
         h.app.rich_link_field().is_none(),
         "Action::Edit must close the open link field"
@@ -1888,7 +1899,7 @@ fn rich_text_structure_app_embed_after_image_paragraph_in_item() {
     let k = row_with(&h.app, "let x = 1;");
     let blocks = h.app.rich_embed_blocks(k).expect("code block embed");
     assert!(
-        matches!(blocks, [(_, crate::ast::Block::CodeBlock { .. })]),
+        matches!(blocks, [(_, Block::CodeBlock { .. })]),
         "expected CodeBlock embed, got {blocks:?}"
     );
 }
@@ -2084,37 +2095,24 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
     let k_title = row_with(&h.app, "Title");
     let k_alpha = row_with(&h.app, "Alpha");
     h.click_row(k_title, 4.0);
-    let hr = rd(&h.app).view.row_handle_rect(k_title).unwrap();
-    h.click(hr.center() + h.origin);
+    h.click(h.handle_point(k_title));
     let menu = h.app.context_menu.as_ref().expect("block menu open");
     assert!(
-        matches!(menu.entries.first(), Some(context_menu::MenuEntry::Submenu { label, items }) if label == "Turn into" && items.len() == 9),
+        matches!(menu.entries.first(), Some(MenuEntry::Submenu { label, items }) if label == "Turn into" && items.len() == 9),
         "block menu must start with Turn into submenu of 9 convertible kinds: {:?}",
         menu.entries
     );
-    assert!(menu
-        .entries
-        .iter()
-        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate")));
-    assert!(menu.entries.iter().any(
-        |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown")
-    ));
-    assert!(menu
-        .entries
-        .iter()
-        .any(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete")));
+    let labels = menu_labels(&h.app);
+    assert!(labels.contains(&"Duplicate"));
+    assert!(labels.contains(&"Copy as Markdown"));
+    assert!(labels.contains(&"Delete"));
 
     // Keyboard submenu open/close navigation.
     h.apply(Message::ContextMenuMove(1));
     h.apply(Message::ContextMenuSubOpen);
-    assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, Some(0));
-    assert!(h
-        .app
-        .context_menu
-        .as_ref()
-        .unwrap()
-        .submenu_highlighted
-        .is_some());
+    let menu = h.app.context_menu.as_ref().unwrap();
+    assert_eq!(menu.submenu_open, Some(0));
+    assert!(menu.submenu_highlighted.is_some());
     h.apply(Message::ContextMenuSubClose);
     assert_eq!(h.app.context_menu.as_ref().unwrap().submenu_open, None);
     h.apply(Message::ContextMenuClose);
@@ -2122,28 +2120,21 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
     // Editing right-click context menu.
     select_in(&mut h, "Alpha", 0, 5);
     let r = h.row_rect(k_alpha);
-    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
-    h.right_click(right_pt);
-    let ctx = h
-        .app
-        .context_menu
-        .as_ref()
-        .expect("editing context menu open");
+    h.right_click(Point::new(r.x + 12.0, r.y + 8.0));
+    let labels = menu_labels(&h.app);
     for label in ["Copy", "Cut", "Copy as Markdown", "Paste", "Select All"] {
         assert!(
-            ctx.entries
-                .iter()
-                .any(|e| matches!(e, context_menu::MenuEntry::Item { label: l, .. } if l == label)),
-            "missing {label:?} in editing context menu: {:?}",
-            ctx.entries
+            labels.contains(&label),
+            "missing {label:?} in editing context menu: {labels:?}"
         );
     }
     h.apply(Message::ContextMenuClose);
 
     // Block menu "Copy as Markdown" writes exact block markdown to clipboard.
-    let block_writes = clipboard_writes(h.app.update(Message::RichBlockOp(
-        crate::app::message::RichBlockOp::CopyMarkdown(k_title),
-    )));
+    let block_writes = clipboard_writes(
+        h.app
+            .update(Message::RichBlockOp(RichBlockOp::CopyMarkdown(k_title))),
+    );
     assert_eq!(
         block_writes,
         vec![String::from("# Title")],
@@ -2153,20 +2144,9 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
     // Editing context menu "Copy as Markdown" writes exact selection markdown.
     select_in(&mut h, "bold", 6, 10);
     let r = h.row_rect(k_alpha);
-    let right_pt = Point::new(r.x + 12.0, r.y + 8.0);
-    h.right_click(right_pt);
-    let ctx_idx = h
-        .app
-        .context_menu
-        .as_ref()
-        .unwrap()
-        .entries
-        .iter()
-        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
-        .unwrap();
-    let msgs = outputs(h.app.update(Message::ContextMenuChoose(ctx_idx)));
+    h.right_click(Point::new(r.x + 12.0, r.y + 8.0));
     let mut ctx_writes = Vec::new();
-    for m in msgs {
+    for m in choose_menu_item(&mut h, "Copy as Markdown") {
         ctx_writes.extend(clipboard_writes(h.app.update(m)));
     }
     assert_eq!(
@@ -2178,9 +2158,6 @@ fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
 
 #[test]
 fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
-    use crate::app::message::RichBlockOp;
-    use crate::edit::{BlockKind, Edit};
-
     // 1. ⌥↑ / ⌥↓ movement, boundary no-op, 1× Undo, and offscreen scroll-into-view.
     let mut lines = String::from("# One\n\nTwo\n\n- a\n- b\n\n");
     for i in 0..40 {
@@ -2194,12 +2171,7 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
 
     // Place caret in `One` and move down past `Two`.
     h.click_row(k_one, 4.0);
-    h.key(press(
-        Key::Named(key::Named::ArrowDown),
-        key::Code::ArrowDown,
-        Modifiers::ALT,
-        None,
-    ));
+    alt_arrow(&mut h, false);
     let md_after_down = h.md();
     assert!(
         md_after_down.starts_with("Two\n\n# One\n"),
@@ -2213,23 +2185,13 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     // and ⌥↓ hops back to rejoin `- b`.
     h.click_row(k_a, 4.0);
     let before_boundary = h.md();
-    h.key(press(
-        Key::Named(key::Named::ArrowUp),
-        key::Code::ArrowUp,
-        Modifiers::ALT,
-        None,
-    ));
+    alt_arrow(&mut h, true);
     assert!(
         h.md().starts_with("# One\n\n- a\n\nTwo\n\n- b\n"),
         "⌥↑ at start of top-level list must hop over Two: {:?}",
         &h.md()[..40.min(h.md().len())]
     );
-    h.key(press(
-        Key::Named(key::Named::ArrowDown),
-        key::Code::ArrowDown,
-        Modifiers::ALT,
-        None,
-    ));
+    alt_arrow(&mut h, false);
     assert_eq!(
         h.md(),
         before_boundary,
@@ -2248,12 +2210,7 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     // Scroll to top while caret stays at bottom row `TailB`, then ⌥↑.
     rd(&h.app).view.scroll_to(0.0);
     assert!(rd(&h.app).view.scroll() < 1.0);
-    h.key(press(
-        Key::Named(key::Named::ArrowUp),
-        key::Code::ArrowUp,
-        Modifiers::ALT,
-        None,
-    ));
+    alt_arrow(&mut h, true);
     let md_tail = h.md();
     assert!(
         md_tail.ends_with("TailB\n\nTailA\n"),
@@ -2274,19 +2231,19 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     let k_item2 = row_with(&h.app, "item2");
 
     // Drag Alpha into list before item2 via Action::DropUnit -> MoveUnitTo.
-    h.apply(Message::Rich(Action::DropUnit {
+    h.act(Action::DropUnit {
         source: k_alpha,
         before: Some(k_item2),
         depth: None,
-    }));
+    });
     assert_eq!(h.md(), "# Heading\n\n- item1\n- Alpha\n- item2\n");
 
     // Drag Heading to the very end (before: None).
-    h.apply(Message::Rich(Action::DropUnit {
+    h.act(Action::DropUnit {
         source: k_heading,
         before: None,
         depth: None,
-    }));
+    });
     assert_eq!(h.md(), "- item1\n- Alpha\n- item2\n\n# Heading\n");
 
     // BlockOp::Convert Heading -> Paragraph, Duplicate, Delete.
@@ -2304,11 +2261,11 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     // 3. Internal clipboard Copy/Cut/Paste vs external Markdown vs single-line literal.
     let mut h = H::new("This is **bold** and *em*.\n\nTarget:");
     select_in(&mut h, "bold", 8, 12);
-    h.apply(Message::Rich(Action::Copy));
+    h.act(Action::Copy);
     let k_target = row_with(&h.app, "Target:");
     let target_len = rd(&h.app).view.row_text(k_target).len();
     h.click_row(k_target, 200.0);
-    h.apply(Message::Rich(Action::Edit(Edit::Paste("bold".into()))));
+    h.act(Action::Edit(Edit::Paste("bold".into())));
     assert!(
         h.md().contains("Target:**bold**"),
         "internal copy+paste must preserve inline marks: {:?}",
@@ -2318,9 +2275,9 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
 
     // Cut *em* and paste it after Target:**bold**.
     select_in(&mut h, "em", 17, 19);
-    h.apply(Message::Rich(Action::Edit(Edit::Cut)));
+    h.act(Action::Edit(Edit::Cut));
     h.click_row(k_target, 200.0);
-    h.apply(Message::Rich(Action::Edit(Edit::Paste("em".into()))));
+    h.act(Action::Edit(Edit::Paste("em".into())));
     assert!(
         h.md().contains("Target:**bold**_em_") || h.md().contains("Target:**bold***em*"),
         "internal cut+paste must preserve inline marks: {:?}",
@@ -2329,22 +2286,16 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
 
     // External Markdown block paste vs single-line literal inline syntax.
     let mut h = H::new("Start\n\nEnd\n");
-    let k_start = row_with(&h.app, "Start");
-    h.click_row(k_start, 200.0);
-    h.apply(Message::Rich(Action::Edit(Edit::Paste(
-        "**literal**".into(),
-    ))));
+    h.click_in("Start", 200.0);
+    h.act(Action::Edit(Edit::Paste("**literal**".into())));
     let md_lit = h.md();
     assert!(
         md_lit.contains(r"\*\*literal\*\*"),
         "single-line inline markers from external clipboard must stay literal text, not become bold: {md_lit:?}"
     );
 
-    let k_end = row_with(&h.app, "End");
-    h.click_row(k_end, 200.0);
-    h.apply(Message::Rich(Action::Edit(Edit::Paste(
-        "\n\n## Pasted\n\n- one".into(),
-    ))));
+    h.click_in("End", 200.0);
+    h.act(Action::Edit(Edit::Paste("\n\n## Pasted\n\n- one".into())));
     let md_blk = h.md();
     assert!(
         md_blk.contains("## Pasted") && md_blk.contains("- one"),
@@ -2354,8 +2305,6 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
 
 #[test]
 fn rich_block_ops_app_slash_menu() {
-    use crate::edit::BlockKind;
-
     // 1. Reading state: '/' must NOT open slash menu.
     let mut h = H::new("");
     h.key(ch("/", key::Code::Slash));
@@ -2366,8 +2315,7 @@ fn rich_block_ops_app_slash_menu() {
 
     // 2. Mid-paragraph: typing '/' in "abc" must NOT open slash menu.
     let mut h = H::new("abc\n");
-    let k_abc = row_with(&h.app, "abc");
-    h.click_row(k_abc, 200.0);
+    h.click_in("abc", 200.0);
     h.type_text("/");
     assert!(
         h.app.rich_slash_items().is_none(),
@@ -2376,9 +2324,7 @@ fn rich_block_ops_app_slash_menu() {
 
     // 3. Empty row at byte 0: '/' opens menu with 10 items in exact order.
     let mut h = H::new("before\n");
-    let k_before = row_with(&h.app, "before");
-    h.click_row(k_before, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("before");
     let keys = rd(&h.app).view.keys();
     let empty_key = *keys.last().unwrap();
     assert_eq!(rd(&h.app).view.row_text(empty_key), "");
@@ -2402,8 +2348,7 @@ fn rich_block_ops_app_slash_menu() {
     assert!(rd(&h.app).view.editing());
     assert!(
         h.md().contains("##")
-            && rd(&h.app).doc.nodes().last().and_then(|n| n.role())
-                == Some(crate::doc::Role::Heading(2)),
+            && rd(&h.app).doc.nodes().last().and_then(|n| n.role()) == Some(Role::Heading(2)),
         "Enter on slash Heading(2) must insert H2: {:?}",
         h.md()
     );
@@ -2416,9 +2361,7 @@ fn rich_block_ops_app_slash_menu() {
 
     // 4. Keyboard ↑/↓ wrap, Chinese filter "標題 2", Esc closes keeping "/..." and editing.
     let mut h = H::new("Intro\n");
-    let k_intro = row_with(&h.app, "Intro");
-    h.click_row(k_intro, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("Intro");
     h.key(ch("/", key::Code::Slash));
     let (items, sel) = h.app.rich_slash_items().unwrap();
     assert_eq!(items.len(), 13);
@@ -2460,9 +2403,7 @@ fn rich_block_ops_app_slash_menu() {
 
     // 6. Divider "/div" + Enter creates `---` + trailing empty paragraph with caret inside it.
     let mut h = H::new("Top\n");
-    let k_top = row_with(&h.app, "Top");
-    h.click_row(k_top, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("Top");
     h.key(ch("/", key::Code::Slash));
     h.type_text("div");
     assert_eq!(
@@ -2504,16 +2445,9 @@ fn rich_block_ops_app_slash_menu() {
 
 #[test]
 fn rich_block_ops_app_selection_toolbar() {
-    use crate::app::message::RichSelectionOp;
-    use crate::edit::BlockKind;
-
     // 1. Mouse drag-release opens toolbar immediately above selection.
     let mut h = H::new("hello world\n");
-    let k_row = row_with(&h.app, "hello");
-    let r = h.row_rect(k_row);
-    let p_start = Point::new(r.x + 2.0, r.y + r.height * 0.5);
-    let p_end = Point::new(r.x + 120.0, r.y + r.height * 0.5);
-    h.drag(p_start, p_end);
+    h.drag_in("hello", 2.0, 120.0);
     let (_anchor, inline_enabled, turn_into_open) = h
         .app
         .rich_selection_toolbar()
@@ -2522,9 +2456,7 @@ fn rich_block_ops_app_selection_toolbar() {
     assert!(!turn_into_open);
 
     // Build view with toolbar open + Turn into dropdown open.
-    h.apply(Message::RichSelectionOp(
-        crate::app::message::RichSelectionOp::ToggleTurnInto,
-    ));
+    h.apply(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
     assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
     let _ = h.raw(Point::ORIGIN, vec![]);
 
@@ -2565,8 +2497,7 @@ fn rich_block_ops_app_selection_toolbar() {
 
     // 2. Keyboard selection (Shift+Arrow / ⌘A): does not open synchronously, respects generation.
     let mut h = H::new("alpha beta\n");
-    let k_row = row_with(&h.app, "alpha");
-    h.click_row(k_row, 2.0);
+    let k_row = h.click_in("alpha", 2.0);
     assert!(h.app.rich_selection_toolbar().is_none());
     h.key(cmd("a", key::Code::KeyA));
     assert!(
@@ -2607,8 +2538,7 @@ fn rich_block_ops_app_selection_toolbar() {
 
     // 3. Cross-embed selection disables inline buttons while keeping Turn into enabled.
     let mut h = H::new("before\n\n```rs\ncode\n```\n\nafter\n");
-    let k_before = row_with(&h.app, "before");
-    h.click_row(k_before, 2.0);
+    h.click_in("before", 2.0);
     h.key(cmd("a", key::Code::KeyA));
     h.apply(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
     let (_rect, inline_enabled, _) = h
@@ -2639,13 +2569,11 @@ fn rich_block_ops_app_selection_toolbar() {
 #[test]
 fn rich_block_ops_app_block_menu_targets_handle_row_not_selection() {
     let mut h = H::new("Alpha\n\nBeta\n");
-    let k_alpha = row_with(&h.app, "Alpha");
     let k_beta = row_with(&h.app, "Beta");
 
     // Select Alpha 0..5, then open Beta's handle menu and choose "Turn into" -> "Heading 1".
     select_in(&mut h, "Alpha", 0, 5);
-    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
-    h.click(hr.center() + h.origin);
+    h.click(h.handle_point(k_beta));
     h.apply(Message::ContextMenuMove(1));
     h.apply(Message::ContextMenuSubOpen);
     let h1_idx = h
@@ -2654,9 +2582,9 @@ fn rich_block_ops_app_block_menu_targets_handle_row_not_selection() {
         .as_ref()
         .and_then(|m| m.submenu_entries())
         .and_then(|items| {
-            items.iter().position(
-                |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Heading 1"),
-            )
+            items
+                .iter()
+                .position(|e| matches!(e, MenuEntry::Item { label, .. } if label == "Heading 1"))
         })
         .expect("Turn into submenu must contain Heading 1");
     for msg in outputs(h.app.update(Message::ContextMenuSubChoose(h1_idx))) {
@@ -2670,59 +2598,26 @@ fn rich_block_ops_app_block_menu_targets_handle_row_not_selection() {
 
     // Keep Alpha selected and verify Duplicate, Copy as Markdown, and Delete also target Beta.
     select_in(&mut h, "Alpha", 0, 5);
-    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
-    h.click(hr.center() + h.origin);
-    let copy_idx = h
-        .app
-        .context_menu
-        .as_ref()
-        .unwrap()
-        .entries
-        .iter()
-        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Copy as Markdown"))
-        .unwrap();
+    h.click(h.handle_point(k_beta));
     let mut block_md = Vec::new();
-    for msg in outputs(h.app.update(Message::ContextMenuChoose(copy_idx))) {
+    for msg in choose_menu_item(&mut h, "Copy as Markdown") {
         block_md.extend(clipboard_writes(h.app.update(msg)));
     }
     assert_eq!(block_md, vec![String::from("# Beta")]);
 
     select_in(&mut h, "Alpha", 0, 5);
-    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
-    h.click(hr.center() + h.origin);
-    let dup_idx = h
-        .app
-        .context_menu
-        .as_ref()
-        .unwrap()
-        .entries
-        .iter()
-        .position(
-            |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Duplicate"),
-        )
-        .unwrap();
-    for msg in outputs(h.app.update(Message::ContextMenuChoose(dup_idx))) {
+    h.click(h.handle_point(k_beta));
+    for msg in choose_menu_item(&mut h, "Duplicate") {
         h.apply(msg);
     }
     assert_eq!(h.md(), "Alpha\n\n# Beta\n\n# Beta\n");
 
     select_in(&mut h, "Alpha", 0, 5);
-    let hr = rd(&h.app).view.row_handle_rect(k_beta).unwrap();
-    h.click(hr.center() + h.origin);
-    let del_idx = h
-        .app
-        .context_menu
-        .as_ref()
-        .unwrap()
-        .entries
-        .iter()
-        .position(|e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete"))
-        .unwrap();
-    for msg in outputs(h.app.update(Message::ContextMenuChoose(del_idx))) {
+    h.click(h.handle_point(k_beta));
+    for msg in choose_menu_item(&mut h, "Delete") {
         h.apply(msg);
     }
     assert_eq!(h.md(), "Alpha\n\n# Beta\n");
-    let _ = k_alpha;
 }
 
 #[test]
@@ -2754,8 +2649,7 @@ fn rich_block_ops_app_drop_between_container_and_outside_uses_x() {
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h.md(), "- a\n- b\n\nPara\n");
     let k_a = row_with(&h.app, "a");
-    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
-    h.drag(hr_a.center() + h.origin, in_gutter);
+    h.drag(h.handle_point(k_a), in_gutter);
     assert_eq!(
         h.md(),
         "- b\n\na\n\nPara\n",
@@ -2783,8 +2677,7 @@ fn rich_block_ops_app_drop_between_container_and_outside_uses_x() {
 
     h.key(cmd("z", key::Code::KeyZ));
     let k_a = row_with(&h.app, "a");
-    let hr_a = rd(&h.app).view.row_handle_rect(k_a).unwrap();
-    h.drag(hr_a.center() + h.origin, eof_gutter);
+    h.drag(h.handle_point(k_a), eof_gutter);
     assert_eq!(
         h.md(),
         "- b\n\na\n",
@@ -2797,17 +2690,15 @@ fn rich_block_ops_app_drag_below_container_up_into_container() {
     // 1. List immediately above Para: dragging Para up between b and Para with x on b's text.
     let mut h = H::new("- a\n- b\n\nPara\n");
     let k_b = row_with(&h.app, "b");
-    let k_para = row_with(&h.app, "Para");
-    h.click_row(k_para, 4.0);
+    let k_para = h.click_in("Para", 4.0);
 
-    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
     let b_rect = h.row_rect(k_b);
     let para_rect = h.row_rect(k_para);
     let drop_pt = Point::new(
         b_rect.x + 12.0,
         (b_rect.y + b_rect.height + para_rect.y) * 0.5,
     );
-    h.drag(hr_para.center() + h.origin, drop_pt);
+    h.drag(h.handle_point(k_para), drop_pt);
     assert_eq!(
         h.md(),
         "- a\n- b\n- Para\n",
@@ -2817,17 +2708,15 @@ fn rich_block_ops_app_drag_below_container_up_into_container() {
     // 2. Quote immediately above Para: dragging Para up into the quote.
     let mut h = H::new("> q\n\nPara\n");
     let k_q = row_with(&h.app, "q");
-    let k_para = row_with(&h.app, "Para");
-    h.click_row(k_para, 4.0);
+    let k_para = h.click_in("Para", 4.0);
 
-    let hr_para = rd(&h.app).view.row_handle_rect(k_para).unwrap();
     let q_rect = h.row_rect(k_q);
     let para_rect = h.row_rect(k_para);
     let drop_pt = Point::new(
         q_rect.x + 12.0,
         (q_rect.y + q_rect.height + para_rect.y) * 0.5,
     );
-    h.drag(hr_para.center() + h.origin, drop_pt);
+    h.drag(h.handle_point(k_para), drop_pt);
     assert_eq!(
         h.md(),
         "> q\n>\n> Para\n",
@@ -2841,10 +2730,8 @@ fn rich_block_ops_app_drop_into_item_before_continuation_paragraph() {
     let k_a = row_with(&h.app, "a");
     let k_a1 = row_with(&h.app, "a1");
     let k_more = row_with(&h.app, "more");
-    let k_z = row_with(&h.app, "Z");
-    h.click_row(k_z, 4.0);
+    let k_z = h.click_in("Z", 4.0);
 
-    let hr_z = rd(&h.app).view.row_handle_rect(k_z).unwrap();
     let a_rect = h.row_rect(k_a);
     let a1_rect = h.row_rect(k_a1);
     let more_rect = h.row_rect(k_more);
@@ -2853,7 +2740,7 @@ fn rich_block_ops_app_drop_into_item_before_continuation_paragraph() {
         a_rect.x - 4.0,
         (a1_rect.y + a1_rect.height + more_rect.y) * 0.5,
     );
-    h.drag(hr_z.center() + h.origin, drop_pt);
+    h.drag(h.handle_point(k_z), drop_pt);
     let md = h.md();
     assert!(
         !md.contains("- Z"),
@@ -2874,11 +2761,11 @@ fn rich_block_ops_app_drop_unit_carries_depth() {
     let mut h = H::new("- a\n  - a1\n  - a2\n\nZ\n");
     let k_a2 = row_with(&h.app, "a2");
     let k_z = row_with(&h.app, "Z");
-    h.apply(Message::Rich(Action::DropUnit {
+    h.act(Action::DropUnit {
         source: k_a2,
         before: Some(k_z),
         depth: Some(1),
-    }));
+    });
     assert_eq!(
         h.md(),
         "- a\n  - a1\n- a2\n\nZ\n",
@@ -2889,13 +2776,11 @@ fn rich_block_ops_app_drop_unit_carries_depth() {
 #[test]
 fn rich_block_ops_app_closing_context_menu_clears_pending_menu() {
     let mut h = H::new("Alpha **first**\n\nBeta **second**\n");
-    let k_alpha = row_with(&h.app, "Alpha");
-    h.click_row(k_alpha, 4.0);
+    let k_alpha = h.click_in("Alpha", 4.0);
 
     // Right-click row A, then close the menu with ContextMenuClose (Esc / click outside).
     let r_a = h.row_rect(k_alpha);
-    let right_pt = Point::new(r_a.x + 10.0, r_a.y + 8.0);
-    h.right_click(right_pt);
+    h.right_click(Point::new(r_a.x + 10.0, r_a.y + 8.0));
     assert!(h.app.context_menu.is_some());
     h.apply(Message::ContextMenuClose);
     assert!(h.app.context_menu.is_none());
@@ -2915,9 +2800,7 @@ fn rich_block_ops_app_closing_context_menu_clears_pending_menu() {
 fn rich_block_ops_app_fullwidth_slash_menu() {
     let mut h = H::new("Alpha\n");
     // Place caret in an empty paragraph block (append an empty paragraph via Enter at end of Alpha).
-    let k_alpha = row_with(&h.app, "Alpha");
-    h.click_row(k_alpha, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("Alpha");
     assert!(h.app.rich_slash_items().is_none());
 
     // Simulate Zhuyin/IME committing fullwidth `／`.
@@ -2933,7 +2816,7 @@ fn rich_block_ops_app_fullwidth_slash_menu() {
     h.type_text("h2");
     assert_eq!(
         h.app.rich_slash_items(),
-        Some((vec![crate::edit::BlockKind::Heading(2)], 0))
+        Some((vec![BlockKind::Heading(2)], 0))
     );
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert!(h.app.rich_slash_items().is_none());
@@ -2974,16 +2857,14 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
 
     // 2. Two+ item bullet and ordered lists move middle items cleanly via real key events.
     let mut h_bul = H::new("- one\n- two\n- three\n");
-    let k_two = row_with(&h_bul.app, "two");
-    h_bul.click_row(k_two, 4.0);
+    h_bul.click_in("two", 4.0);
     h_bul.key(alt_up.clone());
     assert_eq!(h_bul.md(), "- two\n- one\n- three\n");
     h_bul.key(alt_down.clone());
     assert_eq!(h_bul.md(), "- one\n- two\n- three\n");
 
     let mut h_ord = H::new("1. alpha\n2. beta\n3. gamma\n");
-    let k_beta = row_with(&h_ord.app, "beta");
-    h_ord.click_row(k_beta, 4.0);
+    h_ord.click_in("beta", 4.0);
     h_ord.key(alt_down.clone());
     assert_eq!(h_ord.md(), "1. alpha\n3. gamma\n4. beta\n");
     h_ord.key(alt_up.clone());
@@ -2992,8 +2873,7 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
     // 3. Single-item-per-level nested list (`1. a` > `1. b` > `1. c`): ⌥↑ climbs out step by step,
     //    ⌥↓ climbs out below parent, and 1× ⌘Z undoes each move cleanly.
     let mut h_nest = H::new("1. a\n   1. b\n      1. c\n");
-    let k_c = row_with(&h_nest.app, "c");
-    h_nest.click_row(k_c, 4.0);
+    h_nest.click_in("c", 4.0);
 
     h_nest.key(alt_up.clone());
     assert_eq!(h_nest.md(), "1. a\n   1. c\n   1. b\n");
@@ -3007,6 +2887,37 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
     assert_eq!(h_nest.md(), "1. a\n   1. c\n   1. b\n");
     h_nest.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h_nest.md(), "1. a\n   1. b\n      1. c\n");
+}
+
+/// Key of the first empty text row.
+fn blank_row(app: &App) -> u64 {
+    let view = &rd(app).view;
+    (0..view.row_count())
+        .filter_map(|i| view.spec(i))
+        .find(|s| matches!(&s.content, RowContent::Text { text, .. } if text.is_empty()))
+        .expect("blank row")
+        .key
+}
+
+/// `c` as an opaque pixel.
+fn rgba8(c: iced::Color) -> [u8; 4] {
+    [
+        (c.r * 255.0).round() as u8,
+        (c.g * 255.0).round() as u8,
+        (c.b * 255.0).round() as u8,
+        255,
+    ]
+}
+
+/// Top of the selection toolbar for `anchor`, in the surface: above the
+/// selection when there is room, else below it.
+fn sel_bar_top(anchor: Rectangle) -> f32 {
+    let above = anchor.y - SEL_TOOLBAR_H - 6.0;
+    if above >= 8.0 {
+        above
+    } else {
+        anchor.y + anchor.height + 6.0
+    }
 }
 
 fn pixel_at_w(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
@@ -3031,16 +2942,6 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
     let m_line = "MMMMMMMMMMMMMMMMMMMMMMMMMMMM";
     let text_doc = format!("anchor\n\n{m_line}\n\n{m_line}\n\n{m_line}\n\ntarget\n");
     let clean_doc = "anchor\n\n.\n\n.\n\n.\n\ntarget\n";
-    let blank_key = |app: &App| {
-        let view = &rd(app).view;
-        (0..view.row_count())
-            .filter_map(|i| view.spec(i))
-            .find(|s| {
-                matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
-            })
-            .expect("blank row")
-            .key
-    };
     let find_glyph = |base_text: &[u8],
                       base_clean: &[u8],
                       xs: std::ops::Range<u32>,
@@ -3056,26 +2957,18 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
     };
 
     for (name, preset) in [
-        ("light", crate::theme::ThemePreset::OneLight),
-        ("dark", crate::theme::ThemePreset::OneDark),
+        ("light", ThemePreset::OneLight),
+        ("dark", ThemePreset::OneDark),
     ] {
-        let make = |src: &str| {
-            let mut app = App::rich_for_test(src);
-            app.theme_id = crate::theme::ThemeId::Preset(preset);
-            app.palette = crate::theme::palette_for(preset);
-            H::with(app)
-        };
-        let mut h = make(&text_doc);
-        let mut h_clean = make(clean_doc);
+        let mut h = H::themed(&text_doc, preset);
+        let mut h_clean = H::themed(clean_doc, preset);
 
         // Insert a real empty paragraph after `anchor` in both harnesses so layout matches.
         for hh in [&mut h, &mut h_clean] {
-            let k_anchor = row_with(&hh.app, "anchor");
-            hh.click_row(k_anchor, 200.0);
-            hh.key(named(key::Named::Enter, key::Code::Enter));
+            hh.new_row_after("anchor");
         }
-        let k_blank = blank_key(&h.app);
-        let k_blank_clean = blank_key(&h_clean.app);
+        let k_blank = blank_row(&h.app);
+        let k_blank_clean = blank_row(&h_clean.app);
         let k_m1 = row_with(&h.app, "MMMM");
         let r_blank = h.row_rect(k_blank);
         let r_m1 = h.row_rect(k_m1);
@@ -3098,13 +2991,7 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
         assert!(h.app.rich_slash_items().is_some());
         let slash_px = h.shot(&format!("m3fix2-{name}-slash-menu"));
 
-        let acc = h.app.palette.accent;
-        let expected_acc = [
-            (acc.r * 255.0).round() as u8,
-            (acc.g * 255.0).round() as u8,
-            (acc.b * 255.0).round() as u8,
-            255,
-        ];
+        let expected_acc = rgba8(h.app.palette.accent);
         let row0_sample = pixel_at(
             &slash_px,
             r_m1.x as u32 + 120,
@@ -3151,13 +3038,13 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
         }
         let (sel_anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
         let bar_left = sel_anchor.x.max(8.0);
-        let bar_top = (sel_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+        let bar_top = (sel_anchor.y - SEL_TOOLBAR_H - 6.0).max(8.0);
         let (bar_gx, bar_gy) = find_glyph(
             &base_text_px,
             &base_clean_px,
             (h.origin.x + bar_left + 28.0) as u32..(h.origin.x + bar_left + 210.0) as u32,
             (h.origin.y + bar_top + 4.0) as u32
-                ..(h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H - 4.0) as u32,
+                ..(h.origin.y + bar_top + SEL_TOOLBAR_H - 4.0) as u32,
         )
         .expect("selection toolbar must overlap rendered M glyph");
         let sel_text_px = h.pixels();
@@ -3172,20 +3059,12 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
         for hh in [&mut h, &mut h_clean] {
             select_in(hh, "anchor", 0, 6);
             hh.apply(Message::RichSelectionToolbarShow(hh.app.rich_sel_bar_gen()));
-            hh.apply(Message::RichSelectionOp(
-                crate::app::message::RichSelectionOp::ToggleTurnInto,
-            ));
+            hh.apply(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         }
         let (drop_anchor, _, drop_open) = h.app.rich_selection_toolbar().expect("sel toolbar open");
         assert!(drop_open);
         let drop_bar_left = drop_anchor.x.max(8.0);
-        let drop_bar_above = drop_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
-        let drop_bar_top = if drop_bar_above >= 8.0 {
-            drop_bar_above
-        } else {
-            drop_anchor.y + drop_anchor.height + 6.0
-        };
-        let drop_top = drop_bar_top + crate::app::rich::SEL_TOOLBAR_H + 4.0;
+        let drop_top = sel_bar_top(drop_anchor) + SEL_TOOLBAR_H + 4.0;
         let (drop_gx, drop_gy) = find_glyph(
             &base_text_px,
             &base_clean_px,
@@ -3209,33 +3088,16 @@ fn rich_floating_menus_opaque_and_match_context_menu_style() {
 
 #[test]
 fn rich_slash_menu_hides_chinese_labels_while_keeping_chinese_filter() {
-    use crate::edit::BlockKind;
     let mut h = H::new("anchor\n");
-    let k_anchor = row_with(&h.app, "anchor");
-    h.click_row(k_anchor, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
-    let k_blank = {
-        let view = &rd(&h.app).view;
-        (0..view.row_count())
-            .filter_map(|i| view.spec(i))
-            .find(|s| {
-                matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty())
-            })
-            .expect("blank row")
-            .key
-    };
-    let r_blank = h.row_rect(k_blank);
+    h.new_row_after("anchor");
+    let r_blank = h.row_rect(blank_row(&h.app));
 
     h.key(ch("/", key::Code::Slash));
     assert!(h.app.rich_slash_items().is_some());
     let px = h.shot("m3fix-slash-no-chinese");
 
     let menu_left = (r_blank.x - 4.0).max(8.0);
-    let row1_top = r_blank.y
-        + r_blank.height
-        + 4.0
-        + crate::app::context_menu::MENU_PAD
-        + crate::app::context_menu::MENU_ITEM_H;
+    let row1_top = r_blank.y + r_blank.height + 4.0 + MENU_PAD + MENU_ITEM_H;
     let ref_px = pixel_at(&px, (menu_left + 120.0) as u32, (row1_top + 12.0) as u32);
     let right_glyphs = ((menu_left + 140.0) as u32..(menu_left + 218.0) as u32).any(|x| {
         ((row1_top + 5.0) as u32..(row1_top + 19.0) as u32)
@@ -3302,7 +3164,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         h.click(p);
         assert!(matches!(
             rd(&h.app).view.target(),
-            Some(crate::edit::Target::Range { .. })
+            Some(Target::Range { .. })
         ));
         h.key(cmd("k", key::Code::KeyK));
         assert!(
@@ -3318,35 +3180,15 @@ fn rich_cmd_k_link_vs_fold_all_states() {
     // 3. After clicking toolbar buttons (selection toolbar B + Turn into ▾ + window Hover/Always toolbar)
     {
         let mut h = H::new("# Title\n\nsee docs here\n");
-        let k = row_with(&h.app, "see docs");
-        let r = h.row_rect(k);
-        let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
-        let p_end = Point::new(r.x + 65.0, r.y + r.height * 0.5);
-        h.drag(p_start, p_end);
+        h.drag_in("see docs", 25.0, 65.0);
         let (anchor, _, _) = h.app.rich_selection_toolbar().expect("3: sel_bar open");
         let bar_left = anchor.x.max(8.0);
-        let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
-        let bar_top = if above >= 8.0 {
-            above
-        } else {
-            anchor.y + anchor.height + 6.0
-        };
+        let bar_top = sel_bar_top(anchor);
         // Click `B` on selection toolbar.
-        h.click(
-            Point::new(
-                bar_left + 14.0,
-                bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
-            ) + h.origin,
-        );
+        h.click(Point::new(bar_left + 14.0, bar_top + SEL_TOOLBAR_H * 0.5) + h.origin);
         // Click `Turn into ▾` button on selection toolbar to open dropdown.
-        let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
-        let pop_c = h.app.palette.popover();
-        let pop = [
-            (pop_c.r * 255.0).round() as u8,
-            (pop_c.g * 255.0).round() as u8,
-            (pop_c.b * 255.0).round() as u8,
-            255,
-        ];
+        let bar_mid_y = (h.origin.y + bar_top + SEL_TOOLBAR_H * 0.5) as u32;
+        let pop = rgba8(h.app.palette.popover());
         let bar_px = h.pixels();
         let bar_inner_right = (0..SIZE.width as u32)
             .rev()
@@ -3354,7 +3196,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             .expect("bar right interior");
         h.click(Point::new(
             bar_inner_right as f32 - 25.0,
-            h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5,
+            h.origin.y + bar_top + SEL_TOOLBAR_H * 0.5,
         ));
         assert!(
             h.app
@@ -3385,8 +3227,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
     // 4. While selection toolbar is open (keyboard selection + debounce)
     {
         let mut h = H::new("# Title\n\nsee docs here\n");
-        let k = row_with(&h.app, "see docs");
-        h.click_row(k, 4.0);
+        h.click_in("see docs", 4.0);
         h.key(cmd("a", key::Code::KeyA));
         h.apply(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
         assert!(h.app.rich_selection_toolbar().is_some());
@@ -3401,8 +3242,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
     // 5. When caret is on a link
     {
         let mut h = H::new("# Title\n\nsee [docs](https://x.dev) here\n");
-        let k = row_with(&h.app, "docs");
-        h.click_row(k, 2.0);
+        let k = h.click_in("docs", 2.0);
         h.set_caret(k, 6);
         h.key(cmd("k", key::Code::KeyK));
         assert_eq!(h.app.rich_link_field(), Some("https://x.dev"));
@@ -3505,33 +3345,23 @@ fn rich_cmd_k_link_vs_fold_all_states() {
 fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     // 1. Context / block menu: pointer sits over row 0, then ArrowDown moves keyboard
     //    highlight to row 1 without moving pointer. Only row 1 may show accent fill.
-    let mut app = App::rich_for_test("Alpha\n\nBeta\n");
-    app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneLight);
-    app.palette = crate::theme::palette_for(crate::theme::ThemePreset::OneLight);
-    let mut h = H::with(app);
-    let k_alpha = row_with(&h.app, "Alpha");
-    h.click_row(k_alpha, 4.0);
-    let hr = rd(&h.app).view.row_handle_rect(k_alpha).unwrap();
-    let press_at = hr.center() + h.origin;
-    h.send(press_at, click_events(press_at));
+    let mut h = H::themed("Alpha\n\nBeta\n", ThemePreset::OneLight);
+    let k_alpha = h.click_in("Alpha", 4.0);
+    let press_at = h.handle_point(k_alpha);
+    h.click(press_at);
     assert!(h.app.context_menu.is_some());
-    let menu_origin = crate::app::context_menu::context_menu_origin(
+    let menu_origin = context_menu::context_menu_origin(
         press_at,
         h.app.context_menu.as_ref().unwrap().size(),
         SIZE,
     );
     let row0_pt = Point::new(
         menu_origin.x + 160.0,
-        menu_origin.y
-            + crate::app::context_menu::MENU_PAD
-            + crate::app::context_menu::MENU_ITEM_H * 0.5,
+        menu_origin.y + MENU_PAD + MENU_ITEM_H * 0.5,
     );
     let row1_pt = Point::new(
         menu_origin.x + 160.0,
-        menu_origin.y
-            + crate::app::context_menu::MENU_PAD
-            + crate::app::context_menu::MENU_SEPARATOR_H
-            + crate::app::context_menu::MENU_ITEM_H * 1.5,
+        menu_origin.y + MENU_PAD + MENU_SEPARATOR_H + MENU_ITEM_H * 1.5,
     );
     // Hover row 0 ("Turn into") with two small moves so ListPointer registers motion,
     // then move keyboard selection to row 1 ("Duplicate").
@@ -3546,13 +3376,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(2));
 
     let px = h.pixels_with_cursor(mouse::Cursor::Available(row0_pt));
-    let acc = h.app.palette.accent;
-    let expected_acc = [
-        (acc.r * 255.0).round() as u8,
-        (acc.g * 255.0).round() as u8,
-        (acc.b * 255.0).round() as u8,
-        255,
-    ];
+    let expected_acc = rgba8(h.app.palette.accent);
     let row0_px = pixel_at(&px, row0_pt.x as u32, row0_pt.y as u32);
     let row1_px = pixel_at(&px, row1_pt.x as u32, row1_pt.y as u32);
     assert!(
@@ -3566,29 +3390,13 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     h.apply(Message::ContextMenuClose);
 
     // 2. `/` menu: pointer sits over row 0, then ArrowDown moves keyboard highlight to row 1.
-    let k_alpha = row_with(&h.app, "Alpha");
-    h.click_row(k_alpha, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
-    let k_blank = {
-        let view = &rd(&h.app).view;
-        (0..view.row_count())
-            .filter_map(|i| view.spec(i))
-            .find(|s| matches!(&s.content, crate::edit::RowContent::Text { text, .. } if text.is_empty()))
-            .expect("blank row")
-            .key
-    };
-    let r_blank = h.row_rect(k_blank);
+    h.new_row_after("Alpha");
+    let r_blank = h.row_rect(blank_row(&h.app));
     h.key(ch("/", key::Code::Slash));
     let menu_left = (r_blank.x - 4.0).max(8.0);
-    let row0_top = r_blank.y + r_blank.height + 4.0 + crate::app::context_menu::MENU_PAD;
-    let slash_row0_pt = Point::new(
-        menu_left + 160.0,
-        row0_top + crate::app::context_menu::MENU_ITEM_H * 0.5,
-    );
-    let slash_row1_pt = Point::new(
-        menu_left + 160.0,
-        row0_top + crate::app::context_menu::MENU_ITEM_H * 1.5,
-    );
+    let row0_top = r_blank.y + r_blank.height + 4.0 + MENU_PAD;
+    let slash_row0_pt = Point::new(menu_left + 160.0, row0_top + MENU_ITEM_H * 0.5);
+    let slash_row1_pt = Point::new(menu_left + 160.0, row0_top + MENU_ITEM_H * 1.5);
     h.send(slash_row0_pt, vec![moved(slash_row0_pt)]);
     h.send(
         slash_row0_pt,
@@ -3610,14 +3418,10 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
 
     // 3. Selection toolbar buttons have no keyboard selection, so hovering B still lights accent.
     h.key(named(key::Named::Escape, key::Code::Escape));
-    let k_alpha = row_with(&h.app, "Alpha");
-    let r_alpha = h.row_rect(k_alpha);
-    let p_start = Point::new(r_alpha.x + 8.0, r_alpha.y + r_alpha.height * 0.5);
-    let p_end = Point::new(r_alpha.x + 48.0, r_alpha.y + r_alpha.height * 0.5);
-    h.drag(p_start, p_end);
+    h.drag_in("Alpha", 8.0, 48.0);
     let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
     let bar_left = anchor.x.max(8.0);
-    let bar_h = crate::app::rich::SEL_TOOLBAR_H;
+    let bar_h = SEL_TOOLBAR_H;
     let above = anchor.y - bar_h - 6.0;
     let bar_top = if above >= 8.0 {
         above
@@ -3625,10 +3429,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
         (anchor.y + anchor.height + 6.0)
             .clamp(8.0, (SIZE.height - h.origin.y - bar_h - 8.0).max(8.0))
     };
-    let b_pt = Point::new(
-        bar_left + crate::app::context_menu::MENU_PAD + 3.0,
-        bar_top + crate::app::context_menu::MENU_PAD + 3.0,
-    ) + h.origin;
+    let b_pt = Point::new(bar_left + MENU_PAD + 3.0, bar_top + MENU_PAD + 3.0) + h.origin;
     h.send(b_pt, vec![moved(b_pt)]);
     let sel_px = h.pixels_with_cursor(mouse::Cursor::Available(b_pt));
     let b_px = pixel_at(&sel_px, b_pt.x as u32, b_pt.y as u32);
@@ -3641,8 +3442,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
 #[test]
 fn rich_fold_change_clears_hidden_doc_selection() {
     let mut h = H::new("# Top\n\n## Sub\n\nBody text\n");
-    let k_body = row_with(&h.app, "Body text");
-    h.click_row(k_body, 15.0);
+    h.click_in("Body text", 15.0);
     assert!(rd(&h.app).view.editing());
     assert!(rd(&h.app).doc.selection().is_some());
 
@@ -3708,11 +3508,7 @@ fn rich_find_bar_and_palette_focused_cmd_k_starts_no_fold_chord() {
     h.apply(Message::FoldChordCancel);
 
     // Flag-off reader mode: find bar focus and overlay also prevent FoldChordStart.
-    let mut off = App::default();
-    let _ = off.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off-fold-guard.md"),
-        "# Title\n\nBody text\n".to_string(),
-    ))));
+    let mut off = reader_app("# Title\n\nBody text\n");
     let _ = off.update(Message::ToggleSearch);
     assert!(off.search_open);
     assert!(matches!(
@@ -3739,137 +3535,79 @@ fn rich_find_bar_and_palette_focused_cmd_k_starts_no_fold_chord() {
 #[test]
 fn rich_cmd_shift_shortcuts_require_exact_shift_flag() {
     use crate::edit::input::{from_event, KeyOutcome};
-    use crate::edit::{Edit, Mark};
 
     let outcome = |ev: Event| match ev {
         Event::Keyboard(ke) => from_event(&ke),
         _ => unreachable!(),
     };
 
+    // Both the lowercase and the uppercase character a layout may report.
+    let cases = |c: &str| [c.to_uppercase(), c.to_string()];
+    let mark = |m| KeyOutcome::Action(Action::Edit(Edit::ToggleMark(m)));
+
     // Cmd+Shift+A/B/I/E/C/V/K must be ignored (whether Latin reports upper or lowercase).
-    for (ch_s, code) in [
-        ("A", key::Code::KeyA),
+    for (c, code) in [
         ("a", key::Code::KeyA),
-        ("B", key::Code::KeyB),
         ("b", key::Code::KeyB),
-        ("I", key::Code::KeyI),
         ("i", key::Code::KeyI),
-        ("E", key::Code::KeyE),
         ("e", key::Code::KeyE),
-        ("C", key::Code::KeyC),
         ("c", key::Code::KeyC),
-        ("V", key::Code::KeyV),
         ("v", key::Code::KeyV),
-        ("K", key::Code::KeyK),
         ("k", key::Code::KeyK),
     ] {
-        assert!(
-            matches!(outcome(cmd_shift(ch_s, code)), KeyOutcome::Ignore),
-            "Cmd+Shift+{ch_s} must be ignored"
-        );
+        for c in cases(c) {
+            assert!(
+                matches!(outcome(cmd_shift(&c, code)), KeyOutcome::Ignore),
+                "Cmd+Shift+{c} must be ignored"
+            );
+        }
     }
 
     // Cmd+Shift+Z (Redo) and Cmd+Shift+X (Strike) remain active.
-    for ch_s in ["z", "Z"] {
-        assert!(
-            matches!(
-                outcome(cmd_shift(ch_s, key::Code::KeyZ)),
-                KeyOutcome::Action(Action::Edit(Edit::Redo))
-            ),
-            "Cmd+Shift+{ch_s} must trigger Redo"
-        );
-    }
-    for ch_s in ["x", "X"] {
-        assert!(
-            matches!(
-                outcome(cmd_shift(ch_s, key::Code::KeyX)),
-                KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Strike)))
-            ),
-            "Cmd+Shift+{ch_s} must trigger Strike"
-        );
+    for (c, code, want) in [
+        (
+            "z",
+            key::Code::KeyZ,
+            KeyOutcome::Action(Action::Edit(Edit::Redo)),
+        ),
+        ("x", key::Code::KeyX, mark(Mark::Strike)),
+    ] {
+        for c in cases(c) {
+            assert_eq!(outcome(cmd_shift(&c, code)), want, "Cmd+Shift+{c}");
+        }
     }
 
     // Without Shift (including CapsLock uppercase), all plain Cmd shortcuts work.
-    for ch_k in ["k", "K"] {
-        assert!(
-            matches!(
-                outcome(cmd(ch_k, key::Code::KeyK)),
-                KeyOutcome::Action(Action::EditLink)
-            ),
-            "Cmd+{ch_k} without Shift must trigger EditLink"
-        );
-    }
-    for ch_a in ["a", "A"] {
-        assert!(matches!(
-            outcome(cmd(ch_a, key::Code::KeyA)),
-            KeyOutcome::Action(Action::SelectAll)
-        ));
-    }
-    for ch_b in ["b", "B"] {
-        assert!(matches!(
-            outcome(cmd(ch_b, key::Code::KeyB)),
-            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Bold)))
-        ));
-    }
-    for ch_i in ["i", "I"] {
-        assert!(matches!(
-            outcome(cmd(ch_i, key::Code::KeyI)),
-            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Italic)))
-        ));
-    }
-    for ch_e in ["e", "E"] {
-        assert!(matches!(
-            outcome(cmd(ch_e, key::Code::KeyE)),
-            KeyOutcome::Action(Action::Edit(Edit::ToggleMark(Mark::Code)))
-        ));
-    }
-    for ch_z in ["z", "Z"] {
-        assert!(matches!(
-            outcome(cmd(ch_z, key::Code::KeyZ)),
-            KeyOutcome::Action(Action::Edit(Edit::Undo))
-        ));
-    }
-    for ch_c in ["c", "C"] {
-        assert!(matches!(
-            outcome(cmd(ch_c, key::Code::KeyC)),
-            KeyOutcome::Copy
-        ));
-    }
-    for ch_x in ["x", "X"] {
-        assert!(matches!(
-            outcome(cmd(ch_x, key::Code::KeyX)),
-            KeyOutcome::Cut
-        ));
-    }
-    for ch_v in ["v", "V"] {
-        assert!(matches!(
-            outcome(cmd(ch_v, key::Code::KeyV)),
-            KeyOutcome::Paste
-        ));
+    for (c, code, want) in [
+        ("k", key::Code::KeyK, KeyOutcome::Action(Action::EditLink)),
+        ("a", key::Code::KeyA, KeyOutcome::Action(Action::SelectAll)),
+        ("b", key::Code::KeyB, mark(Mark::Bold)),
+        ("i", key::Code::KeyI, mark(Mark::Italic)),
+        ("e", key::Code::KeyE, mark(Mark::Code)),
+        (
+            "z",
+            key::Code::KeyZ,
+            KeyOutcome::Action(Action::Edit(Edit::Undo)),
+        ),
+        ("c", key::Code::KeyC, KeyOutcome::Copy),
+        ("x", key::Code::KeyX, KeyOutcome::Cut),
+        ("v", key::Code::KeyV, KeyOutcome::Paste),
+    ] {
+        for c in cases(c) {
+            assert_eq!(outcome(cmd(&c, code)), want, "Cmd+{c} without Shift");
+        }
     }
 }
 
 #[test]
 fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
-    let color_rgba = |c: iced::Color| {
-        [
-            (c.r * 255.0).round() as u8,
-            (c.g * 255.0).round() as u8,
-            (c.b * 255.0).round() as u8,
-            255,
-        ]
-    };
     let check_bar = |h: &mut H, size: Size, bar_top: f32, label: &str| {
         let w = size.width as u32;
-        let pop = color_rgba(h.app.palette.popover());
-        let acc = color_rgba(h.app.palette.accent);
-        let bar_mid_y = (h.origin.y + bar_top + crate::app::rich::SEL_TOOLBAR_H * 0.5) as u32;
-        let drop_mid_y = (h.origin.y
-            + bar_top
-            + crate::app::rich::SEL_TOOLBAR_H
-            + 4.0
-            + crate::app::context_menu::MENU_PAD
-            + crate::app::context_menu::MENU_ITEM_H * 0.5) as u32;
+        let pop = rgba8(h.app.palette.popover());
+        let acc = rgba8(h.app.palette.accent);
+        let bar_mid_y = (h.origin.y + bar_top + SEL_TOOLBAR_H * 0.5) as u32;
+        let drop_mid_y =
+            (h.origin.y + bar_top + SEL_TOOLBAR_H + 4.0 + MENU_PAD + MENU_ITEM_H * 0.5) as u32;
         let is_accent = |px: [u8; 4]| max_channel_diff(px, acc) <= 35;
         let is_pop = |px: [u8; 4]| max_channel_diff(px, pop) <= 1;
         let is_interior = |px: [u8; 4]| is_pop(px) || is_accent(px);
@@ -3885,10 +3623,7 @@ fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
             .find(|&x| is_interior(pixel_at_w(&base, w, x, bar_mid_y)))
             .expect("bar right interior");
 
-        let b_pt = Point::new(
-            bar_hint_left as f32 + crate::app::context_menu::MENU_PAD + 4.0,
-            bar_mid_y as f32,
-        );
+        let b_pt = Point::new(bar_hint_left as f32 + MENU_PAD + 4.0, bar_mid_y as f32);
         let hovered = h.pixels_at_size(size, mouse::Cursor::Available(b_pt));
         let b_left = (bar_hint_left..=bar_hint_right)
             .find(|&x| is_accent(pixel_at_w(&hovered, w, x, bar_mid_y)))
@@ -3922,7 +3657,7 @@ fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
             "{label}: selection toolbar padding must be symmetric (left_pad={left_pad}, right_pad={right_pad}, bar=[{bar_inner_left}..={bar_inner_right}], b_left={b_left}, turn_right={turn_right})"
         );
         assert!(
-            right_pad <= crate::app::context_menu::MENU_PAD as u32 + 1,
+            right_pad <= MENU_PAD as u32 + 1,
             "{label}: right padding ({right_pad}) must not exceed MENU_PAD"
         );
 
@@ -3941,102 +3676,71 @@ fn rich_selection_toolbar_width_matches_turn_into_right_edge() {
     };
 
     for (name, preset) in [
-        ("light", crate::theme::ThemePreset::OneLight),
-        ("dark", crate::theme::ThemePreset::OneDark),
+        ("light", ThemePreset::OneLight),
+        ("dark", ThemePreset::OneDark),
     ] {
-        let mut app = App::rich_for_test("Alpha\n\n\n\nsee docs here\n");
-        app.theme_id = crate::theme::ThemeId::Preset(preset);
-        app.palette = crate::theme::palette_for(preset);
-        let mut h = H::with(app);
-        let k = row_with(&h.app, "see docs");
-        let r = h.row_rect(k);
-        let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
-        let p_end = Point::new(r.x + 75.0, r.y + r.height * 0.5);
-        h.drag(p_start, p_end);
+        let mut h = H::themed("Alpha\n\n\n\nsee docs here\n", preset);
+        h.drag_in("see docs", 25.0, 75.0);
         let (anchor, _, _) = h.app.rich_selection_toolbar().expect("sel toolbar");
-        h.apply(Message::RichSelectionOp(
-            crate::app::message::RichSelectionOp::ToggleTurnInto,
-        ));
+        h.apply(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         assert!(
             h.app
                 .rich_selection_toolbar()
                 .is_some_and(|(_, _, open)| open),
             "{name}: Turn into dropdown must open"
         );
-        let above = anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0;
-        let bar_top = if above >= 8.0 {
-            above
-        } else {
-            anchor.y + anchor.height + 6.0
-        };
-        check_bar(&mut h, SIZE, bar_top, name);
+        check_bar(&mut h, SIZE, sel_bar_top(anchor), name);
 
         // Font zoom (⌘+) must keep toolbar symmetric and aligned.
         h.apply(Message::ReaderZoomBy(2.0));
         select_in(&mut h, "see docs", 0, 5);
         h.apply(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
-        h.apply(Message::RichSelectionOp(
-            crate::app::message::RichSelectionOp::ToggleTurnInto,
-        ));
+        h.apply(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
         let (zoom_anchor, _, _) = h.app.rich_selection_toolbar().expect("zoomed toolbar");
-        let zoom_top = (zoom_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+        let zoom_top = (zoom_anchor.y - SEL_TOOLBAR_H - 6.0).max(8.0);
         check_bar(&mut h, SIZE, zoom_top, &format!("{name}-zoom"));
     }
 
     // Window right-edge clamping at narrow viewport width (420 px).
-    let mut narrow_app = App::rich_for_test("Alpha\n\nAlpha beta gamma delta epsilon target\n");
-    narrow_app.theme_id = crate::theme::ThemeId::Preset(crate::theme::ThemePreset::OneDark);
-    narrow_app.palette = crate::theme::palette_for(crate::theme::ThemePreset::OneDark);
-    let mut nh = H::with(narrow_app);
+    let narrow_doc = "Alpha\n\nAlpha beta gamma delta epsilon target\n";
+    let mut nh = H::themed(narrow_doc, ThemePreset::OneDark);
     select_in(&mut nh, "target", 31, 37);
     nh.apply(Message::RichSelectionToolbarShow(nh.app.rich_sel_bar_gen()));
-    nh.apply(Message::RichSelectionOp(
-        crate::app::message::RichSelectionOp::ToggleTurnInto,
-    ));
+    nh.apply(Message::RichSelectionOp(RichSelectionOp::ToggleTurnInto));
     let (n_anchor, _, _) = nh.app.rich_selection_toolbar().expect("narrow toolbar");
-    let n_top = (n_anchor.y - crate::app::rich::SEL_TOOLBAR_H - 6.0).max(8.0);
+    let n_top = (n_anchor.y - SEL_TOOLBAR_H - 6.0).max(8.0);
     check_bar(&mut nh, Size::new(420.0, 800.0), n_top, "narrow-clamp");
 }
 
 #[test]
 fn rich_block_ops_app_heading_prefix_changes_level() {
-    use crate::doc::{Pos, Role};
+    use crate::doc::Pos;
 
     let mut h = H::new("## Title\n");
     let id = ids(&h.app)[0];
-    let k = row_with(&h.app, "Title");
-    h.click_row(k, 0.0);
+    // The selection's head, and the position in the heading it should be.
+    let head = |h: &H| rd(&h.app).doc.selection().map(|s| s.head);
+    let at = |byte| Some(Pos { node: id, byte });
+    h.click_in("Title", 0.0);
     h.key(named(key::Named::Home, key::Code::Home));
-    assert_eq!(
-        rd(&h.app).doc.selection().map(|s| s.head),
-        Some(Pos { node: id, byte: 0 })
-    );
+    assert_eq!(head(&h), at(0));
 
     h.type_text("### ");
     assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
     assert_eq!(h.md(), "### Title\n");
-    assert_eq!(
-        rd(&h.app).doc.selection().map(|s| s.head),
-        Some(Pos { node: id, byte: 0 })
-    );
+    assert_eq!(head(&h), at(0));
 
     // Same-level `### ` consumes the prefix cleanly without leaving literal `#`.
     h.type_text("### ");
     assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
     assert_eq!(h.md(), "### Title\n");
-    assert_eq!(
-        rd(&h.app).doc.selection().map(|s| s.head),
-        Some(Pos { node: id, byte: 0 })
-    );
+    assert_eq!(head(&h), at(0));
 
     // 1x Cmd+Z restores literal `### Title` (at H3 from the previous step) with caret right after `### `.
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(3)));
     assert_eq!(h.md(), "### ### Title\n");
-    assert_eq!(
-        rd(&h.app).doc.selection().map(|s| s.head),
-        Some(Pos { node: id, byte: 4 })
-    );
+    assert_eq!(head(&h), at(4));
 
     // Undo the typing of `### `, leaving H3 `Title`, then another undo returns to H2 `### Title`.
     h.key(cmd("z", key::Code::KeyZ));
@@ -4044,23 +3748,25 @@ fn rich_block_ops_app_heading_prefix_changes_level() {
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(2)));
     assert_eq!(h.md(), "## ### Title\n");
-    assert_eq!(
-        rd(&h.app).doc.selection().map(|s| s.head),
-        Some(Pos { node: id, byte: 4 })
-    );
+    assert_eq!(head(&h), at(4));
 }
 
 // ---- M4 WP10: code blocks (names start with rich_blocks_app_) ----
 
-fn code_key(app: &App) -> u64 {
+/// Key of the first node whose kind `f` accepts.
+fn kind_key(app: &App, f: impl Fn(&Kind) -> bool) -> u64 {
     rd(app)
         .doc
         .nodes()
         .iter()
-        .find(|n| matches!(n.kind(), crate::doc::Kind::Code { .. }))
-        .expect("a code node")
+        .find(|n| f(n.kind()))
+        .expect("a node of that kind")
         .id()
         .get()
+}
+
+fn code_key(app: &App) -> u64 {
+    kind_key(app, |k| matches!(k, Kind::Code { .. }))
 }
 
 #[test]
@@ -4072,7 +3778,7 @@ fn rich_blocks_app_code_block_is_an_editable_monospace_row() {
     assert!(spec.is_code(), "{spec:?}");
     assert_eq!(spec.text_str(), "fn a() {}\nlet b = 1;");
     // Coloured from the highlight: the keyword `fn` has a syntax style.
-    let crate::edit::RowContent::Text { runs, .. } = &spec.content else {
+    let RowContent::Text { runs, .. } = &spec.content else {
         unreachable!()
     };
     assert!(runs.iter().any(|(_, st)| st.syntax.is_some()), "{runs:?}");
@@ -4139,9 +3845,10 @@ fn rich_blocks_app_code_backspace_in_an_empty_block_makes_a_paragraph() {
     h.set_caret(key, 1);
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     // Empty now; Backspace at its start does not join the paragraph above.
-    assert!(rd(&h.app).doc.node(NodeId(key)).is_some_and(
-        |n| matches!(n.kind(), crate::doc::Kind::Code { text, .. } if text.is_empty())
-    ));
+    assert!(rd(&h.app)
+        .doc
+        .node(NodeId(key))
+        .is_some_and(|n| matches!(n.kind(), Kind::Code { text, .. } if text.is_empty())));
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     let n = rd(&h.app).doc.node(NodeId(key)).expect("same node");
     assert!(
@@ -4192,7 +3899,7 @@ fn open_lang_menu(src: &str) -> (H, u64) {
 
 #[test]
 fn rich_blocks_app_code_lang_menu_opens_from_the_block_button() {
-    let (h, key) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
+    let (mut h, key) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
     let (query, items, selected) = h.app.rich_lang_menu().expect("menu open");
     assert_eq!(query, "");
     assert_eq!(items[0], "Plain text");
@@ -4201,7 +3908,6 @@ fn rich_blocks_app_code_lang_menu_opens_from_the_block_button() {
     // back where it was.
     assert!(h.app.key_context().rich_lang_open);
     assert!(h.app.key_context().layer_owns_keys());
-    let mut h = h;
     h.key(named(key::Named::Escape, key::Code::Escape));
     assert_eq!(h.caret(), Some(pos(key, 4)));
 }
@@ -4210,10 +3916,7 @@ fn rich_blocks_app_code_lang_menu_opens_from_the_block_button() {
 fn rich_blocks_app_code_lang_menu_filter_and_enter_set_the_language() {
     let (mut h, _) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
     h.apply(Message::RichLangInput("py".into()));
-    assert_eq!(
-        h.app.rich_lang_menu().unwrap().1,
-        vec!["Python".to_string()]
-    );
+    assert_eq!(h.app.rich_lang_menu().unwrap().1, ["Python"]);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert!(h.app.rich_lang_menu().is_none());
     assert_eq!(h.md(), "Intro.\n\n```python\nfn a() {}\n```\n\nAfter.\n");
@@ -4242,10 +3945,7 @@ fn rich_blocks_app_code_lang_menu_arrows_move_and_esc_closes() {
 fn rich_blocks_app_code_lang_menu_plain_text_and_a_typed_language() {
     let (mut h, key) = open_lang_menu("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
     h.apply(Message::RichLangInput("純文字".into()));
-    assert_eq!(
-        h.app.rich_lang_menu().unwrap().1,
-        vec!["Plain text".to_string()]
-    );
+    assert_eq!(h.app.rich_lang_menu().unwrap().1, ["Plain text"]);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(h.md(), "Intro.\n\n```\nfn a() {}\n```\n\nAfter.\n");
     // A language that is not in the list is written as typed.
@@ -4253,7 +3953,7 @@ fn rich_blocks_app_code_lang_menu_plain_text_and_a_typed_language() {
     let at = lang_button(&h, key);
     let _ = h.click(at);
     h.apply(Message::RichLangInput("zig".into()));
-    assert_eq!(h.app.rich_lang_menu().unwrap().1, vec!["zig".to_string()]);
+    assert_eq!(h.app.rich_lang_menu().unwrap().1, ["zig"]);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(h.md(), "Intro.\n\n```zig\nfn a() {}\n```\n\nAfter.\n");
 }
@@ -4316,23 +4016,7 @@ fn rich_blocks_app_code_lang_button_stays_in_view() {
 const TABLE: &str = "Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n";
 
 fn table_key(app: &App) -> u64 {
-    rd(app)
-        .doc
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind(), crate::doc::Kind::Table(_)))
-        .expect("a table node")
-        .id()
-        .get()
-}
-
-fn shift_tab() -> Event {
-    press(
-        Key::Named(key::Named::Tab),
-        key::Code::Tab,
-        Modifiers::SHIFT,
-        None,
-    )
+    kind_key(app, |k| matches!(k, Kind::Table(_)))
 }
 
 #[test]
@@ -4404,7 +4088,7 @@ fn rich_blocks_app_table_tab_and_shift_tab_move_between_cells() {
     h.set_caret(key, 4);
     h.key(named(key::Named::Tab, key::Code::Tab));
     assert_eq!(h.caret(), Some(pos(key, 7)));
-    h.key(shift_tab());
+    h.key(shift_named(key::Named::Tab, key::Code::Tab));
     assert_eq!(h.caret(), Some(pos(key, 5)));
     h.type_text("Y");
     assert_eq!(h.md().lines().nth(4), Some("| cY | d |"));
@@ -4468,12 +4152,7 @@ fn rich_blocks_app_table_bold_in_a_cell() {
     let mut h = H::new(TABLE);
     let key = table_key(&h.app);
     h.set_caret(key, 7);
-    h.key(press(
-        Key::Named(key::Named::ArrowLeft),
-        key::Code::ArrowLeft,
-        Modifiers::SHIFT,
-        None,
-    ));
+    h.key(shift_named(key::Named::ArrowLeft, key::Code::ArrowLeft));
     h.key(cmd("b", key::Code::KeyB));
     assert_eq!(h.md().lines().nth(4), Some("| c | **d** |"));
 }
@@ -4495,13 +4174,7 @@ fn table_menu_message(h: &mut H, label: &str) -> Option<Message> {
     h.click(at);
     std::thread::sleep(std::time::Duration::from_millis(400));
     h.right_click(at);
-    let ctx = h.app.context_menu.as_ref().expect("context menu open");
-    let m = ctx.entries.iter().find_map(|e| match e {
-        context_menu::MenuEntry::Item {
-            label: l, message, ..
-        } if l == label => message.clone(),
-        _ => None,
-    });
+    let m = menu_message(&h.app, label);
     // As `choose_context_menu_item` does: the menu closes, then the item runs.
     h.app.context_menu = None;
     m
@@ -4529,10 +4202,7 @@ fn rich_blocks_app_table_context_menu_has_the_table_items() {
     h.click(at);
     std::thread::sleep(std::time::Duration::from_millis(400));
     h.right_click(at);
-    let ctx = h.app.context_menu.as_ref().expect("context menu open");
-    assert!(!ctx.entries.iter().any(
-        |e| matches!(e, context_menu::MenuEntry::Item { label, .. } if label == "Delete row")
-    ));
+    assert!(!menu_labels(&h.app).contains(&"Delete row"));
 }
 
 #[test]
@@ -4581,14 +4251,7 @@ fn rich_blocks_app_table_shift_selection_stays_in_the_cell() {
     let mut h = H::new(TABLE);
     let key = table_key(&h.app);
     h.set_caret(key, 6);
-    let shift_right = || {
-        press(
-            Key::Named(key::Named::ArrowRight),
-            key::Code::ArrowRight,
-            Modifiers::SHIFT,
-            None,
-        )
-    };
+    let shift_right = || shift_named(key::Named::ArrowRight, key::Code::ArrowRight);
     h.key(shift_right());
     h.key(shift_right());
     h.key(shift_right());
@@ -4630,7 +4293,6 @@ fn rich_blocks_app_table_select_all_then_type_or_delete() {
 fn rich_blocks_app_table_range_from_a_paragraph_into_the_table() {
     // A range that ends in a table takes the whole table (the drawn
     // selection, the edit and the clipboard agree).
-    use crate::edit::Target;
     for (ev, want) in [
         (named(key::Named::Backspace, key::Code::Backspace), "Int\n"),
         (ch("x", key::Code::KeyX), "Intx\n"),
@@ -4641,12 +4303,7 @@ fn rich_blocks_app_table_range_from_a_paragraph_into_the_table() {
         let intro = row_with(&h.app, "Intro");
         let table = table_key(&h.app);
         h.set_caret(intro, 3);
-        h.key(press(
-            Key::Named(key::Named::ArrowDown),
-            key::Code::ArrowDown,
-            Modifiers::SHIFT,
-            None,
-        ));
+        h.key(shift_named(key::Named::ArrowDown, key::Code::ArrowDown));
         let len = rd(&h.app).view.row_text(table).len();
         assert_eq!(
             rd(&h.app).view.target(),
@@ -4690,14 +4347,7 @@ fn rich_blocks_app_table_slash_in_a_cell_opens_no_menu() {
 const MATH: &str = "Intro.\n\n$$\nx^2\n$$\n\nEnd.\n";
 
 fn diagram_key(app: &App) -> u64 {
-    rd(app)
-        .doc
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind(), crate::doc::Kind::Diagram { .. }))
-        .expect("a diagram node")
-        .id()
-        .get()
+    kind_key(app, |k| matches!(k, Kind::Diagram { .. }))
 }
 
 /// Clicks the middle of embedded row `key`.
@@ -4713,6 +4363,25 @@ fn click_src_field(h: &mut H, key: u64) {
     std::thread::sleep(std::time::Duration::from_millis(400));
     let r = h.row_rect(key);
     h.click(Point::new(r.x + r.width * 0.5, r.y + r.height - 14.0));
+}
+
+/// Opens the source editor of the first diagram or math block and clicks
+/// into its field; gives the block's key.
+fn open_src_field(h: &mut H) -> u64 {
+    let key = diagram_key(&h.app);
+    click_embed(h, key);
+    click_src_field(h, key);
+    key
+}
+
+/// The hash of the diagram drawn for row `key`.
+fn diagram_hash(app: &App, key: u64) -> Option<u64> {
+    app.rich_embed_blocks(key)?
+        .iter()
+        .find_map(|(_, b)| match b {
+            Block::Diagram { hash, .. } => Some(*hash),
+            _ => None,
+        })
 }
 
 fn src_flush(h: &mut H) {
@@ -4735,9 +4404,7 @@ fn rich_blocks_app_diagram_click_on_math_opens_the_source_editor() {
 #[test]
 fn rich_blocks_app_diagram_typing_writes_after_the_timer_and_undoes() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     assert!(
         h.app.rich_src_state().is_some(),
         "a click in the field keeps it open"
@@ -4751,21 +4418,14 @@ fn rich_blocks_app_diagram_typing_writes_after_the_timer_and_undoes() {
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h.md(), MATH);
     assert_eq!(h.app.rich_src_state().unwrap().1, "x^2");
-    h.key(press(
-        Key::Character("z".into()),
-        key::Code::KeyZ,
-        Modifiers::COMMAND | Modifiers::SHIFT,
-        None,
-    ));
+    h.key(cmd_shift("z", key::Code::KeyZ));
     assert_eq!(h.app.rich_src_state().unwrap().1, "x^2+1");
 }
 
 #[test]
 fn rich_blocks_app_diagram_esc_commits_and_closes() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     h.type_text("y");
     h.key(named(key::Named::Escape, key::Code::Escape));
     assert!(h.app.rich_src_state().is_none());
@@ -4776,13 +4436,10 @@ fn rich_blocks_app_diagram_esc_commits_and_closes() {
 #[test]
 fn rich_blocks_app_diagram_click_outside_commits_and_closes() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     h.type_text("z");
     std::thread::sleep(std::time::Duration::from_millis(400));
-    let end = row_with(&h.app, "End");
-    h.click_row(end, 10.0);
+    h.click_in("End", 10.0);
     assert!(h.app.rich_src_state().is_none());
     assert!(h.md().contains("x^2z"));
 }
@@ -4790,9 +4447,7 @@ fn rich_blocks_app_diagram_click_outside_commits_and_closes() {
 #[test]
 fn rich_blocks_app_diagram_math_that_does_not_read_back_stays_in_the_field() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     h.type_text("$$");
     src_flush(&mut h);
     assert_eq!(h.md(), MATH);
@@ -4806,16 +4461,7 @@ fn rich_blocks_app_diagram_render_error_keeps_the_last_good_preview() {
     let src = "Intro.\n\n```mermaid\ngraph TD; A-->B\n```\n\nEnd.\n";
     let mut h = H::new(src);
     let key = diagram_key(&h.app);
-    let first = h
-        .app
-        .rich_embed_blocks(key)
-        .and_then(|b| {
-            b.iter().find_map(|(_, b)| match b {
-                crate::ast::Block::Diagram { hash, .. } => Some(*hash),
-                _ => None,
-            })
-        })
-        .expect("a diagram hash");
+    let first = diagram_hash(&h.app, key).expect("a diagram hash");
     // A click on a drawn diagram sends this.
     h.apply(Message::DiagramZoom(first));
     assert_eq!(h.app.rich_src_state().map(|s| s.0), Some(key));
@@ -4823,16 +4469,7 @@ fn rich_blocks_app_diagram_render_error_keeps_the_last_good_preview() {
     h.type_text(" bad");
     src_flush(&mut h);
     assert!(h.md().contains("A-->B bad"));
-    let now = h
-        .app
-        .rich_embed_blocks(key)
-        .and_then(|b| {
-            b.iter().find_map(|(_, b)| match b {
-                crate::ast::Block::Diagram { hash, .. } => Some(*hash),
-                _ => None,
-            })
-        })
-        .unwrap();
+    let now = diagram_hash(&h.app, key).unwrap();
     assert_ne!(now, first);
     h.apply(Message::DiagramRendered {
         hash: now,
@@ -4848,14 +4485,7 @@ fn rich_blocks_app_diagram_render_error_keeps_the_last_good_preview() {
 fn rich_blocks_app_diagram_opaque_block_opens_on_double_click() {
     let src = "Intro.\n\n<div>\nhi\n</div>\n\nEnd.\n";
     let mut h = H::new(src);
-    let key = rd(&h.app)
-        .doc
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind(), crate::doc::Kind::Opaque))
-        .expect("an opaque node")
-        .id()
-        .get();
+    let key = opaque_key(&h.app);
     let r = h.row_rect(key);
     let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
     h.click(at);
@@ -4909,8 +4539,7 @@ fn assets(dir: &Path) -> Vec<String> {
 fn rich_blocks_app_image_paste_saves_the_png_and_inserts_it() {
     let (mut h, dir) = image_doc("paste", "Intro.\n\nEnd.\n");
     h.app.rich.clipboard_image = fake_png;
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.key(cmd("v", key::Code::KeyV));
     let files = assets(&dir);
     assert_eq!(files.len(), 1, "{files:?}");
@@ -4931,8 +4560,7 @@ fn rich_blocks_app_image_paste_of_text_stays_text() {
     let (mut h, dir) = image_doc("text", "Intro.\n\nEnd.\n");
     h.app.rich.clipboard_image = fake_png;
     h.clip = Clip(Some(" more".into()));
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.key(cmd("v", key::Code::KeyV));
     assert_eq!(h.md(), "Intro. more\n\nEnd.\n");
     assert!(assets(&dir).is_empty());
@@ -4943,8 +4571,7 @@ fn rich_blocks_app_image_drop_inside_the_folder_links_in_place() {
     let (mut h, dir) = image_doc("in", "Intro.\n\nEnd.\n");
     std::fs::create_dir_all(dir.join("pics")).unwrap();
     std::fs::write(dir.join("pics/a.png"), b"x").unwrap();
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.apply(Message::FileDropped(dir.join("pics/a.png")));
     assert_eq!(h.md(), "Intro.\n\n![](pics/a.png)\n\nEnd.\n");
     assert!(assets(&dir).is_empty());
@@ -4956,8 +4583,7 @@ fn rich_blocks_app_image_drop_from_elsewhere_copies_into_assets() {
     let (mut h, dir) = image_doc("out", "Intro.\n\nEnd.\n");
     let (_, other) = image_doc("out-src", "x\n");
     std::fs::write(other.join("b.jpg"), b"jpeg").unwrap();
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.apply(Message::FileDropped(other.join("b.jpg")));
     assert_eq!(h.md(), "Intro.\n\n![](assets/b.jpg)\n\nEnd.\n");
     assert_eq!(std::fs::read(dir.join("assets/b.jpg")).unwrap(), b"jpeg");
@@ -4967,8 +4593,7 @@ fn rich_blocks_app_image_drop_from_elsewhere_copies_into_assets() {
 fn rich_blocks_app_image_drop_of_a_markdown_file_does_not_edit() {
     let (mut h, dir) = image_doc("md", "Intro.\n\nEnd.\n");
     std::fs::write(dir.join("other.md"), "# Other\n").unwrap();
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.apply(Message::FileDropped(dir.join("other.md")));
     assert_eq!(h.md(), "Intro.\n\nEnd.\n");
     assert!(assets(&dir).is_empty());
@@ -4980,9 +4605,7 @@ fn rich_blocks_app_image_drop_of_a_markdown_file_does_not_edit() {
 /// and presses Enter.
 fn slash_pick(query: &str) -> H {
     let mut h = H::new("Top\n");
-    let k_top = row_with(&h.app, "Top");
-    h.click_row(k_top, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("Top");
     h.key(ch("/", key::Code::Slash));
     h.type_text(query);
     h.key(named(key::Named::Enter, key::Code::Enter));
@@ -4992,11 +4615,8 @@ fn slash_pick(query: &str) -> H {
 
 #[test]
 fn rich_blocks_app_slash_menu_lists_table_math_and_mermaid() {
-    use crate::edit::BlockKind;
     let mut h = H::new("Top\n");
-    let k_top = row_with(&h.app, "Top");
-    h.click_row(k_top, 200.0);
-    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.new_row_after("Top");
     h.key(ch("/", key::Code::Slash));
     let (items, _) = h.app.rich_slash_items().unwrap();
     let tail: Vec<_> = items[items.len() - 5..].to_vec();
@@ -5055,17 +4675,6 @@ fn rich_blocks_app_slash_mermaid_inserts_a_diagram_and_opens_its_editor() {
 
 const BLOCKS: &str = "Intro.\n\n```rust\nfn a() {}\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n$$\nx^2\n$$\n\n![](p.png)\n\nEnd.\n";
 
-fn kind_key(app: &App, f: impl Fn(&crate::doc::Kind) -> bool) -> u64 {
-    rd(app)
-        .doc
-        .nodes()
-        .iter()
-        .find(|n| f(n.kind()))
-        .expect("a node of that kind")
-        .id()
-        .get()
-}
-
 fn alt_arrow(h: &mut H, up: bool) {
     let (k, c) = if up {
         (key::Named::ArrowUp, key::Code::ArrowUp)
@@ -5078,28 +4687,19 @@ fn alt_arrow(h: &mut H, up: bool) {
 /// Drags the handle of row `key` to the top half of row `onto`.
 fn drag_handle(h: &mut H, key: u64, onto: u64) {
     let _ = h.raw(Point::ORIGIN, vec![]);
-    let r = {
-        let inner = rd(&h.app).view.0.borrow();
-        let i = inner.find(key).expect("row");
-        inner.handle_rect(i).expect("a handle")
-    };
-    let at = Point::new(r.x + r.width * 0.5, r.y + r.height * 0.5) + h.origin;
+    let at = h.handle_point(key);
     let to_r = h.row_rect(onto);
     let to = Point::new(to_r.x + 20.0, to_r.y + 2.0);
-    let msgs = h.raw(at, vec![moved(at), LEFT_DOWN]);
-    for m in msgs {
-        h.apply(m);
-    }
     let mid = Point::new(at.x, (at.y + to.y) * 0.5);
-    for p in [mid, to] {
-        let msgs = h.raw(p, vec![moved(p)]);
-        for m in msgs {
+    for (p, events) in [
+        (at, vec![moved(at), LEFT_DOWN]),
+        (mid, vec![moved(mid)]),
+        (to, vec![moved(to)]),
+        (to, vec![LEFT_UP]),
+    ] {
+        for m in h.raw(p, events) {
             h.apply(m);
         }
-    }
-    let msgs = h.raw(to, vec![LEFT_UP]);
-    for m in msgs {
-        h.apply(m);
     }
 }
 
@@ -5117,7 +4717,6 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
         let end = row_with(&h.app, "End");
         h.click_row(intro, 4.0);
         h.select(pos(intro, 3), pos(end, 2));
-        use crate::edit::Target;
         h.key(ev);
         assert_eq!(h.md(), want);
         h.key(cmd("z", key::Code::KeyZ));
@@ -5136,7 +4735,7 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
 #[test]
 fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     let mut h = H::new(BLOCKS);
-    let code = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
+    let code = code_key(&h.app);
     h.set_caret(code, 2);
     alt_arrow(&mut h, false);
     let md = h.md();
@@ -5150,9 +4749,8 @@ fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     alt_arrow(&mut h, true);
     assert_eq!(h.md(), BLOCKS);
     // In a table cell.
-    let table = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Table(_)));
-    let table_row = row_with(&h.app, "a\tb");
-    h.click_row(table_row, 30.0);
+    let table = table_key(&h.app);
+    h.click_in("a\tb", 30.0);
     assert!(rd(&h.app).doc.table_selection().is_some());
     alt_arrow(&mut h, true);
     let md = h.md();
@@ -5166,9 +4764,8 @@ fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
 #[test]
 fn rich_blocks_app_image_block_selection_moves_and_deletes() {
     let mut h = H::new(BLOCKS);
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 4.0);
-    let image = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Image { .. }));
+    h.click_in("Intro", 4.0);
+    let image = kind_key(&h.app, |k| matches!(k, Kind::Image { .. }));
     click_embed(&mut h, image);
     alt_arrow(&mut h, true);
     let md = h.md();
@@ -5185,16 +4782,14 @@ fn rich_blocks_app_drag_handle_moves_rich_blocks() {
     for (name, f) in [
         (
             "code",
-            (|k: &crate::doc::Kind| matches!(k, crate::doc::Kind::Code { .. }))
-                as fn(&crate::doc::Kind) -> bool,
+            (|k: &Kind| matches!(k, Kind::Code { .. })) as fn(&Kind) -> bool,
         ),
-        ("table", |k| matches!(k, crate::doc::Kind::Table(_))),
-        ("math", |k| matches!(k, crate::doc::Kind::Diagram { .. })),
-        ("image", |k| matches!(k, crate::doc::Kind::Image { .. })),
+        ("table", |k| matches!(k, Kind::Table(_))),
+        ("math", |k| matches!(k, Kind::Diagram { .. })),
+        ("image", |k| matches!(k, Kind::Image { .. })),
     ] {
         let mut h = H::new(BLOCKS);
-        let intro = row_with(&h.app, "Intro");
-        h.click_row(intro, 4.0);
+        let intro = h.click_in("Intro", 4.0);
         let key = kind_key(&h.app, f);
         drag_handle(&mut h, key, intro);
         let md = h.md();
@@ -5207,10 +4802,12 @@ fn rich_blocks_app_drag_handle_moves_rich_blocks() {
 // ---- M4 WP10 review r1 ----
 
 fn opaque_key(app: &App) -> u64 {
-    kind_key(app, |k| matches!(k, crate::doc::Kind::Opaque))
+    kind_key(app, |k| matches!(k, Kind::Opaque))
 }
 
-fn open_opaque(h: &mut H, key: u64) {
+/// Opens the source editor of the first opaque block (a double click).
+fn open_opaque(h: &mut H) {
+    let key = opaque_key(&h.app);
     let r = h.row_rect(key);
     let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
     h.click(at);
@@ -5239,8 +4836,7 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, b).unwrap();
     // Another document loads while the draft is open.
-    let key = opaque_key(&h.app);
-    open_opaque(&mut h, key);
+    open_opaque(&mut h);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
     h.apply(Message::FileLoaded(Ok((b_path.clone(), b.into()))));
     // Lead-approved edit (orch msg bf4ccad6, review r3 #1): the read that
@@ -5255,8 +4851,7 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
     let (mut h, dir) = image_doc("src-nav2", a);
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, b).unwrap();
-    let key = opaque_key(&h.app);
-    open_opaque(&mut h, key);
+    open_opaque(&mut h);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
     h.apply(Message::Open(b_path));
     assert!(h.app.rich_src_state().is_none());
@@ -5270,9 +4865,7 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
 #[test]
 fn rich_blocks_app_src_old_timer_does_not_flush_a_new_editor() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    let key = open_src_field(&mut h);
     h.type_text("y");
     let (_, _, _, old) = h.app.rich_src_state().unwrap();
     h.key(named(key::Named::Escape, key::Code::Escape));
@@ -5296,21 +4889,12 @@ fn rich_blocks_app_diagram_click_edits_the_clicked_copy() {
         .doc
         .nodes()
         .iter()
-        .filter(|n| matches!(n.kind(), crate::doc::Kind::Diagram { .. }))
+        .filter(|n| matches!(n.kind(), Kind::Diagram { .. }))
         .map(|n| n.id().get())
         .collect();
     assert_eq!(keys.len(), 3);
     for &k in &keys {
-        let hash = h
-            .app
-            .rich_embed_blocks(k)
-            .and_then(|b| {
-                b.iter().find_map(|(_, b)| match b {
-                    crate::ast::Block::Diagram { hash, .. } => Some(*hash),
-                    _ => None,
-                })
-            })
-            .expect("a diagram hash");
+        let hash = diagram_hash(&h.app, k).expect("a diagram hash");
         let theme = h.app.diagram_theme_id;
         h.app.diagram_cache.put(
             (hash, theme),
@@ -5337,8 +4921,7 @@ fn rich_blocks_app_diagram_click_edits_the_clicked_copy() {
 fn rich_blocks_app_src_quoted_opaque_keeps_its_quote() {
     let src = "Intro.\n\n> <div>\n> old\n> </div>\n\nEnd.\n";
     let mut h = H::new(src);
-    let key = opaque_key(&h.app);
-    open_opaque(&mut h, key);
+    open_opaque(&mut h);
     assert_eq!(h.app.rich_src_state().unwrap().1, "<div>\nold\n</div>");
     src_replace_all(&mut h, "<div>\nnew\n</div>");
     h.key(named(key::Named::Escape, key::Code::Escape));
@@ -5349,9 +4932,7 @@ fn rich_blocks_app_src_quoted_opaque_keeps_its_quote() {
 #[test]
 fn rich_blocks_app_src_esc_keeps_a_rejected_draft() {
     let mut h = H::new(MATH);
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     h.type_text("$$");
     h.key(named(key::Named::Escape, key::Code::Escape));
     let (_, text, error, _) = h.app.rich_src_state().expect("still open");
@@ -5383,8 +4964,7 @@ fn rich_blocks_app_range_from_code_into_a_paragraph_keeps_the_rest() {
     let src = "```\n保留 abc\n```\n\nPara text.\n";
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(code, "保留 ".len()), pos(para, 4));
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     // The paragraph keeps its leading space (written as `&#32;`).
@@ -5395,8 +4975,7 @@ fn rich_blocks_app_range_from_code_into_a_paragraph_keeps_the_rest() {
     let src = "Para.\n\n```\nabc def\n```\n";
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(para, 2), pos(code, 4));
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert_eq!(h.md(), "Pa\n\n```\ndef\n```\n");
@@ -5428,7 +5007,7 @@ fn rich_blocks_app_table_right_click_acts_on_the_clicked_cell() {
         .entries
         .iter()
         .find_map(|e| match e {
-            context_menu::MenuEntry::Item {
+            MenuEntry::Item {
                 label: l, message, ..
             } if l == "Delete row" => message.clone(),
             _ => None,
@@ -5512,8 +5091,7 @@ fn rich_blocks_app_image_paste_refuses_a_symlinked_assets_folder() {
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("assets")).unwrap();
     h.app.rich.clipboard_image = fake_png;
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.key(cmd("v", key::Code::KeyV));
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     assert_eq!(h.md(), "Intro.\n\nEnd.\n");
@@ -5537,8 +5115,7 @@ fn rich_blocks_app_image_paste_never_overwrites_a_file() {
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     let taken = dir.join("assets/image-20260102-030405.png");
     std::fs::write(&taken, b"old").unwrap();
-    let intro = row_with(&h.app, "Intro");
-    h.click_row(intro, 400.0);
+    h.click_in("Intro", 400.0);
     h.key(cmd("v", key::Code::KeyV));
     assert_eq!(std::fs::read(&taken).unwrap(), b"old");
     let files = assets(&dir);
@@ -5559,8 +5136,7 @@ fn rich_blocks_app_src_draft_is_committed_before_close_picker_and_reload() {
     let want = "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n";
     let draft = |name: &str| {
         let (mut h, dir) = image_doc(name, a);
-        let key = opaque_key(&h.app);
-        open_opaque(&mut h, key);
+        open_opaque(&mut h);
         src_replace_all(&mut h, "<div>\nA2\n</div>");
         (h, dir)
     };
@@ -5635,7 +5211,7 @@ fn rich_blocks_app_table_right_click_beside_the_table_has_no_table_items() {
         .entries
         .iter()
         .filter_map(|e| match e {
-            context_menu::MenuEntry::Item { label, .. } => Some(label.as_str()),
+            MenuEntry::Item { label, .. } => Some(label.as_str()),
             _ => None,
         })
         .collect();
@@ -5651,8 +5227,7 @@ fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
     let src = "```\n保留 abc\n```\n\nPara text.\n";
     let select = |h: &mut H| {
         let code = code_key(&h.app);
-        let para = row_with(&h.app, "Para");
-        h.click_row(para, 4.0);
+        let para = h.click_in("Para", 4.0);
         h.select(pos(code, "保留 ".len()), pos(para, 4));
     };
     let mut h = H::new(src);
@@ -5664,21 +5239,16 @@ fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
     // A Markdown paste: plain text in the code.
     let mut h = H::new(src);
     select(&mut h);
-    h.apply(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
-        "# H\n\nmore".into(),
-    ))));
+    h.act(Action::Edit(Edit::Paste("# H\n\nmore".into())));
     assert_eq!(h.md(), "```\n保留 # H\n\nmore\n```\n\n&#32;text.\n");
     // Into a code block from a paragraph: the paste is the document's, at
     // the paragraph's caret, and the code after the end stays.
     let src = "Para.\n\n```\nabc def\n```\n";
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(para, 2), pos(code, 4));
-    h.apply(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
-        "X".into(),
-    ))));
+    h.act(Action::Edit(Edit::Paste("X".into())));
     assert_eq!(h.md(), "PaX\n\n```\ndef\n```\n");
 }
 
@@ -5687,14 +5257,10 @@ fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
 #[test]
 fn rich_blocks_app_range_typing_keeps_the_input_rule_undo() {
     let mut h = H::new("##x\n");
-    let para = row_with(&h.app, "##x");
-    h.click_row(para, 4.0);
+    let para = h.click_in("##x", 4.0);
     h.select(pos(para, 2), pos(para, 3));
     h.type_text(" ");
-    assert_eq!(
-        rd(&h.app).doc.nodes()[0].role(),
-        Some(crate::doc::Role::Heading(2))
-    );
+    assert_eq!(rd(&h.app).doc.nodes()[0].role(), Some(Role::Heading(2)));
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h.md(), "\\##&#32;\n", "the typed text, literal");
     // Then back to the text before (the typing's own steps).
@@ -5722,7 +5288,7 @@ fn rich_blocks_app_cross_node_range_typing_keeps_the_input_rule_undo() {
     h.key(cmd("z", key::Code::KeyZ));
     let d = &rd(&h.app).doc;
     assert_eq!(d.nodes().len(), 1, "{:?}", d.markdown());
-    assert_eq!(d.nodes()[0].role(), Some(crate::doc::Role::Paragraph));
+    assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
     assert_eq!(d.nodes()[0].rich().map(|r| r.text()), Some("## x"));
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h.md(), src, "the second undo: the text before");
@@ -5740,10 +5306,9 @@ fn rich_blocks_app_range_copy_and_delete_share_the_code_edges() {
     for (cb, pb) in [(7, "中文".len()), ("保留".len(), "中文".len() + 1)] {
         let mut h = H::new(&src);
         let code = code_key(&h.app);
-        let para = row_with(&h.app, "中文");
-        h.click_row(para, 4.0);
+        let para = h.click_in("中文", 4.0);
         h.select(pos(code, cb), pos(para, pb));
-        h.apply(Message::Rich(Action::Copy));
+        h.act(Action::Copy);
         let shown = rd(&h.app).view.selection_text().unwrap_or_default();
         let copied = h
             .app
@@ -5778,18 +5343,16 @@ fn rich_blocks_app_range_to_the_code_start_keeps_the_block_bytes() {
     let src = "Para.\n\n```\nabc\n````\n";
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(para, 2), pos(code, 0));
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert_eq!(h.md(), "Pa\n\n```\nabc\n````\n");
     // Copy as Markdown of the same range has no empty code block.
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(para, 2), pos(code, 0));
-    h.apply(Message::Rich(Action::Copy));
+    h.act(Action::Copy);
     let writes = clipboard_writes(h.app.update(Message::RichCopyAsMarkdown));
     assert!(!writes.is_empty());
     assert!(writes.iter().all(|w| !w.contains("```")), "{writes:?}");
@@ -5819,8 +5382,7 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     let want = "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n";
     // A read in flight lands while the editor holds a draft.
     let (mut h, dir) = image_doc("src-late", a);
-    let key = opaque_key(&h.app);
-    open_opaque(&mut h, key);
+    open_opaque(&mut h);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, "B\n").unwrap();
@@ -5834,8 +5396,7 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     std::fs::write(&b_path, a).unwrap();
     h.apply(Message::FileLoaded(Ok((b_path.clone(), a.into()))));
     assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
-    let key = opaque_key(&h.app);
-    open_opaque(&mut h, key);
+    open_opaque(&mut h);
     src_replace_all(&mut h, "<div>\nA2\n</div>");
     h.apply(Message::HistoryGo(crate::app::types::HistoryDir::Back));
     assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
@@ -5849,9 +5410,7 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
 fn rich_blocks_app_src_watcher_keeps_a_rejected_draft() {
     let (mut h, _dir) = image_doc("src-watch", MATH);
     let path = h.app.file.clone().unwrap();
-    let key = diagram_key(&h.app);
-    click_embed(&mut h, key);
-    click_src_field(&mut h, key);
+    open_src_field(&mut h);
     h.type_text("$$");
     for _ in 0..3 {
         std::fs::write(&path, "Changed.\n").unwrap();
@@ -5933,8 +5492,7 @@ fn rich_blocks_app_range_from_the_code_end_typing_is_saved() {
     let src = "```\nabc\n```\n\nPara text.\n";
     let mut h = H::new(src);
     let code = code_key(&h.app);
-    let para = row_with(&h.app, "Para");
-    h.click_row(para, 4.0);
+    let para = h.click_in("Para", 4.0);
     h.select(pos(code, 3), pos(para, 4));
     h.type_text("x");
     assert_eq!(h.md(), "```\nabcx\n```\n\n&#32;text.\n");
