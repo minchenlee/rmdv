@@ -6,6 +6,7 @@
 //! reports them. Set `RICH_GATE_SHOTS=<dir>` to write the gate 4
 //! screenshots (flag off, flag on, difference).
 
+use super::rich_tests::{rd, renderer};
 use super::*;
 use crate::doc::NodeId;
 use crate::edit::{Action, Edit, Mark, Motion, TextPos};
@@ -34,10 +35,6 @@ fn fixtures() -> Vec<PathBuf> {
     walk(&root.join("tests"), &mut out);
     out.sort();
     out
-}
-
-fn rd(app: &App) -> &rich::RichDoc {
-    app.rich.doc.as_ref().expect("a WYSIWYG document")
 }
 
 fn act(app: &mut App, action: Action) {
@@ -388,25 +385,32 @@ both median {bm:.3} ms (max {bx:.2})"
     assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
 }
 
-/// Gate 3 inside code (M4 WP10): a 200-line code block in the 9,468-line
-/// document, the caret in it, keys through the real route.
-#[test]
-fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
+/// `big_doc(4000)` with `block` put in at a paragraph break in its middle,
+/// cut back to 9,468 lines.
+fn big_doc_with(block: &str) -> String {
     let base = big_doc(4000);
-    let mut code = String::from("```rust\n");
+    let mid = base.len() / 2;
+    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
+    let mut src = format!("{}{}{}", &base[..at], block, &base[at..]);
+    // Keep 9,468 lines: drop whole paragraphs from the end.
+    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
+    src.truncate(keep);
+    assert_eq!(src.lines().count(), 9468);
+    src
+}
+
+/// Gate 3 inside code (M4 WP10): a 200-line code block (its fence says
+/// `info`) in the 9,468-line document, the caret in it, keys through the
+/// real route.
+fn code_keystroke_gate(info: &str, label: &str) {
+    let mut code = format!("```{info}\n");
     for i in 0..200 {
         code.push_str(&format!(
             "fn f{i}(x: u32) -> u32 {{ let y = x * {i}; println!(\"{{}}\", y); y }}\n"
         ));
     }
     code.push_str("```\n\n");
-    let mid = base.len() / 2;
-    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
-    let mut src = format!("{}{}{}", &base[..at], code, &base[at..]);
-    // Keep 9,468 lines: drop whole paragraphs from the end.
-    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
-    src.truncate(keep);
-    assert_eq!(src.lines().count(), 9468);
+    let src = big_doc_with(&code);
     let mut app = App::rich_for_test(&src);
     let mut h = Shots::new();
     let _ = h.shot(&app);
@@ -451,81 +455,23 @@ fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
     let (sm, sx) = median(settle);
     let (bm, bx) = median(both);
     eprintln!(
-        "rich_blocks_gate3 code: per key: rich_action median {am:.3} ms (max {ax:.2}), \
+        "rich_blocks_gate3 {label}: per key: rich_action median {am:.3} ms (max {ax:.2}), \
 rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
     assert!(am < 1.0, "rich_action median {am:.3} ms");
     assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
 }
 
+#[test]
+fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
+    code_keystroke_gate("rust", "code");
+}
+
 /// Gate 3 inside code with words after the language (review r1 #9):
 /// `rust linenos` must keep the incremental highlighter.
 #[test]
 fn rich_blocks_app_gate3_code_linenos_keystroke_cost_in_the_9468_line_document() {
-    let base = big_doc(4000);
-    let mut code = String::from("```rust linenos\n");
-    for i in 0..200 {
-        code.push_str(&format!(
-            "fn f{i}(x: u32) -> u32 {{ let y = x * {i}; println!(\"{{}}\", y); y }}\n"
-        ));
-    }
-    code.push_str("```\n\n");
-    let mid = base.len() / 2;
-    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
-    let mut src = format!("{}{}{}", &base[..at], code, &base[at..]);
-    // Keep 9,468 lines: drop whole paragraphs from the end.
-    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
-    src.truncate(keep);
-    assert_eq!(src.lines().count(), 9468);
-    let mut app = App::rich_for_test(&src);
-    let mut h = Shots::new();
-    let _ = h.shot(&app);
-    let id = rd(&app)
-        .doc
-        .nodes()
-        .iter()
-        .find(|n| matches!(n.kind(), crate::doc::Kind::Code { text, .. } if text.len() > 5000))
-        .expect("the long code block")
-        .id();
-    set_caret(&app, id, 40);
-    let (mut action, mut settle) = (Vec::new(), Vec::new());
-    for k in 0..300 {
-        let t = Instant::now();
-        act(&mut app, Action::Edit(Edit::Insert("x".into())));
-        action.push(t.elapsed().as_secs_f64() * 1e3);
-        let t = Instant::now();
-        app.rich_settle();
-        settle.push(t.elapsed().as_secs_f64() * 1e3);
-        if k == 0 {
-            // The code row is shaped in the band and the reshape kept the
-            // lines the key did not touch.
-            let _ = h.shot(&app);
-        }
-    }
-    {
-        let inner = rd(&app).view.0.borrow();
-        let i = inner.find(id.get()).expect("code row");
-        let shaped = inner.rows[i]
-            .shaped
-            .as_ref()
-            .expect("the code row is shaped");
-        assert!(shaped.reused >= 199, "reused {} lines", shaped.reused);
-    }
-    let text = match rd(&app).doc.node(id).unwrap().kind() {
-        crate::doc::Kind::Code { text, .. } => text.clone(),
-        _ => unreachable!(),
-    };
-    assert!(text.contains(&"x".repeat(300)));
-    let both: Vec<f64> = action.iter().zip(&settle).map(|(a, s)| a + s).collect();
-    let (am, ax) = median(action);
-    let (sm, sx) = median(settle);
-    let (bm, bx) = median(both);
-    eprintln!(
-        "rich_blocks_gate3 code_linenos: per key: rich_action median {am:.3} ms (max {ax:.2}), \
-rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
-    );
-    assert!(am < 1.0, "rich_action median {am:.3} ms");
-    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+    code_keystroke_gate("rust linenos", "code_linenos");
 }
 
 // ---- gate 4: reader parity ----
@@ -538,14 +484,9 @@ struct Shots {
 
 impl Shots {
     fn new() -> Self {
-        use iced::advanced::renderer::Headless;
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            iced::Font::DEFAULT,
-            iced::Pixels(16.0),
-            Some("tiny-skia"),
-        ))
-        .expect("headless tiny-skia renderer");
-        Self { renderer }
+        Self {
+            renderer: renderer(),
+        }
     }
 
     /// Two passes, so that measured heights and lazy content settle.
@@ -871,19 +812,10 @@ fn rich_text_structure_app_reader_parity_on_text_structures() {
 /// difference until the reader fix (owner decision 2026-11-13).
 #[test]
 fn rich_text_structure_app_list_start_parity() {
-    let mut h = Shots::new();
     let src = "3. three\n4. four\n";
     let on = App::rich_for_test(src);
     assert_text_rows(&on, &["three", "four"]);
-    let d = parity(&mut h, "m2-list-start", src);
-    let total = SHOT.width as f64 * SHOT.height as f64;
-    let share = d.pixels as f64 / total * 100.0;
-    assert!(share <= PARITY_PIXELS, "{share:.3}% > {PARITY_PIXELS}%");
-    assert!(
-        d.ink_rows <= PARITY_INK_ROWS,
-        "{} ink rows > {PARITY_INK_ROWS}",
-        d.ink_rows
-    );
+    assert_rich_parity("m2-list-start", src);
 }
 
 /// The reader draws the number the author wrote first (owner decision
@@ -1087,7 +1019,6 @@ fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
 /// is asked for after each key, so the table row is shaped again.
 #[test]
 fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
-    let base = big_doc(4000);
     let mut table = String::from("| A | B | C | D | E |\n|---|---|---|---|---|\n");
     for r in 0..40 {
         table.push_str(&format!(
@@ -1095,12 +1026,7 @@ fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
         ));
     }
     table.push('\n');
-    let mid = base.len() / 2;
-    let at = base[mid..].find("\n\n").unwrap() + mid + 2;
-    let mut src = format!("{}{}{}", &base[..at], table, &base[at..]);
-    let keep: usize = src.lines().take(9468).map(|l| l.len() + 1).sum();
-    src.truncate(keep);
-    assert_eq!(src.lines().count(), 9468);
+    let src = big_doc_with(&table);
     let mut app = App::rich_for_test(&src);
     let mut h = Shots::new();
     let _ = h.shot(&app);
