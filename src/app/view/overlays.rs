@@ -275,10 +275,9 @@ pub(in crate::app) const SHORTCUTS_CLOSE_ID: &str = "shortcuts-close";
 /// Keyboard cheatsheet, grouped by category, no search, no cursor. Esc, the
 /// X button, or a backdrop click dismisses it; a row with an action runs it.
 pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message> {
-    let mut groups = shortcut_sheet_groups().into_iter();
-    let mut next = || groups.next().expect("seven sheet groups");
-    let (general, file, navigation, view, edit, mindmap, slots) =
-        (next(), next(), next(), next(), next(), next(), next());
+    let [general, file, navigation, view, edit, mindmap, slots]: [_; 7] = shortcut_sheet_groups()
+        .try_into()
+        .expect("seven sheet groups");
 
     // Three balanced columns so the sheet is compact and nothing clips:
     // General + File + Quick Slots | Navigation + Edit | View + Mindmap.
@@ -357,7 +356,7 @@ fn modal<'a>(
 /// closes the sheet and runs it; the others only read.
 fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     let content = irow![
-        container(key_caps(row.keys, pal)).width(Length::Fixed(118.0)),
+        container(key_caps_sized(row.keys, pal, SHEET_KEY_CAP)).width(Length::Fixed(118.0)),
         text(row.label).size(13).color(pal.fg),
     ]
     .spacing(12)
@@ -404,18 +403,14 @@ pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
     caps
 }
 
-/// Render a shortcut string as a row of key caps (see `key_cap_labels`).
-/// Single glyphs get square caps; longer labels get wider caps.
-pub(in crate::app) fn key_caps<'a>(keys: &str, pal: Palette) -> Element<'a, Message> {
-    key_caps_sized(keys, pal, SHEET_KEY_CAP)
-}
-
 /// The shortcut sheet's key-cap height.
 const SHEET_KEY_CAP: f32 = 24.0;
 /// The Command Palette's smaller key caps, which fit its 32 px rows.
 const PALETTE_KEY_CAP: f32 = 18.0;
 
-/// [`key_caps`] at a cap height of `cap` px.
+/// Render a shortcut string as a row of key caps `cap` px tall (see
+/// `key_cap_labels`). Single glyphs get square caps; longer labels get
+/// wider caps.
 pub(in crate::app) fn key_caps_sized<'a>(
     keys: &str,
     pal: Palette,

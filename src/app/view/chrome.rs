@@ -271,12 +271,10 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
     } else {
         match url {
             Some(u) => match cache.get(u) {
-                Some(
-                    ImageState::Loaded(h)
-                    | ImageState::LoadedSvg {
-                        raster: Some(h), ..
-                    },
-                ) => mk_viewer(h.clone()),
+                Some(ImageState::Loaded(h)) => mk_viewer(h.clone()),
+                Some(ImageState::LoadedSvg {
+                    raster: Some(h), ..
+                }) => mk_viewer(h.clone()),
                 Some(ImageState::LoadedSvg { raster: None, .. }) | Some(ImageState::Loading) => {
                     ready = false;
                     text("rendering…").color(pal.muted).into()
@@ -494,14 +492,14 @@ fn welcome_recent<'a>(
         let mut label = column![text(name)
             .size(13)
             .color(pal.fg)
-            .wrapping(iced::widget::text::Wrapping::None)]
+            .wrapping(text::Wrapping::None)]
         .spacing(1);
         if let Some(parent) = parent {
             label = label.push(
                 text(parent)
                     .size(11)
                     .color(pal.subtle)
-                    .wrapping(iced::widget::text::Wrapping::None),
+                    .wrapping(text::Wrapping::None),
             );
         }
         button(

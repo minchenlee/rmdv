@@ -433,7 +433,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
         text(entry.label().to_string())
             .size(11.5)
             .color(tp.fg)
-            .wrapping(iced::widget::text::Wrapping::None),
+            .wrapping(text::Wrapping::None),
     )
     .width(Length::Fill)
     .clip(true)]

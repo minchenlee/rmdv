@@ -22,16 +22,7 @@ pub(in crate::app) const MENU_ITEM_PADDING: Padding = Padding {
 /// Shared opaque container style for floating menus (context menu,
 /// block menu, `/` menu, selection toolbar, Turn into, and ⌘K link editor).
 pub(in crate::app) fn floating_menu_panel_style(pal: Palette) -> container::Style {
-    container::Style {
-        background: Some(pal.floating_menu_bg().into()),
-        border: Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: theme::radius::MD.into(),
-        },
-        shadow: theme::shadow::MENU,
-        ..Default::default()
-    }
+    framed(pal.floating_menu_bg(), theme::radius::MD, pal).shadow(theme::shadow::MENU)
 }
 
 /// Label and right-side hint colors for one floating menu item.
@@ -54,10 +45,7 @@ fn floating_menu_style_for_active(enabled: bool, active: bool, pal: Palette) -> 
     button::Style {
         background: active.then(|| Background::Color(pal.accent)),
         text_color: fg,
-        border: Border {
-            radius: theme::radius::XS.into(),
-            ..Default::default()
-        },
+        border: iced::border::rounded(theme::radius::XS),
         ..Default::default()
     }
 }
@@ -150,33 +138,28 @@ fn context_menu_panel<'a>(
     // one frame for the whole menu.
     let mut top = context_menu::MENU_PAD;
     for (index, entry) in entries.iter().enumerate() {
+        let item = |label: &'a str, shortcut, has_submenu, enabled| {
+            menu_item(
+                index,
+                Vector::new(context_menu::MENU_PAD, top),
+                label,
+                shortcut,
+                has_submenu,
+                is_submenu,
+                enabled,
+                highlighted == Some(index),
+                pal,
+            )
+        };
         list = list.push(match entry {
             MenuEntry::Item {
                 label,
                 shortcut,
                 message,
-            } => menu_item(
-                index,
-                Vector::new(context_menu::MENU_PAD, top),
-                label,
-                *shortcut,
-                false,
-                is_submenu,
-                message.is_some(),
-                highlighted == Some(index),
-                pal,
-            ),
-            MenuEntry::Submenu { label, items } => menu_item(
-                index,
-                Vector::new(context_menu::MENU_PAD, top),
-                label,
-                None,
-                true,
-                is_submenu,
-                items.iter().any(MenuEntry::enabled),
-                highlighted == Some(index),
-                pal,
-            ),
+            } => item(label, *shortcut, false, message.is_some()),
+            MenuEntry::Submenu { label, items } => {
+                item(label, None, true, items.iter().any(MenuEntry::enabled))
+            }
             MenuEntry::Separator => menu_separator(pal),
         });
         top += entry.height();
@@ -260,10 +243,7 @@ fn menu_item<'a>(
 fn menu_separator<'a>(pal: Palette) -> Element<'a, Message> {
     let line = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.border().into()),
-            ..Default::default()
-        });
+        .style(move |_| container::background(pal.border()));
     container(line)
         .padding(Padding::from([4, 10]))
         .height(Length::Fixed(context_menu::MENU_SEPARATOR_H))

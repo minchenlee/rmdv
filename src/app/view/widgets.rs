@@ -219,7 +219,7 @@ fn tip<'a>(
             text(shortcut)
                 .size(11)
                 .color(pal.muted)
-                .shaping(iced::widget::text::Shaping::Advanced),
+                .shaping(text::Shaping::Advanced),
         );
     }
     let pill = container(label)
