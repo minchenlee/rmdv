@@ -689,17 +689,17 @@ pub enum Message {
     RichSelectionOp(RichSelectionOp),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
-    /// IPC request from the listener subscription. The sender is wrapped in
-    /// `Arc<Mutex<Option<…>>>` so the variant is `Clone` (Iced 0.14 requires
-    /// `Message: Clone`). The handler takes the sender out of the mutex once
-    /// to reply.
-    Ipc(
-        crate::ipc::Request,
-        std::sync::Arc<
-            std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
-        >,
-    ),
+    /// IPC request from the listener subscription, with where to reply.
+    Ipc(crate::ipc::Request, IpcReply),
 }
+
+/// Where an IPC request's reply goes. The sender is wrapped in
+/// `Arc<Mutex<Option<…>>>` so that [`Message::Ipc`] is `Clone` (Iced 0.14
+/// requires `Message: Clone`). The handler takes the sender out of the mutex
+/// once to reply.
+pub type IpcReply = std::sync::Arc<
+    std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+>;
 
 /// Operations triggered from the WYSIWYG gutter block menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

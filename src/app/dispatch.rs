@@ -360,25 +360,6 @@ impl App {
         Task::batch([checkpoint, self.exit_full_mindmap(return_to_files)])
     }
 
-    /// Index `path` for Full Mindmap, leaving the mode afterwards when an
-    /// IPC file open waits for that.
-    fn load_full_mindmap_workspace(
-        &mut self,
-        path: PathBuf,
-        select_root: bool,
-        preserve_navigation: bool,
-    ) -> Task<Message> {
-        let exit_after_refresh = self.pending_ipc_file_open.is_some();
-        self.begin_full_mindmap_workspace_load(
-            path,
-            select_root,
-            None,
-            preserve_navigation,
-            false,
-            exit_after_refresh,
-        )
-    }
-
     /// After the palette or typography changed: refresh what depends on the
     /// theme and show `toast`.
     fn theme_changed(&mut self, toast: String) -> Task<Message> {
@@ -601,15 +582,8 @@ impl App {
                     self.vault_results = r.hits;
                     // Hits arrive grouped by file, so distinct files = number
                     // of adjacent path runs (same walk the view used to do).
-                    let mut last: Option<&std::path::Path> = None;
-                    let mut n = 0;
-                    for h in &self.vault_results {
-                        if last != Some(h.path.as_path()) {
-                            n += 1;
-                            last = Some(h.path.as_path());
-                        }
-                    }
-                    self.vault_file_count = n;
+                    let runs = self.vault_results.chunk_by(|a, b| a.path == b.path);
+                    self.vault_file_count = runs.count();
                     self.vault_truncated = r.truncated;
                     self.vault_cursor = 0;
                     self.list_pointer.settle();
@@ -628,7 +602,10 @@ impl App {
                 let next = (self.vault_cursor as isize + d).clamp(0, visible.len() as isize - 1);
                 self.vault_cursor = next as usize;
                 self.list_pointer.settle();
-                self.scroll_vault_to_cursor()
+                // Blocks vary in height (variable context lines, file
+                // headers, wrapped lines), so estimation can't track them:
+                // the scroll measures the block's real laid-out bounds.
+                scroll_vault_to_match(self.vault_cursor)
             }
             Message::VaultHover(index) => {
                 if self.list_pointer.take_motion() {

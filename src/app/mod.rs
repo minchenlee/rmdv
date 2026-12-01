@@ -78,12 +78,19 @@ const MINDMAP_PANEL_SETTLE_MS: u64 = 75;
 /// button. Its footer-aware bottom offset is also the clearance needed for
 /// the status footer beneath it.
 fn zen_editor_bottom_inset(footer_visible: bool) -> f32 {
-    let shortcut_bottom_pad = if footer_visible {
+    keyboard_button_bottom_pad(footer_visible)
+        + KEYBOARD_BUTTON_HEIGHT
+        + ZEN_EDITOR_OVERLAY_CLEARANCE
+}
+
+/// Space under the floating keyboard shortcut button: it sits just above
+/// the status footer's pill when that shows, and in the corner otherwise.
+fn keyboard_button_bottom_pad(footer_visible: bool) -> f32 {
+    if footer_visible {
         KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD
     } else {
         KEYBOARD_BUTTON_BOTTOM_PAD
-    };
-    shortcut_bottom_pad + KEYBOARD_BUTTON_HEIGHT + ZEN_EDITOR_OVERLAY_CLEARANCE
+    }
 }
 
 /// Space above the raw editor's first line: it clears the hover toolbar's
@@ -184,6 +191,7 @@ use ipc_handler::*;
 use keys::*;
 use loading::*;
 pub use loading::{is_svg_bytes, rasterize_svg};
+use message::IpcReply;
 pub use message::Message;
 use paths::*;
 pub use paths::{is_external_link, is_remote_url, line_for_fragment, resolve_image_path, slugify};
@@ -201,6 +209,19 @@ pub use types::{
 use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
 use zoom_raster::*;
+
+/// A laid-out document mind map: its nodes, the canvas size, and, for a data
+/// document, the path of each node's value.
+type MindmapLayout = (
+    Arc<Vec<crate::mindmap::MNode>>,
+    iced::Size,
+    Arc<HashMap<BlockId, Vec<crate::data_mindmap::PathSeg>>>,
+);
+
+/// A stack layer that stays empty while there is nothing to show in it.
+fn layer<'a>(content: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    content.unwrap_or_else(|| Space::new().into())
+}
 
 fn quick_slots_rail_left_offset(sidebar_open: bool, sidebar_width: f32, full_mindmap: bool) -> f32 {
     if sidebar_open && !full_mindmap {
@@ -491,15 +512,7 @@ pub struct App {
     /// Every mutation of those inputs must invalidate it or atomically replace
     /// it with a layout built from the new state.
     /// RefCell so `view(&self)` can populate it on first read.
-    mindmap_layout: std::cell::RefCell<
-        Option<(
-            std::sync::Arc<Vec<crate::mindmap::MNode>>,
-            iced::Size,
-            std::sync::Arc<
-                std::collections::HashMap<crate::ast::BlockId, Vec<crate::data_mindmap::PathSeg>>,
-            >,
-        )>,
-    >,
+    mindmap_layout: std::cell::RefCell<Option<MindmapLayout>>,
     /// Changes whenever the Document Mindmap graph is invalidated. The canvas
     /// uses this to re-center the focused node after collapse/expand relayouts.
     mindmap_layout_generation: std::cell::Cell<u64>,
@@ -556,14 +569,7 @@ pub struct App {
     /// the file is written; the palette command stashes `None` (toast only).
     /// `Message::ScreenshotCaptured` writes the file and replies if a sender
     /// is present.
-    pub pending_screenshot: Option<(
-        std::path::PathBuf,
-        Option<
-            std::sync::Arc<
-                std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
-            >,
-        >,
-    )>,
+    pub pending_screenshot: Option<(PathBuf, Option<IpcReply>)>,
     /// Windowed-rendering state for the body (display list, prefix sums,
     /// rendered range + hysteresis band). Rebuilt only in `update` — on doc
     /// load/reparse, fold changes, font changes, measured-height feedback,
@@ -662,6 +668,19 @@ impl Default for App {
         let glass_capable = crate::macos_vibrancy::launch_transparent(prefs.glass);
         let font_scale = crate::prefs::clamp_font_scale(prefs.font_scale);
         let (show_hidden, mindmap_autocenter) = (prefs.show_hidden, prefs.mindmap_autocenter);
+        #[cfg(not(test))]
+        let (recent, recent_store, quick_slots_persistence_path) = (
+            crate::recent::load().existing(),
+            crate::recent::store_path(),
+            None,
+        );
+        // Tests keep the recent list and the prefs in private files.
+        #[cfg(test)]
+        let (recent, recent_store, quick_slots_persistence_path) = (
+            crate::recent::Recent::default(),
+            Some(test_quick_slots_persistence_path().with_extension("recent.json")),
+            Some(test_quick_slots_persistence_path()),
+        );
         let mut app = Self {
             file: None,
             source: String::new(),
@@ -835,26 +854,8 @@ impl Default for App {
             close_after_save: None,
             window_closing: false,
             drop_hover: false,
-            recent: {
-                #[cfg(not(test))]
-                {
-                    crate::recent::load().existing()
-                }
-                #[cfg(test)]
-                {
-                    crate::recent::Recent::default()
-                }
-            },
-            recent_store: {
-                #[cfg(not(test))]
-                {
-                    crate::recent::store_path()
-                }
-                #[cfg(test)]
-                {
-                    Some(test_quick_slots_persistence_path().with_extension("recent.json"))
-                }
-            },
+            recent,
+            recent_store,
             quick_slots_modifier_held: false,
             quick_slots_rail_revealed: false,
             quick_slots_pinned: false,
@@ -870,16 +871,7 @@ impl Default for App {
             #[cfg(test)]
             external_opens: Vec::new(),
             quick_slot_preview_restore: None,
-            quick_slots_persistence_path: {
-                #[cfg(test)]
-                {
-                    Some(test_quick_slots_persistence_path())
-                }
-                #[cfg(not(test))]
-                {
-                    None
-                }
-            },
+            quick_slots_persistence_path,
             watcher_generation: 0,
             pending_watcher_reload: None,
             pending_update: None,
@@ -1392,11 +1384,9 @@ impl App {
         }
         let switching_file = self.file.as_deref() != Some(path.as_path());
         // Read the stop being left before any state below changes.
-        let history_restore = if switching_file {
-            self.history_on_file_switch(&path)
-        } else {
-            None
-        };
+        let history_restore = switching_file
+            .then(|| self.history_on_file_switch(&path))
+            .flatten();
         let refresh_full_mindmap_preview = self.full_mindmap.as_ref().is_some_and(|full| {
             matches!(
                 full.selected.as_ref(),
@@ -1800,15 +1790,7 @@ impl App {
 
         if let Some(path) = self.workspace.clone() {
             if self.full_mindmap.is_some() {
-                let exit_after_refresh = self.pending_ipc_file_open.is_some();
-                tasks.push(self.begin_full_mindmap_workspace_load(
-                    path,
-                    false,
-                    None,
-                    true,
-                    false,
-                    exit_after_refresh,
-                ));
+                tasks.push(self.load_full_mindmap_workspace(path, false, true));
                 self.pending_refresh_full_mindmap_workspace = self
                     .full_mindmap
                     .as_ref()
@@ -1858,19 +1840,30 @@ impl App {
         // A workspace selected through Full Mindmap Mode should not
         // silently alter the hidden sidebar's open/closed preference.
         if self.full_mindmap.is_some() {
-            let exit_after_refresh = self.pending_ipc_file_open.is_some();
-            self.begin_full_mindmap_workspace_load(
-                path,
-                false,
-                None,
-                false,
-                false,
-                exit_after_refresh,
-            )
+            self.load_full_mindmap_workspace(path, false, false)
         } else {
             self.load_workspace(path, true, open_sidebar);
             Task::none()
         }
+    }
+
+    /// Index `path` for Full Mindmap, leaving the mode afterwards when an
+    /// IPC file open waits for that.
+    fn load_full_mindmap_workspace(
+        &mut self,
+        path: PathBuf,
+        select_root: bool,
+        preserve_navigation: bool,
+    ) -> Task<Message> {
+        let exit_after_refresh = self.pending_ipc_file_open.is_some();
+        self.begin_full_mindmap_workspace_load(
+            path,
+            select_root,
+            None,
+            preserve_navigation,
+            false,
+            exit_after_refresh,
+        )
     }
 
     fn set_workspace(&mut self, path: PathBuf, open_sidebar: bool) {
@@ -2077,23 +2070,10 @@ impl App {
             .collect()
     }
 
-    /// Scroll the results page so the cursor's match block is visible. Blocks
-    /// vary in height (variable context lines, file headers, wrapped lines), so
-    /// estimation can't track them — instead measure the block's real laid-out
-    /// bounds by id and scroll just enough to bring it on screen.
-    fn scroll_vault_to_cursor(&self) -> Task<Message> {
-        let visible = self.vault_visible_matches();
-        if visible.is_empty() {
-            return Task::none();
-        }
-        scroll_vault_to_match(self.vault_cursor)
-    }
-
     /// Edge-scroll the sidebar tree to the cursor. Takes the flattened row
     /// count from the caller (`TreeMove` already flattens for clamping) so the
     /// tree isn't flattened twice per keystroke.
     fn scroll_tree_to_cursor_with_len(&self, total: usize) -> Task<Message> {
-        const ROW_H: f32 = SIDEBAR_ROW_H;
         if total == 0 {
             return Task::none();
         }
@@ -2102,7 +2082,7 @@ impl App {
             self.tree_viewport.as_ref(),
             self.tree_cursor,
             total,
-            ROW_H,
+            SIDEBAR_ROW_H,
         )
     }
 
@@ -2205,7 +2185,6 @@ impl App {
     }
 
     fn scroll_outline_to_cursor(&self) -> Task<Message> {
-        const ROW_H: f32 = SIDEBAR_ROW_H;
         let total = self.outline_sections.len();
         if total == 0 {
             return Task::none();
@@ -2215,7 +2194,7 @@ impl App {
             self.outline_viewport.as_ref(),
             self.outline_cursor,
             total,
-            ROW_H,
+            SIDEBAR_ROW_H,
         )
     }
 
@@ -2268,13 +2247,8 @@ impl App {
         app.reload_custom_themes();
         app.restore_saved_theme();
         let task = match initial {
-            Some(p) => {
-                if p.is_dir() {
-                    Task::done(Message::OpenWorkspace(p))
-                } else {
-                    app.begin_generic_file_load(p)
-                }
-            }
+            Some(p) if p.is_dir() => Task::done(Message::OpenWorkspace(p)),
+            Some(p) => app.begin_generic_file_load(p),
             None => Task::none(),
         };
         // Background update check on launch. A failed/absent manifest is a
@@ -2295,47 +2269,20 @@ impl App {
     /// Returns the next theme in cycle order: all built-in presets followed
     /// by every loaded custom theme, then wraps. Tuple = (id, display label,
     /// palette, optional typography override).
-    fn next_theme(
-        &self,
-    ) -> (
-        theme::ThemeId,
-        String,
-        theme::Palette,
-        Option<theme::Typography>,
-    ) {
-        let mut cycle: Vec<(
-            theme::ThemeId,
-            String,
-            theme::Palette,
-            Option<theme::Typography>,
-        )> = theme::ThemePreset::ALL
+    fn next_theme(&self) -> (theme::ThemeId, String, Palette, Option<Typography>) {
+        let presets = ThemePreset::ALL.iter().map(|p| {
+            let id = theme::ThemeId::Preset(*p);
+            (id, p.label().to_string(), theme::palette_for(*p), None)
+        });
+        let custom = self.custom_themes.iter().map(|t| {
+            let id = theme::ThemeId::Custom(t.slug.clone());
+            (id, t.name.clone(), t.palette, Some(t.typography))
+        });
+        let mut cycle: Vec<_> = presets.chain(custom).collect();
+        let next = cycle
             .iter()
-            .map(|p| {
-                (
-                    theme::ThemeId::Preset(*p),
-                    p.label().to_string(),
-                    theme::palette_for(*p),
-                    None,
-                )
-            })
-            .collect();
-        for t in &self.custom_themes {
-            cycle.push((
-                theme::ThemeId::Custom(t.slug.clone()),
-                t.name.clone(),
-                t.palette,
-                Some(t.typography),
-            ));
-        }
-        let idx = cycle
-            .iter()
-            .position(|(id, _, _, _)| id == &self.theme_id)
-            .unwrap_or(usize::MAX);
-        let next = if idx == usize::MAX {
-            0
-        } else {
-            (idx + 1) % cycle.len()
-        };
+            .position(|(id, ..)| id == &self.theme_id)
+            .map_or(0, |idx| (idx + 1) % cycle.len());
         cycle.swap_remove(next)
     }
 
@@ -2612,25 +2559,20 @@ impl App {
         if folded.is_empty() || block_idx >= ast.len() {
             return;
         }
-        // Stack of (heading_level, heading_id, is_folded) enclosing block_idx.
-        let mut ancestors: Vec<(u8, crate::ast::BlockId, bool)> = Vec::new();
-        for (i, (id, b)) in ast.iter().enumerate() {
-            if i == block_idx {
-                break;
-            }
+        // Stack of (heading_level, heading_id) enclosing block_idx.
+        let mut ancestors: Vec<(u8, crate::ast::BlockId)> = Vec::new();
+        for (id, b) in &ast[..block_idx] {
             if let Block::Heading { level, .. } = b {
                 let lvl = *level as u8;
-                while ancestors.last().is_some_and(|(l, _, _)| *l >= lvl) {
+                while ancestors.last().is_some_and(|(l, _)| *l >= lvl) {
                     ancestors.pop();
                 }
-                ancestors.push((lvl, *id, folded.contains(id)));
+                ancestors.push((lvl, *id));
             }
         }
         // Any folded heading on the ancestor path hides block_idx; reveal them.
-        for (_, id, is_folded) in ancestors {
-            if is_folded {
-                folded.remove(&id);
-            }
+        for (_, id) in ancestors {
+            folded.remove(&id);
         }
     }
 
@@ -2720,17 +2662,9 @@ impl App {
     /// Cached `mindmap::build_layout` result, rebuilt on first read after an
     /// invalidation. Pure function of (ast, file, mindmap_collapsed); see the
     /// field doc on `mindmap_layout` for the invalidation contract.
-    fn mindmap_layout(
-        &self,
-    ) -> (
-        std::sync::Arc<Vec<crate::mindmap::MNode>>,
-        iced::Size,
-        std::sync::Arc<
-            std::collections::HashMap<crate::ast::BlockId, Vec<crate::data_mindmap::PathSeg>>,
-        >,
-    ) {
+    fn mindmap_layout(&self) -> MindmapLayout {
         let mut cache = self.mindmap_layout.borrow_mut();
-        if cache.is_none() {
+        let layout = cache.get_or_insert_with(|| {
             let (nodes, size, paths) = if self.is_data_doc {
                 let lang = data_lang_for(self.file.as_deref()).unwrap_or("json");
                 crate::data_mindmap::build_layout(
@@ -2745,41 +2679,35 @@ impl App {
                     self.file.as_deref(),
                     &self.mindmap_collapsed,
                 );
-                (nodes, size, std::collections::HashMap::new())
+                (nodes, size, HashMap::new())
             };
-            *cache = Some((std::sync::Arc::new(nodes), size, std::sync::Arc::new(paths)));
-        }
-        let (nodes, size, paths) = cache.as_ref().unwrap();
-        (
-            std::sync::Arc::clone(nodes),
-            *size,
-            std::sync::Arc::clone(paths),
-        )
+            (Arc::new(nodes), size, Arc::new(paths))
+        });
+        layout.clone()
     }
 
     fn invalidate_mindmap_layout(&self) {
-        *self.mindmap_layout.borrow_mut() = None;
-        *self.mindmap_data_panel.borrow_mut() = None;
-        self.mindmap_layout_generation
-            .set(self.mindmap_layout_generation.get().wrapping_add(1));
+        self.set_mindmap_layout(None);
     }
 
     fn replace_mindmap_layout(
         &self,
         nodes: Vec<crate::mindmap::MNode>,
         size: iced::Size,
-        paths: std::collections::HashMap<crate::ast::BlockId, Vec<crate::data_mindmap::PathSeg>>,
-    ) -> std::sync::Arc<Vec<crate::mindmap::MNode>> {
-        let nodes = std::sync::Arc::new(nodes);
-        *self.mindmap_layout.borrow_mut() = Some((
-            std::sync::Arc::clone(&nodes),
-            size,
-            std::sync::Arc::new(paths),
-        ));
+        paths: HashMap<BlockId, Vec<crate::data_mindmap::PathSeg>>,
+    ) -> Arc<Vec<crate::mindmap::MNode>> {
+        let nodes = Arc::new(nodes);
+        self.set_mindmap_layout(Some((Arc::clone(&nodes), size, Arc::new(paths))));
+        nodes
+    }
+
+    /// Put `layout` in the cache. The data panel's text and the canvas's
+    /// centering belong to the graph that was there before.
+    fn set_mindmap_layout(&self, layout: Option<MindmapLayout>) {
+        *self.mindmap_layout.borrow_mut() = layout;
         *self.mindmap_data_panel.borrow_mut() = None;
         self.mindmap_layout_generation
             .set(self.mindmap_layout_generation.get().wrapping_add(1));
-        nodes
     }
 
     /// Select root's first child if nothing is selected, opening the preview
@@ -2927,49 +2855,19 @@ impl App {
         let palette = self.palette;
         // Editor font carries through to mermaid/dot output for visual parity.
         let font_family = "JetBrains Mono".to_string();
-        // Dedupe by hash so duplicate diagram blocks share a single task.
-        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-        let mut tasks: Vec<Task<Message>> = Vec::new();
-        let mut pending_inserts: Vec<(u64, crate::ast::DiagramKind, String)> = Vec::new();
-        // Diagram/math blocks can be nested inside list items, blockquotes and
-        // table cells, so walk the tree rather than just the top level.
-        fn collect_diagrams<'a>(
-            b: &'a Block,
-            out: &mut Vec<(u64, crate::ast::DiagramKind, String)>,
-        ) {
-            match b {
-                Block::Diagram { hash, kind, source } => {
-                    out.push((*hash, kind.clone(), source.clone()))
-                }
-                Block::Blockquote(blocks) => {
-                    for inner in blocks {
-                        collect_diagrams(inner, out);
-                    }
-                }
-                Block::List { items, .. } => {
-                    for item in items {
-                        for inner in &item.blocks {
-                            collect_diagrams(inner, out);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
         let mut found: Vec<(u64, crate::ast::DiagramKind, String)> = Vec::new();
         for (_id, b) in &self.ast {
-            collect_diagrams(b, &mut found);
+            each_diagram(b, &mut |hash, kind, source| {
+                found.push((hash, kind.clone(), source.to_string()))
+            });
         }
+        // Dedupe by hash so duplicate diagram blocks share a single task.
+        let mut seen: HashSet<u64> = HashSet::new();
+        found.retain(|(hash, ..)| {
+            seen.insert(*hash) && self.diagram_cache.peek(&(*hash, theme_id)).is_none()
+        });
+        let mut tasks: Vec<Task<Message>> = Vec::new();
         for (hash, kind, source) in found {
-            if !seen.insert(hash) {
-                continue;
-            }
-            if self.diagram_cache.peek(&(hash, theme_id)).is_some() {
-                continue;
-            }
-            pending_inserts.push((hash, kind, source));
-        }
-        for (hash, kind, source) in pending_inserts {
             self.diagram_cache
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();
@@ -3095,6 +2993,13 @@ impl App {
             .into()
     }
 
+    /// What a mind map panel says while it has nothing to show.
+    fn mindmap_panel_note<'a>(note: &'a str, pal: &Palette) -> Element<'a, Message> {
+        container(text(note).color(pal.muted).size(13))
+            .padding(24)
+            .into()
+    }
+
     fn mindmap_data_panel_view(
         &self,
         pal: &Palette,
@@ -3108,8 +3013,7 @@ impl App {
                 .mindmap_data_panel
                 .borrow()
                 .as_ref()
-                .map(|(id, _)| *id != target)
-                .unwrap_or(true);
+                .is_none_or(|(id, _)| *id != target);
             if needs {
                 let (_, _, paths) = self.mindmap_layout();
                 let lang = data_lang_for(self.file.as_deref()).unwrap_or("json");
@@ -3129,13 +3033,7 @@ impl App {
             .map(|(_, p)| p.clone());
         let content: Element<'_, Message> = match pretty_owned {
             Some(pretty) => crate::render::data_view_owned(pretty, pal, &self.typography),
-            None => container(
-                text("Select a node to see its value")
-                    .color(pal.muted)
-                    .size(13),
-            )
-            .padding(24)
-            .into(),
+            None => Self::mindmap_panel_note("Select a node to see its value", pal),
         };
 
         let scrolled = scrollable(Self::mindmap_panel_text_area(content))
@@ -3153,6 +3051,36 @@ impl App {
             .into()
     }
 
+    /// Render `blocks` of the open document with its caches and fold state,
+    /// windowed by `window` when one is given.
+    fn render_blocks<'a>(
+        &'a self,
+        blocks: &'a [(BlockId, Block)],
+        window: Option<&'a crate::virt::VirtWindow>,
+        pal: &Palette,
+        hl: &Highlight,
+        recently_scrolled: bool,
+    ) -> Element<'a, Message> {
+        crate::render::render(
+            blocks,
+            pal,
+            &self.typography,
+            hl,
+            window,
+            &self.image_cache,
+            self.file.as_deref(),
+            &self.folded,
+            self.hovered_heading,
+            &self.diagram_cache,
+            self.diagram_theme_id,
+            true,
+            (0, 0),
+            recently_scrolled,
+            crate::render::ReadingWidth::Fill,
+            self.copy_flash.map(|(_, key)| key),
+        )
+    }
+
     /// Right-side panel shown in Mindmap mode. Renders a bounded markdown slice
     /// for the selected heading so panel open/redraw cannot rebuild huge trees.
     fn mindmap_panel_view(
@@ -3167,34 +3095,13 @@ impl App {
         }
         let pal_c = *pal;
         let content: Element<'_, Message> = match self.mindmap_panel_shown {
-            None => container(
-                text("Click a heading to see its content")
-                    .color(pal.muted)
-                    .size(13),
-            )
-            .padding(24)
-            .into(),
+            None => Self::mindmap_panel_note("Click a heading to see its content", pal),
             Some(target) => match self.mindmap_panel_range(target) {
                 Some((s, end, truncated)) => {
-                    let mut col = Column::new().spacing(12).push(crate::render::render(
-                        &self.ast[s..end],
-                        pal,
-                        &self.typography,
-                        hl,
-                        // Bounded slice in its own scrollable — never windowed.
-                        None,
-                        &self.image_cache,
-                        self.file.as_deref(),
-                        &self.folded,
-                        self.hovered_heading,
-                        &self.diagram_cache,
-                        self.diagram_theme_id,
-                        true,
-                        (0, 0),
-                        recently_scrolled,
-                        crate::render::ReadingWidth::Fill,
-                        self.copy_flash.map(|(_, key)| key),
-                    ));
+                    // Bounded slice in its own scrollable — never windowed.
+                    let slice =
+                        self.render_blocks(&self.ast[s..end], None, pal, hl, recently_scrolled);
+                    let mut col = Column::new().spacing(12).push(slice);
                     if truncated {
                         col = col.push(
                             container(
@@ -3207,9 +3114,7 @@ impl App {
                     }
                     col.into()
                 }
-                None => container(text("Heading not found").color(pal.muted).size(13))
-                    .padding(24)
-                    .into(),
+                None => Self::mindmap_panel_note("Heading not found", pal),
             },
         };
         // Center content vertically when it fits; scroll from the top when it
@@ -3242,15 +3147,13 @@ impl App {
     }
 
     fn command_items(&self) -> Vec<(&'static str, Message)> {
-        let panel_toggle = if self.full_mindmap.is_some() {
-            Message::FullMindmapTogglePanel
+        let (panel_toggle, panel_width) = if self.full_mindmap.is_some() {
+            (
+                Message::FullMindmapTogglePanel,
+                Message::FullMindmapCyclePanelWidth,
+            )
         } else {
-            Message::ToggleMindmapPanel
-        };
-        let panel_width = if self.full_mindmap.is_some() {
-            Message::FullMindmapCyclePanelWidth
-        } else {
-            Message::MindmapCyclePanelWidth
+            (Message::ToggleMindmapPanel, Message::MindmapCyclePanelWidth)
         };
         let toolbar = match self.prefs.toolbar {
             crate::prefs::ToolbarMode::Always => "Toolbar: Show on Hover Only",
@@ -3400,7 +3303,7 @@ impl App {
     }
 
     fn filtered_themes(&self) -> Vec<ThemeEntry> {
-        let mut out: Vec<ThemeEntry> = ThemePreset::ALL
+        ThemePreset::ALL
             .into_iter()
             .map(ThemeEntry::Preset)
             .chain(
@@ -3409,15 +3312,10 @@ impl App {
                     .map(|t| ThemeEntry::Custom(t.slug.clone(), t.name.clone(), t.palette)),
             )
             .filter(|t| {
-                if self.overlay_query.is_empty() {
-                    true
-                } else {
-                    picker::fuzzy_score(&self.overlay_query, t.label()).is_some()
-                }
+                self.overlay_query.is_empty()
+                    || picker::fuzzy_score(&self.overlay_query, t.label()).is_some()
             })
-            .collect();
-        let _ = &mut out;
-        out
+            .collect()
     }
 
     fn reveal_current_file(&mut self) {
@@ -3597,14 +3495,8 @@ impl App {
             && self.view_mode == ViewMode::Mindmap
             && self.mindmap_panel_drag.is_some()
         {
-            iced::event::listen_with(|ev, _status, _id| match ev {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::MindmapPanelDragMove(position.x))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::MindmapPanelDragEnd),
-                _ => None,
+            iced::event::listen_with(|ev, _status, _id| panel_drag_event(&ev)).map(|drag| {
+                drag.map_or(Message::MindmapPanelDragEnd, Message::MindmapPanelDragMove)
             })
         } else {
             iced::Subscription::none()
@@ -3614,14 +3506,11 @@ impl App {
             .as_ref()
             .is_some_and(|full| full.panel_drag.is_some())
         {
-            iced::event::listen_with(|ev, _status, _id| match ev {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::FullMindmapPanelDragMove(position.x))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::FullMindmapPanelDragEnd),
-                _ => None,
+            iced::event::listen_with(|ev, _status, _id| panel_drag_event(&ev)).map(|drag| {
+                drag.map_or(
+                    Message::FullMindmapPanelDragEnd,
+                    Message::FullMindmapPanelDragMove,
+                )
             })
         } else {
             iced::Subscription::none()
@@ -3886,8 +3775,7 @@ impl App {
                             placeholder: pal.subtle,
                             value: pal.fg,
                             selection: pal.selection,
-                        })
-                        .height(Length::Fill);
+                        });
                     // A trackpad scrolls the editor by the finger distance.
                     let editor = WheelGate::new(
                         editor,
@@ -3932,48 +3820,13 @@ impl App {
             } else if let Some(el) = self.rich_body(&hl, recently_scrolled) {
                 // The WYSIWYG surface scrolls itself (MDV-051).
                 el
-            } else if self.is_data_doc {
-                if let Some((_, Block::CodeBlock { code, spans, .. })) = self.ast.first() {
-                    crate::render::data_view(code, spans, &pal, &self.typography)
-                } else {
-                    crate::render::render(
-                        &self.ast,
-                        &pal,
-                        &self.typography,
-                        &hl,
-                        Some(&self.virt_window),
-                        &self.image_cache,
-                        self.file.as_deref(),
-                        &self.folded,
-                        self.hovered_heading,
-                        &self.diagram_cache,
-                        self.diagram_theme_id,
-                        true,
-                        (0, 0),
-                        recently_scrolled,
-                        crate::render::ReadingWidth::Fill,
-                        self.copy_flash.map(|(_, key)| key),
-                    )
-                }
+            } else if let (true, Some((_, Block::CodeBlock { code, spans, .. }))) =
+                (self.is_data_doc, self.ast.first())
+            {
+                crate::render::data_view(code, spans, &pal, &self.typography)
             } else {
-                crate::render::render(
-                    &self.ast,
-                    &pal,
-                    &self.typography,
-                    &hl,
-                    Some(&self.virt_window),
-                    &self.image_cache,
-                    self.file.as_deref(),
-                    &self.folded,
-                    self.hovered_heading,
-                    &self.diagram_cache,
-                    self.diagram_theme_id,
-                    true,
-                    (0, 0),
-                    recently_scrolled,
-                    crate::render::ReadingWidth::Fill,
-                    self.copy_flash.map(|(_, key)| key),
-                )
+                let window = Some(&self.virt_window);
+                self.render_blocks(&self.ast, window, &pal, &hl, recently_scrolled)
             };
             if self.view_mode == ViewMode::Raw
                 || self.view_mode == ViewMode::Mindmap
@@ -4135,59 +3988,58 @@ impl App {
         } else {
             reader_with_search
         };
-        let main_area: Element<'_, Message> =
-            if !full_mindmap && self.sidebar_open && self.workspace.is_some() {
-                // View panel paints its own rounded background. iced 0.14 doesn't
-                // mask child draws to the radius, but background fill does respect
-                // it — so the corner pixels outside the radius are transparent and
-                // show the sidebar-colored area behind. Reader content has enough
-                // padding that no text falls into the corner curve.
-                let reader_panel = container(reader_with_search)
+        let main_area: Element<'_, Message> = if sidebar_visible {
+            // View panel paints its own rounded background. iced 0.14 doesn't
+            // mask child draws to the radius, but background fill does respect
+            // it — so the corner pixels outside the radius are transparent and
+            // show the sidebar-colored area behind. Reader content has enough
+            // padding that no text falls into the corner curve.
+            let reader_panel = container(reader_with_search)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(reader_ground.into()),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: iced::border::top_left(READER_CORNER_RADIUS),
+                    },
+                    ..Default::default()
+                });
+            // Whole-window glass leaves the ground clear, so the corner
+            // paints the sidebar's tint itself and joins the sidebar.
+            let reader_panel: Element<'_, Message> = if self.glass() == Glass::Window {
+                stack![
+                    // The first layer sizes the stack, so it fills the area.
+                    container(corner_fill(
+                        self.chrome_palette().sidebar,
+                        READER_CORNER_RADIUS,
+                    ))
                     .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(reader_ground.into()),
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: iced::border::top_left(READER_CORNER_RADIUS),
-                        },
-                        ..Default::default()
-                    });
-                // Whole-window glass leaves the ground clear, so the corner
-                // paints the sidebar's tint itself and joins the sidebar.
-                let reader_panel: Element<'_, Message> = if self.glass() == Glass::Window {
-                    stack![
-                        // The first layer sizes the stack, so it fills the area.
-                        container(corner_fill(
-                            self.chrome_palette().sidebar,
-                            READER_CORNER_RADIUS,
-                        ))
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                        reader_panel,
-                    ]
-                    .into()
-                } else {
-                    reader_panel.into()
-                };
-                irow![
-                    sidebar_view(self, self.chrome_palette()),
-                    sidebar_resize_handle(self.chrome_palette()),
+                    .height(Length::Fill),
                     reader_panel,
                 ]
                 .into()
             } else {
-                container(reader_with_search)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
+                reader_panel.into()
             };
+            irow![
+                sidebar_view(self, self.chrome_palette()),
+                sidebar_resize_handle(self.chrome_palette()),
+                reader_panel,
+            ]
+            .into()
+        } else {
+            container(reader_with_search)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
 
         // When the sidebar is open, the area "behind" the view panel's rounded
         // top-left corner needs to look like sidebar, so the cutout pixels
         // outside the reader's rounded background pick up sidebar color.
-        let main_bg = if !full_mindmap && self.sidebar_open && self.workspace.is_some() {
+        let main_bg = if sidebar_visible {
             self.chrome_ground()
         } else {
             reader_ground
@@ -4246,27 +4098,17 @@ impl App {
         };
         // Status footer floats over the reader (content scrolls behind it),
         // pinned bottom-right. Shown for any open document except mindmap.
-        let footer_layer: Element<'_, Message> = if footer_visible {
-            status_footer(
-                FooterCounts {
-                    words: self.source_words,
-                    characters: self.source_chars,
-                },
-                self.prefs.footer_stat,
-                pal,
-            )
-        } else {
-            Space::new().into()
-        };
+        let footer_layer = layer(footer_visible.then(|| {
+            let counts = FooterCounts {
+                words: self.source_words,
+                characters: self.source_chars,
+            };
+            status_footer(counts, self.prefs.footer_stat, pal)
+        }));
         // Floating cheatsheet button, bottom-right of the active reader or mindmap.
         // Sits just above the word-count pill when the footer is visible; drops to
         // the corner when it's off. Hidden only while an overlay is open.
         let kb_button_layer: Element<'_, Message> = if self.overlay == Overlay::None {
-            let bottom_pad = if footer_visible {
-                KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD
-            } else {
-                KEYBOARD_BUTTON_BOTTOM_PAD
-            };
             container(iced::widget::tooltip(
                 ghost_lu(ic::KEYBOARD, pal).on_press(Message::ToggleShortcuts),
                 container(text("Keyboard shortcuts  ⌘/").size(12).color(pal.fg))
@@ -4287,7 +4129,7 @@ impl App {
             .padding(Padding {
                 top: 0.0,
                 right: 12.0,
-                bottom: bottom_pad,
+                bottom: keyboard_button_bottom_pad(footer_visible),
                 left: 0.0,
             })
             .align_x(iced::alignment::Horizontal::Right)
@@ -4296,26 +4138,16 @@ impl App {
         } else {
             Space::new().into()
         };
-        let quick_slots_layer: Element<'_, Message> = if quick_slots_rail_visible(
-            self.quick_slots_rail_revealed || self.quick_slots_pinned,
-            self.overlay != Overlay::None,
-            self.vault_open,
-            self.search_open,
-            self.view_mode == ViewMode::Raw && self.editor.is_some(),
-            self.dirty,
-        ) {
-            quick_slots_rail(
-                self,
-                pal,
-                quick_slots_rail_left_offset(
-                    self.sidebar_open && self.workspace.is_some(),
-                    self.sidebar_width,
-                    full_mindmap,
-                ),
-            )
-        } else {
-            Space::new().into()
-        };
+        let rail_shown = (self.quick_slots_rail_revealed || self.quick_slots_pinned)
+            && self.quick_slots_rail_allowed();
+        let quick_slots_layer = layer(rail_shown.then(|| {
+            let left = quick_slots_rail_left_offset(
+                self.sidebar_open && self.workspace.is_some(),
+                self.sidebar_width,
+                full_mindmap,
+            );
+            quick_slots_rail(self, pal, left)
+        }));
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
                 &link.label,
@@ -4332,11 +4164,7 @@ impl App {
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
         let peek_allowed = self.sidebar_peek_allowed();
-        let peek: Element<'_, Message> = if self.sidebar_peek && peek_allowed {
-            sidebar_peek_view(self)
-        } else {
-            Space::new().into()
-        };
+        let peek = layer((self.sidebar_peek && peek_allowed).then(|| sidebar_peek_view(self)));
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
             .top(TOOLBAR_BAND_H)
@@ -4351,41 +4179,22 @@ impl App {
             overlay_layer
         ]
         .into();
-        let slot_replace_layer: Element<'_, Message> = match &self.quick_slot_replace {
-            Some(pending) => quick_slot_replace_overlay(pending, pal),
-            None => Space::new().into(),
-        };
-        let close_confirm_layer: Element<'_, Message> = if self.close_confirm.is_some() {
-            close_confirm_overlay(self.file.as_deref(), pal)
-        } else {
-            Space::new().into()
-        };
-        let toast_layer: Element<'_, Message> = match &self.toast {
-            Some(t) => toast_overlay(t, pal),
-            None => Space::new().into(),
-        };
+        let slot_replace = self.quick_slot_replace.as_ref();
+        let slot_replace_layer = layer(slot_replace.map(|p| quick_slot_replace_overlay(p, pal)));
+        let close_confirm = self.close_confirm.is_some();
+        let close_confirm_layer =
+            layer(close_confirm.then(|| close_confirm_overlay(self.file.as_deref(), pal)));
+        let toast_layer = layer(self.toast.as_ref().map(|t| toast_overlay(t, pal)));
         // Progress has its own neutral layer and never replaces the ordinary
         // toast. The stack order keeps attention/error feedback above this
         // persistent status while preserving each toast's expiry timing.
-        let progress_layer: Element<'_, Message> = match &self.full_mindmap_progress {
-            Some(progress) if self.full_mindmap.is_some() => {
-                full_mindmap_progress_overlay(progress, pal)
-            }
-            _ => Space::new().into(),
-        };
-        let drop_layer: Element<'_, Message> = if self.drop_hover {
-            drop_highlight(pal)
-        } else {
-            Space::new().into()
-        };
-        let update_layer: Element<'_, Message> = match &self.pending_update {
-            Some(u) => update_banner(&u.version, pal),
-            None => Space::new().into(),
-        };
-        let menu_layer: Element<'_, Message> = match &self.context_menu {
-            Some(menu) => context_menu_layer(menu, pal),
-            None => Space::new().into(),
-        };
+        let progress = self.full_mindmap_progress.as_ref().filter(|_| full_mindmap);
+        let progress_layer = layer(progress.map(|p| full_mindmap_progress_overlay(p, pal)));
+        let drop_layer = layer(self.drop_hover.then(|| drop_highlight(pal)));
+        let update = self.pending_update.as_ref();
+        let update_layer = layer(update.map(|u| update_banner(&u.version, pal)));
+        let menu = self.context_menu.as_ref();
+        let menu_layer = layer(menu.map(|menu| context_menu_layer(menu, pal)));
         let root = iced::widget::stack![
             base,
             slot_replace_layer,
@@ -4406,6 +4215,18 @@ impl App {
             .on_right_press(Message::PointerRightPress)
             .swallow_double(self.picker_click != PickerClick::Idle)
             .into()
+    }
+}
+
+/// While a mind map panel's divider is dragged: the pointer moved to this x
+/// (`Some`), or the left button was released (`None`).
+fn panel_drag_event(event: &iced::Event) -> Option<Option<f32>> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Some(position.x)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(None)
+        }
+        _ => None,
     }
 }
 
@@ -4457,25 +4278,30 @@ fn block_text_bytes(block: &Block) -> usize {
     }
 }
 
-fn diagram_hash_present(blocks: &[(crate::ast::BlockId, Block)], hash: u64) -> bool {
-    blocks
-        .iter()
-        .any(|(_, block)| block_contains_diagram_hash(block, hash))
+/// Calls `f` with the hash, kind and source of each diagram in `block`.
+/// Diagram/math blocks can be nested inside list items and blockquotes, so
+/// this walks the tree rather than just the top level.
+fn each_diagram<'a>(
+    block: &'a Block,
+    f: &mut impl FnMut(u64, &'a crate::ast::DiagramKind, &'a str),
+) {
+    match block {
+        Block::Diagram { hash, kind, source } => f(*hash, kind, source),
+        Block::Blockquote(blocks) => blocks.iter().for_each(|inner| each_diagram(inner, f)),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|item| &item.blocks)
+            .for_each(|inner| each_diagram(inner, f)),
+        _ => {}
+    }
 }
 
-fn block_contains_diagram_hash(block: &Block, hash: u64) -> bool {
-    match block {
-        Block::Diagram { hash: h, .. } => *h == hash,
-        Block::Blockquote(blocks) => blocks
-            .iter()
-            .any(|block| block_contains_diagram_hash(block, hash)),
-        Block::List { items, .. } => items.iter().any(|item| {
-            item.blocks
-                .iter()
-                .any(|block| block_contains_diagram_hash(block, hash))
-        }),
-        _ => false,
+fn diagram_hash_present(blocks: &[(crate::ast::BlockId, Block)], hash: u64) -> bool {
+    let mut present = false;
+    for (_, block) in blocks {
+        each_diagram(block, &mut |h, _, _| present |= h == hash);
     }
+    present
 }
 
 /// How long a toast stays on screen: a toast with an action button or an
