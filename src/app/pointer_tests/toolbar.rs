@@ -115,8 +115,7 @@ fn always_toolbar_buttons_send_their_actions() {
     // Save works only while the file is dirty.
     let clean = always(long_doc_app());
     let mut ui = PointerUi::new();
-    let save = ui.expect_glyph(&clean, ic::SAVE);
-    let messages = ui.click(&clean, center(save));
+    let messages = ui.click_glyph(&clean, ic::SAVE);
     assert!(
         !has(&messages, |m| matches!(m, Message::SaveFile)),
         "Save is disabled on a clean file: {messages:?}"
@@ -128,8 +127,7 @@ fn always_toolbar_buttons_send_their_actions() {
 
     let mut app = always(long_doc_app());
     let mut ui = PointerUi::new();
-    let find = ui.expect_glyph(&app, ic::SEARCH);
-    ui.click(&app, center(find)).apply_to(&mut app);
+    ui.click_glyph(&app, ic::SEARCH).apply_to(&mut app);
     assert!(app.search_open, "Find opens the find bar");
 
     let mut app = always(long_doc_app());
@@ -334,9 +332,8 @@ fn revealed_toolbar_takes_presses_on_its_blank_space() {
             continue;
         }
         assert!(bar.contains(at));
-        let cursor = ui.cursor_at(&app, at);
         assert_ne!(
-            cursor,
+            ui.cursor_at(&app, at),
             mouse::Interaction::Text,
             "the reader's text cursor does not show through the toolbar at {at:?}"
         );
@@ -401,8 +398,7 @@ fn hover_toolbar_leaves_edit_mode_and_saves() {
     let mut ui = PointerUi::new();
     let messages = ui.click_glyph(&app, ic::SAVE);
     assert!(has(&messages, |m| matches!(m, Message::SaveFile)));
-    let read = ui.expect_id(&app, "view-read");
-    ui.click(&app, center(read)).apply_to(&mut app);
+    ui.click_id(&app, "view-read").apply_to(&mut app);
     assert_eq!(app.view_mode, ViewMode::Rendered, "Read leaves edit mode");
     assert!(app.dirty, "the edit is kept, unsaved");
 }
@@ -424,8 +420,7 @@ fn document_mind_map_switches_back_and_toggles_its_panel_from_the_toolbar() {
     assert!(toggle.y < TOOLBAR_H);
     ui.click(&app, center(toggle)).apply_to(&mut app);
     assert_eq!(app.mindmap_panel_open, !open);
-    let read = ui.expect_id(&app, "view-read");
-    ui.click(&app, center(read)).apply_to(&mut app);
+    ui.click_id(&app, "view-read").apply_to(&mut app);
     assert_eq!(app.view_mode, ViewMode::Rendered);
 }
 
@@ -437,8 +432,7 @@ fn full_mindmap_segment_enters_and_read_leaves_it() {
     let mut ui = PointerUi::new();
     let bar = ui.expect_id(&app, "toolbar");
     assert!(bar.y < TOOLBAR_BAND_H, "at the top: {bar:?}");
-    let read = ui.expect_id(&app, "view-read");
-    ui.click(&app, center(read)).apply_to(&mut app);
+    ui.click_id(&app, "view-read").apply_to(&mut app);
     assert!(app.full_mindmap.is_none(), "Read leaves Full Mindmap");
     assert_eq!(app.view_mode, ViewMode::Rendered);
 
@@ -565,8 +559,7 @@ fn full_mindmap_toolbar_opens_the_parent_folder_toggles_the_panel_and_reads() {
         assert!(!app.full().panel_open, "{mode:?}");
 
         // Back is the Read segment.
-        let read = ui.expect_id(&app, "view-read");
-        ui.click(&app, center(read)).apply_to(&mut app);
+        ui.click_id(&app, "view-read").apply_to(&mut app);
         assert!(
             app.full_mindmap.is_none(),
             "Read leaves Full Mindmap ({mode:?})"
@@ -620,8 +613,7 @@ fn full_mindmap_read_segment_leaves_without_a_graph() {
             let _ = app.update(Message::ToolbarHover(true));
         }
         let mut ui = PointerUi::new();
-        let read = ui.expect_id(&app, "view-read");
-        ui.click(&app, center(read)).apply_to(&mut app);
+        ui.click_id(&app, "view-read").apply_to(&mut app);
         assert!(app.full_mindmap.is_none(), "{mode:?}");
     }
 }

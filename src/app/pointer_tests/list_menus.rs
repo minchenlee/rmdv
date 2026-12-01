@@ -176,9 +176,7 @@ fn a_command_palette_row_has_no_menu() {
     let mut app = App::default();
     let _ = app.update(Message::OpenCommandPalette);
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("palette row");
+    let row = ui.expect_overlay_text(&app, "Toggle Sidebar");
     let _ = right_press(&mut app, &mut ui, center(row));
     assert!(app.context_menu.is_none());
     assert_eq!(app.overlay, Overlay::Command, "the palette stays open");

@@ -307,7 +307,7 @@ fn a_right_press_keeps_the_whole_document_selected_and_copy_copies_it() {
     let mut ui = PointerUi::new();
     let _ = app.update(Message::SelectAllDocument);
     assert!(app.reader_select_all);
-    let right = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+    let right = press_event(mouse::Button::Right);
     assert!(
         select_all_ends_on(&right).is_none(),
         "a right press does not end the whole-document selection"

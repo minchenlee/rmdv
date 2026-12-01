@@ -97,9 +97,7 @@ fn a_sheet_row_runs_its_action_and_a_plain_row_does_nothing() {
     let mut app = sheet_app();
     let sidebar = app.sidebar_open;
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("the Toggle Sidebar row");
+    let row = ui.expect_overlay_text(&app, "Toggle Sidebar");
     ui.click(&app, center(row)).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::None, "the sheet closes");
     assert_eq!(app.sidebar_open, !sidebar, "and the action runs");
@@ -185,11 +183,9 @@ fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
         ui.text_bounds(&app, "Toggle Sidebar  ⌘B").is_none(),
         "the shortcut is not part of the label"
     );
-    let label = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("the label");
+    let label = ui.expect_overlay_text(&app, "Toggle Sidebar");
     let input = ui.expect_id(&app, "overlay-input");
-    let cap = ui.overlay_text_bounds(&app, "B").expect("the B key cap");
+    let cap = ui.expect_overlay_text(&app, "B");
     assert!(
         (cap.center_y() - label.center_y()).abs() < 4.0,
         "the cap is on the label's row: {cap:?} vs {label:?}"

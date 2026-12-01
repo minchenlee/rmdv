@@ -203,14 +203,10 @@ fn the_scroll_tick_runs_only_while_a_drag_is_past_the_edge() {
 /// Like `long_doc_app`, with enough blocks that the reader mounts only a
 /// window of them.
 fn virtual_doc_app() -> App {
-    let mut source = String::new();
-    for i in 0..(crate::virt::VIRT_MIN_BLOCKS * 2) {
-        source.push_str(&format!(
-            "Paragraph {i} with enough words to fill a reader line here.\n\n"
-        ));
-    }
-    let app = doc_app("/tmp/pointer-virtual.md", source);
-    app
+    doc_app(
+        "/tmp/pointer-virtual.md",
+        paragraphs(crate::virt::VIRT_MIN_BLOCKS * 2),
+    )
 }
 
 #[test]
@@ -233,8 +229,7 @@ fn the_selection_follows_the_auto_scroll_across_window_rebuilds() {
 
     for _ in 0..40 {
         apply_ui(&mut app, &mut ui, vec![Message::ReaderAutoScrollTick]);
-        let redraw = redraw_event();
-        let messages = ui.send(&app, below, vec![redraw]);
+        let messages = ui.redraw(&app, below);
         apply_ui(&mut app, &mut ui, messages);
     }
     assert!(
@@ -265,17 +260,14 @@ const MIXED: &str = "中文分詞測試 with English";
 
 /// A document whose second block is `MIXED`.
 fn cjk_app() -> App {
-    let app = doc_app(
+    doc_app(
         "/tmp/pointer-cjk.md",
         format!("# Words\n\n{MIXED}\n\nAfter the words.\n"),
-    );
-    app
+    )
 }
 
 fn mixed_paragraph(ui: &mut PointerUi, app: &App) -> Rectangle {
-    block_bounds(ui, app, |b| {
-        crate::plain_text::block_text(b).is_some_and(|t| t.starts_with("中文"))
-    })
+    text_block(ui, app, "中文")
 }
 
 /// Double-clicks the `n`th character of `MIXED` (each Han character is one
@@ -285,9 +277,7 @@ fn double_click_char(app: &mut App, ui: &mut PointerUi, n: usize) -> Option<Stri
     let em = app.typography.body_size;
     let at = Point::new(text.x + (n as f32 + 0.3) * em, text.y + em * 0.6);
     ui.double_click(app, at).apply_to(app);
-    let after = block_bounds(ui, app, |b| {
-        crate::plain_text::block_text(b).is_some_and(|t| t.starts_with("After"))
-    });
+    let after = text_block(ui, app, "After");
     selected(app, ui, Point::new(after.x + 4.0, after.y + 8.0))
 }
 
@@ -402,47 +392,40 @@ fn word_bounds_split_chinese_by_dictionary_and_latin_by_uax29() {
 
 /// Three one-line paragraphs of same-width words.
 fn words_app() -> App {
-    let app = doc_app(
+    doc_app(
         "/tmp/pointer-words.md",
         "# Words\n\naaaa bbbb cccc\n\ndddd eeee ffff\n\ngggg hhhh iiii\n\nThe end.\n",
-    );
-    app
+    )
 }
 
 /// The paragraph that starts with `first` and the middle of its `n`th
 /// four-letter word (0-based; words are evenly wide).
 fn word_point(ui: &mut PointerUi, app: &App, first: &str, n: usize) -> Point {
-    let text = block_bounds(ui, app, |b| {
-        crate::plain_text::block_text(b).is_some_and(|t| t.starts_with(first))
-    });
+    let text = text_block(ui, app, first);
     // 14 characters: "xxxx xxxx xxxx"; word n spans 5n..5n+4.
     let x = text.x + text.width * (5.0 * n as f32 + 2.0) / 14.0;
     Point::new(x, text.y + text.height / 2.0)
 }
 
 fn probe(ui: &mut PointerUi, app: &App) -> Point {
-    let end = block_bounds(ui, app, |b| {
-        crate::plain_text::block_text(b).is_some_and(|t| t.starts_with("The end"))
-    });
+    let end = text_block(ui, app, "The end");
     Point::new(end.x + 4.0, end.y + 8.0)
 }
 
 /// `clicks` presses at `from` (the last one held), a drag to `to`, and a
 /// release, all at once so the clicks count as one double or triple click.
 fn multi_click_drag(app: &mut App, ui: &mut PointerUi, clicks: usize, from: Point, to: Point) {
-    let press = LEFT_PRESS;
-    let release = LEFT_RELEASE;
     let mut events = Vec::new();
     for i in 0..clicks {
         if i > 0 {
-            events.push(release.clone());
+            events.push(LEFT_RELEASE);
         }
-        events.push(press.clone());
+        events.push(LEFT_PRESS);
     }
     let mut messages = ui.move_to(app, from);
     messages.extend(ui.send(app, from, events));
     messages.extend(ui.move_to(app, to));
-    messages.extend(ui.send(app, to, vec![release]));
+    messages.extend(ui.release(app, to));
     apply(app, messages);
 }
 
@@ -540,9 +523,7 @@ fn shift_click_extends_from_the_caret_a_margin_press_left() {
     let mut ui = PointerUi::new();
     let at = probe(&mut ui, &app);
     let word = word_point(&mut ui, &app, "dddd", 1);
-    let line = block_bounds(&mut ui, &app, |b| {
-        crate::plain_text::block_text(b).is_some_and(|t| t.starts_with("dddd"))
-    });
+    let line = text_block(&mut ui, &app, "dddd");
     // Right of "dddd eeee ffff": the caret goes to the end of that line.
     let _ = ui.click(&app, Point::new(line.x + line.width + 80.0, word.y));
     shift(&mut ui, &app, true);

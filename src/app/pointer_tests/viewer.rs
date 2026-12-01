@@ -139,9 +139,7 @@ fn a_trackpad_scroll_pans_and_a_command_scroll_zooms_about_the_pointer() {
     assert_eq!(zoomed_pan.y, 0.0);
 
     // Without ⌘, a trackpad scroll pans and keeps the zoom.
-    let none = Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
-        iced::keyboard::Modifiers::empty(),
-    ));
+    let none = modifiers_event(iced::keyboard::Modifiers::empty());
     ui.send(&app, at, vec![none]);
     let messages = scroll(
         &mut ui,
@@ -189,20 +187,15 @@ fn a_third_quick_click_after_a_double_click_keeps_the_viewer_open() {
     let (bounds, _, _) = viewer(&mut ui, &app);
     let at = Point::new(bounds.x + 36.0, bounds.center_y());
     let mut messages = ui.move_to(&app, at);
-    let press = LEFT_PRESS;
-    let release = LEFT_RELEASE;
-    messages.extend(ui.send(
-        &app,
-        at,
-        vec![
-            press.clone(),
-            release.clone(),
-            press.clone(),
-            release.clone(),
-            press,
-            release,
-        ],
-    ));
+    let clicks = vec![
+        LEFT_PRESS,
+        LEFT_RELEASE,
+        LEFT_PRESS,
+        LEFT_RELEASE,
+        LEFT_PRESS,
+        LEFT_RELEASE,
+    ];
+    messages.extend(ui.send(&app, at, clicks));
     assert!(!closes(&messages), "a triple-click: {messages:?}");
     let (_, scale, _) = viewer(&mut ui, &app);
     assert!(near(scale, 1.0), "only the double-click toggles: {scale}");

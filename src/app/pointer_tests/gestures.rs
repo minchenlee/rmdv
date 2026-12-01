@@ -57,9 +57,7 @@ fn command_wheel_over_the_reader_zooms_and_does_not_scroll() {
         &app,
         at,
         vec![
-            Event::Keyboard(keyboard::Event::ModifiersChanged(
-                keyboard::Modifiers::empty(),
-            )),
+            modifiers_event(keyboard::Modifiers::empty()),
             scroll_event(0.0, -120.0),
         ],
     );
@@ -272,8 +270,7 @@ pub(super) fn wide_table_app() -> App {
     }
     source.push('\n');
     source.push_str(&paragraphs(200));
-    let app = doc_app("/tmp/pointer-wide-table.md", source);
-    app
+    doc_app("/tmp/pointer-wide-table.md", source)
 }
 
 /// The heights (y, every 8 px) where the probe finds a horizontal

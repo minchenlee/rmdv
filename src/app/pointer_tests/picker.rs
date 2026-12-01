@@ -52,9 +52,8 @@ fn single_click_on_a_folder_row_descends() {
     let fx = Fixture::new("single");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let row = ui.expect_text(&app, "alpha");
 
-    ui.click(&app, center(row)).apply_to(&mut app);
+    ui.click_text(&app, "alpha").apply_to(&mut app);
 
     assert_eq!(app.overlay, Overlay::FolderPicker, "the picker stays open");
     let cwd = app
@@ -70,9 +69,8 @@ fn single_click_on_a_file_row_opens_the_file() {
     let fx = Fixture::new("file");
     let mut app = fx.app();
     let mut ui = PointerUi::new();
-    let row = ui.expect_text(&app, "z.md");
 
-    let messages = ui.click(&app, center(row));
+    let messages = ui.click_text(&app, "z.md");
     assert!(
         has(
             &messages,

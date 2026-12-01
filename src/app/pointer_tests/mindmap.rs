@@ -29,13 +29,7 @@ fn a_full_mindmap_click_selects_and_opens_the_panel() {
 
 #[test]
 fn a_document_mindmap_branch_click_opens_the_panel_without_folding() {
-    let (mut app, dir) = tree_fixture("p4-doc-branch");
-    open_doc(
-        &mut app,
-        dir.join("alpha.md"),
-        "# Top\n\n## Child\n\ntext\n",
-    );
-    let _ = app.update(Message::ToggleMindmap);
+    let (mut app, _dir) = mindmap_app("p4-doc-branch");
     let (nodes, _, _) = app.mindmap_layout();
     let branch = nodes
         .iter()
@@ -55,11 +49,10 @@ fn a_full_mindmap_double_click_does_what_enter_does() {
     // has not landed.
     let (mut app, dir) = full_mindmap_app("p4-activate-file");
     let file = dir.join("alpha.md");
-    let _ = app.update(Message::FullMindmapActivateNode(WorkspaceNodeId::File(
-        file.clone(),
-    )));
+    let node = WorkspaceNodeId::File(file.clone());
+    let _ = app.update(Message::FullMindmapActivateNode(node.clone()));
     let full = app.full();
-    assert_eq!(full.selected, Some(WorkspaceNodeId::File(file.clone())));
+    assert_eq!(full.selected, Some(node));
     assert_eq!(
         full.pending_open.as_ref().map(|open| open.path.as_path()),
         Some(file.as_path()),
@@ -69,19 +62,11 @@ fn a_full_mindmap_double_click_does_what_enter_does() {
     // A folder becomes the root.
     let (mut app, dir) = full_mindmap_app("p4-activate-folder");
     let folder = dir.join("sub");
-    let _ = app.update(Message::FullMindmapPointerSelect(WorkspaceNodeId::Folder(
-        folder.clone(),
-    )));
-    let _ = app.update(Message::FullMindmapActivateNode(WorkspaceNodeId::Folder(
-        folder.clone(),
-    )));
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
-            .map(|load| load.path.as_path()),
-        Some(folder.as_path())
-    );
+    let node = WorkspaceNodeId::Folder(folder.clone());
+    let _ = app.update(Message::FullMindmapPointerSelect(node.clone()));
+    let _ = app.update(Message::FullMindmapActivateNode(node));
+    let load = app.full().pending_workspace_load.as_ref();
+    assert_eq!(load.map(|load| &load.path), Some(&folder));
 }
 
 #[test]
@@ -257,11 +242,7 @@ fn full_mindmap_preview_app(tag: &str, source: &str) -> (App, TempDir) {
     std::fs::write(&file, source).expect("alpha.md");
     // Show the root's files.
     loop {
-        let requests: Vec<_> = app
-            .full_mindmap
-            .as_ref()
-            .map(|full| full.pending_folder_loads.values().cloned().collect())
-            .unwrap_or_default();
+        let requests: Vec<_> = app.full().pending_folder_loads.values().cloned().collect();
         if requests.is_empty() {
             break;
         }
@@ -322,7 +303,7 @@ fn full_mindmap_preview_messages_keep_their_action() {
     let hash = blocks
         .iter()
         .find_map(|(_, block)| match block {
-            crate::ast::Block::Diagram { hash, .. } => Some(*hash),
+            Block::Diagram { hash, .. } => Some(*hash),
             _ => None,
         })
         .expect("a diagram block");
@@ -353,7 +334,7 @@ fn full_mindmap_preview_messages_keep_their_action() {
     ));
     // Folding stays a reader action.
     assert!(matches!(
-        map(Message::ToggleFold(crate::ast::BlockId(1))),
+        map(Message::ToggleFold(BlockId(1))),
         Message::Noop
     ));
 }
@@ -366,21 +347,17 @@ fn a_full_mindmap_preview_link_resolves_from_the_previewed_file() {
         base: base.clone(),
         url: "sub/gamma.md#gamma".into(),
     });
+    let gamma = dir.join("sub").join("gamma.md");
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_open.as_ref())
-            .map(|open| open.path.clone()),
-        Some(dir.join("sub").join("gamma.md")),
+        app.full().pending_open.as_ref().map(|open| &open.path),
+        Some(&gamma),
         "the link opens relative to the previewed file"
     );
     // The heading waits for that open to be accepted.
+    let waiting = app.full().link_nav.as_ref();
     assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.link_nav.as_ref())
-            .map(|(path, nav)| (path.clone(), nav.fragment.clone())),
-        Some((dir.join("sub").join("gamma.md"), Some("gamma".into())))
+        waiting.map(|(path, nav)| (path.clone(), nav.fragment.clone())),
+        Some((gamma, Some("gamma".into())))
     );
 
     let (mut app, dir2) = full_mindmap_app("p4-preview-link-missing");
@@ -388,14 +365,8 @@ fn a_full_mindmap_preview_link_resolves_from_the_previewed_file() {
         base: dir2.join("alpha.md"),
         url: "nope.md".into(),
     });
-    assert!(app
-        .toast
-        .as_ref()
-        .is_some_and(|toast| toast.text.contains("nope.md")));
-    assert!(app
-        .full_mindmap
-        .as_ref()
-        .is_some_and(|full| full.pending_open.is_none()));
+    assert!(toast_text(&app).is_some_and(|text| text.contains("nope.md")));
+    assert!(app.full().pending_open.is_none());
     let _ = app.update(Message::FullMindmapPreviewLink {
         base: dir2.join("alpha.md"),
         url: "https://example.com/doc".into(),
@@ -525,13 +496,7 @@ fn left_from_a_top_heading_still_enters_full_mindmap() {
 
 /// The zoom of the first mind map canvas state in `tree`, if any.
 fn canvas_zoom<Id: 'static>(tree: &mut iced::advanced::widget::Tree) -> Option<&mut f32> {
-    use iced::advanced::widget::tree::State;
-    if let State::Some(state) = &mut tree.state {
-        if let Some(state) = state.downcast_mut::<crate::mindmap::MindmapState<Id>>() {
-            return Some(&mut state.zoom);
-        }
-    }
-    tree.children.iter_mut().find_map(canvas_zoom::<Id>)
+    canvas_state::<Id>(tree).map(|state| &mut state.zoom)
 }
 
 /// Showing or hiding the panel keeps the canvas widget at the same tree
@@ -559,7 +524,7 @@ fn check_canvas_survives<Id: 'static>(app: &mut App, toggle: impl Fn() -> Messag
 fn showing_or_hiding_a_mind_map_panel_keeps_the_canvas_state() {
     let (mut app, _dir) = mindmap_app("p4-panel-keeps-canvas");
     assert!(app.mindmap_panel_open);
-    check_canvas_survives::<crate::ast::BlockId>(&mut app, || Message::ToggleMindmapPanel);
+    check_canvas_survives::<BlockId>(&mut app, || Message::ToggleMindmapPanel);
 
     let (mut app, _dir) = full_mindmap_app("p4-fmm-panel-keeps-canvas");
     assert!(!app.full().panel_open);
@@ -853,7 +818,7 @@ fn a_document_mindmap_activation_reads_its_own_block_or_nothing() {
     let child = app
         .ast
         .iter()
-        .position(|(_, block)| matches!(block, crate::ast::Block::Heading { level: 2, .. }))
+        .position(|(_, block)| matches!(block, Block::Heading { level: 2, .. }))
         .expect("the Child heading");
     let child_id = app.ast[child].0;
     let paragraph_id = app.ast[child + 1].0;
@@ -1000,10 +965,10 @@ fn scroll_pans_reaches_both_mind_map_canvases() {
     let mut ui = PointerUi::new();
     let plus = ui.expect_glyph(&app, ic::PLUS);
     let probe = Point::new(plus.center_x(), plus.y - 40.0);
-    let (before, after) = scroll_canvas::<crate::ast::BlockId>(&app, probe);
+    let (before, after) = scroll_canvas::<BlockId>(&app, probe);
     assert_eq!(before, after, "off: a scroll zooms and pans nothing");
     let _ = app.update(Message::ToggleMindmapScrollPans);
-    let (before, after) = scroll_canvas::<crate::ast::BlockId>(&app, probe);
+    let (before, after) = scroll_canvas::<BlockId>(&app, probe);
     assert_eq!(after - before, iced::Vector::new(6.0, -10.0), "on: it pans");
 
     let (mut app, _dir) = full_mindmap_app("p5-scroll-pans-fmm");

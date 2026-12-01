@@ -434,13 +434,8 @@ fn peek(app: &mut App, ui: &mut PointerUi) {
         let _ = app.update(Message::ToggleSidebar);
     }
     // `right_press` sends no release; a held button keeps the peek away.
-    let _ = ui.send(
-        app,
-        Point::new(900.0, 400.0),
-        vec![Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Right,
-        ))],
-    );
+    let released = release_event(mouse::Button::Right);
+    let _ = ui.send(app, Point::new(900.0, 400.0), vec![released]);
     let _ = ui.move_to(app, Point::new(900.0, 400.0));
     ui.move_to(app, Point::new(2.0, 400.0)).apply_to(app);
     assert!(app.sidebar_peek && !app.sidebar_open, "the tree only peeks");

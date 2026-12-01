@@ -15,8 +15,16 @@ use iced_runtime::user_interface::{self, Cache, UserInterface};
 
 const WINDOW: Size = Size::new(1280.0, 800.0);
 
-const LEFT_PRESS: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-const LEFT_RELEASE: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+const fn press_event(button: mouse::Button) -> Event {
+    Event::Mouse(mouse::Event::ButtonPressed(button))
+}
+
+const fn release_event(button: mouse::Button) -> Event {
+    Event::Mouse(mouse::Event::ButtonReleased(button))
+}
+
+const LEFT_PRESS: Event = press_event(mouse::Button::Left);
+const LEFT_RELEASE: Event = release_event(mouse::Button::Left);
 
 /// A wheel or trackpad scroll by `x` and `y` pixels.
 fn scroll_event(x: f32, y: f32) -> Event {
@@ -273,8 +281,12 @@ impl PointerUi {
     /// The last widget showing exactly `text`. Overlays draw after the
     /// page under them, so this finds an overlay row whose label the page
     /// (for example the welcome page's shortcut list) shows too.
-    fn overlay_text_bounds(&mut self, app: &App, text: &str) -> Option<Rectangle> {
-        self.all_text_bounds(app, text).pop()
+    #[track_caller]
+    fn expect_overlay_text(&mut self, app: &App, text: &str) -> Rectangle {
+        match self.all_text_bounds(app, text).pop() {
+            Some(bounds) => bounds,
+            None => panic!("no widget shows the text {text:?}"),
+        }
     }
 
     /// The first text that contains `needle`, with its bounds.
@@ -784,8 +796,7 @@ fn assert_tips(tips: &[String], expected: &[&str]) {
 /// applied.
 fn right_press(app: &mut App, ui: &mut PointerUi, at: Point) -> Vec<Message> {
     let _ = ui.move_to(app, at);
-    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
-    let messages = ui.send(app, at, vec![press]);
+    let messages = ui.send(app, at, vec![press_event(mouse::Button::Right)]);
     apply(app, messages.clone());
     messages
 }
@@ -901,9 +912,7 @@ fn palette_row_click_closes_overlay_and_runs_command() {
     let _ = app.update(Message::OpenCommandPalette);
     let sidebar_before = app.sidebar_open;
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, "Toggle Sidebar")
-        .expect("palette row is rendered");
+    let row = ui.expect_overlay_text(&app, "Toggle Sidebar");
 
     ui.click(&app, center(row)).apply_to(&mut app);
 
@@ -1029,9 +1038,7 @@ fn palette_hover_moves_selection_after_pointer_motion() {
     let label = "Find in Document  ⌘F";
     let target = command_index(&app, label);
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, split_command_label(label).0)
-        .expect("palette row");
+    let row = ui.expect_overlay_text(&app, split_command_label(label).0);
     let moved = Point::new(row.center_x() + 6.0, row.center_y());
 
     // The first pointer event after the overlay opens only sets a baseline:
@@ -1286,9 +1293,7 @@ fn moving_inside_the_selected_row_publishes_no_row_hover() {
     let _ = app.update(Message::OpenCommandPalette);
     let first = split_command_label(app.filtered_commands()[0].0).0;
     let mut ui = PointerUi::new();
-    let row = ui
-        .overlay_text_bounds(&app, first)
-        .expect("first palette row");
+    let row = ui.expect_overlay_text(&app, first);
     assert_eq!(app.overlay_selected, 0);
 
     let mut messages = ui.move_to(&app, center(row));
@@ -1300,9 +1305,7 @@ fn moving_inside_the_selected_row_publishes_no_row_hover() {
 
     // Other rows still report hovers.
     let second = split_command_label(app.filtered_commands()[1].0).0;
-    let row = ui
-        .overlay_text_bounds(&app, second)
-        .expect("second palette row");
+    let row = ui.expect_overlay_text(&app, second);
     let messages = ui.move_to(&app, center(row));
     assert!(has(&messages, |m| matches!(m, Message::OverlayHover(1))));
 }

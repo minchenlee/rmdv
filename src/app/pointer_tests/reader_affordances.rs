@@ -129,8 +129,7 @@ fn the_code_copy_button_shows_only_while_the_pointer_is_over_the_block() {
 fn a_copy_turns_the_icon_into_a_check_until_its_timer_ends() {
     let mut app = reader_app("code-check", CODE_DOC);
     let mut ui = PointerUi::new();
-    let copy = ui.expect_glyph(&app, ic::COPY);
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     let text = copied(&messages).expect("the button copies the block's source");
     assert!(text.contains("fn main() {}"), "{text:?}");
 

@@ -20,13 +20,7 @@ fn entries() -> Vec<MenuEntry> {
 
 /// A right press at `at` through the view, then a menu opened by it.
 fn open_at(app: &mut App, ui: &mut PointerUi, at: Point) {
-    let messages = ui.send(
-        app,
-        at,
-        vec![Event::Mouse(mouse::Event::ButtonPressed(
-            mouse::Button::Right,
-        ))],
-    );
+    let messages = ui.send(app, at, vec![press_event(mouse::Button::Right)]);
     assert!(
         has(
             &messages,
@@ -43,10 +37,7 @@ fn menu_bounds(ui: &mut PointerUi, app: &App) -> Rectangle {
 }
 
 fn press(button: mouse::Button) -> Vec<Event> {
-    vec![
-        Event::Mouse(mouse::Event::ButtonPressed(button)),
-        Event::Mouse(mouse::Event::ButtonReleased(button)),
-    ]
+    vec![press_event(button), release_event(button)]
 }
 
 #[test]
@@ -133,9 +124,8 @@ fn the_wheel_hover_and_cursor_stop_at_an_open_menu() {
     );
 
     open_at(&mut app, &mut ui, Point::new(900.0, 500.0));
-    let cursor = ui.cursor_at(&app, over_text);
     assert_eq!(
-        cursor,
+        ui.cursor_at(&app, over_text),
         mouse::Interaction::Idle,
         "no reader cursor under the menu"
     );
@@ -216,8 +206,7 @@ fn clicking_an_item_runs_it_and_a_disabled_item_does_nothing() {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();
     open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
-    let disabled = ui.expect_text(&app, "Nothing Here");
-    let messages = ui.click(&app, center(disabled));
+    let messages = ui.click_text(&app, "Nothing Here");
     assert!(
         !has(&messages, |m| matches!(
             m,
@@ -228,8 +217,7 @@ fn clicking_an_item_runs_it_and_a_disabled_item_does_nothing() {
     apply(&mut app, messages);
     assert!(app.context_menu.is_some(), "a disabled item keeps the menu");
 
-    let item = ui.expect_text(&app, "Keyboard Shortcuts");
-    let messages = ui.click(&app, center(item));
+    let messages = ui.click_text(&app, "Keyboard Shortcuts");
     assert!(has(&messages, |m| matches!(
         m,
         Message::ContextMenuChoose(3)

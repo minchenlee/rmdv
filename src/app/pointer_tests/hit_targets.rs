@@ -60,8 +60,7 @@ fn a_settings_switch_row_toggles_from_its_label() {
     // Tall enough that the Reading rows need no scrolling.
     let mut ui = PointerUi::sized(Size::new(1280.0, 1600.0));
     let shown = app.show_footer;
-    let label = ui.expect_text(&app, "Status footer");
-    ui.click(&app, center(label)).apply_to(&mut app);
+    ui.click_text(&app, "Status footer").apply_to(&mut app);
     assert_eq!(app.show_footer, !shown, "a click on the label toggles");
 
     // A click on the switch itself toggles once, not twice.

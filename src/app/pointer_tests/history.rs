@@ -53,6 +53,12 @@ fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
     settle(app, ui);
 }
 
+/// Asserts that `path` is the document the reader shows.
+#[track_caller]
+fn assert_open(app: &App, path: &Path, why: &str) {
+    assert_eq!(app.file.as_deref(), Some(path), "{why}");
+}
+
 fn back(app: &mut App, ui: &mut PointerUi) {
     send(app, ui, Message::HistoryGo(HistoryDir::Back));
     settle(app, ui);
@@ -77,7 +83,7 @@ fn back_returns_to_the_previous_file_at_its_scroll_offset_and_forward_undoes_it(
 
     open(&mut app, &mut ui, &b);
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back opens a.md");
+    assert_open(&app, &a, "Back opens a.md");
     let restored = reader_offset(&app);
     assert!(
         (restored - saved).abs() < 40.0,
@@ -85,7 +91,7 @@ fn back_returns_to_the_previous_file_at_its_scroll_offset_and_forward_undoes_it(
     );
 
     forward(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "Forward opens b.md");
+    assert_open(&app, &b, "Forward opens b.md");
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
 }
@@ -103,7 +109,7 @@ fn back_to_a_file_left_at_the_top_lands_at_the_top() {
     assert!(scrolled > 400.0, "doc.md scrolled: {scrolled}");
 
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back opens a.md");
+    assert_open(&app, &a, "Back opens a.md");
     let restored = reader_offset(&app);
     assert!(
         restored < 40.0,
@@ -191,11 +197,7 @@ fn a_new_navigation_clears_forward() {
         "opening c.md clears Forward"
     );
     forward(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(c.as_path()),
-        "nothing to go forward to"
-    );
+    assert_open(&app, &c, "nothing to go forward to");
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()));
 }
@@ -274,11 +276,7 @@ fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
     std::fs::write(&a, "# A\n\n[to b](b.md)\n").expect("a.md");
     open(&mut app, &mut ui, &a);
     send(&mut app, &mut ui, Message::OpenLink("b.md".into()));
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the link opens b.md"
-    );
+    assert_open(&app, &b, "the link opens b.md");
     // Assign c.md to slot 1 from c.md, return to b.md, and open the slot.
     open(&mut app, &mut ui, &c);
     send(&mut app, &mut ui, Message::QuickSlotAssign(0));
@@ -286,19 +284,11 @@ fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
     assert_eq!(app.file.as_deref(), Some(b.as_path()));
     send(&mut app, &mut ui, Message::QuickSlotActivate(0));
     settle(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(c.as_path()),
-        "the slot opens c.md"
-    );
+    assert_open(&app, &c, "the slot opens c.md");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "Back leaves the slot"
-    );
+    assert_open(&app, &b, "Back leaves the slot");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "and then the link");
+    assert_open(&app, &a, "and then the link");
 }
 
 #[test]
@@ -312,7 +302,7 @@ fn back_with_unsaved_edits_keeps_them_and_offers_save() {
     send(&mut app, &mut ui, typed('x'));
     assert!(app.dirty);
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.md stays open");
+    assert_open(&app, &b, "b.md stays open");
     assert!(app.dirty && app.editor.is_some(), "the edits stay");
     let action = app.toast.as_ref().and_then(|t| t.action.as_ref());
     assert!(
@@ -333,7 +323,7 @@ fn back_skips_a_deleted_file_with_a_toast() {
     open(&mut app, &mut ui, &c);
     std::fs::remove_file(&b).expect("delete b.md");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back skips b.md");
+    assert_open(&app, &a, "Back skips b.md");
     assert!(
         toast_text(&app).unwrap_or_default().contains("b.md"),
         "{:?}",
@@ -348,7 +338,7 @@ fn back_skips_a_deleted_file_with_a_toast() {
     open(&mut app, &mut ui, &b);
     std::fs::remove_file(&a).expect("delete a.md");
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.md stays open");
+    assert_open(&app, &b, "b.md stays open");
     assert!(
         toast_text(&app).unwrap_or_default().contains("a.md"),
         "{:?}",
@@ -381,7 +371,7 @@ fn opening_another_workspace_clears_history() {
 
 #[test]
 fn mouse_side_buttons_go_back_and_forward() {
-    let press = |button| iced::Event::Mouse(mouse::Event::ButtonPressed(button));
+    let press = press_event;
     assert!(matches!(
         mouse_history_message(&press(mouse::Button::Back)),
         Some(Message::HistoryGo(HistoryDir::Back))
@@ -395,7 +385,7 @@ fn mouse_side_buttons_go_back_and_forward() {
         press(mouse::Button::Right),
         press(mouse::Button::Middle),
         press(mouse::Button::Other(7)),
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Back)),
+        release_event(mouse::Button::Back),
     ] {
         assert!(mouse_history_message(&other).is_none(), "{other:?}");
     }
@@ -411,11 +401,7 @@ fn back_waits_while_a_modal_is_open() {
 
     send(&mut app, &mut ui, Message::OpenCommandPalette);
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the palette is open"
-    );
+    assert_open(&app, &b, "the palette is open");
     assert_eq!(app.overlay, Overlay::Command, "and stays open");
     send(&mut app, &mut ui, Message::CloseOverlay);
 
@@ -425,19 +411,11 @@ fn back_waits_while_a_modal_is_open() {
     send(&mut app, &mut ui, Message::QuickSlotAssign(0));
     assert!(app.quick_slot_replace.is_some(), "the replace confirmation");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(a.as_path()),
-        "it owns the pointer"
-    );
+    assert_open(&app, &a, "it owns the pointer");
     send(&mut app, &mut ui, Message::QuickSlotReplaceCancel);
 
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "no modal: Back works"
-    );
+    assert_open(&app, &b, "no modal: Back works");
 }
 
 #[test]
@@ -452,11 +430,7 @@ fn back_waits_while_a_context_menu_is_open() {
 
     assert_eq!(app.swipe_directions(), 0, "no swipe under a menu");
     back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
-        "the menu owns input"
-    );
+    assert_open(&app, &b, "the menu owns input");
     assert!(app.context_menu.is_some());
 
     // An open from elsewhere (Finder, the CLI) changes the document under
