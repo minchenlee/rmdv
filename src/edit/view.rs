@@ -1062,8 +1062,9 @@ impl Inner {
             let (byte, aff) = self.hit(fs, i, local.x, local.y);
             return Some((Pos { row: i, byte }, aff));
         }
-        // On an embedded row: the end of the text row above (its upper
-        // half, when there is one), else the start of the one below.
+        // On an embedded row: its upper half is the end of the text row
+        // above, its lower half the start of the one below; either stands
+        // in where the other is missing.
         let above = || {
             let p = self.prev_text(i)?;
             Some((self.end_of(p), ct::Affinity::Before))
