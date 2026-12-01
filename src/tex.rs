@@ -4,22 +4,27 @@
 //! math (routed to `DiagramKind::Math`), lists, tabular, figures, verbatim,
 //! and cross-refs. Never panics — unrecognized constructs degrade gracefully
 //! to their textual content.
+//!
+//! Block ids, math hashes and heading slugs use `parser.rs`'s scheme, so
+//! identical equations dedupe across the markdown and tex pipelines.
 
-use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use crate::ast::{inlines_text, Block, BlockId, DiagramKind, Inline, ListItem};
+use crate::parser::{block_id, diagram_block, slugify};
 
 pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     let body = document_body(src);
-    let base = body.as_ptr() as usize - src.as_ptr() as usize;
-    let mut p = Parser::new(body, base as u32);
-    let blocks = p.parse_blocks();
-    let offsets = p.offsets;
-    let blocks: Vec<(BlockId, Block)> = blocks
+    let mut p = Parser {
+        bytes: body.as_bytes(),
+        src: body,
+        pos: 0,
+        base: (body.as_ptr() as usize - src.as_ptr() as usize) as u32,
+        pending: std::collections::VecDeque::new(),
+    };
+    p.blocks_until(None)
         .into_iter()
         .enumerate()
-        .map(|(pos, b)| (block_id(pos, &b), b))
-        .collect();
-    (blocks, offsets)
+        .map(|(pos, e)| ((block_id(pos, &e.block, false), e.block), e.offset))
+        .unzip()
 }
 
 /// Slice out the `\begin{document}`…`\end{document}` body when present, else
@@ -65,118 +70,6 @@ fn find_uncommented(src: &str, needle: &str, from: usize) -> Option<usize> {
     None
 }
 
-// ---- id / hash scheme (mirrors parser.rs) ----
-
-fn block_id(pos: usize, b: &Block) -> BlockId {
-    let mut h = DefaultHasher::new();
-    (pos as u64).hash(&mut h);
-    fmt_block_for_hash(b, &mut h);
-    BlockId(h.finish())
-}
-
-fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
-    use std::mem::discriminant;
-    discriminant(b).hash(h);
-    match b {
-        Block::Heading { level, id, inlines } => {
-            level.hash(h);
-            id.hash(h);
-            for i in inlines {
-                fmt_inline(i, h);
-            }
-        }
-        Block::Paragraph(inlines) => {
-            for i in inlines {
-                fmt_inline(i, h);
-            }
-        }
-        Block::CodeBlock { lang, code, .. } => {
-            lang.hash(h);
-            code.hash(h);
-        }
-        Block::Image { url, alt, .. } => {
-            url.hash(h);
-            alt.hash(h);
-        }
-        Block::Blockquote(blocks) => {
-            for x in blocks {
-                fmt_block_for_hash(x, h);
-            }
-        }
-        Block::List { ordered, items, .. } => {
-            ordered.hash(h);
-            for it in items {
-                it.task.hash(h);
-                for x in &it.blocks {
-                    fmt_block_for_hash(x, h);
-                }
-            }
-        }
-        Block::Table { headers, rows } => {
-            for c in headers {
-                for i in c {
-                    fmt_inline(i, h);
-                }
-            }
-            for r in rows {
-                for c in r {
-                    for i in c {
-                        fmt_inline(i, h);
-                    }
-                }
-            }
-        }
-        Block::Diagram { kind, source, hash } => {
-            discriminant(kind).hash(h);
-            source.hash(h);
-            hash.hash(h);
-        }
-        Block::Rule => {}
-    }
-}
-
-fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
-    use std::mem::discriminant;
-    discriminant(i).hash(h);
-    match i {
-        Inline::Text(s) | Inline::Code(s) => s.hash(h),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            for x in c {
-                fmt_inline(x, h);
-            }
-        }
-        Inline::Link { url, children } => {
-            url.hash(h);
-            for x in children {
-                fmt_inline(x, h);
-            }
-        }
-    }
-}
-
-/// Math diagram hash — same scheme as parser.rs DisplayMath (`2u8` then source)
-/// so identical equations dedupe across the markdown and tex pipelines.
-fn math_hash(source: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    2u8.hash(&mut h);
-    source.hash(&mut h);
-    h.finish()
-}
-
-fn slugify(s: &str) -> String {
-    s.chars()
-        .filter_map(|c| {
-            if c.is_alphanumeric() {
-                Some(c.to_ascii_lowercase())
-            } else if c.is_whitespace() {
-                Some('-')
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 // ---- parser ----
 
 struct Parser<'a> {
@@ -185,7 +78,6 @@ struct Parser<'a> {
     pos: usize,
     /// Byte offset of `src` within the original document (for line-nav).
     base: u32,
-    offsets: Vec<u32>,
     /// Extra blocks produced by a single `parse_block` call (e.g. the trailing
     /// blocks of an unknown multi-block environment). Drained by `blocks_until`
     /// before parsing the next construct so no content is dropped.
@@ -199,27 +91,6 @@ struct Emitted {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, base: u32) -> Self {
-        Parser {
-            bytes: src.as_bytes(),
-            src,
-            pos: 0,
-            base,
-            offsets: Vec::new(),
-            pending: std::collections::VecDeque::new(),
-        }
-    }
-
-    fn parse_blocks(&mut self) -> Vec<Block> {
-        let emitted = self.blocks_until(None);
-        let mut blocks = Vec::with_capacity(emitted.len());
-        for e in emitted {
-            self.offsets.push(e.offset);
-            blocks.push(e.block);
-        }
-        blocks
-    }
-
     /// Parse blocks until `stop` (an `\end{env}` env name) or EOF. The
     /// terminator is consumed when matched.
     fn blocks_until(&mut self, stop: Option<&str>) -> Vec<Emitted> {
@@ -248,12 +119,8 @@ impl<'a> Parser<'a> {
                 out.push(Emitted { block, offset });
                 // Flush any trailing blocks the construct buffered (unknown
                 // multi-block env), anchored at the same start offset.
-                while let Some(extra) = self.pending.pop_front() {
-                    out.push(Emitted {
-                        block: extra,
-                        offset,
-                    });
-                }
+                let extra = self.pending.drain(..);
+                out.extend(extra.map(|block| Emitted { block, offset }));
             } else if self.pos == start {
                 // Defensive: never spin.
                 self.pos += 1;
@@ -264,69 +131,60 @@ impl<'a> Parser<'a> {
 
     fn parse_block(&mut self) -> Option<Block> {
         self.skip_blank();
-        let c = *self.bytes.get(self.pos)?;
-        if c == b'\\' {
+        if *self.bytes.get(self.pos)? == b'\\' {
             if let Some(b) = self.try_command_block() {
                 return Some(b);
             }
         }
-        if c == b'%' {
-            self.skip_comment();
-            return None;
-        }
         // Display math openers ($$ / \[) become Diagram blocks.
         if self.at_str("$$") {
-            return Some(self.parse_dollar_math());
+            return Some(self.parse_display_math("$$"));
         }
         if self.at_str("\\[") {
-            return Some(self.parse_bracket_math());
+            return Some(self.parse_display_math("\\]"));
         }
         // Otherwise a paragraph of inline content up to a blank line.
         self.parse_paragraph()
     }
 
     /// Block-level commands and environments. Returns None when the command is
-    /// inline (e.g. `\textbf`) so it gets folded into a paragraph instead.
+    /// inline (e.g. `\textbf`) so it gets folded into a paragraph instead, and
+    /// after consuming a command that gives no block.
     fn try_command_block(&mut self) -> Option<Block> {
-        let save = self.pos;
-        let name = self.peek_command_name();
-        match name.as_str() {
-            "section" => return Some(self.heading(1)),
-            "subsection" => return Some(self.heading(2)),
-            "subsubsection" => return Some(self.heading(3)),
-            "title" => return Some(self.heading(1)),
+        match control_word(&self.src[self.pos..]).as_str() {
+            "section" | "title" => Some(self.heading(1)),
+            "subsection" => Some(self.heading(2)),
+            "subsubsection" => Some(self.heading(3)),
             "author" | "date" => {
                 self.skip_command_token();
                 let arg = self.read_group_or_empty();
-                return Some(Block::Paragraph(parse_inlines(&arg)));
+                Some(Block::Paragraph(parse_inlines(&arg)))
             }
-            "begin" => return self.parse_environment(),
+            "begin" => self.parse_environment(),
             "hrule" => {
                 self.skip_command_token();
-                return Some(Block::Rule);
+                Some(Block::Rule)
             }
             "rule" => {
                 self.skip_command_token();
                 let _ = self.read_optional();
                 let _ = self.read_group_or_empty();
                 let _ = self.read_group_or_empty();
-                return Some(Block::Rule);
+                Some(Block::Rule)
             }
             "maketitle" | "tableofcontents" | "newpage" | "clearpage" | "bigskip" | "medskip"
             | "smallskip" | "noindent" | "centering" | "hline" | "vfill" | "hfill" => {
                 self.skip_command_token();
-                return None;
+                None
             }
             // Cross-ref anchor / index entry: drop command + its braced arg.
             "label" | "index" => {
                 self.skip_command_token();
                 let _ = self.read_group_or_empty();
-                return None;
+                None
             }
-            _ => {}
+            _ => None,
         }
-        self.pos = save;
-        None
     }
 
     /// `\section[*]{...}` → heading. Star form is handled identically.
@@ -334,7 +192,7 @@ impl<'a> Parser<'a> {
         self.skip_command_token(); // consumes name + trailing '*'
         let text = self.read_group_or_empty();
         let inlines = parse_inlines(&text);
-        let id = slugify(&inline_to_string(&inlines));
+        let id = slugify(&inlines_text(&inlines));
         Block::Heading { level, id, inlines }
     }
 
@@ -342,16 +200,18 @@ impl<'a> Parser<'a> {
         self.skip_command_token(); // \begin
         let env = self.read_group_or_empty();
         let env = env.trim();
-        match env {
-            "itemize" => Some(self.parse_list(false)),
-            "enumerate" => Some(self.parse_list(true)),
+        Some(match env {
+            "itemize" => self.parse_list(false),
+            "enumerate" => self.parse_list(true),
             "equation" | "equation*" | "align" | "align*" | "gather" | "gather*" | "multline"
-            | "multline*" => Some(self.parse_env_math(env)),
-            "tabular" => Some(self.parse_tabular()),
-            "verbatim" => Some(self.parse_verbatim("verbatim")),
-            "lstlisting" => Some(self.parse_verbatim("lstlisting")),
-            "figure" => Some(self.parse_figure()),
-            "quote" | "quotation" => Some(self.parse_quote(env)),
+            | "multline*" => self.parse_env_math(env),
+            "tabular" => self.parse_tabular(),
+            "verbatim" | "lstlisting" => self.parse_verbatim(env),
+            "figure" => self.parse_figure(),
+            "quote" | "quotation" => {
+                let inner = self.blocks_until(Some(env));
+                Block::Blockquote(inner.into_iter().map(|e| e.block).collect())
+            }
             _ => {
                 // Unknown environment: render its body inline. Return the first
                 // block; buffer the rest in `pending` so multi-paragraph envs
@@ -359,64 +219,37 @@ impl<'a> Parser<'a> {
                 let mut inner = self.blocks_until(Some(env)).into_iter();
                 let first = inner.next().map(|e| e.block);
                 self.pending.extend(inner.map(|e| e.block));
-                first
+                return first;
             }
-        }
+        })
+    }
+
+    /// The text from here up to `close` (or to the end of input when it never
+    /// comes), leaving the position just past `close`.
+    fn take_until(&mut self, close: &str) -> &'a str {
+        let start = self.pos;
+        let end = self.src[start..]
+            .find(close)
+            .map_or(self.bytes.len(), |e| start + e);
+        self.pos = (end + close.len()).min(self.bytes.len());
+        &self.src[start..end]
     }
 
     // ---- math ----
 
-    fn parse_dollar_math(&mut self) -> Block {
-        self.pos += 2; // $$
-        let start = self.pos;
-        let end = self.src[start..]
-            .find("$$")
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let body = strip_math_meta(&self.src[start..end]);
-        self.pos = (end + 2).min(self.bytes.len());
-        let source = body.trim().to_string();
-        Block::Diagram {
-            kind: DiagramKind::Math,
-            hash: math_hash(&source),
-            source,
-        }
-    }
-
-    fn parse_bracket_math(&mut self) -> Block {
-        self.pos += 2; // \[
-        let start = self.pos;
-        let end = self.src[start..]
-            .find("\\]")
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let body = strip_math_meta(&self.src[start..end]);
-        self.pos = (end + 2).min(self.bytes.len());
-        let source = body.trim().to_string();
-        Block::Diagram {
-            kind: DiagramKind::Math,
-            hash: math_hash(&source),
-            source,
-        }
+    /// `$$…$$` or `\[…\]`, standing at the two-byte opener.
+    fn parse_display_math(&mut self, close: &str) -> Block {
+        self.pos += 2;
+        let body = strip_math_meta(self.take_until(close));
+        diagram_block(DiagramKind::Math, body.trim().to_string())
     }
 
     /// `equation`/`align`/… — the body is passed to iced_math *with* the
     /// `\begin{env}…\end{env}` wrapper, which pulldown-latex parses natively.
     fn parse_env_math(&mut self, env: &str) -> Block {
-        let begin = format!("\\end{{{env}}}");
-        let start = self.pos;
-        let end = self.src[start..]
-            .find(&begin)
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let inner = strip_math_meta(&self.src[start..end]);
-        self.pos = (end + begin.len()).min(self.bytes.len());
+        let inner = strip_math_meta(self.take_until(&format!("\\end{{{env}}}")));
         let source = format!("\\begin{{{env}}}{}\\end{{{env}}}", inner);
-        Block::Diagram {
-            kind: DiagramKind::Math,
-            hash: math_hash(&source),
-            source,
-        }
+        diagram_block(DiagramKind::Math, source)
     }
 
     // ---- lists ----
@@ -457,13 +290,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // Accumulate raw item text up to the next control point.
-            if let Some(ch) =
-                self.next_text_char(&["\\item", "\\begin{itemize}", "\\begin{enumerate}", "\\end{"])
-            {
-                item_text.push_str(&ch);
-            } else {
+            let stops = ["\\item", "\\begin{itemize}", "\\begin{enumerate}", "\\end{"];
+            let Some(ch) = self.next_text_char(&stops) else {
                 break;
-            }
+            };
+            item_text.push_str(&ch);
         }
         if seen_item {
             items.push(make_item(item_text, nested));
@@ -480,13 +311,7 @@ impl<'a> Parser<'a> {
     fn parse_tabular(&mut self) -> Block {
         let _ = self.read_optional(); // optional positional arg [t]/[b]
         let _spec = self.read_group_or_empty(); // column spec
-        let start = self.pos;
-        let end = self.src[start..]
-            .find("\\end{tabular}")
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let body = &self.src[start..end];
-        self.pos = (end + "\\end{tabular}".len()).min(self.bytes.len());
+        let body = self.take_until("\\end{tabular}");
 
         let mut rows: Vec<Vec<Vec<Inline>>> = Vec::new();
         for raw_row in split_rows(body) {
@@ -514,7 +339,6 @@ impl<'a> Parser<'a> {
     // ---- verbatim / code ----
 
     fn parse_verbatim(&mut self, env: &str) -> Block {
-        let close = format!("\\end{{{env}}}");
         // lstlisting may carry `[options]` on the SAME line as \begin. Only
         // consume them there — read_optional()'s skip_inline_ws crosses newlines
         // and would otherwise swallow a body line that starts with `[`.
@@ -527,12 +351,7 @@ impl<'a> Parser<'a> {
         } else if self.bytes.get(self.pos) == Some(&b'\n') {
             self.pos += 1;
         }
-        let start = self.pos;
-        let end = self.src[start..]
-            .find(&close)
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let mut code = self.src[start..end].to_string();
+        let mut code = self.take_until(&format!("\\end{{{env}}}")).to_string();
         // Drop a single trailing newline before \end.
         if code.ends_with('\n') {
             code.pop();
@@ -540,7 +359,6 @@ impl<'a> Parser<'a> {
                 code.pop();
             }
         }
-        self.pos = (end + close.len()).min(self.bytes.len());
         Block::CodeBlock {
             lang: None,
             code,
@@ -552,27 +370,19 @@ impl<'a> Parser<'a> {
 
     fn parse_figure(&mut self) -> Block {
         let _ = self.read_optional(); // [htbp] placement
-        let start = self.pos;
-        let end = self.src[start..]
-            .find("\\end{figure}")
-            .map(|e| start + e)
-            .unwrap_or(self.bytes.len());
-        let body = self.src[start..end].to_string();
-        self.pos = (end + "\\end{figure}".len()).min(self.bytes.len());
-
-        let urls = find_all_includegraphics(&body);
-        let caption = find_caption(&body);
+        let body = self.take_until("\\end{figure}");
+        let image = |url| Block::Image {
+            url,
+            alt: String::new(),
+            link: None,
+        };
         // Emit one Image per graphic (subfigures), then the caption as an
         // emphasized paragraph. Extras go to `pending`; return the first block.
-        let mut blocks: Vec<Block> = urls
+        let mut blocks: Vec<Block> = find_all_includegraphics(body)
             .into_iter()
-            .map(|url| Block::Image {
-                url,
-                alt: String::new(),
-                link: None,
-            })
+            .map(image)
             .collect();
-        if let Some(cap) = caption {
+        if let Some(cap) = find_caption(body) {
             let inlines = parse_inlines(&cap);
             if !inlines.is_empty() {
                 blocks.push(Block::Paragraph(vec![Inline::Emph(inlines)]));
@@ -580,34 +390,19 @@ impl<'a> Parser<'a> {
         }
         if blocks.is_empty() {
             // No graphic found: emit an empty image so the figure isn't dropped.
-            return Block::Image {
-                url: String::new(),
-                alt: String::new(),
-                link: None,
-            };
+            return image(String::new());
         }
         let first = blocks.remove(0);
         self.pending.extend(blocks);
         first
     }
 
-    fn parse_quote(&mut self, env: &str) -> Block {
-        let inner = self.blocks_until(Some(env));
-        Block::Blockquote(inner.into_iter().map(|e| e.block).collect())
-    }
-
     // ---- paragraph ----
 
     fn parse_paragraph(&mut self) -> Option<Block> {
         let mut buf = String::new();
-        loop {
-            if self.pos >= self.bytes.len() {
-                break;
-            }
-            // Blank line terminates the paragraph.
-            if self.at_blank_line() {
-                break;
-            }
+        // Blank line terminates the paragraph.
+        while self.pos < self.bytes.len() && !self.at_blank_line() {
             if self.bytes[self.pos] == b'%' {
                 self.skip_comment();
                 continue;
@@ -617,33 +412,22 @@ impl<'a> Parser<'a> {
             if self.at_block_boundary() {
                 break;
             }
-            if let Some(ch) = self.next_text_char(&[]) {
-                buf.push_str(&ch);
-            } else {
+            let Some(ch) = self.next_text_char(&[]) else {
                 break;
-            }
+            };
+            buf.push_str(&ch);
         }
         let inlines = parse_inlines(buf.trim());
-        if inlines.is_empty() {
-            None
-        } else {
-            Some(Block::Paragraph(inlines))
-        }
+        (!inlines.is_empty()).then_some(Block::Paragraph(inlines))
     }
 
     /// True if the upcoming command/environment must start its own block.
     fn at_block_boundary(&self) -> bool {
-        if self.at_str("$$") || self.at_str("\\[") {
-            return true;
-        }
-        if self.at_str("\\begin{") {
-            // Peek the env name; math/inline-able envs handled at block level.
-            return true;
-        }
-        if self.at_str("\\end{") {
-            return true;
-        }
-        for kw in [
+        [
+            "$$",
+            "\\[",
+            "\\begin{",
+            "\\end{",
             "\\section",
             "\\subsection",
             "\\subsubsection",
@@ -651,12 +435,9 @@ impl<'a> Parser<'a> {
             "\\maketitle",
             "\\item",
             "\\hrule",
-        ] {
-            if self.at_str(kw) {
-                return true;
-            }
-        }
-        false
+        ]
+        .iter()
+        .any(|kw| self.at_str(kw))
     }
 
     // ---- low-level scanning ----
@@ -666,55 +447,33 @@ impl<'a> Parser<'a> {
     /// Stops (returns None) when at one of `stops`. Used to slurp raw runs that
     /// `parse_inlines` later interprets.
     fn next_text_char(&mut self, stops: &[&str]) -> Option<String> {
-        if self.pos >= self.bytes.len() {
+        if self.pos >= self.bytes.len() || stops.iter().any(|s| self.at_str(s)) {
             return None;
         }
-        for s in stops {
-            if self.at_str(s) {
-                return None;
-            }
-        }
-        let c = self.bytes[self.pos];
+        let start = self.pos;
+        let c = self.bytes[start];
         if c == b'\\' {
             // Keep the whole control sequence verbatim for the inline pass.
-            let start = self.pos;
             self.pos += 1;
-            if self.pos < self.bytes.len() {
-                let nc = self.bytes[self.pos];
-                if nc.is_ascii_alphabetic() {
-                    while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic()
-                    {
-                        self.pos += 1;
-                    }
-                } else {
-                    // Escaped symbol or \\ — take exactly one following char.
-                    // Must advance a full UTF-8 char so the `src[start..pos]`
-                    // slice below never lands mid-codepoint (e.g. `\é`).
-                    self.pos = (self.pos + utf8_len(nc)).min(self.bytes.len());
-                }
+            match self.bytes.get(self.pos) {
+                Some(nc) if nc.is_ascii_alphabetic() => self.skip_alphabetic(),
+                // Escaped symbol or \\ — take exactly one following char.
+                // Must advance a full UTF-8 char so the `src[start..pos]`
+                // slice below never lands mid-codepoint (e.g. `\é`).
+                Some(&nc) => self.pos = (self.pos + utf8_len(nc)).min(self.bytes.len()),
+                None => {}
             }
-            // Include the argument group(s) so inline parser sees them whole.
-            return Some(self.src[start..self.pos].to_string());
+        } else {
+            // Advance one UTF-8 char.
+            self.pos = (self.pos + utf8_len(c)).min(self.bytes.len());
         }
-        // Advance one UTF-8 char.
-        let ch_len = utf8_len(c);
-        let end = (self.pos + ch_len).min(self.bytes.len());
-        let s = self.src[self.pos..end].to_string();
-        self.pos = end;
-        Some(s)
+        Some(self.src[start..self.pos].to_string())
     }
 
-    fn peek_command_name(&self) -> String {
-        let mut i = self.pos;
-        if self.bytes.get(i) != Some(&b'\\') {
-            return String::new();
+    fn skip_alphabetic(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+            self.pos += 1;
         }
-        i += 1;
-        let start = i;
-        while i < self.bytes.len() && self.bytes[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        self.src[start..i].to_string()
     }
 
     /// Consumes `\name` plus an optional trailing `*`.
@@ -723,13 +482,10 @@ impl<'a> Parser<'a> {
             return;
         }
         self.pos += 1;
-        if self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
-                self.pos += 1;
-            }
-        } else if self.pos < self.bytes.len() {
-            // single-char control symbol
-            self.pos += 1;
+        match self.bytes.get(self.pos) {
+            Some(c) if c.is_ascii_alphabetic() => self.skip_alphabetic(),
+            Some(_) => self.pos += 1, // single-char control symbol
+            None => {}
         }
         if self.bytes.get(self.pos) == Some(&b'*') {
             self.pos += 1;
@@ -771,7 +527,7 @@ impl<'a> Parser<'a> {
     /// spaces/tabs before the `[`, no intervening newline).
     fn opt_on_current_line(&self) -> bool {
         let mut i = self.pos;
-        while matches!(self.bytes.get(i), Some(b' ') | Some(b'\t')) {
+        while matches!(self.bytes.get(i), Some(b' ' | b'\t')) {
             i += 1;
         }
         self.bytes.get(i) == Some(&b'[')
@@ -800,53 +556,40 @@ impl<'a> Parser<'a> {
     }
 
     fn at_end_env(&self, env: &str) -> bool {
-        let m = format!("\\end{{{env}}}");
-        self.at_str(&m)
+        self.at_str(&format!("\\end{{{env}}}"))
     }
 
     fn consume_end_env(&mut self, env: &str) {
-        let m = format!("\\end{{{env}}}");
-        if self.at_str(&m) {
-            self.pos += m.len();
+        if self.at_end_env(env) {
+            self.pos += "\\end{}".len() + env.len();
         }
     }
 
+    /// At an end of line that is followed, after spaces or tabs only, by
+    /// another end of line.
     fn at_blank_line(&self) -> bool {
-        // At current position: a run of inline ws then two newlines.
         let mut i = self.pos;
-        // current char must be a newline for a blank-line break
-        if self.bytes.get(i) != Some(&b'\n') && self.bytes.get(i) != Some(&b'\r') {
+        if !matches!(self.bytes.get(i), Some(b'\n' | b'\r')) {
             return false;
         }
         // consume one EOL
-        if self.bytes.get(i) == Some(&b'\r') {
+        if self.bytes[i] == b'\r' {
             i += 1;
         }
         if self.bytes.get(i) == Some(&b'\n') {
             i += 1;
         }
         // skip inline ws then require another EOL
-        while i < self.bytes.len() && (self.bytes[i] == b' ' || self.bytes[i] == b'\t') {
+        while matches!(self.bytes.get(i), Some(b' ' | b'\t')) {
             i += 1;
         }
-        matches!(self.bytes.get(i), Some(b'\n') | Some(b'\r'))
+        matches!(self.bytes.get(i), Some(b'\n' | b'\r'))
     }
 
+    /// Skips whitespace and comment lines.
     fn skip_blank(&mut self) {
-        self.skip_ws_and_comments();
-    }
-
-    fn skip_ws_and_comments(&mut self) {
-        loop {
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-                self.pos += 1;
-            }
-            if self.bytes.get(self.pos) == Some(&b'%') {
-                self.skip_comment();
-                continue;
-            }
-            break;
-        }
+        self.skip_comments();
+        self.skip_ws();
     }
 
     /// Skips comment lines (and the leading whitespace before a comment), but
@@ -854,23 +597,23 @@ impl<'a> Parser<'a> {
     fn skip_comments(&mut self) {
         loop {
             let save = self.pos;
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-                self.pos += 1;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b'%') {
+                self.pos = save;
+                break;
             }
-            if self.bytes.get(self.pos) == Some(&b'%') {
-                self.skip_comment();
-                continue;
-            }
-            self.pos = save;
-            break;
+            self.skip_comment();
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
         }
     }
 
     fn skip_inline_ws(&mut self) {
-        while matches!(
-            self.bytes.get(self.pos),
-            Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
-        ) {
+        while matches!(self.bytes.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
             self.pos += 1;
         }
     }
@@ -888,15 +631,14 @@ impl<'a> Parser<'a> {
 
 // ---- list item helpers ----
 
-fn make_item(text: String, mut nested: Vec<Block>) -> ListItem {
+fn make_item(text: String, nested: Vec<Block>) -> ListItem {
     let mut blocks: Vec<Block> = Vec::new();
     // LaTeX collapses whitespace runs (incl. newlines/indentation) to one space.
-    let collapsed = collapse_ws(text.trim());
-    let inlines = parse_inlines(&collapsed);
+    let inlines = parse_inlines(&collapse_ws(text.trim()));
     if !inlines.is_empty() {
         blocks.push(Block::Paragraph(inlines));
     }
-    blocks.append(&mut nested);
+    blocks.extend(nested);
     ListItem { task: None, blocks }
 }
 
@@ -905,15 +647,12 @@ fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = false;
     for c in s.chars() {
-        if c.is_whitespace() {
-            if !prev_ws {
-                out.push(' ');
-            }
-            prev_ws = true;
-        } else {
+        if !c.is_whitespace() {
             out.push(c);
-            prev_ws = false;
+        } else if !prev_ws {
+            out.push(' ');
         }
+        prev_ws = c.is_whitespace();
     }
     out
 }
@@ -999,11 +738,7 @@ fn strip_partial_rules(row: &str) -> String {
                     }
                 }
                 let s = s.trim_start();
-                if let Some((_, after)) = read_leading_group(s) {
-                    rest = after;
-                } else {
-                    rest = s;
-                }
+                rest = read_leading_group(s).map_or(s, |(_, after)| after);
                 continue 'outer;
             }
         }
@@ -1020,19 +755,15 @@ fn flatten_multicolumn(cell: &str) -> String {
     let Some(idx) = cell.find("\\multicolumn") else {
         return cell.to_string();
     };
-    let rest = &cell[idx + "\\multicolumn".len()..];
     // Read three brace groups; return the third.
-    let mut s = rest;
+    let mut s = &cell[idx + "\\multicolumn".len()..];
     let mut last = String::new();
     for _ in 0..3 {
-        let g = read_leading_group(s);
-        match g {
-            Some((inner, after)) => {
-                last = inner;
-                s = after;
-            }
-            None => break,
-        }
+        let Some((inner, after)) = read_leading_group(s) else {
+            break;
+        };
+        last = inner;
+        s = after;
     }
     let prefix = &cell[..idx];
     format!("{prefix}{last}{s}")
@@ -1151,14 +882,6 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
     let bytes = s.as_bytes();
     let mut i = 0;
 
-    macro_rules! flush {
-        () => {
-            if !text.is_empty() {
-                out.push(Inline::Text(std::mem::take(&mut text)));
-            }
-        };
-    }
-
     while i < s.len() {
         let c = bytes[i];
         if c == b'%' {
@@ -1198,7 +921,9 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
             if let Some(lit) = literal {
                 text.push_str(&lit);
             } else if let Some(node) = inl {
-                flush!();
+                if !text.is_empty() {
+                    out.push(Inline::Text(std::mem::take(&mut text)));
+                }
                 out.push(node);
             }
             i += consumed;
@@ -1213,7 +938,9 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
         text.push_str(&s[i..(i + ch_len).min(s.len())]);
         i += ch_len;
     }
-    flush!();
+    if !text.is_empty() {
+        out.push(Inline::Text(text));
+    }
     out
 }
 
@@ -1237,39 +964,29 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
     let name = control_word(s);
     let after_name = 1 + name.len();
     let consume_to = |after: &str| s.len() - after.len();
+    // The command's braced argument, and the bytes consumed through it.
+    let braced_arg = || {
+        let (arg, after) = take_arg(&s[after_name..]);
+        (arg, consume_to(after))
+    };
 
     match name.as_str() {
-        "textbf" | "bf" | "textsf" => {
-            let (arg, after) = take_arg(&s[after_name..]);
-            (
-                Some(Inline::Strong(parse_inlines(&arg))),
-                consume_to(after),
-                None,
-            )
+        "textbf" | "bf" | "textsf" | "paragraph" | "subparagraph" => {
+            let (arg, consumed) = braced_arg();
+            (Some(Inline::Strong(parse_inlines(&arg))), consumed, None)
         }
         "textit" | "emph" | "it" => {
-            let (arg, after) = take_arg(&s[after_name..]);
-            (
-                Some(Inline::Emph(parse_inlines(&arg))),
-                consume_to(after),
-                None,
-            )
+            let (arg, consumed) = braced_arg();
+            (Some(Inline::Emph(parse_inlines(&arg))), consumed, None)
         }
         "texttt" => {
-            let (arg, after) = take_arg(&s[after_name..]);
-            (
-                Some(Inline::Code(strip_inline_to_text(&arg))),
-                consume_to(after),
-                None,
-            )
+            let (arg, consumed) = braced_arg();
+            let code = inlines_text(&parse_inlines(&arg));
+            (Some(Inline::Code(code)), consumed, None)
         }
         "sout" => {
-            let (arg, after) = take_arg(&s[after_name..]);
-            (
-                Some(Inline::Strike(parse_inlines(&arg))),
-                consume_to(after),
-                None,
-            )
+            let (arg, consumed) = braced_arg();
+            (Some(Inline::Strike(parse_inlines(&arg))), consumed, None)
         }
         "verb" => {
             // \verb<delim>...<delim> — delim is a single char (may be multibyte).
@@ -1287,77 +1004,55 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "href" => {
             let (url, a1) = take_arg(&s[after_name..]);
             let (txt, a2) = take_arg(a1);
-            (
-                Some(Inline::Link {
-                    url: url.trim().to_string(),
-                    children: parse_inlines(&txt),
-                }),
-                consume_to(a2),
-                None,
-            )
+            let link = Inline::Link {
+                url: url.trim().to_string(),
+                children: parse_inlines(&txt),
+            };
+            (Some(link), consume_to(a2), None)
         }
         "url" => {
-            let (url, after) = take_arg(&s[after_name..]);
+            let (url, consumed) = braced_arg();
             let url = url.trim().to_string();
-            (
-                Some(Inline::Link {
-                    children: vec![Inline::Text(url.clone())],
-                    url,
-                }),
-                consume_to(after),
-                None,
-            )
+            let link = Inline::Link {
+                children: vec![Inline::Text(url.clone())],
+                url,
+            };
+            (Some(link), consumed, None)
         }
         "ref" | "pageref" => {
-            let (k, after) = take_arg(&s[after_name..]);
-            (None, consume_to(after), Some(k.trim().to_string()))
+            let (k, consumed) = braced_arg();
+            (None, consumed, Some(k.trim().to_string()))
         }
         "eqref" => {
-            let (k, after) = take_arg(&s[after_name..]);
-            (None, consume_to(after), Some(format!("({})", k.trim())))
+            let (k, consumed) = braced_arg();
+            (None, consumed, Some(format!("({})", k.trim())))
         }
         "cite" | "citep" | "citet" => {
-            let (k, after) = take_arg(&s[after_name..]);
-            (None, consume_to(after), Some(format!("[{}]", k.trim())))
+            let (k, consumed) = braced_arg();
+            (None, consumed, Some(format!("[{}]", k.trim())))
         }
         "footnote" => {
-            let (txt, after) = take_arg(&s[after_name..]);
-            (None, consume_to(after), Some(format!(" ({})", txt.trim())))
-        }
-        "paragraph" | "subparagraph" => {
-            let (txt, after) = take_arg(&s[after_name..]);
-            (
-                Some(Inline::Strong(parse_inlines(&txt))),
-                consume_to(after),
-                None,
-            )
+            let (txt, consumed) = braced_arg();
+            (None, consumed, Some(format!(" ({})", txt.trim())))
         }
         // Cross-ref anchors / index entries: consume the braced arg, emit nothing.
-        "label" | "index" => {
-            let (_arg, after) = take_arg(&s[after_name..]);
-            (None, consume_to(after), None)
-        }
+        "label" | "index" => (None, braced_arg().1, None),
         // No-content layout commands: drop the command entirely.
         "maketitle" | "centering" | "noindent" | "bigskip" | "medskip" | "smallskip"
         | "clearpage" | "newpage" | "vfill" | "hfill" => (None, after_name, None),
-        "" => {
-            // A lone backslash followed by punctuation already handled above;
-            // here just drop it.
-            (None, 1, None)
-        }
+        // A lone backslash followed by punctuation already handled above;
+        // here just drop it.
+        "" => (None, 1, None),
         _ => {
             // Unknown macro: if it has a brace arg, surface the arg as text;
             // otherwise drop the command (and any trailing star).
-            let mut after = &s[after_name..];
-            if bytes.get(after_name) == Some(&b'*') {
-                after = &s[after_name + 1..];
-            }
-            let trimmed = after.trim_start();
-            if trimmed.starts_with('{') {
+            let after = &s[after_name..];
+            let after = after.strip_prefix('*').unwrap_or(after);
+            if after.trim_start().starts_with('{') {
                 let (arg, rest) = take_arg(after);
                 // Re-parse the arg as inlines, but we must return a single
                 // node; wrap multiple into… we only return literal text here.
-                let inner = inline_to_string(&parse_inlines(&arg));
+                let inner = inlines_text(&parse_inlines(&arg));
                 (None, consume_to(rest), Some(inner))
             } else {
                 (None, consume_to(after), None)
@@ -1366,29 +1061,23 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
     }
 }
 
+/// The letters after the backslash that `s` starts with.
 fn control_word(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut i = 1;
-    while i < b.len() && b[i].is_ascii_alphabetic() {
-        i += 1;
-    }
-    s[1..i].to_string()
+    let len = s
+        .bytes()
+        .skip(1)
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    s[1..1 + len].to_string()
 }
 
 /// Reads a `{...}` argument (skipping leading ws). Returns inner + remainder.
 /// If no brace, takes the next single token (char or control word).
 fn take_arg(s: &str) -> (String, &str) {
     let t = s.trim_start();
-    if let Some((inner, after)) = read_leading_group(t) {
-        return (inner, after);
-    }
     // No group: single following char (common with \bf-style — but those are
     // switches; here we just grab nothing to stay safe).
-    (String::new(), t)
-}
-
-fn strip_inline_to_text(s: &str) -> String {
-    inline_to_string(&parse_inlines(s))
+    read_leading_group(t).unwrap_or((String::new(), t))
 }
 
 fn find_unescaped_dollar(s: &str) -> Option<usize> {
@@ -1405,32 +1094,6 @@ fn find_unescaped_dollar(s: &str) -> Option<usize> {
         i += 1;
     }
     None
-}
-
-// ---- shared helpers ----
-
-fn inline_to_string(v: &[Inline]) -> String {
-    let mut s = String::new();
-    for i in v {
-        stringify_inline(i, &mut s);
-    }
-    s
-}
-
-fn stringify_inline(i: &Inline, s: &mut String) {
-    match i {
-        Inline::Text(t) | Inline::Code(t) => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            for x in c {
-                stringify_inline(x, s);
-            }
-        }
-        Inline::Link { children, .. } => {
-            for x in children {
-                stringify_inline(x, s);
-            }
-        }
-    }
 }
 
 fn utf8_len(first: u8) -> usize {
@@ -1451,6 +1114,42 @@ mod tests {
 
     fn blocks(src: &str) -> Vec<Block> {
         parse(src).0.into_iter().map(|(_, b)| b).collect()
+    }
+
+    /// The inlines of the first block, which must be a paragraph.
+    fn paragraph(src: &str) -> Vec<Inline> {
+        match blocks(src).into_iter().next() {
+            Some(Block::Paragraph(inl)) => inl,
+            other => panic!("expected paragraph, got {other:?}"),
+        }
+    }
+
+    /// The source of the first block, which must be a Math diagram.
+    fn math(src: &str) -> String {
+        match blocks(src).into_iter().next() {
+            Some(Block::Diagram {
+                kind: DiagramKind::Math,
+                source,
+                ..
+            }) => source,
+            other => panic!("expected math diagram, got {other:?}"),
+        }
+    }
+
+    /// `(ordered, items)` of the first block, which must be a list.
+    fn list(src: &str) -> (bool, Vec<ListItem>) {
+        match blocks(src).into_iter().next() {
+            Some(Block::List { ordered, items, .. }) => (ordered, items),
+            other => panic!("expected list, got {other:?}"),
+        }
+    }
+
+    /// `(lang, code)` of the first block, which must be a code block.
+    fn code_block(src: &str) -> (Option<String>, String) {
+        match blocks(src).into_iter().next() {
+            Some(Block::CodeBlock { lang, code, .. }) => (lang, code),
+            other => panic!("expected code block, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1485,110 +1184,65 @@ mod tests {
 
     #[test]
     fn textbf_strong() {
-        let b = blocks("This is \\textbf{bold} text.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(inl.iter().any(|i| matches!(i, Inline::Strong(c)
-                    if c == &vec![Inline::Text("bold".into())])));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("This is \\textbf{bold} text.");
+        assert!(inl.iter().any(|i| matches!(i, Inline::Strong(c)
+            if c == &vec![Inline::Text("bold".into())])));
     }
 
     #[test]
     fn itemize_unordered() {
-        let b = blocks("\\begin{itemize}\\item a\\item b\\end{itemize}");
-        match &b[0] {
-            Block::List { ordered, items, .. } => {
-                assert!(!ordered);
-                assert_eq!(items.len(), 2);
-            }
-            other => panic!("expected list, got {other:?}"),
-        }
+        let (ordered, items) = list("\\begin{itemize}\\item a\\item b\\end{itemize}");
+        assert!(!ordered);
+        assert_eq!(items.len(), 2);
     }
 
     #[test]
     fn enumerate_ordered() {
-        let b = blocks("\\begin{enumerate}\\item a\\item b\\end{enumerate}");
-        match &b[0] {
-            Block::List { ordered, items, .. } => {
-                assert!(*ordered);
-                assert_eq!(items.len(), 2);
-            }
-            other => panic!("expected list, got {other:?}"),
-        }
+        let (ordered, items) = list("\\begin{enumerate}\\item a\\item b\\end{enumerate}");
+        assert!(ordered);
+        assert_eq!(items.len(), 2);
     }
 
     #[test]
     fn nested_list() {
         let src = "\\begin{itemize}\\item a\\begin{enumerate}\\item x\\item y\\end{enumerate}\\item b\\end{itemize}";
-        let b = blocks(src);
-        match &b[0] {
-            Block::List { items, .. } => {
-                assert_eq!(items.len(), 2);
-                // first item should contain a nested ordered list block
-                let has_nested = items[0]
-                    .blocks
-                    .iter()
-                    .any(|bl| matches!(bl, Block::List { ordered: true, .. }));
-                assert!(has_nested, "first item should nest an enumerate");
-            }
-            other => panic!("expected list, got {other:?}"),
-        }
+        let (_, items) = list(src);
+        assert_eq!(items.len(), 2);
+        // first item should contain a nested ordered list block
+        let has_nested = items[0]
+            .blocks
+            .iter()
+            .any(|bl| matches!(bl, Block::List { ordered: true, .. }));
+        assert!(has_nested, "first item should nest an enumerate");
     }
 
     #[test]
     fn dollar_display_math() {
-        let b = blocks("$$x^2$$");
-        match &b[0] {
-            Block::Diagram { kind, source, .. } => {
-                assert_eq!(*kind, DiagramKind::Math);
-                assert_eq!(source, "x^2");
-            }
-            other => panic!("expected math diagram, got {other:?}"),
-        }
+        assert_eq!(math("$$x^2$$"), "x^2");
     }
 
     #[test]
     fn align_env_preserves_wrapper() {
-        let b = blocks("\\begin{align} a &= b \\\\ c &= d \\end{align}");
-        match &b[0] {
-            Block::Diagram { kind, source, .. } => {
-                assert_eq!(*kind, DiagramKind::Math);
-                assert!(
-                    source.contains("\\begin{align}"),
-                    "wrapper must be preserved, got: {source}"
-                );
-                assert!(source.contains("\\end{align}"));
-            }
-            other => panic!("expected math diagram, got {other:?}"),
-        }
+        let source = math("\\begin{align} a &= b \\\\ c &= d \\end{align}");
+        assert!(
+            source.contains("\\begin{align}"),
+            "wrapper must be preserved, got: {source}"
+        );
+        assert!(source.contains("\\end{align}"));
     }
 
     #[test]
     fn bracket_math_trimmed() {
-        let b = blocks("\\[ y \\]");
-        match &b[0] {
-            Block::Diagram { kind, source, .. } => {
-                assert_eq!(*kind, DiagramKind::Math);
-                assert_eq!(source, "y");
-            }
-            other => panic!("expected math diagram, got {other:?}"),
-        }
+        assert_eq!(math("\\[ y \\]"), "y");
     }
 
     #[test]
     fn inline_math_literal() {
-        let b = blocks("Energy $x$ here.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                let joined = inline_to_string(inl);
-                assert!(joined.contains("$x$"), "got: {joined}");
-                // Must be a Text node, not a diagram/code.
-                assert!(inl.iter().all(|i| matches!(i, Inline::Text(_))));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("Energy $x$ here.");
+        let joined = inlines_text(&inl);
+        assert!(joined.contains("$x$"), "got: {joined}");
+        // Must be a Text node, not a diagram/code.
+        assert!(inl.iter().all(|i| matches!(i, Inline::Text(_))));
     }
 
     #[test]
@@ -1596,11 +1250,11 @@ mod tests {
         let b = blocks("\\begin{tabular}{ll} a & b \\\\ c & d \\end{tabular}");
         match &b[0] {
             Block::Table { headers, rows } => {
-                assert_eq!(inline_to_string(&headers[0]), "a");
-                assert_eq!(inline_to_string(&headers[1]), "b");
+                assert_eq!(inlines_text(&headers[0]), "a");
+                assert_eq!(inlines_text(&headers[1]), "b");
                 assert_eq!(rows.len(), 1);
-                assert_eq!(inline_to_string(&rows[0][0]), "c");
-                assert_eq!(inline_to_string(&rows[0][1]), "d");
+                assert_eq!(inlines_text(&rows[0][0]), "c");
+                assert_eq!(inlines_text(&rows[0][1]), "d");
             }
             other => panic!("expected table, got {other:?}"),
         }
@@ -1627,22 +1281,14 @@ mod tests {
 
     #[test]
     fn comment_stripped_and_escaped_dollar() {
-        let b = blocks("Cost is \\$5 % this is a comment\nper unit.");
-        let joined = match &b[0] {
-            Block::Paragraph(inl) => inline_to_string(inl),
-            other => panic!("expected paragraph, got {other:?}"),
-        };
+        let joined = inlines_text(&paragraph("Cost is \\$5 % this is a comment\nper unit."));
         assert!(joined.contains("$5"), "got: {joined}");
         assert!(!joined.contains("comment"), "comment leaked: {joined}");
     }
 
     #[test]
     fn unknown_macro_graceful() {
-        let b = blocks("Start \\foobar{hello} end.");
-        let joined = match &b[0] {
-            Block::Paragraph(inl) => inline_to_string(inl),
-            other => panic!("expected paragraph, got {other:?}"),
-        };
+        let joined = inlines_text(&paragraph("Start \\foobar{hello} end."));
         assert!(joined.contains("hello"), "got: {joined}");
     }
 
@@ -1664,14 +1310,11 @@ mod tests {
 
     #[test]
     fn href_link() {
-        let b = blocks("See \\href{http://x.com}{click} now.");
-        let link = match &b[0] {
-            Block::Paragraph(inl) => inl.iter().find_map(|i| match i {
-                Inline::Link { url, children } => Some((url.clone(), children.clone())),
-                _ => None,
-            }),
-            other => panic!("expected paragraph, got {other:?}"),
-        };
+        let inl = paragraph("See \\href{http://x.com}{click} now.");
+        let link = inl.iter().find_map(|i| match i {
+            Inline::Link { url, children } => Some((url.clone(), children.clone())),
+            _ => None,
+        });
         let (url, children) = link.expect("link node");
         assert_eq!(url, "http://x.com");
         assert_eq!(children, vec![Inline::Text("click".into())]);
@@ -1679,14 +1322,11 @@ mod tests {
 
     #[test]
     fn url_link() {
-        let b = blocks("\\url{http://y.com}");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(inl.iter().any(|i| matches!(i, Inline::Link { url, children }
-                    if url == "http://y.com" && children == &vec![Inline::Text("http://y.com".into())])));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("\\url{http://y.com}");
+        assert!(inl
+            .iter()
+            .any(|i| matches!(i, Inline::Link { url, children }
+            if url == "http://y.com" && children == &vec![Inline::Text("http://y.com".into())])));
     }
 
     #[test]
@@ -1712,15 +1352,9 @@ mod tests {
 
     #[test]
     fn verbatim_block() {
-        let src = "\\begin{verbatim}\nraw $not math$ & x\n\\end{verbatim}";
-        let b = blocks(src);
-        match &b[0] {
-            Block::CodeBlock { lang, code, .. } => {
-                assert!(lang.is_none());
-                assert!(code.contains("raw $not math$"), "got: {code:?}");
-            }
-            other => panic!("expected code block, got {other:?}"),
-        }
+        let (lang, code) = code_block("\\begin{verbatim}\nraw $not math$ & x\n\\end{verbatim}");
+        assert!(lang.is_none());
+        assert!(code.contains("raw $not math$"), "got: {code:?}");
     }
 
     #[test]
@@ -1734,53 +1368,33 @@ mod tests {
 
     #[test]
     fn equation_env_math() {
-        let b = blocks("\\begin{equation}\nE = mc^2 \\label{eq:e}\n\\end{equation}");
-        match &b[0] {
-            Block::Diagram { kind, source, .. } => {
-                assert_eq!(*kind, DiagramKind::Math);
-                assert!(source.contains("\\begin{equation}"));
-                assert!(
-                    !source.contains("\\label"),
-                    "label must be stripped: {source}"
-                );
-            }
-            other => panic!("expected math, got {other:?}"),
-        }
+        let source = math("\\begin{equation}\nE = mc^2 \\label{eq:e}\n\\end{equation}");
+        assert!(source.contains("\\begin{equation}"));
+        assert!(
+            !source.contains("\\label"),
+            "label must be stripped: {source}"
+        );
     }
 
     #[test]
     fn texttt_inline_code() {
-        let b = blocks("Run \\texttt{ls -la} now.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(inl
-                    .iter()
-                    .any(|i| matches!(i, Inline::Code(c) if c == "ls -la")));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("Run \\texttt{ls -la} now.");
+        assert!(inl
+            .iter()
+            .any(|i| matches!(i, Inline::Code(c) if c == "ls -la")));
     }
 
     #[test]
     fn verb_inline_code() {
-        let b = blocks("Type \\verb|x = 1| please.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(inl
-                    .iter()
-                    .any(|i| matches!(i, Inline::Code(c) if c == "x = 1")));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("Type \\verb|x = 1| please.");
+        assert!(inl
+            .iter()
+            .any(|i| matches!(i, Inline::Code(c) if c == "x = 1")));
     }
 
     #[test]
     fn cite_and_ref_as_text() {
-        let b = blocks("See \\cite{foo} and \\ref{sec:bar}.");
-        let joined = match &b[0] {
-            Block::Paragraph(inl) => inline_to_string(inl),
-            other => panic!("expected paragraph, got {other:?}"),
-        };
+        let joined = inlines_text(&paragraph("See \\cite{foo} and \\ref{sec:bar}."));
         assert!(joined.contains("[foo]"), "got: {joined}");
         assert!(joined.contains("sec:bar"), "got: {joined}");
     }
@@ -1844,15 +1458,10 @@ mod tests {
 
     #[test]
     fn verb_multibyte_delimiter() {
-        let b = blocks("Type \\verb€x = 1€ now.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(inl
-                    .iter()
-                    .any(|i| matches!(i, Inline::Code(c) if c == "x = 1")));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("Type \\verb€x = 1€ now.");
+        assert!(inl
+            .iter()
+            .any(|i| matches!(i, Inline::Code(c) if c == "x = 1")));
     }
 
     #[test]
@@ -1861,7 +1470,7 @@ mod tests {
         let paras: Vec<String> = blocks(src)
             .iter()
             .filter_map(|b| match b {
-                Block::Paragraph(inl) => Some(inline_to_string(inl)),
+                Block::Paragraph(inl) => Some(inlines_text(inl)),
                 _ => None,
             })
             .collect();
@@ -1890,33 +1499,24 @@ mod tests {
         assert_eq!(imgs, vec!["a.png".to_string(), "b.png".to_string()]);
         let has_caption = b.iter().any(|bl| {
             matches!(bl, Block::Paragraph(inl)
-            if inline_to_string(inl).contains("Two panels"))
+            if inlines_text(inl).contains("Two panels"))
         });
         assert!(has_caption, "caption dropped");
     }
 
     #[test]
     fn verbatim_keeps_leading_bracket_line() {
-        let src = "\\begin{verbatim}\n[server]\nhost = 1\n\\end{verbatim}";
-        match &blocks(src)[0] {
-            Block::CodeBlock { code, .. } => {
-                assert!(code.contains("[server]"), "leading [ line lost: {code:?}");
-                assert!(code.contains("host = 1"));
-            }
-            other => panic!("expected code block, got {other:?}"),
-        }
+        let (_, code) = code_block("\\begin{verbatim}\n[server]\nhost = 1\n\\end{verbatim}");
+        assert!(code.contains("[server]"), "leading [ line lost: {code:?}");
+        assert!(code.contains("host = 1"));
     }
 
     #[test]
     fn lstlisting_options_still_consumed() {
         let src = "\\begin{lstlisting}[language=Rust]\nfn main() {}\n\\end{lstlisting}";
-        match &blocks(src)[0] {
-            Block::CodeBlock { code, .. } => {
-                assert!(code.contains("fn main"));
-                assert!(!code.contains("language=Rust"), "options leaked: {code:?}");
-            }
-            other => panic!("expected code block, got {other:?}"),
-        }
+        let (_, code) = code_block(src);
+        assert!(code.contains("fn main"));
+        assert!(!code.contains("language=Rust"), "options leaked: {code:?}");
     }
 
     #[test]
@@ -1926,7 +1526,7 @@ mod tests {
         if let Block::Table { rows, .. } = &b[0] {
             for r in rows {
                 for cell in r {
-                    let t = inline_to_string(cell);
+                    let t = inlines_text(cell);
                     assert!(!t.contains("1-2"), "rule span leaked into cell: {t:?}");
                     assert!(!t.contains("lr"), "cmidrule trim leaked: {t:?}");
                 }
@@ -1946,45 +1546,29 @@ mod tests {
 
     #[test]
     fn paragraph_command_strong() {
-        let b = blocks("\\paragraph{Note} this matters.");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                assert!(matches!(inl.first(), Some(Inline::Strong(_))));
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let inl = paragraph("\\paragraph{Note} this matters.");
+        assert!(matches!(inl.first(), Some(Inline::Strong(_))));
     }
 
     #[test]
     fn item_preserves_word_spaces() {
-        let b = blocks("\\begin{itemize}\\item alpha beta\\item gamma delta\\end{itemize}");
-        match &b[0] {
-            Block::List { items, .. } => {
-                assert_eq!(items.len(), 2);
-                assert_eq!(item_text(&items[0]), "alpha beta");
-                assert_eq!(item_text(&items[1]), "gamma delta");
-            }
-            other => panic!("expected list, got {other:?}"),
-        }
+        let (_, items) = list("\\begin{itemize}\\item alpha beta\\item gamma delta\\end{itemize}");
+        assert_eq!(items.len(), 2);
+        assert_eq!(item_text(&items[0]), "alpha beta");
+        assert_eq!(item_text(&items[1]), "gamma delta");
     }
 
     fn item_text(it: &ListItem) -> String {
         match it.blocks.first() {
-            Some(Block::Paragraph(inl)) => inline_to_string(inl),
+            Some(Block::Paragraph(inl)) => inlines_text(inl),
             _ => String::new(),
         }
     }
 
     #[test]
     fn label_dropped_from_text() {
-        let b = blocks("\\label{foo} hello");
-        match &b[0] {
-            Block::Paragraph(inl) => {
-                let joined = inline_to_string(inl);
-                assert!(!joined.contains("foo"), "label key leaked: {joined:?}");
-                assert_eq!(joined.trim(), "hello");
-            }
-            other => panic!("expected paragraph, got {other:?}"),
-        }
+        let joined = inlines_text(&paragraph("\\label{foo} hello"));
+        assert!(!joined.contains("foo"), "label key leaked: {joined:?}");
+        assert_eq!(joined.trim(), "hello");
     }
 }

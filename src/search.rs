@@ -1,4 +1,4 @@
-use crate::ast::{Block, BlockId, Inline, ListItem};
+use crate::ast::{push_inlines_text, Block, BlockId};
 
 /// Case-insensitive substring search. Returns byte offsets **into `haystack`**
 /// (the original string), so callers can index `haystack` directly.
@@ -20,14 +20,15 @@ pub fn find_all(haystack: &str, needle: &str) -> Vec<usize> {
         if !n.is_ascii() {
             return Vec::new();
         }
-        return match_starts(&haystack.to_ascii_lowercase(), &n);
+        let h = haystack.to_ascii_lowercase();
+        return h.match_indices(n.as_str()).map(|(pos, _)| pos).collect();
     }
 
     let mut h = String::with_capacity(haystack.len());
     for ch in haystack.chars() {
         h.extend(ch.to_lowercase());
     }
-    let lowered = match_starts(&h, &n);
+    let lowered: Vec<usize> = h.match_indices(n.as_str()).map(|(pos, _)| pos).collect();
     if lowered.is_empty() {
         return lowered;
     }
@@ -50,18 +51,6 @@ pub fn find_all(haystack: &str, needle: &str) -> Vec<usize> {
     out
 }
 
-/// Non-overlapping start offsets of `needle` in `haystack`.
-fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    while let Some(idx) = haystack[start..].find(needle) {
-        let pos = start + idx;
-        out.push(pos);
-        start = pos + needle.len();
-    }
-    out
-}
-
 /// `find_all(haystack, needle).len()` without building the offset map or the
 /// match Vec. Takes the needle already lowercased so per-block callers lower
 /// it once. Same lowercasing + non-overlapping scan, so counts are identical.
@@ -69,17 +58,8 @@ pub fn count_all_lowered(haystack: &str, lowered_needle: &str) -> usize {
     if lowered_needle.is_empty() {
         return 0;
     }
-    let mut h = String::with_capacity(haystack.len());
-    for ch in haystack.chars() {
-        h.extend(ch.to_lowercase());
-    }
-    let mut count = 0;
-    let mut start = 0;
-    while let Some(idx) = h[start..].find(lowered_needle) {
-        count += 1;
-        start = start + idx + lowered_needle.len();
-    }
-    count
+    let mut scratch = String::with_capacity(haystack.len());
+    count_lowered_into(haystack, lowered_needle, &mut scratch)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,13 +153,7 @@ fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String
             scratch.extend(ch.to_lowercase());
         }
     }
-    let mut count = 0;
-    let mut start = 0;
-    while let Some(idx) = scratch[start..].find(lowered_needle) {
-        count += 1;
-        start = start + idx + lowered_needle.len();
-    }
-    count
+    scratch.matches(lowered_needle).count()
 }
 
 #[cfg(test)]
@@ -192,13 +166,13 @@ fn block_text(b: &Block) -> String {
 fn push_block_text(b: &Block, out: &mut String) {
     match b {
         Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
-            for i in inlines {
-                push_inline_text(i, out);
-            }
+            push_inlines_text(inlines, out);
             out.push('\n');
         }
-        Block::CodeBlock { code, .. } => {
-            out.push_str(code);
+        Block::CodeBlock { code: text, .. }
+        | Block::Image { alt: text, .. }
+        | Block::Diagram { source: text, .. } => {
+            out.push_str(text);
             out.push('\n');
         }
         Block::Blockquote(blocks) => {
@@ -207,59 +181,20 @@ fn push_block_text(b: &Block, out: &mut String) {
             }
         }
         Block::List { items, .. } => {
-            for it in items {
-                push_list_item(it, out);
+            for x in items.iter().flat_map(|it| &it.blocks) {
+                push_block_text(x, out);
             }
         }
         Block::Table { headers, rows } => {
-            for cell in headers {
-                for i in cell {
-                    push_inline_text(i, out);
-                }
-                out.push(' ');
-            }
-            out.push('\n');
-            for r in rows {
-                for cell in r {
-                    for i in cell {
-                        push_inline_text(i, out);
-                    }
+            for row in std::iter::once(headers).chain(rows) {
+                for cell in row {
+                    push_inlines_text(cell, out);
                     out.push(' ');
                 }
                 out.push('\n');
             }
         }
-        Block::Image { alt, .. } => {
-            out.push_str(alt);
-            out.push('\n');
-        }
-        Block::Diagram { source, .. } => {
-            out.push_str(source);
-            out.push('\n');
-        }
         Block::Rule => {}
-    }
-}
-
-fn push_list_item(it: &ListItem, out: &mut String) {
-    for b in &it.blocks {
-        push_block_text(b, out);
-    }
-}
-
-fn push_inline_text(i: &Inline, out: &mut String) {
-    match i {
-        Inline::Text(t) | Inline::Code(t) => out.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-            for x in c {
-                push_inline_text(x, out);
-            }
-        }
-        Inline::Link { children, .. } => {
-            for x in children {
-                push_inline_text(x, out);
-            }
-        }
     }
 }
 
