@@ -111,24 +111,20 @@ pub fn display_list(blocks: &[(BlockId, Block)], folded: &HashSet<BlockId>) -> V
     let mut out = Vec::with_capacity(blocks.len());
     let mut fold_until: Option<u8> = None;
     for (i, (id, b)) in blocks.iter().enumerate() {
-        if let Block::Heading { level, .. } = b {
-            let lvl = *level as u8;
-            if let Some(thresh) = fold_until {
-                if lvl > thresh {
-                    continue;
-                }
-                fold_until = None;
+        let level = match b {
+            Block::Heading { level, .. } => Some(*level as u8),
+            _ => None,
+        };
+        if let Some(thresh) = fold_until {
+            if level.is_none_or(|lvl| lvl > thresh) {
+                continue;
             }
-            out.push(i);
-            if folded.contains(id) {
-                fold_until = Some(lvl);
-            }
-            continue;
-        }
-        if fold_until.is_some() {
-            continue;
+            fold_until = None;
         }
         out.push(i);
+        if level.is_some() && folded.contains(id) {
+            fold_until = level;
+        }
     }
     out
 }
@@ -182,10 +178,7 @@ impl VirtWindow {
         offset_y: f32,
         viewport_h: f32,
     ) {
-        self.display = display_list(blocks, folded);
-        self.prefix = prefix_sums(blocks, &self.display, cache);
-        self.adjustments.clear();
-        self.rebuild_at_current_shape(offset_y, viewport_h);
+        self.install_shape(Self::shape(blocks, folded, cache), offset_y, viewport_h);
     }
 
     /// Build an immutable shape from a complete block list. Callers that own a
@@ -205,10 +198,14 @@ impl VirtWindow {
     /// range. The vectors are moved into this window; no all-block scan occurs
     /// on the update thread.
     pub fn install_shape(&mut self, shape: VirtShape, offset_y: f32, viewport_h: f32) {
+        self.set_shape(shape);
+        self.rebuild_at_current_shape(offset_y, viewport_h);
+    }
+
+    fn set_shape(&mut self, shape: VirtShape) {
         self.display = shape.display;
         self.prefix = shape.prefix;
         self.adjustments.clear();
-        self.rebuild_at_current_shape(offset_y, viewport_h);
     }
 
     pub fn install_shape_arc(
@@ -217,10 +214,7 @@ impl VirtWindow {
         offset_y: f32,
         viewport_h: f32,
     ) {
-        match std::sync::Arc::try_unwrap(shape) {
-            Ok(shape) => self.install_shape(shape, offset_y, viewport_h),
-            Err(shape) => self.install_shape((*shape).clone(), offset_y, viewport_h),
-        }
+        self.install_shape(std::sync::Arc::unwrap_or_clone(shape), offset_y, viewport_h);
     }
 
     /// Apply one measured display-entry height without rebuilding the complete
@@ -251,8 +245,9 @@ impl VirtWindow {
     pub fn prefix_at(&self, index: usize) -> f32 {
         self.prefix
             .get(index)
+            .or(self.prefix.last())
             .copied()
-            .unwrap_or_else(|| self.prefix.last().copied().unwrap_or(0.0))
+            .unwrap_or(0.0)
             + self.adjustment_before(index)
     }
 
@@ -320,9 +315,7 @@ impl VirtWindow {
         ast_idx: usize,
         viewport_h: f32,
     ) {
-        self.display = display_list(blocks, folded);
-        self.prefix = prefix_sums(blocks, &self.display, cache);
-        self.adjustments.clear();
+        self.set_shape(Self::shape(blocks, folded, cache));
         let dpos = self.display.binary_search(&ast_idx).unwrap_or_else(|i| i);
         let offset = self.block_top(dpos) - viewport_h.max(400.0) * 0.38;
         self.rebuild_at_current_shape(offset.max(0.0), viewport_h);
@@ -407,6 +400,21 @@ mod tests {
         }
     }
 
+    /// The window over `n` paragraphs, nothing folded or measured, with an
+    /// 800 px viewport at `offset_y`.
+    fn window(n: u64, offset_y: f32) -> VirtWindow {
+        let mut w = VirtWindow::default();
+        let cache = HeightCache::default();
+        w.rebuild(
+            &make_paragraphs(n),
+            &HashSet::new(),
+            &cache,
+            offset_y,
+            800.0,
+        );
+        w
+    }
+
     #[test]
     fn display_list_without_folds_is_identity() {
         let blocks = make_paragraphs(5);
@@ -449,15 +457,7 @@ mod tests {
 
     #[test]
     fn small_doc_is_inactive_and_renders_fully() {
-        let blocks = make_paragraphs(10);
-        let mut w = VirtWindow::default();
-        w.rebuild(
-            &blocks,
-            &HashSet::new(),
-            &HeightCache::default(),
-            0.0,
-            800.0,
-        );
+        let w = window(10, 0.0);
         assert!(!w.active);
         assert_eq!(w.range, (0, 10));
         assert_eq!(w.top_spacer(), None);
@@ -467,10 +467,7 @@ mod tests {
 
     #[test]
     fn big_doc_windows_and_spacers_cover_the_rest() {
-        let blocks = make_paragraphs(1000);
-        let mut w = VirtWindow::default();
-        let cache = HeightCache::default();
-        w.rebuild(&blocks, &HashSet::new(), &cache, 20_000.0, 800.0);
+        let w = window(1000, 20_000.0);
         assert!(w.active);
         let (s, e) = w.range;
         assert!(s > 0, "window must not start at the top");
@@ -488,12 +485,8 @@ mod tests {
 
     #[test]
     fn window_covers_viewport_plus_padding() {
-        let blocks = make_paragraphs(1000);
-        let mut w = VirtWindow::default();
-        let cache = HeightCache::default();
-        let offset = 20_000.0;
-        let vh = 800.0;
-        w.rebuild(&blocks, &HashSet::new(), &cache, offset, vh);
+        let (offset, vh) = (20_000.0, 800.0);
+        let w = window(1000, offset);
         let (s, e) = w.range;
         assert!(w.prefix[s] <= offset, "window starts above the viewport");
         assert!(w.prefix[e] >= offset + vh, "window ends below the viewport");
@@ -506,15 +499,7 @@ mod tests {
 
     #[test]
     fn offset_past_end_clamps() {
-        let blocks = make_paragraphs(1000);
-        let mut w = VirtWindow::default();
-        w.rebuild(
-            &blocks,
-            &HashSet::new(),
-            &HeightCache::default(),
-            10_000_000.0,
-            800.0,
-        );
+        let w = window(1000, 10_000_000.0);
         let (s, e) = w.range;
         assert!(s < e, "clamped window must still render the tail");
         assert_eq!(e, 1000);
@@ -545,10 +530,7 @@ mod tests {
 
     #[test]
     fn display_pos_at_maps_offsets_to_entries() {
-        let blocks = make_paragraphs(100);
-        let mut w = VirtWindow::default();
-        let cache = HeightCache::default();
-        w.rebuild(&blocks, &HashSet::new(), &cache, 0.0, 800.0);
+        let w = window(100, 0.0);
         assert_eq!(w.display_pos_at(0.0), Some(0));
         let top_of_5 = w.prefix[5];
         assert_eq!(w.display_pos_at(top_of_5 + 1.0), Some(5));

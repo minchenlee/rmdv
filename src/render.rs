@@ -4,7 +4,7 @@ use crate::diagram::{DiagramCache, DiagramState};
 use crate::keyed_body::{KeyedBody, RowKey};
 use crate::select_scope::TargetMark;
 use crate::selectable::{rich_text_links, rich_text_spaced, RtSpan, TextFills};
-use crate::theme::{Palette, Typography};
+use crate::theme::{radius, Palette, Typography};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Renderer as _, Shell};
 use iced::widget::{
@@ -268,13 +268,6 @@ fn detect_data_lang(code: &str) -> DataLang {
     let t = code.trim_start();
     if t.starts_with('{') || t.starts_with('[') {
         return DataLang::Json;
-    }
-    if code.lines().any(|l| {
-        let lt = l.trim_start();
-        lt.starts_with('[') && lt.contains(']')
-    }) && !code.contains(':')
-    {
-        return DataLang::Toml;
     }
     if code.contains(" = ") || code.lines().any(|l| l.trim_start().starts_with('[')) {
         return DataLang::Toml;
@@ -569,11 +562,7 @@ fn render_block<'a>(
                     bottom: 10.0,
                     left: 12.0,
                 })
-                .style(framed(
-                    pal.code_bg,
-                    pal.code_border,
-                    crate::theme::radius::MD,
-                ))
+                .style(framed(pal.code_bg, pal.code_border, radius::MD))
                 .width(Length::Fill);
             TargetMark::new(
                 move || ReaderTarget::Code(code.clone()),
@@ -848,7 +837,7 @@ fn make_span<'a>(
         s = s.background(c);
     } else if code {
         s = s.background(pal.chip()).border(iced::Border {
-            radius: crate::theme::radius::XS.into(),
+            radius: radius::XS.into(),
             ..Default::default()
         });
     }
@@ -1184,7 +1173,7 @@ fn error_tip<'a>(content: Element<'a, Message>, msg: &str, pal: &Palette) -> Ele
         content,
         container(text(msg.to_string()).color(pal.fg).size(12))
             .padding(Padding::from([4, 8]))
-            .style(framed(pal.surface_alt, pal.rule, crate::theme::radius::SM)),
+            .style(framed(pal.surface_alt, pal.rule, radius::SM)),
         tooltip::Position::Top,
     )
     .into()
@@ -1239,11 +1228,7 @@ fn render_diagram<'a>(
                 .padding(Padding::from(10))
                 .max_height(600.0)
                 .width(Length::Fill)
-                .style(framed(
-                    pal.code_bg,
-                    pal.code_border,
-                    crate::theme::radius::MD,
-                ));
+                .style(framed(pal.code_bg, pal.code_border, radius::MD));
             // Whole-area click → zoom (mirrors image click-to-zoom UX).
             let clickable = crate::app::reader_tip(
                 mouse_area(body)
@@ -1277,11 +1262,7 @@ fn source_code_block<'a>(
     color.a = (color.a * opacity).clamp(0.0, 1.0);
     container(source_text(source, typ, color))
         .padding(Padding::from([10, 12]))
-        .style(framed(
-            pal.code_bg,
-            pal.code_border,
-            crate::theme::radius::MD,
-        ))
+        .style(framed(pal.code_bg, pal.code_border, radius::MD))
         .width(Length::Fill)
         .into()
 }
@@ -1290,7 +1271,7 @@ fn source_code_block<'a>(
 fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Message> {
     container(text(label).size(11).color(fg))
         .padding(Padding::from([2, 8]))
-        .style(framed(pal.chip(), pal.border(), crate::theme::radius::XS))
+        .style(framed(pal.chip(), pal.border(), radius::XS))
         .into()
 }
 
@@ -1361,7 +1342,7 @@ fn task_checkbox<'a>(checked: bool, line: f32, pal: &Palette) -> Element<'a, Mes
             border: iced::Border {
                 color: if checked { pal_c.accent } else { pal_c.muted },
                 width: 1.5,
-                radius: crate::theme::radius::XS.into(),
+                radius: radius::XS.into(),
             },
             ..Default::default()
         });
@@ -1403,7 +1384,7 @@ fn render_table<'a>(
             } else {
                 text("").into()
             };
-            cells.push(AdaptiveTableCell { content }.into());
+            cells.push(content);
         }
     }
 
@@ -1912,23 +1893,14 @@ fn copy_button<'a>(
     copied: bool,
     pal: &Palette,
 ) -> Element<'a, Message> {
-    let pal_c = *pal;
     let (code, color) = if copied {
-        (crate::icon::ic::CHECK, pal_c.accent)
+        (crate::icon::ic::CHECK, pal.accent)
     } else {
-        (crate::icon::ic::COPY, pal_c.muted)
+        (crate::icon::ic::COPY, pal.muted)
     };
     let face = container(crate::icon::glyph(code, 13.0, color))
         .padding(Padding::from([4, 6]))
-        .style(move |_| container::Style {
-            background: Some(pal_c.code_bg.into()),
-            border: iced::Border {
-                color: pal_c.code_border,
-                width: 1.0,
-                radius: crate::theme::radius::SM.into(),
-            },
-            ..Default::default()
-        });
+        .style(framed(pal.code_bg, pal.code_border, radius::SM));
     container(crate::app::reader_tip(
         mouse_area(face)
             .interaction(iced::mouse::Interaction::Pointer)
@@ -1938,7 +1910,7 @@ fn copy_button<'a>(
             )),
         action,
         tooltip::Position::Left,
-        pal_c,
+        *pal,
     ))
     .padding(Padding::from([6, 8]))
     .align_x(iced::alignment::Horizontal::Right)
@@ -1946,18 +1918,14 @@ fn copy_button<'a>(
     .into()
 }
 
-/// A table cell that switches between intrinsic measurement and the shared
-/// fixed-column layout supplied by [`AdaptiveTable`].
+/// The width of a table cell laid out in `limits`: intrinsic measurement or
+/// the shared fixed column supplied by [`AdaptiveTable`].
 ///
 /// The table's first pass marks its limits as shrink-wrapped. In that pass the
 /// cell uses `Length::Shrink`, so an unbounded horizontal scroll limit cannot
 /// make every non-empty column report the same maximum width. The final pass
 /// uses fixed limits, and the cell switches to `Length::Fill` so the content
 /// wraps against the column width and all rows stay aligned.
-struct AdaptiveTableCell<'a> {
-    content: Element<'a, Message>,
-}
-
 fn adaptive_table_cell_width(limits: &layout::Limits) -> Length {
     if limits.compression().width {
         Length::Shrink
@@ -1966,154 +1934,31 @@ fn adaptive_table_cell_width(limits: &layout::Limits) -> Length {
     }
 }
 
-impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTableCell<'_> {
-    fn tag(&self) -> tree::Tag {
-        self.content.as_widget().tag()
-    }
-
-    fn state(&self) -> tree::State {
-        self.content.as_widget().state()
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        self.content.as_widget().children()
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        self.content.as_widget().diff(tree);
-    }
-
-    fn size(&self) -> Size<Length> {
-        Size {
-            width: Length::Fill,
-            height: Length::Shrink,
-        }
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        // `AdaptiveTable` passes compressed limits during its intrinsic
-        // measurement pass and fixed limits during final layout.
-        let width = adaptive_table_cell_width(limits);
-
-        container::layout(
-            limits,
-            width,
-            Length::Shrink,
-            f32::INFINITY,
-            f32::INFINITY,
-            Padding::from([TABLE_CELL_PAD.0, TABLE_CELL_PAD.1]),
-            iced::alignment::Horizontal::Left,
-            iced::alignment::Vertical::Top,
-            |limits| self.content.as_widget_mut().layout(tree, renderer, limits),
-        )
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        if let Some(clipped_viewport) = bounds.intersection(viewport) {
-            self.content.as_widget().draw(
-                tree,
-                renderer,
-                theme,
-                style,
-                layout.children().next().unwrap(),
-                cursor,
-                &clipped_viewport,
-            );
-        }
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget_mut().update(
-            tree,
-            event,
-            layout.children().next().unwrap(),
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(
-            tree,
-            layout.children().next().unwrap(),
-            cursor,
-            viewport,
-            renderer,
-        )
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content.as_widget_mut().operate(
-            tree,
-            layout.children().next().unwrap(),
-            renderer,
-            operation,
-        );
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content.as_widget_mut().overlay(
-            tree,
-            layout.children().next().unwrap(),
-            renderer,
-            viewport,
-            translation,
-        )
-    }
+/// Lays out a table cell in `limits`: its content inside the cell padding.
+fn layout_cell(
+    content: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    renderer: &iced::Renderer,
+    limits: &layout::Limits,
+) -> layout::Node {
+    container::layout(
+        limits,
+        adaptive_table_cell_width(limits),
+        Length::Shrink,
+        f32::INFINITY,
+        f32::INFINITY,
+        Padding::from([TABLE_CELL_PAD.0, TABLE_CELL_PAD.1]),
+        iced::alignment::Horizontal::Left,
+        iced::alignment::Vertical::Top,
+        |limits| content.as_widget_mut().layout(tree, renderer, limits),
+    )
 }
 
-impl<'a> From<AdaptiveTableCell<'a>> for Element<'a, Message> {
-    fn from(cell: AdaptiveTableCell<'a>) -> Self {
-        Element::new(cell)
-    }
+/// The layout of a cell's content, inside the padded `cell`.
+fn cell_content(cell: Layout<'_>) -> Layout<'_> {
+    cell.children()
+        .next()
+        .expect("a table cell holds its content")
 }
 
 /// Final column widths for a table whose columns measured `natural` wide.
@@ -2202,7 +2047,7 @@ struct TableStyle {
 impl TableStyle {
     fn from_palette(pal: &Palette) -> Self {
         Self {
-            radius: crate::theme::radius::TABLE,
+            radius: radius::TABLE,
             border_width: 1.0,
             border: pal.rule,
             header_bg: pal.surface_alt,
@@ -2217,12 +2062,7 @@ impl TableStyle {
     /// shows outside the rounded frame.
     fn header_radius(&self, rows: usize) -> iced::border::Radius {
         let bottom = if rows <= 1 { self.radius } else { 0.0 };
-        iced::border::Radius {
-            top_left: self.radius,
-            top_right: self.radius,
-            bottom_right: bottom,
-            bottom_left: bottom,
-        }
+        iced::border::top(self.radius).bottom(bottom)
     }
 }
 
@@ -2274,9 +2114,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
 
         for (index, (cell, state)) in self.cells.iter_mut().zip(&mut tree.children).enumerate() {
             let column = index % columns;
-            let node = cell
-                .as_widget_mut()
-                .layout(state, renderer, &measure_limits);
+            let node = layout_cell(cell, state, renderer, &measure_limits);
             column_widths[column] =
                 column_widths[column].max(node.size().width.min(TABLE_MAX_COLUMN));
         }
@@ -2313,7 +2151,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
             let cell_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY))
                 .width(Length::Fixed(width))
                 .height(Length::Shrink);
-            let node = cell.as_widget_mut().layout(state, renderer, &cell_limits);
+            let node = layout_cell(cell, state, renderer, &cell_limits);
             row_heights[row] = row_heights[row].max(node.size().height);
             cells[index] = node;
         }
@@ -2364,7 +2202,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
             .zip(layout.children())
         {
             cell.as_widget_mut().update(
-                state, event, layout, cursor, renderer, clipboard, shell, viewport,
+                state,
+                event,
+                cell_content(layout),
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
             );
         }
     }
@@ -2383,88 +2228,60 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
         let metrics = tree.state.downcast_ref::<AdaptiveTableMetrics>();
         let table = &self.style;
         let row_count = metrics.rows.len();
+        let quad = |bounds, border| renderer::Quad {
+            bounds,
+            border,
+            snap: true,
+            ..Default::default()
+        };
+        let rounded = iced::border::rounded(table.radius);
 
         // The body fill carries the frame's rounded corners. Row surfaces are
         // drawn independently from cell content, so the header fill stays
         // continuous even when a row's tallest cell is taller than its
         // neighbors.
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds,
-                border: iced::Border {
-                    radius: table.radius.into(),
-                    ..Default::default()
-                },
-                snap: true,
-                ..Default::default()
-            },
-            Background::Color(table.body_bg),
-        );
-        if let Some(header) = metrics.rows.first().copied() {
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: Rectangle {
-                        height: header,
-                        ..bounds
-                    },
-                    border: iced::Border {
-                        radius: table.header_radius(row_count),
-                        ..Default::default()
-                    },
-                    snap: true,
-                    ..Default::default()
-                },
-                Background::Color(table.header_bg),
-            );
+        renderer.fill_quad(quad(bounds, rounded), table.body_bg);
+        if let Some(&height) = metrics.rows.first() {
+            let header = Rectangle { height, ..bounds };
+            let corners = iced::border::rounded(table.header_radius(row_count));
+            renderer.fill_quad(quad(header, corners), table.header_bg);
         }
 
+        // Each cell clips its content.
         for ((cell, state), layout) in self.cells.iter().zip(&tree.children).zip(layout.children())
         {
-            cell.as_widget()
-                .draw(state, renderer, theme, style, layout, cursor, viewport);
+            if let Some(clipped_viewport) = layout.bounds().intersection(viewport) {
+                cell.as_widget().draw(
+                    state,
+                    renderer,
+                    theme,
+                    style,
+                    cell_content(layout),
+                    cursor,
+                    &clipped_viewport,
+                );
+            }
         }
 
         // Row rules stop inside the frame stroke. They sit at least a header
         // height away from the top and bottom edges, so the rounded corners
         // never cut them.
         let mut y = bounds.y;
-        for height in metrics
-            .rows
-            .iter()
-            .copied()
-            .take(row_count.saturating_sub(1))
-        {
+        for height in metrics.rows.iter().take(row_count.saturating_sub(1)) {
             y += height;
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: Rectangle {
-                        x: bounds.x + table.border_width,
-                        y,
-                        width: (bounds.width - 2.0 * table.border_width).max(0.0),
-                        height: table.row_rule,
-                    },
-                    snap: true,
-                    ..Default::default()
-                },
-                table.border,
-            );
+            let rule = Rectangle {
+                x: bounds.x + table.border_width,
+                y,
+                width: (bounds.width - 2.0 * table.border_width).max(0.0),
+                height: table.row_rule,
+            };
+            renderer.fill_quad(quad(rule, iced::Border::default()), table.border);
             y += table.row_rule;
         }
 
         // The frame stroke goes last so it sits above the fills and rules.
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds,
-                border: iced::Border {
-                    color: table.border,
-                    width: table.border_width,
-                    radius: table.radius.into(),
-                },
-                snap: true,
-                ..Default::default()
-            },
-            Background::Color(iced::Color::TRANSPARENT),
-        );
+        let stroke = rounded.color(table.border).width(table.border_width);
+        renderer.fill_quad(quad(bounds, stroke), iced::Color::TRANSPARENT);
     }
 
     fn mouse_interaction(
@@ -2480,8 +2297,13 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
             .zip(&tree.children)
             .zip(layout.children())
             .map(|((cell, state), layout)| {
-                cell.as_widget()
-                    .mouse_interaction(state, layout, cursor, viewport, renderer)
+                cell.as_widget().mouse_interaction(
+                    state,
+                    cell_content(layout),
+                    cursor,
+                    viewport,
+                    renderer,
+                )
             })
             .max()
             .unwrap_or_default()
@@ -2501,7 +2323,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
             .zip(layout.children())
         {
             cell.as_widget_mut()
-                .operate(state, layout, renderer, operation);
+                .operate(state, cell_content(layout), renderer, operation);
         }
     }
 
@@ -2513,14 +2335,22 @@ impl Widget<Message, iced::Theme, iced::Renderer> for AdaptiveTable<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        overlay::from_children(
-            &mut self.cells,
-            tree,
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
+        let overlays: Vec<_> = self
+            .cells
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+            .filter_map(|((cell, state), layout)| {
+                cell.as_widget_mut().overlay(
+                    state,
+                    cell_content(layout),
+                    renderer,
+                    viewport,
+                    translation,
+                )
+            })
+            .collect();
+        (!overlays.is_empty()).then(|| overlay::Group::with_children(overlays).overlay())
     }
 }
 

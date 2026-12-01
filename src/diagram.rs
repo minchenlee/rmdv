@@ -170,20 +170,17 @@ impl DiagramCache {
             if matches!(self.inner.peek_lru(), Some((_, DiagramState::Pending))) {
                 break;
             }
-            if let Some((_, dropped)) = self.inner.pop_lru() {
-                self.bytes = self.bytes.saturating_sub(state_cost(&dropped));
-            } else {
+            let Some((_, dropped)) = self.inner.pop_lru() else {
                 break;
-            }
+            };
+            self.bytes = self.bytes.saturating_sub(state_cost(&dropped));
         }
     }
 
     pub fn remove(&mut self, key: &(u64, u32)) -> Option<DiagramState> {
-        let removed = self.inner.pop(key);
-        if let Some(state) = removed.as_ref() {
-            self.bytes = self.bytes.saturating_sub(state_cost(state));
-        }
-        removed
+        let removed = self.inner.pop(key)?;
+        self.bytes = self.bytes.saturating_sub(state_cost(&removed));
+        Some(removed)
     }
 
     pub fn len(&self) -> usize {
@@ -234,25 +231,23 @@ pub fn theme_id(palette: &Palette) -> u32 {
         palette.tree_selected_bg,
         palette.tree_selected_border,
     ] {
-        hash_color(&c, &mut h);
+        // Color isn't Hash; fold bytes manually.
+        for channel in [c.r, c.g, c.b, c.a] {
+            channel.to_bits().hash(&mut h);
+        }
     }
     let full = h.finish();
     (full ^ (full >> 32)) as u32
 }
 
-fn hash_color<H: Hasher>(c: &Color, h: &mut H) {
-    // Color isn't Hash; fold bytes manually.
-    c.r.to_bits().hash(h);
-    c.g.to_bits().hash(h);
-    c.b.to_bits().hash(h);
-    c.a.to_bits().hash(h);
+/// The 8-bit sRGB channels of `c`, without its alpha.
+fn rgb8(c: Color) -> [u8; 3] {
+    [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 fn color_to_hex(c: Color) -> String {
-    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", r, g, b)
+    let [r, g, b] = rgb8(c);
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 /// Flatten an sRGB overlay onto its opaque backdrop before encoding RGB.
@@ -329,17 +324,11 @@ fn dot_preamble(palette: &Palette, font_family: &str) -> String {
 /// is found, returns `source` unchanged (the parser will error out anyway,
 /// and we don't want to mangle malformed input).
 fn inject_dot_preamble(source: &str, preamble: &str) -> String {
-    if let Some(idx) = source.find('{') {
-        let (head, tail) = source.split_at(idx + 1);
-        let mut out = String::with_capacity(source.len() + preamble.len() + 1);
-        out.push_str(head);
-        out.push('\n');
-        out.push_str(preamble);
-        out.push_str(tail);
-        out
-    } else {
-        source.to_string()
-    }
+    let Some(idx) = source.find('{') else {
+        return source.to_string();
+    };
+    let (head, tail) = source.split_at(idx + 1);
+    [head, "\n", preamble, tail].concat()
 }
 
 /// Async wrapper around [`render_blocking`] for `iced::Task::perform`. Owns
@@ -355,6 +344,20 @@ pub async fn render_blocking_async(
     palette: Palette,
     font_family: String,
 ) -> Result<RenderOutput, String> {
+    limited_blocking("render", move || {
+        let svg = render_blocking(kind, &source, &palette, &font_family)?.into_bytes();
+        let (rgba, w, h) = rasterize_for_inline(&svg)?;
+        Ok(RenderOutput { svg, rgba, w, h })
+    })
+    .await
+}
+
+/// Runs `job` on the blocking thread pool, under the [`RENDER_LIMIT`] cap.
+/// `what` names the job in the error for a panic.
+async fn limited_blocking<T: Send + 'static>(
+    what: &str,
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     // Acquire a permit before spawning the blocking job. The permit drops at
     // the end of this future, which is also after the blocking task has been
     // awaited — so the cap really gates blocking-pool occupancy.
@@ -362,19 +365,9 @@ pub async fn render_blocking_async(
         .acquire()
         .await
         .map_err(|_| "render limit closed".to_string())?;
-    tokio::task::spawn_blocking(move || -> Result<RenderOutput, String> {
-        let svg_string = render_blocking(kind, &source, &palette, &font_family)?;
-        let svg_bytes = svg_string.into_bytes();
-        let (rgba, w, h) = rasterize_for_inline(&svg_bytes)?;
-        Ok(RenderOutput {
-            svg: svg_bytes,
-            rgba,
-            w,
-            h,
-        })
-    })
-    .await
-    .unwrap_or_else(|_| Err("render task panicked".to_string()))
+    tokio::task::spawn_blocking(job)
+        .await
+        .unwrap_or_else(|_| Err(format!("{what} task panicked")))
 }
 
 /// The largest side of a sharper raster made for the zoomed viewer.
@@ -409,16 +402,11 @@ pub fn zoom_raster_size(base: (u32, u32), tier: u32, budget_bytes: usize) -> Opt
 /// Rasterize a diagram's SVG `width` pixels wide for the zoomed viewer,
 /// off the UI thread and under the same concurrency cap as diagram renders.
 pub async fn rasterize_zoom(svg: Arc<Vec<u8>>, width: u32) -> Result<image::Handle, String> {
-    let _permit = RENDER_LIMIT
-        .acquire()
-        .await
-        .map_err(|_| "render limit closed".to_string())?;
-    tokio::task::spawn_blocking(move || {
+    limited_blocking("zoom raster", move || {
         let (rgba, w, h) = rasterize_scaled(&svg, |_| width as f32)?;
         Ok(image::Handle::from_rgba(w, h, rgba))
     })
     .await
-    .unwrap_or_else(|_| Err("zoom raster task panicked".to_string()))
 }
 
 /// Rasterize a diagram SVG to RGBA at a size suitable for the inline view.
@@ -473,24 +461,12 @@ pub fn render_blocking(
         return Err("diagram too large".to_string());
     }
 
-    // Clone inputs we need inside the unwind boundary.
-    let source = source.to_string();
-    let palette = *palette;
-    let font_family = font_family.to_string();
-
-    let result = std::panic::catch_unwind(move || -> Result<String, String> {
-        match kind {
-            DiagramKind::Mermaid => render_mermaid(&source, &palette, &font_family),
-            DiagramKind::Dot => render_dot(&source, &palette, &font_family),
-            DiagramKind::Math => render_math(&source, &palette),
-        }
+    let result = std::panic::catch_unwind(|| match kind {
+        DiagramKind::Mermaid => render_mermaid(source, palette, font_family),
+        DiagramKind::Dot => render_dot(source, palette, font_family),
+        DiagramKind::Math => render_math(source, palette),
     });
-
-    let svg = match result {
-        Ok(Ok(svg)) => svg,
-        Ok(Err(msg)) => return Err(msg),
-        Err(_) => return Err("internal renderer error".to_string()),
-    };
+    let svg = result.map_err(|_| "internal renderer error".to_string())??;
 
     if svg.len() > MAX_SVG_BYTES {
         return Err("rendered diagram too large".to_string());
@@ -553,15 +529,11 @@ fn render_dot(source: &str, palette: &Palette, font_family: &str) -> Result<Stri
 const MATH_DISPLAY_PX: f32 = 18.0;
 
 fn render_math(source: &str, palette: &Palette) -> Result<String, String> {
-    let fill = iced_math::Color::rgb(
-        (palette.fg.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (palette.fg.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (palette.fg.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-    );
+    let [r, g, b] = rgb8(palette.fg);
     let bytes = iced_math::MathRenderer::new()
         .font_size(MATH_DISPLAY_PX)
         .display_style(true)
-        .color(fill)
+        .color(iced_math::Color::rgb(r, g, b))
         .to_svg(source)
         .map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|e| e.to_string())
@@ -570,12 +542,6 @@ fn render_math(source: &str, palette: &Palette) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Palette;
-
-    fn palette() -> Palette {
-        Palette::ONE_DARK
-    }
-
     #[test]
     fn theme_colors_composite_alpha_before_rgb_encoding() {
         let white = Color::WHITE;
@@ -645,7 +611,7 @@ mod tests {
             r"\mathbb{E}[X] \in \mathbb{R}^n \quad \binom{n}{k}",
             r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
         ] {
-            let svg = render_blocking(DiagramKind::Math, src, &palette(), "")
+            let svg = render_blocking(DiagramKind::Math, src, &Palette::ONE_DARK, "")
                 .unwrap_or_else(|e| panic!("render failed for {src:?}: {e}"));
             assert!(svg.contains("<path"), "no glyph paths for {src:?}");
             let (rgba, w, h) = rasterize_for_inline(svg.as_bytes())
@@ -771,7 +737,8 @@ mod tests {
     #[test]
     fn oversized_source_rejected() {
         let big = "x".repeat(MAX_SOURCE_BYTES + 1);
-        let err = render_blocking(DiagramKind::Mermaid, &big, &palette(), "system-ui").unwrap_err();
+        let err = render_blocking(DiagramKind::Mermaid, &big, &Palette::ONE_DARK, "system-ui")
+            .unwrap_err();
         assert!(err.contains("too large"), "got: {err}");
     }
 }

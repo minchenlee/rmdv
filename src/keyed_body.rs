@@ -44,7 +44,12 @@ impl<'a, Message, Theme, Renderer> KeyedBody<'a, Message, Theme, Renderer> {
         keys: Vec<RowKey>,
         content: impl Into<Element<'a, Message, Theme, Renderer>>,
     ) -> Self {
-        Self::with_mode(keys, content, false, (0, 0))
+        Self {
+            keys,
+            content: content.into(),
+            rebuild_on_key_change: false,
+            generation: (0, 0),
+        }
     }
 
     /// Construct a preview body that keeps the keyed wrapper's safe tree
@@ -56,20 +61,10 @@ impl<'a, Message, Theme, Renderer> KeyedBody<'a, Message, Theme, Renderer> {
         content: impl Into<Element<'a, Message, Theme, Renderer>>,
         generation: (u64, u64),
     ) -> Self {
-        Self::with_mode(keys, content, true, generation)
-    }
-
-    fn with_mode(
-        keys: Vec<RowKey>,
-        content: impl Into<Element<'a, Message, Theme, Renderer>>,
-        rebuild_on_key_change: bool,
-        generation: (u64, u64),
-    ) -> Self {
         Self {
-            keys,
-            content: content.into(),
-            rebuild_on_key_change,
+            rebuild_on_key_change: true,
             generation,
+            ..Self::new(keys, content)
         }
     }
 }
