@@ -17,8 +17,12 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         .unwrap_or("workspace");
     // Title row: workspace name on the left; the Files/Outline tabs, command-palette
     // button, and sidebar-collapse button pinned to the right beside each other.
-    let switch_tip = |inner: Element<'a, Message>| {
-        action_tip(inner, "Switch Tab", Some("← →"), Position::Bottom, pal)
+    let tip = |inner: Element<'a, Message>, action: &'a str, key: &'a str| {
+        action_tip(inner, action, Some(key), Position::Bottom, pal)
+    };
+    let tab = |label: &'a str, tab: SidebarTab| {
+        let button = sidebar_tab_button(label, app.sidebar_tab == tab, tab, pal);
+        tip(button, "Switch Tab", "← →")
     };
     // Only the (variable-length) title may be clipped on a narrow sidebar — the
     // control cluster stays unclipped so the collapse button is never cut off.
@@ -46,39 +50,29 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         )
     };
     let controls = irow![
-        switch_tip(sidebar_tab_button(
-            "Files",
-            app.sidebar_tab == SidebarTab::Files,
-            SidebarTab::Files,
-            pal
-        )),
-        switch_tip(sidebar_tab_button(
-            "Outline",
-            app.sidebar_tab == SidebarTab::Outline,
-            SidebarTab::Outline,
-            pal
-        )),
-        action_tip(
-            ghost_lu(ic::COMMAND, pal).on_press(Message::OpenCommandPalette),
+        tab("Files", SidebarTab::Files),
+        tab("Outline", SidebarTab::Outline),
+        tip(
+            ghost_lu(ic::COMMAND, pal)
+                .on_press(Message::OpenCommandPalette)
+                .into(),
             "Command Palette",
-            Some("⌘⇧P"),
-            Position::Bottom,
-            pal,
+            "⌘⇧P",
         ),
-        action_tip(
-            ghost_lu(ic::SETTINGS, pal).on_press(Message::ToggleSettings),
+        tip(
+            ghost_lu(ic::SETTINGS, pal)
+                .on_press(Message::ToggleSettings)
+                .into(),
             "Settings",
-            Some("⌘,"),
-            Position::Bottom,
-            pal,
+            "⌘,",
         ),
         // While peeking, the same place pins the sidebar open, as ⌘B does.
-        action_tip(
-            container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar)).id(hide_id),
+        tip(
+            container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar))
+                .id(hide_id)
+                .into(),
             hide_action,
-            Some("⌘B"),
-            Position::Bottom,
-            pal,
+            "⌘B",
         ),
     ]
     .spacing(6)

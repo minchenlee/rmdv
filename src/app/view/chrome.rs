@@ -679,9 +679,10 @@ pub(in crate::app) fn quick_slots_rail<'a>(
             let details: Element<'a, Message> = if app.quick_slot_in_workspace(slot) {
                 details.into()
             } else {
-                label_tip(
+                action_tip(
                     details,
                     format!("{} — {}", slot.file_name(), slot.workspace_name()),
+                    None,
                     Position::Right,
                     pal,
                 )

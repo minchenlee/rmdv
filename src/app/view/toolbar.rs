@@ -274,7 +274,6 @@ pub(in crate::app) fn toolbar<'a>(
     const RIGHT_PAD: f32 = 10.0;
     let bar = container(
         TitleRow::new(left, name, dot, right)
-            .gap(8.0)
             .padding(look.left_inset, RIGHT_PAD)
             .window_width(app.window_size.map(|size| size.width)),
     )

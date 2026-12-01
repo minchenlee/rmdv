@@ -142,10 +142,11 @@ pub(in crate::app) fn ghost_style(status: button::Status, pal: Palette) -> butto
 }
 
 /// Tooltip for an icon button: the action's name, then its shortcut when it
-/// has one ("Command Palette  ⌘⇧P").
+/// has one ("Command Palette  ⌘⇧P"). The name may be built at view time (a
+/// Quick Slot from another workspace: "b.md — notes").
 pub(crate) fn action_tip<'a>(
     content: impl Into<Element<'a, Message>>,
-    action: &'a str,
+    action: impl Into<std::borrow::Cow<'a, str>>,
     shortcut: Option<&'a str>,
     position: iced::widget::tooltip::Position,
     pal: Palette,
@@ -154,24 +155,6 @@ pub(crate) fn action_tip<'a>(
         content,
         action.into(),
         shortcut,
-        position,
-        std::time::Duration::ZERO,
-        pal,
-    )
-}
-
-/// [`action_tip`] whose text is built at view time and has no shortcut
-/// (a Quick Slot from another workspace: "b.md — notes").
-pub(crate) fn label_tip<'a>(
-    content: impl Into<Element<'a, Message>>,
-    label: String,
-    position: iced::widget::tooltip::Position,
-    pal: Palette,
-) -> Element<'a, Message> {
-    tip(
-        content,
-        label.into(),
-        None,
         position,
         std::time::Duration::ZERO,
         pal,

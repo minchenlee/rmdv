@@ -132,6 +132,7 @@ thread_local! {
 /// then lays out its children shifted by its scroll offset (`translation`).
 /// The probe keeps the sum of the offsets above the widget it visits, so
 /// a table inside the scrolled reader is found where it is on screen.
+#[derive(Default)]
 pub(in crate::app) struct HScrollProbe {
     /// The horizontal scrollers found, in window coordinates.
     rects: Vec<Rectangle>,
@@ -144,11 +145,7 @@ pub(in crate::app) struct HScrollProbe {
 
 impl HScrollProbe {
     pub(in crate::app) fn new() -> Self {
-        Self {
-            rects: Vec::new(),
-            offsets: Vec::new(),
-            next: Vector::ZERO,
-        }
+        Self::default()
     }
 
     /// A horizontal scroller lies under `at` (window coordinates).
