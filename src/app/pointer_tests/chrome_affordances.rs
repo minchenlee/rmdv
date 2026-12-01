@@ -9,11 +9,10 @@ use super::*;
 use crate::prefs::FooterStat;
 
 fn short_doc_app() -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-footer.md"),
-        "one two three four five\n\nsix seven\n".to_string(),
-    ))));
+    let app = doc_app(
+        "/tmp/pointer-footer.md",
+        "one two three four five\n\nsix seven\n",
+    );
     assert!(app.show_footer);
     app
 }
@@ -38,9 +37,7 @@ fn the_footer_pill_click_cycles_the_statistic_and_saves_it() {
         (FooterStat::WordsAndTime, "7 words · 1 min read"),
     ];
     for (stat, label) in expected {
-        let pill = ui.expect_id(&app, "status-footer");
-        let messages = ui.click(&app, center(pill));
-        apply(&mut app, messages);
+        ui.click_id(&app, "status-footer").apply_to(&mut app);
         assert_eq!(app.prefs.footer_stat, stat);
         assert!(ui.text_bounds(&app, label).is_some(), "shows {label:?}");
         assert_eq!(
@@ -91,8 +88,7 @@ fn the_shortcut_sheet_has_a_close_button() {
         close.height >= 28.0,
         "a 28 px target like the other ghost buttons"
     );
-    let messages = ui.click(&app, center(close));
-    apply(&mut app, messages);
+    ui.click(&app, center(close)).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::None);
 }
 
@@ -104,15 +100,12 @@ fn a_sheet_row_runs_its_action_and_a_plain_row_does_nothing() {
     let row = ui
         .overlay_text_bounds(&app, "Toggle Sidebar")
         .expect("the Toggle Sidebar row");
-    let messages = ui.click(&app, center(row));
-    apply(&mut app, messages);
+    ui.click(&app, center(row)).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::None, "the sheet closes");
     assert_eq!(app.sidebar_open, !sidebar, "and the action runs");
 
     let mut app = sheet_app();
-    let row = ui.expect_text(&app, "Navigate nodes");
-    let messages = ui.click(&app, center(row));
-    apply(&mut app, messages);
+    ui.click_text(&app, "Navigate nodes").apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::Shortcuts, "the sheet stays open");
 }
 

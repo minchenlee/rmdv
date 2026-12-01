@@ -141,8 +141,10 @@ fn double_clicking_the_sidebar_divider_resets_its_width() {
     app.sidebar_width = 420.0;
     let mut ui = PointerUi::new();
     let divider = ui.expect_id(&app, SIDEBAR_DIVIDER_ID);
-    let cursor = ui.cursor_at(&app, center(divider));
-    assert_eq!(cursor, mouse::Interaction::ResizingHorizontally);
+    assert_eq!(
+        ui.cursor_at(&app, center(divider)),
+        mouse::Interaction::ResizingHorizontally
+    );
 
     let messages = ui.double_click(&app, center(divider));
     assert!(

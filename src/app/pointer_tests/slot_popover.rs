@@ -17,9 +17,7 @@ fn unrevealed(tag: &str) -> (App, TempDir) {
 }
 
 fn click_button(app: &mut App, ui: &mut PointerUi) {
-    let button = ui.expect_id(app, BUTTON);
-    let messages = ui.click(app, center(button));
-    apply(app, messages);
+    ui.click_id(app, BUTTON).apply_to(app);
 }
 
 #[test]
@@ -49,8 +47,7 @@ fn an_outside_press_or_esc_closes_the_popover() {
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
     assert!(app.quick_slots_pinned);
-    let messages = ui.click(&app, Point::new(900.0, 600.0));
-    apply(&mut app, messages);
+    ui.click(&app, Point::new(900.0, 600.0)).apply_to(&mut app);
     assert!(!app.quick_slots_pinned, "a press outside closes it");
 
     use iced::keyboard::{key::Named, Key};
@@ -134,8 +131,7 @@ fn empty_slots_that_cannot_be_assigned_look_disabled() {
     let (mut app, _dir) = tree_fixture("slot-popover-disabled");
     let mut ui = PointerUi::new();
     click_button(&mut app, &mut ui);
-    let chip = ui.expect_text(&app, "5");
-    let messages = ui.click(&app, center(chip));
+    let messages = ui.click_text(&app, "5");
     assert!(
         !has(&messages, |m| matches!(m, Message::QuickSlotAssign(_))),
         "{messages:?}"

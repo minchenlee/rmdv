@@ -272,11 +272,7 @@ pub(super) fn wide_table_app() -> App {
     }
     source.push('\n');
     source.push_str(&paragraphs(200));
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-wide-table.md"),
-        source,
-    ))));
+    let app = doc_app("/tmp/pointer-wide-table.md", source);
     app
 }
 

@@ -123,29 +123,23 @@ fn always_toolbar_buttons_send_their_actions() {
     );
     let dirty = always(dirty_app());
     let mut ui = PointerUi::new();
-    let save = ui.expect_glyph(&dirty, ic::SAVE);
-    let messages = ui.click(&dirty, center(save));
+    let messages = ui.click_glyph(&dirty, ic::SAVE);
     assert!(has(&messages, |m| matches!(m, Message::SaveFile)));
 
     let mut app = always(long_doc_app());
     let mut ui = PointerUi::new();
     let find = ui.expect_glyph(&app, ic::SEARCH);
-    let messages = ui.click(&app, center(find));
-    apply(&mut app, messages);
+    ui.click(&app, center(find)).apply_to(&mut app);
     assert!(app.search_open, "Find opens the find bar");
 
     let mut app = always(long_doc_app());
     let mut ui = PointerUi::new();
-    let palette = ui.expect_glyph(&app, ic::COMMAND);
-    let messages = ui.click(&app, center(palette));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::COMMAND).apply_to(&mut app);
     assert_eq!(app.overlay, Overlay::Command);
 
     let mut app = always(long_doc_app());
     let mut ui = PointerUi::new();
-    let settings = ui.expect_glyph(&app, ic::SETTINGS);
-    let messages = ui.click(&app, center(settings));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::SETTINGS).apply_to(&mut app);
     assert!(app.settings_open);
 
     let mut ui = PointerUi::new();
@@ -154,8 +148,7 @@ fn always_toolbar_buttons_send_their_actions() {
         ("view-edit", ToolbarView::Edit),
         ("view-mindmap", ToolbarView::Mindmap),
     ] {
-        let bounds = ui.expect_id(&app, label);
-        let messages = ui.click(&app, center(bounds));
+        let messages = ui.click_id(&app, label);
         assert!(
             has(
                 &messages,
@@ -171,7 +164,7 @@ fn toolbar_sidebar_toggle_shows_only_while_the_sidebar_is_hidden() {
     let (app, dir) = tree_fixture("toolbar-sidebar");
     let mut app = always(app);
     let alpha = dir.join("alpha.md");
-    let _ = app.update(Message::FileLoaded(Ok((alpha, "# Alpha\n".into()))));
+    open_doc(&mut app, alpha, "# Alpha\n");
     assert!(app.sidebar_open);
     let mut ui = PointerUi::new();
     assert!(
@@ -186,8 +179,7 @@ fn toolbar_sidebar_toggle_shows_only_while_the_sidebar_is_hidden() {
     }
     assert!(show.y < TOOLBAR_H);
     assert_tips(&tips(&mut ui, &app), &["Show Sidebar  ⌘B"]);
-    let messages = ui.click(&app, center(show));
-    apply(&mut app, messages);
+    ui.click(&app, center(show)).apply_to(&mut app);
     assert!(app.sidebar_open, "the toolbar button opens the sidebar");
 }
 
@@ -407,12 +399,10 @@ fn hover_toolbar_leaves_edit_mode_and_saves() {
     let mut app = on_hover(dirty_app());
     let _ = app.update(Message::ToolbarHover(true));
     let mut ui = PointerUi::new();
-    let save = ui.expect_glyph(&app, ic::SAVE);
-    let messages = ui.click(&app, center(save));
+    let messages = ui.click_glyph(&app, ic::SAVE);
     assert!(has(&messages, |m| matches!(m, Message::SaveFile)));
     let read = ui.expect_id(&app, "view-read");
-    let messages = ui.click(&app, center(read));
-    apply(&mut app, messages);
+    ui.click(&app, center(read)).apply_to(&mut app);
     assert_eq!(app.view_mode, ViewMode::Rendered, "Read leaves edit mode");
     assert!(app.dirty, "the edit is kept, unsaved");
 }
@@ -432,12 +422,10 @@ fn document_mind_map_switches_back_and_toggles_its_panel_from_the_toolbar() {
     assert_tips(&tips(&mut ui, &app), &[label]);
     let toggle = ui.expect_glyph(&app, glyph);
     assert!(toggle.y < TOOLBAR_H);
-    let messages = ui.click(&app, center(toggle));
-    apply(&mut app, messages);
+    ui.click(&app, center(toggle)).apply_to(&mut app);
     assert_eq!(app.mindmap_panel_open, !open);
     let read = ui.expect_id(&app, "view-read");
-    let messages = ui.click(&app, center(read));
-    apply(&mut app, messages);
+    ui.click(&app, center(read)).apply_to(&mut app);
     assert_eq!(app.view_mode, ViewMode::Rendered);
 }
 
@@ -450,13 +438,12 @@ fn full_mindmap_segment_enters_and_read_leaves_it() {
     let bar = ui.expect_id(&app, "toolbar");
     assert!(bar.y < TOOLBAR_BAND_H, "at the top: {bar:?}");
     let read = ui.expect_id(&app, "view-read");
-    let messages = ui.click(&app, center(read));
-    apply(&mut app, messages);
+    ui.click(&app, center(read)).apply_to(&mut app);
     assert!(app.full_mindmap.is_none(), "Read leaves Full Mindmap");
     assert_eq!(app.view_mode, ViewMode::Rendered);
 
     let alpha = dir.join("alpha.md");
-    let _ = app.update(Message::FileLoaded(Ok((alpha, "# Alpha\n".into()))));
+    open_doc(&mut app, alpha, "# Alpha\n");
     let _ = app.update(Message::ToolbarView(ToolbarView::FullMindmap));
     assert!(
         app.full_mindmap.is_some(),
@@ -574,14 +561,12 @@ fn full_mindmap_toolbar_opens_the_parent_folder_toggles_the_panel_and_reads() {
         assert!(app.full().panel_open, "{mode:?}");
         assert_tips(&tips(&mut ui, &app), &["Hide Panel  ⌘⌥B"]);
         let hide = only_in_toolbar(&mut ui, &app, ic::PANEL_RIGHT_CLOSE);
-        let messages = ui.click(&app, center(hide));
-        apply(&mut app, messages);
+        ui.click(&app, center(hide)).apply_to(&mut app);
         assert!(!app.full().panel_open, "{mode:?}");
 
         // Back is the Read segment.
         let read = ui.expect_id(&app, "view-read");
-        let messages = ui.click(&app, center(read));
-        apply(&mut app, messages);
+        ui.click(&app, center(read)).apply_to(&mut app);
         assert!(
             app.full_mindmap.is_none(),
             "Read leaves Full Mindmap ({mode:?})"
@@ -636,8 +621,7 @@ fn full_mindmap_read_segment_leaves_without_a_graph() {
         }
         let mut ui = PointerUi::new();
         let read = ui.expect_id(&app, "view-read");
-        let messages = ui.click(&app, center(read));
-        apply(&mut app, messages);
+        ui.click(&app, center(read)).apply_to(&mut app);
         assert!(app.full_mindmap.is_none(), "{mode:?}");
     }
 }
@@ -724,10 +708,7 @@ fn toolbar_screenshots() {
     let (app, ws) = tree_fixture("toolbar-shots");
     let mut app = always(app);
     let alpha = ws.join("alpha.md");
-    let _ = app.update(Message::FileLoaded(Ok((
-        alpha,
-        "# Alpha\n\n## One\n\n## Two\n".into(),
-    ))));
+    open_doc(&mut app, alpha, "# Alpha\n\n## One\n\n## Two\n");
     let _ = app.update(Message::SetTheme(crate::theme::ThemePreset::OneLight));
     let _ = app.update(Message::SetGlass(crate::macos_vibrancy::Glass::Off));
     let _ = app.update(Message::ToolbarView(ToolbarView::Mindmap));
@@ -818,8 +799,7 @@ fn always_mode_body_offset_matches_the_reader_padding() {
     let mut ui = PointerUi::new();
     let column = ui.expect_id(&app, "reader-column");
     for _ in 0..4 {
-        let messages = ui.wheel(&app, Point::new(640.0, 400.0));
-        apply(&mut app, messages);
+        ui.wheel(&app, Point::new(640.0, 400.0)).apply_to(&mut app);
     }
     let viewport = app.body_viewport.as_ref().expect("the reader scrolled");
     let offset = viewport.absolute_offset().y;
@@ -839,10 +819,7 @@ fn always_mode_body_offset_matches_the_reader_padding() {
 fn revealed_in_band(tag: &str) -> (App, TempDir, PointerUi) {
     let (app, dir) = tree_fixture(tag);
     let mut app = on_hover(app);
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("alpha.md"),
-        "# Alpha\n".into(),
-    ))));
+    open_doc(&mut app, dir.join("alpha.md"), "# Alpha\n");
     let mut ui = PointerUi::new();
     let _ = ui.move_to(&app, Point::new(800.0, 400.0));
     let messages = ui.move_to(&app, Point::new(800.0, 20.0));
@@ -858,11 +835,11 @@ fn hover_toolbar_hides_after_vault_search_took_its_band() {
     apply(&mut app, vec![Message::OpenVaultSearch]);
     assert!(app.vault_open);
     // The pointer leaves while the vault page has no band.
-    let messages = ui.move_to(&app, Point::new(800.0, 400.0));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(800.0, 400.0))
+        .apply_to(&mut app);
     apply(&mut app, vec![Message::VaultClose]);
-    let messages = ui.move_to(&app, Point::new(810.0, 400.0));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(810.0, 400.0))
+        .apply_to(&mut app);
     assert!(
         ui.id_bounds(&app, "toolbar").is_none(),
         "the toolbar is not left open with the pointer elsewhere"
@@ -873,14 +850,14 @@ fn hover_toolbar_hides_after_vault_search_took_its_band() {
 fn hover_toolbar_hides_after_a_mode_switch_took_its_band() {
     let (mut app, _dir, mut ui) = revealed_in_band("toolbar-stale-mode");
     apply(&mut app, vec![Message::SetToolbarMode(ToolbarMode::Always)]);
-    let messages = ui.move_to(&app, Point::new(800.0, 400.0));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(800.0, 400.0))
+        .apply_to(&mut app);
     apply(
         &mut app,
         vec![Message::SetToolbarMode(ToolbarMode::OnHover)],
     );
-    let messages = ui.move_to(&app, Point::new(810.0, 400.0));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(810.0, 400.0))
+        .apply_to(&mut app);
     assert!(
         ui.id_bounds(&app, "toolbar").is_none(),
         "the toolbar is not left open with the pointer elsewhere"
@@ -894,10 +871,8 @@ fn hover_toolbar_follows_its_band_when_the_find_bar_moves_it() {
     let (mut app, _dir, mut ui) = revealed_in_band("toolbar-stale-find");
     apply(&mut app, vec![Message::ToggleSearch]);
     assert!(app.search_open);
-    let messages = ui.move_to(&app, Point::new(801.0, 20.0));
-    apply(&mut app, messages);
-    let messages = ui.move_to(&app, Point::new(802.0, 21.0));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(801.0, 20.0)).apply_to(&mut app);
+    ui.move_to(&app, Point::new(802.0, 21.0)).apply_to(&mut app);
     assert!(
         !app.toolbar_revealed,
         "a pointer on the find bar is not in the band"
@@ -954,11 +929,7 @@ fn view_switch_segments_are_equal_width_icons() {
 }
 
 fn app_with_file(name: &str) -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from(format!("/tmp/{name}")),
-        "# Title\n\nBody.\n".into(),
-    ))));
+    let app = doc_app(format!("/tmp/{name}"), "# Title\n\nBody.\n");
     always(app)
 }
 
@@ -978,10 +949,7 @@ fn file_name_follows_the_window_center_beside_the_sidebar() {
     let (app, _dir) = tree_fixture("toolbar-center");
     let mut app = always(app);
     // A name the sidebar's tree does not show too.
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/centered-beside.md"),
-        "# Beside\n".into(),
-    ))));
+    open_doc(&mut app, "/tmp/centered-beside.md", "# Beside\n");
     app.window_size = Some(Size::new(1000.0, 700.0));
     assert!(app.sidebar_open);
     let mut ui = PointerUi::sized(Size::new(1000.0, 700.0));

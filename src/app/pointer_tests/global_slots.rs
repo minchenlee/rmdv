@@ -469,9 +469,8 @@ fn with_no_workspace_open_the_toolbar_popover_opens_a_slot() {
     assert!(welcome.workspace.is_none() && welcome.file.is_none());
 
     let mut ui = PointerUi::new();
-    let button = ui.expect_id(&welcome, "toolbar-quick-slots");
-    let messages = ui.click(&welcome, center(button));
-    apply(&mut welcome, messages);
+    ui.click_id(&welcome, "toolbar-quick-slots")
+        .apply_to(&mut welcome);
     assert!(
         welcome.quick_slots_pinned,
         "the popover opens with no workspace"
@@ -479,8 +478,7 @@ fn with_no_workspace_open_the_toolbar_popover_opens_a_slot() {
     let popover = ui.expect_id(&welcome, "quick-slots-popover");
     let chip = ui.expect_text(&welcome, "3");
     assert!(popover.contains(center(chip)));
-    let messages = ui.click(&welcome, center(chip));
-    apply(&mut welcome, messages);
+    ui.click(&welcome, center(chip)).apply_to(&mut welcome);
 
     assert_eq!(
         welcome.workspace.as_deref(),

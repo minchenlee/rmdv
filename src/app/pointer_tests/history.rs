@@ -204,10 +204,11 @@ fn a_new_navigation_clears_forward() {
 fn history_keeps_at_most_one_hundred_back_entries() {
     let mut app = App::default();
     for i in 0..130 {
-        let _ = app.update(Message::FileLoaded(Ok((
-            PathBuf::from(format!("/tmp/rmdv-history-bound-{i}.md")),
+        open_doc(
+            &mut app,
+            format!("/tmp/rmdv-history-bound-{i}.md"),
             format!("# {i}\n"),
-        ))));
+        );
     }
     assert_eq!(app.history.back.len(), HISTORY_LIMIT);
     assert_eq!(

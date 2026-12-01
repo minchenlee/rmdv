@@ -54,8 +54,7 @@ fn single_click_on_a_folder_row_descends() {
     let mut ui = PointerUi::new();
     let row = ui.expect_text(&app, "alpha");
 
-    let messages = ui.click(&app, center(row));
-    apply(&mut app, messages);
+    ui.click(&app, center(row)).apply_to(&mut app);
 
     assert_eq!(app.overlay, Overlay::FolderPicker, "the picker stays open");
     let cwd = app
@@ -93,8 +92,7 @@ fn double_click_on_a_folder_row_opens_that_folder() {
     let mut ui = PointerUi::new();
     let row = ui.expect_text(&app, "alpha");
 
-    let messages = ui.double_click(&app, center(row));
-    apply(&mut app, messages);
+    ui.double_click(&app, center(row)).apply_to(&mut app);
 
     assert_eq!(
         app.overlay,
@@ -115,17 +113,14 @@ fn double_click_across_the_descend_rebuild_opens_the_first_folder() {
     let mut ui = PointerUi::new();
     let at = center(ui.expect_text(&app, "alpha"));
 
-    let messages = ui.move_to(&app, at);
-    apply(&mut app, messages);
-    let messages = press_release(&mut ui, &app, at);
-    apply(&mut app, messages);
+    ui.move_to(&app, at).apply_to(&mut app);
+    press_release(&mut ui, &app, at).apply_to(&mut app);
     assert!(
         ui.text_bounds(&app, "inner")
             .is_some_and(|b| (b.y - 12.0..b.y + b.height + 12.0).contains(&at.y)),
         "the child listing puts inner under the pointer"
     );
-    let messages = press_release(&mut ui, &app, at);
-    apply(&mut app, messages);
+    press_release(&mut ui, &app, at).apply_to(&mut app);
 
     assert_eq!(app.overlay, Overlay::None);
     assert!(app.picker.is_none());
@@ -169,11 +164,10 @@ fn second_press_after_a_leaf_open_does_not_reach_the_view_below() {
     // under it must not open.
     let fx = Fixture::new("leaf-below");
     let words = vec!["word"; 600].join(" ");
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-picker-links.md"),
+    let mut app = doc_app(
+        "/tmp/pointer-picker-links.md",
         format!("[{words}](https://example.com/below)\n"),
-    ))));
+    );
     app.overlay = Overlay::FolderPicker;
     app.picker = Some(Picker::new(
         Some(fx.root.clone()),
@@ -224,11 +218,10 @@ fn a_folder_click_before_esc_does_not_swallow_the_next_click() {
     // count as the second click of a picker double-click.
     let fx = Fixture::new("esc-below");
     let words = vec!["word"; 600].join(" ");
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-picker-esc-links.md"),
+    let mut app = doc_app(
+        "/tmp/pointer-picker-esc-links.md",
         format!("[{words}](https://example.com/below)\n"),
-    ))));
+    );
     let _ = app.update(Message::OpenFolderPicker);
     app.picker = Some(Picker::new(
         Some(fx.root.clone()),

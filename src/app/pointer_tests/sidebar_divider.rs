@@ -17,8 +17,11 @@ fn the_divider_shows_a_one_pixel_line_on_hover() {
         "centered in the divider: {line:?} in {handle:?}"
     );
     for x in [handle.x + 0.5, handle.x + handle.width - 0.5] {
-        let cursor = ui.cursor_at(&app, Point::new(x, handle.center_y()));
-        assert_eq!(cursor, mouse::Interaction::ResizingHorizontally, "at {x}");
+        assert_eq!(
+            ui.cursor_at(&app, Point::new(x, handle.center_y())),
+            mouse::Interaction::ResizingHorizontally,
+            "at {x}"
+        );
     }
 }
 

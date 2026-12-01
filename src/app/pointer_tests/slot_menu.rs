@@ -8,10 +8,7 @@ use super::*;
 /// `beta.md` in slot 3, and the rail shown.
 pub(super) fn slots_app(tag: &str) -> (App, TempDir) {
     let (mut app, dir) = tree_fixture(tag);
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("alpha.md"),
-        "# Alpha\n".into(),
-    ))));
+    open_doc(&mut app, dir.join("alpha.md"), "# Alpha\n");
     occupy_slot(&mut app, 0, "alpha.md");
     occupy_slot(&mut app, 2, "beta.md");
     app.quick_slots_rail_revealed = true;

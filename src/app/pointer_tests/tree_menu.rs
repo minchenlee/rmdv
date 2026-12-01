@@ -74,7 +74,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
 fn the_focused_file_row_menu_shows_the_reveal_and_copy_shortcuts() {
     let (mut app, dir) = tree_fixture("menu-focused");
     let alpha = dir.join("alpha.md");
-    let _ = app.update(Message::FileLoaded(Ok((alpha.clone(), "# Alpha\n".into()))));
+    open_doc(&mut app, &alpha, "# Alpha\n");
     assert_eq!(app.focused_file_path(), Some(alpha));
     let mut ui = PointerUi::new();
 
@@ -197,7 +197,7 @@ fn add_to_quick_slot_with_every_slot_full_asks_to_replace_the_last() {
 fn add_to_quick_slot_for_the_open_file_keeps_its_place_and_activates() {
     let (mut app, dir) = tree_fixture("menu-slot-open");
     let alpha = dir.join("alpha.md");
-    let _ = app.update(Message::FileLoaded(Ok((alpha.clone(), "# Alpha\n".into()))));
+    open_doc(&mut app, &alpha, "# Alpha\n");
 
     let _ = app.update(Message::QuickSlotAssignPath(alpha));
 

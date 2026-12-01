@@ -208,8 +208,7 @@ fn clicking_a_file_in_the_peek_opens_it_and_keeps_the_peek() {
     let (mut app, dir) = peek_app("open");
     let mut ui = PointerUi::new();
     reveal(&mut app, &mut ui);
-    let row = ui.expect_text(&app, "beta.md");
-    let messages = ui.click(&app, center(row));
+    let messages = ui.click_text(&app, "beta.md");
     assert!(
         has(&messages, |m| matches!(
             m,
@@ -219,7 +218,7 @@ fn clicking_a_file_in_the_peek_opens_it_and_keeps_the_peek() {
     );
     apply(&mut app, messages);
     let beta = dir.join("beta.md");
-    let _ = app.update(Message::FileLoaded(Ok((beta.clone(), "# Beta\n".into()))));
+    open_doc(&mut app, &beta, "# Beta\n");
     assert_eq!(app.file.as_deref(), Some(beta.as_path()));
     assert!(
         app.sidebar_peek,
@@ -267,8 +266,10 @@ fn the_peek_has_no_divider_to_drag() {
     let mut ui = PointerUi::new();
     reveal(&mut app, &mut ui);
     let at = Point::new(app.sidebar_width + 2.0, 400.0);
-    let interaction = ui.cursor_at(&app, at);
-    assert_ne!(interaction, mouse::Interaction::ResizingHorizontally);
+    assert_ne!(
+        ui.cursor_at(&app, at),
+        mouse::Interaction::ResizingHorizontally
+    );
     let messages = ui.click(&app, at);
     assert!(
         !has(&messages, |m| matches!(m, Message::SidebarDragStart)),

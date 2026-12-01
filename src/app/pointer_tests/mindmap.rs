@@ -30,10 +30,11 @@ fn a_full_mindmap_click_selects_and_opens_the_panel() {
 #[test]
 fn a_document_mindmap_branch_click_opens_the_panel_without_folding() {
     let (mut app, dir) = tree_fixture("p4-doc-branch");
-    let _ = app.update(Message::FileLoaded(Ok((
+    open_doc(
+        &mut app,
         dir.join("alpha.md"),
-        "# Top\n\n## Child\n\ntext\n".into(),
-    ))));
+        "# Top\n\n## Child\n\ntext\n",
+    );
     let _ = app.update(Message::ToggleMindmap);
     let (nodes, _, _) = app.mindmap_layout();
     let branch = nodes
@@ -158,9 +159,7 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
     apply(&mut app, messages);
     assert_eq!(app.mindmap_zoom_request.generation, 1);
     assert_eq!(app.mindmap_zoom_request.command, Some(ZoomCommand::In));
-    let fit = ui.expect_glyph(&app, ic::SCAN);
-    let messages = ui.click(&app, center(fit));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::SCAN).apply_to(&mut app);
     assert_eq!(app.mindmap_zoom_request.command, Some(ZoomCommand::Fit));
     assert_eq!(app.mindmap_zoom_request.generation, 2);
     // The zoom bar has no "100%" label: it never showed the live zoom, so
@@ -173,8 +172,7 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
     // Just above the buttons the canvas still owns the pointer: it shows
     // its grab cursor and an empty-canvas click clears the selection.
     let probe = Point::new(plus.center_x(), plus.y - 40.0);
-    let cursor = ui.cursor_at(&app, probe);
-    assert_eq!(cursor, mouse::Interaction::Grab);
+    assert_eq!(ui.cursor_at(&app, probe), mouse::Interaction::Grab);
     let messages = ui.click(&app, probe);
     assert!(
         has(&messages, |m| matches!(m, Message::MindmapDeselect)),
@@ -186,9 +184,7 @@ fn zoom_buttons_send_their_command_and_leave_the_canvas_its_events() {
 fn full_mindmap_zoom_buttons_drive_their_own_canvas() {
     let (mut app, _dir) = full_mindmap_app("p4-fmm-zoom");
     let mut ui = PointerUi::new();
-    let minus = ui.expect_glyph(&app, ic::MINUS);
-    let messages = ui.click(&app, center(minus));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::MINUS).apply_to(&mut app);
     assert_eq!(
         app.full_mindmap_zoom_request.command,
         Some(ZoomCommand::Out)
@@ -244,9 +240,7 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
     let _ = app.update(Message::FullMindmapPointerSelect(file.clone()));
     assert!(app.full().panel_open);
     let mut ui = PointerUi::new();
-    let close = ui.expect_glyph(&app, ic::X);
-    let messages = ui.click(&app, center(close));
-    apply(&mut app, messages);
+    ui.click_glyph(&app, ic::X).apply_to(&mut app);
     let full = app.full();
     assert!(
         !full.panel_open,
@@ -311,8 +305,7 @@ fn a_full_mindmap_preview_copy_button_copies() {
     let (app, _dir) =
         full_mindmap_preview_app("p4-preview-copy", "# Alpha\n\n```rust\nlet x = 1;\n```\n");
     let mut ui = PointerUi::new();
-    let copy = ui.expect_glyph(&app, ic::COPY);
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert!(
         has(
             &messages,
@@ -445,12 +438,14 @@ fn check_divider(app: &mut App, id: &'static str, width: impl Fn(&App) -> f32) {
     let handle = ui.expect_id(app, id);
     assert!(handle.width >= 9.0, "a wide hit area: {handle:?}");
     for x in [handle.x + 1.0, handle.x + handle.width - 1.0] {
-        let cursor = ui.cursor_at(app, Point::new(x, handle.center_y()));
-        assert_eq!(cursor, mouse::Interaction::ResizingHorizontally, "at {x}");
+        assert_eq!(
+            ui.cursor_at(app, Point::new(x, handle.center_y())),
+            mouse::Interaction::ResizingHorizontally,
+            "at {x}"
+        );
     }
     assert_ne!(width(app), MIND_PANEL_DEFAULT);
-    let messages = ui.double_click(app, center(handle));
-    apply(app, messages);
+    ui.double_click(app, center(handle)).apply_to(app);
     assert_eq!(
         width(app),
         MIND_PANEL_DEFAULT,
@@ -709,7 +704,7 @@ fn the_panel_close_button_does_not_cover_panel_text() {
             "Line{i} has enough words in it to wrap across the whole panel width easily.\n\n"
         ));
     }
-    let _ = app.update(Message::FileLoaded(Ok((dir.join("alpha.md"), source))));
+    open_doc(&mut app, dir.join("alpha.md"), source);
     let _ = app.update(Message::ToggleMindmap);
     let _ = app.update(Message::MindmapSelectLeaf(DOC_ROOT));
     assert!(app.mindmap_panel_open);
@@ -814,10 +809,7 @@ fn a_document_mindmap_double_click_reads_the_heading() {
 #[test]
 fn a_data_mindmap_double_click_stays_in_the_mind_map() {
     let (mut app, dir) = tree_fixture("p4-data-activate");
-    let _ = app.update(Message::FileLoaded(Ok((
-        dir.join("data.json"),
-        "{\"a\": {\"b\": 1}}".into(),
-    ))));
+    open_doc(&mut app, dir.join("data.json"), "{\"a\": {\"b\": 1}}");
     let _ = app.update(Message::ToggleMindmap);
     assert!(app.is_data_doc);
     assert_eq!(app.view_mode, ViewMode::Mindmap);

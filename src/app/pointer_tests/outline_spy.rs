@@ -100,8 +100,7 @@ fn the_outline_list_stays_put_while_the_pointer_is_over_it() {
     let mut ui = PointerUi::new();
     let row = ui.expect_text(&app, "Section 3");
     assert!(row.x < app.sidebar_width, "the sidebar row");
-    let messages = ui.move_to(&app, center(row));
-    apply(&mut app, messages);
+    ui.move_to(&app, center(row)).apply_to(&mut app);
     let before = outline_offset(&app);
     // The keyboard scrolls the reader while the pointer rests over the
     // outline. Each step's frame keeps the pointer there.
@@ -210,8 +209,7 @@ fn an_outline_removed_under_the_pointer_does_not_stay_hovered() {
     let mut ui = PointerUi::new();
     let hover = |app: &mut App, ui: &mut PointerUi| {
         let row = ui.expect_text(app, "Section 3");
-        let messages = ui.move_to(app, center(row));
-        apply(app, messages);
+        ui.move_to(app, center(row)).apply_to(app);
         assert!(app.outline_hovered);
     };
     // Zen hides the sidebar with the pointer over the outline.

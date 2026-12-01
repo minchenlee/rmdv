@@ -7,10 +7,11 @@ use super::*;
 #[test]
 fn an_outline_row_offers_go_to_and_copy_items() {
     let (mut app, dir) = tree_fixture("outline-menu");
-    let _ = app.update(Message::FileLoaded(Ok((
+    open_doc(
+        &mut app,
         dir.join("alpha.md"),
-        "# Outline One\n\ntext\n\n## Outline Two\n\ntext\n\n## Outline Three\n\ntext\n".into(),
-    ))));
+        "# Outline One\n\ntext\n\n## Outline Two\n\ntext\n\n## Outline Three\n\ntext\n",
+    );
     app.sidebar_tab = SidebarTab::Outline;
     assert_eq!(app.outline_cursor, 0);
     let mut ui = PointerUi::new();
@@ -251,8 +252,8 @@ fn the_find_field_under_a_menu_takes_no_typing_and_keeps_focus() {
 
     // Esc closes the menu (the key subscription sends the close); the field
     // underneath keeps its focus.
-    let messages = ui.send(&app, Point::new(640.0, 400.0), vec![escape()]);
-    apply(&mut app, messages);
+    ui.send(&app, Point::new(640.0, 400.0), vec![escape()])
+        .apply_to(&mut app);
     let _ = app.update(Message::ContextMenuClose);
     assert!(app.context_menu.is_none());
     assert_eq!(ui.focused(&app, FIND), Some(true));

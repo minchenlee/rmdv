@@ -59,8 +59,7 @@ fn toolbar_buttons_do_not_move_the_window() {
         let messages = ui.click(&app, at);
         assert!(!drags(&messages), "{label}: {messages:?}");
     }
-    let palette = ui.expect_glyph(&app, ic::COMMAND);
-    let messages = ui.click(&app, center(palette));
+    let messages = ui.click_glyph(&app, ic::COMMAND);
     assert!(
         has(&messages, |m| matches!(m, Message::OpenCommandPalette)),
         "{messages:?}"
@@ -278,8 +277,7 @@ fn close_confirmation_buttons_and_backdrop() {
         ("Don't Save", "CloseConfirmDiscard"),
         ("Cancel", "CloseConfirmCancel"),
     ] {
-        let bounds = ui.expect_text(&app, label);
-        let messages = ui.click(&app, center(bounds));
+        let messages = ui.click_text(&app, label);
         assert!(
             messages.iter().any(|m| format!("{m:?}") == expect),
             "{label}: {messages:?}"
@@ -391,8 +389,7 @@ fn welcome_page_lists_recent_folders_and_files_and_opens_them() {
     std::fs::create_dir_all(&other).unwrap();
     let _ = app.update(Message::OpenWorkspace(other.clone()));
     assert_eq!(app.recent.folders.first(), Some(&other));
-    let mut fresh = App::default();
-    let _ = fresh.update(Message::FileLoaded(Ok((file.clone(), "# Plan\n".into()))));
+    let fresh = doc_app(&file, "# Plan\n");
     assert_eq!(fresh.recent.paths, vec![file.clone()]);
     assert!(
         fresh.recent.folders.is_empty(),

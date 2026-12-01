@@ -145,10 +145,11 @@ fn collapse_and_expand_all_below_fold_the_whole_subtree() {
 #[test]
 fn a_data_map_node_copies_its_key_value_and_path() {
     let (mut app, dir) = tree_fixture("mm-menu-data");
-    let _ = app.update(Message::FileLoaded(Ok((
+    open_doc(
+        &mut app,
         dir.join("data.json"),
-        r#"{"a": {"b": [1, 2, {"c": "x"}], "d e": true}}"#.into(),
-    ))));
+        r#"{"a": {"b": [1, 2, {"c": "x"}], "d e": true}}"#,
+    );
     let _ = app.update(Message::ToggleMindmap);
     assert!(app.is_data_doc);
     let (nodes, _, paths) = app.mindmap_layout();

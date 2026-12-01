@@ -209,8 +209,7 @@ fn diagrams_say_a_click_enlarges_them() {
         |m| matches!(m, Message::DiagramZoom(h) if *h == hash)
     ));
 
-    let copy = ui.expect_glyph(&app, ic::COPY);
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert_eq!(copied(&messages).as_deref(), Some(source.as_str()));
 }
 
@@ -232,8 +231,7 @@ fn task_items_draw_read_only_checkboxes() {
     // first item's line.
     let list = block_bounds(&mut ui, &app, |b| matches!(b, Block::List { .. }));
     let checkbox = Point::new(list.x + 7.0, list.y + 12.0);
-    let cursor = ui.cursor_at(&app, checkbox);
-    assert_eq!(cursor, mouse::Interaction::NotAllowed);
+    assert_eq!(ui.cursor_at(&app, checkbox), mouse::Interaction::NotAllowed);
     let messages = ui.click(&app, checkbox);
     assert!(
         !has(&messages, |m| matches!(m, Message::SaveFile)),
@@ -414,8 +412,7 @@ fn a_copy_checks_only_the_block_it_came_from() {
     );
     let mut ui = PointerUi::new();
     assert_eq!(ui.all_glyph_bounds(&app, ic::COPY).len(), 2);
-    let button = ui.expect_glyph(&app, ic::COPY);
-    let messages = ui.click(&app, center(button));
+    let messages = ui.click_glyph(&app, ic::COPY);
     assert!(copied(&messages).is_some(), "{messages:?}");
     apply(&mut app, messages);
     assert_eq!(

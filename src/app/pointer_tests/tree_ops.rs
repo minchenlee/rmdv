@@ -442,8 +442,7 @@ fn peek(app: &mut App, ui: &mut PointerUi) {
         ))],
     );
     let _ = ui.move_to(app, Point::new(900.0, 400.0));
-    let messages = ui.move_to(app, Point::new(2.0, 400.0));
-    apply(app, messages);
+    ui.move_to(app, Point::new(2.0, 400.0)).apply_to(app);
     assert!(app.sidebar_peek && !app.sidebar_open, "the tree only peeks");
 }
 

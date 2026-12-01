@@ -125,8 +125,7 @@ fn the_wheel_hover_and_cursor_stop_at_an_open_menu() {
     let mut ui = PointerUi::new();
     // Reader text, left of where the menu opens.
     let over_text = Point::new(500.0, 300.0);
-    let reader_cursor = ui.cursor_at(&app, over_text);
-    assert_ne!(reader_cursor, mouse::Interaction::Idle);
+    assert_ne!(ui.cursor_at(&app, over_text), mouse::Interaction::Idle);
     let messages = ui.wheel(&app, over_text);
     assert!(
         has(&messages, |m| matches!(m, Message::BodyScrolled(_))),
@@ -249,16 +248,15 @@ fn hover_highlights_an_item_only_after_the_pointer_moves() {
     let highlighted = |app: &App| app.context_menu.as_ref().and_then(|m| m.highlighted);
 
     // The first report over the menu is where the pointer rests.
-    let messages = ui.move_to(&app, center(first));
-    apply(&mut app, messages);
+    ui.move_to(&app, center(first)).apply_to(&mut app);
     assert_eq!(
         highlighted(&app),
         None,
         "a still pointer highlights nothing"
     );
 
-    let messages = ui.move_to(&app, Point::new(center(first).x + 3.0, center(first).y));
-    apply(&mut app, messages);
+    ui.move_to(&app, Point::new(center(first).x + 3.0, center(first).y))
+        .apply_to(&mut app);
     assert_eq!(highlighted(&app), Some(0), "motion highlights the item");
 
     // The keyboard moves on; the pointer, still, does not take it back.
@@ -280,8 +278,7 @@ fn moves_in_the_highlighted_item_and_the_wheel_publish_nothing() {
     open_at(&mut app, &mut ui, Point::new(400.0, 200.0));
     let first = center(ui.expect_text(&app, "Show Outline"));
     for x in [first.x, first.x + 3.0] {
-        let messages = ui.move_to(&app, Point::new(x, first.y));
-        apply(&mut app, messages);
+        ui.move_to(&app, Point::new(x, first.y)).apply_to(&mut app);
     }
     assert_eq!(
         app.context_menu.as_ref().and_then(|m| m.highlighted),

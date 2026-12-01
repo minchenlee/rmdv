@@ -120,8 +120,7 @@ fn keys_typed_while_the_editor_menu_is_open_do_not_edit() {
 
     // The menu layer keeps the keys from the focused editor, and an editor
     // action that still arrives edits nothing while the menu is open.
-    let typed = ui.type_char(&app, 'x');
-    apply(&mut app, typed);
+    ui.type_char(&app, 'x').apply_to(&mut app);
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Enter)));
     assert_eq!(editor_text(&app), original);
 }

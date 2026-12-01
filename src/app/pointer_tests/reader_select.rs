@@ -69,8 +69,7 @@ fn the_margin_and_the_gaps_between_blocks_show_the_text_cursor() {
         Point::new(24.0, text.y + 8.0),
         Point::new(text.x + 40.0, (head.y + head.height + text.y) / 2.0),
     ] {
-        let interaction = ui.cursor_at(&app, at);
-        assert_eq!(interaction, mouse::Interaction::Text, "{at:?}");
+        assert_eq!(ui.cursor_at(&app, at), mouse::Interaction::Text, "{at:?}");
     }
 }
 
@@ -210,11 +209,7 @@ fn virtual_doc_app() -> App {
             "Paragraph {i} with enough words to fill a reader line here.\n\n"
         ));
     }
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-virtual.md"),
-        source,
-    ))));
+    let app = doc_app("/tmp/pointer-virtual.md", source);
     app
 }
 
@@ -270,11 +265,10 @@ const MIXED: &str = "中文分詞測試 with English";
 
 /// A document whose second block is `MIXED`.
 fn cjk_app() -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-cjk.md"),
+    let app = doc_app(
+        "/tmp/pointer-cjk.md",
         format!("# Words\n\n{MIXED}\n\nAfter the words.\n"),
-    ))));
+    );
     app
 }
 
@@ -290,8 +284,7 @@ fn double_click_char(app: &mut App, ui: &mut PointerUi, n: usize) -> Option<Stri
     let text = mixed_paragraph(ui, app);
     let em = app.typography.body_size;
     let at = Point::new(text.x + (n as f32 + 0.3) * em, text.y + em * 0.6);
-    let messages = ui.double_click(app, at);
-    apply(app, messages);
+    ui.double_click(app, at).apply_to(app);
     let after = block_bounds(ui, app, |b| {
         crate::plain_text::block_text(b).is_some_and(|t| t.starts_with("After"))
     });
@@ -310,8 +303,7 @@ fn double_click_on_chinese_selects_a_dictionary_word() {
         let mut han = Vec::new();
         for step in 0..30 {
             let at = Point::new(text.x + 1.0 + step as f32 * 4.0, text.y + em * 0.6);
-            let messages = ui.double_click(&app, at);
-            apply(&mut app, messages);
+            ui.double_click(&app, at).apply_to(&mut app);
             let after = Point::new(text.x + 4.0, text.y + text.height + 30.0);
             if let Some(word) = selected(&mut app, &mut ui, after) {
                 if word.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
@@ -332,8 +324,7 @@ fn double_click_on_chinese_selects_a_dictionary_word() {
     let text = mixed_paragraph(&mut ui, &app);
     let em = app.typography.body_size;
     let at = Point::new(text.x + 1.8 * em, text.y + em * 0.6);
-    let messages = ui.double_click(&app, at);
-    apply(&mut app, messages);
+    ui.double_click(&app, at).apply_to(&mut app);
     let after = Point::new(text.x + 4.0, text.y + text.height + 30.0);
     let second_right_half = selected(&mut app, &mut ui, after);
     assert_eq!(first.as_deref(), Some("中文"));
@@ -354,8 +345,7 @@ fn double_click_on_english_beside_chinese_selects_the_english_word() {
             text.x + 6.0 * em + 2.0 + step as f32 * 8.0,
             text.y + em * 0.6,
         );
-        let messages = ui.double_click(&app, at);
-        apply(&mut app, messages);
+        ui.double_click(&app, at).apply_to(&mut app);
         let after = Point::new(text.x + 4.0, text.y + text.height + 30.0);
         if let Some(word) = selected(&mut app, &mut ui, after) {
             if word.chars().any(|c| c.is_ascii_uppercase()) {
@@ -412,11 +402,10 @@ fn word_bounds_split_chinese_by_dictionary_and_latin_by_uax29() {
 
 /// Three one-line paragraphs of same-width words.
 fn words_app() -> App {
-    let mut app = App::default();
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/pointer-words.md"),
-        "# Words\n\naaaa bbbb cccc\n\ndddd eeee ffff\n\ngggg hhhh iiii\n\nThe end.\n".into(),
-    ))));
+    let app = doc_app(
+        "/tmp/pointer-words.md",
+        "# Words\n\naaaa bbbb cccc\n\ndddd eeee ffff\n\ngggg hhhh iiii\n\nThe end.\n",
+    );
     app
 }
 
@@ -514,8 +503,7 @@ fn shift_click_extends_the_selection_within_and_across_blocks() {
     let _ = ui.click(&app, caret);
     shift(&mut ui, &app, true);
     let target = word_point(&mut ui, &app, "dddd", 1);
-    let messages = ui.click(&app, target);
-    apply(&mut app, messages);
+    ui.click(&app, target).apply_to(&mut app);
     shift(&mut ui, &app, false);
     let got = selected(&mut app, &mut ui, at).expect("Shift+click selected");
     assert!(
@@ -526,8 +514,7 @@ fn shift_click_extends_the_selection_within_and_across_blocks() {
     // Shift+click again, in the third block: the same start, a new end.
     shift(&mut ui, &app, true);
     let target = word_point(&mut ui, &app, "gggg", 1);
-    let messages = ui.click(&app, target);
-    apply(&mut app, messages);
+    ui.click(&app, target).apply_to(&mut app);
     shift(&mut ui, &app, false);
     let longer = selected(&mut app, &mut ui, at).expect("still selected");
     assert!(
@@ -538,8 +525,7 @@ fn shift_click_extends_the_selection_within_and_across_blocks() {
     // Back in the first block, Shift+click there moves the end back.
     shift(&mut ui, &app, true);
     let target = word_point(&mut ui, &app, "aaaa", 2);
-    let messages = ui.click(&app, target);
-    apply(&mut app, messages);
+    ui.click(&app, target).apply_to(&mut app);
     shift(&mut ui, &app, false);
     let inside = selected(&mut app, &mut ui, at).expect("still selected");
     assert!(
@@ -560,8 +546,7 @@ fn shift_click_extends_from_the_caret_a_margin_press_left() {
     // Right of "dddd eeee ffff": the caret goes to the end of that line.
     let _ = ui.click(&app, Point::new(line.x + line.width + 80.0, word.y));
     shift(&mut ui, &app, true);
-    let messages = ui.click(&app, word);
-    apply(&mut app, messages);
+    ui.click(&app, word).apply_to(&mut app);
     shift(&mut ui, &app, false);
     let got = selected(&mut app, &mut ui, at).expect("Shift+click selected");
     assert!(got.ends_with("e ffff") && !got.contains("dddd"), "{got:?}");
@@ -608,8 +593,7 @@ fn shift_click_on_a_copy_button_still_copies() {
     // button: the button takes the press.
     let _ = ui.click(&app, Point::new(text.x + 30.0, text.y + 8.0));
     shift(&mut ui, &app, true);
-    let copy = ui.expect_glyph(&app, ic::COPY);
-    let messages = ui.click(&app, center(copy));
+    let messages = ui.click_glyph(&app, ic::COPY);
     shift(&mut ui, &app, false);
     assert!(
         has(&messages, |m| matches!(m, Message::CopyBlockSource(..))),
