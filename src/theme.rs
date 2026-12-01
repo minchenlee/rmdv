@@ -36,40 +36,37 @@ impl ThemePreset {
         ThemePreset::TokyoNight,
     ];
 
-    pub fn label(self) -> &'static str {
+    /// The preset's display name, slug and palette.
+    const fn spec(self) -> (&'static str, &'static str, &'static Palette) {
         match self {
-            ThemePreset::OneDark => "One Dark",
-            ThemePreset::OneLight => "One Light",
-            ThemePreset::GitHubDark => "GitHub Dark",
-            ThemePreset::GitHubLight => "GitHub Light",
-            ThemePreset::Solarized => "Solarized Dark",
-            ThemePreset::SolarizedLight => "Solarized Light",
-            ThemePreset::GruvboxDark => "Gruvbox Dark",
-            ThemePreset::Nord => "Nord",
-            ThemePreset::Dracula => "Dracula",
-            ThemePreset::TokyoNight => "Tokyo Night",
+            ThemePreset::OneDark => ("One Dark", "one-dark", &Palette::ONE_DARK),
+            ThemePreset::OneLight => ("One Light", "one-light", &Palette::ONE_LIGHT),
+            ThemePreset::GitHubDark => ("GitHub Dark", "github-dark", &Palette::GITHUB_DARK),
+            ThemePreset::GitHubLight => ("GitHub Light", "github-light", &Palette::GITHUB_LIGHT),
+            ThemePreset::Solarized => {
+                ("Solarized Dark", "solarized-dark", &Palette::SOLARIZED_DARK)
+            }
+            ThemePreset::SolarizedLight => (
+                "Solarized Light",
+                "solarized-light",
+                &Palette::SOLARIZED_LIGHT,
+            ),
+            ThemePreset::GruvboxDark => ("Gruvbox Dark", "gruvbox-dark", &Palette::GRUVBOX_DARK),
+            ThemePreset::Nord => ("Nord", "nord", &Palette::NORD),
+            ThemePreset::Dracula => ("Dracula", "dracula", &Palette::DRACULA),
+            ThemePreset::TokyoNight => ("Tokyo Night", "tokyo-night", &Palette::TOKYO_NIGHT),
         }
     }
 
-    pub fn is_dark(self) -> bool {
-        matches!(
-            self,
-            ThemePreset::OneDark
-                | ThemePreset::GitHubDark
-                | ThemePreset::Solarized
-                | ThemePreset::GruvboxDark
-                | ThemePreset::Nord
-                | ThemePreset::Dracula
-                | ThemePreset::TokyoNight
-        )
+    pub fn label(self) -> &'static str {
+        self.spec().0
     }
 
-    pub fn next(self) -> ThemePreset {
-        let idx = ThemePreset::ALL
-            .iter()
-            .position(|t| *t == self)
-            .unwrap_or(0);
-        ThemePreset::ALL[(idx + 1) % ThemePreset::ALL.len()]
+    pub fn is_dark(self) -> bool {
+        !matches!(
+            self,
+            ThemePreset::OneLight | ThemePreset::GitHubLight | ThemePreset::SolarizedLight
+        )
     }
 }
 
@@ -579,11 +576,8 @@ impl Palette {
 
     /// Neutral tint: white over dark backgrounds, black over light ones.
     pub fn ink(&self, alpha: f32) -> Color {
-        if self.is_dark() {
-            Color::from_rgba(1.0, 1.0, 1.0, alpha)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, alpha)
-        }
+        let v = if self.is_dark() { 1.0 } else { 0.0 };
+        Color::from_rgba(v, v, v, alpha)
     }
 
     /// 1px border color.
@@ -597,11 +591,8 @@ impl Palette {
 
     /// Fill close to the text tone, for hover, active, and selected states.
     pub fn wash(&self, alpha: f32) -> Color {
-        if self.is_dark() {
-            Color::from_rgba(0.92, 0.92, 0.92, alpha)
-        } else {
-            Color::from_rgba(0.10, 0.10, 0.10, alpha)
-        }
+        let v = if self.is_dark() { 0.92 } else { 0.10 };
+        Color::from_rgba(v, v, v, alpha)
     }
 
     /// Fill behind a hovered control or row.
@@ -618,11 +609,11 @@ impl Palette {
     /// step lighter than the content. Light themes lift only slightly and
     /// rely on the hairline and shadow to separate the layer.
     pub fn popover(&self) -> Color {
-        if self.is_dark() {
-            mix(self.bg, Color::WHITE, 0.05)
-        } else {
-            mix(self.bg, Color::WHITE, 0.6)
-        }
+        mix(
+            self.bg,
+            Color::WHITE,
+            if self.is_dark() { 0.05 } else { 0.6 },
+        )
     }
 
     /// Tint behind a link under the pointer: the link color, faint.
@@ -926,18 +917,7 @@ pub mod shadow {
 }
 
 pub fn palette_for(preset: ThemePreset) -> Palette {
-    match preset {
-        ThemePreset::OneDark => Palette::ONE_DARK,
-        ThemePreset::OneLight => Palette::ONE_LIGHT,
-        ThemePreset::GitHubDark => Palette::GITHUB_DARK,
-        ThemePreset::GitHubLight => Palette::GITHUB_LIGHT,
-        ThemePreset::Solarized => Palette::SOLARIZED_DARK,
-        ThemePreset::SolarizedLight => Palette::SOLARIZED_LIGHT,
-        ThemePreset::GruvboxDark => Palette::GRUVBOX_DARK,
-        ThemePreset::Nord => Palette::NORD,
-        ThemePreset::Dracula => Palette::DRACULA,
-        ThemePreset::TokyoNight => Palette::TOKYO_NIGHT,
-    }
+    *preset.spec().2
 }
 
 pub fn resolve_mode(mode: ThemeMode) -> ThemePreset {
@@ -951,10 +931,6 @@ pub fn resolve_mode(mode: ThemeMode) -> ThemePreset {
     }
 }
 
-pub fn resolve(mode: ThemeMode) -> Palette {
-    palette_for(resolve_mode(mode))
-}
-
 /// Identifies the currently active theme: a built-in preset or a custom theme
 /// loaded from the themes directory keyed by its slug.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -964,13 +940,6 @@ pub enum ThemeId {
 }
 
 impl ThemeId {
-    pub fn preset(self) -> Option<ThemePreset> {
-        match self {
-            ThemeId::Preset(p) => Some(p),
-            _ => None,
-        }
-    }
-
     pub fn slug(&self) -> String {
         match self {
             ThemeId::Preset(p) => preset_slug(*p).to_string(),
@@ -980,25 +949,12 @@ impl ThemeId {
 }
 
 pub fn preset_slug(p: ThemePreset) -> &'static str {
-    match p {
-        ThemePreset::OneDark => "one-dark",
-        ThemePreset::OneLight => "one-light",
-        ThemePreset::GitHubDark => "github-dark",
-        ThemePreset::GitHubLight => "github-light",
-        ThemePreset::Solarized => "solarized-dark",
-        ThemePreset::SolarizedLight => "solarized-light",
-        ThemePreset::GruvboxDark => "gruvbox-dark",
-        ThemePreset::Nord => "nord",
-        ThemePreset::Dracula => "dracula",
-        ThemePreset::TokyoNight => "tokyo-night",
-    }
+    p.spec().1
 }
 
 pub fn preset_by_slug(slug: &str) -> Option<ThemePreset> {
-    ThemePreset::ALL
-        .iter()
-        .copied()
-        .find(|p| preset_slug(*p) == slug)
+    let mut presets = ThemePreset::ALL.into_iter();
+    presets.find(|p| preset_slug(*p) == slug)
 }
 
 #[cfg(test)]

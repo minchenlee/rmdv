@@ -71,26 +71,32 @@ fn is_opening(c: char) -> bool {
 /// bracket, are narrow: the caller sets them in [`PUNCT_FAMILY`]. The
 /// segments always concatenate to `text`.
 pub fn squeeze_segments(text: &str) -> Vec<(&str, bool)> {
-    let mut out: Vec<(&str, bool)> = Vec::new();
     let mut chars = text.char_indices().peekable();
-    let mut start = 0usize;
-    let mut current: Option<bool> = None;
-    while let Some((i, c)) = chars.next() {
+    let flags = std::iter::from_fn(|| {
+        let (i, c) = chars.next()?;
         let narrow = match chars.peek() {
             Some(&(_, n)) if is_squeezable(n) && is_squeezable(c) => {
                 !is_opening(c) || is_opening(n)
             }
             _ => false,
         };
-        match current {
-            Some(flag) if flag != narrow => {
-                out.push((&text[start..i], flag));
-                start = i;
-                current = Some(narrow);
-            }
-            None => current = Some(narrow),
-            _ => {}
+        Some((i, narrow))
+    });
+    flag_runs(text, flags)
+}
+
+/// Split `text` into maximal runs of characters with the same flag. `flags`
+/// gives each character's byte offset and flag, in order.
+fn flag_runs(text: &str, flags: impl Iterator<Item = (usize, bool)>) -> Vec<(&str, bool)> {
+    let mut out: Vec<(&str, bool)> = Vec::new();
+    let mut start = 0usize;
+    let mut current: Option<bool> = None;
+    for (i, flag) in flags {
+        if let Some(open) = current.filter(|&open| open != flag) {
+            out.push((&text[start..i], open));
+            start = i;
         }
+        current = Some(flag);
     }
     if let Some(flag) = current {
         out.push((&text[start..], flag));
@@ -153,25 +159,7 @@ pub fn in_sc_face(c: char) -> bool {
 /// Simplified face carries ([`in_sc_face`]). The segments always
 /// concatenate to `text`.
 pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
-    let mut out: Vec<(&str, bool)> = Vec::new();
-    let mut start = 0usize;
-    let mut current: Option<bool> = None;
-    for (i, c) in text.char_indices() {
-        let sc = in_sc_face(c);
-        match current {
-            Some(flag) if flag != sc => {
-                out.push((&text[start..i], flag));
-                start = i;
-                current = Some(sc);
-            }
-            None => current = Some(sc),
-            _ => {}
-        }
-    }
-    if let Some(flag) = current {
-        out.push((&text[start..], flag));
-    }
-    out
+    flag_runs(text, text.char_indices().map(|(i, c)| (i, in_sc_face(c))))
 }
 
 /// Split a CJK run into segments, each with the bundled face it is set in:
@@ -200,34 +188,54 @@ mod tests {
     };
     use std::sync::Arc;
 
-    /// Shape `text` the way Iced does (family "Inter" at `weight`, only the
-    /// bundled fonts loaded) and return the family of each glyph's face.
-    fn shaped_families(text: &str, weight: Weight) -> Vec<String> {
-        shaped_families_in("Inter", text, weight)
+    fn bundled_sources() -> impl Iterator<Item = fontdb::Source> {
+        BUNDLED
+            .iter()
+            .map(|bytes| fontdb::Source::Binary(Arc::new(*bytes)))
     }
 
-    fn shaped_families_in(family: &'static str, text: &str, weight: Weight) -> Vec<String> {
-        let sources = BUNDLED
-            .iter()
-            .map(|bytes| fontdb::Source::Binary(Arc::new(*bytes)));
-        let mut fonts = FontSystem::new_with_fonts(sources);
-        let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+    /// A font database that holds only the bundled fonts (no system fonts).
+    fn bundled_db() -> fontdb::Database {
+        let mut db = fontdb::Database::new();
+        for source in bundled_sources() {
+            db.load_font_source(source);
+        }
+        db
+    }
+
+    /// Shape `text` in `family` at `weight` and return each glyph's face
+    /// family and weight.
+    fn glyph_faces(
+        fonts: &mut FontSystem,
+        family: &'static str,
+        text: &str,
+        weight: Weight,
+    ) -> Vec<(String, u16)> {
+        let mut buffer = Buffer::new(fonts, Metrics::new(16.0, 20.0));
         buffer.set_text(
-            &mut fonts,
+            fonts,
             text,
             &Attrs::new().family(Family::Name(family)).weight(weight),
             Shaping::Advanced,
             None,
         );
-        buffer.shape_until_scroll(&mut fonts, false);
+        buffer.shape_until_scroll(fonts, false);
         let mut out = Vec::new();
         for run in buffer.layout_runs() {
             for glyph in run.glyphs {
                 let face = fonts.db().face(glyph.font_id).expect("face");
-                out.push(face.families[0].0.clone());
+                out.push((face.families[0].0.clone(), face.weight.0));
             }
         }
         out
+    }
+
+    /// Shape `text` the way Iced does (family `family` at `weight`, the
+    /// bundled fonts loaded) and return the family of each glyph's face.
+    fn shaped_families_in(family: &'static str, text: &str, weight: Weight) -> Vec<String> {
+        let mut fonts = FontSystem::new_with_fonts(bundled_sources());
+        let faces = glyph_faces(&mut fonts, family, text, weight);
+        faces.into_iter().map(|(family, _)| family).collect()
     }
 
     #[test]
@@ -238,7 +246,7 @@ mod tests {
             Weight::SEMIBOLD,
             Weight::BOLD,
         ] {
-            let families = shaped_families("Plain bold words", weight);
+            let families = shaped_families_in("Inter", "Plain bold words", weight);
             assert!(!families.is_empty());
             assert!(
                 families.iter().all(|f| f == "Inter"),
@@ -250,10 +258,7 @@ mod tests {
     /// Sum of glyph advances (px at 16 px) for `text`, each squeeze segment
     /// shaped in its own family as the renderer does.
     fn cjk_advance(text: &str) -> f32 {
-        let sources = BUNDLED
-            .iter()
-            .map(|bytes| fontdb::Source::Binary(Arc::new(*bytes)));
-        let mut fonts = FontSystem::new_with_fonts(sources);
+        let mut fonts = FontSystem::new_with_fonts(bundled_sources());
         let mut total = 0.0;
         for (segment, narrow) in super::squeeze_segments(text) {
             let family = if narrow {
@@ -301,28 +306,8 @@ mod tests {
         text: &str,
         weight: Weight,
     ) -> Vec<(String, u16)> {
-        let mut db = fontdb::Database::new();
-        for bytes in BUNDLED {
-            db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
-        }
-        let mut fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
-        let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
-        buffer.set_text(
-            &mut fonts,
-            text,
-            &Attrs::new().family(Family::Name(family)).weight(weight),
-            Shaping::Advanced,
-            None,
-        );
-        buffer.shape_until_scroll(&mut fonts, false);
-        let mut out = Vec::new();
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs {
-                let face = fonts.db().face(glyph.font_id).expect("face");
-                out.push((face.families[0].0.clone(), face.weight.0));
-            }
-        }
-        out
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), bundled_db());
+        glyph_faces(&mut fonts, family, text, weight)
     }
 
     #[test]
@@ -341,13 +326,7 @@ mod tests {
 
     /// The bundled faces, each with its cmap.
     fn bundled_cmaps() -> Vec<(String, u16, Vec<u32>)> {
-        let sources = BUNDLED
-            .iter()
-            .map(|bytes| fontdb::Source::Binary(Arc::new(*bytes)));
-        let mut db = fontdb::Database::new();
-        for source in sources {
-            db.load_font_source(source);
-        }
+        let db = bundled_db();
         db.faces()
             .map(|face| {
                 let cmap = db
@@ -437,39 +416,20 @@ mod tests {
     #[test]
     fn adjacent_fullwidth_brackets_and_stops_are_squeezed_to_half() {
         let eps = 0.01;
-        // Closing + opening, closing + closing, opening + opening: first glyph halves.
-        assert!(
-            (cjk_advance("」「") - 24.0).abs() < eps,
-            "{}",
-            cjk_advance("」「")
-        );
-        assert!(
-            (cjk_advance("）」") - 24.0).abs() < eps,
-            "{}",
-            cjk_advance("）」")
-        );
-        assert!(
-            (cjk_advance("（「") - 24.0).abs() < eps,
-            "{}",
-            cjk_advance("（「")
-        );
-        assert!(
-            (cjk_advance("。「") - 24.0).abs() < eps,
-            "{}",
-            cjk_advance("。「")
-        );
-        // Not adjacent to other punctuation: stay full width.
-        assert!(
-            (cjk_advance("「這」") - 48.0).abs() < eps,
-            "{}",
-            cjk_advance("「這」")
-        );
-        assert!(
-            (cjk_advance("這。這") - 48.0).abs() < eps,
-            "{}",
-            cjk_advance("這。這")
-        );
-        assert!((cjk_advance("。") - 16.0).abs() < eps);
+        for (text, want) in [
+            // Closing + opening, closing + closing, opening + opening: first glyph halves.
+            ("」「", 24.0),
+            ("）」", 24.0),
+            ("（「", 24.0),
+            ("。「", 24.0),
+            // Not adjacent to other punctuation: stay full width.
+            ("「這」", 48.0),
+            ("這。這", 48.0),
+            ("。", 16.0),
+        ] {
+            let got = cjk_advance(text);
+            assert!((got - want).abs() < eps, "{text}: {got}");
+        }
     }
 
     #[test]

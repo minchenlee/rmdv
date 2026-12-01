@@ -82,6 +82,7 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
 fn tokenize_line(line: &str, pal: &Palette, in_fence: &mut bool) -> Vec<(Range<usize>, Highlight)> {
     let mut out: Vec<(Range<usize>, Highlight)> = Vec::new();
     let trimmed = line.trim_start();
+    let lead = line.len() - trimmed.len();
 
     // Fenced code block toggle.
     if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
@@ -96,7 +97,6 @@ fn tokenize_line(line: &str, pal: &Palette, in_fence: &mut bool) -> Vec<(Range<u
 
     // Headings.
     if let Some(level) = heading_level(trimmed) {
-        let lead = line.len() - trimmed.len();
         let hash_end = lead + level;
         push(&mut out, lead..hash_end, pal.syntax.punctuation);
         push(&mut out, hash_end..line.len(), pal.accent);
@@ -111,7 +111,6 @@ fn tokenize_line(line: &str, pal: &Palette, in_fence: &mut bool) -> Vec<(Range<u
 
     // Blockquote.
     if trimmed.starts_with('>') {
-        let lead = line.len() - trimmed.len();
         push(&mut out, lead..lead + 1, pal.syntax.comment);
         scan_inline(line, lead + 1..line.len(), pal, &mut out);
         return out;
@@ -190,46 +189,24 @@ fn push(out: &mut Vec<(Range<usize>, Highlight)>, range: Range<usize>, color: Co
     }
 }
 
+/// The first `target` byte in `bytes[start..end]`; callers keep `start <= end`.
 fn find_byte(bytes: &[u8], start: usize, end: usize, target: u8) -> Option<usize> {
-    let mut i = start;
-    while i < end {
-        if bytes[i] == target {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    let found = bytes[start..end].iter().position(|&b| b == target)?;
+    Some(start + found)
 }
 
+/// The first doubled `target` byte in `bytes[start..end]`.
 fn find_double(bytes: &[u8], start: usize, end: usize, target: u8) -> Option<usize> {
-    let mut i = start;
-    while i + 1 < end {
-        if bytes[i] == target && bytes[i + 1] == target {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    let found = bytes[start..end]
+        .windows(2)
+        .position(|w| w == [target; 2])?;
+    Some(start + found)
 }
 
 fn heading_level(line: &str) -> Option<usize> {
-    let mut n = 0usize;
-    for ch in line.chars() {
-        if ch == '#' {
-            n += 1
-        } else {
-            break;
-        }
-    }
-    if n == 0 || n > 6 {
-        return None;
-    }
+    let n = line.bytes().take_while(|&b| b == b'#').count();
     let rest = &line[n..];
-    if rest.is_empty() || rest.starts_with(' ') {
-        Some(n)
-    } else {
-        None
-    }
+    ((1..=6).contains(&n) && (rest.is_empty() || rest.starts_with(' '))).then_some(n)
 }
 
 fn is_hr(line: &str) -> bool {
@@ -239,28 +216,14 @@ fn is_hr(line: &str) -> bool {
 
 fn list_marker_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let b = bytes[i];
-    if matches!(b, b'-' | b'*' | b'+') && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+    let i = bytes
+        .iter()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    if matches!(bytes[i..], [b'-' | b'*' | b'+', b' ', ..]) {
         return Some(i + 2);
     }
     // Ordered list: digits then "." or ")" then space.
-    let mut j = i;
-    while j < bytes.len() && bytes[j].is_ascii_digit() {
-        j += 1;
-    }
-    if j > i
-        && j + 1 < bytes.len()
-        && (bytes[j] == b'.' || bytes[j] == b')')
-        && bytes[j + 1] == b' '
-    {
-        return Some(j + 2);
-    }
-    None
+    let j = i + bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+    (j > i && matches!(bytes[j..], [b'.' | b')', b' ', ..])).then_some(j + 2)
 }

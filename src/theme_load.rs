@@ -48,44 +48,42 @@ struct ThemeFile {
     typography: TypographySection,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct UiSection {
-    bg: Option<String>,
-    surface: Option<String>,
-    surface_alt: Option<String>,
-    sidebar: Option<String>,
-    fg: Option<String>,
-    muted: Option<String>,
-    subtle: Option<String>,
-    accent: Option<String>,
-    accent_fg: Option<String>,
-    code_bg: Option<String>,
-    code_border: Option<String>,
-    rule: Option<String>,
-    selection: Option<String>,
-    match_bg: Option<String>,
-    match_current_bg: Option<String>,
-    scroller: Option<String>,
-    scroller_hover: Option<String>,
-    indent_guide: Option<String>,
-    tree_selected_bg: Option<String>,
-    tree_selected_border: Option<String>,
+/// A theme-file section of optional `#hex` colors, one per listed field of
+/// `$target`. The one list gives the section's schema, how it overrides a
+/// base, and how it is written back, so the three cannot drift apart.
+macro_rules! color_section {
+    ($section:ident for $target:ty { $($field:ident),* $(,)? }) => {
+        #[derive(Debug, Default, Deserialize)]
+        struct $section {
+            $($field: Option<String>,)*
+        }
+
+        impl $section {
+            /// Set every color this section gives on `target`.
+            fn apply(&self, target: &mut $target) -> Result<(), String> {
+                $(if let Some(s) = &self.$field {
+                    target.$field = parse_color(s)?;
+                })*
+                Ok(())
+            }
+
+            /// Append `target`'s colors as this section's `key = "#hex"` lines.
+            fn write(target: &$target, out: &mut String) {
+                $(push_color(out, stringify!($field), target.$field);)*
+            }
+        }
+    };
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct SyntaxSection {
-    keyword: Option<String>,
-    #[serde(alias = "type_")]
-    type_: Option<String>,
-    function: Option<String>,
-    string: Option<String>,
-    number: Option<String>,
-    comment: Option<String>,
-    operator: Option<String>,
-    constant: Option<String>,
-    variable: Option<String>,
-    punctuation: Option<String>,
-}
+color_section!(UiSection for Palette {
+    bg, surface, surface_alt, sidebar, fg, muted, subtle, accent, accent_fg, code_bg,
+    code_border, rule, selection, match_bg, match_current_bg, scroller, scroller_hover,
+    indent_guide, tree_selected_bg, tree_selected_border,
+});
+
+color_section!(SyntaxSection for SyntaxPalette {
+    keyword, type_, function, string, number, comment, operator, constant, variable, punctuation,
+});
 
 #[derive(Debug, Default, Deserialize)]
 struct TypographySection {
@@ -140,45 +138,15 @@ pub fn discover(errors: &mut Vec<String>) -> Vec<CustomTheme> {
 
 pub fn load_file(path: &Path) -> Result<CustomTheme, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let file: ThemeFile = toml::from_str(&raw).map_err(|e| e.to_string())?;
-    let slug = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| slugify(s))
-        .unwrap_or_else(|| "custom".to_string());
-    let name = file.name.clone().unwrap_or_else(|| {
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Custom")
-            .to_string()
-    });
-
-    let (base_palette, base_dark) = match file.extends.as_deref() {
-        Some(slug) => {
-            let preset =
-                preset_by_slug(slug).ok_or_else(|| format!("unknown `extends` preset: {slug}"))?;
-            (palette_for(preset), preset.is_dark())
-        }
-        None => (
-            // Default to dark-style fg/bg sentinels; user is expected to
-            // supply most fields when not extending.
-            palette_for(ThemePreset::OneDark),
-            true,
-        ),
-    };
-    let dark = file.dark.unwrap_or(base_dark);
-    let palette = apply_overrides(base_palette, &file.ui, &file.syntax)?;
-    let typography = apply_typography(Typography::DEFAULT, &file.typography);
-
-    Ok(CustomTheme {
+    let stem = path.file_stem().and_then(|s| s.to_str());
+    let slug = stem.map_or_else(|| "custom".to_string(), slugify);
+    parse_theme(
+        &raw,
         slug,
-        name,
-        dark,
-        palette,
-        typography,
-        path: path.to_path_buf(),
-        bundled: false,
-    })
+        stem.unwrap_or("Custom"),
+        path.to_path_buf(),
+        false,
+    )
 }
 
 include!(concat!(env!("OUT_DIR"), "/bundled_themes.rs"));
@@ -189,135 +157,62 @@ pub fn bundled() -> &'static Vec<CustomTheme> {
     use std::sync::OnceLock;
     static CELL: OnceLock<Vec<CustomTheme>> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut out = Vec::with_capacity(BUNDLED_BASE16.len());
-        for (stem, body) in BUNDLED_BASE16 {
-            match crate::theme_import::import_base16_str(body, stem) {
-                Ok(imp) => match toml_to_custom(&imp.toml, stem) {
-                    Ok(mut t) => {
-                        t.bundled = true;
-                        out.push(t);
-                    }
-                    Err(_) => {}
-                },
-                Err(_) => {}
-            }
-        }
+        let theme = |(stem, body): &(&str, &str)| {
+            let imp = crate::theme_import::import_base16_str(body, stem).ok()?;
+            let path = PathBuf::from(format!("<bundled:{stem}>"));
+            parse_theme(&imp.toml, slugify(stem), stem, path, true).ok()
+        };
+        let mut out: Vec<CustomTheme> = BUNDLED_BASE16.iter().filter_map(theme).collect();
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         out
     })
 }
 
-fn toml_to_custom(text: &str, stem: &str) -> Result<CustomTheme, String> {
+/// Build a theme from the text of a theme file. `fallback_name` names it when
+/// the file gives no `name`.
+fn parse_theme(
+    text: &str,
+    slug: String,
+    fallback_name: &str,
+    path: PathBuf,
+    bundled: bool,
+) -> Result<CustomTheme, String> {
     let file: ThemeFile = toml::from_str(text).map_err(|e| e.to_string())?;
-    let name = file.name.clone().unwrap_or_else(|| stem.to_string());
-    let slug = slugify(stem);
-    let (base_palette, base_dark) = match file.extends.as_deref() {
+    let base = match file.extends.as_deref() {
         Some(slug) => {
-            let preset =
-                preset_by_slug(slug).ok_or_else(|| format!("unknown `extends` preset: {slug}"))?;
-            (palette_for(preset), preset.is_dark())
+            preset_by_slug(slug).ok_or_else(|| format!("unknown `extends` preset: {slug}"))?
         }
-        None => (palette_for(ThemePreset::OneDark), true),
+        // Default to dark-style fg/bg sentinels; user is expected to
+        // supply most fields when not extending.
+        None => ThemePreset::OneDark,
     };
-    let dark = file.dark.unwrap_or(base_dark);
-    let palette = apply_overrides(base_palette, &file.ui, &file.syntax)?;
-    let typography = apply_typography(Typography::DEFAULT, &file.typography);
+    let mut palette = palette_for(base);
+    file.ui.apply(&mut palette)?;
+    file.syntax.apply(&mut palette.syntax)?;
     Ok(CustomTheme {
         slug,
-        name,
-        dark,
+        name: file.name.unwrap_or_else(|| fallback_name.to_string()),
+        dark: file.dark.unwrap_or(base.is_dark()),
         palette,
-        typography,
-        path: PathBuf::from(format!("<bundled:{stem}>")),
-        bundled: true,
+        typography: apply_typography(Typography::DEFAULT, &file.typography),
+        path,
+        bundled,
     })
 }
 
-fn apply_overrides(
-    mut pal: Palette,
-    ui: &UiSection,
-    sx: &SyntaxSection,
-) -> Result<Palette, String> {
-    macro_rules! set_ui {
-        ($field:ident) => {
-            if let Some(s) = &ui.$field {
-                pal.$field = parse_color(s)?;
-            }
-        };
+fn apply_typography(base: Typography, src: &TypographySection) -> Typography {
+    Typography {
+        body_size: src.body_size.unwrap_or(base.body_size),
+        line_height: src.line_height.unwrap_or(base.line_height),
+        measure_ch: src.measure_ch.unwrap_or(base.measure_ch),
+        h1_size: src.h1_size.unwrap_or(base.h1_size),
+        h2_size: src.h2_size.unwrap_or(base.h2_size),
+        h3_size: src.h3_size.unwrap_or(base.h3_size),
+        h4_size: src.h4_size.unwrap_or(base.h4_size),
+        h5_size: src.h5_size.unwrap_or(base.h5_size),
+        h6_size: src.h6_size.unwrap_or(base.h6_size),
+        code_size: src.code_size.unwrap_or(base.code_size),
     }
-    set_ui!(bg);
-    set_ui!(surface);
-    set_ui!(surface_alt);
-    set_ui!(sidebar);
-    set_ui!(fg);
-    set_ui!(muted);
-    set_ui!(subtle);
-    set_ui!(accent);
-    set_ui!(accent_fg);
-    set_ui!(code_bg);
-    set_ui!(code_border);
-    set_ui!(rule);
-    set_ui!(selection);
-    set_ui!(match_bg);
-    set_ui!(match_current_bg);
-    set_ui!(scroller);
-    set_ui!(scroller_hover);
-    set_ui!(indent_guide);
-    set_ui!(tree_selected_bg);
-    set_ui!(tree_selected_border);
-
-    macro_rules! set_sx {
-        ($field:ident) => {
-            if let Some(s) = &sx.$field {
-                pal.syntax.$field = parse_color(s)?;
-            }
-        };
-    }
-    set_sx!(keyword);
-    set_sx!(type_);
-    set_sx!(function);
-    set_sx!(string);
-    set_sx!(number);
-    set_sx!(comment);
-    set_sx!(operator);
-    set_sx!(constant);
-    set_sx!(variable);
-    set_sx!(punctuation);
-    Ok(pal)
-}
-
-fn apply_typography(mut t: Typography, src: &TypographySection) -> Typography {
-    if let Some(v) = src.body_size {
-        t.body_size = v;
-    }
-    if let Some(v) = src.line_height {
-        t.line_height = v;
-    }
-    if let Some(v) = src.measure_ch {
-        t.measure_ch = v;
-    }
-    if let Some(v) = src.h1_size {
-        t.h1_size = v;
-    }
-    if let Some(v) = src.h2_size {
-        t.h2_size = v;
-    }
-    if let Some(v) = src.h3_size {
-        t.h3_size = v;
-    }
-    if let Some(v) = src.h4_size {
-        t.h4_size = v;
-    }
-    if let Some(v) = src.h5_size {
-        t.h5_size = v;
-    }
-    if let Some(v) = src.h6_size {
-        t.h6_size = v;
-    }
-    if let Some(v) = src.code_size {
-        t.code_size = v;
-    }
-    t
 }
 
 /// Accepts `#rgb`, `#rrggbb`, `#rrggbbaa`.
@@ -326,39 +221,30 @@ pub fn parse_color(s: &str) -> Result<Color, String> {
     let hex = s
         .strip_prefix('#')
         .ok_or_else(|| format!("color must start with #: {s}"))?;
+    let channel = |digits: &str| u8::from_str_radix(digits, 16).map_err(|e| e.to_string());
     let (r, g, b, a) = match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1].repeat(2), 16);
-            let g = u8::from_str_radix(&hex[1..2].repeat(2), 16);
-            let b = u8::from_str_radix(&hex[2..3].repeat(2), 16);
-            (r, g, b, Ok(255u8))
-        }
+        3 => (
+            channel(&hex[0..1].repeat(2)),
+            channel(&hex[1..2].repeat(2)),
+            channel(&hex[2..3].repeat(2)),
+            Ok(255),
+        ),
         6 => (
-            u8::from_str_radix(&hex[0..2], 16),
-            u8::from_str_radix(&hex[2..4], 16),
-            u8::from_str_radix(&hex[4..6], 16),
-            Ok(255u8),
+            channel(&hex[0..2]),
+            channel(&hex[2..4]),
+            channel(&hex[4..6]),
+            Ok(255),
         ),
         8 => (
-            u8::from_str_radix(&hex[0..2], 16),
-            u8::from_str_radix(&hex[2..4], 16),
-            u8::from_str_radix(&hex[4..6], 16),
-            u8::from_str_radix(&hex[6..8], 16),
+            channel(&hex[0..2]),
+            channel(&hex[2..4]),
+            channel(&hex[4..6]),
+            channel(&hex[6..8]),
         ),
         _ => return Err(format!("expected #rgb, #rrggbb, or #rrggbbaa: {s}")),
     };
-    let (r, g, b, a) = (
-        r.map_err(|e| e.to_string())?,
-        g.map_err(|e| e.to_string())?,
-        b.map_err(|e| e.to_string())?,
-        a.map_err(|e| e.to_string())?,
-    );
-    Ok(Color::from_rgba(
-        r as f32 / 255.0,
-        g as f32 / 255.0,
-        b as f32 / 255.0,
-        a as f32 / 255.0,
-    ))
+    let unit = |v: u8| v as f32 / 255.0;
+    Ok(Color::from_rgba(unit(r?), unit(g?), unit(b?), unit(a?)))
 }
 
 pub fn slugify(s: &str) -> String {
@@ -398,59 +284,21 @@ pub fn write_theme_toml(
     if let Some(e) = extends {
         s.push_str(&format!("extends = \"{}\"\n", e));
     }
-    s.push('\n');
-    s.push_str("[ui]\n");
-    push_color(&mut s, "bg", pal.bg);
-    push_color(&mut s, "surface", pal.surface);
-    push_color(&mut s, "surface_alt", pal.surface_alt);
-    push_color(&mut s, "sidebar", pal.sidebar);
-    push_color(&mut s, "fg", pal.fg);
-    push_color(&mut s, "muted", pal.muted);
-    push_color(&mut s, "subtle", pal.subtle);
-    push_color(&mut s, "accent", pal.accent);
-    push_color(&mut s, "accent_fg", pal.accent_fg);
-    push_color(&mut s, "code_bg", pal.code_bg);
-    push_color(&mut s, "code_border", pal.code_border);
-    push_color(&mut s, "rule", pal.rule);
-    push_color(&mut s, "selection", pal.selection);
-    push_color(&mut s, "match_bg", pal.match_bg);
-    push_color(&mut s, "match_current_bg", pal.match_current_bg);
-    push_color(&mut s, "scroller", pal.scroller);
-    push_color(&mut s, "scroller_hover", pal.scroller_hover);
-    push_color(&mut s, "indent_guide", pal.indent_guide);
-    push_color(&mut s, "tree_selected_bg", pal.tree_selected_bg);
-    push_color(&mut s, "tree_selected_border", pal.tree_selected_border);
-
-    s.push('\n');
-    s.push_str("[syntax]\n");
-    let sx = &pal.syntax;
-    push_color(&mut s, "keyword", sx.keyword);
-    push_color(&mut s, "type_", sx.type_);
-    push_color(&mut s, "function", sx.function);
-    push_color(&mut s, "string", sx.string);
-    push_color(&mut s, "number", sx.number);
-    push_color(&mut s, "comment", sx.comment);
-    push_color(&mut s, "operator", sx.operator);
-    push_color(&mut s, "constant", sx.constant);
-    push_color(&mut s, "variable", sx.variable);
-    push_color(&mut s, "punctuation", sx.punctuation);
-
+    s.push_str("\n[ui]\n");
+    UiSection::write(pal, &mut s);
+    s.push_str("\n[syntax]\n");
+    SyntaxSection::write(&pal.syntax, &mut s);
     if let Some(t) = typo {
-        s.push('\n');
-        s.push_str("[typography]\n");
+        s.push_str("\n[typography]\n");
         s.push_str(&format!("body_size = {}\n", t.body_size));
         s.push_str(&format!("line_height = {}\n", t.line_height));
         s.push_str(&format!("code_size = {}\n", t.code_size));
     }
-    let _ = SyntaxPalette::ONE_DARK; // keep import live
     s
 }
 
 fn push_color(s: &mut String, key: &str, c: Color) {
-    let r = (c.r * 255.0).round() as u8;
-    let g = (c.g * 255.0).round() as u8;
-    let b = (c.b * 255.0).round() as u8;
-    let a = (c.a * 255.0).round() as u8;
+    let [r, g, b, a] = [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8);
     if a == 255 {
         s.push_str(&format!("{key} = \"#{r:02x}{g:02x}{b:02x}\"\n"));
     } else {
