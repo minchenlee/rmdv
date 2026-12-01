@@ -2,7 +2,7 @@
 //! are data from the format; this engine knows no syntax of its own.
 
 use super::format::{BlockChange, InputRule};
-use super::model::{Kind, Node, Role};
+use super::model::{Node, Role};
 use super::rich::{Delim, MarkKind, Rich};
 
 /// The ASCII character a full-width character stands for, so Markdown
@@ -35,9 +35,17 @@ pub(crate) struct Fired {
 /// Tries every rule on `node` with the caret at `caret` (just after the
 /// typed character). The first rule that matches wins.
 pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fired> {
-    let Kind::Text { role, rich } = &node.kind else {
-        return None;
-    };
+    run_on(rules, node.rich()?, caret, Some(node))
+}
+
+/// Runs only inline and link input rules (used inside single-line table cells).
+pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Option<Fired> {
+    run_on(rules, rich, caret, None)
+}
+
+/// The rules on the text `rich`; the block rules only when it is the text
+/// of `node`.
+fn run_on(rules: &[InputRule], rich: &Rich, caret: usize, node: Option<&Node>) -> Option<Fired> {
     let text = rich.text();
     if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
@@ -47,77 +55,51 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
         .char_indices()
         .map(|(j, c)| (j, halfwidth(c)))
         .collect();
-    for rule in rules {
-        let fired = match *rule {
-            InputRule::Block { trigger, to } => {
-                let matched = if to == BlockChange::Rule {
-                    *role == Role::Paragraph
-                        && node.path.is_empty()
-                        && caret == text.len()
-                        && text == trigger
-                        && rich.all(0..caret, |m| !m.code)
-                } else {
-                    // Heading `# `..`###### ` also triggers at the start of an existing
-                    // heading (outside inline code); other block rules stay paragraph-only.
-                    // A task box can also be typed at the start of an item.
-                    let plain = (*role == Role::Paragraph
-                        || (matches!(to, BlockChange::Heading(_))
-                            && matches!(*role, Role::Heading(_))
-                            && rich.all(0..caret, |m| !m.code)))
-                        && (!node.is_item()
-                            || (to == BlockChange::Task && node.syntax.task.is_none()));
-                    let norm: String = head.iter().map(|h| h.1).collect();
-                    plain && norm == trigger
-                };
-                if matched {
-                    let mut rich = rich.clone();
-                    rich.remove(0..caret);
-                    Some(Fired {
-                        rich,
-                        caret: 0,
-                        block: Some(to),
-                        ended: None,
-                        link_ended: false,
-                    })
-                } else {
-                    None
-                }
-            }
-            InputRule::Inline { open, close, mark } => {
-                inline(rich, &head, caret, open, close, mark)
-            }
-            InputRule::Link => link(rich, &head, caret),
-        };
-        if fired.is_some() {
-            return fired;
-        }
-    }
-    None
+    rules.iter().find_map(|rule| match *rule {
+        InputRule::Block { trigger, to } => block(node?, rich, &head, caret, trigger, to),
+        InputRule::Inline { open, close, mark } => inline(rich, &head, caret, open, close, mark),
+        InputRule::Link => link(rich, &head, caret),
+    })
 }
 
-/// Runs only inline and link input rules (used inside single-line table cells).
-pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Option<Fired> {
-    let text = rich.text();
-    if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
-        return None;
-    }
-    let head: Vec<(usize, char)> = text[..caret]
-        .char_indices()
-        .map(|(j, c)| (j, halfwidth(c)))
-        .collect();
-    for rule in rules {
-        let fired = match *rule {
-            InputRule::Block { .. } => None,
-            InputRule::Inline { open, close, mark } => {
-                inline(rich, &head, caret, open, close, mark)
-            }
-            InputRule::Link => link(rich, &head, caret),
-        };
-        if fired.is_some() {
-            return fired;
+fn block(
+    node: &Node,
+    rich: &Rich,
+    head: &[(usize, char)],
+    caret: usize,
+    trigger: &str,
+    to: BlockChange,
+) -> Option<Fired> {
+    let (role, text) = (node.role()?, rich.text());
+    let no_code = || rich.all(0..caret, |m| !m.code);
+    let matched = if to == BlockChange::Rule {
+        role == Role::Paragraph
+            && node.path.is_empty()
+            && caret == text.len()
+            && text == trigger
+            && no_code()
+    } else {
+        // Heading `# `..`###### ` also triggers at the start of an existing
+        // heading (outside inline code); other block rules stay paragraph-only.
+        // A task box can also be typed at the start of an item.
+        let plain = (role == Role::Paragraph
+            || (matches!(to, BlockChange::Heading(_))
+                && matches!(role, Role::Heading(_))
+                && no_code()))
+            && (!node.is_item() || (to == BlockChange::Task && node.syntax.task.is_none()));
+        plain && head.iter().map(|h| h.1).eq(trigger.chars())
+    };
+    matched.then(|| {
+        let mut rich = rich.clone();
+        rich.remove(0..caret);
+        Fired {
+            rich,
+            caret: 0,
+            block: Some(to),
+            ended: None,
+            link_ended: false,
         }
-    }
-    None
+    })
 }
 
 fn matches_at(head: &[(usize, char)], at: usize, s: &str) -> bool {
@@ -202,7 +184,7 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     if mid == 0 || head[mid - 1].1 != ']' || mid + 1 >= len - 1 {
         return None;
     }
-    let url: String = text_of(rich, head, mid + 1, len - 1, caret);
+    let url: String = head[mid + 1..len - 1].iter().map(|h| h.1).collect();
     if url.contains(char::is_whitespace) {
         return None;
     }
@@ -229,9 +211,4 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
         ended: None,
         link_ended: true,
     })
-}
-
-/// ASCII form of the characters `a..b`.
-fn text_of(_rich: &Rich, head: &[(usize, char)], a: usize, b: usize, _caret: usize) -> String {
-    head[a..b].iter().map(|h| h.1).collect()
 }

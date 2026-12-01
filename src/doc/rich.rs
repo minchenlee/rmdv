@@ -176,11 +176,7 @@ impl Rich {
     /// Appends a hard break (a `\n`).
     pub fn push_hard_break(&mut self, style: HardBreak, marks: &Marks) {
         self.hard.push((self.text.len(), style));
-        self.text.push('\n');
-        match self.runs.last_mut() {
-            Some((len, m)) if m == marks => *len += 1,
-            _ => self.runs.push((1, marks.clone())),
-        }
+        self.push("\n", marks);
     }
 
     /// Inserts a hard break at byte `at` (a char boundary).
@@ -214,7 +210,6 @@ impl Rich {
     /// code only holds with code on both sides (not at either end).
     pub fn marks_at(&self, at: usize) -> Marks {
         let mut start = 0;
-        let mut found: Option<(Marks, usize, bool)> = None;
         for (k, (len, m)) in self.runs.iter().enumerate() {
             let end = start + len;
             if (at > start && at <= end) || (at == 0 && start == 0) {
@@ -225,21 +220,16 @@ impl Rich {
                 } else {
                     self.runs.get(k + 1).is_some_and(|(_, n)| n.code)
                 };
-                found = Some((m.clone(), end, code_after));
-                break;
-            }
-            start = end;
-        }
-        match found {
-            Some((mut m, end, code_after)) => {
+                let mut m = m.clone();
                 if at == end && at > 0 {
                     m.link = None;
                 }
                 m.code &= code_after;
-                m
+                return m;
             }
-            None => Marks::default(),
+            start = end;
         }
+        Marks::default()
     }
 
     /// Makes a run boundary at byte `at`; returns the index of the run
@@ -260,6 +250,12 @@ impl Rich {
             start += len;
         }
         self.runs.len()
+    }
+
+    /// The byte indexes of the soft and the hard breaks.
+    fn break_positions(&mut self) -> impl Iterator<Item = &mut usize> {
+        let hard = self.hard.iter_mut().map(|h| &mut h.0);
+        self.breaks.iter_mut().chain(hard)
     }
 
     fn normalize(&mut self) {
@@ -287,15 +283,8 @@ impl Rich {
         let i = self.boundary(at);
         self.runs.insert(i, (s.len(), marks));
         self.text.insert_str(at, &s);
-        for b in &mut self.breaks {
-            if *b >= at {
-                *b += s.len();
-            }
-        }
-        for h in &mut self.hard {
-            if h.0 >= at {
-                h.0 += s.len();
-            }
+        for b in self.break_positions().filter(|b| **b >= at) {
+            *b += s.len();
         }
         self.normalize();
     }
@@ -310,16 +299,9 @@ impl Rich {
         self.runs.drain(i..j);
         let n = range.len();
         self.breaks.retain(|b| !range.contains(b));
-        for b in &mut self.breaks {
-            if *b >= range.end {
-                *b -= n;
-            }
-        }
         self.hard.retain(|h| !range.contains(&h.0));
-        for h in &mut self.hard {
-            if h.0 >= range.end {
-                h.0 -= n;
-            }
+        for b in self.break_positions().filter(|b| **b >= range.end) {
+            *b -= n;
         }
         self.text.replace_range(range, "");
         self.normalize();

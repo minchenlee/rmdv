@@ -41,40 +41,40 @@ pub struct Document {
 
 impl Change {
     /// The union of two changes applied one after the other.
-    fn then(self, next: Change) -> Change {
-        let removed: Vec<NodeId> = self
-            .removed
-            .into_iter()
-            .chain(next.removed.iter().copied())
-            .collect();
-        let start = self.range.start.min(next.range.start);
-        let end = self.range.end.max(next.range.end);
+    fn then(mut self, next: Change) -> Change {
+        self.removed.extend(next.removed);
         Change {
-            range: start..end,
-            removed,
+            range: self.range.start.min(next.range.start)..self.range.end.max(next.range.end),
+            removed: self.removed,
             inserted: next.inserted,
+        }
+    }
+
+    /// `next` after a change that may not have happened.
+    fn after(prev: Option<Change>, next: Change) -> Change {
+        match prev {
+            Some(prev) => prev.then(next),
+            None => next,
         }
     }
 }
 
-pub(super) fn text_node(node: &Node) -> Option<(Role, &Rich)> {
-    match &node.kind {
-        Kind::Text { role, rich } => Some((*role, rich)),
-        _ => None,
-    }
+/// Gives `node` the text `rich`, as a paragraph when it was no text node.
+pub(super) fn put_rich(node: &mut Node, rich: Rich) {
+    let role = node.role().unwrap_or(Role::Paragraph);
+    node.kind = Kind::Text { role, rich };
+    node.dirty = true;
 }
 
 pub(super) fn with_rich(node: &Node, rich: Rich) -> Node {
-    let role = node.role().unwrap_or(Role::Paragraph);
     let mut n = node.clone();
-    n.kind = Kind::Text { role, rich };
-    n.dirty = true;
+    put_rich(&mut n, rich);
     n
 }
 
 /// An empty paragraph outside a list: it writes nothing.
 pub(super) fn is_void(n: &Node) -> bool {
-    !n.is_item() && n.role() == Some(Role::Paragraph) && n.rich().is_some_and(Rich::is_empty)
+    !n.is_item() && n.role() == Some(Role::Paragraph) && n.is_empty_text()
 }
 
 /// The gaps of `nodes` that hold text (link reference definitions), in
@@ -89,16 +89,14 @@ pub(super) fn kept_gaps(format: &dyn Format, nodes: &[Node]) -> String {
 
 /// Whether `n`, right after `prev`, is the first leaf of the item at
 /// index `d` of its path.
-fn item_starts_at(prev: Option<&Node>, n: &Node, d: usize) -> bool {
-    let key = n.path[d].key();
-    prev.and_then(|p| p.path.get(d))
-        .is_none_or(|c| c.key() != key)
+pub(super) fn item_starts_at(prev: Option<&Node>, n: &Node, d: usize) -> bool {
+    prev.and_then(|p| p.key_at(d)) != Some(n.path[d].key())
 }
 
 /// `item_starts_at` for every item of the path of `n`.
 fn item_starts(prev: Option<&Node>, n: &Node) -> Vec<bool> {
     (0..n.path.len())
-        .filter(|&d| matches!(n.path[d], Container::Item { .. }))
+        .filter(|&d| n.path[d].is_item())
         .map(|d| item_starts_at(prev, n, d))
         .collect()
 }
@@ -116,11 +114,11 @@ fn item_place<'a>(
     let mut last: Option<u64> = None;
     let mut seen = false;
     for (u, n) in seq.enumerate() {
-        if n.path.get(d - 1).map(Container::key) != Some(list) {
+        if n.key_at(d - 1) != Some(list) {
             last = None;
             continue;
         }
-        let Some(k) = n.path.get(d).map(Container::key) else {
+        let Some(k) = n.key_at(d) else {
             continue;
         };
         if last != Some(k) {
@@ -150,6 +148,70 @@ pub(super) fn floor_boundary(s: &str, at: usize) -> usize {
     at
 }
 
+/// The ids of `old` that are not in `new`.
+fn removed_ids(old: &[Node], new: &[Node]) -> Vec<NodeId> {
+    let new_ids: HashSet<NodeId> = new.iter().map(|n| n.id).collect();
+    let old_ids = old.iter().map(|n| n.id);
+    old_ids.filter(|id| !new_ids.contains(id)).collect()
+}
+
+/// The marks of link text inserted at byte `at` of `rich` (never code), and
+/// the marks of text typed after it: the same, outside the link.
+pub(super) fn link_marks(rich: &Rich, at: usize, url: &str) -> (Marks, Marks) {
+    let mut after = rich.marks_at(at);
+    after.code = false;
+    after.link = None;
+    let link = Marks {
+        link: Some(Arc::from(url)),
+        ..after.clone()
+    };
+    (link, after)
+}
+
+/// The ends of a selection in document order, and the index of the node
+/// of each (`Document::span`).
+pub(super) type Span = (Pos, Pos, usize, usize);
+
+/// The bytes of node `i` (`len` bytes long) that are in the selection.
+fn selected((a, b, ia, ib): Span, i: usize, len: usize) -> Range<usize> {
+    let from = if i == ia { a.byte } else { 0 };
+    let to = if i == ib { b.byte } else { len };
+    from..to
+}
+
+/// Number of leading containers two paths share.
+pub(super) fn common_depth(a: &[Container], b: &[Container]) -> usize {
+    a.iter()
+        .zip(b)
+        .take_while(|(x, y)| x.key() == y.key())
+        .count()
+}
+
+/// The path of a new leaf next to one at `path`: an innermost item is a
+/// new item.
+pub(super) fn sibling_path(ids: &mut Ids, path: &[Container]) -> Vec<Container> {
+    let mut path = path.to_vec();
+    if let Some(Container::Item { key }) = path.last_mut() {
+        *key = ids.key();
+    }
+    path
+}
+
+/// Takes `node` out of its innermost item (with its list). An empty
+/// paragraph cannot be a later block of an item (it writes nothing
+/// there): in a nested item it leaves every list.
+pub(super) fn leave_item(node: &mut Node) {
+    let first_item = node.path.iter().position(Container::is_item);
+    let nested = node.path.iter().filter(|c| c.is_item()).count() > 1;
+    let keep = if node.is_empty_text() && nested {
+        first_item.unwrap_or(1) - 1
+    } else {
+        (node.path.len() - 1).saturating_sub(1)
+    };
+    node.path.truncate(keep);
+    node.syntax.task = None;
+}
+
 impl Document {
     /// Parses `source`. Every node is clean. A document with no node gets
     /// one empty paragraph, so a caret has a place.
@@ -173,18 +235,9 @@ impl Document {
 
     fn ensure_node(&mut self) {
         if self.nodes.is_empty() {
-            let id = self.ids.node();
             self.nodes.push(Node {
-                id,
-                path: Vec::new(),
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
-                gap: String::new(),
                 dirty: false,
-                syntax: Syntax::default(),
+                ..Node::paragraph(self.ids.node(), Vec::new())
             });
         }
     }
@@ -248,9 +301,8 @@ impl Document {
     pub fn top_level_blocks(&self) -> Vec<Range<usize>> {
         let mut out: Vec<Range<usize>> = Vec::new();
         for (i, node) in self.nodes.iter().enumerate() {
-            let key = node.path.first().map(Container::key);
-            let joins =
-                key.is_some() && i > 0 && self.nodes[i - 1].path.first().map(Container::key) == key;
+            let key = node.key_at(0);
+            let joins = key.is_some() && i > 0 && self.nodes[i - 1].key_at(0) == key;
             match out.last_mut() {
                 Some(r) if joins => r.end = i + 1,
                 _ => out.push(i..i + 1),
@@ -321,46 +373,40 @@ impl Document {
         }
     }
 
+    /// `ordered`, with the index of the node of each end.
+    pub(super) fn span(&self, selection: Selection) -> Option<Span> {
+        let (a, b) = self.ordered(selection);
+        Some((a, b, self.index_of(a.node)?, self.index_of(b.node)?))
+    }
+
     /// Plain text of the selection, without markers. Leaves are joined by
     /// a line end; an opaque leaf gives its source.
     pub fn selected_text(&self) -> Option<String> {
-        if self.selection.is_none() {
+        let Some(sel) = self.selection else {
             return self.table_selected_text();
-        }
-        let sel = self.selection?;
+        };
         if sel.is_collapsed() {
             return None;
         }
-        let (a, b) = self.ordered(sel);
-        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let span @ (_, _, ia, ib) = self.span(sel)?;
         let mut parts = Vec::new();
         for i in ia..=ib {
             let node = &self.nodes[i];
-            match text_node(node) {
-                Some((_, rich)) => {
-                    let from = if i == ia { a.byte } else { 0 };
-                    let to = if i == ib { b.byte } else { rich.len() };
-                    parts.push(rich.text().get(from..to)?.to_string());
+            parts.push(match &node.kind {
+                Kind::Text { rich, .. } => {
+                    let bytes = selected(span, i, rich.len());
+                    rich.text().get(bytes)?.to_string()
                 }
                 // Code from the endpoints on, the edges a range delete
                 // keeps (lead decision B, review r2 #3).
-                None => match &node.kind {
-                    Kind::Code { text, .. } => {
-                        let from = if i == ia {
-                            floor_boundary(text, a.byte)
-                        } else {
-                            0
-                        };
-                        let to = if i == ib {
-                            floor_boundary(text, b.byte)
-                        } else {
-                            text.len()
-                        };
-                        parts.push(text.get(from..to.max(from))?.to_string());
-                    }
-                    _ => parts.push(self.format.opaque_plain(node)),
-                },
-            }
+                Kind::Code { text, .. } => {
+                    let bytes = selected(span, i, text.len());
+                    let from = floor_boundary(text, bytes.start);
+                    let to = floor_boundary(text, bytes.end);
+                    text.get(from..to.max(from))?.to_string()
+                }
+                _ => self.format.opaque_plain(node),
+            });
         }
         Some(parts.join("\n"))
     }
@@ -371,14 +417,9 @@ impl Document {
             .nodes
             .splice(tx.range.clone(), tx.nodes.iter().cloned())
             .collect();
-        let new_ids: HashSet<NodeId> = tx.nodes.iter().map(|n| n.id).collect();
         let change = Change {
             range: tx.range.start..tx.range.start + tx.nodes.len(),
-            removed: old
-                .iter()
-                .map(|n| n.id)
-                .filter(|id| !new_ids.contains(id))
-                .collect(),
+            removed: removed_ids(&old, &tx.nodes),
             inserted: tx.nodes.iter().map(|n| n.id).collect(),
         };
         self.selection = tx.after;
@@ -404,14 +445,35 @@ impl Document {
             kind: tx.kind,
         };
         self.history.record(tx, undo, now);
-        self.ensure_node_tx();
+        // A transaction must not leave the document without nodes.
+        debug_assert!(!self.nodes.is_empty(), "a transaction removed every node");
+        self.ensure_node();
         change
     }
 
-    /// A transaction must not leave the document without nodes.
-    fn ensure_node_tx(&mut self) {
-        debug_assert!(!self.nodes.is_empty(), "a transaction removed every node");
-        self.ensure_node();
+    /// `build`, then `apply_at`.
+    pub(super) fn commit_at(
+        &mut self,
+        range: Range<usize>,
+        nodes: Vec<Node>,
+        after: Option<Selection>,
+        kind: EditKind,
+        now: Instant,
+    ) -> Change {
+        let tx = self.build(range, nodes, after, kind);
+        self.apply_at(tx, now)
+    }
+
+    /// `build`, then `apply`: the last step of most editing commands.
+    pub(super) fn commit(
+        &mut self,
+        range: Range<usize>,
+        nodes: Vec<Node>,
+        after: Option<Selection>,
+        kind: EditKind,
+    ) -> Option<Change> {
+        let tx = self.build(range, nodes, after, kind);
+        Some(self.apply_at(tx, Instant::now()))
     }
 
     /// Holds the transactions from now on for one undo entry, until
@@ -468,13 +530,7 @@ impl Document {
             .map(|n| (n.id, self.written(n).into_owned()))
             .collect();
         match_ids(&old, &mut parsed.nodes);
-        let new_ids: HashSet<NodeId> = parsed.nodes.iter().map(|n| n.id).collect();
-        let removed = self
-            .nodes
-            .iter()
-            .map(|n| n.id)
-            .filter(|id| !new_ids.contains(id))
-            .collect();
+        let removed = removed_ids(&self.nodes, &parsed.nodes);
         self.prefix = parsed.prefix;
         self.nodes = parsed.nodes;
         self.ensure_node();
@@ -506,6 +562,19 @@ impl Document {
     fn ends_with_newline(&self, node: &Node) -> bool {
         let w = self.written(node);
         w.is_empty() || w.ends_with('\n')
+    }
+
+    /// Empties a gap that holds no text.
+    pub(super) fn clear_blank_gap(&self, n: &mut Node) {
+        if self.format.blank_gap(&n.gap) {
+            n.gap.clear();
+        }
+    }
+
+    /// The gap of the node that replaces nodes `ia..=ib`: the text their
+    /// gaps hold (see `kept_gaps`), then the gap of the last one.
+    pub(super) fn gap_after(&self, ia: usize, ib: usize) -> String {
+        kept_gaps(&*self.format, &self.nodes[ia..ib]) + &self.nodes[ib].gap
     }
 
     /// Makes `a.gap` large enough that `a` and `b` stay apart. Text the
@@ -547,24 +616,9 @@ impl Document {
         // Two items of one tight list: a blank line between them can only
         // be one a structural edit added; it would make the list loose.
         // Do not strip blank lines between consecutive blocks inside the same item.
-        let same_item = matches!(
-            a.path
-                .iter()
-                .zip(&b.path)
-                .take_while(|(x, y)| x.key() == y.key())
-                .last(),
-            Some((Container::Item { .. }, _))
-        );
-        let common = a
-            .path
-            .iter()
-            .zip(&b.path)
-            .take_while(|(x, y)| x.key() == y.key())
-            .count();
-        let empty_item_head = same_item
-            && a.path.len() == common
-            && a.is_text()
-            && a.rich().is_some_and(Rich::is_empty);
+        let common = common_depth(&a.path, &b.path);
+        let same_item = common > 0 && a.path[common - 1].is_item();
+        let empty_item_head = same_item && a.path.len() == common && a.is_empty_text();
         if sep.is_empty() && a.gap.contains('\n') && ends == 1 && (!same_item || empty_item_head) {
             a.gap.clear();
             return;
@@ -589,12 +643,11 @@ impl Document {
     /// author's and stays as it is (gate 2). Shape includes emptiness: an
     /// empty list item cannot interrupt a paragraph.
     fn untouched_pair(&self, a: &Node, b: &Node) -> bool {
-        let empty = |x: &Node| x.rich().is_some_and(Rich::is_empty);
         let shape = |x: &Node, y: &Node| {
             x.path == y.path
                 && x.role() == y.role()
                 && is_void(x) == is_void(y)
-                && empty(x) == empty(y)
+                && x.is_empty_text() == y.is_empty_text()
         };
         let Some(i) = self.index_of(a.id) else {
             return false;
@@ -646,9 +699,7 @@ impl Document {
         }
         for k in skip..nodes.len() {
             if is_void(&nodes[k]) {
-                if self.format.blank_gap(&nodes[k].gap) {
-                    nodes[k].gap.clear();
-                }
+                self.clear_blank_gap(&mut nodes[k]);
                 continue;
             }
             let next = nodes[k + 1..]
@@ -675,9 +726,7 @@ impl Document {
                     if cand.raw != before_raw {
                         cand.dirty = true;
                         for mut v in self.nodes[end..ni].iter().cloned() {
-                            if self.format.blank_gap(&v.gap) {
-                                v.gap.clear();
-                            }
+                            self.clear_blank_gap(&mut v);
                             nodes.push(v);
                         }
                         nodes.push(cand);
@@ -735,25 +784,20 @@ impl Document {
             if !nodes[k].dirty {
                 continue;
             }
+            let seq = || {
+                self.nodes[..range.start]
+                    .iter()
+                    .chain(nodes.iter())
+                    .chain(&self.nodes[range.end.min(self.nodes.len())..])
+            };
+            let starts = |d: usize| item_starts_at(prev.as_ref(), &nodes[k], d);
+            let item = |d: usize| item_place(seq(), range.start + k, &nodes[k], d);
+            let around = Around {
+                starts: &starts,
+                item: &item,
+            };
             let mut n = nodes[k].clone();
-            {
-                let seq = || {
-                    self.nodes[..range.start]
-                        .iter()
-                        .chain(nodes.iter())
-                        .chain(&self.nodes[range.end.min(self.nodes.len())..])
-                };
-                let v = range.start + k;
-                let starts = |d: usize| item_starts_at(prev.as_ref(), &n, d);
-                let item = |d: usize| item_place(seq(), v, &nodes[k], d);
-                let around = Around {
-                    starts: &starts,
-                    item: &item,
-                };
-                let mut m = nodes[k].clone();
-                self.format.relevel(&mut m, &around);
-                n = m;
-            }
+            self.format.relevel(&mut n, &around);
             nodes[k] = n;
         }
         for k in 0..nodes.len() {
@@ -818,12 +862,7 @@ impl Document {
                 let (Some((a, d)), Some((b, _))) = (w[0], w[1]) else {
                     return false;
                 };
-                let common = a
-                    .path
-                    .iter()
-                    .zip(&b.path)
-                    .take_while(|(x, y)| x.key() == y.key())
-                    .count();
+                let common = common_depth(&a.path, &b.path);
                 let inner = &a.path[d + 1..common.max(d + 1)];
                 !inner
                     .iter()
@@ -845,13 +884,10 @@ impl Document {
                     range.end = hi + 1;
                 }
             }
-            for n in nodes.iter_mut() {
-                for c in n.path.iter_mut() {
-                    if let Container::List { key: k, tight, .. } = c {
-                        if *k == key {
-                            *tight = !loose;
-                        }
-                    }
+            for c in nodes.iter_mut().flat_map(|n| &mut n.path) {
+                match c {
+                    Container::List { key: k, tight, .. } if *k == key => *tight = !loose,
+                    _ => {}
                 }
             }
         }
@@ -1018,41 +1054,27 @@ impl Document {
         if text.is_empty() {
             return None;
         }
-        let sel = self.selection?;
-        let mut change: Option<Change> = None;
-        if !sel.is_collapsed() {
-            change = self.delete_selection(now);
-        }
+        self.selection?;
+        let deleted = self.delete_selection(now);
         let (i, at) = self.caret_pos()?;
         let node = &self.nodes[i];
-        let (_, rich) = text_node(node)?;
-        let at = floor_boundary(rich.text(), at);
-        let marks = self.pending.take().unwrap_or_else(|| rich.marks_at(at));
+        let old = node.rich()?;
+        let at = floor_boundary(old.text(), at);
+        let marks = self.pending.take().unwrap_or_else(|| old.marks_at(at));
         // Typing inside code stays inside, also at the end of the span,
         // until the caret moves (`set_selection` clears `pending`).
         let keep = marks.code.then(|| marks.clone());
-        let mut rich = rich.clone();
+        let mut rich = old.clone();
         rich.insert(at, text, marks);
-        let inserted = rich.len() - text_node(node)?.1.len();
-        let caret = at + inserted;
-        let id = node.id;
+        let after = self.caret_at(node.id, at + rich.len() - old.len());
         let new = with_rich(node, rich);
-        let tx = self.build(
-            i..i + 1,
-            vec![new],
-            self.caret_at(id, caret),
-            EditKind::Typing,
-        );
-        let c = self.apply_at(tx, now);
+        let c = self.commit_at(i..i + 1, vec![new], after, EditKind::Typing, now);
         self.pending = keep;
-        change = Some(match change {
-            Some(prev) => prev.then(c),
-            None => c,
-        });
-        if let Some(c) = self.run_rules(now) {
-            change = Some(change.unwrap().then(c));
-        }
-        change
+        let change = Change::after(deleted, c);
+        Some(match self.run_rules(now) {
+            Some(c) => change.then(c),
+            None => change,
+        })
     }
 
     fn run_rules(&mut self, now: Instant) -> Option<Change> {
@@ -1076,7 +1098,7 @@ impl Document {
                 return None;
             }
         }
-        let pending = if fired.ended.is_some() || fired.link_ended {
+        let pending = (fired.ended.is_some() || fired.link_ended).then(|| {
             let mut m = new
                 .rich()
                 .map(|r| r.marks_at(fired.caret))
@@ -1085,17 +1107,10 @@ impl Document {
                 m.set(mark, false);
             }
             m.link = None;
-            Some(m)
-        } else {
-            None
-        };
-        let tx = self.build(
-            i..i + 1,
-            vec![new],
-            self.caret_at(id, fired.caret),
-            EditKind::InputRule,
-        );
-        let change = self.apply_at(tx, now);
+            m
+        });
+        let after = self.caret_at(id, fired.caret);
+        let change = self.commit_at(i..i + 1, vec![new], after, EditKind::InputRule, now);
         self.pending = pending;
         Some(change)
     }
@@ -1130,13 +1145,9 @@ impl Document {
                     node.syntax = Syntax::default();
                 }
             }
-            Some(BlockChange::Bullet) => {
+            Some(to @ (BlockChange::Bullet | BlockChange::Ordered)) => {
                 *role = Role::Paragraph;
-                self.into_list(prev, i, node, false);
-            }
-            Some(BlockChange::Ordered) => {
-                *role = Role::Paragraph;
-                self.into_list(prev, i, node, true);
+                self.into_list(prev, i, node, to == BlockChange::Ordered);
             }
             Some(BlockChange::Task) => {
                 *role = Role::Paragraph;
@@ -1149,10 +1160,7 @@ impl Document {
                 } else if !first {
                     return;
                 }
-                node.syntax.task = Some(TaskBox {
-                    checked: false,
-                    raw: "[ ] ".into(),
-                });
+                node.syntax.task = Some(TaskBox::unchecked());
             }
             Some(BlockChange::Quote) => {
                 *role = Role::Paragraph;
@@ -1163,30 +1171,9 @@ impl Document {
             Some(BlockChange::Rule) => {}
             None => {
                 *role = Role::Paragraph;
-                // The innermost item (with its list) or quote goes. An
-                // empty paragraph cannot be a later block of an item (it
-                // writes nothing there): it leaves every list.
-                let empty = node.rich().is_some_and(Rich::is_empty);
-                let first_item = node
-                    .path
-                    .iter()
-                    .position(|c| matches!(c, Container::Item { .. }));
-                let deeper = node
-                    .path
-                    .iter()
-                    .filter(|c| matches!(c, Container::Item { .. }))
-                    .count()
-                    > 1;
+                // The innermost item (with its list) or quote goes.
                 match node.path.last() {
-                    Some(Container::Item { .. }) if empty && deeper => {
-                        node.path.truncate(first_item.unwrap_or(1) - 1);
-                        node.syntax.task = None;
-                    }
-                    Some(Container::Item { .. }) => {
-                        let d = node.path.len() - 1;
-                        node.path.truncate(d.saturating_sub(1));
-                        node.syntax.task = None;
-                    }
+                    Some(Container::Item { .. }) => leave_item(node),
                     Some(Container::Quote { .. }) => {
                         node.path.pop();
                     }
@@ -1245,8 +1232,9 @@ impl Document {
         };
     }
 
-    pub(super) fn delete_selection(&mut self, now: Instant) -> Option<Change> {
-        let sel = self.selection?;
+    /// Deletes a range selection; nothing for a caret.
+    fn delete_selection(&mut self, now: Instant) -> Option<Change> {
+        let sel = self.selection.filter(|sel| !sel.is_collapsed())?;
         let (a, b) = self.ordered(sel);
         self.delete_between(a, b, now)
     }
@@ -1257,33 +1245,25 @@ impl Document {
             return None;
         }
         let first = &self.nodes[ia];
-        let (_, head_rich) = text_node(first)?;
-        let mut rich = head_rich.clone();
+        let mut rich = first.rich()?.clone();
         let from = floor_boundary(rich.text(), a.byte);
-        let mut new = if ia == ib {
+        let new = if ia == ib {
             let to = floor_boundary(rich.text(), b.byte);
             rich.remove(from..to);
             with_rich(first, rich)
         } else {
             let last = &self.nodes[ib];
-            let (_, tail_rich) = text_node(last)?;
-            let mut tail = tail_rich.clone();
-            let tail = tail.split_off(floor_boundary(tail_rich.text(), b.byte));
+            let tail = last.rich()?;
+            let tail = tail.clone().split_off(floor_boundary(tail.text(), b.byte));
             let _ = rich.split_off(from);
             rich.append(tail);
             let mut n = with_rich(first, rich);
-            n.gap = kept_gaps(&*self.format, &self.nodes[ia..ib]) + &last.gap;
+            n.gap = self.gap_after(ia, ib);
             n.syntax.no_eol = last.syntax.no_eol;
             n
         };
-        new.dirty = true;
-        let tx = self.build(
-            ia..ib + 1,
-            vec![new],
-            self.caret_at(a.node, from),
-            EditKind::Delete,
-        );
-        Some(self.apply_at(tx, now))
+        let after = self.caret_at(a.node, from);
+        Some(self.commit_at(ia..ib + 1, vec![new], after, EditKind::Delete, now))
     }
 
     /// Deletes the selection; with a collapsed selection, deletes from
@@ -1336,25 +1316,20 @@ impl Document {
     /// the list.
     pub fn split(&mut self) -> Option<Change> {
         let now = Instant::now();
-        let sel = self.selection?;
-        let mut change = None;
-        if !sel.is_collapsed() {
-            change = self.delete_selection(now);
-        }
+        self.selection?;
+        let deleted = self.delete_selection(now);
         let (i, at) = self.caret_pos()?;
         let node = self.nodes[i].clone();
-        let (role, rich) = text_node(&node)?;
+        let (role, rich) = (node.role()?, node.rich()?);
         let at = floor_boundary(rich.text(), at);
         let nested = node
-            .path
-            .iter()
-            .rposition(|c| matches!(c, Container::Item { .. }))
-            .is_some_and(|d| d >= 2 && matches!(node.path[d - 2], Container::Item { .. }));
+            .innermost_item()
+            .is_some_and(|d| d >= 2 && node.path[d - 2].is_item());
         if rich.is_empty() && node.is_item() && nested {
             // A nested empty item goes one list out.
             self.selection = self.caret_at(node.id, 0);
             let c = self.outdent();
-            return match (change, c) {
+            return match (deleted, c) {
                 (Some(p), Some(c)) => Some(p.then(c)),
                 (p, c) => c.or(p),
             };
@@ -1362,55 +1337,27 @@ impl Document {
         let c = if rich.is_empty() && node.is_item() {
             let mut new = node.clone();
             self.reshape(i, &mut new, None);
-            let tx = self.build(
-                i..i + 1,
-                vec![new],
-                self.caret_at(node.id, 0),
-                EditKind::Structure,
-            );
-            self.apply_at(tx, now)
+            let after = self.caret_at(node.id, 0);
+            self.commit_at(i..i + 1, vec![new], after, EditKind::Structure, now)
         } else {
-            let fresh_path = |doc: &mut Document| -> Vec<Container> {
-                let mut path = node.path.clone();
-                if let Some(Container::Item { key }) = path.last_mut() {
-                    *key = doc.ids.key();
-                }
-                path
-            };
+            let id = self.ids.node();
+            let path = sibling_path(&mut self.ids, &node.path);
             if at == 0 && !rich.is_empty() {
                 // A new empty node above; the caret's node is unchanged.
-                let id = self.ids.node();
-                let path = fresh_path(self);
+                let role = if node.is_item() {
+                    role
+                } else {
+                    Role::Paragraph
+                };
                 let empty = Node {
-                    id,
-                    path,
-                    kind: Kind::Text {
-                        role: if node.is_item() {
-                            role
-                        } else {
-                            Role::Paragraph
-                        },
-                        rich: Rich::default(),
-                    },
-                    raw: String::new(),
-                    gap: String::new(),
-                    dirty: true,
                     syntax: Syntax {
                         no_eol: false,
-                        task: node.syntax.task.clone().map(|mut t| {
-                            t.checked = false;
-                            t
-                        }),
-                        ..node.syntax.clone()
+                        ..node.syntax.sibling()
                     },
+                    ..Node::text(id, path, role, Rich::default())
                 };
-                let tx = self.build(
-                    i..i,
-                    vec![empty],
-                    self.caret_at(node.id, 0),
-                    EditKind::Structure,
-                );
-                self.apply_at(tx, now)
+                let after = self.caret_at(node.id, 0);
+                self.commit_at(i..i, vec![empty], after, EditKind::Structure, now)
             } else {
                 let mut head = node.clone();
                 let mut head_rich = rich.clone();
@@ -1422,45 +1369,21 @@ impl Document {
                     Role::Heading(_) if tail.is_empty() => Role::Paragraph,
                     r => r,
                 };
-                let id = self.ids.node();
-                let path = fresh_path(self);
-                let mut syntax = node.syntax.clone();
                 // A new task item starts unchecked.
-                if let Some(t) = syntax.task.as_mut() {
-                    t.checked = false;
-                }
+                let mut syntax = node.syntax.sibling();
                 if tail_role != role {
-                    syntax = Syntax {
-                        crlf: syntax.crlf,
-                        no_eol: syntax.no_eol,
-                        ..Syntax::default()
-                    };
+                    syntax = syntax.line_ends();
                 }
                 let new = Node {
-                    id,
-                    path,
-                    kind: Kind::Text {
-                        role: tail_role,
-                        rich: tail,
-                    },
-                    raw: String::new(),
                     gap: std::mem::take(&mut head.gap),
-                    dirty: true,
                     syntax,
+                    ..Node::text(id, path, tail_role, tail)
                 };
-                let tx = self.build(
-                    i..i + 1,
-                    vec![head, new],
-                    self.caret_at(id, 0),
-                    EditKind::Structure,
-                );
-                self.apply_at(tx, now)
+                let after = self.caret_at(id, 0);
+                self.commit_at(i..i + 1, vec![head, new], after, EditKind::Structure, now)
             }
         };
-        Some(match change {
-            Some(prev) => Change::then(prev, c),
-            None => c,
-        })
+        Some(Change::after(deleted, c))
     }
 
     /// Backspace at the start of a text node: drops the role, then the
@@ -1475,18 +1398,13 @@ impl Document {
         if matches!(&node.kind, Kind::Code { text, .. } if text.is_empty()) {
             return self.unwrap_code_to_paragraph(node.id);
         }
-        let (role, _) = text_node(&node)?;
+        let role = node.role()?;
         // A later leaf of an item merges with the leaf before it: the
         // caret is not at the start of the item.
         let later = matches!(node.path.last(), Some(Container::Item { .. }))
             && self.item_markers(i).last().is_some_and(Option::is_none);
-        let empty_nested = node.rich().is_some_and(Rich::is_empty)
-            && node
-                .path
-                .iter()
-                .filter(|c| matches!(c, Container::Item { .. }))
-                .count()
-                > 1;
+        let empty_nested =
+            node.is_empty_text() && node.path.iter().filter(|c| c.is_item()).count() > 1;
         if role == Role::Paragraph && (later || empty_nested) {
             if let Some(c) = i.checked_sub(1).and_then(|p| self.merge(p, now)) {
                 return Some(c);
@@ -1495,20 +1413,13 @@ impl Document {
         if role != Role::Paragraph || !node.path.is_empty() {
             let mut new = node.clone();
             if role != Role::Paragraph {
-                if let Kind::Text { role, .. } = &mut new.kind {
-                    *role = Role::Paragraph;
-                }
+                new.set_role(Role::Paragraph);
                 new.dirty = true;
             } else {
                 self.reshape(i, &mut new, None);
             }
-            let tx = self.build(
-                i..i + 1,
-                vec![new],
-                self.caret_at(node.id, 0),
-                EditKind::Structure,
-            );
-            return Some(self.apply_at(tx, now));
+            let after = self.caret_at(node.id, 0);
+            return Some(self.commit_at(i..i + 1, vec![new], after, EditKind::Structure, now));
         }
         self.merge(i.checked_sub(1)?, now)
     }
@@ -1517,8 +1428,7 @@ impl Document {
     pub fn join_forward(&mut self) -> Option<Change> {
         let now = Instant::now();
         let (i, at) = self.caret_pos()?;
-        let (_, rich) = text_node(&self.nodes[i])?;
-        if at != rich.len() || !self.selection?.is_collapsed() {
+        if at != self.nodes[i].rich()?.len() || !self.selection?.is_collapsed() {
             return None;
         }
         self.merge(i, now)
@@ -1526,24 +1436,15 @@ impl Document {
 
     /// Merges node `i + 1` into node `i`; both must be text nodes.
     fn merge(&mut self, i: usize, now: Instant) -> Option<Change> {
-        let a = self.nodes.get(i)?;
-        let b = self.nodes.get(i + 1)?;
-        let (_, ra) = text_node(a)?;
-        let (_, rb) = text_node(b)?;
-        let at = ra.len();
+        let (a, b) = (self.nodes.get(i)?, self.nodes.get(i + 1)?);
+        let (ra, rb) = (a.rich()?, b.rich()?);
         let mut rich = ra.clone();
         rich.append(rb.clone());
         let mut new = with_rich(a, rich);
-        new.gap = kept_gaps(&*self.format, std::slice::from_ref(a)) + &b.gap;
+        new.gap = self.gap_after(i, i + 1);
         new.syntax.no_eol = b.syntax.no_eol;
-        let id = a.id;
-        let tx = self.build(
-            i..i + 2,
-            vec![new],
-            self.caret_at(id, at),
-            EditKind::Structure,
-        );
-        Some(self.apply_at(tx, now))
+        let after = self.caret_at(a.id, ra.len());
+        Some(self.commit_at(i..i + 2, vec![new], after, EditKind::Structure, now))
     }
 
     // ---- The caret at a code edge (M1 trial 2).
@@ -1562,8 +1463,13 @@ impl Document {
             return None;
         }
         let (i, at) = self.caret_pos()?;
-        let (_, rich) = text_node(&self.nodes[i])?;
-        Some(rich.code_around(at))
+        Some(self.nodes[i].rich()?.code_around(at))
+    }
+
+    /// The marks text typed at the caret gets from the text around it.
+    fn caret_marks(&self) -> Option<Marks> {
+        let (i, at) = self.caret_pos()?;
+        Some(self.nodes[i].rich()?.marks_at(at))
     }
 
     /// The caret is at an edge of a code span: code on one side only.
@@ -1574,15 +1480,12 @@ impl Document {
     /// Text typed at the caret now is code. At a code edge: the caret is
     /// inside the code. False for a range selection.
     pub fn caret_in_code(&self) -> bool {
-        let Some(_) = self.code_around_caret() else {
+        if self.code_around_caret().is_none() {
             return false;
-        };
+        }
         match &self.pending {
             Some(m) => m.code,
-            None => {
-                let (i, at) = self.caret_pos().unwrap();
-                text_node(&self.nodes[i]).is_some_and(|(_, r)| r.marks_at(at).code)
-            }
+            None => self.caret_marks().is_some_and(|m| m.code),
         }
     }
 
@@ -1594,12 +1497,9 @@ impl Document {
         if self.at_code_edge().is_none() {
             return false;
         }
-        let (i, at) = self.caret_pos().unwrap();
         let mut m = match self.pending.take() {
             Some(m) => m,
-            None => text_node(&self.nodes[i])
-                .map(|(_, r)| r.marks_at(at))
-                .unwrap_or_default(),
+            None => self.caret_marks().unwrap_or_default(),
         };
         m.code = inside;
         self.pending = Some(m);
@@ -1622,10 +1522,7 @@ impl Document {
             (true, false, Dir::Left) | (false, false, Dir::Right) => Some(true),
             _ => None,
         };
-        match switch {
-            Some(v) => self.set_code_side(v),
-            None => false,
-        }
+        switch.is_some_and(|inside| self.set_code_side(inside))
     }
 
     /// After the surface moved the caret one step with ← or →: at a code
@@ -1648,63 +1545,60 @@ impl Document {
             return self.table_toggle_mark(mark);
         };
         if sel.is_collapsed() {
-            let (i, at) = self.caret_pos()?;
-            let (_, rich) = text_node(&self.nodes[i])?;
-            let mut marks = self.pending.take().unwrap_or_else(|| rich.marks_at(at));
-            let on = marks.get(mark);
-            marks.set(mark, !on);
+            let typed = self.caret_marks()?;
+            let mut marks = self.pending.take().unwrap_or(typed);
+            marks.set(mark, !marks.get(mark));
             self.pending = Some(marks);
             return None;
         }
-        let (a, b) = self.ordered(sel);
-        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
-        let range_of = |i: usize, len: usize| {
-            let from = if i == ia { a.byte } else { 0 };
-            let to = if i == ib { b.byte } else { len };
-            from..to
-        };
-        let on = (ia..=ib).all(|i| match text_node(&self.nodes[i]) {
-            Some((_, r)) => {
-                let range = range_of(i, r.len());
+        let span @ (_, _, ia, ib) = self.span(sel)?;
+        let on = (ia..=ib).all(|i| {
+            self.nodes[i].rich().is_none_or(|r| {
+                let range = selected(span, i, r.len());
                 range.is_empty() || r.all(range, |m| m.get(mark))
-            }
-            None => true,
+            })
         });
-        let mut nodes = Vec::new();
-        for i in ia..=ib {
-            let node = &self.nodes[i];
-            match text_node(node) {
-                Some((_, r)) if !range_of(i, r.len()).is_empty() => {
-                    let mut rich = r.clone();
-                    rich.apply(range_of(i, r.len()), |m| m.set(mark, !on));
-                    nodes.push(if rich == *r {
-                        node.clone()
-                    } else {
-                        with_rich(node, rich)
-                    });
+        let (nodes, _) = self.with_marks(span, |m| m.set(mark, !on));
+        self.commit(ia..ib + 1, nodes, Some(sel), EditKind::Format)
+    }
+
+    /// The nodes of the selection `span` with `f` applied to the marks of
+    /// the selected text, and whether that changed any of them.
+    fn with_marks(&self, span: Span, f: impl Fn(&mut Marks)) -> (Vec<Node>, bool) {
+        let (_, _, ia, ib) = span;
+        let mut changed = false;
+        let nodes = (ia..=ib)
+            .map(|i| {
+                let node = &self.nodes[i];
+                let Some(r) = node.rich() else {
+                    return node.clone();
+                };
+                let mut rich = r.clone();
+                rich.apply(selected(span, i, r.len()), &f);
+                if rich == *r {
+                    return node.clone();
                 }
-                _ => nodes.push(node.clone()),
-            }
-        }
-        let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Format);
-        Some(self.apply_at(tx, Instant::now()))
+                changed = true;
+                with_rich(node, rich)
+            })
+            .collect();
+        (nodes, changed)
     }
 
     /// Turns the text nodes of the selection into another block shape;
     /// `None` is a plain paragraph.
     pub fn set_block(&mut self, to: Option<BlockChange>) -> Option<Change> {
         let sel = self.selection?;
-        let (a, b) = self.ordered(sel);
-        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
-        let mut nodes = Vec::new();
+        let (_, _, ia, ib) = self.span(sel)?;
+        let mut nodes: Vec<Node> = Vec::new();
         for i in ia..=ib {
             let mut node = self.nodes[i].clone();
             if node.is_text() {
                 let before = node.clone();
-                let prev = match nodes.last() {
-                    Some(p) => Some(Node::clone(p)),
-                    None => i.checked_sub(1).map(|k| self.nodes[k].clone()),
-                };
+                let prev = nodes
+                    .last()
+                    .cloned()
+                    .or_else(|| i.checked_sub(1).map(|k| self.nodes[k].clone()));
                 self.reshape_after(prev, i, &mut node, to);
                 if node.path == before.path && node.kind == before.kind {
                     node = before;
@@ -1712,8 +1606,7 @@ impl Document {
             }
             nodes.push(node);
         }
-        let tx = self.build(ia..ib + 1, nodes, Some(sel), EditKind::Structure);
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(ia..ib + 1, nodes, Some(sel), EditKind::Structure)
     }
 
     // ---- Text structure (M2, spec 4.1, 6.3).
@@ -1726,24 +1619,10 @@ impl Document {
         let Some(node) = self.nodes.get(i) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for (d, c) in node.path.iter().enumerate() {
-            let Container::Item { key } = c else {
-                continue;
-            };
-            let first = i == 0
-                || self.nodes[i - 1]
-                    .path
-                    .get(d)
-                    .is_none_or(|p| p.key() != *key);
-            if !first {
-                out.push(None);
-                continue;
-            }
-            let ordered = match d.checked_sub(1).map(|l| &node.path[l]) {
-                Some(Container::List { ordered, .. }) => *ordered,
-                _ => false,
-            };
+        let prev = i.checked_sub(1).map(|p| &self.nodes[p]);
+        let items = (0..node.path.len()).filter(|&d| node.path[d].is_item());
+        let marker = |d: usize| {
+            let ordered = d > 0 && node.path[d - 1].is_ordered_list();
             let marker = if ordered {
                 Marker::Number(self.item_number(i, d))
             } else {
@@ -1755,9 +1634,11 @@ impl Document {
             } else {
                 None
             };
-            out.push(Some(ItemMarker { marker, task }));
-        }
-        out
+            ItemMarker { marker, task }
+        };
+        items
+            .map(|d| item_starts_at(prev, node, d).then(|| marker(d)))
+            .collect()
     }
 
     /// The number item `path[d]` of leaf `i` shows: the start of its list
@@ -1771,13 +1652,13 @@ impl Document {
         let mut first = i;
         for k in (0..=i).rev() {
             let n = &self.nodes[k];
-            if n.path.get(d - 1).map(Container::key) != Some(list) {
+            if n.key_at(d - 1) != Some(list) {
                 if is_void(n) {
                     continue;
                 }
                 break;
             }
-            let key = n.path.get(d).map(Container::key);
+            let key = n.key_at(d);
             if key.is_some() && key != last {
                 items += 1;
                 last = key;
@@ -1792,20 +1673,11 @@ impl Document {
     /// innermost item of the first selected leaf) that the selection
     /// touches, with all their leaves. `(lo, hi, d)`, `hi` inclusive.
     fn moved_items(&self) -> Option<(usize, usize, usize)> {
-        let sel = self.selection?;
-        let (a, b) = self.ordered(sel);
-        let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
+        let (_, _, ia, ib) = self.span(self.selection?)?;
         let first = &self.nodes[ia];
-        let d = first
-            .path
-            .iter()
-            .rposition(|c| matches!(c, Container::Item { .. }))?;
+        let d = first.innermost_item()?;
         let list = first.path[d - 1].key();
-        let item_of = |n: &Node| -> Option<u64> {
-            (n.path.get(d - 1).map(Container::key) == Some(list))
-                .then(|| n.path.get(d).map(Container::key))
-                .flatten()
-        };
+        let item_of = |n: &Node| n.key_at(d).filter(|_| n.key_at(d - 1) == Some(list));
         let mut lo = ia;
         while lo > 0 && item_of(&self.nodes[lo - 1]) == item_of(first) {
             lo -= 1;
@@ -1828,36 +1700,29 @@ impl Document {
         let (lo, hi, d) = self.moved_items()?;
         let list = self.nodes[lo].path[d - 1].clone();
         let prev = self.nodes.get(lo.checked_sub(1)?)?;
-        if prev.path.get(d - 1).map(Container::key) != Some(list.key()) {
+        if prev.key_at(d - 1) != Some(list.key()) {
             return None;
         }
         let parent = prev.path[d].clone();
-        let sub = match prev.path.get(d + 1) {
-            Some(c @ Container::List { .. }) => c.clone(),
-            _ => match list {
-                Container::List { ordered, tight, .. } => Container::List {
-                    key: self.ids.key(),
-                    ordered,
-                    tight,
-                },
-                _ => return None,
+        let sub = match (prev.path.get(d + 1), list) {
+            (Some(c @ Container::List { .. }), _) => c.clone(),
+            (_, Container::List { ordered, tight, .. }) => Container::List {
+                key: self.ids.key(),
+                ordered,
+                tight,
             },
+            _ => return None,
         };
         let nodes: Vec<Node> = self.nodes[lo..=hi]
             .iter()
             .map(|n| {
                 let mut m = n.clone();
-                let mut path = n.path[..d].to_vec();
-                path.push(parent.clone());
-                path.push(sub.clone());
-                path.extend_from_slice(&n.path[d..]);
-                m.path = path;
+                m.path.splice(d..d, [parent.clone(), sub.clone()]);
                 m.dirty = true;
                 m
             })
             .collect();
-        let tx = self.build(lo..hi + 1, nodes, self.selection, EditKind::Structure);
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(lo..hi + 1, nodes, self.selection, EditKind::Structure)
     }
 
     /// Shift-Tab: each list item of the selection moves one list out; an
@@ -1866,28 +1731,22 @@ impl Document {
     pub fn outdent(&mut self) -> Option<Change> {
         let (lo, hi, d) = self.moved_items()?;
         let sub = self.nodes[lo].path[d - 1].key();
-        let nested = d >= 2 && matches!(self.nodes[lo].path[d - 2], Container::Item { .. });
+        let nested = d >= 2 && self.nodes[lo].path[d - 2].is_item();
         let mut nodes: Vec<Node> = Vec::new();
         let mut end = hi;
         for n in &self.nodes[lo..=hi] {
             let mut m = n.clone();
-            let mut path = n.path[..d - 1].to_vec();
             if nested {
-                path.pop();
-                path.push(n.path[d].clone());
+                // The parent item and the list in it go; the item stays.
+                m.path.drain(d - 2..d);
             } else {
                 // Out of the list: no item, no list.
+                m.path.drain(d - 1..=d);
                 m.syntax.task = None;
             }
-            path.extend_from_slice(&n.path[d + 1..]);
-            m.path = path;
             m.dirty = true;
             if m.path.is_empty() && m.is_text() {
-                m.syntax = Syntax {
-                    crlf: n.syntax.crlf,
-                    no_eol: n.syntax.no_eol,
-                    ..Syntax::default()
-                };
+                m.syntax = n.syntax.line_ends();
             }
             nodes.push(m);
         }
@@ -1895,21 +1754,17 @@ impl Document {
             // The rest of the list goes under the moved item.
             let own = self.nodes[hi].path[d].clone();
             while let Some(n) = self.nodes.get(end + 1) {
-                if n.path.get(d - 1).map(Container::key) != Some(sub) {
+                if n.key_at(d - 1) != Some(sub) {
                     break;
                 }
                 let mut m = n.clone();
-                let mut path = n.path[..d - 2].to_vec();
-                path.push(own.clone());
-                path.extend_from_slice(&n.path[d - 1..]);
-                m.path = path;
+                m.path[d - 2] = own.clone();
                 m.dirty = true;
                 nodes.push(m);
                 end += 1;
             }
         }
-        let tx = self.build(lo..end + 1, nodes, self.selection, EditKind::Structure);
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(lo..end + 1, nodes, self.selection, EditKind::Structure)
     }
 
     /// Checks or unchecks the task box of the item whose first leaf is
@@ -1944,8 +1799,7 @@ impl Document {
                 }
             }
         }
-        let tx = self.build(range, nodes, self.selection, EditKind::Format);
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(range, nodes, self.selection, EditKind::Format)
     }
 
     /// The link around byte `at` of leaf `i`: inside it, or at its end.
@@ -1979,48 +1833,18 @@ impl Document {
         if !sel.is_collapsed() && (a.node != b.node || b.byte > range.end || a.byte < range.start) {
             return None;
         }
-        let id = a.node;
-        Some((
-            Pos {
-                node: id,
-                byte: range.start,
-            },
-            Pos {
-                node: id,
-                byte: range.end,
-            },
-            url,
-        ))
+        let pos = |byte| Pos { node: a.node, byte };
+        Some((pos(range.start), pos(range.end), url))
     }
 
     /// Sets the link of the text from `a` to `b` (`None` removes it).
     fn link_range(&mut self, a: Pos, b: Pos, url: Option<Arc<str>>) -> Option<Change> {
         let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
-        let mut nodes = Vec::new();
-        let mut changed = false;
-        for i in ia..=ib {
-            let node = &self.nodes[i];
-            match text_node(node) {
-                Some((_, r)) => {
-                    let from = if i == ia { a.byte } else { 0 };
-                    let to = if i == ib { b.byte } else { r.len() };
-                    let mut rich = r.clone();
-                    rich.apply(from..to, |m| m.link = url.clone());
-                    if rich == *r {
-                        nodes.push(node.clone());
-                    } else {
-                        changed = true;
-                        nodes.push(with_rich(node, rich));
-                    }
-                }
-                None => nodes.push(node.clone()),
-            }
-        }
+        let (nodes, changed) = self.with_marks((a, b, ia, ib), |m| m.link = url.clone());
         if !changed {
             return None;
         }
-        let tx = self.build(ia..ib + 1, nodes, self.selection, EditKind::Format);
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(ia..ib + 1, nodes, self.selection, EditKind::Format)
     }
 
     /// ⌘K: makes the selection a link to `url`; with a collapsed caret in a
@@ -2041,15 +1865,7 @@ impl Document {
     /// Removes the links in the selection, or the link at a collapsed
     /// caret.
     pub fn remove_link(&mut self) -> Option<Change> {
-        let Some(sel) = self.selection else {
-            return self.table_set_link("");
-        };
-        if sel.is_collapsed() {
-            let (a, b, _) = self.link_at_caret()?;
-            return self.link_range(a, b, None);
-        }
-        let (a, b) = self.ordered(sel);
-        self.link_range(a, b, None)
+        self.set_link("")
     }
 
     /// ⌘K with nothing selected: inserts `text` at the caret as a link to
@@ -2067,28 +1883,16 @@ impl Document {
         }
         let (i, at) = self.caret_pos()?;
         let node = &self.nodes[i];
-        let (_, rich) = text_node(node)?;
-        let at = floor_boundary(rich.text(), at);
-        let mut marks = rich.marks_at(at);
-        marks.code = false;
-        let after = Marks {
-            link: None,
-            ..marks.clone()
-        };
-        marks.link = Some(Arc::from(url));
-        let mut rich = rich.clone();
+        let old = node.rich()?;
+        let at = floor_boundary(old.text(), at);
+        let (marks, after) = link_marks(old, at, url);
+        let mut rich = old.clone();
         rich.insert(at, text, marks);
-        let id = node.id;
+        let caret = self.caret_at(node.id, at + text.len());
         let new = with_rich(node, rich);
-        let tx = self.build(
-            i..i + 1,
-            vec![new],
-            self.caret_at(id, at + text.len()),
-            EditKind::Format,
-        );
-        let c = self.apply_at(tx, Instant::now());
+        let c = self.commit(i..i + 1, vec![new], caret, EditKind::Format);
         self.pending = Some(after);
-        Some(c)
+        c
     }
 
     /// Shift+Enter: a hard line break at the caret (a `\n` in the text,
@@ -2096,32 +1900,20 @@ impl Document {
     /// backslash.
     pub fn insert_line_break(&mut self) -> Option<Change> {
         let now = Instant::now();
-        let sel = self.selection?;
-        let mut change = None;
-        if !sel.is_collapsed() {
-            change = self.delete_selection(now);
-        }
+        self.selection?;
+        let deleted = self.delete_selection(now);
         let (i, at) = self.caret_pos()?;
         let node = &self.nodes[i];
-        let (_, rich) = text_node(node)?;
-        let at = floor_boundary(rich.text(), at);
-        let mut marks = rich.marks_at(at);
+        let old = node.rich()?;
+        let at = floor_boundary(old.text(), at);
+        let mut marks = old.marks_at(at);
         marks.code = false;
-        let mut rich = rich.clone();
+        let mut rich = old.clone();
         rich.insert_hard_break(at, HardBreak::Backslash, marks);
-        let id = node.id;
+        let after = self.caret_at(node.id, at + 1);
         let new = with_rich(node, rich);
-        let tx = self.build(
-            i..i + 1,
-            vec![new],
-            self.caret_at(id, at + 1),
-            EditKind::Structure,
-        );
-        let c = self.apply_at(tx, now);
-        Some(match change {
-            Some(p) => p.then(c),
-            None => c,
-        })
+        let c = self.commit_at(i..i + 1, vec![new], after, EditKind::Structure, now);
+        Some(Change::after(deleted, c))
     }
 
     /// Allocates a fresh node id (for transactions built outside `doc`).
@@ -2136,27 +1928,14 @@ impl Document {
     pub fn replace(
         &mut self,
         range: Range<usize>,
-        nodes: Vec<Node>,
+        mut nodes: Vec<Node>,
         after: Option<Selection>,
         kind: EditKind,
     ) -> Change {
         let end = range.end.min(self.nodes.len());
         let start = range.start.min(end);
-        let mut nodes = nodes;
         if nodes.is_empty() && end - start == self.nodes.len() {
-            let id = self.ids.node();
-            nodes.push(Node {
-                id,
-                path: Vec::new(),
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
-                gap: String::new(),
-                dirty: true,
-                syntax: Syntax::default(),
-            });
+            nodes.push(Node::paragraph(self.ids.node(), Vec::new()));
         }
         let tx = self.build(start..end, nodes, after, kind);
         self.apply_at(tx, Instant::now())

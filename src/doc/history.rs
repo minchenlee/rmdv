@@ -139,13 +139,8 @@ impl History {
         for (redo, _, _) in &steps {
             let (s, e, k) = (redo.range.start, redo.range.end, redo.nodes.len());
             let grow = k as isize - (e - s) as isize;
-            if lo == usize::MAX {
-                (lo, hi) = (s, e);
-            } else {
-                lo = lo.min(s);
-                hi = hi.max(e);
-            }
-            hi = (hi as isize + grow) as usize;
+            lo = lo.min(s);
+            hi = (hi.max(e) as isize + grow) as usize;
             delta += grow;
         }
         let hi = hi.min(nodes.len());

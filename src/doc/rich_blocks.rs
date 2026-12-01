@@ -7,13 +7,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::document::{text_node, Dir, Document};
+use super::block_ops::{normalize_eol, strip_outer_list};
+use super::document::{is_void, link_marks, Dir, Document};
 use super::input_rules;
 use super::model::{
-    Alignment, CellPos, Container, DiagramKind, DroppedImage, Ids, ImageTimestamp, Kind, Node,
-    NodeId, Pos, Role, Selection, Syntax, Table, TableSelection, TableSyntax,
+    Alignment, CellPos, DiagramKind, DroppedImage, Ids, ImageTimestamp, Kind, Node, NodeId, Pos,
+    Selection, Syntax, TableSelection, TableSyntax,
 };
-use super::rich::{MarkKind, Marks, Rich};
+use super::rich::{MarkKind, Rich};
 use super::transaction::{Change, EditKind};
 
 /// Returns `true` if `path` has a supported image extension (case-insensitive):
@@ -148,40 +149,17 @@ fn safe_file_stem(stem: &str) -> String {
     }
 }
 
-fn strip_outer_list(path: &[Container]) -> Vec<Container> {
-    let first_list = path
-        .iter()
-        .position(|c| matches!(c, Container::List { .. }))
-        .unwrap_or(path.len());
-    path[..first_list].to_vec()
-}
-
-fn normalize_lf(s: &str) -> Cow<'_, str> {
-    if !s.contains('\r') {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
-    }
-}
-
 fn single_line(s: &str) -> String {
     s.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn ensure_table_syntax(syntax: &mut Syntax, rows_len: usize) -> &mut TableSyntax {
     let ts = syntax.table.get_or_insert_with(|| TableSyntax {
-        head_line: String::new(),
         head_dirty: true,
-        delim_line: String::new(),
         delim_dirty: true,
-        body_lines: vec![(String::new(), true); rows_len],
-        levels: Vec::new(),
+        ..TableSyntax::default()
     });
-    if ts.body_lines.len() < rows_len {
-        ts.body_lines.resize(rows_len, (String::new(), true));
-    } else if ts.body_lines.len() > rows_len {
-        ts.body_lines.truncate(rows_len);
-    }
+    ts.body_lines.resize(rows_len, (String::new(), true));
     ts
 }
 
@@ -216,7 +194,28 @@ fn link_span_at(rich: &Rich, at: usize) -> Option<(Range<usize>, Arc<str>)> {
     None
 }
 
+/// `range` is a range of `s` on char boundaries.
+fn valid_range(s: &str, range: &Range<usize>) -> bool {
+    range.start <= range.end
+        && range.end <= s.len()
+        && s.is_char_boundary(range.start)
+        && s.is_char_boundary(range.end)
+}
+
+fn table_cell_mut(node: &mut Node, pos: CellPos) -> Option<&mut Rich> {
+    match &mut node.kind {
+        Kind::Table(table) => table.cell_mut(pos),
+        _ => None,
+    }
+}
+
 impl Document {
+    /// The index of node `id` and a copy of the node to edit.
+    fn editable(&self, id: NodeId) -> Option<(usize, Node)> {
+        let i = self.index_of(id)?;
+        Some((i, self.nodes[i].clone()))
+    }
+
     /// Math that the format writes and reads back as the same math, alone
     /// (decision R1-4): a blank line, a `$$` inside, or a `$` or `\\`
     /// at an edge would end it or make it text.
@@ -232,20 +231,6 @@ impl Document {
         parsed.prefix.is_empty() && matches!(&parsed.nodes[..], [n] if n.kind == alone.kind)
     }
 
-    fn caret_in_any(&self, id: NodeId, byte: usize) -> Option<Selection> {
-        let node = self.node(id)?;
-        let len = match &node.kind {
-            Kind::Text { rich, .. } => rich.len(),
-            Kind::Code { text, .. } => text.len(),
-            Kind::Diagram { source, .. } => source.len(),
-            Kind::Table(_) | Kind::Image { .. } | Kind::Rule | Kind::Opaque => 0,
-        };
-        Some(Selection::caret(Pos {
-            node: id,
-            byte: byte.min(len),
-        }))
-    }
-
     /// Replaces `range` in a `Kind::Code` (`text`) or `Kind::Diagram` (`source`)
     /// node with `text`, moving the caret to `(id, range.start + text.len())`.
     /// Does not trigger Markdown input rules or escaping.
@@ -255,22 +240,13 @@ impl Document {
         range: Range<usize>,
         text: &str,
     ) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
-        let norm = normalize_lf(text);
-        let is_code = matches!(node.kind, Kind::Code { .. });
+        let (i, mut node) = self.editable(id)?;
+        let norm = normalize_eol(text);
         let body = match &mut node.kind {
             Kind::Code { text: body, .. } | Kind::Diagram { source: body, .. } => body,
             _ => return None,
         };
-        if range.start > range.end
-            || range.end > body.len()
-            || !body.is_char_boundary(range.start)
-            || !body.is_char_boundary(range.end)
-        {
-            return None;
-        }
-        if body[range.clone()] == *norm {
+        if !valid_range(body, &range) || body[range.clone()] == *norm {
             return None;
         }
         body.replace_range(range.clone(), &norm);
@@ -279,19 +255,13 @@ impl Document {
         {
             return None;
         }
-        let (Kind::Code { text: body, .. } | Kind::Diagram { source: body, .. }) = &node.kind
-        else {
-            return None;
-        };
-        let empty_or_ws = body.lines().all(|l| l.trim().is_empty());
-        if is_code {
+        if let Kind::Code { text: body, .. } = &node.kind {
             node.syntax.code_empty_fence = false;
-            if node.syntax.indented && empty_or_ws {
+            if node.syntax.indented && body.lines().all(|l| l.trim().is_empty()) {
                 node.syntax.indented = false;
             }
         }
         node.dirty = true;
-        let new_byte = range.start + norm.len();
         let kind = if range.is_empty() && norm.chars().count() == 1 && norm != "\n" {
             EditKind::Typing
         } else if norm.is_empty() && !range.is_empty() {
@@ -299,19 +269,14 @@ impl Document {
         } else {
             EditKind::Structure
         };
-        let after = Some(Selection::caret(Pos {
-            node: id,
-            byte: new_byte,
-        }));
-        let tx = self.build(i..i + 1, vec![node], after, kind);
+        let after = self.caret_at(id, range.start + norm.len());
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![node], after, kind)
     }
 
     /// Updates the fence info string / language of a `Kind::Code` node.
     pub fn set_code_lang(&mut self, id: NodeId, lang: &str) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let clean = lang.replace(['\r', '\n'], "");
         let clean = clean.trim();
         let (cur_lang, text_len) = match &mut node.kind {
@@ -326,22 +291,19 @@ impl Document {
             node.syntax.indented = false;
         }
         node.dirty = true;
+        let at = |byte: usize| Pos {
+            node: id,
+            byte: byte.min(text_len),
+        };
         let after = match self.selection {
             Some(sel) if sel.head.node == id => Some(Selection {
-                anchor: Pos {
-                    node: id,
-                    byte: sel.anchor.byte.min(text_len),
-                },
-                head: Pos {
-                    node: id,
-                    byte: sel.head.byte.min(text_len),
-                },
+                anchor: at(sel.anchor.byte),
+                head: at(sel.head.byte),
             }),
-            _ => Some(Selection::caret(Pos { node: id, byte: 0 })),
+            _ => self.caret_at(id, 0),
         };
-        let tx = self.build(i..i + 1, vec![node], after, EditKind::Structure);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![node], after, EditKind::Structure)
     }
 
     /// Indents (`Dir::Right`) to the next multiple of 4 spaces or outdents
@@ -353,16 +315,11 @@ impl Document {
         range: Range<usize>,
         dir: Dir,
     ) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let Kind::Code { text, .. } = &mut node.kind else {
             return None;
         };
-        if range.start > range.end
-            || range.end > text.len()
-            || !text.is_char_boundary(range.start)
-            || !text.is_char_boundary(range.end)
-        {
+        if !valid_range(text, &range) {
             return None;
         }
 
@@ -373,14 +330,12 @@ impl Document {
             text.insert_str(range.start, &" ".repeat(add));
             range.start + add
         } else {
-            let block_start = text[..range.start].rfind('\n').map_or(0, |k| k + 1);
-            let probe_end = if range.end > range.start && text[..range.end].ends_with('\n') {
+            let mut pos = text[..range.start].rfind('\n').map_or(0, |k| k + 1);
+            let mut end_bound = if range.end > range.start && text[..range.end].ends_with('\n') {
                 range.end - 1
             } else {
                 range.end
             };
-            let mut pos = block_start;
-            let mut end_bound = probe_end;
             let mut head_byte = range.end;
             let mut changed = false;
             loop {
@@ -396,11 +351,6 @@ impl Document {
                             head_byte += add;
                         }
                         changed = true;
-                        let next_nl = text[pos..].find('\n').map(|rel| pos + rel);
-                        match next_nl {
-                            Some(nl) if nl < end_bound => pos = nl + 1,
-                            _ => break,
-                        }
                     }
                     Dir::Left => {
                         let drop = if lead_sp > 0 {
@@ -418,12 +368,11 @@ impl Document {
                             }
                             changed = true;
                         }
-                        let next_nl = text[pos..].find('\n').map(|rel| pos + rel);
-                        match next_nl {
-                            Some(nl) if nl < end_bound => pos = nl + 1,
-                            _ => break,
-                        }
                     }
+                }
+                match text[pos..].find('\n').map(|rel| pos + rel) {
+                    Some(nl) if nl < end_bound => pos = nl + 1,
+                    _ => break,
                 }
             }
             if !changed {
@@ -434,13 +383,9 @@ impl Document {
 
         node.syntax.code_empty_fence = false;
         node.dirty = true;
-        let after = Some(Selection::caret(Pos {
-            node: id,
-            byte: new_caret,
-        }));
-        let tx = self.build(i..i + 1, vec![node], after, EditKind::Structure);
+        let after = self.caret_at(id, new_caret);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![node], after, EditKind::Structure)
     }
 
     /// Exits a `Kind::Code` block downward into a paragraph after it.
@@ -451,8 +396,7 @@ impl Document {
         id: NodeId,
         strip_trailing_empty_line: bool,
     ) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut code_node = self.nodes[i].clone();
+        let (i, mut code_node) = self.editable(id)?;
         let Kind::Code { text, .. } = &mut code_node.kind else {
             return None;
         };
@@ -464,42 +408,20 @@ impl Document {
             }
             code_node.dirty = true;
         }
-        let crlf = code_node.syntax.crlf;
-        let no_eol = code_node.syntax.no_eol;
-        let orig_gap = std::mem::take(&mut code_node.gap);
-        if no_eol {
+        let para_id = self.ids.node();
+        let para = Node {
+            gap: std::mem::take(&mut code_node.gap),
+            syntax: code_node.syntax.line_ends(),
+            // Stays in the code block's item: leaving it would split the list.
+            ..Node::paragraph(para_id, code_node.path.clone())
+        };
+        if code_node.syntax.no_eol {
             code_node.syntax.no_eol = false;
             code_node.dirty = true;
         }
-        let para_id = self.ids.node();
-        let para = Node {
-            id: para_id,
-            // Stays in the code block's item: leaving it would split the list.
-            path: code_node.path.clone(),
-            kind: Kind::Text {
-                role: Role::Paragraph,
-                rich: Rich::default(),
-            },
-            raw: String::new(),
-            gap: orig_gap,
-            dirty: true,
-            syntax: Syntax {
-                crlf,
-                no_eol,
-                ..Syntax::default()
-            },
-        };
-        let tx = self.build(
-            i..i + 1,
-            vec![code_node, para],
-            Some(Selection::caret(Pos {
-                node: para_id,
-                byte: 0,
-            })),
-            EditKind::Structure,
-        );
+        let after = self.caret_at(para_id, 0);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![code_node, para], after, EditKind::Structure)
     }
 
     /// Converts an empty `Kind::Code` node into an empty paragraph preserving
@@ -507,36 +429,70 @@ impl Document {
     pub fn unwrap_code_to_paragraph(&mut self, id: NodeId) -> Option<Change> {
         let i = self.index_of(id)?;
         let orig = &self.nodes[i];
-        let Kind::Code { text, .. } = &orig.kind else {
-            return None;
-        };
-        if !text.is_empty() {
+        if !matches!(&orig.kind, Kind::Code { text, .. } if text.is_empty()) {
             return None;
         }
         let para = Node {
-            id: orig.id,
-            path: orig.path.clone(),
-            kind: Kind::Text {
-                role: Role::Paragraph,
-                rich: Rich::default(),
-            },
-            raw: String::new(),
             gap: orig.gap.clone(),
-            dirty: true,
-            syntax: Syntax {
-                crlf: orig.syntax.crlf,
-                no_eol: orig.syntax.no_eol,
-                ..Syntax::default()
-            },
+            syntax: orig.syntax.line_ends(),
+            ..Node::paragraph(orig.id, orig.path.clone())
         };
-        let tx = self.build(
-            i..i + 1,
-            vec![para],
-            Some(Selection::caret(Pos { node: id, byte: 0 })),
-            EditKind::Structure,
-        );
+        let after = self.caret_at(id, 0);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![para], after, EditKind::Structure)
+    }
+
+    /// Applies the edited table `node` in place of node `i`, the table
+    /// caret at `after`.
+    fn commit_table(
+        &mut self,
+        i: usize,
+        mut node: Node,
+        after: TableSelection,
+        kind: EditKind,
+        now: Instant,
+    ) -> Change {
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, kind);
+        tx.after_table = Some(after);
+        self.apply_at(tx, now)
+    }
+
+    /// `commit_table` after an edit in the cell of the table caret `after`:
+    /// only the row of that cell is written again.
+    fn commit_cell(
+        &mut self,
+        i: usize,
+        mut node: Node,
+        after: TableSelection,
+        kind: EditKind,
+        now: Instant,
+    ) -> Change {
+        let rows_len = node.table().map_or(0, |t| t.rows.len());
+        mark_table_row_dirty(&mut node.syntax, rows_len, after.cell.row);
+        self.commit_table(i, node, after, kind, now)
+    }
+
+    /// `commit_table` after the rows or columns changed, the table caret at
+    /// the start of the cell at `row` and `col`.
+    fn commit_table_shape(
+        &mut self,
+        i: usize,
+        node: Node,
+        row: usize,
+        col: usize,
+    ) -> Option<Change> {
+        let after = TableSelection::caret(node.id, CellPos { row, col }, 0);
+        self.pending = None;
+        Some(self.commit_table(i, node, after, EditKind::Structure, Instant::now()))
+    }
+
+    /// The cell the table caret is in; the first cell when the caret is not
+    /// in table `id`.
+    fn table_caret_cell(&self, id: NodeId) -> CellPos {
+        self.table_selection
+            .filter(|t| t.node == id)
+            .map_or(CellPos { row: 0, col: 0 }, |t| t.cell)
     }
 
     /// Replaces `range` inside table cell `pos` (`row == 0` header, `row >= 1` body)
@@ -550,37 +506,19 @@ impl Document {
         text: &str,
     ) -> Option<Change> {
         let now = Instant::now();
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let clean = single_line(text);
-        let rows_len = node.table()?.rows.len();
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        let cell = table.cell_mut(pos)?;
-        if range.start > range.end
-            || range.end > cell.len()
-            || !cell.text().is_char_boundary(range.start)
-            || !cell.text().is_char_boundary(range.end)
-        {
-            return None;
-        }
-        if range.is_empty() && clean.is_empty() {
+        let cell = table_cell_mut(&mut node, pos)?;
+        if !valid_range(cell.text(), &range) || (range.is_empty() && clean.is_empty()) {
             return None;
         }
         let marks = self
             .pending
             .take()
             .unwrap_or_else(|| cell.marks_at(range.start));
-        if !range.is_empty() {
-            cell.remove(range.clone());
-        }
-        if !clean.is_empty() {
-            cell.insert(range.start, &clean, marks);
-        }
+        cell.remove(range.clone());
+        cell.insert(range.start, &clean, marks);
         let caret_byte = range.start + clean.len();
-        mark_table_row_dirty(&mut node.syntax, rows_len, pos.row);
-        node.dirty = true;
         let single_char = range.is_empty() && clean.chars().count() == 1;
         let kind = if single_char {
             EditKind::Typing
@@ -589,9 +527,8 @@ impl Document {
         } else {
             EditKind::Structure
         };
-        let mut tx = self.build(i..i + 1, vec![node], None, kind);
-        tx.after_table = Some(TableSelection::caret(id, pos, caret_byte));
-        let mut change = self.apply_at(tx, now);
+        let after = TableSelection::caret(id, pos, caret_byte);
+        let mut change = self.commit_cell(i, node, after, kind, now);
 
         if single_char {
             let cur_cell = self.nodes[i].table()?.cell(pos)?;
@@ -599,16 +536,11 @@ impl Document {
                 input_rules::run_inline(self.format.input_rules(), cur_cell, caret_byte)
             {
                 let mut rule_node = self.nodes[i].clone();
-                if let Kind::Table(t) = &mut rule_node.kind {
-                    if let Some(c) = t.cell_mut(pos) {
-                        *c = fired.rich;
-                    }
+                if let Some(cell) = table_cell_mut(&mut rule_node, pos) {
+                    *cell = fired.rich;
                 }
-                mark_table_row_dirty(&mut rule_node.syntax, rows_len, pos.row);
-                rule_node.dirty = true;
-                let mut rtx = self.build(i..i + 1, vec![rule_node], None, EditKind::InputRule);
-                rtx.after_table = Some(TableSelection::caret(id, pos, fired.caret));
-                let rc = self.apply_at(rtx, now);
+                let after = TableSelection::caret(id, pos, fired.caret);
+                let rc = self.commit_cell(i, rule_node, after, EditKind::InputRule, now);
                 change.range =
                     change.range.start.min(rc.range.start)..change.range.end.max(rc.range.end);
             }
@@ -616,57 +548,16 @@ impl Document {
         Some(change)
     }
 
-    /// Replaces `range` inside table cell `pos` with formatted `Rich` content.
-    pub fn edit_cell_rich(
-        &mut self,
-        id: NodeId,
-        pos: CellPos,
-        range: Range<usize>,
-        rich: Rich,
-    ) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
-        let rows_len = node.table()?.rows.len();
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        let cell = table.cell_mut(pos)?;
-        if range.start > range.end
-            || range.end > cell.len()
-            || !cell.text().is_char_boundary(range.start)
-            || !cell.text().is_char_boundary(range.end)
-        {
-            return None;
-        }
-        if !range.is_empty() {
-            cell.remove(range.clone());
-        }
-        let mut at = range.start;
-        let src_text = rich.text();
-        for (r, m) in rich.runs() {
-            let piece = single_line(&src_text[r]);
-            cell.insert(at, &piece, m.clone());
-            at += piece.len();
-        }
-        mark_table_row_dirty(&mut node.syntax, rows_len, pos.row);
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(id, pos, at));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
-    }
-
     /// Inserts an empty row at visual row index `at` (`0` replaces header and
     /// demotes old header to body row `0`; `1..=rows.len()+1` inserts into body).
     pub fn insert_row(&mut self, id: NodeId, at: usize) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let cols = node.table()?.cols();
         if cols == 0 {
             return None;
         }
         let old_rows_len = node.table()?.rows.len();
-        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let ts = ensure_table_syntax(&mut node.syntax, old_rows_len);
         let Kind::Table(table) = &mut node.kind else {
             return None;
         };
@@ -674,46 +565,26 @@ impl Document {
         let target_row = if at == 0 {
             let old_head = std::mem::replace(&mut table.head, blank_row);
             table.rows.insert(0, old_head);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                // The old header moves to the body: its first-line prefix
-                // does not fit there.
-                let prev_head = (ts.head_line.clone(), true);
-                ts.head_line.clear();
-                ts.head_dirty = true;
-                ts.body_lines.insert(0, prev_head);
-            }
+            // The old header moves to the body: its first-line prefix
+            // does not fit there.
+            let prev_head = (std::mem::take(&mut ts.head_line), true);
+            ts.head_dirty = true;
+            ts.body_lines.insert(0, prev_head);
             0
         } else {
             let bidx = (at - 1).min(table.rows.len());
             table.rows.insert(bidx, blank_row);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                ts.body_lines.insert(bidx, (String::new(), true));
-            }
+            ts.body_lines.insert(bidx, (String::new(), true));
             1 + bidx
         };
-        let col = self
-            .table_selection
-            .filter(|t| t.node == id)
-            .map_or(0, |t| t.cell.col.min(cols - 1));
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(
-            id,
-            CellPos {
-                row: target_row,
-                col,
-            },
-            0,
-        ));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        let col = self.table_caret_cell(id).col.min(cols - 1);
+        self.commit_table_shape(i, node, target_row, col)
     }
 
     /// Inserts an empty column at column index `at`, updating header, delimiter,
     /// and all body rows.
     pub fn insert_col(&mut self, id: NodeId, at: usize) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let Kind::Table(table) = &mut node.kind else {
             return None;
         };
@@ -723,25 +594,16 @@ impl Document {
         for row in &mut table.rows {
             row.insert(col.min(row.len()), Rich::default());
         }
-        let rows_len = table.rows.len();
-        let row_count = table.row_count();
+        let (rows_len, row_count) = (table.rows.len(), table.row_count());
         mark_table_all_dirty(&mut node.syntax, rows_len);
-        node.dirty = true;
-        let row = self
-            .table_selection
-            .filter(|t| t.node == id)
-            .map_or(0, |t| t.cell.row.min(row_count - 1));
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col }, 0));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        let row = self.table_caret_cell(id).row.min(row_count - 1);
+        self.commit_table_shape(i, node, row, col)
     }
 
     /// Deletes table row `row` (`0` = header, `1..` = body rows). Deleting the
     /// last remaining row deletes the table.
     pub fn delete_row(&mut self, id: NodeId, row: usize) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let (cols, old_rows_len) = {
             let t = node.table()?;
             (t.cols(), t.rows.len())
@@ -752,46 +614,31 @@ impl Document {
         if row == 0 && old_rows_len == 0 {
             return self.delete_table(id);
         }
-        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let ts = ensure_table_syntax(&mut node.syntax, old_rows_len);
         let Kind::Table(table) = &mut node.kind else {
             return None;
         };
         if row == 0 {
             table.head = table.rows.remove(0);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                // The row moves to the header: it is written again, since
-                // its cell count and first-line prefix may not fit there.
-                let (line, _) = ts.body_lines.remove(0);
-                ts.head_line = line;
-                ts.head_dirty = true;
-            }
+            // The row moves to the header: it is written again, since
+            // its cell count and first-line prefix may not fit there.
+            ts.head_line = ts.body_lines.remove(0).0;
+            ts.head_dirty = true;
         } else {
-            let bidx = row - 1;
-            table.rows.remove(bidx);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                if bidx < ts.body_lines.len() {
-                    ts.body_lines.remove(bidx);
-                }
+            table.rows.remove(row - 1);
+            if row - 1 < ts.body_lines.len() {
+                ts.body_lines.remove(row - 1);
             }
         }
-        let new_row_count = table.row_count();
-        let col = self
-            .table_selection
-            .filter(|t| t.node == id)
-            .map_or(0, |t| t.cell.col.min(cols.saturating_sub(1)));
-        let next_row = row.min(new_row_count - 1);
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(id, CellPos { row: next_row, col }, 0));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        let next_row = row.min(table.row_count() - 1);
+        let col = self.table_caret_cell(id).col.min(cols.saturating_sub(1));
+        self.commit_table_shape(i, node, next_row, col)
     }
 
     /// Deletes table column `col`. Deleting the last remaining column deletes
     /// the table.
     pub fn delete_col(&mut self, id: NodeId, col: usize) -> Option<Change> {
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
+        let (i, mut node) = self.editable(id)?;
         let cols = node.table()?.cols();
         if col >= cols {
             return None;
@@ -809,20 +656,10 @@ impl Document {
                 row.remove(col);
             }
         }
-        let rows_len = table.rows.len();
-        let row_count = table.row_count();
-        let new_cols = table.cols();
+        let (rows_len, row_count, new_cols) = (table.rows.len(), table.row_count(), table.cols());
         mark_table_all_dirty(&mut node.syntax, rows_len);
-        node.dirty = true;
-        let row = self
-            .table_selection
-            .filter(|t| t.node == id)
-            .map_or(0, |t| t.cell.row.min(row_count - 1));
-        let next_col = col.min(new_cols - 1);
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col: next_col }, 0));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        let row = self.table_caret_cell(id).row.min(row_count - 1);
+        self.commit_table_shape(i, node, row, col.min(new_cols - 1))
     }
 
     /// Deletes the entire `Kind::Table` node (leaving an empty paragraph if the
@@ -837,50 +674,28 @@ impl Document {
 
     fn remove_single_block_node(&mut self, i: usize) -> Option<Change> {
         let orig = &self.nodes[i];
-        let before = self.nodes[..i].iter().rev().find(|n| n.is_text()).map(|n| {
-            Selection::caret(Pos {
-                node: n.id,
-                byte: n.rich().map_or(0, Rich::len),
-            })
-        });
-        let after = self.nodes[i + 1..].iter().find(|n| n.is_text()).map(|n| {
-            Selection::caret(Pos {
-                node: n.id,
-                byte: 0,
-            })
-        });
+        let before = self.nodes[..i]
+            .iter()
+            .rev()
+            .find(|n| n.is_text())
+            .and_then(|n| self.caret_at(n.id, n.rich().map_or(0, Rich::len)));
+        let after = self.nodes[i + 1..]
+            .iter()
+            .find(|n| n.is_text())
+            .and_then(|n| self.caret_at(n.id, 0));
         let same_container_neighbor = !orig.path.is_empty()
             && ((i > 0 && self.nodes[i - 1].path == orig.path)
                 || (i + 1 < self.nodes.len() && self.nodes[i + 1].path == orig.path));
+        self.pending = None;
         if self.nodes.len() == 1 || (!orig.path.is_empty() && !same_container_neighbor) {
             let new_id = self.ids.node();
             let para = Node {
-                id: new_id,
-                path: orig.path.clone(),
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
                 gap: orig.gap.clone(),
-                dirty: true,
-                syntax: Syntax {
-                    crlf: orig.syntax.crlf,
-                    no_eol: orig.syntax.no_eol,
-                    ..Syntax::default()
-                },
+                syntax: orig.syntax.line_ends(),
+                ..Node::paragraph(new_id, orig.path.clone())
             };
-            let tx = self.build(
-                i..i + 1,
-                vec![para],
-                Some(Selection::caret(Pos {
-                    node: new_id,
-                    byte: 0,
-                })),
-                EditKind::Delete,
-            );
-            self.pending = None;
-            return Some(self.apply_at(tx, Instant::now()));
+            let after = self.caret_at(new_id, 0);
+            return self.commit(i..i + 1, vec![para], after, EditKind::Delete);
         }
 
         let mut start = i;
@@ -898,72 +713,8 @@ impl Document {
             prev.gap.push_str(&orig.gap);
             replacement.push(prev);
         }
-        let tx = self.build(
-            start..i + 1,
-            replacement,
-            before.or(after),
-            EditKind::Delete,
-        );
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
-    }
-
-    /// Inserts a new `Kind::Table` with `body_rows` rows and `cols` columns
-    /// at/after the current selection.
-    pub fn insert_table(&mut self, body_rows: usize, cols: usize) -> Option<Change> {
-        let cols = cols.max(1);
-        let i = self
-            .selection
-            .map(|s| s.head.node)
-            .or_else(|| self.table_selection.map(|t| t.node))
-            .and_then(|id| self.index_of(id))?;
-        let orig = &self.nodes[i];
-        let table = Table {
-            align: vec![Alignment::None; cols],
-            head: vec![Rich::default(); cols],
-            rows: vec![vec![Rich::default(); cols]; body_rows],
-        };
-        let is_empty_para = orig.role() == Some(Role::Paragraph)
-            && orig.rich().is_some_and(Rich::is_empty)
-            && !orig.is_item();
-        let table_id = if is_empty_para {
-            orig.id
-        } else {
-            self.ids.node()
-        };
-        let target_path = strip_outer_list(&orig.path);
-        let mut table_node = Node {
-            id: table_id,
-            path: target_path,
-            kind: Kind::Table(table),
-            raw: String::new(),
-            gap: orig.gap.clone(),
-            dirty: true,
-            syntax: Syntax {
-                crlf: orig.syntax.crlf,
-                no_eol: orig.syntax.no_eol,
-                ..Syntax::default()
-            },
-        };
-        let nodes = if is_empty_para {
-            vec![table_node]
-        } else {
-            let mut prev = orig.clone();
-            if prev.syntax.no_eol {
-                prev.syntax.no_eol = false;
-                prev.dirty = true;
-            }
-            table_node.gap = std::mem::take(&mut prev.gap);
-            vec![prev, table_node]
-        };
-        let mut tx = self.build(i..i + 1, nodes, None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(
-            table_id,
-            CellPos { row: 0, col: 0 },
-            0,
-        ));
-        self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        let after = before.or(after);
+        self.commit(start..i + 1, replacement, after, EditKind::Delete)
     }
 
     /// Inserts a standalone `Kind::Image` paragraph after `after` (or the current
@@ -978,32 +729,22 @@ impl Document {
             .or_else(|| self.table_selection.map(|t| t.node))?;
         let i = self.index_of(target_node)?;
         let orig = &self.nodes[i];
-        let is_empty_para = orig.role() == Some(Role::Paragraph)
-            && orig.rich().is_some_and(Rich::is_empty)
-            && !orig.is_item();
+        let is_empty_para = is_void(orig);
         let img_id = if is_empty_para {
             orig.id
         } else {
             self.ids.node()
         };
-        let target_path = strip_outer_list(&orig.path);
+        let kind = Kind::Image {
+            url: url.to_string(),
+            alt: alt.to_string(),
+            title: String::new(),
+            link: None,
+        };
         let mut img_node = Node {
-            id: img_id,
-            path: target_path,
-            kind: Kind::Image {
-                url: url.to_string(),
-                alt: alt.to_string(),
-                title: String::new(),
-                link: None,
-            },
-            raw: String::new(),
             gap: orig.gap.clone(),
-            dirty: true,
-            syntax: Syntax {
-                crlf: orig.syntax.crlf,
-                no_eol: orig.syntax.no_eol,
-                ..Syntax::default()
-            },
+            syntax: orig.syntax.line_ends(),
+            ..Node::new(img_id, strip_outer_list(&orig.path), kind)
         };
         let nodes = if is_empty_para {
             vec![img_node]
@@ -1016,17 +757,9 @@ impl Document {
             img_node.gap = std::mem::take(&mut prev.gap);
             vec![prev, img_node]
         };
-        let tx = self.build(
-            i..i + 1,
-            nodes,
-            Some(Selection::caret(Pos {
-                node: img_id,
-                byte: 0,
-            })),
-            EditKind::Structure,
-        );
+        let after = self.caret_at(img_id, 0);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, nodes, after, EditKind::Structure)
     }
 
     /// Updates metadata (`url`, `alt`, `title`, optional `link`) of a `Kind::Image` node.
@@ -1041,34 +774,21 @@ impl Document {
         if url.is_empty() {
             return None;
         }
-        let i = self.index_of(id)?;
-        let mut node = self.nodes[i].clone();
-        let Kind::Image {
-            url: cur_url,
-            alt: cur_alt,
-            title: cur_title,
-            link: cur_link,
-        } = &mut node.kind
-        else {
-            return None;
+        let (i, mut node) = self.editable(id)?;
+        let image = Kind::Image {
+            url: url.to_string(),
+            alt: alt.to_string(),
+            title: title.to_string(),
+            link: link.filter(|s| !s.is_empty()).map(ToString::to_string),
         };
-        let next_link = link.filter(|s| !s.is_empty()).map(ToString::to_string);
-        if cur_url == url && cur_alt == alt && cur_title == title && *cur_link == next_link {
+        if !matches!(node.kind, Kind::Image { .. }) || node.kind == image {
             return None;
         }
-        *cur_url = url.to_string();
-        *cur_alt = alt.to_string();
-        *cur_title = title.to_string();
-        *cur_link = next_link;
+        node.kind = image;
         node.dirty = true;
-        let tx = self.build(
-            i..i + 1,
-            vec![node],
-            Some(Selection::caret(Pos { node: id, byte: 0 })),
-            EditKind::Structure,
-        );
+        let after = self.caret_at(id, 0);
         self.pending = None;
-        Some(self.apply_at(tx, Instant::now()))
+        self.commit(i..i + 1, vec![node], after, EditKind::Structure)
     }
 
     /// The Markdown of node `id` without its container prefixes (quote
@@ -1095,15 +815,12 @@ impl Document {
             return None;
         }
         let orig = &self.nodes[i];
-        let orig_id = orig.id;
-        let orig_gap = orig.gap.clone();
-        let orig_no_eol = orig.syntax.no_eol;
-        let orig_crlf = orig.syntax.crlf;
-        let orig_path = orig.path.clone();
+        let (orig_id, orig_gap, orig_path) = (orig.id, orig.gap.clone(), orig.path.clone());
+        let (orig_crlf, orig_no_eol) = (orig.syntax.crlf, orig.syntax.no_eol);
         // The source ends as the node did, with its line end or without:
         // the blank lines that separate it from the next node stay in the
         // gap, and an HTML block cannot swallow the next line.
-        let mut source = source.trim_end_matches(['\r', '\n']).to_string();
+        let mut source = source.trim_end_matches(eol).to_string();
         if !orig_no_eol {
             source.push_str(if orig_crlf { "\r\n" } else { "\n" });
         }
@@ -1124,28 +841,19 @@ impl Document {
         } else {
             parsed.prefix.len()
         };
-        let lead = source[..lead_len].to_string();
+        let lead = &source[..lead_len];
         let mut nodes = if parsed.nodes.is_empty() || keeps_text {
             vec![Node {
-                id: orig_id,
-                path: orig_path,
-                kind: Kind::Opaque,
                 raw: source[lead_len..].to_string(),
                 gap: orig_gap,
-                dirty: true,
-                syntax: Syntax {
-                    crlf: orig_crlf,
-                    no_eol: orig_no_eol,
-                    ..Syntax::default()
-                },
+                syntax: orig.syntax.line_ends(),
+                ..Node::new(orig_id, orig_path, Kind::Opaque)
             }]
         } else {
             parsed.nodes[0].id = orig_id;
             if !orig_path.is_empty() {
                 for n in &mut parsed.nodes {
-                    let mut combined = orig_path.clone();
-                    combined.extend(n.path.drain(..));
-                    n.path = combined;
+                    n.path.splice(0..0, orig_path.iter().cloned());
                     n.dirty = true;
                 }
             }
@@ -1159,41 +867,21 @@ impl Document {
             parsed.nodes
         };
         let first_id = nodes[0].id;
-        let after = match &nodes[0].kind {
-            Kind::Table(_) => None,
-            _ => self
-                .caret_in_any(first_id, 0)
-                .or(Some(Selection::caret(Pos {
-                    node: first_id,
-                    byte: 0,
-                }))),
-        };
         let is_table = matches!(nodes[0].kind, Kind::Table(_));
         // Blank lines before the source go to the gap of the node before,
         // outside containers only (decision R1-3).
         let mut start = i;
-        if i > 0
-            && self.nodes[i].path.is_empty()
-            && !lead.is_empty()
-            && self.format.blank_gap(&lead)
-        {
+        if i > 0 && orig.path.is_empty() && !lead.is_empty() && self.format.blank_gap(lead) {
             let mut prev = self.nodes[i - 1].clone();
-            prev.gap.push_str(&lead);
+            prev.gap.push_str(lead);
             nodes.insert(0, prev);
             start = i - 1;
         }
-        let mut tx = self.build(
-            start..i + 1,
-            std::mem::take(&mut nodes),
-            after,
-            EditKind::Structure,
-        );
+        let after = self.caret_at(first_id, 0).filter(|_| !is_table);
+        let mut tx = self.build(start..i + 1, nodes, after, EditKind::Structure);
         if is_table {
-            tx.after_table = Some(TableSelection::caret(
-                first_id,
-                CellPos { row: 0, col: 0 },
-                0,
-            ));
+            let first_cell = CellPos { row: 0, col: 0 };
+            tx.after_table = Some(TableSelection::caret(first_id, first_cell, 0));
         }
         self.pending = None;
         Some(self.apply_at(tx, Instant::now()))
@@ -1205,7 +893,7 @@ impl Document {
             return None;
         }
         let cell = self.node(tsel.node)?.table()?.cell(tsel.cell)?;
-        let (lo, hi) = (tsel.anchor.min(tsel.head), tsel.anchor.max(tsel.head));
+        let (lo, hi) = tsel.ordered();
         Some(cell.text().get(lo..hi)?.to_string())
     }
 
@@ -1214,31 +902,23 @@ impl Document {
         if tsel.is_collapsed() {
             return None;
         }
-        let (lo, hi) = (tsel.anchor.min(tsel.head), tsel.anchor.max(tsel.head));
+        let (lo, hi) = tsel.ordered();
         self.edit_cell(tsel.node, tsel.cell, lo..hi, "")
     }
 
     pub(super) fn table_toggle_mark(&mut self, mark: MarkKind) -> Option<Change> {
         let tsel = self.table_selection?;
-        let i = self.index_of(tsel.node)?;
-        let mut node = self.nodes[i].clone();
-        let rows_len = node.table()?.rows.len();
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        let cell = table.cell_mut(tsel.cell)?;
+        let (i, mut node) = self.editable(tsel.node)?;
+        let cell = table_cell_mut(&mut node, tsel.cell)?;
         if tsel.is_collapsed() {
             let at = tsel.head.min(cell.len());
             let mut marks = self.pending.take().unwrap_or_else(|| cell.marks_at(at));
-            let on = marks.get(mark);
-            marks.set(mark, !on);
+            marks.set(mark, !marks.get(mark));
             self.pending = Some(marks);
             return None;
         }
-        let (lo, hi) = (
-            tsel.anchor.min(tsel.head).min(cell.len()),
-            tsel.anchor.max(tsel.head).min(cell.len()),
-        );
+        let (lo, hi) = tsel.ordered();
+        let (lo, hi) = (lo.min(cell.len()), hi.min(cell.len()));
         if lo >= hi || !cell.text().is_char_boundary(lo) || !cell.text().is_char_boundary(hi) {
             return None;
         }
@@ -1248,28 +928,18 @@ impl Document {
         if *cell == before_cell {
             return None;
         }
-        mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Format);
-        tx.after_table = Some(tsel);
-        Some(self.apply_at(tx, Instant::now()))
+        Some(self.commit_cell(i, node, tsel, EditKind::Format, Instant::now()))
     }
 
     pub(super) fn table_set_link(&mut self, url: &str) -> Option<Change> {
         let tsel = self.table_selection?;
-        let i = self.index_of(tsel.node)?;
-        let mut node = self.nodes[i].clone();
-        let rows_len = node.table()?.rows.len();
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        let cell = table.cell_mut(tsel.cell)?;
+        let (i, mut node) = self.editable(tsel.node)?;
+        let cell = table_cell_mut(&mut node, tsel.cell)?;
         let range = if tsel.is_collapsed() {
             link_span_at(cell, tsel.head)?.0
         } else {
-            let lo = tsel.anchor.min(tsel.head).min(cell.len());
-            let hi = tsel.anchor.max(tsel.head).min(cell.len());
-            lo..hi
+            let (lo, hi) = tsel.ordered();
+            lo.min(cell.len())..hi.min(cell.len())
         };
         if range.is_empty() {
             return None;
@@ -1280,11 +950,7 @@ impl Document {
         if *cell == before_cell {
             return None;
         }
-        mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Format);
-        tx.after_table = Some(tsel);
-        Some(self.apply_at(tx, Instant::now()))
+        Some(self.commit_cell(i, node, tsel, EditKind::Format, Instant::now()))
     }
 
     pub(super) fn table_insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
@@ -1295,43 +961,18 @@ impl Document {
         if text.is_empty() || url.is_empty() {
             return None;
         }
-        let i = self.index_of(tsel.node)?;
-        let mut node = self.nodes[i].clone();
-        let rows_len = node.table()?.rows.len();
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        let cell = table.cell_mut(tsel.cell)?;
+        let (i, mut node) = self.editable(tsel.node)?;
+        let cell = table_cell_mut(&mut node, tsel.cell)?;
         let at = tsel.head.min(cell.len());
         if !cell.text().is_char_boundary(at) {
             return None;
         }
         let clean = single_line(text);
-        let mut marks = cell.marks_at(at);
-        marks.code = false;
-        let after_marks = Marks {
-            link: None,
-            ..marks.clone()
-        };
-        marks.link = Some(Arc::from(url));
+        let (marks, after_marks) = link_marks(cell, at, url);
         cell.insert(at, &clean, marks);
-        mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
-        node.dirty = true;
-        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Format);
-        tx.after_table = Some(TableSelection::caret(
-            tsel.node,
-            tsel.cell,
-            at + clean.len(),
-        ));
-        let c = self.apply_at(tx, Instant::now());
+        let after = TableSelection::caret(tsel.node, tsel.cell, at + clean.len());
+        let c = self.commit_cell(i, node, after, EditKind::Format, Instant::now());
         self.pending = Some(after_marks);
         Some(c)
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn is_text_or_code_caret(&self) -> bool {
-        self.caret_pos()
-            .and_then(|(i, _)| text_node(&self.nodes[i]))
-            .is_some()
     }
 }

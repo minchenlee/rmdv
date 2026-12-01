@@ -59,6 +59,24 @@ impl Container {
             }
         }
     }
+
+    pub(crate) fn key_mut(&mut self) -> &mut u64 {
+        match self {
+            Container::Quote { key } | Container::List { key, .. } | Container::Item { key } => key,
+        }
+    }
+
+    pub(crate) fn is_item(&self) -> bool {
+        matches!(self, Container::Item { .. })
+    }
+
+    pub(crate) fn is_list(&self) -> bool {
+        matches!(self, Container::List { .. })
+    }
+
+    pub(crate) fn is_ordered_list(&self) -> bool {
+        matches!(self, Container::List { ordered: true, .. })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -115,6 +133,11 @@ impl TableSelection {
 
     pub fn is_collapsed(&self) -> bool {
         self.anchor == self.head
+    }
+
+    /// The selected bytes of the cell, in order.
+    pub(crate) fn ordered(&self) -> (usize, usize) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
     }
 }
 
@@ -271,6 +294,26 @@ pub struct Syntax {
     pub levels: Vec<Prefix>,
 }
 
+impl Syntax {
+    /// A syntax that keeps only the line ends of this one.
+    pub(crate) fn line_ends(&self) -> Syntax {
+        Syntax {
+            crlf: self.crlf,
+            no_eol: self.no_eol,
+            ..Syntax::default()
+        }
+    }
+
+    /// The syntax of a new sibling item: the same, its task box unchecked.
+    pub(crate) fn sibling(&self) -> Syntax {
+        let mut syntax = self.clone();
+        if let Some(t) = syntax.task.as_mut() {
+            t.checked = false;
+        }
+        syntax
+    }
+}
+
 /// The prefix one container puts before a line of a node.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Prefix {
@@ -293,6 +336,15 @@ pub struct TaskBox {
     /// The box as written, with the whitespace after it (`"[X] "`). A
     /// rewritten node uses it while it matches `checked`.
     pub raw: String,
+}
+
+impl TaskBox {
+    pub(crate) fn unchecked() -> Self {
+        TaskBox {
+            checked: false,
+            raw: "[ ] ".into(),
+        }
+    }
 }
 
 /// How the surface labels a list item.
@@ -331,6 +383,29 @@ pub struct Node {
 }
 
 impl Node {
+    /// A new dirty leaf with no source, gap or recorded syntax.
+    pub(crate) fn new(id: NodeId, path: Vec<Container>, kind: Kind) -> Node {
+        Node {
+            id,
+            path,
+            kind,
+            raw: String::new(),
+            gap: String::new(),
+            dirty: true,
+            syntax: Syntax::default(),
+        }
+    }
+
+    /// `Node::new` for a text leaf.
+    pub(crate) fn text(id: NodeId, path: Vec<Container>, role: Role, rich: Rich) -> Node {
+        Node::new(id, path, Kind::Text { role, rich })
+    }
+
+    /// `Node::new` for an empty paragraph.
+    pub(crate) fn paragraph(id: NodeId, path: Vec<Container>) -> Node {
+        Node::text(id, path, Role::Paragraph, Rich::default())
+    }
+
     pub fn id(&self) -> NodeId {
         self.id
     }
@@ -407,6 +482,28 @@ impl Node {
         }
     }
 
+    /// Gives a text leaf another role; other leaves stay as they are.
+    pub(crate) fn set_role(&mut self, to: Role) {
+        if let Kind::Text { role, .. } = &mut self.kind {
+            *role = to;
+        }
+    }
+
+    /// A text leaf with no text.
+    pub(crate) fn is_empty_text(&self) -> bool {
+        self.rich().is_some_and(Rich::is_empty)
+    }
+
+    /// The key of the container at index `d` of the path.
+    pub(crate) fn key_at(&self, d: usize) -> Option<u64> {
+        self.path.get(d).map(Container::key)
+    }
+
+    /// Index in the path of the innermost item the leaf is in.
+    pub(crate) fn innermost_item(&self) -> Option<usize> {
+        self.path.iter().rposition(Container::is_item)
+    }
+
     pub fn is_text(&self) -> bool {
         matches!(self.kind, Kind::Text { .. })
     }
@@ -426,17 +523,12 @@ impl Node {
 
     /// Number of lists the leaf is in (0 outside a list).
     pub fn list_depth(&self) -> usize {
-        self.path
-            .iter()
-            .filter(|c| matches!(c, Container::List { .. }))
-            .count()
+        self.path.iter().filter(|c| c.is_list()).count()
     }
 
     /// True when the leaf is inside a list item.
     pub fn is_item(&self) -> bool {
-        self.path
-            .iter()
-            .any(|c| matches!(c, Container::Item { .. }))
+        self.path.iter().any(Container::is_item)
     }
 
     /// Bytes this node holds; used for the history cap.
