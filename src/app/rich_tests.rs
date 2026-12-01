@@ -3127,6 +3127,19 @@ fn rich_slash_menu_hides_chinese_labels_while_keeping_chinese_filter() {
 
 #[test]
 fn rich_cmd_k_link_vs_fold_all_states() {
+    // ⌘K (the key gives `c`) opens the link field and starts no fold chord.
+    let cmd_k_links = |h: &mut H, c: &str, what: &str| {
+        h.key(cmd(c, key::Code::KeyK));
+        assert!(
+            h.app.rich_link_field().is_some(),
+            "{what}: Cmd+K must open link"
+        );
+        assert!(
+            !h.app.fold_chord_pending,
+            "{what}: must not start fold chord"
+        );
+    };
+
     // 1. After drag-selecting text (including drag release outside surface bounds)
     {
         let mut h = H::new("# Title\n\nsee docs here\n");
@@ -3135,15 +3148,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         let p_start = Point::new(r.x + 25.0, r.y + r.height * 0.5);
         let p_end = Point::new(SIZE.width - 2.0, r.y + r.height * 0.5);
         h.drag(p_start, p_end);
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "1: drag select Cmd+K opens link"
-        );
-        assert!(
-            !h.app.fold_chord_pending,
-            "1: drag select must not start fold chord"
-        );
+        cmd_k_links(&mut h, "k", "1: drag select");
     }
 
     // 2. After double-clicking a word (from reading state)
@@ -3158,15 +3163,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             rd(&h.app).view.target(),
             Some(Target::Range { .. })
         ));
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "2: double-click Cmd+K opens link"
-        );
-        assert!(
-            !h.app.fold_chord_pending,
-            "2: double-click must not start fold chord"
-        );
+        cmd_k_links(&mut h, "k", "2: double-click");
     }
 
     // 3. After clicking toolbar buttons (selection toolbar B + Turn into ▾ + window Hover/Always toolbar)
@@ -3196,24 +3193,14 @@ fn rich_cmd_k_link_vs_fold_all_states() {
                 .is_some_and(|(_, _, open)| open),
             "3: Turn into dropdown must open on click"
         );
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "3a: Cmd+K after selection toolbar opens link"
-        );
-        assert!(!h.app.fold_chord_pending, "3a: no fold chord");
+        cmd_k_links(&mut h, "k", "3a: after selection toolbar");
 
         // Window toolbar (`Hover` mode revealed -> click top toolbar).
         h.key(named(key::Named::Escape, key::Code::Escape));
         h.apply(Message::ToolbarHover(true));
         assert!(h.app.toolbar_revealed);
         h.click(Point::new(400.0, 16.0));
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "3b: Cmd+K after Hover toolbar click opens link"
-        );
-        assert!(!h.app.fold_chord_pending, "3b: no fold chord");
+        cmd_k_links(&mut h, "k", "3b: after Hover toolbar click");
     }
 
     // 4. While selection toolbar is open (keyboard selection + debounce)
@@ -3223,12 +3210,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         h.key(cmd("a", key::Code::KeyA));
         h.apply(Message::RichSelectionToolbarShow(h.app.rich_sel_bar_gen()));
         assert!(h.app.rich_selection_toolbar().is_some());
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "4: Cmd+K while sel_bar open opens link"
-        );
-        assert!(!h.app.fold_chord_pending);
+        cmd_k_links(&mut h, "k", "4: while sel_bar open");
     }
 
     // 5. When caret is on a link
@@ -3255,9 +3237,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
     {
         let mut h = H::new("# Title\n\n## Sub\n\nsee docs here\n");
         select_in(&mut h, "docs", 4, 8);
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(h.app.rich_link_field().is_some());
-        assert!(!h.app.fold_chord_pending);
+        cmd_k_links(&mut h, "k", "7: with a selection");
         h.key(ch("1", key::Code::Digit1));
         assert!(
             h.app.folded.is_empty(),
@@ -3283,12 +3263,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
     {
         let mut h = H::new("# Title\n\nsee docs here\n");
         select_in(&mut h, "docs", 4, 8);
-        h.key(cmd("K", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "9: CapsLock Cmd+K with selection must still open link"
-        );
-        assert!(!h.app.fold_chord_pending);
+        cmd_k_links(&mut h, "K", "9: CapsLock with selection");
         h.key(named(key::Named::Escape, key::Code::Escape));
 
         // Document selection present even if view caret was cleared still opens link on Cmd+K.
@@ -3302,12 +3277,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
             head: at(8),
         }));
         assert!(h.app.key_context().rich_selection_or_caret);
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "doc selection without view caret must still open link on Cmd+K"
-        );
-        assert!(!h.app.fold_chord_pending);
+        cmd_k_links(&mut h, "k", "9: doc selection without view caret");
         h.key(named(key::Named::Escape, key::Code::Escape));
         h.key(named(key::Named::Escape, key::Code::Escape));
 
@@ -3315,12 +3285,7 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         select_in(&mut h, "docs", 4, 8);
         h.apply(Message::ToggleSidebar);
         h.apply(Message::QuickSlotsPopover(true));
-        h.key(cmd("k", key::Code::KeyK));
-        assert!(
-            h.app.rich_link_field().is_some(),
-            "Cmd+K after toolbar toggles must still open link"
-        );
-        assert!(!h.app.fold_chord_pending);
+        cmd_k_links(&mut h, "k", "9: after toolbar toggles");
     }
 }
 
