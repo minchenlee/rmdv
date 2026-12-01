@@ -6,6 +6,7 @@
 //! in one place.
 
 use crate::app::Message;
+use crate::select_scope::{Hooks, Transparent};
 use iced::widget::text::LineHeight;
 use iced::{Color, Element};
 
@@ -83,8 +84,9 @@ fn selectable<'a>(
     if let Some(line_height) = line_height {
         text = text.line_height(line_height);
     }
-    LatinKeys {
+    Transparent {
         content: text.into(),
+        hooks: LatinKeys,
     }
     .into()
 }
@@ -92,8 +94,12 @@ fn selectable<'a>(
 /// Hands the inner text widget key events whose letter is Latin. Under a
 /// non-Latin input source (Zhuyin, Pinyin, Japanese…) the C key reports a
 /// character such as "ㄏ", and the selection widget only copies on `"c"`.
-struct LatinKeys<'a> {
-    content: Element<'a, Message>,
+struct LatinKeys;
+
+impl Hooks for LatinKeys {
+    fn event(&self, event: &iced::Event) -> Option<iced::Event> {
+        latin_event(event)
+    }
 }
 
 pub(crate) fn latin_event(event: &iced::Event) -> Option<iced::Event> {
@@ -128,138 +134,24 @@ pub(crate) fn latin_event(event: &iced::Event) -> Option<iced::Event> {
     }))
 }
 
-impl<'a> iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for LatinKeys<'a> {
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        self.content.as_widget().tag()
-    }
-
-    fn state(&self) -> iced::advanced::widget::tree::State {
-        self.content.as_widget().state()
-    }
-
-    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
-        self.content.as_widget().children()
-    }
-
-    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
-        self.content.as_widget().diff(tree);
-    }
-
-    fn size(&self) -> iced::Size<iced::Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> iced::Size<iced::Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        renderer: &iced::Renderer,
-        limits: &iced::advanced::layout::Limits,
-    ) -> iced::advanced::layout::Node {
-        self.content.as_widget_mut().layout(tree, renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn iced::advanced::widget::Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout<'_>,
-        cursor: iced::advanced::mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &iced::Rectangle,
-    ) {
-        let latin = latin_event(event);
-        self.content.as_widget_mut().update(
-            tree,
-            latin.as_ref().unwrap_or(event),
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'_>,
-        cursor: iced::advanced::mouse::Cursor,
-        viewport: &iced::Rectangle,
-        renderer: &iced::Renderer,
-    ) -> iced::advanced::mouse::Interaction {
-        self.content
-            .as_widget()
-            .mouse_interaction(tree, layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout<'_>,
-        cursor: iced::advanced::mouse::Cursor,
-        viewport: &iced::Rectangle,
-    ) {
-        self.content
-            .as_widget()
-            .draw(tree, renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &iced::Rectangle,
-        translation: iced::Vector,
-    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content
-            .as_widget_mut()
-            .overlay(tree, layout, renderer, viewport, translation)
-    }
-}
-
-impl<'a> From<LatinKeys<'a>> for Element<'a, Message> {
-    fn from(w: LatinKeys<'a>) -> Self {
-        Element::new(w)
-    }
+/// Whether `event` is a ⌘C key press.
+pub(crate) fn is_copy(event: &iced::Event) -> bool {
+    use iced::keyboard::{Event, Key};
+    matches!(
+        event,
+        iced::Event::Keyboard(Event::KeyPressed { key: Key::Character(c), modifiers, .. })
+            if c.as_str() == "c" && modifiers.command()
+    )
 }
 
 /// True when a reader text widget consumed this ⌘C to copy its selection.
 pub fn copied_by_reader(event: &iced::Event, status: iced::event::Status) -> bool {
-    use iced::keyboard::{Event, Key};
-    status == iced::event::Status::Captured
-        && matches!(
-            event,
-            iced::Event::Keyboard(Event::KeyPressed { key: Key::Character(c), modifiers, .. })
-                if c.as_str() == "c" && modifiers.command()
-        )
+    status == iced::event::Status::Captured && is_copy(event)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{copied_by_reader, rich_text_links, TextFills};
+    use super::{copied_by_reader, rich_text_links, rich_text_spaced, TextFills};
     use crate::app::Message;
     use iced::advanced::clipboard::{Clipboard, Kind};
     use iced::advanced::renderer::Headless;
@@ -268,6 +160,9 @@ mod tests {
     use iced::widget::span;
     use iced::{Event, Font, Pixels, Point, Size};
     use iced_runtime::user_interface::{Cache, UserInterface};
+
+    const PRESS: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    const RELEASE: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
 
     /// `selection` and a link tint no test looks for.
     fn fills(selection: iced::Color) -> TextFills {
@@ -299,6 +194,52 @@ mod tests {
         .expect("headless tiny-skia renderer")
     }
 
+    /// A headless user interface around one element.
+    struct Ui<'a> {
+        ui: UserInterface<'a, Message, iced::Theme, iced::Renderer>,
+        renderer: iced::Renderer,
+        clipboard: RecordingClipboard,
+    }
+
+    impl<'a> Ui<'a> {
+        fn new(element: iced::Element<'a, Message>, size: Size) -> Self {
+            let mut renderer = headless_renderer();
+            let ui = UserInterface::build(element, size, Cache::default(), &mut renderer);
+            Self {
+                ui,
+                renderer,
+                clipboard: RecordingClipboard::default(),
+            }
+        }
+
+        /// Feeds one batch of events, the way the event loop does, with the
+        /// cursor at `at`. Returns the messages the batch sent.
+        fn feed(&mut self, at: Point, events: &[Event]) -> Vec<Message> {
+            let mut messages = Vec::new();
+            let _ = self.ui.update(
+                events,
+                mouse::Cursor::Available(at),
+                &mut self.renderer,
+                &mut self.clipboard,
+                &mut messages,
+            );
+            messages
+        }
+
+        /// Draws the interface on white and returns its RGBA pixels.
+        fn pixels(&mut self, size: Size<u32>, cursor: mouse::Cursor) -> Vec<u8> {
+            self.ui.draw(
+                &mut self.renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: iced::Color::BLACK,
+                },
+                cursor,
+            );
+            self.renderer.screenshot(size, 1.0, iced::Color::WHITE)
+        }
+    }
+
     fn key_press(c: &str, modifiers: Modifiers) -> Event {
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Character(c.into()),
@@ -313,35 +254,55 @@ mod tests {
         })
     }
 
-    /// Feeds `events` one batch at a time, the way the event loop does, with
-    /// the cursor at each batch's position.
+    /// Feeds `batches` one at a time, with the cursor at each batch's
+    /// position.
     fn run(
         element: iced::Element<'_, Message>,
         batches: Vec<(Point, Vec<Event>)>,
     ) -> (RecordingClipboard, Vec<Message>) {
-        let mut renderer = headless_renderer();
-        let mut clipboard = RecordingClipboard::default();
+        let mut ui = Ui::new(element, Size::new(800.0, 200.0));
         let mut messages = Vec::new();
-        let mut ui = UserInterface::build(
-            element,
-            Size::new(800.0, 200.0),
-            Cache::default(),
-            &mut renderer,
-        );
         for (at, events) in batches {
-            let _ = ui.update(
-                &events,
-                mouse::Cursor::Available(at),
-                &mut renderer,
-                &mut clipboard,
-                &mut messages,
-            );
+            messages.extend(ui.feed(at, &events));
         }
-        (clipboard, messages)
+        (ui.clipboard, messages)
     }
 
     fn moved(p: Point) -> Event {
         Event::Mouse(mouse::Event::CursorMoved { position: p })
+    }
+
+    /// A drag from `start` to `end`: move there, press, move, release.
+    fn drag(start: Point, end: Point) -> Vec<(Point, Vec<Event>)> {
+        vec![
+            (start, vec![moved(start)]),
+            (start, vec![PRESS]),
+            (end, vec![moved(end)]),
+            (end, vec![RELEASE]),
+        ]
+    }
+
+    /// What the clipboard holds after a drag across `element` from `start`
+    /// to `end`, then ⌘ held and `key` pressed.
+    fn drag_and_copy(
+        element: iced::Element<'_, Message>,
+        start: Point,
+        end: Point,
+        key: Event,
+    ) -> Option<String> {
+        let mut batches = drag(start, end);
+        batches.push((
+            end,
+            vec![
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+                key,
+            ],
+        ));
+        run(element, batches).0 .0
+    }
+
+    fn cmd_c() -> Event {
+        key_press("c", Modifiers::COMMAND)
     }
 
     #[test]
@@ -350,35 +311,8 @@ mod tests {
             vec![span("Hello "), span("world").underline(true)],
             fills(iced::Color::BLACK),
         );
-        let start = Point::new(1.0, 8.0);
-        let end = Point::new(700.0, 8.0);
-        let (clipboard, _) = run(
-            el,
-            vec![
-                (start, vec![moved(start)]),
-                (
-                    start,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (end, vec![moved(end)]),
-                (
-                    end,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    end,
-                    vec![
-                        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                        key_press("c", Modifiers::COMMAND),
-                    ],
-                ),
-            ],
-        );
-        assert_eq!(clipboard.0.as_deref(), Some("Hello world"));
+        let copied = drag_and_copy(el, Point::new(1.0, 8.0), Point::new(700.0, 8.0), cmd_c());
+        assert_eq!(copied.as_deref(), Some("Hello world"));
     }
 
     /// A Zhuyin (or other non-Latin) input source reports the C key as a
@@ -386,8 +320,6 @@ mod tests {
     #[test]
     fn cmd_c_copies_under_a_non_latin_input_source() {
         let el = rich_text_links(vec![span("Hello world")], fills(iced::Color::BLACK));
-        let start = Point::new(1.0, 8.0);
-        let end = Point::new(700.0, 8.0);
         let zhuyin_c = Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Character("ㄏ".into()),
             modified_key: Key::Character("ㄏ".into()),
@@ -397,33 +329,8 @@ mod tests {
             text: None,
             repeat: false,
         });
-        let (clipboard, _) = run(
-            el,
-            vec![
-                (start, vec![moved(start)]),
-                (
-                    start,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (end, vec![moved(end)]),
-                (
-                    end,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    end,
-                    vec![
-                        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                        zhuyin_c,
-                    ],
-                ),
-            ],
-        );
-        assert_eq!(clipboard.0.as_deref(), Some("Hello world"));
+        let copied = drag_and_copy(el, Point::new(1.0, 8.0), Point::new(700.0, 8.0), zhuyin_c);
+        assert_eq!(copied.as_deref(), Some("Hello world"));
     }
 
     #[test]
@@ -434,35 +341,8 @@ mod tests {
             .map(|(seg, face)| span(seg.to_string()).font(Font::with_name(face.family())))
             .collect();
         let el = rich_text_links(spans, fills(iced::Color::BLACK));
-        let start = Point::new(1.0, 8.0);
-        let end = Point::new(700.0, 8.0);
-        let (clipboard, _) = run(
-            el,
-            vec![
-                (start, vec![moved(start)]),
-                (
-                    start,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (end, vec![moved(end)]),
-                (
-                    end,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    end,
-                    vec![
-                        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                        key_press("c", Modifiers::COMMAND),
-                    ],
-                ),
-            ],
-        );
-        assert_eq!(clipboard.0.as_deref(), Some(raw));
+        let copied = drag_and_copy(el, Point::new(1.0, 8.0), Point::new(700.0, 8.0), cmd_c());
+        assert_eq!(copied.as_deref(), Some(raw));
     }
 
     #[test]
@@ -471,25 +351,7 @@ mod tests {
             vec![span("go").link(Message::OpenLink("go.md".into()))],
             fills(iced::Color::BLACK),
         );
-        let at = Point::new(4.0, 8.0);
-        let (clipboard, messages) = run(
-            el,
-            vec![
-                (at, vec![moved(at)]),
-                (
-                    at,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    at,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-            ],
-        );
+        let (clipboard, messages) = run(el, press_release(Point::new(4.0, 8.0)));
         // The move onto the link reports the hover; the click opens it.
         assert!(
             matches!(
@@ -504,9 +366,8 @@ mod tests {
     #[test]
     fn only_a_captured_cmd_c_counts_as_a_reader_copy() {
         use iced::event::Status;
-        let cmd_c = key_press("c", Modifiers::COMMAND);
-        assert!(copied_by_reader(&cmd_c, Status::Captured));
-        assert!(!copied_by_reader(&cmd_c, Status::Ignored));
+        assert!(copied_by_reader(&cmd_c(), Status::Captured));
+        assert!(!copied_by_reader(&cmd_c(), Status::Ignored));
         assert!(!copied_by_reader(
             &key_press("c", Modifiers::empty()),
             Status::Captured
@@ -520,18 +381,8 @@ mod tests {
     fn press_release(at: Point) -> Vec<(Point, Vec<Event>)> {
         vec![
             (at, vec![moved(at)]),
-            (
-                at,
-                vec![Event::Mouse(mouse::Event::ButtonPressed(
-                    mouse::Button::Left,
-                ))],
-            ),
-            (
-                at,
-                vec![Event::Mouse(mouse::Event::ButtonReleased(
-                    mouse::Button::Left,
-                ))],
-            ),
+            (at, vec![PRESS]),
+            (at, vec![RELEASE]),
         ]
     }
 
@@ -586,33 +437,8 @@ mod tests {
     fn dragging_across_a_heading_copies_its_text() {
         let block = heading_block();
         let (start, end) = (Point::new(1.0, 14.0), Point::new(400.0, 14.0));
-        let (clipboard, _) = run(
-            heading(&block),
-            vec![
-                (start, vec![moved(start)]),
-                (
-                    start,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (end, vec![moved(end)]),
-                (
-                    end,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    end,
-                    vec![
-                        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                        key_press("c", Modifiers::COMMAND),
-                    ],
-                ),
-            ],
-        );
-        assert_eq!(clipboard.0.as_deref(), Some("Title"));
+        let copied = drag_and_copy(heading(&block), start, end, cmd_c());
+        assert_eq!(copied.as_deref(), Some("Title"));
     }
 
     #[test]
@@ -620,81 +446,24 @@ mod tests {
         let pal = crate::theme::palette_for(crate::theme::ThemePreset::OneDark);
         let code = "{\"a\": 1}";
         let (start, end) = (Point::new(33.0, 40.0), Point::new(600.0, 40.0));
-        let (clipboard, _) = run(
-            crate::render::data_view(code, &[], &pal, &crate::theme::Typography::DEFAULT),
-            vec![
-                (start, vec![moved(start)]),
-                (
-                    start,
-                    vec![Event::Mouse(mouse::Event::ButtonPressed(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (end, vec![moved(end)]),
-                (
-                    end,
-                    vec![Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                ),
-                (
-                    end,
-                    vec![
-                        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-                        key_press("c", Modifiers::COMMAND),
-                    ],
-                ),
-            ],
+        let view = crate::render::data_view(code, &[], &pal, &crate::theme::Typography::DEFAULT);
+        assert_eq!(
+            drag_and_copy(view, start, end, cmd_c()).as_deref(),
+            Some(code)
         );
-        assert_eq!(clipboard.0.as_deref(), Some(code));
     }
 
     #[test]
     fn selection_highlight_covers_the_whole_line_of_large_text() {
         // Heading spans are larger than the widget's default size. The
         // highlight must follow the spans' line height, not the default.
-        use super::rich_text_spaced;
         let red = iced::Color::from_rgb(1.0, 0.0, 0.0);
         let el = rich_text_spaced(vec![span("Title Title Title").size(40.0)], 1.3, fills(red));
-        let size = Size::new(400.0, 120.0);
-        let mut renderer = headless_renderer();
-        let mut clipboard = RecordingClipboard::default();
-        let mut messages = Vec::new();
-        let mut ui = UserInterface::build(el, size, Cache::default(), &mut renderer);
-        let (start, end) = (Point::new(1.0, 10.0), Point::new(390.0, 10.0));
-        for (at, events) in [
-            (start, vec![moved(start)]),
-            (
-                start,
-                vec![Event::Mouse(mouse::Event::ButtonPressed(
-                    mouse::Button::Left,
-                ))],
-            ),
-            (end, vec![moved(end)]),
-            (
-                end,
-                vec![Event::Mouse(mouse::Event::ButtonReleased(
-                    mouse::Button::Left,
-                ))],
-            ),
-        ] {
-            let _ = ui.update(
-                &events,
-                mouse::Cursor::Available(at),
-                &mut renderer,
-                &mut clipboard,
-                &mut messages,
-            );
+        let mut ui = Ui::new(el, Size::new(400.0, 120.0));
+        for (at, events) in drag(Point::new(1.0, 10.0), Point::new(390.0, 10.0)) {
+            ui.feed(at, &events);
         }
-        ui.draw(
-            &mut renderer,
-            &iced::Theme::Light,
-            &iced::advanced::renderer::Style {
-                text_color: iced::Color::BLACK,
-            },
-            mouse::Cursor::Unavailable,
-        );
-        let rgba = renderer.screenshot(iced::Size::new(400, 120), 1.0, iced::Color::WHITE);
+        let rgba = ui.pixels(Size::new(400, 120), mouse::Cursor::Unavailable);
         let red_at = |x: usize, y: usize| {
             let i = (y * 400 + x) * 4;
             rgba[i] > 200 && rgba[i + 1] < 80 && rgba[i + 2] < 80
@@ -708,24 +477,8 @@ mod tests {
 
     /// Feeds one cursor move per point and returns the messages each sent.
     fn moves_per_step(el: iced::Element<'_, Message>, points: &[Point]) -> Vec<Vec<Message>> {
-        let mut renderer = headless_renderer();
-        let mut clipboard = RecordingClipboard::default();
-        let mut ui =
-            UserInterface::build(el, Size::new(800.0, 200.0), Cache::default(), &mut renderer);
-        points
-            .iter()
-            .map(|&at| {
-                let mut messages = Vec::new();
-                let _ = ui.update(
-                    &[moved(at)],
-                    mouse::Cursor::Available(at),
-                    &mut renderer,
-                    &mut clipboard,
-                    &mut messages,
-                );
-                messages
-            })
-            .collect()
+        let mut ui = Ui::new(el, Size::new(800.0, 200.0));
+        points.iter().map(|&at| ui.feed(at, &[moved(at)])).collect()
     }
 
     fn link_line() -> iced::Element<'static, Message> {
@@ -776,36 +529,14 @@ mod tests {
     #[test]
     fn a_hovered_link_is_tinted() {
         let blue_pixels = |hover: bool| {
-            let mut renderer = headless_renderer();
-            let mut clipboard = RecordingClipboard::default();
-            let mut messages = Vec::new();
-            let mut ui = UserInterface::build(
-                link_line(),
-                Size::new(400.0, 40.0),
-                Cache::default(),
-                &mut renderer,
-            );
+            let mut ui = Ui::new(link_line(), Size::new(400.0, 40.0));
             let at = if hover {
                 Point::new(8.0, 8.0)
             } else {
                 Point::new(300.0, 35.0)
             };
-            let _ = ui.update(
-                &[moved(at)],
-                mouse::Cursor::Available(at),
-                &mut renderer,
-                &mut clipboard,
-                &mut messages,
-            );
-            ui.draw(
-                &mut renderer,
-                &iced::Theme::Light,
-                &iced::advanced::renderer::Style {
-                    text_color: iced::Color::BLACK,
-                },
-                mouse::Cursor::Available(at),
-            );
-            let rgba = renderer.screenshot(iced::Size::new(400, 40), 1.0, iced::Color::WHITE);
+            ui.feed(at, &[moved(at)]);
+            let rgba = ui.pixels(Size::new(400, 40), mouse::Cursor::Available(at));
             (0..40usize)
                 .flat_map(|y| (0..400usize).map(move |x| (y * 400 + x) * 4))
                 .filter(|&i| rgba[i] < 60 && rgba[i + 1] < 60 && rgba[i + 2] > 200)
