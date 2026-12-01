@@ -1754,9 +1754,7 @@ impl App {
             .pending_refresh
             .take()
             .expect("refresh tracker was just checked");
-        self.pending_refresh_file = None;
-        self.pending_refresh_workspace = None;
-        self.pending_refresh_full_mindmap_workspace = None;
+        self.cancel_refresh_tracking();
         let label = Self::refresh_completion_label(&tracker);
         if tracker.workspace_error.is_some() || tracker.file_error.is_some() {
             // A successful second leg may have cleared `self.error` while the
@@ -2976,10 +2974,6 @@ impl App {
         Some((start, end, end < natural_end))
     }
 
-    /// Leaf panel for data-doc mindmaps: pretty-print the selected node's
-    /// subtree and render it through the shared data code-block view. The pretty
-    /// string is cached in `mindmap_data_panel` so it is computed at most once
-    /// per selection change (mirrors the markdown panel's settle behavior).
     /// Padded panel text. The right side clears the panel's close button,
     /// which floats over the top-right corner.
     fn mindmap_panel_text_area(content: Element<'_, Message>) -> Element<'_, Message> {
@@ -3000,6 +2994,10 @@ impl App {
             .into()
     }
 
+    /// Leaf panel for data-doc mindmaps: pretty-print the selected node's
+    /// subtree and render it through the shared data code-block view. The pretty
+    /// string is cached in `mindmap_data_panel` so it is computed at most once
+    /// per selection change (mirrors the markdown panel's settle behavior).
     fn mindmap_data_panel_view(
         &self,
         pal: &Palette,
