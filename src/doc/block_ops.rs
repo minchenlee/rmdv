@@ -1099,12 +1099,10 @@ impl Document {
                             n.syntax.task = Some(TaskBox::unchecked());
                         }
                     } else {
-                        let list_change = if want_ordered {
-                            BlockChange::Ordered
-                        } else if want_task {
-                            BlockChange::Task
-                        } else {
-                            BlockChange::Bullet
+                        let list_change = match kind {
+                            BlockKind::Ordered => BlockChange::Ordered,
+                            BlockKind::Task => BlockChange::Task,
+                            _ => BlockChange::Bullet,
                         };
                         self.reshape_after(prev, base_idx + idx, n, Some(list_change));
                     }
@@ -1250,8 +1248,7 @@ impl Document {
                 gap: kept,
                 ..Node::paragraph(id, Vec::new())
             };
-            let after = self.caret_at(id, 0);
-            return self.commit(range, vec![empty], after, EditKind::Delete);
+            return self.commit(range, vec![empty], self.caret_at(id, 0), EditKind::Delete);
         }
 
         // Nothing written follows the deleted range: strip trailing blank gap from

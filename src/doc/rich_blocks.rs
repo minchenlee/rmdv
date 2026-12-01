@@ -92,21 +92,15 @@ pub fn dropped_image_asset(
     // `write_url` takes care of spaces and parentheses (decision R1-11).
     let portable = |s: &str| !s.contains(['#', '?', '%']);
     if let Ok(rel) = image_path.strip_prefix(doc_dir) {
-        let mut parts = Vec::new();
-        let mut clean = true;
-        for comp in rel.components() {
-            match comp {
-                Component::Normal(os) if os.to_str().is_some_and(portable) => {
-                    parts.push(os.to_str().unwrap_or_default());
-                }
-                Component::CurDir => {}
-                _ => {
-                    clean = false;
-                    break;
-                }
-            }
-        }
-        if clean && !parts.is_empty() {
+        let parts: Option<Vec<&str>> = rel
+            .components()
+            .filter(|comp| *comp != Component::CurDir)
+            .map(|comp| match comp {
+                Component::Normal(os) => os.to_str().filter(|s| portable(s)),
+                _ => None,
+            })
+            .collect();
+        if let Some(parts) = parts.filter(|parts| !parts.is_empty()) {
             return Some(DroppedImage {
                 url: parts.join("/"),
                 copy_to: None,
