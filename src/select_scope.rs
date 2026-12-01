@@ -9,8 +9,8 @@
 //!
 //! [`BlockMark`] wraps each block row and tells the scope which document
 //! block the text widgets under it belong to. It is a [`Transparent`]
-//! wrapper, as are [`TargetMark`] and the key translation around each text
-//! widget (`selectable`).
+//! wrapper, as are [`TargetMark`], the key translation around each text
+//! widget (`selectable`), and the frame around a table's scroller (`render`).
 //!
 //! On a right press the scope reports what the reader's text holds there
 //! ([`Message::ReaderContextMenu`]): the link under the pointer and the
@@ -72,6 +72,12 @@ pub trait Hooks {
     /// Called before the content is operated on.
     fn operate(&mut self, _bounds: Rectangle, _operation: &mut dyn Operation) {}
 
+    /// Called before the content is laid out in `limits`.
+    fn limits(&mut self, _limits: &layout::Limits) {}
+
+    /// Called after the content is laid out.
+    fn laid_out(&mut self, _operate: Operate<'_>) {}
+
     /// The event the content sees in place of `event`.
     fn event(&self, _event: &Event) -> Option<Event> {
         None
@@ -84,9 +90,22 @@ pub trait Hooks {
         _layout: Layout<'_>,
         _cursor: mouse::Cursor,
         _shell: &mut Shell<'_, Message>,
+        _operate: Operate<'_>,
+    ) {
+    }
+
+    /// Draws over the content.
+    fn draw_over(
+        &self,
+        _renderer: &mut iced::Renderer,
+        _layout: Layout<'_>,
+        _viewport: &Rectangle,
     ) {
     }
 }
+
+/// Runs an operation on the content of a [`Transparent`] wrapper.
+pub type Operate<'a> = &'a mut dyn FnMut(&mut dyn Operation);
 
 /// What [`BlockMark`] hands to [`Operation::custom`].
 pub struct BlockIndex(usize);
@@ -867,7 +886,14 @@ impl<H: Hooks> Widget<Message, iced::Theme, iced::Renderer> for Transparent<'_, 
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content.as_widget_mut().layout(tree, renderer, limits)
+        self.hooks.limits(limits);
+        let node = self.content.as_widget_mut().layout(tree, renderer, limits);
+        self.hooks.laid_out(&mut |operation| {
+            self.content
+                .as_widget_mut()
+                .operate(tree, Layout::new(&node), renderer, operation);
+        });
+        node
     }
 
     fn operate(
@@ -905,7 +931,12 @@ impl<H: Hooks> Widget<Message, iced::Theme, iced::Renderer> for Transparent<'_, 
             shell,
             viewport,
         );
-        self.hooks.updated(event, layout, cursor, shell);
+        self.hooks
+            .updated(event, layout, cursor, shell, &mut |operation| {
+                self.content
+                    .as_widget_mut()
+                    .operate(tree, layout, renderer, operation);
+            });
     }
 
     fn mouse_interaction(
@@ -934,6 +965,7 @@ impl<H: Hooks> Widget<Message, iced::Theme, iced::Renderer> for Transparent<'_, 
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        self.hooks.draw_over(renderer, layout, viewport);
     }
 
     fn overlay<'b>(
@@ -966,6 +998,7 @@ impl Hooks for Target<'_> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         shell: &mut Shell<'_, Message>,
+        _operate: Operate<'_>,
     ) {
         if matches!(
             event,

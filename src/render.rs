@@ -2,7 +2,7 @@ use crate::app::{ImageCache, ImageState, Message, ReaderTarget};
 use crate::ast::{Block, BlockId, Inline, ListItem};
 use crate::diagram::{DiagramCache, DiagramState};
 use crate::keyed_body::{KeyedBody, RowKey};
-use crate::select_scope::TargetMark;
+use crate::select_scope::{Hooks, Operate, TargetMark, Transparent};
 use crate::selectable::{rich_text_links, rich_text_spaced, RtSpan, TextFills};
 use crate::theme::{radius, Palette, Typography};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -1411,23 +1411,24 @@ fn render_table<'a>(
                 .margin(2.0),
         ));
 
-    TableViewport {
+    Transparent {
         content: scroller.into(),
-        viewport,
-        edges: (false, false),
+        hooks: TableEdges {
+            viewport,
+            shown: (false, false),
+        },
     }
     .into()
 }
 
-/// Wraps the table's horizontal scrollable and publishes the width it is
+/// Around the table's horizontal scrollable: publishes the width it is
 /// offered, because `scrollable` hides that width from its child. It also
 /// shades each side the table overflows on, read from the scrollable's
 /// offset after every layout and event.
-struct TableViewport<'a> {
-    content: Element<'a, Message>,
+struct TableEdges {
     viewport: Rc<Cell<f32>>,
     /// Whether more of the table lies past the left and right edges.
-    edges: (bool, bool),
+    shown: (bool, bool),
 }
 
 /// Width of the shade at an edge a wide table overflows.
@@ -1462,63 +1463,39 @@ impl Operation for OverflowProbe {
     }
 }
 
-impl TableViewport<'_> {
-    fn probe_edges(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer) {
+impl TableEdges {
+    fn probe(&mut self, operate: Operate<'_>) {
         let mut probe = OverflowProbe(None);
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut probe);
-        self.edges = probe.0.unwrap_or((false, false));
+        operate(&mut probe);
+        self.shown = probe.0.unwrap_or((false, false));
     }
 }
 
-impl Widget<Message, iced::Theme, iced::Renderer> for TableViewport<'_> {
-    fn tag(&self) -> tree::Tag {
-        self.content.as_widget().tag()
-    }
-
-    fn state(&self) -> tree::State {
-        self.content.as_widget().state()
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        self.content.as_widget().children()
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        self.content.as_widget().diff(tree);
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
+impl Hooks for TableEdges {
+    fn limits(&mut self, limits: &layout::Limits) {
         self.viewport.set(limits.max().width);
-        let node = self.content.as_widget_mut().layout(tree, renderer, limits);
-        self.probe_edges(tree, Layout::new(&node), renderer);
-        node
     }
 
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
+    fn laid_out(&mut self, operate: Operate<'_>) {
+        self.probe(operate);
+    }
+
+    fn updated(
+        &mut self,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _shell: &mut Shell<'_, Message>,
+        operate: Operate<'_>,
     ) {
-        self.content
-            .as_widget()
-            .draw(tree, renderer, theme, style, layout, cursor, viewport);
-        let (left, right) = self.edges;
+        // A scroll moves the offset without a new layout.
+        if let Event::Mouse(_) | Event::Touch(_) = event {
+            self.probe(operate);
+        }
+    }
+
+    fn draw_over(&self, renderer: &mut iced::Renderer, layout: Layout<'_>, viewport: &Rectangle) {
+        let (left, right) = self.shown;
         #[cfg(test)]
         draw_log::edges(left, right);
         let bounds = layout.bounds();
@@ -1562,70 +1539,6 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TableViewport<'_> {
                 );
             }
         });
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget_mut().update(
-            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-        );
-        // A scroll moves the offset without a new layout.
-        if let Event::Mouse(_) | Event::Touch(_) = event {
-            self.probe_edges(tree, layout, renderer);
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        self.content
-            .as_widget()
-            .mouse_interaction(tree, layout, cursor, viewport, renderer)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, operation);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content
-            .as_widget_mut()
-            .overlay(tree, layout, renderer, viewport, translation)
-    }
-}
-
-impl<'a> From<TableViewport<'a>> for Element<'a, Message> {
-    fn from(w: TableViewport<'a>) -> Self {
-        Element::new(w)
     }
 }
 

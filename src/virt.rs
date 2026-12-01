@@ -388,8 +388,13 @@ mod tests {
         Block::Paragraph(vec![Inline::Text("x".repeat(chars))])
     }
 
-    fn make_paragraphs(n: u64) -> Vec<(BlockId, Block)> {
-        (0..n).map(|i| (BlockId(i), para(80))).collect()
+    /// `blocks` as a document, with ids counting up from 0.
+    fn doc(blocks: impl IntoIterator<Item = Block>) -> Vec<(BlockId, Block)> {
+        (0..).map(BlockId).zip(blocks).collect()
+    }
+
+    fn make_paragraphs(n: usize) -> Vec<(BlockId, Block)> {
+        doc(std::iter::repeat_with(|| para(80)).take(n))
     }
 
     fn heading(level: u8) -> Block {
@@ -402,16 +407,10 @@ mod tests {
 
     /// The window over `n` paragraphs, nothing folded or measured, with an
     /// 800 px viewport at `offset_y`.
-    fn window(n: u64, offset_y: f32) -> VirtWindow {
+    fn window(n: usize, offset_y: f32) -> VirtWindow {
+        let (blocks, cache) = (make_paragraphs(n), HeightCache::default());
         let mut w = VirtWindow::default();
-        let cache = HeightCache::default();
-        w.rebuild(
-            &make_paragraphs(n),
-            &HashSet::new(),
-            &cache,
-            offset_y,
-            800.0,
-        );
+        w.rebuild(&blocks, &HashSet::new(), &cache, offset_y, 800.0);
         w
     }
 
@@ -425,33 +424,23 @@ mod tests {
     #[test]
     fn display_list_hides_folded_section_but_keeps_heading() {
         // h1, p, h2, p, h1, p — folding the h2 hides only its paragraph.
-        let blocks: Vec<(BlockId, Block)> = vec![
-            (BlockId(0), heading(1)),
-            (BlockId(1), para(10)),
-            (BlockId(2), heading(2)),
-            (BlockId(3), para(10)),
-            (BlockId(4), heading(1)),
-            (BlockId(5), para(10)),
-        ];
-        let mut folded = HashSet::new();
-        folded.insert(BlockId(2));
-        let d = display_list(&blocks, &folded);
+        let blocks = doc([
+            heading(1),
+            para(10),
+            heading(2),
+            para(10),
+            heading(1),
+            para(10),
+        ]);
+        let d = display_list(&blocks, &HashSet::from([BlockId(2)]));
         assert_eq!(d, vec![0, 1, 2, 4, 5]);
     }
 
     #[test]
     fn display_list_nested_folds() {
         // Folding an h1 hides nested h2 + content until the next h1.
-        let blocks: Vec<(BlockId, Block)> = vec![
-            (BlockId(0), heading(1)),
-            (BlockId(1), para(10)),
-            (BlockId(2), heading(2)),
-            (BlockId(3), para(10)),
-            (BlockId(4), heading(1)),
-        ];
-        let mut folded = HashSet::new();
-        folded.insert(BlockId(0));
-        let d = display_list(&blocks, &folded);
+        let blocks = doc([heading(1), para(10), heading(2), para(10), heading(1)]);
+        let d = display_list(&blocks, &HashSet::from([BlockId(0)]));
         assert_eq!(d, vec![0, 4]);
     }
 
