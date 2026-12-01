@@ -2452,16 +2452,12 @@ impl App {
         let Some(rd) = self.rich.doc.as_ref() else {
             return close;
         };
-        let epoch = rd.epoch;
-        let Some(n) = rd.doc.node(node) else {
-            return close;
-        };
-        let (source, opaque) = match n.kind() {
-            Kind::Diagram { source, .. } => (source.clone(), false),
-            Kind::Opaque => (rd.doc.block_source(n.id()).unwrap_or_default(), true),
+        let (source, opaque) = match rd.doc.node(node).map(|n| n.kind()) {
+            Some(Kind::Diagram { source, .. }) => (source.clone(), false),
+            Some(Kind::Opaque) => (rd.doc.block_source(node).unwrap_or_default(), true),
             _ => return close,
         };
-        let caret = rd.view.caret();
+        let (epoch, caret) = (rd.epoch, rd.view.caret());
         self.rich_dismiss_popups();
         let good = self.rich_embed_blocks(node.get()).map(<[_]>::to_vec);
         let (field, pad) = split_pad(&source);
@@ -2834,12 +2830,7 @@ impl App {
     /// The text of the open ⌘K link field.
     #[cfg(test)]
     pub(super) fn rich_link_field(&self) -> Option<&str> {
-        self.rich
-            .doc
-            .as_ref()?
-            .link
-            .as_ref()
-            .map(|l| l.url.as_str())
+        Some(self.rich.doc.as_ref()?.link.as_ref()?.url.as_str())
     }
 
     /// Closes the link field and gives the caret back to the target.
@@ -4658,18 +4649,14 @@ impl App {
 
     /// Open `/` menu state `(filtered items, selected index)`, for tests.
     pub(super) fn rich_slash_items(&self) -> Option<(Vec<edit::BlockKind>, usize)> {
-        self.rich
-            .slash
-            .as_ref()
-            .map(|sm| (sm.filtered(), sm.selected))
+        let sm = self.rich.slash.as_ref()?;
+        Some((sm.filtered(), sm.selected))
     }
 
     /// Open floating selection toolbar `(anchor, inline_enabled, turn_into_open)`.
     pub(super) fn rich_selection_toolbar(&self) -> Option<(iced::Rectangle, bool, bool)> {
-        self.rich
-            .sel_bar
-            .as_ref()
-            .map(|sb| (sb.anchor, sb.inline_enabled, sb.turn_into_open))
+        let sb = self.rich.sel_bar.as_ref()?;
+        Some((sb.anchor, sb.inline_enabled, sb.turn_into_open))
     }
 
     pub(super) fn rich_sel_bar_gen(&self) -> u64 {
