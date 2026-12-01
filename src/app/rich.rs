@@ -38,14 +38,7 @@ const SPY_SLACK: f32 = 8.0;
 
 /// The environment flag (spec 9, D2). Tests set [`Rich::enabled`].
 fn flag_on() -> bool {
-    #[cfg(test)]
-    {
-        false
-    }
-    #[cfg(not(test))]
-    {
-        std::env::var("RMDV_WYSIWYG").as_deref() == Ok("1")
-    }
+    !cfg!(test) && std::env::var("RMDV_WYSIWYG").as_deref() == Ok("1")
 }
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -1247,11 +1240,10 @@ impl App {
         };
         let style = self.rich_style();
         let style_key = format!("{style:?}");
-        let same = self.rich.doc.as_ref().is_some_and(|rd| rd.path == path);
         let mut fresh_rows = true;
-        if same {
-            let rd = self.rich.doc.as_mut().unwrap();
-            if rd.doc.markdown() != self.source {
+        match self.rich.doc.as_mut().filter(|rd| rd.path == path) {
+            Some(rd) if rd.doc.markdown() == self.source => fresh_rows = false,
+            Some(rd) => {
                 // Watcher reload, Zen exit, "Load the version on disk":
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
@@ -1259,35 +1251,34 @@ impl App {
                 // The file changed under the editor: its draft goes.
                 self.rich.src = None;
                 self.rich_dismiss_popups();
-            } else {
-                fresh_rows = false;
             }
-        } else {
-            // Another document: an editor of the old one goes with it.
-            self.rich.src = None;
-            self.rich_dismiss_popups();
-            let doc = Document::parse(&self.source, Arc::new(Markdown));
-            let view = View::new(Vec::new(), style)
-                .with_column(self.reading_max_width(), self.rich_column());
-            self.rich.doc = Some(RichDoc {
-                path,
-                doc,
-                view,
-                epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
-                groups: Vec::new(),
-                rel: Vec::new(),
-                embeds: HashMap::new(),
-                generation: 0,
-                unsettled: false,
-                folded: HashSet::new(),
-                style_key,
-                hl_key: None,
-                disk: None,
-                lines: Default::default(),
-                lines_len: usize::MAX,
-                link: None,
-                code_hl: Default::default(),
-            });
+            None => {
+                // Another document: an editor of the old one goes with it.
+                self.rich.src = None;
+                self.rich_dismiss_popups();
+                let doc = Document::parse(&self.source, Arc::new(Markdown));
+                let view = View::new(Vec::new(), style)
+                    .with_column(self.reading_max_width(), self.rich_column());
+                self.rich.doc = Some(RichDoc {
+                    path,
+                    doc,
+                    view,
+                    epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
+                    groups: Vec::new(),
+                    rel: Vec::new(),
+                    embeds: HashMap::new(),
+                    generation: 0,
+                    unsettled: false,
+                    folded: HashSet::new(),
+                    style_key,
+                    hl_key: None,
+                    disk: None,
+                    lines: Default::default(),
+                    lines_len: usize::MAX,
+                    link: None,
+                    code_hl: Default::default(),
+                });
+            }
         }
         let rd = self.rich.doc.as_mut().unwrap();
         // A reload moves the text the link field pointed at.
@@ -1535,12 +1526,8 @@ impl App {
                 Some(Task::none())
             }
             Message::RichSettle(generation) => {
-                if self
-                    .rich
-                    .doc
-                    .as_ref()
-                    .is_some_and(|rd| rd.unsettled && rd.generation == *generation)
-                {
+                let doc = self.rich.doc.as_ref();
+                if doc.is_some_and(|rd| rd.unsettled && rd.generation == *generation) {
                     self.rich_settle();
                 }
                 Some(Task::none())
@@ -1604,8 +1591,7 @@ impl App {
             }
             Message::RichSlashHover(idx) => {
                 if let Some(sm) = self.rich.slash.as_mut() {
-                    let count = sm.filtered().len();
-                    if *idx < count {
+                    if *idx < sm.filtered().len() {
                         sm.selected = *idx;
                     }
                 }
@@ -2762,11 +2748,8 @@ impl App {
             return Task::none();
         };
         self.rich_dismiss_popups();
-        let info = self
-            .rich
-            .doc
-            .as_ref()
-            .and_then(|rd| code_info(&rd.doc, node));
+        let doc = self.rich.doc.as_ref();
+        let info = doc.and_then(|rd| code_info(&rd.doc, node));
         self.rich.lang = Some(LangMenu {
             node,
             query: String::new(),
@@ -4177,38 +4160,32 @@ pub(super) fn save_new_asset(
         };
         let folder = cur.0.parent().map(Path::to_path_buf);
         let mut tmp = TempAsset::create(&cur.0)?;
-        if let Err(e) = fill(&mut tmp.file) {
-            tmp.remove();
-            return Err(e);
-        }
-        for _ in 0..100 {
-            let name = match cur.0.file_name() {
-                Some(n) if cur.0.parent().map(Path::to_path_buf) == folder => n.to_owned(),
-                _ => {
-                    tmp.remove();
-                    return Err(std::io::ErrorKind::InvalidInput.into());
-                }
-            };
-            match tmp.publish(&name) {
-                Ok(()) => return Ok(Some(cur)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    taken.push(cur.0.clone());
-                    match pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p)) {
-                        Some(next) => cur = next,
-                        None => {
-                            tmp.remove();
-                            return Ok(None);
+        // Every way out but a publish removes the temporary file.
+        let unpublished = 'publish: {
+            if let Err(e) = fill(&mut tmp.file) {
+                break 'publish Err(e);
+            }
+            for _ in 0..100 {
+                let name = match cur.0.file_name() {
+                    Some(n) if cur.0.parent().map(Path::to_path_buf) == folder => n.to_owned(),
+                    _ => break 'publish Err(std::io::ErrorKind::InvalidInput.into()),
+                };
+                match tmp.publish(&name) {
+                    Ok(()) => return Ok(Some(cur)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        taken.push(cur.0.clone());
+                        match pick(&mut |p: &Path| exists(p) || taken.iter().any(|t| t == p)) {
+                            Some(next) => cur = next,
+                            None => break 'publish Ok(None),
                         }
                     }
-                }
-                Err(e) => {
-                    tmp.remove();
-                    return Err(e);
+                    Err(e) => break 'publish Err(e),
                 }
             }
-        }
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        };
         tmp.remove();
-        Err(std::io::ErrorKind::AlreadyExists.into())
+        unpublished
     }
     #[cfg(not(unix))]
     {
