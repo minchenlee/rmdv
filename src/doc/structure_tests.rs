@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use super::tests::{
-    applied, assert_caret, assert_model_matches_file, at, caret, caret_end, doc, doc_at, doc_first,
-    doc_typed, escape_shapes, item_shape, select, stays_in_node, text_node, text_of, type_str, Rng,
+    applied, assert_caret, assert_model_matches_file, at, caret, caret_end, doc, doc_at, doc_end,
+    doc_first, doc_typed, escape_shapes, item_shape, select, stays_in_node, text_node, text_of,
+    type_str, Rng,
 };
 use super::*;
 
@@ -310,8 +311,7 @@ fn rich_text_structure_doc_task_boxes_kept() {
 #[test]
 fn rich_text_structure_doc_hard_breaks_written_as_read() {
     let src = "two  \nspaces\\\nslash\n";
-    let mut d = doc(src);
-    caret_end(&mut d, 0);
+    let mut d = doc_end(src, 0);
     d.insert_text("!");
     assert_eq!(d.markdown(), "two  \nspaces\\\nslash!\n");
     // In a quote the next line keeps the prefix.

@@ -93,6 +93,13 @@ pub(super) fn doc_at(src: &str, i: usize, byte: usize) -> (Document, NodeId) {
     (d, id)
 }
 
+/// A document with the caret at the end of node `i`.
+pub(super) fn doc_end(src: &str, i: usize) -> Document {
+    let mut d = doc(src);
+    caret_end(&mut d, i);
+    d
+}
+
 pub(super) fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
     let pos = |(node, byte)| Pos { node, byte };
     d.set_selection(Some(Selection {
@@ -474,14 +481,12 @@ fn rich_doc_original_markers_kept() {
         ("last line no eol", 0, "last line no eol!"),
     ];
     for (src, i, want) in cases {
-        let mut d = doc(src);
-        caret_end(&mut d, i);
+        let mut d = doc_end(src, i);
         d.insert_text("!");
         assert_eq!(d.markdown(), want, "{src:?}");
     }
     // A new item copies its sibling's bullet.
-    let mut d = doc("* a\n* b\n");
-    caret_end(&mut d, 1);
+    let mut d = doc_end("* a\n* b\n", 1);
     d.split();
     d.insert_text("c");
     assert_eq!(d.markdown(), "* a\n* b\n* c\n");
@@ -550,7 +555,7 @@ pub(super) fn text_node(rich: Rich, (role, path, syntax): LeafShape) -> Node {
 
 /// A new dirty top-level paragraph.
 fn paragraph(rich: &Rich) -> Node {
-    text_node(rich.clone(), escape_shapes().swap_remove(0))
+    text_node(rich.clone(), (Role::Paragraph, vec![], Syntax::default()))
 }
 
 fn reparse(node: &Node) -> (Rich, usize, String) {
@@ -913,8 +918,7 @@ fn rich_doc_input_rules_inline() {
 #[test]
 fn rich_doc_enter_and_backspace() {
     // Enter in an empty item leaves the list.
-    let mut d = doc("- a\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n", 0);
     d.split();
     assert!(d.nodes()[1].is_item());
     d.split();
@@ -931,8 +935,7 @@ fn rich_doc_enter_and_backspace() {
     d.join_backward();
     assert_eq!(d.markdown(), "Hp\n");
     // Enter at the end of a heading gives a paragraph.
-    let mut d = doc("# H\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("# H\n", 0);
     d.split();
     type_str(&mut d, "body");
     assert_eq!(d.markdown(), "# H\n\nbody\n");
@@ -949,8 +952,7 @@ fn rich_doc_enter_and_backspace() {
     d.split();
     assert_eq!(d.markdown(), "one\n\n&#32;two");
     // Delete at the end joins the next node; an opaque node is not merged.
-    let mut d = doc("a\n\nb\n\n```\nc\n```\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("a\n\nb\n\n```\nc\n```\n", 0);
     d.join_forward();
     assert_eq!(d.markdown(), "ab\n\n```\nc\n```\n");
     caret_end(&mut d, 0);
@@ -1072,8 +1074,7 @@ fn rich_doc_review_1_underscore_span_keeps_one_delimiter() {
         "_see [docs](u)_ end\n",
         "__bold `c` here__ end\n",
     ] {
-        let mut d = doc(src);
-        caret_end(&mut d, 0);
+        let mut d = doc_end(src, 0);
         d.insert_text("!");
         assert_eq!(d.markdown(), src.replace(" end\n", " end!\n"), "{src:?}");
     }
@@ -1128,8 +1129,7 @@ const ADJACENT: &str =
 
 #[test]
 fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
-    let mut d = doc("# Title\nText\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("# Title\nText\n", 0);
     d.insert_text("X");
     assert_eq!(d.markdown(), "# TitleX\nText\n");
     // Every text edit in a document of blocks without blank lines stays
@@ -1140,8 +1140,7 @@ fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
         if !base.nodes()[i].is_text() {
             continue;
         }
-        let mut d = doc(src);
-        caret_end(&mut d, i);
+        let mut d = doc_end(src, i);
         d.insert_text("!");
         let out = d.markdown();
         if let Err(e) = stays_in_node(&base, src, i, &out) {
@@ -1153,8 +1152,7 @@ fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
 
 #[test]
 fn rich_doc_review_5_leaving_a_tight_list_in_the_middle() {
-    let mut d = doc("- a\n- b\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n- b\n", 0);
     d.split();
     d.split();
     assert_model_matches_file(&d);
@@ -1179,8 +1177,7 @@ fn rich_doc_review_7_gap_content_survives_edits() {
     let def = "[r]: http://x";
     // Merge across a gap that holds a definition.
     let src = "para one\n\n[r]: http://x\n\npara two\n";
-    let mut d = doc(src);
-    caret_end(&mut d, 0);
+    let mut d = doc_end(src, 0);
     d.join_forward();
     assert!(d.markdown().contains(def), "{}", d.markdown());
     assert_model_matches_file(&d);
@@ -1233,8 +1230,7 @@ fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
 #[test]
 fn rich_doc_recheck_f1_gap_skips_empty_paragraph() {
     // Leave the list after `a`, then Backspace at the start of `b`.
-    let mut d = doc("- a\n- b\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n- b\n", 0);
     d.split();
     d.split();
     assert_model_matches_file(&d);
@@ -1243,8 +1239,7 @@ fn rich_doc_recheck_f1_gap_skips_empty_paragraph() {
     d.join_backward();
     assert_model_matches_file(&d);
     // Enter after a paragraph, then Backspace at the start of the item.
-    let mut d = doc("para\n- item\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("para\n- item\n", 0);
     d.split();
     let item = *text_ids(&d).last().unwrap();
     caret(&mut d, item, 0);
@@ -1527,8 +1522,7 @@ fn rich_doc_random_found_longer_span_opens_outside() {
 
 #[test]
 fn rich_doc_random_found_lists_meeting_after_a_merge_stay_apart() {
-    let mut d = doc("* a\n* a2\n\n- b\n\n* c\n");
-    caret_end(&mut d, 1);
+    let mut d = doc_end("* a\n* a2\n\n- b\n\n* c\n", 1);
     d.join_forward();
     assert_model_matches_file(&d);
 }
@@ -1582,8 +1576,7 @@ fn rich_doc_recheck2_2_relabel_keeps_untouched_source() {
 
 #[test]
 fn rich_doc_recheck2_3_definition_in_an_empty_paragraph_gap_splits_lists() {
-    let mut d = doc("- a\n\n[r]: x\n\np\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n\n[r]: x\n\np\n", 0);
     d.split();
     d.split();
     let id = *text_ids(&d).last().unwrap();
