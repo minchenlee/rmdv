@@ -3,11 +3,6 @@
 use super::*;
 use iced::widget::scrollable::AbsoluteOffset;
 
-/// Scroll the scrollable `id` to the absolute vertical offset `y`.
-fn scroll_to_y(id: iced::widget::Id, y: f32) -> Task<Message> {
-    iced::widget::operation::scroll_to(id, AbsoluteOffset { x: 0.0, y })
-}
-
 /// Scroll the scrollable `id` by `dy` pixels.
 fn scroll_by_y(id: iced::widget::Id, dy: f32) -> Task<Message> {
     iced::widget::operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: dy })
