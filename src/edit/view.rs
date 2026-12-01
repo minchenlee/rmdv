@@ -2096,12 +2096,11 @@ impl View {
     pub fn grapheme_step(&self, pos: TextPos, forward: bool) -> Option<TextPos> {
         let mut inner = self.0.borrow_mut();
         let row = inner.find(pos.key)?;
-        if !inner.rows[row].spec.is_text() {
+        if !inner.is_text(row) {
             return None;
         }
         let byte = inner.clamp_byte(row, pos.byte);
-        let len = inner.rows[row].spec.text_str().len();
-        if (forward && byte >= len) || (!forward && byte == 0) {
+        if (forward && byte >= inner.len(row)) || (!forward && byte == 0) {
             return None;
         }
         let motion = if forward {
@@ -2255,28 +2254,19 @@ impl View {
 /// `Before` the trailing edge of the glyph ending there. Returns (x, line
 /// top, line height).
 fn glyph_edge(shaped: &Shaped, byte: usize, aff: ct::Affinity) -> Option<(f32, f32, f32)> {
+    let after = aff == ct::Affinity::After;
     for run in shaped.buffer.layout_runs() {
         let at = |i: usize| shaped.byte(run.line_i, i);
         for g in run.glyphs {
-            let rtl = g.level.is_rtl();
-            let x = match aff {
-                ct::Affinity::After if at(g.start) == byte => {
-                    if rtl {
-                        g.x + g.w
-                    } else {
-                        g.x
-                    }
-                }
-                ct::Affinity::Before if at(g.end) == byte => {
-                    if rtl {
-                        g.x
-                    } else {
-                        g.x + g.w
-                    }
-                }
-                _ => continue,
-            };
-            return Some((x, run.line_top, run.line_height));
+            if at(if after { g.start } else { g.end }) == byte {
+                // A glyph's leading edge is its right one in right-to-left text.
+                let x = if g.level.is_rtl() == after {
+                    g.x + g.w
+                } else {
+                    g.x
+                };
+                return Some((x, run.line_top, run.line_height));
+            }
         }
     }
     None

@@ -639,17 +639,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         let origin = Vector::new(bounds.x, bounds.y - inner.scroll);
         let quad = |renderer: &mut iced::Renderer, r: Rectangle, radius: f32, color: Color| {
             if r.intersection(&clip).is_some() {
-                renderer.fill_quad(
-                    renderer::Quad {
-                        bounds: r,
-                        border: iced::Border {
-                            radius: radius.into(),
-                            ..iced::Border::default()
-                        },
-                        ..renderer::Quad::default()
-                    },
-                    color,
-                );
+                let quad = renderer::Quad {
+                    bounds: r,
+                    border: iced::border::rounded(radius),
+                    ..renderer::Quad::default()
+                };
+                renderer.fill_quad(quad, color);
             }
         };
         let view = inner.scroll..inner.scroll + bounds.height;
@@ -718,7 +713,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 if let Some(b) = inner.code_box(i) {
                     renderer.fill_quad(
                         renderer::Quad {
-                            bounds: b + Vector::new(origin.x, origin.y),
+                            bounds: b + origin,
                             border: iced::Border {
                                 color: st.code_border,
                                 width: 1.0,
