@@ -8,15 +8,84 @@ pub(in crate::app) fn primary_button<'a>(
 ) -> button::Button<'a, Message> {
     button(text(label).size(13))
         .padding(Padding::from([8, 14]))
-        .style(move |_, status| button::Style {
-            background: Some(Background::Color(accent_fill(status, pal))),
-            text_color: pal.accent_fg,
-            border: Border {
-                radius: theme::radius::PILL.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        .style(move |_, status| toast_action_style(status, pal))
+}
+
+/// The theme's hairline border, rounded by `radius`.
+pub(super) fn hairline(radius: f32, pal: Palette) -> Border {
+    iced::border::rounded(radius).color(pal.border()).width(1.0)
+}
+
+/// A box filled with `fill` inside the [`hairline`] border: the panels,
+/// cards, pills, and key caps.
+pub(super) fn framed(fill: Color, radius: f32, pal: Palette) -> container::Style {
+    container::background(fill).border(hairline(radius, pal))
+}
+
+/// A 1 px horizontal line of `color` across its parent.
+pub(super) fn rule<'a>(color: Color) -> container::Container<'a, Message> {
+    container(Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(move |_| container::background(color))
+}
+
+/// A flat button's fill: none until hovered, darker while pressed.
+pub(super) fn hover_fill(status: button::Status, pal: Palette) -> Option<Background> {
+    match status {
+        button::Status::Hovered => Some(Background::Color(pal.hover())),
+        button::Status::Pressed => Some(Background::Color(pal.active())),
+        _ => None,
+    }
+}
+
+/// A flat button with the [`hover_fill`] and corners rounded by `radius`.
+pub(super) fn flat_style(
+    status: button::Status,
+    text_color: Color,
+    radius: f32,
+    pal: Palette,
+) -> button::Style {
+    button::Style {
+        background: hover_fill(status, pal),
+        text_color,
+        border: iced::border::rounded(radius),
+        ..Default::default()
+    }
+}
+
+/// A flat row button that fills only while hovered, not while pressed.
+pub(super) fn hover_style(
+    status: button::Status,
+    text_color: Color,
+    pal: Palette,
+) -> button::Style {
+    button::Style {
+        background: matches!(status, button::Status::Hovered)
+            .then(|| Background::Color(pal.hover())),
+        text_color,
+        border: iced::border::rounded(theme::radius::SM),
+        ..Default::default()
+    }
+}
+
+/// A text field's colors on `background` inside `border`.
+pub(super) fn field_style(background: Color, border: Border, pal: Palette) -> text_input::Style {
+    text_input::Style {
+        background: background.into(),
+        border,
+        icon: pal.muted,
+        placeholder: pal.subtle,
+        value: pal.fg,
+        selection: pal.selection,
+    }
+}
+
+/// `Inter` at `weight`.
+pub(super) fn inter(weight: iced::font::Weight) -> iced::Font {
+    iced::Font {
+        weight,
+        ..iced::Font::with_name("Inter")
+    }
 }
 
 /// An accent button's fill: lighter on hover, lighter again while pressed.
@@ -40,20 +109,21 @@ pub(in crate::app) fn secondary_button<'a>(
     label: &'a str,
     pal: Palette,
 ) -> button::Button<'a, Message> {
-    button(text(label).size(13).color(pal.muted))
+    outlined_pill(label, pal.muted, pal)
+}
+
+/// An outlined pill button with its label in `color`.
+pub(super) fn outlined_pill<'a>(
+    label: &'a str,
+    color: Color,
+    pal: Palette,
+) -> button::Button<'a, Message> {
+    button(text(label).size(13).color(color))
         .padding(Padding::from([8, 14]))
         .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                button::Status::Pressed => Some(Background::Color(pal.active())),
-                _ => None,
-            },
-            text_color: pal.muted,
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::PILL.into(),
-            },
+            background: hover_fill(status, pal),
+            text_color: color,
+            border: hairline(theme::radius::PILL, pal),
             ..Default::default()
         })
 }
@@ -68,26 +138,15 @@ pub(in crate::app) fn ghost_lu<'a>(code: char, pal: Palette) -> button::Button<'
 /// A ghost icon button's colors: no fill until hovered, darker while
 /// pressed.
 pub(in crate::app) fn ghost_style(status: button::Status, pal: Palette) -> button::Style {
-    button::Style {
-        background: match status {
-            button::Status::Hovered => Some(Background::Color(pal.hover())),
-            button::Status::Pressed => Some(Background::Color(pal.active())),
-            _ => None,
-        },
-        text_color: pal.muted,
-        border: Border {
-            radius: theme::radius::PILL.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+    flat_style(status, pal.muted, theme::radius::PILL, pal)
 }
 
 /// Tooltip for an icon button: the action's name, then its shortcut when it
-/// has one ("Command Palette  ⌘⇧P").
+/// has one ("Command Palette  ⌘⇧P"). The name may be built at view time (a
+/// Quick Slot from another workspace: "b.md — notes").
 pub(crate) fn action_tip<'a>(
     content: impl Into<Element<'a, Message>>,
-    action: &'a str,
+    action: impl Into<std::borrow::Cow<'a, str>>,
     shortcut: Option<&'a str>,
     position: iced::widget::tooltip::Position,
     pal: Palette,
@@ -96,24 +155,6 @@ pub(crate) fn action_tip<'a>(
         content,
         action.into(),
         shortcut,
-        position,
-        std::time::Duration::ZERO,
-        pal,
-    )
-}
-
-/// [`action_tip`] whose text is built at view time and has no shortcut
-/// (a Quick Slot from another workspace: "b.md — notes").
-pub(crate) fn label_tip<'a>(
-    content: impl Into<Element<'a, Message>>,
-    label: String,
-    position: iced::widget::tooltip::Position,
-    pal: Palette,
-) -> Element<'a, Message> {
-    tip(
-        content,
-        label.into(),
-        None,
         position,
         std::time::Duration::ZERO,
         pal,
@@ -161,20 +202,12 @@ fn tip<'a>(
             text(shortcut)
                 .size(11)
                 .color(pal.muted)
-                .shaping(iced::widget::text::Shaping::Advanced),
+                .shaping(text::Shaping::Advanced),
         );
     }
     let pill = container(label)
         .padding(Padding::from([4, 8]))
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::SM.into(),
-            },
-            ..Default::default()
-        });
+        .style(move |_| framed(pal.chip(), theme::radius::SM, pal));
     iced::widget::tooltip(content, pill, position)
         .delay(delay)
         .into()
@@ -187,8 +220,7 @@ pub(crate) mod tip_log {
     use std::cell::RefCell;
 
     thread_local! {
-        static LABELS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-        static DELAYS: RefCell<Vec<(String, std::time::Duration)>> =
+        static TIPS: RefCell<Vec<(String, std::time::Duration)>> =
             const { RefCell::new(Vec::new()) };
     }
 
@@ -201,20 +233,17 @@ pub(crate) mod tip_log {
     }
 
     pub(crate) fn record(action: &str, shortcut: Option<&str>, delay: std::time::Duration) {
-        LABELS.with(|labels| labels.borrow_mut().push(label(action, shortcut)));
-        DELAYS.with(|delays| delays.borrow_mut().push((label(action, shortcut), delay)));
+        TIPS.with(|tips| tips.borrow_mut().push((label(action, shortcut), delay)));
     }
 
     /// Labels recorded since the last call.
     pub(crate) fn take() -> Vec<String> {
-        DELAYS.with(|delays| delays.borrow_mut().clear());
-        LABELS.with(|labels| std::mem::take(&mut *labels.borrow_mut()))
+        take_delays().into_iter().map(|(label, _)| label).collect()
     }
 
     /// Labels with their open delays, recorded since the last call.
     pub(crate) fn take_delays() -> Vec<(String, std::time::Duration)> {
-        LABELS.with(|labels| labels.borrow_mut().clear());
-        DELAYS.with(|delays| std::mem::take(&mut *delays.borrow_mut()))
+        TIPS.with(|tips| std::mem::take(&mut *tips.borrow_mut()))
     }
 }
 
@@ -225,15 +254,8 @@ pub(in crate::app) fn centered_card<'a>(
     container(
         container(content)
             .padding(Padding::from([40, 56]))
-            .style(move |_| container::Style {
-                background: Some(pal.popover().into()),
-                border: Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::LG.into(),
-                },
-                shadow: theme::shadow::CARD,
-                ..Default::default()
+            .style(move |_| {
+                framed(pal.popover(), theme::radius::LG, pal).shadow(theme::shadow::CARD)
             }),
     )
     .center_x(Length::Fill)
@@ -241,22 +263,19 @@ pub(in crate::app) fn centered_card<'a>(
     .into()
 }
 
+fn slim_scrollbar() -> scrollable::Scrollbar {
+    scrollable::Scrollbar::new()
+        .width(6.0)
+        .scroller_width(6.0)
+        .margin(2.0)
+}
+
 pub(in crate::app) fn slim_scroll_direction() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .scroller_width(6.0)
-            .margin(2.0),
-    )
+    scrollable::Direction::Vertical(slim_scrollbar())
 }
 
 pub(in crate::app) fn slim_scroll_direction_horizontal() -> scrollable::Direction {
-    scrollable::Direction::Horizontal(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .scroller_width(6.0)
-            .margin(2.0),
-    )
+    scrollable::Direction::Horizontal(slim_scrollbar())
 }
 
 /// Width of the reader scrollbar's hit area at the window's right edge:
@@ -327,8 +346,8 @@ pub(crate) fn sleek_scrollable_style(
     recently_scrolled: bool,
 ) -> scrollable::Style {
     let scroller_color = match status {
-        scrollable::Status::Dragged { .. } => pal.scroller_hover,
-        scrollable::Status::Hovered {
+        scrollable::Status::Dragged { .. }
+        | scrollable::Status::Hovered {
             is_vertical_scrollbar_hovered: true,
             ..
         }
@@ -339,18 +358,13 @@ pub(crate) fn sleek_scrollable_style(
         _ if recently_scrolled => pal.scroller_hover,
         _ => Color::TRANSPARENT,
     };
+    let pill = iced::border::rounded(theme::radius::PILL);
     let rail = scrollable::Rail {
         background: None,
-        border: Border {
-            radius: theme::radius::PILL.into(),
-            ..Default::default()
-        },
+        border: pill,
         scroller: scrollable::Scroller {
             background: Background::Color(scroller_color),
-            border: Border {
-                radius: theme::radius::PILL.into(),
-                ..Default::default()
-            },
+            border: pill,
         },
     };
     scrollable::Style {
@@ -429,10 +443,7 @@ impl<Message> iced::widget::canvas::Program<Message> for CornerFill {
 pub(in crate::app) fn modal_scrim<'a>(on_press: Message) -> Element<'a, Message> {
     mouse_area(
         container(Space::new().width(Length::Fill).height(Length::Fill))
-            .style(|_| container::Style {
-                background: Some(Background::Color(theme::shadow::SCRIM)),
-                ..Default::default()
-            })
+            .style(|_| container::background(theme::shadow::SCRIM))
             .width(Length::Fill)
             .height(Length::Fill),
     )
@@ -504,10 +515,45 @@ pub(in crate::app) fn list_row_style(
     move |_, _| button::Style {
         background: selected.then(|| Background::Color(pal.hover())),
         text_color: pal.fg,
-        border: Border {
-            radius: theme::radius::SM.into(),
-            ..Default::default()
-        },
+        border: iced::border::rounded(theme::radius::SM),
         ..Default::default()
     }
+}
+
+/// One segment of a segmented control: filled while `selected`, lit on
+/// hover while `enabled`.
+pub(super) fn segment_style(
+    selected: bool,
+    enabled: bool,
+    status: button::Status,
+    pal: Palette,
+) -> button::Style {
+    button::Style {
+        background: if selected {
+            Some(pal.surface_alt.into())
+        } else if enabled && matches!(status, button::Status::Hovered) {
+            Some(pal.hover().into())
+        } else {
+            None
+        },
+        text_color: if selected {
+            pal.fg
+        } else if enabled {
+            pal.muted
+        } else {
+            pal.subtle
+        },
+        border: iced::border::rounded(theme::radius::SM),
+        ..Default::default()
+    }
+}
+
+/// The track around a segmented control's segments.
+pub(super) fn segment_track(pal: Palette) -> container::Style {
+    framed(pal.chip(), theme::radius::SM + 2.0, pal)
+}
+
+/// The line a list shows in place of its rows ("No matches").
+pub(super) fn empty_note<'a>(label: &'a str, pal: Palette) -> container::Container<'a, Message> {
+    container(text(label).color(pal.subtle).size(13)).padding(14)
 }

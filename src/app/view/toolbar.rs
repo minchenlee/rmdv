@@ -51,41 +51,42 @@ pub(in crate::app) fn toolbar<'a>(
     let full_mindmap = app.full_mindmap.is_some();
     let has_file = app.file.is_some();
     let sidebar_visible = !full_mindmap && app.sidebar_open && app.workspace.is_some();
+    // Every control's tooltip opens below the toolbar.
+    let tip = |content: Element<'a, Message>, action: &'a str, key: Option<&'a str>| {
+        action_tip(content, action, key, Position::Bottom, pal)
+    };
+    // An icon button that is never drawn active, with its tooltip.
+    let tool = |glyph: char, on_press: Option<Message>, action: &'a str, key: Option<&'a str>| {
+        tip(tool_button(glyph, on_press, false, pal), action, key)
+    };
+    // The preview panel's toggle, in Full Mindmap and in the mind map.
+    let panel_toggle = |open: bool, toggle: Message| {
+        let (glyph, action) = if open {
+            (ic::PANEL_RIGHT_CLOSE, "Hide Panel")
+        } else {
+            (ic::PANEL_RIGHT_OPEN, "Show Panel")
+        };
+        tool(glyph, Some(toggle), action, Some("⌘⌥B"))
+    };
 
     // Left: the sidebar toggle while the sidebar is hidden (its header has
     // its own Hide button), then Back and Forward through navigation
     // history, each disabled while it has nowhere to go.
     let mut left = irow![].spacing(2).align_y(iced::Alignment::Center);
     if app.workspace.is_some() && !full_mindmap && !sidebar_visible {
-        left = left.push(action_tip(
-            tool_button(
-                ic::PANEL_LEFT_OPEN,
-                Some(Message::ToggleSidebar),
-                false,
-                pal,
-            ),
+        left = left.push(tool(
+            ic::PANEL_LEFT_OPEN,
+            Some(Message::ToggleSidebar),
             "Show Sidebar",
             Some("⌘B"),
-            Position::Bottom,
-            pal,
         ));
     }
     for (dir, glyph, action, key) in [
         (HistoryDir::Back, ic::CHEVRON_LEFT, "Go Back", "⌘["),
         (HistoryDir::Forward, ic::CHEVRON_RIGHT, "Go Forward", "⌘]"),
     ] {
-        left = left.push(action_tip(
-            tool_button(
-                glyph,
-                app.can_go(dir).then_some(Message::HistoryGo(dir)),
-                false,
-                pal,
-            ),
-            action,
-            Some(key),
-            Position::Bottom,
-            pal,
-        ));
+        let go = app.can_go(dir).then_some(Message::HistoryGo(dir));
+        left = left.push(tool(glyph, go, action, Some(key)));
     }
 
     // Middle: the file name, centered on the window, and while it has
@@ -102,7 +103,7 @@ pub(in crate::app) fn toolbar<'a>(
                 text(label)
                     .size(12.5)
                     .color(pal.muted)
-                    .wrapping(iced::widget::text::Wrapping::None),
+                    .wrapping(text::Wrapping::None),
             )
             .clip(true)
             .into()
@@ -112,13 +113,8 @@ pub(in crate::app) fn toolbar<'a>(
     let dot: Element<'a, Message> = if app.file.is_some() && app.dirty {
         container(Space::new().width(6.0).height(6.0))
             .id(iced::widget::Id::new("toolbar-dirty-dot"))
-            .style(move |_| container::Style {
-                background: Some(pal.accent.into()),
-                border: Border {
-                    radius: theme::radius::PILL.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
+            .style(move |_| {
+                container::background(pal.accent).border(iced::border::rounded(theme::radius::PILL))
             })
             .into()
     } else {
@@ -172,52 +168,32 @@ pub(in crate::app) fn toolbar<'a>(
         .into()
     };
     let segments = irow![
-        action_tip(
-            // In Full Mindmap, Read leaves it even with no file open, as Back.
+        // In Full Mindmap, Read leaves it even with no file open, as Back.
+        tip(
             segment(ToolbarView::Read, has_file || full_mindmap),
             "Read",
             read_key,
-            Position::Bottom,
-            pal,
         ),
-        action_tip(
-            segment(ToolbarView::Edit, has_file),
-            "Edit",
-            Some("⌘E"),
-            Position::Bottom,
-            pal,
-        ),
-        action_tip(
+        tip(segment(ToolbarView::Edit, has_file), "Edit", Some("⌘E")),
+        tip(
             segment(ToolbarView::Mindmap, has_file),
             "Mind Map",
             Some("⌘M"),
-            Position::Bottom,
-            pal,
         ),
-        action_tip(
+        tip(
             segment(
                 ToolbarView::FullMindmap,
                 has_file || app.workspace.is_some(),
             ),
             "Full Mindmap",
             Some("⌘⇧M"),
-            Position::Bottom,
-            pal,
         ),
     ]
     .spacing(2)
     .align_y(iced::Alignment::Center);
     let segments = container(segments)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        });
+        .style(move |_| segment_track(pal));
 
     let mut right = irow![segments].spacing(2).align_y(iced::Alignment::Center);
     // Settings covers Full Mindmap: its actions hide, as the island did.
@@ -225,61 +201,33 @@ pub(in crate::app) fn toolbar<'a>(
         // Full Mindmap's own actions: the workspace's parent folder
         // (disabled at the filesystem root) and the preview panel.
         let has_parent = app.workspace.as_deref().and_then(Path::parent).is_some();
-        right = right.push(action_tip(
-            tool_button(
-                ic::FOLDER_UP,
-                has_parent.then_some(Message::FullMindmapWorkspaceParent),
-                false,
-                pal,
-            ),
+        right = right.push(tool(
+            ic::FOLDER_UP,
+            has_parent.then_some(Message::FullMindmapWorkspaceParent),
             "Open Parent Folder",
             None,
-            Position::Bottom,
-            pal,
         ));
-        let (glyph, action) = if full.panel_open {
-            (ic::PANEL_RIGHT_CLOSE, "Hide Panel")
-        } else {
-            (ic::PANEL_RIGHT_OPEN, "Show Panel")
-        };
-        right = right.push(action_tip(
-            tool_button(glyph, Some(Message::FullMindmapTogglePanel), false, pal),
-            action,
-            Some("⌘⌥B"),
-            Position::Bottom,
-            pal,
+        right = right.push(panel_toggle(
+            full.panel_open,
+            Message::FullMindmapTogglePanel,
         ));
     }
     if !full_mindmap && has_file && app.view_mode == ViewMode::Mindmap {
-        let (glyph, action) = if app.mindmap_panel_open {
-            (ic::PANEL_RIGHT_CLOSE, "Hide Panel")
-        } else {
-            (ic::PANEL_RIGHT_OPEN, "Show Panel")
-        };
-        right = right.push(action_tip(
-            tool_button(glyph, Some(Message::ToggleMindmapPanel), false, pal),
-            action,
-            Some("⌘⌥B"),
-            Position::Bottom,
-            pal,
+        right = right.push(panel_toggle(
+            app.mindmap_panel_open,
+            Message::ToggleMindmapPanel,
         ));
     }
     let can_find = has_file && !full_mindmap && !app.vault_open;
     right = right
         .push(Space::new().width(6.0))
-        .push(action_tip(
-            tool_button(
-                ic::SAVE,
-                (has_file && app.dirty).then_some(Message::SaveFile),
-                false,
-                pal,
-            ),
+        .push(tool(
+            ic::SAVE,
+            (has_file && app.dirty).then_some(Message::SaveFile),
             "Save",
             Some("⌘S"),
-            Position::Bottom,
-            pal,
         ))
-        .push(action_tip(
+        .push(tip(
             tool_button(
                 ic::SEARCH,
                 can_find.then_some(Message::ToggleSearch),
@@ -288,10 +236,8 @@ pub(in crate::app) fn toolbar<'a>(
             ),
             "Find",
             Some("⌘F"),
-            Position::Bottom,
-            pal,
         ))
-        .push(action_tip(
+        .push(tip(
             // The pointer entry to the Quick Slots rail that ⌘ shows.
             container(tool_button(
                 ic::LIST_ORDERED,
@@ -301,20 +247,18 @@ pub(in crate::app) fn toolbar<'a>(
                 app.quick_slots_pinned,
                 pal,
             ))
-            .id(iced::widget::Id::new("toolbar-quick-slots")),
+            .id(iced::widget::Id::new("toolbar-quick-slots"))
+            .into(),
             "Quick Slots",
             Some("⌘1–9"),
-            Position::Bottom,
-            pal,
         ))
-        .push(action_tip(
-            tool_button(ic::COMMAND, Some(Message::OpenCommandPalette), false, pal),
+        .push(tool(
+            ic::COMMAND,
+            Some(Message::OpenCommandPalette),
             "Command Palette",
             Some("⌘⇧P"),
-            Position::Bottom,
-            pal,
         ))
-        .push(action_tip(
+        .push(tip(
             tool_button(
                 ic::SETTINGS,
                 Some(Message::ToggleSettings),
@@ -323,8 +267,6 @@ pub(in crate::app) fn toolbar<'a>(
             ),
             "Settings",
             Some("⌘,"),
-            Position::Bottom,
-            pal,
         ));
 
     let fill = look.fill;
@@ -332,7 +274,6 @@ pub(in crate::app) fn toolbar<'a>(
     const RIGHT_PAD: f32 = 10.0;
     let bar = container(
         TitleRow::new(left, name, dot, right)
-            .gap(8.0)
             .padding(look.left_inset, RIGHT_PAD)
             .window_width(app.window_size.map(|size| size.width)),
     )
@@ -347,29 +288,15 @@ pub(in crate::app) fn toolbar<'a>(
     })
     .align_y(iced::alignment::Vertical::Center)
     .clip(true)
-    .style(move |_| container::Style {
-        background: Some(fill.into()),
-        border: Border {
-            radius: iced::border::top_left(radius),
-            ..Default::default()
-        },
-        ..Default::default()
+    .style(move |_| {
+        container::background(fill).border(iced::border::rounded(iced::border::top_left(radius)))
     });
     // Its blank space moves the window, as the titlebar it replaces does.
     // Opaque: where no drag area takes the press (a native title bar), a
     // press on blank space still must not reach the editor under it.
     let bar = iced::widget::opaque(window_drag_area(bar));
     if look.hairline {
-        column![
-            bar,
-            container(Space::new().height(1.0))
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(pal.border().into()),
-                    ..Default::default()
-                }),
-        ]
-        .into()
+        column![bar, rule(pal.border())].into()
     } else {
         bar.into()
     }
@@ -421,17 +348,13 @@ fn tool_button<'a>(
             .padding(Padding::from([4, 8]))
             .on_press_maybe(on_press)
             .style(move |_, status| button::Style {
-                background: match status {
-                    _ if active => Some(Background::Color(pal.active())),
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
+                background: if active {
+                    Some(Background::Color(pal.active()))
+                } else {
+                    hover_fill(status, pal)
                 },
                 text_color: color,
-                border: Border {
-                    radius: theme::radius::PILL.into(),
-                    ..Default::default()
-                },
+                border: iced::border::rounded(theme::radius::PILL),
                 ..Default::default()
             }),
     )
@@ -449,26 +372,6 @@ fn view_segment<'a>(
         button(content)
             .padding(Padding::from([3, 10]))
             .on_press_maybe(on_press)
-            .style(move |_, status| button::Style {
-                background: if selected {
-                    Some(pal.surface_alt.into())
-                } else if enabled && matches!(status, button::Status::Hovered) {
-                    Some(pal.hover().into())
-                } else {
-                    None
-                },
-                text_color: if selected {
-                    pal.fg
-                } else if enabled {
-                    pal.muted
-                } else {
-                    pal.subtle
-                },
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            .style(move |_, status| segment_style(selected, enabled, status, pal)),
     )
 }

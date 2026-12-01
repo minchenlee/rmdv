@@ -17,6 +17,7 @@ mod toolbar;
 mod vault_search;
 mod wheel_gate;
 mod widgets;
+mod wrap;
 
 pub(super) use chrome::*;
 pub(super) use context_menu::*;

@@ -45,14 +45,7 @@ pub(in crate::app) fn vault_search_page<'a>(
             .on_submit(Message::VaultEnter)
             .padding(Padding::from([8, 12]))
             .size(14)
-            .style(move |_, _| iced::widget::text_input::Style {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                icon: pal.muted,
-                placeholder: pal.subtle,
-                value: pal.fg,
-                selection: pal.selection,
-            }),]
+            .style(move |_, _| field_style(Color::TRANSPARENT, Border::default(), pal)),]
         .push(query_clear_button(
             query,
             VAULT_QUERY_CLEAR_ID,
@@ -77,20 +70,15 @@ pub(in crate::app) fn vault_search_page<'a>(
 
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 10]));
     if query.is_empty() {
-        list = list.push(
-            container(
-                text("Type a query and press Enter to search every file")
-                    .color(pal.subtle)
-                    .size(13),
-            )
-            .padding(14),
-        );
+        list = list.push(empty_note(
+            "Type a query and press Enter to search every file",
+            pal,
+        ));
     } else if edited {
         // Query typed but not yet searched (search runs on Enter, not per key).
-        list = list
-            .push(container(text("Press Enter to search").color(pal.subtle).size(13)).padding(14));
+        list = list.push(empty_note("Press Enter to search", pal));
     } else if hits.is_empty() {
-        list = list.push(container(text("No matches").color(pal.subtle).size(13)).padding(14));
+        list = list.push(empty_note("No matches", pal));
     } else {
         // Virtualized results list. Walk all hits once to build a flat row model
         // (one Header per file run, one Hit per visible match) with estimated
@@ -150,15 +138,18 @@ pub(in crate::app) fn vault_search_page<'a>(
             }
         }
 
+        let height = |row: &Row| -> f32 {
+            match row {
+                Row::Header { .. } => HEADER_H,
+                Row::Hit { hi, .. } => hit_height(*hi),
+            }
+        };
         // Cumulative tops + total height from the estimates.
         let mut tops: Vec<f32> = Vec::with_capacity(rows.len());
         let mut y = 0.0f32;
         for r in &rows {
             tops.push(y);
-            y += match r {
-                Row::Header { .. } => HEADER_H,
-                Row::Hit { hi, .. } => hit_height(*hi),
-            };
+            y += height(r);
         }
         let total_h = y;
 
@@ -175,15 +166,9 @@ pub(in crate::app) fn vault_search_page<'a>(
             _ => (0.0, total_h),
         };
 
-        let row_h = |i: usize| -> f32 {
-            match &rows[i] {
-                Row::Header { .. } => HEADER_H,
-                Row::Hit { hi, .. } => hit_height(*hi),
-            }
-        };
         let in_window = |i: usize| -> bool {
             let top = tops[i];
-            let bot = top + row_h(i);
+            let bot = top + height(&rows[i]);
             bot >= win_top && top <= win_bot
         };
 
@@ -198,9 +183,9 @@ pub(in crate::app) fn vault_search_page<'a>(
             let render = in_window(i) || is_cursor_row;
             if !render {
                 if started {
-                    pending_below += row_h(i);
+                    pending_below += height(r);
                 } else {
-                    skipped_above += row_h(i);
+                    skipped_above += height(r);
                 }
                 continue;
             }
@@ -246,18 +231,7 @@ pub(in crate::app) fn vault_search_page<'a>(
                     let header = button(header_row)
                         .padding(Padding::from([6, 8]))
                         .width(Length::Fill)
-                        .style(move |_, status| button::Style {
-                            background: match status {
-                                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                                _ => None,
-                            },
-                            text_color: pal.accent,
-                            border: Border {
-                                radius: theme::radius::SM.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        })
+                        .style(move |_, status| hover_style(status, pal.accent, pal))
                         .on_press(Message::VaultToggleFile(path));
                     list = list.push(header);
                 }
@@ -312,13 +286,6 @@ pub(in crate::app) fn vault_search_page<'a>(
         .style(move |_, status| sleek_scrollable_style(status, pal, true));
     let body = stack![body, list_pointer_tracker()];
 
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
-            ..Default::default()
-        });
-
     let footer = container(
         text("↑↓ move · ⏎ open · esc exit")
             .size(11)
@@ -327,13 +294,10 @@ pub(in crate::app) fn vault_search_page<'a>(
     .padding(Padding::from([6, 14]))
     .width(Length::Fill);
 
-    container(column![bar, divider, body, footer])
+    container(column![bar, rule(pal.rule), body, footer])
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            ..Default::default()
-        })
+        .style(move |_| container::background(fill))
         .into()
 }
 
@@ -447,7 +411,7 @@ pub(in crate::app) fn context_line_row<'a>(
     let body = rich_text(rt)
         .size(SIZE)
         .line_height(LINE_H)
-        .wrapping(iced::widget::text::Wrapping::None)
+        .wrapping(text::Wrapping::None)
         .width(Length::Fill);
 
     irow![gutter, body]

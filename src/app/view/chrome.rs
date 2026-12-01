@@ -3,23 +3,54 @@
 use super::*;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
 // import and iced's exported macro.
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::column;
 use iced::widget::tooltip::Position;
 
 /// Bottom-center banner inviting the user to install a downloaded update.
+/// `content` over the whole reader area, held at one edge or corner by
+/// `padding`.
+fn pinned<'a>(
+    content: impl Into<Element<'a, Message>>,
+    padding: impl Into<Padding>,
+    x: Horizontal,
+    y: Vertical,
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(padding)
+        .align_x(x)
+        .align_y(y)
+        .into()
+}
+
+/// A toast-like bubble: the popover fill inside the hairline border.
+fn bubble_style(pal: Palette) -> container::Style {
+    framed(pal.popover(), theme::radius::MD, pal).color(pal.fg)
+}
+
+/// A floating island over a canvas or an image: the popover fill inside the
+/// hairline border, with a shadow.
+fn island_style(pal: Palette) -> container::Style {
+    framed(pal.popover(), theme::radius::MD, pal).shadow(theme::shadow::HINT)
+}
+
+/// Bottom padding only.
+fn bottom(bottom: f32) -> Padding {
+    Padding {
+        bottom,
+        ..Padding::ZERO
+    }
+}
+
 pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<'a, Message> {
-    use iced::widget::{container, row, text as text_w};
     // A small accent dot signals "something new", matching the warm accent the
     // rest of the UI uses for its single highlight color.
-    let dot = container(Space::new().width(7).height(7)).style(move |_| container::Style {
-        background: Some(pal.accent.into()),
-        border: Border {
-            radius: theme::radius::PILL.into(),
-            ..Default::default()
-        },
-        ..Default::default()
+    let dot = container(Space::new().width(7).height(7)).style(move |_| {
+        container::background(pal.accent).border(iced::border::rounded(theme::radius::PILL))
     });
-    let label = text_w(format!("rmdv {version} ready to install"))
+    let label = text(format!("rmdv {version} ready to install"))
         .size(13.0)
         .color(pal.fg);
     // Primary action uses the shared accent-pill button; "Later" is a quiet
@@ -27,31 +58,13 @@ pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<
     let install = primary_button("Install & Restart", pal).on_press(Message::InstallUpdate);
     let later = secondary_button("Later", pal).on_press(Message::DismissUpdate);
     let bar = container(
-        row![dot, label, Space::new().width(8), install, later]
+        irow![dot, label, Space::new().width(8), install, later]
             .spacing(10)
-            .align_y(iced::alignment::Vertical::Center),
+            .align_y(Vertical::Center),
     )
     .padding(Padding::from([8, 10]))
-    .style(move |_| container::Style {
-        background: Some(pal.popover().into()),
-        border: iced::Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: theme::radius::MD.into(),
-        },
-        text_color: Some(pal.fg),
-        ..Default::default()
-    });
-    container(bar)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(iced::Padding {
-            bottom: 24.0,
-            ..iced::Padding::ZERO
-        })
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+    .style(move |_| bubble_style(pal));
+    pinned(bar, bottom(24.0), Horizontal::Center, Vertical::Bottom)
 }
 
 /// The document counts the footer pill can show.
@@ -86,11 +99,10 @@ pub(in crate::app) fn status_footer<'a>(
     stat: crate::prefs::FooterStat,
     pal: Palette,
 ) -> Element<'a, Message> {
-    use iced::widget::{button, container, text as text_w};
     // Translucent pill so document content remains visible scrolling behind it.
     let mut pill_bg = pal.bg;
     pill_bg.a = 0.82;
-    let pill = button(text_w(footer_label(counts, stat)).size(12.0))
+    let pill = button(text(footer_label(counts, stat)).size(12.0))
         .padding([4, 12])
         .on_press(Message::FooterCycleStat)
         .style(move |_, status| {
@@ -102,11 +114,7 @@ pub(in crate::app) fn status_footer<'a>(
             button::Style {
                 background: Some(background.into()),
                 text_color,
-                border: iced::Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::MD.into(),
-                },
+                border: hairline(theme::radius::MD, pal),
                 ..Default::default()
             }
         });
@@ -114,80 +122,56 @@ pub(in crate::app) fn status_footer<'a>(
         pill,
         "Show Next Statistic",
         None,
-        iced::widget::tooltip::Position::Top,
+        Position::Top,
         pal,
     ))
     .id(STATUS_FOOTER_ID);
     // Float bottom-right over the reader; content scrolls underneath.
-    container(pill)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([10, 14])
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+    pinned(pill, [10, 14], Horizontal::Right, Vertical::Bottom)
 }
 
 /// The destination of the link under the pointer, bottom left of the
 /// reader, as a browser shows it. It takes no pointer events, so the link
 /// under it stays hovered.
 pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Element<'a, Message> {
-    use iced::widget::{container, text as text_w};
     let pill = container(
-        text_w(label.to_string())
+        text(label.to_string())
             .size(12.0)
             .color(pal.fg)
-            .wrapping(iced::widget::text::Wrapping::None),
+            .wrapping(text::Wrapping::None),
     )
     .padding([4, 10])
     .clip(true)
-    .style(move |_| container::Style {
-        background: Some(pal.popover().into()),
-        border: iced::Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: theme::radius::PILL.into(),
-        },
-        shadow: theme::shadow::HINT,
-        ..Default::default()
-    });
-    container(pill)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: LINK_PILL_RIGHT_ROOM,
-            bottom: 10.0,
-            left: left + 12.0,
-        })
-        .align_x(iced::alignment::Horizontal::Left)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+    .style(move |_| framed(pal.popover(), theme::radius::PILL, pal).shadow(theme::shadow::HINT));
+    let padding = Padding {
+        top: 0.0,
+        right: LINK_PILL_RIGHT_ROOM,
+        bottom: 10.0,
+        left: left + 12.0,
+    };
+    pinned(pill, padding, Horizontal::Left, Vertical::Bottom)
 }
 
 /// Room kept on the right of the link pill for the word-count footer.
 const LINK_PILL_RIGHT_ROOM: f32 = 220.0;
 
-/// A toast's action button (Save, Undo): an accent pill.
+/// An accent pill: a toast's action button (Save, Undo) and every
+/// `primary_button`.
 pub(in crate::app) fn toast_action_style(status: button::Status, pal: Palette) -> button::Style {
     button::Style {
         background: Some(Background::Color(accent_fill(status, pal))),
         text_color: pal.accent_fg,
-        border: Border {
-            radius: theme::radius::PILL.into(),
-            ..Default::default()
-        },
+        border: iced::border::rounded(theme::radius::PILL),
         ..Default::default()
     }
 }
 
 pub(in crate::app) fn toast_overlay<'a>(toast: &Toast, pal: Palette) -> Element<'a, Message> {
-    use iced::widget::{button, container, text as text_w};
-    let mut content = irow![text_w(toast.text.clone()).size(13.5).color(pal.fg)]
+    let mut content = irow![text(toast.text.clone()).size(13.5).color(pal.fg)]
         .spacing(10)
-        .align_y(iced::alignment::Vertical::Center);
+        .align_y(Vertical::Center);
     if let Some(action) = &toast.action {
-        let action_button = button(text_w(action.label.clone()).size(12.5).color(pal.accent_fg))
+        let action_button = button(text(action.label.clone()).size(12.5).color(pal.accent_fg))
             .padding(Padding::from([5, 10]))
             .style(move |_, status| toast_action_style(status, pal))
             .on_press(action.message.clone());
@@ -202,23 +186,8 @@ pub(in crate::app) fn toast_overlay<'a>(toast: &Toast, pal: Palette) -> Element<
     }
     let bubble = container(content)
         .padding([8, 14])
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: iced::Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::MD.into(),
-            },
-            text_color: Some(pal.fg),
-            ..Default::default()
-        });
-    container(bubble)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([18, 0])
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Top)
-        .into()
+        .style(move |_| bubble_style(pal));
+    pinned(bubble, [18, 0], Horizontal::Center, Vertical::Top)
 }
 
 /// Persistent, neutral Full Mindmap verification feedback. It intentionally
@@ -228,33 +197,22 @@ pub(in crate::app) fn full_mindmap_progress_overlay<'a>(
     progress: &FullMindmapProgress,
     pal: Palette,
 ) -> Element<'a, Message> {
-    use iced::widget::{container, text as text_w};
     let total = progress.total.max(1);
     let checked = progress.checked.min(progress.total);
     let remaining = progress.total.saturating_sub(checked);
     let ratio = (checked as f32 / total as f32).clamp(0.0, 1.0);
     let filled = ((ratio * 1000.0).round() as u16).max(if ratio > 0.0 { 1 } else { 0 });
     let unfilled = 1000u16.saturating_sub(filled);
-    let bar = irow![
+    let part = |portion: u16, color: Color| {
         container(Space::new())
-            .width(Length::FillPortion(filled))
+            .width(Length::FillPortion(portion))
             .height(Length::Fixed(4.0))
-            .style(move |_| container::Style {
-                background: Some(pal.muted.into()),
-                ..Default::default()
-            }),
-        container(Space::new())
-            .width(Length::FillPortion(unfilled.max(1)))
-            .height(Length::Fixed(4.0))
-            .style(move |_| container::Style {
-                background: Some(pal.rule.into()),
-                ..Default::default()
-            }),
-    ]
-    .spacing(0);
+            .style(move |_| container::background(color))
+    };
+    let bar = irow![part(filled, pal.muted), part(unfilled.max(1), pal.rule)].spacing(0);
     let bubble = container(
         column![
-            text_w(format!(
+            text(format!(
                 "Verifying folders · {checked}/{} checked · {remaining} remaining",
                 progress.total
             ))
@@ -263,36 +221,17 @@ pub(in crate::app) fn full_mindmap_progress_overlay<'a>(
             container(bar)
                 .width(Length::Fill)
                 .clip(true)
-                .style(move |_| container::Style {
-                    background: Some(pal.rule.into()),
-                    border: Border {
-                        radius: theme::radius::PILL.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
+                .style(move |_| {
+                    container::background(pal.rule)
+                        .border(iced::border::rounded(theme::radius::PILL))
                 }),
         ]
         .spacing(6),
     )
     .width(Length::Fixed(320.0))
     .padding([8, 14])
-    .style(move |_| container::Style {
-        background: Some(pal.popover().into()),
-        border: Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: theme::radius::MD.into(),
-        },
-        text_color: Some(pal.fg),
-        ..Default::default()
-    });
-    container(bubble)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([18, 0])
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Top)
-        .into()
+    .style(move |_| bubble_style(pal));
+    pinned(bubble, [18, 0], Horizontal::Center, Vertical::Top)
 }
 
 /// What the image viewer takes from the app besides the image: the latest
@@ -374,18 +313,11 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
         Space::new().into()
     };
     let close_btn = action_tip(
-        button(crate::icon::glyph(crate::icon::ic::X, 16.0, pal.fg))
+        button(icon::glyph(ic::X, 16.0, pal.fg))
             .padding(Padding::from([6, 8]))
             .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(pal.hover().into()),
-                    button::Status::Pressed => Some(pal.active().into()),
-                    _ => None,
-                },
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
+                background: hover_fill(status, pal),
+                border: iced::border::rounded(theme::radius::SM),
                 ..Default::default()
             })
             .on_press(Message::CloseOverlay),
@@ -425,15 +357,8 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
     .max_width(1100.0)
     .max_height(760.0)
     .clip(true)
-    .style(move |_| container::Style {
-        background: Some(Color { a: 1.0, ..pal.bg }.into()),
-        border: Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: theme::radius::LG.into(),
-        },
-        shadow: theme::shadow::DIALOG,
-        ..Default::default()
+    .style(move |_| {
+        framed(Color { a: 1.0, ..pal.bg }, theme::radius::LG, pal).shadow(theme::shadow::DIALOG)
     });
     // A click on the scrim outside the panel closes. The idle cursor and the
     // swallowed wheel keep the reader below inert. Both layers are opaque:
@@ -443,12 +368,8 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
     // count as the panel, not the scrim.
     let scrim = iced::widget::opaque(
         mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
-                container::Style {
-                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.45).into()),
-                    ..Default::default()
-                }
-            }),
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .style(|_| container::background(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
         )
         .interaction(iced::mouse::Interaction::Idle)
         .on_scroll(|_| Message::Noop)
@@ -504,40 +425,17 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
                 text(key)
                     .size(12)
                     .color(pal.fg)
-                    .shaping(iced::widget::text::Shaping::Advanced)
+                    .shaping(text::Shaping::Advanced)
             )
             .padding(Padding::from([2, 7]))
-            .style(move |_| container::Style {
-                background: Some(pal.chip().into()),
-                border: Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::SM.into(),
-                },
-                ..Default::default()
-            }),
-            text(label).size(13).color(pal.muted).font(iced::Font {
-                family: iced::font::Family::Name("JetBrains Mono"),
-                ..iced::Font::DEFAULT
-            }),
+            .style(move |_| framed(pal.chip(), theme::radius::SM, pal)),
+            text(label).size(13).color(pal.muted).font(editor_font()),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
         button(row)
             .padding(Padding::from([3, 6]))
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
-                },
-                text_color: pal.fg,
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
+            .style(move |_, status| flat_style(status, pal.fg, theme::radius::SM, pal))
             .on_press(message)
     };
     let start = column![
@@ -594,14 +492,14 @@ fn welcome_recent<'a>(
         let mut label = column![text(name)
             .size(13)
             .color(pal.fg)
-            .wrapping(iced::widget::text::Wrapping::None)]
+            .wrapping(text::Wrapping::None)]
         .spacing(1);
         if let Some(parent) = parent {
             label = label.push(
                 text(parent)
                     .size(11)
                     .color(pal.subtle)
-                    .wrapping(iced::widget::text::Wrapping::None),
+                    .wrapping(text::Wrapping::None),
             );
         }
         button(
@@ -614,19 +512,7 @@ fn welcome_recent<'a>(
         )
         .width(Length::Fill)
         .padding(Padding::from([4, 6]))
-        .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                button::Status::Pressed => Some(Background::Color(pal.active())),
-                _ => None,
-            },
-            text_color: pal.fg,
-            border: Border {
-                radius: theme::radius::SM.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        .style(move |_, status| flat_style(status, pal.fg, theme::radius::SM, pal))
         .on_press(Message::OpenFileFinderPath(path.to_path_buf()))
     };
     let heading = |label: &'static str| text(label).size(11).color(pal.subtle);
@@ -734,24 +620,6 @@ pub(in crate::app) fn quick_slots_rail<'a>(
             occupied.is_some_and(|slot| slot.resolve().map_or(true, |path| !path.is_file()));
         let active = app.quick_slots.active == Some(index);
         let assignable = app.current_quick_slot_context().is_some();
-        let label = container(
-            text((index + 1).to_string())
-                .size(12)
-                .font(editor_font())
-                .color(if active {
-                    pal.accent_fg
-                } else if missing {
-                    pal.accent
-                } else if occupied.is_none() && !assignable {
-                    pal.subtle
-                } else {
-                    pal.fg
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center);
         let look = if active {
             SlotChipLook::Active
         } else if missing {
@@ -763,19 +631,31 @@ pub(in crate::app) fn quick_slots_rail<'a>(
         } else {
             SlotChipLook::Unassignable
         };
+        let label = container(
+            text((index + 1).to_string())
+                .size(12)
+                .font(editor_font())
+                .color(match look {
+                    SlotChipLook::Active => pal.accent_fg,
+                    SlotChipLook::Missing => pal.accent,
+                    SlotChipLook::Unassignable => pal.subtle,
+                    SlotChipLook::Occupied | SlotChipLook::Empty => pal.fg,
+                }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
         let slot_button = button(label)
             .width(Length::Fixed(QUICK_SLOT_CHIP))
             .height(Length::Fixed(QUICK_SLOT_CHIP))
             .padding(Padding::ZERO)
-            .style(move |_, status| quick_slot_chip_style(look, status, pal));
-        let mut slot_button = slot_button;
-        slot_button = if occupied.is_some() {
-            slot_button.on_press(Message::QuickSlotActivate(index))
-        } else if assignable {
-            slot_button.on_press(Message::QuickSlotAssign(index))
-        } else {
-            slot_button
-        };
+            .style(move |_, status| quick_slot_chip_style(look, status, pal))
+            .on_press_maybe(if occupied.is_some() {
+                Some(Message::QuickSlotActivate(index))
+            } else {
+                assignable.then_some(Message::QuickSlotAssign(index))
+            });
         let slot_view: Element<'a, Message> = if let Some(slot) = occupied {
             let filename = if missing {
                 format!("Missing: {}", slot.relative_path)
@@ -786,31 +666,24 @@ pub(in crate::app) fn quick_slots_rail<'a>(
                 text(filename)
                     .size(12)
                     .color(if missing { pal.accent } else { pal.fg })
-                    .wrapping(iced::widget::text::Wrapping::None),
+                    .wrapping(text::Wrapping::None),
             )
             .width(Length::Fixed(220.0))
             .height(Length::Fixed(QUICK_SLOT_CHIP))
             .padding(Padding::from([0, 6]))
-            .align_y(iced::alignment::Vertical::Center)
+            .align_y(Vertical::Center)
             .clip(true)
-            .style(move |_| container::Style {
-                background: Some(pal.surface.into()),
-                border: Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::SM.into(),
-                },
-                ..Default::default()
-            });
+            .style(move |_| framed(pal.surface, theme::radius::SM, pal));
             // A slot from another workspace names it in its tooltip; the
             // title stays the file name.
             let details: Element<'a, Message> = if app.quick_slot_in_workspace(slot) {
                 details.into()
             } else {
-                label_tip(
+                action_tip(
                     details,
                     format!("{} — {}", slot.file_name(), slot.workspace_name()),
-                    iced::widget::tooltip::Position::Right,
+                    None,
+                    Position::Right,
                     pal,
                 )
             };
@@ -835,15 +708,8 @@ pub(in crate::app) fn quick_slots_rail<'a>(
                 container(controls)
                     .id(iced::widget::Id::new(QUICK_SLOTS_POPOVER_ID))
                     .padding(6)
-                    .style(move |_| container::Style {
-                        background: Some(pal.surface.into()),
-                        border: Border {
-                            color: pal.border(),
-                            width: 1.0,
-                            radius: theme::radius::MD.into(),
-                        },
-                        shadow: theme::shadow::MENU,
-                        ..Default::default()
+                    .style(move |_| {
+                        framed(pal.surface, theme::radius::MD, pal).shadow(theme::shadow::MENU)
                     }),
             ),
             Message::QuickSlotsPopover(false),
@@ -852,18 +718,11 @@ pub(in crate::app) fn quick_slots_rail<'a>(
     } else {
         controls.into()
     };
-    container(rail)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: left_offset,
-        })
-        .align_x(iced::alignment::Horizontal::Left)
-        .align_y(iced::alignment::Vertical::Center)
-        .into()
+    let padding = Padding {
+        left: left_offset,
+        ..Padding::ZERO
+    };
+    pinned(rail, padding, Horizontal::Left, Vertical::Center)
 }
 
 pub(in crate::app) fn search_bar_view<'a>(
@@ -892,55 +751,43 @@ pub(in crate::app) fn search_bar_view<'a>(
                 .on_input(Message::QueryChanged)
                 .padding(Padding::from([6, 10]))
                 .size(13)
-                .style(move |_, _| iced::widget::text_input::Style {
-                    background: pal.field().into(),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::PILL.into(),
-                    },
-                    icon: pal.muted,
-                    placeholder: pal.subtle,
-                    value: pal.fg,
-                    selection: pal.selection,
+                .style(move |_, _| {
+                    field_style(pal.field(), hairline(theme::radius::PILL, pal), pal)
                 })
                 .width(Length::Fill),
             text(counter).color(pal.muted).size(12),
-            action_tip(
-                ghost_lu(ic::CHEVRON_LEFT, pal).on_press(Message::FindStepClicked(false)),
-                "Previous Match",
-                Some("⇧↩"),
-                Position::Bottom,
-                pal,
-            ),
-            action_tip(
-                ghost_lu(ic::CHEVRON_RIGHT, pal).on_press(Message::FindStepClicked(true)),
-                "Next Match",
-                Some("↩"),
-                Position::Bottom,
-                pal,
-            ),
-            action_tip(
-                ghost_lu(ic::X, pal).on_press(Message::ToggleSearch),
-                "Close Find",
-                Some("Esc"),
-                Position::Bottom,
-                pal,
-            ),
         ]
+        .extend(
+            [
+                (
+                    ic::CHEVRON_LEFT,
+                    Message::FindStepClicked(false),
+                    "Previous Match",
+                    "⇧↩",
+                ),
+                (
+                    ic::CHEVRON_RIGHT,
+                    Message::FindStepClicked(true),
+                    "Next Match",
+                    "↩",
+                ),
+                (ic::X, Message::ToggleSearch, "Close Find", "Esc"),
+            ]
+            .map(|(glyph, message, action, key)| {
+                action_tip(
+                    ghost_lu(glyph, pal).on_press(message),
+                    action,
+                    Some(key),
+                    Position::Bottom,
+                    pal,
+                )
+            }),
+        )
         .padding(Padding::from([8, 14]))
         .spacing(10)
         .align_y(iced::Alignment::Center),
     )
-    .style(move |_| container::Style {
-        background: Some(pal.surface.into()),
-        border: Border {
-            color: pal.border(),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    })
+    .style(move |_| framed(pal.surface, 0.0, pal))
     .width(Length::Fill)
     .into()
 }
@@ -954,29 +801,8 @@ pub(in crate::app) fn floating_mindmap_hint<'a>(
     let island = container(hint_pills(items, pal))
         .padding(Padding::from([8, 16]))
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::MD.into(),
-            },
-            shadow: theme::shadow::HINT,
-            ..Default::default()
-        });
-
-    container(island)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 16.0,
-            left: 0.0,
-        })
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+        .style(move |_| island_style(pal));
+    pinned(island, bottom(16.0), Horizontal::Center, Vertical::Bottom)
 }
 
 /// About how wide the mind map island is with its hints: four zoom
@@ -1028,54 +854,24 @@ pub(in crate::app) fn zoom_controls_island<'a>(
     on_zoom: fn(crate::mindmap::ZoomCommand) -> Message,
 ) -> Element<'a, Message> {
     use crate::mindmap::ZoomCommand;
-    let zoom = |content: Element<'a, Message>, command: ZoomCommand| {
-        button(content)
-            .padding(Padding::from([4, 8]))
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
-                },
-                text_color: pal.muted,
-                border: Border {
-                    radius: theme::radius::PILL.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .on_press(on_zoom(command))
-    };
-    let glyph = |code: char| -> Element<'a, Message> { icon::glyph(code, 14.0, pal.muted).into() };
-    let buttons = irow![
-        action_tip(
-            zoom(glyph(ic::SCAN), ZoomCommand::Fit),
-            "Zoom to Fit",
-            None,
-            Position::Top,
-            pal,
-        ),
-        action_tip(
-            zoom(glyph(ic::MINUS), ZoomCommand::Out),
-            "Zoom Out",
-            Some("−"),
-            Position::Top,
-            pal,
-        ),
-        action_tip(
-            zoom(glyph(ic::PLUS), ZoomCommand::In),
-            "Zoom In",
-            Some("="),
-            Position::Top,
-            pal,
-        ),
-    ]
+    let buttons = iced::widget::Row::with_children(
+        [
+            (ic::SCAN, ZoomCommand::Fit, "Zoom to Fit", None),
+            (ic::MINUS, ZoomCommand::Out, "Zoom Out", Some("−")),
+            (ic::PLUS, ZoomCommand::In, "Zoom In", Some("=")),
+        ]
+        .map(|(glyph, command, action, key)| {
+            let zoom = button(icon::glyph(glyph, 14.0, pal.muted))
+                .padding(Padding::from([4, 8]))
+                .style(move |_, status| ghost_style(status, pal))
+                .on_press(on_zoom(command));
+            action_tip(zoom, action, key, Position::Top, pal)
+        }),
+    )
     .spacing(2)
     .align_y(iced::Alignment::Center);
-    let divider = container(Space::new().width(1).height(16)).style(move |_| container::Style {
-        background: Some(pal.border().into()),
-        ..Default::default()
-    });
+    let divider = container(Space::new().width(1).height(16))
+        .style(move |_| container::background(pal.border()));
     let mut content = irow![].spacing(6).align_y(iced::Alignment::Center);
     if !items.is_empty() {
         content = content
@@ -1085,33 +881,12 @@ pub(in crate::app) fn zoom_controls_island<'a>(
     let island = container(content.push(buttons))
         .padding(Padding::from([4, 6]))
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::MD.into(),
-            },
-            shadow: theme::shadow::HINT,
-            ..Default::default()
-        });
+        .style(move |_| island_style(pal));
     // The pill takes a press beside its buttons (the gaps and the padding),
     // so a near miss does not reach the viewer or the canvas below. The
     // full-window container around it lets every other press through.
     let island = mouse_area(island).on_press(Message::Noop);
-
-    container(island)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 16.0,
-            left: 0.0,
-        })
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+    pinned(island, bottom(16.0), Horizontal::Center, Vertical::Bottom)
 }
 
 /// The frame shown while files are dragged over the window: a thin accent
@@ -1120,14 +895,10 @@ pub(in crate::app) fn zoom_controls_island<'a>(
 pub(in crate::app) fn drop_highlight<'a>(pal: Palette) -> Element<'a, Message> {
     let label = container(text("Open in rmdv").size(13).color(pal.accent_fg))
         .padding(Padding::from([6, 14]))
-        .style(move |_| container::Style {
-            background: Some(pal.accent.into()),
-            border: Border {
-                radius: theme::radius::PILL.into(),
-                ..Default::default()
-            },
-            shadow: theme::shadow::HINT,
-            ..Default::default()
+        .style(move |_| {
+            container::background(pal.accent)
+                .border(iced::border::rounded(theme::radius::PILL))
+                .shadow(theme::shadow::HINT)
         });
     container(label)
         .id(iced::widget::Id::new("drop-highlight"))
@@ -1135,20 +906,15 @@ pub(in crate::app) fn drop_highlight<'a>(pal: Palette) -> Element<'a, Message> {
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(
-                Color {
-                    a: 0.06,
-                    ..pal.accent
-                }
-                .into(),
-            ),
-            border: Border {
-                color: pal.accent,
-                width: 2.0,
-                radius: theme::radius::MD.into(),
-            },
-            ..Default::default()
+        .style(move |_| {
+            let wash = Color {
+                a: 0.06,
+                ..pal.accent
+            };
+            let frame = iced::border::rounded(theme::radius::MD)
+                .color(pal.accent)
+                .width(2.0);
+            container::background(wash).border(frame)
         })
         .into()
 }

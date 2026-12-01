@@ -14,8 +14,6 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 pub(in crate::app) struct TitleRow<'a> {
     /// Left group, title, mark, right group.
     children: [Element<'a, Message>; 4],
-    /// Space kept between the title and each group.
-    gap: f32,
     /// Toolbar padding outside this row, at its left and right.
     pad: (f32, f32),
     /// The window's width. The toolbar ends at the window's right edge, so
@@ -32,15 +30,9 @@ impl<'a> TitleRow<'a> {
     ) -> Self {
         Self {
             children: [left.into(), title.into(), mark.into(), right.into()],
-            gap: 8.0,
             pad: (0.0, 0.0),
             window_width: None,
         }
-    }
-
-    pub(in crate::app) fn gap(mut self, gap: f32) -> Self {
-        self.gap = gap;
-        self
     }
 
     /// The toolbar's left and right padding around this row.
@@ -55,6 +47,8 @@ impl<'a> TitleRow<'a> {
     }
 }
 
+/// Space kept between the title and each group.
+const GROUP_GAP: f32 = 8.0;
 /// Space between the title and its mark.
 const MARK_GAP: f32 = 6.0;
 
@@ -95,8 +89,8 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for TitleRow<'a> {
             .as_widget_mut()
             .layout(&mut tree.children[3], renderer, &loose);
         let width = max.width;
-        let lo = left.size().width + self.gap;
-        let hi = (width - right.size().width - self.gap).max(lo);
+        let lo = left.size().width + GROUP_GAP;
+        let hi = (width - right.size().width - GROUP_GAP).max(lo);
         let mark = mark
             .as_widget_mut()
             .layout(&mut tree.children[2], renderer, &loose);

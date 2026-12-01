@@ -17,8 +17,12 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         .unwrap_or("workspace");
     // Title row: workspace name on the left; the Files/Outline tabs, command-palette
     // button, and sidebar-collapse button pinned to the right beside each other.
-    let switch_tip = |inner: Element<'a, Message>| {
-        action_tip(inner, "Switch Tab", Some("← →"), Position::Bottom, pal)
+    let tip = |inner: Element<'a, Message>, action: &'a str, key: &'a str| {
+        action_tip(inner, action, Some(key), Position::Bottom, pal)
+    };
+    let tab = |label: &'a str, tab: SidebarTab| {
+        let button = sidebar_tab_button(label, app.sidebar_tab == tab, tab, pal);
+        tip(button, "Switch Tab", "← →")
     };
     // Only the (variable-length) title may be clipped on a narrow sidebar — the
     // control cluster stays unclipped so the collapse button is never cut off.
@@ -28,7 +32,7 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
             .color(pal.muted)
             // No word-wrap: a long workspace name must truncate (clip below),
             // not wrap onto a second line and grow the header row.
-            .wrapping(iced::widget::text::Wrapping::None),
+            .wrapping(text::Wrapping::None),
     )
     .width(Length::Fill)
     .clip(true);
@@ -46,39 +50,29 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         )
     };
     let controls = irow![
-        switch_tip(sidebar_tab_button(
-            "Files",
-            app.sidebar_tab == SidebarTab::Files,
-            SidebarTab::Files,
-            pal
-        )),
-        switch_tip(sidebar_tab_button(
-            "Outline",
-            app.sidebar_tab == SidebarTab::Outline,
-            SidebarTab::Outline,
-            pal
-        )),
-        action_tip(
-            ghost_lu(ic::COMMAND, pal).on_press(Message::OpenCommandPalette),
+        tab("Files", SidebarTab::Files),
+        tab("Outline", SidebarTab::Outline),
+        tip(
+            ghost_lu(ic::COMMAND, pal)
+                .on_press(Message::OpenCommandPalette)
+                .into(),
             "Command Palette",
-            Some("⌘⇧P"),
-            Position::Bottom,
-            pal,
+            "⌘⇧P",
         ),
-        action_tip(
-            ghost_lu(ic::SETTINGS, pal).on_press(Message::ToggleSettings),
+        tip(
+            ghost_lu(ic::SETTINGS, pal)
+                .on_press(Message::ToggleSettings)
+                .into(),
             "Settings",
-            Some("⌘,"),
-            Position::Bottom,
-            pal,
+            "⌘,",
         ),
         // While peeking, the same place pins the sidebar open, as ⌘B does.
-        action_tip(
-            container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar)).id(hide_id),
+        tip(
+            container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar))
+                .id(hide_id)
+                .into(),
             hide_action,
-            Some("⌘B"),
-            Position::Bottom,
-            pal,
+            "⌘B",
         ),
     ]
     .spacing(6)
@@ -113,10 +107,7 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
     container(column![header, body])
         .width(Length::Fixed(app.sidebar_width))
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.sidebar.into()),
-            ..Default::default()
-        })
+        .style(move |_| container::background(pal.sidebar))
         .into()
 }
 
@@ -167,29 +158,18 @@ pub(in crate::app) fn sidebar_tab_button<'a>(
     )
     // 7 px above and below the 11 px label's line: a 28 px tall target.
     .padding(Padding::from([7, 9]))
-    .style(move |_, status| {
-        let bg = if active {
-            Some(Background::Color(pal.hover()))
-        } else {
-            match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                _ => None,
-            }
-        };
-        button::Style {
-            background: bg,
-            text_color: pal.fg,
-            border: Border {
-                color: if active {
-                    pal.border()
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: 1.0,
-                radius: theme::radius::SM.into(),
-            },
-            ..Default::default()
-        }
+    .style(move |_, status| button::Style {
+        background: (active || matches!(status, button::Status::Hovered))
+            .then(|| Background::Color(pal.hover())),
+        text_color: pal.fg,
+        border: iced::border::rounded(theme::radius::SM)
+            .color(if active {
+                pal.border()
+            } else {
+                Color::TRANSPARENT
+            })
+            .width(1.0),
+        ..Default::default()
     })
     .on_press(Message::SetSidebarTab(tab));
     let id = match tab {
@@ -406,17 +386,15 @@ pub(in crate::app) fn outline_row<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     let indent = TREE_INDENT * (s.level.saturating_sub(1)) as f32;
-    let weight = if s.level <= 1 {
-        iced::font::Weight::Medium
+    let (weight, color) = if s.level <= 1 {
+        (iced::font::Weight::Medium, pal.fg)
     } else {
-        iced::font::Weight::Normal
+        (iced::font::Weight::Normal, pal.muted)
     };
-    let mut font = iced::Font::with_name("Inter");
-    font.weight = weight;
     let label = text(s.title.clone())
         .size(13)
-        .color(if s.level <= 1 { pal.fg } else { pal.muted })
-        .font(font)
+        .color(color)
+        .font(inter(weight))
         .wrapping(text::Wrapping::None);
     let content =
         irow![Space::new().width(Length::Fixed(indent)), label].align_y(iced::Alignment::Center);
@@ -424,21 +402,13 @@ pub(in crate::app) fn outline_row<'a>(
         .padding(Padding::from([4, 8]))
         .width(Length::Fill)
         .height(Length::Fixed(SIDEBAR_ROW_H))
-        .style(move |_, status| button::Style {
-            background: if is_cursor {
-                Some(Background::Color(pal.tree_selected_bg))
+        .style(move |_, status| {
+            let style = hover_style(status, pal.fg, pal);
+            if is_cursor {
+                style.with_background(pal.tree_selected_bg)
             } else {
-                match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    _ => None,
-                }
-            },
-            text_color: pal.fg,
-            border: Border {
-                radius: theme::radius::SM.into(),
-                ..Default::default()
-            },
-            ..Default::default()
+                style
+            }
         })
         .on_press(Message::OutlineRowClicked {
             index,
@@ -494,10 +464,7 @@ fn panel_divider<'a>(
                 .height(Length::Fill),
         )
         .id(iced::widget::Id::new(id))
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            ..Default::default()
-        })
+        .style(move |_| container::background(fill))
         .height(Length::Fill),
     )
     .interaction(iced::mouse::Interaction::ResizingHorizontally)
@@ -507,10 +474,7 @@ fn panel_divider<'a>(
     let hairline = container(
         container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
             .id(iced::widget::Id::new(divider_line_id(id)))
-            .style(move |_| container::Style {
-                background: Some(pal.subtle.into()),
-                ..Default::default()
-            }),
+            .style(move |_| container::background(pal.subtle)),
     )
     .width(Length::Fixed(width))
     .height(Length::Fill)
@@ -610,32 +574,29 @@ pub(in crate::app) fn tree_row<'a>(
         indent = indent.push(indent_guide(pal));
     }
 
-    let chevron: Element<'a, Message> = if is_dir {
-        let open = expanded.contains(node_path);
-        let g = if open {
-            ic::CHEVRON_DOWN
+    // A folder shows its chevron and folder glyph, open or closed; a file a
+    // gap and the file glyph.
+    let (chevron, leaf_glyph): (Element<'a, Message>, char) = if is_dir {
+        let (chevron, folder) = if expanded.contains(node_path) {
+            (ic::CHEVRON_DOWN, ic::FOLDER_OPEN)
         } else {
-            ic::CHEVRON_RIGHT
+            (ic::CHEVRON_RIGHT, ic::FOLDER)
         };
-        icon::glyph(g, 12.0, pal.subtle).into()
+        (icon::glyph(chevron, 12.0, pal.subtle).into(), folder)
     } else {
-        Space::new().width(12.0).into()
+        (Space::new().width(12.0).into(), ic::FILE_TEXT)
     };
 
-    let label_color = if is_current {
-        pal.fg
-    } else if is_dir {
+    let label_color = if is_current || is_dir {
         pal.fg
     } else {
         pal.muted
     };
-    let label_weight = if is_dir {
+    let label_font = inter(if is_dir {
         iced::font::Weight::Medium
     } else {
         iced::font::Weight::Normal
-    };
-    let mut label_font = iced::Font::with_name("Inter");
-    label_font.weight = label_weight;
+    });
     let label: Element<'a, Message> = match rename {
         // Renamed in place: Enter commits, Esc or a press elsewhere cancels.
         Some(value) => PressOutside::new(
@@ -647,17 +608,11 @@ pub(in crate::app) fn tree_row<'a>(
                 .font(label_font)
                 .padding(Padding::from([1, 4]))
                 .width(Length::Fill)
-                .style(move |_, _| iced::widget::text_input::Style {
-                    background: pal.field().into(),
-                    border: Border {
-                        color: pal.accent,
-                        width: 1.0,
-                        radius: theme::radius::XS.into(),
-                    },
-                    icon: pal.muted,
-                    placeholder: pal.subtle,
-                    value: pal.fg,
-                    selection: pal.selection,
+                .style(move |_, _| {
+                    let border = iced::border::rounded(theme::radius::XS)
+                        .color(pal.accent)
+                        .width(1.0);
+                    field_style(pal.field(), border, pal)
                 }),
             Message::TreeRenameCancel,
         )
@@ -670,18 +625,11 @@ pub(in crate::app) fn tree_row<'a>(
             .into(),
     };
 
-    let leaf_icon: Element<'a, Message> = if is_dir {
-        let open = expanded.contains(node_path);
-        let g = if open { ic::FOLDER_OPEN } else { ic::FOLDER };
-        icon::glyph(g, 13.0, pal.subtle).into()
-    } else {
-        icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle).into()
-    };
     let content = irow![
         indent,
         container(chevron).width(Length::Fixed(14.0)),
         Space::new().width(4.0),
-        leaf_icon,
+        icon::glyph(leaf_glyph, 13.0, pal.subtle),
         Space::new().width(7.0),
         label,
     ]
@@ -699,32 +647,18 @@ pub(in crate::app) fn tree_row<'a>(
         .width(Length::Fill)
         .height(Length::Fixed(SIDEBAR_ROW_H))
         .style(move |_, status| {
-            let bg = if is_current {
-                Some(Background::Color(pal.tree_selected_bg))
-            } else if is_cursor {
-                Some(Background::Color(pal.hover()))
-            } else {
-                match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    _ => None,
-                }
-            };
             // Selection and keyboard cursor: background fill only. The ring
             // marks the row an open context menu acts on.
-            button::Style {
-                background: bg,
-                text_color: pal.fg,
-                border: Border {
-                    color: if menu_target {
-                        pal.accent
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: if menu_target { 1.0 } else { 0.0 },
-                    radius: theme::radius::SM.into(),
-                },
-                ..Default::default()
+            let mut style = hover_style(status, pal.fg, pal);
+            if is_current {
+                style.background = Some(Background::Color(pal.tree_selected_bg));
+            } else if is_cursor {
+                style.background = Some(Background::Color(pal.hover()));
             }
+            if menu_target {
+                style.border = style.border.color(pal.accent).width(1.0);
+            }
+            style
         })
         .on_press(on_press);
     mouse_area(row).on_right_press(on_right_press).into()
@@ -735,10 +669,7 @@ pub(in crate::app) fn indent_guide<'a>(pal: Palette) -> Element<'a, Message> {
         container(Space::new().height(Length::Fill))
             .width(Length::Fixed(1.0))
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(pal.indent_guide.into()),
-                ..Default::default()
-            }),
+            .style(move |_| container::background(pal.indent_guide)),
     )
     .width(Length::Fixed(TREE_INDENT))
     .height(Length::Fixed(SIDEBAR_ROW_H))
