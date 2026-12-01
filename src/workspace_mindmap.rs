@@ -531,6 +531,28 @@ fn page_split(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::DIRECT_PAGE;
+    use RecursiveFileCount::{Exact, LowerBound, Unavailable};
+
+    fn p(path: &str) -> PathBuf {
+        PathBuf::from(path)
+    }
+
+    fn paths<const N: usize>(paths: [&str; N]) -> HashSet<PathBuf> {
+        paths.into_iter().map(PathBuf::from).collect()
+    }
+
+    fn folder_id(path: &str) -> WorkspaceNodeId {
+        WorkspaceNodeId::Folder(p(path))
+    }
+
+    fn file_id(path: &str) -> WorkspaceNodeId {
+        WorkspaceNodeId::File(p(path))
+    }
+
+    fn status_id(path: &str, status: WorkspaceStatus) -> WorkspaceNodeId {
+        WorkspaceNodeId::Status(p(path), status)
+    }
 
     fn node(path: &str, is_dir: bool, children: Vec<Node>) -> Node {
         let path = PathBuf::from(path);
@@ -554,7 +576,67 @@ mod tests {
         }
     }
 
-    fn test_graph(root: &Node, expanded: &HashSet<PathBuf>, truncated: bool) -> WorkspaceGraph {
+    fn file(path: &str) -> Node {
+        node(path, false, vec![])
+    }
+
+    /// A folder without retained children whose recursive count is `count`.
+    fn shell(path: &str, count: RecursiveFileCount) -> Node {
+        let mut folder = node(path, true, vec![]);
+        folder.recursive_supported_file_count = Some(count);
+        folder
+    }
+
+    /// A folder with `children` whose recursive count is `count`.
+    fn counted(path: &str, children: Vec<Node>, count: RecursiveFileCount) -> Node {
+        let mut folder = node(path, true, children);
+        folder.recursive_supported_file_count = Some(count);
+        folder
+    }
+
+    /// One folder's branch load, keyed by its path.
+    fn loaded_at(
+        path: &str,
+        folders: Vec<Node>,
+        files: Vec<PathBuf>,
+        recursive_supported_file_count: RecursiveFileCount,
+        truncated: bool,
+        shown: usize,
+    ) -> HashMap<PathBuf, MaterializedFolder> {
+        let folder = MaterializedFolder::Loaded {
+            folders: Arc::new(folders),
+            files: Arc::new(files),
+            recursive_supported_file_count,
+            truncated,
+            shown,
+        };
+        HashMap::from([(p(path), folder)])
+    }
+
+    /// The graph of `root` with the `expanded` folders open and no load
+    /// pending.
+    fn graph_of<const N: usize>(
+        root: &Node,
+        expanded: [&str; N],
+        materialized: &HashMap<PathBuf, MaterializedFolder>,
+        truncated: bool,
+    ) -> WorkspaceGraph {
+        from_tree(
+            root,
+            &paths(expanded),
+            materialized,
+            &HashSet::new(),
+            truncated,
+        )
+    }
+
+    /// The graph of a fully loaded `root`: every folder's branch load holds
+    /// its children.
+    fn test_graph<const N: usize>(
+        root: &Node,
+        expanded: [&str; N],
+        truncated: bool,
+    ) -> WorkspaceGraph {
         fn collect(node: &Node, out: &mut HashMap<PathBuf, MaterializedFolder>) {
             if !node.is_dir {
                 return;
@@ -580,7 +662,7 @@ mod tests {
                         .recursive_supported_file_count
                         .unwrap_or(RecursiveFileCount::Unavailable),
                     truncated: false,
-                    shown: crate::tree::DIRECT_PAGE,
+                    shown: DIRECT_PAGE,
                 },
             );
             for child in node.children.iter().filter(|child| child.is_dir) {
@@ -605,87 +687,61 @@ mod tests {
 
         let mut materialized = HashMap::new();
         collect(root, &mut materialized);
-        from_tree(
-            &skeleton(root),
-            expanded,
-            &materialized,
-            &HashSet::new(),
-            truncated,
-        )
+        graph_of(&skeleton(root), expanded, &materialized, truncated)
+    }
+
+    fn full_label<'a>(graph: &'a WorkspaceGraph, id: &WorkspaceNodeId) -> Option<&'a str> {
+        graph
+            .index_of(id)
+            .and_then(|index| graph.nodes.get(index))
+            .map(|node| node.full_label.as_str())
     }
 
     #[test]
     fn expanded_workspace_root_uses_plain_label() {
-        let mut root = node(
-            "/vault",
-            true,
-            vec![node("/vault/readme.md", false, vec![])],
-        );
-        root.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(5_000));
-        let graph = test_graph(&root, &HashSet::from([PathBuf::from("/vault")]), true);
-        let label = graph
-            .index_of(&graph.root_id())
-            .and_then(|index| graph.nodes.get(index))
-            .map(|node| node.full_label.as_str());
-        assert_eq!(label, Some("vault"));
+        let root = counted("/vault", vec![file("/vault/readme.md")], LowerBound(5_000));
+        let graph = test_graph(&root, ["/vault"], true);
+        assert_eq!(full_label(&graph, &graph.root_id()), Some("vault"));
     }
 
     #[test]
     fn collapsed_folders_render_exact_lower_bound_limit_and_unavailable_counts() {
-        let mut exact = node("/vault/exact", true, vec![]);
-        exact.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
-        let mut lower = node("/vault/lower", true, vec![]);
-        lower.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(12));
-        let mut limit = node("/vault/limit", true, vec![]);
-        limit.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let mut unavailable = node("/vault/unavailable", true, vec![]);
-        unavailable.recursive_supported_file_count = Some(RecursiveFileCount::Unavailable);
-        let root = node("/vault", true, vec![exact, lower, limit, unavailable]);
+        let root = node(
+            "/vault",
+            true,
+            vec![
+                shell("/vault/exact", Exact(1)),
+                shell("/vault/lower", LowerBound(12)),
+                shell("/vault/limit", LowerBound(0)),
+                shell("/vault/unavailable", Unavailable),
+            ],
+        );
 
-        let graph = test_graph(&root, &HashSet::from([PathBuf::from("/vault")]), true);
-        let label = |path: &str| {
-            graph
-                .index_of(&WorkspaceNodeId::Folder(PathBuf::from(path)))
-                .and_then(|index| graph.nodes.get(index))
-                .map(|node| node.full_label.clone())
-        };
-        assert_eq!(label("/vault/exact").as_deref(), Some("exact · 1 file"));
-        assert_eq!(label("/vault/lower").as_deref(), Some("lower · 12+ files"));
-        assert_eq!(
-            label("/vault/limit").as_deref(),
-            Some("limit · scan limit reached")
-        );
-        assert_eq!(
-            label("/vault/unavailable").as_deref(),
-            Some("unavailable · count unavailable")
-        );
+        let graph = test_graph(&root, ["/vault"], true);
+        for (path, label) in [
+            ("/vault/exact", "exact · 1 file"),
+            ("/vault/lower", "lower · 12+ files"),
+            ("/vault/limit", "limit · scan limit reached"),
+            ("/vault/unavailable", "unavailable · count unavailable"),
+        ] {
+            assert_eq!(full_label(&graph, &folder_id(path)), Some(label));
+        }
     }
 
     #[test]
     fn expanded_folder_uses_plain_label_after_collapsed_count() {
-        let mut folder = node(
+        let folder = counted(
             "/vault/notes",
-            true,
-            vec![node("/vault/notes/guide.md", false, vec![])],
+            vec![file("/vault/notes/guide.md")],
+            Exact(1),
         );
-        folder.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
         let root = node("/vault", true, vec![folder]);
-        let collapsed = test_graph(&root, &HashSet::from([PathBuf::from("/vault")]), false);
-        let id = WorkspaceNodeId::Folder(PathBuf::from("/vault/notes"));
-        let collapsed_label = collapsed.nodes[collapsed.index_of(&id).unwrap()]
-            .full_label
-            .clone();
-        assert_eq!(collapsed_label, "notes · 1 file");
+        let id = folder_id("/vault/notes");
+        let collapsed = test_graph(&root, ["/vault"], false);
+        assert_eq!(full_label(&collapsed, &id), Some("notes · 1 file"));
 
-        let expanded = test_graph(
-            &root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/notes")]),
-            false,
-        );
-        assert_eq!(
-            expanded.nodes[expanded.index_of(&id).unwrap()].full_label,
-            "notes"
-        );
+        let expanded = test_graph(&root, ["/vault", "/vault/notes"], false);
+        assert_eq!(full_label(&expanded, &id), Some("notes"));
     }
 
     #[test]
@@ -694,58 +750,31 @@ mod tests {
             "/vault",
             true,
             vec![
-                node(
-                    "/vault/src",
-                    true,
-                    vec![node("/vault/src/app.rs", false, vec![])],
-                ),
-                node("/vault/readme.md", false, vec![]),
+                node("/vault/src", true, vec![file("/vault/src/app.rs")]),
+                file("/vault/readme.md"),
             ],
         );
-        let mut expanded = HashSet::from([PathBuf::from("/vault")]);
-        let collapsed = test_graph(&root, &expanded, false);
-        let src = WorkspaceNodeId::Folder(PathBuf::from("/vault/src"));
-        let app = WorkspaceNodeId::File(PathBuf::from("/vault/src/app.rs"));
+        let collapsed = test_graph(&root, ["/vault"], false);
+        let src = folder_id("/vault/src");
+        let app = file_id("/vault/src/app.rs");
         assert!(collapsed.node(&src).unwrap().has_hidden_children);
         assert!(collapsed.node(&app).is_none());
 
-        expanded.insert(PathBuf::from("/vault/src"));
-        let open = test_graph(&root, &expanded, false);
+        let open = test_graph(&root, ["/vault", "/vault/src"], false);
         assert!(!open.node(&src).unwrap().has_hidden_children);
         assert!(open.node(&app).is_some());
     }
 
     #[test]
     fn path_identity_survives_unrelated_sibling_insertion() {
-        let one = node(
-            "/vault",
-            true,
-            vec![node(
-                "/vault/src",
-                true,
-                vec![node("/vault/src/app.rs", false, vec![])],
-            )],
-        );
-        let two = node(
-            "/vault",
-            true,
-            vec![
-                node(
-                    "/vault/docs",
-                    true,
-                    vec![node("/vault/docs/guide.md", false, vec![])],
-                ),
-                node(
-                    "/vault/src",
-                    true,
-                    vec![node("/vault/src/app.rs", false, vec![])],
-                ),
-            ],
-        );
-        let expanded = HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/src")]);
-        let id = WorkspaceNodeId::File(PathBuf::from("/vault/src/app.rs"));
-        assert!(test_graph(&one, &expanded, false).node(&id).is_some());
-        assert!(test_graph(&two, &expanded, false).node(&id).is_some());
+        let src = || node("/vault/src", true, vec![file("/vault/src/app.rs")]);
+        let one = node("/vault", true, vec![src()]);
+        let docs = node("/vault/docs", true, vec![file("/vault/docs/guide.md")]);
+        let two = node("/vault", true, vec![docs, src()]);
+        let expanded = ["/vault", "/vault/src"];
+        let id = file_id("/vault/src/app.rs");
+        assert!(test_graph(&one, expanded, false).node(&id).is_some());
+        assert!(test_graph(&two, expanded, false).node(&id).is_some());
     }
 
     #[test]
@@ -753,15 +782,12 @@ mod tests {
         let root = node(
             "/vault",
             true,
-            vec![
-                node("/vault/a.md", false, vec![]),
-                node("/vault/b.md", false, vec![]),
-            ],
+            vec![file("/vault/a.md"), file("/vault/b.md")],
         );
-        let graph = test_graph(&root, &HashSet::from([PathBuf::from("/vault")]), false);
+        let graph = test_graph(&root, ["/vault"], false);
         let root_id = graph.root_id();
-        let a = WorkspaceNodeId::File(PathBuf::from("/vault/a.md"));
-        let b = WorkspaceNodeId::File(PathBuf::from("/vault/b.md"));
+        let a = file_id("/vault/a.md");
+        let b = file_id("/vault/b.md");
         assert_eq!(graph.first_child(&root_id), Some(a.clone()));
         assert_eq!(graph.parent(&a), Some(root_id));
         assert_eq!(graph.sibling(&a, 1), Some(b));
@@ -769,89 +795,54 @@ mod tests {
 
     #[test]
     fn truncated_workspace_has_an_explicit_status_node() {
-        let root = node(
-            "/vault",
-            true,
-            vec![node("/vault/readme.md", false, vec![])],
-        );
-        let graph = test_graph(&root, &HashSet::from([PathBuf::from("/vault")]), true);
+        let root = node("/vault", true, vec![file("/vault/readme.md")]);
+        let graph = test_graph(&root, ["/vault"], true);
 
         assert!(graph
-            .node(&WorkspaceNodeId::Status(
-                PathBuf::from("/vault"),
-                WorkspaceStatus::Truncated,
-            ))
+            .node(&status_id("/vault", WorkspaceStatus::Truncated))
             .is_some());
     }
 
     #[test]
     fn expanded_folder_shows_stable_loading_then_only_its_accepted_files() {
-        let mut folder = node("/vault/notes", true, vec![]);
-        folder.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
-        let root = node("/vault", true, vec![folder]);
-        let expanded = HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/notes")]);
-        let pending = HashSet::from([PathBuf::from("/vault/notes")]);
+        let root = node("/vault", true, vec![shell("/vault/notes", Exact(1))]);
+        let expanded = paths(["/vault", "/vault/notes"]);
+        let loading_files = status_id("/vault/notes", WorkspaceStatus::LoadingFiles);
+        let a_md = file_id("/vault/notes/a.md");
+        let pending = paths(["/vault/notes"]);
         let loading = from_tree(&root, &expanded, &HashMap::new(), &pending, false);
-        assert!(loading
-            .node(&WorkspaceNodeId::Status(
-                PathBuf::from("/vault/notes"),
-                WorkspaceStatus::LoadingFiles,
-            ))
-            .is_some());
-        assert!(loading
-            .node(&WorkspaceNodeId::File(PathBuf::from("/vault/notes/a.md")))
-            .is_none());
+        assert!(loading.node(&loading_files).is_some());
+        assert!(loading.node(&a_md).is_none());
 
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/notes"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(vec![PathBuf::from("/vault/notes/a.md")]),
-                recursive_supported_file_count: RecursiveFileCount::Exact(1),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
+        let materialized = loaded_at(
+            "/vault/notes",
+            vec![],
+            vec![p("/vault/notes/a.md")],
+            Exact(1),
+            false,
+            DIRECT_PAGE,
+        );
         let loaded = from_tree(&root, &expanded, &materialized, &HashSet::new(), false);
-        assert!(loaded
-            .node(&WorkspaceNodeId::File(PathBuf::from("/vault/notes/a.md")))
-            .is_some());
-        assert!(loaded
-            .node(&WorkspaceNodeId::Status(
-                PathBuf::from("/vault/notes"),
-                WorkspaceStatus::LoadingFiles,
-            ))
-            .is_none());
+        assert!(loaded.node(&a_md).is_some());
+        assert!(loaded.node(&loading_files).is_none());
     }
 
     #[test]
     fn collapsed_folder_never_exposes_retained_materialized_files() {
-        let mut folder = node("/vault/notes", true, vec![]);
-        folder.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
-        let root = node("/vault", true, vec![folder]);
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/notes"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(vec![PathBuf::from("/vault/notes/a.md")]),
-                recursive_supported_file_count: RecursiveFileCount::Exact(1),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &materialized,
-            &HashSet::new(),
+        let root = node("/vault", true, vec![shell("/vault/notes", Exact(1))]);
+        let materialized = loaded_at(
+            "/vault/notes",
+            vec![],
+            vec![p("/vault/notes/a.md")],
+            Exact(1),
             false,
+            DIRECT_PAGE,
         );
-        assert!(graph
-            .node(&WorkspaceNodeId::File(PathBuf::from("/vault/notes/a.md")))
-            .is_none());
+        let graph = graph_of(&root, ["/vault"], &materialized, false);
+        assert!(graph.node(&file_id("/vault/notes/a.md")).is_none());
         assert!(
             graph
-                .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/notes")))
+                .node(&folder_id("/vault/notes"))
                 .unwrap()
                 .has_hidden_children
         );
@@ -859,286 +850,187 @@ mod tests {
 
     #[test]
     fn exact_empty_folders_are_hidden_while_interrupted_unknowns_remain() {
-        let mut empty = node("/vault/empty", true, vec![]);
-        empty.recursive_supported_file_count = Some(RecursiveFileCount::Exact(0));
-        let mut unknown = node("/vault/unknown", true, vec![]);
-        unknown.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let root = node("/vault", true, vec![empty, unknown]);
-
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &HashMap::new(),
-            &HashSet::new(),
+        let root = node(
+            "/vault",
             true,
+            vec![
+                shell("/vault/empty", Exact(0)),
+                shell("/vault/unknown", LowerBound(0)),
+            ],
         );
 
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/empty")))
-            .is_none());
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/unknown")))
-            .is_some());
+        let graph = graph_of(&root, ["/vault"], &HashMap::new(), true);
+
+        assert!(graph.node(&folder_id("/vault/empty")).is_none());
+        assert!(graph.node(&folder_id("/vault/unknown")).is_some());
     }
 
     #[test]
     fn delayed_reveal_hides_only_unresolved_zero_lower_bounds() {
-        let mut pending = node("/vault/pending", true, vec![]);
-        pending.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let mut positive = node("/vault/positive", true, vec![]);
-        positive.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(2));
-        let mut unavailable = node("/vault/unavailable", true, vec![]);
-        unavailable.recursive_supported_file_count = Some(RecursiveFileCount::Unavailable);
-        let root = node("/vault", true, vec![pending, positive, unavailable]);
-        let hidden = HashSet::from([PathBuf::from("/vault/pending")]);
+        let root = node(
+            "/vault",
+            true,
+            vec![
+                shell("/vault/pending", LowerBound(0)),
+                shell("/vault/positive", LowerBound(2)),
+                shell("/vault/unavailable", Unavailable),
+            ],
+        );
 
         let graph = from_tree_with_hidden(
             &root,
-            &HashSet::from([PathBuf::from("/vault")]),
+            &paths(["/vault"]),
             &HashMap::new(),
             &HashSet::new(),
-            &hidden,
+            &paths(["/vault/pending"]),
             false,
         );
 
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/pending")))
-            .is_none());
+        assert!(graph.node(&folder_id("/vault/pending")).is_none());
         assert_eq!(
             graph
-                .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/positive")))
+                .node(&folder_id("/vault/positive"))
                 .map(|node| node.kind.clone()),
             Some(WorkspaceNodeKind::Folder)
         );
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from(
-                "/vault/unavailable"
-            )))
-            .is_some());
+        assert!(graph.node(&folder_id("/vault/unavailable")).is_some());
     }
 
     #[test]
     fn verification_error_relabels_zero_lower_bound_as_unavailable() {
-        let mut shell = node("/vault/locked", true, vec![]);
-        shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let root = node("/vault", true, vec![shell]);
+        let root = node("/vault", true, vec![shell("/vault/locked", LowerBound(0))]);
         let materialized = HashMap::from([(
-            PathBuf::from("/vault/locked"),
+            p("/vault/locked"),
             MaterializedFolder::Error("permission denied".into()),
         )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &materialized,
-            &HashSet::new(),
-            false,
-        );
-        let id = WorkspaceNodeId::Folder(PathBuf::from("/vault/locked"));
-        let idx = graph.index_of(&id).expect("error folder remains visible");
+        let graph = graph_of(&root, ["/vault"], &materialized, false);
+        let idx = graph
+            .index_of(&folder_id("/vault/locked"))
+            .expect("error folder remains visible");
         assert_eq!(graph.nodes[idx].full_label, "locked · count unavailable");
     }
 
     #[test]
     fn completed_lazy_scan_removes_a_previously_unknown_exact_empty_folder() {
-        let mut shell = node("/vault/unknown", true, vec![]);
-        shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let root = node("/vault", true, vec![shell]);
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/unknown"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(Vec::new()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(0),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/unknown")]),
-            &materialized,
-            &HashSet::new(),
-            true,
+        let root = node("/vault", true, vec![shell("/vault/unknown", LowerBound(0))]);
+        let materialized = loaded_at(
+            "/vault/unknown",
+            vec![],
+            vec![],
+            Exact(0),
+            false,
+            DIRECT_PAGE,
         );
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/unknown")))
-            .is_none());
+
+        let graph = graph_of(&root, ["/vault", "/vault/unknown"], &materialized, true);
+        assert!(graph.node(&folder_id("/vault/unknown")).is_none());
     }
 
     #[test]
     fn removed_shell_uses_nearest_visible_ancestor_before_root_fallback() {
-        let shell_path = PathBuf::from("/vault/Documents/Archive");
-        let documents_path = PathBuf::from("/vault/Documents");
-        let mut shell = node(shell_path.to_str().unwrap(), true, vec![]);
-        shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let mut documents = node(documents_path.to_str().unwrap(), true, vec![shell.clone()]);
-        documents.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let mut root = node("/vault", true, vec![documents]);
-        root.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let materialized = HashMap::from([(
-            shell_path.clone(),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(Vec::new()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(0),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-        let graph = from_tree(
+        let shell_path = "/vault/Documents/Archive";
+        let documents_path = "/vault/Documents";
+        let documents = counted(
+            documents_path,
+            vec![shell(shell_path, LowerBound(0))],
+            LowerBound(0),
+        );
+        let root = counted("/vault", vec![documents], LowerBound(0));
+        let materialized = loaded_at(shell_path, vec![], vec![], Exact(0), false, DIRECT_PAGE);
+        let graph = graph_of(
             &root,
-            &HashSet::from([PathBuf::from("/vault"), documents_path.clone(), shell_path]),
+            ["/vault", documents_path, shell_path],
             &materialized,
-            &HashSet::new(),
             true,
         );
         assert_eq!(
-            graph.nearest_visible_ancestor(PathBuf::from("/vault/Documents/Archive").as_path()),
-            Some(WorkspaceNodeId::Folder(documents_path.clone()))
+            graph.nearest_visible_ancestor(&p(shell_path)),
+            Some(folder_id(documents_path))
         );
 
-        let mut direct_shell = node("/vault/direct", true, vec![]);
-        direct_shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let mut direct_root = node("/vault", true, vec![direct_shell]);
-        direct_root.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let direct_materialized = HashMap::from([(
-            PathBuf::from("/vault/direct"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(Vec::new()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(0),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-        let direct_graph = from_tree(
+        let direct_root = counted(
+            "/vault",
+            vec![shell("/vault/direct", LowerBound(0))],
+            LowerBound(0),
+        );
+        let direct_materialized = loaded_at(
+            "/vault/direct",
+            vec![],
+            vec![],
+            Exact(0),
+            false,
+            DIRECT_PAGE,
+        );
+        let direct_graph = graph_of(
             &direct_root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/direct")]),
+            ["/vault", "/vault/direct"],
             &direct_materialized,
-            &HashSet::new(),
             true,
         );
         assert_eq!(
-            direct_graph.nearest_visible_ancestor(PathBuf::from("/vault/direct").as_path()),
+            direct_graph.nearest_visible_ancestor(&p("/vault/direct")),
             Some(direct_graph.root_id())
         );
     }
 
     #[test]
     fn loaded_interrupted_branch_renders_discovered_folders_files_and_status() {
-        let mut shell = node("/vault/limited", true, vec![]);
-        shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let root = node("/vault", true, vec![shell]);
-        let mut notes = node("/vault/limited/notes", true, vec![]);
-        notes.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/limited"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(vec![notes]),
-                files: Arc::new(vec![PathBuf::from("/vault/limited/readme.md")]),
-                recursive_supported_file_count: RecursiveFileCount::LowerBound(2),
-                truncated: true,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/limited")]),
-            &materialized,
-            &HashSet::new(),
+        let root = node("/vault", true, vec![shell("/vault/limited", LowerBound(0))]);
+        let materialized = loaded_at(
+            "/vault/limited",
+            vec![shell("/vault/limited/notes", Exact(1))],
+            vec![p("/vault/limited/readme.md")],
+            LowerBound(2),
             true,
+            DIRECT_PAGE,
         );
 
+        let graph = graph_of(&root, ["/vault", "/vault/limited"], &materialized, true);
+
+        assert!(graph.node(&folder_id("/vault/limited/notes")).is_some());
+        assert!(graph.node(&file_id("/vault/limited/readme.md")).is_some());
         assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from(
-                "/vault/limited/notes"
-            )))
-            .is_some());
-        assert!(graph
-            .node(&WorkspaceNodeId::File(PathBuf::from(
-                "/vault/limited/readme.md"
-            )))
-            .is_some());
-        assert!(graph
-            .node(&WorkspaceNodeId::Status(
-                PathBuf::from("/vault/limited"),
-                WorkspaceStatus::BranchTruncated,
+            .node(&status_id(
+                "/vault/limited",
+                WorkspaceStatus::BranchTruncated
             ))
             .is_some());
     }
 
     #[test]
     fn exact_branch_reuses_retained_folders_with_indexed_immediate_files() {
-        let mut nested = node("/vault/notes/nested", true, vec![]);
-        nested.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
+        let nested = shell("/vault/notes/nested", Exact(1));
         let notes = node("/vault/notes", true, vec![nested.clone()]);
         let root = node("/vault", true, vec![notes]);
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/notes"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(vec![nested]),
-                files: Arc::new(vec![PathBuf::from("/vault/notes/readme.md")]),
-                recursive_supported_file_count: RecursiveFileCount::Exact(2),
-                truncated: false,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/notes")]),
-            &materialized,
-            &HashSet::new(),
+        let materialized = loaded_at(
+            "/vault/notes",
+            vec![nested],
+            vec![p("/vault/notes/readme.md")],
+            Exact(2),
             false,
+            DIRECT_PAGE,
         );
+        let graph = graph_of(&root, ["/vault", "/vault/notes"], &materialized, false);
 
-        assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from(
-                "/vault/notes/nested"
-            )))
-            .is_some());
-        assert!(graph
-            .node(&WorkspaceNodeId::File(PathBuf::from(
-                "/vault/notes/readme.md"
-            )))
-            .is_some());
+        assert!(graph.node(&folder_id("/vault/notes/nested")).is_some());
+        assert!(graph.node(&file_id("/vault/notes/readme.md")).is_some());
     }
 
     #[test]
     fn interrupted_branch_without_discoveries_has_truthful_terminal_status() {
-        let mut shell = node("/vault/limited", true, vec![]);
-        shell.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        let root = node("/vault", true, vec![shell]);
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault/limited"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(Vec::new()),
-                recursive_supported_file_count: RecursiveFileCount::LowerBound(0),
-                truncated: true,
-                shown: crate::tree::DIRECT_PAGE,
-            },
-        )]);
-
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault"), PathBuf::from("/vault/limited")]),
-            &materialized,
-            &HashSet::new(),
+        let root = node("/vault", true, vec![shell("/vault/limited", LowerBound(0))]);
+        let materialized = loaded_at(
+            "/vault/limited",
+            vec![],
+            vec![],
+            LowerBound(0),
             true,
+            DIRECT_PAGE,
         );
-        let status = WorkspaceNodeId::Status(
-            PathBuf::from("/vault/limited"),
-            WorkspaceStatus::BranchTruncated,
-        );
-        assert_eq!(
-            graph
-                .index_of(&status)
-                .and_then(|index| graph.nodes.get(index))
-                .map(|node| node.full_label.as_str()),
-            Some("More items not indexed")
-        );
+
+        let graph = graph_of(&root, ["/vault", "/vault/limited"], &materialized, true);
+        let status = status_id("/vault/limited", WorkspaceStatus::BranchTruncated);
+        assert_eq!(full_label(&graph, &status), Some("More items not indexed"));
     }
 
     #[test]
@@ -1147,37 +1039,16 @@ mod tests {
         let files: Vec<PathBuf> = (0..5)
             .map(|i| PathBuf::from(format!("/vault/n{i}.md")))
             .collect();
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(Vec::new()),
-                files: Arc::new(files.clone()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(5),
-                truncated: false,
-                shown: 2,
-            },
-        )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &materialized,
-            &HashSet::new(),
-            false,
-        );
+        let materialized = loaded_at("/vault", vec![], files.clone(), Exact(5), false, 2);
+        let graph = graph_of(&root, ["/vault"], &materialized, false);
         assert!(graph
             .node(&WorkspaceNodeId::File(files[1].clone()))
             .is_some());
         assert!(graph
             .node(&WorkspaceNodeId::File(files[2].clone()))
             .is_none());
-        let more = WorkspaceNodeId::Status(PathBuf::from("/vault"), WorkspaceStatus::MoreItems);
-        assert_eq!(
-            graph
-                .index_of(&more)
-                .and_then(|index| graph.nodes.get(index))
-                .map(|node| node.full_label.as_str()),
-            Some("More… (3 left)")
-        );
+        let more = status_id("/vault", WorkspaceStatus::MoreItems);
+        assert_eq!(full_label(&graph, &more), Some("More… (3 left)"));
         assert_eq!(
             graph.node(&more).map(|n| n.kind.clone()),
             Some(WorkspaceNodeKind::More)
@@ -1187,82 +1058,36 @@ mod tests {
     #[test]
     fn page_counts_folders_before_files() {
         let folders: Vec<Node> = (0..3)
-            .map(|i| {
-                let mut folder = node(&format!("/vault/d{i}"), true, vec![]);
-                folder.recursive_supported_file_count = Some(RecursiveFileCount::Exact(1));
-                folder
-            })
+            .map(|i| shell(&format!("/vault/d{i}"), Exact(1)))
             .collect();
         let root = node("/vault", true, vec![]);
-        let files = vec![PathBuf::from("/vault/a.md")];
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(folders),
-                files: Arc::new(files.clone()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(1),
-                truncated: false,
-                shown: 3,
-            },
-        )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &materialized,
-            &HashSet::new(),
+        let materialized = loaded_at(
+            "/vault",
+            folders,
+            vec![p("/vault/a.md")],
+            Exact(1),
             false,
+            3,
         );
+        let graph = graph_of(&root, ["/vault"], &materialized, false);
+        assert!(graph.node(&folder_id("/vault/d2")).is_some());
+        assert!(graph.node(&file_id("/vault/a.md")).is_none());
         assert!(graph
-            .node(&WorkspaceNodeId::Folder(PathBuf::from("/vault/d2")))
-            .is_some());
-        assert!(graph
-            .node(&WorkspaceNodeId::File(files[0].clone()))
-            .is_none());
-        assert!(graph
-            .node(&WorkspaceNodeId::Status(
-                PathBuf::from("/vault"),
-                WorkspaceStatus::MoreItems
-            ))
+            .node(&status_id("/vault", WorkspaceStatus::MoreItems))
             .is_some());
     }
 
     #[test]
     fn more_count_excludes_exact_empty_folders() {
-        let mk = |name: &str, count| {
-            let mut folder = node(&format!("/vault/{name}"), true, vec![]);
-            folder.recursive_supported_file_count = Some(count);
-            folder
-        };
         let folders = vec![
-            mk("a", RecursiveFileCount::Exact(1)),
-            mk("empty", RecursiveFileCount::Exact(0)),
-            mk("c", RecursiveFileCount::Exact(1)),
+            shell("/vault/a", Exact(1)),
+            shell("/vault/empty", Exact(0)),
+            shell("/vault/c", Exact(1)),
         ];
         let root = node("/vault", true, vec![]);
-        let materialized = HashMap::from([(
-            PathBuf::from("/vault"),
-            MaterializedFolder::Loaded {
-                folders: Arc::new(folders),
-                files: Arc::new(Vec::new()),
-                recursive_supported_file_count: RecursiveFileCount::Exact(2),
-                truncated: false,
-                shown: 1,
-            },
-        )]);
-        let graph = from_tree(
-            &root,
-            &HashSet::from([PathBuf::from("/vault")]),
-            &materialized,
-            &HashSet::new(),
-            false,
-        );
-        let more = WorkspaceNodeId::Status(PathBuf::from("/vault"), WorkspaceStatus::MoreItems);
-        assert_eq!(
-            graph
-                .index_of(&more)
-                .and_then(|index| graph.nodes.get(index))
-                .map(|node| node.full_label.as_str()),
-            Some("More… (1 left)")
-        );
+        let materialized = loaded_at("/vault", folders, vec![], Exact(2), false, 1);
+        let graph = graph_of(&root, ["/vault"], &materialized, false);
+        let more = status_id("/vault", WorkspaceStatus::MoreItems);
+        assert_eq!(full_label(&graph, &more), Some("More… (1 left)"));
     }
 }
