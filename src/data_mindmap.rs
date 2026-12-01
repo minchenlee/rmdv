@@ -1,5 +1,5 @@
 use crate::ast::BlockId;
-use crate::mindmap::{fit_label_for_node, MNode};
+use crate::mindmap::{self, MNode};
 use iced::Size;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -22,6 +22,9 @@ pub enum PathSeg {
 }
 
 const MAX_DEPTH: usize = 64;
+
+/// The path of every visible node, for its preview.
+type Paths = HashMap<BlockId, Vec<PathSeg>>;
 
 /// Returns (text, is_string) for a JSON scalar.
 fn json_scalar(v: &serde_json::Value) -> (String, bool) {
@@ -64,13 +67,7 @@ pub(crate) fn from_yaml(v: &serde_yaml::Value) -> DataValue {
         serde_yaml::Value::Sequence(a) => DataValue::Array(a.iter().map(from_yaml).collect()),
         serde_yaml::Value::Mapping(m) => DataValue::Object(
             m.iter()
-                .map(|(k, val)| {
-                    let key = match k {
-                        serde_yaml::Value::String(s) => s.clone(),
-                        other => yaml_scalar(other).0,
-                    };
-                    (key, from_yaml(val))
-                })
+                .map(|(k, val)| (yaml_scalar(k).0, from_yaml(val)))
                 .collect(),
         ),
         scalar => {
@@ -91,7 +88,7 @@ fn scalar_label(text: &str, is_string: bool) -> String {
 
 struct Builder<'a> {
     nodes: Vec<MNode>,
-    paths: HashMap<BlockId, Vec<PathSeg>>,
+    paths: Paths,
     explicit_collapsed: Option<&'a HashSet<BlockId>>,
     collapse_depth: Option<u8>,
     depth_collapsed: HashSet<BlockId>,
@@ -116,32 +113,25 @@ impl Builder<'_> {
         id
     }
 
-    /// Push a node, return its index. `full` is the untruncated label text.
-    fn push(&mut self, full: String, level: u8, path: Vec<PathSeg>) -> usize {
+    /// Push a node, return its index and id. `full` is the untruncated label
+    /// text.
+    fn push(&mut self, full: String, level: u8, path: Vec<PathSeg>) -> (usize, BlockId) {
         let id = self.mint();
-        let (label, truncated) = fit_label_for_node(&full);
         self.paths.insert(id, path);
-        let idx = self.nodes.len();
-        self.nodes.push(MNode {
-            id: Some(id),
-            label,
-            full_label: full,
-            truncated,
-            level,
-            children: Vec::new(),
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        });
-        idx
+        self.nodes.push(MNode::new(id, full, level));
+        (self.nodes.len() - 1, id)
+    }
+
+    /// Whether depth folding closes a branch at `level`.
+    fn folds_at(&self, level: u8) -> bool {
+        self.collapse_depth
+            .is_some_and(|depth| depth > 0 && level >= depth)
     }
 
     fn should_collapse(&self, id: BlockId, level: u8) -> bool {
         self.explicit_collapsed
             .is_some_and(|collapsed| collapsed.contains(&id))
-            || self
-                .collapse_depth
-                .is_some_and(|depth| depth > 0 && level >= depth)
+            || self.folds_at(level)
     }
 
     /// Advance structural IDs through a hidden subtree without allocating
@@ -171,11 +161,7 @@ impl Builder<'_> {
         let id = self.mint();
         if matches!(value, DataValue::Object(_) | DataValue::Array(_)) {
             let node_level = level.saturating_add(1);
-            if self
-                .collapse_depth
-                .is_some_and(|depth| depth > 0 && node_level >= depth)
-                && has_rendered_children(value, node_level)
-            {
+            if self.folds_at(node_level) && has_rendered_children(value, node_level) {
                 self.depth_collapsed.insert(id);
             }
             self.skip_children(value, node_level);
@@ -185,7 +171,7 @@ impl Builder<'_> {
     /// Walk `value`, attaching produced child nodes to `parent_idx`.
     fn walk_children(&mut self, parent_idx: usize, value: &DataValue, level: u8, path: &[PathSeg]) {
         if level as usize >= MAX_DEPTH {
-            let idx = self.push("…".to_string(), level, path.to_vec());
+            let (idx, _) = self.push("…".to_string(), level, path.to_vec());
             self.nodes[parent_idx].children.push(idx);
             return;
         }
@@ -221,14 +207,13 @@ impl Builder<'_> {
         match val {
             DataValue::Scalar(text, is_string) => {
                 let full = format!("{head}: {}", scalar_label(text, *is_string));
-                let idx = self.push(full, level + 1, path);
+                let (idx, _) = self.push(full, level + 1, path);
                 self.nodes[parent_idx].children.push(idx);
             }
             DataValue::Object(_) | DataValue::Array(_) => {
                 let node_level = level.saturating_add(1);
-                let idx = self.push(head, node_level, path.clone());
+                let (idx, id) = self.push(head, node_level, path.clone());
                 self.nodes[parent_idx].children.push(idx);
-                let id = self.nodes[idx].id.expect("data mindmap nodes have IDs");
                 if self.should_collapse(id, node_level) && has_rendered_children(val, node_level) {
                     self.nodes[idx].has_hidden_children = true;
                     if self.collapse_depth.is_some() {
@@ -248,7 +233,7 @@ fn build_tree_with_policy(
     doc_title: &str,
     explicit_collapsed: Option<&HashSet<BlockId>>,
     collapse_depth: Option<u8>,
-) -> (Vec<MNode>, HashMap<BlockId, Vec<PathSeg>>, HashSet<BlockId>) {
+) -> (Vec<MNode>, Paths, HashSet<BlockId>) {
     let mut b = Builder {
         nodes: Vec::new(),
         paths: HashMap::new(),
@@ -257,20 +242,7 @@ fn build_tree_with_policy(
         depth_collapsed: HashSet::new(),
         next_id: 0,
     };
-    let root_id = b.mint();
-    let (label, truncated) = fit_label_for_node(doc_title);
-    b.paths.insert(root_id, Vec::new());
-    b.nodes.push(MNode {
-        id: Some(root_id),
-        label,
-        full_label: doc_title.to_string(),
-        truncated,
-        level: 0,
-        children: Vec::new(),
-        has_hidden_children: false,
-        x: 0.0,
-        y: 0.0,
-    });
+    let (_, root_id) = b.push(doc_title.to_string(), 0, Vec::new());
     if b.should_collapse(root_id, 0) && has_rendered_children(root, 0) {
         b.nodes[0].has_hidden_children = true;
         b.skip_children(root, 0);
@@ -289,44 +261,13 @@ pub fn build_tree(
     (nodes, paths)
 }
 
-fn title_for(file: Option<&Path>) -> String {
-    file.and_then(|p| p.file_stem())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Document".into())
-}
-
 /// Root + a single warning child. Used for parse errors and unsupported langs.
-fn fallback(title: &str, warning: &str) -> (Vec<MNode>, HashMap<BlockId, Vec<PathSeg>>) {
-    let mut paths = HashMap::new();
-    let (rl, rt) = fit_label_for_node(title);
-    paths.insert(BlockId(0), Vec::new());
-    let (wl, wt) = fit_label_for_node(warning);
-    paths.insert(BlockId(1), Vec::new());
-    let nodes = vec![
-        MNode {
-            id: Some(BlockId(0)),
-            label: rl,
-            full_label: title.to_string(),
-            truncated: rt,
-            level: 0,
-            children: vec![1],
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        },
-        MNode {
-            id: Some(BlockId(1)),
-            label: wl,
-            full_label: warning.to_string(),
-            truncated: wt,
-            level: 1,
-            children: Vec::new(),
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        },
-    ];
-    (nodes, paths)
+fn fallback(title: &str, warning: String) -> (Vec<MNode>, Paths, HashSet<BlockId>) {
+    let mut root = MNode::new(BlockId(0), title.to_string(), 0);
+    root.children.push(1);
+    let nodes = vec![root, MNode::new(BlockId(1), warning, 1)];
+    let paths = HashMap::from([(BlockId(0), Vec::new()), (BlockId(1), Vec::new())]);
+    (nodes, paths, HashSet::new())
 }
 
 fn parse_to_value(source: &str, lang: &str) -> Option<DataValue> {
@@ -361,33 +302,39 @@ pub(crate) fn from_toml(value: &toml::Value) -> DataValue {
     }
 }
 
+/// Parse `source` and build and lay out its graph in one walk, folded by
+/// an explicit collapsed set or by depth. Also returns the nodes that depth
+/// folding collapsed.
+fn build_layout_with_policy(
+    source: &str,
+    lang: &str,
+    file: Option<&Path>,
+    explicit_collapsed: Option<&HashSet<BlockId>>,
+    collapse_depth: Option<u8>,
+) -> (Vec<MNode>, Size, Paths, HashSet<BlockId>) {
+    let title = mindmap::doc_title(file);
+    let (mut nodes, paths, collapsed) = match lang {
+        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
+            Some(value) => {
+                build_tree_with_policy(&value, &title, explicit_collapsed, collapse_depth)
+            }
+            None => fallback(&title, format!("⚠ invalid {lang}")),
+        },
+        other => fallback(&title, format!("⚠ {other} mindmap not supported")),
+    };
+    let size = mindmap::lay_out(&mut nodes);
+    (nodes, size, paths, collapsed)
+}
+
 pub fn build_layout(
     source: &str,
     lang: &str,
     file: Option<&Path>,
     collapsed: &HashSet<BlockId>,
 ) -> (Vec<MNode>, Size, HashMap<BlockId, Vec<PathSeg>>) {
-    let title = title_for(file);
-    let (nodes, paths) = match lang {
-        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
-            Some(v) => build_tree(&v, &title, collapsed),
-            None => fallback(&title, &format!("⚠ invalid {lang}")),
-        },
-        other => fallback(&title, &format!("⚠ {other} mindmap not supported")),
-    };
-    let (nodes, size) = finish_layout(nodes);
+    let (nodes, size, paths, _) =
+        build_layout_with_policy(source, lang, file, Some(collapsed), None);
     (nodes, size, paths)
-}
-
-fn finish_layout(mut nodes: Vec<MNode>) -> (Vec<MNode>, Size) {
-    let mut y_cursor: f32 = crate::mindmap::PAD;
-    crate::mindmap::layout(&mut nodes, 0, &mut y_cursor);
-    let max_level = nodes.iter().map(|n| n.level).max().unwrap_or(0) as f32;
-    let width = crate::mindmap::PAD * 2.0
-        + crate::mindmap::NODE_W
-        + max_level * (crate::mindmap::NODE_W + crate::mindmap::X_GAP);
-    let height = y_cursor + crate::mindmap::PAD;
-    (nodes, Size::new(width, height))
 }
 
 /// Build and lay out a depth-folded graph in one parse/walk. Hidden descendants
@@ -403,22 +350,7 @@ pub fn build_layout_for_depth(
     HashMap<BlockId, Vec<PathSeg>>,
     HashSet<BlockId>,
 ) {
-    let title = title_for(file);
-    let (nodes, paths, collapsed) = match lang {
-        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
-            Some(value) => build_tree_with_policy(&value, &title, None, Some(depth)),
-            None => {
-                let (nodes, paths) = fallback(&title, &format!("⚠ invalid {lang}"));
-                (nodes, paths, HashSet::new())
-            }
-        },
-        other => {
-            let (nodes, paths) = fallback(&title, &format!("⚠ {other} mindmap not supported"));
-            (nodes, paths, HashSet::new())
-        }
-    };
-    let (nodes, size) = finish_layout(nodes);
-    (nodes, size, paths, collapsed)
+    build_layout_with_policy(source, lang, file, None, Some(depth))
 }
 
 /// Collapse every branching node at or below `depth`, preserving the root at
@@ -430,8 +362,7 @@ pub fn collapsed_for_depth(
     file: Option<&Path>,
     depth: u8,
 ) -> HashSet<BlockId> {
-    let (_, _, _, collapsed) = build_layout_for_depth(source, lang, file, depth);
-    collapsed
+    build_layout_for_depth(source, lang, file, depth).3
 }
 
 /// Look up a YAML mapping value by the *stringified* form of its key.
@@ -501,13 +432,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
     match lang {
         "json" => {
             let root: serde_json::Value = serde_json::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(k) => cur.get(k)?,
-                    PathSeg::Index(i) => cur.get(i)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(k) => cur.get(k),
+                PathSeg::Index(i) => cur.get(i),
+            })?;
             match cur {
                 serde_json::Value::String(s) => Some(s.clone()),
                 other => serde_json::to_string_pretty(other).ok(),
@@ -515,13 +443,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
         }
         "yaml" => {
             let root: serde_yaml::Value = serde_yaml::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(k) => yaml_get_by_str_key(cur, k)?,
-                    PathSeg::Index(i) => cur.get(*i)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(k) => yaml_get_by_str_key(cur, k),
+                PathSeg::Index(i) => cur.get(*i),
+            })?;
             match cur {
                 serde_yaml::Value::String(s) => Some(s.clone()),
                 other => serde_yaml::to_string(other).ok(),
@@ -529,13 +454,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
         }
         "toml" => {
             let root: toml::Value = toml::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(key) => cur.get(key)?,
-                    PathSeg::Index(index) => cur.get(*index)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(key) => cur.get(key),
+                PathSeg::Index(index) => cur.get(*index),
+            })?;
             match cur {
                 toml::Value::String(value) => Some(value.clone()),
                 toml::Value::Array(_) => Some(cur.to_string()),
