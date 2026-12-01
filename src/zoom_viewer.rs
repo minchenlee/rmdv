@@ -83,7 +83,10 @@ pub struct State {
 impl State {
     /// The scale and pan drawn now in `bounds`.
     pub fn resolved(&self, content: Size, bounds: Size) -> (f32, Vector) {
-        resolve(self.view, content, bounds)
+        match self.view {
+            View::Fit => (fit_scale(content, bounds), Vector::ZERO),
+            View::Manual { scale, pan } => (scale, clamp_pan(pan, content * scale, bounds)),
+        }
     }
 }
 
@@ -157,13 +160,6 @@ pub fn detail_tier(scale: f32) -> u32 {
     tier
 }
 
-fn resolve(view: View, content: Size, bounds: Size) -> (f32, Vector) {
-    match view {
-        View::Fit => (fit_scale(content, bounds), Vector::ZERO),
-        View::Manual { scale, pan } => (scale, clamp_pan(pan, content * scale, bounds)),
-    }
-}
-
 /// The drawn image rectangle.
 pub fn image_rect(bounds: Rectangle, content: Size, scale: f32, pan: Vector) -> Rectangle {
     let size = content * scale;
@@ -176,12 +172,12 @@ pub fn image_rect(bounds: Rectangle, content: Size, scale: f32, pan: Vector) -> 
 
 /// Zoom by `factor` about `anchor` (an absolute point), within the limits.
 fn zoom_by(state: &mut State, content: Size, bounds: Rectangle, factor: f32, anchor: Point) {
-    let (scale, _) = resolve(state.view, content, bounds.size());
+    let (scale, _) = state.resolved(content, bounds.size());
     zoom_to(state, content, bounds, scale * factor, anchor);
 }
 
 fn zoom_to(state: &mut State, content: Size, bounds: Rectangle, to: f32, anchor: Point) {
-    let (scale, pan) = resolve(state.view, content, bounds.size());
+    let (scale, pan) = state.resolved(content, bounds.size());
     let (min, max) = scale_limits(fit_scale(content, bounds.size()));
     let to = to.clamp(min, max);
     if !to.is_finite() || to <= 0.0 {
@@ -195,23 +191,20 @@ fn zoom_to(state: &mut State, content: Size, bounds: Rectangle, to: f32, anchor:
 }
 
 fn pan_to(state: &mut State, content: Size, bounds: Rectangle, pan: Vector) {
-    let (scale, _) = resolve(state.view, content, bounds.size());
+    let (scale, _) = state.resolved(content, bounds.size());
     state.view = View::Manual {
         scale,
         pan: clamp_pan(pan, content * scale, bounds.size()),
     };
 }
 
-fn is_fit(state: &State, content: Size, bounds: Size) -> bool {
-    match state.view {
-        View::Fit => true,
-        View::Manual { scale, .. } => (scale - fit_scale(content, bounds)).abs() < 1e-3,
-    }
-}
-
 /// Double-click: from Fit to 100% about the pointer, otherwise to Fit.
 fn toggle_fit(state: &mut State, content: Size, bounds: Rectangle, anchor: Point) {
-    if is_fit(state, content, bounds.size()) {
+    let at_fit = match state.view {
+        View::Fit => true,
+        View::Manual { scale, .. } => (scale - fit_scale(content, bounds.size())).abs() < 1e-3,
+    };
+    if at_fit {
         zoom_to(state, content, bounds, 1.0, anchor);
     } else {
         state.view = View::Fit;
