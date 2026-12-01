@@ -48,21 +48,8 @@ fn find_uncommented(src: &str, needle: &str, from: usize) -> Option<usize> {
         let idx = search + rel;
         // Scan back to line start; a match is commented if an unescaped `%`
         // precedes it on the same line.
-        let line_start = src[..idx].rfind('\n').map(|n| n + 1).unwrap_or(0);
-        let prefix = src[line_start..idx].as_bytes();
-        let mut commented = false;
-        let mut i = 0;
-        while i < prefix.len() {
-            match prefix[i] {
-                b'\\' => i += 2, // escaped char, skip next
-                b'%' => {
-                    commented = true;
-                    break;
-                }
-                _ => i += 1,
-            }
-        }
-        if !commented {
+        let line_start = src[..idx].rfind('\n').map_or(0, |n| n + 1);
+        if find_unescaped(&src[line_start..idx], b'%').is_none() {
             return Some(idx);
         }
         search = idx + needle.len();
@@ -167,7 +154,7 @@ impl<'a> Parser<'a> {
             }
             "rule" => {
                 self.skip_command_token();
-                let _ = self.read_optional();
+                self.skip_optional_arg();
                 let _ = self.read_group_or_empty();
                 let _ = self.read_group_or_empty();
                 Some(Block::Rule)
@@ -278,7 +265,7 @@ impl<'a> Parser<'a> {
                 }
                 seen_item = true;
                 self.skip_command_token();
-                let _ = self.read_optional();
+                self.skip_optional_arg();
                 continue;
             }
             // Nested list inside the current item.
@@ -309,7 +296,7 @@ impl<'a> Parser<'a> {
     // ---- tabular ----
 
     fn parse_tabular(&mut self) -> Block {
-        let _ = self.read_optional(); // optional positional arg [t]/[b]
+        self.skip_optional_arg(); // optional positional arg [t]/[b]
         let _spec = self.read_group_or_empty(); // column spec
         let body = self.take_until("\\end{tabular}");
 
@@ -340,10 +327,10 @@ impl<'a> Parser<'a> {
 
     fn parse_verbatim(&mut self, env: &str) -> Block {
         // lstlisting may carry `[options]` on the SAME line as \begin. Only
-        // consume them there — read_optional()'s skip_inline_ws crosses newlines
+        // consume them there — skip_optional_arg()'s skip_inline_ws crosses newlines
         // and would otherwise swallow a body line that starts with `[`.
         if env == "lstlisting" && self.opt_on_current_line() {
-            let _ = self.read_optional();
+            self.skip_optional_arg();
         }
         // Skip a single leading newline right after \begin{env}.
         if self.at_str("\r\n") {
@@ -369,7 +356,7 @@ impl<'a> Parser<'a> {
     // ---- figure ----
 
     fn parse_figure(&mut self) -> Block {
-        let _ = self.read_optional(); // [htbp] placement
+        self.skip_optional_arg(); // [htbp] placement
         let body = self.take_until("\\end{figure}");
         let image = |url| Block::Image {
             url,
@@ -499,28 +486,9 @@ impl<'a> Parser<'a> {
         if self.bytes.get(self.pos) != Some(&b'{') {
             return String::new();
         }
-        self.pos += 1;
-        let start = self.pos;
-        let mut depth = 1;
-        while self.pos < self.bytes.len() {
-            let c = self.bytes[self.pos];
-            if c == b'\\' {
-                self.pos = (self.pos + 2).min(self.bytes.len());
-                continue;
-            }
-            if c == b'{' {
-                depth += 1;
-            } else if c == b'}' {
-                depth -= 1;
-                if depth == 0 {
-                    let s = self.src[start..self.pos].to_string();
-                    self.pos += 1;
-                    return s;
-                }
-            }
-            self.pos += 1;
-        }
-        self.src[start..self.pos].to_string()
+        let (inner, after) = read_leading_group(&self.src[self.pos..]).unwrap_or_default();
+        self.pos = self.src.len() - after.len();
+        inner
     }
 
     /// True if an optional `[...]` group begins on the current line (only
@@ -533,22 +501,18 @@ impl<'a> Parser<'a> {
         self.bytes.get(i) == Some(&b'[')
     }
 
-    /// Reads an optional `[...]` argument, returning its inner text if present.
-    fn read_optional(&mut self) -> Option<String> {
+    /// Skips an optional `[...]` argument, if one is present.
+    fn skip_optional_arg(&mut self) {
         self.skip_inline_ws();
         if self.bytes.get(self.pos) != Some(&b'[') {
-            return None;
+            return;
         }
-        self.pos += 1;
-        let start = self.pos;
         while self.pos < self.bytes.len() && self.bytes[self.pos] != b']' {
             self.pos += 1;
         }
-        let s = self.src[start..self.pos].to_string();
         if self.pos < self.bytes.len() {
             self.pos += 1;
         }
-        Some(s)
     }
 
     fn at_str(&self, s: &str) -> bool {
@@ -893,7 +857,7 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
         }
         // Inline math literal `$...$` (not display $$).
         if c == b'$' && bytes.get(i + 1) != Some(&b'$') {
-            if let Some(end_rel) = find_unescaped_dollar(&s[i + 1..]) {
+            if let Some(end_rel) = find_unescaped(&s[i + 1..], b'$') {
                 let end = i + 1 + end_rel;
                 text.push_str(&s[i..=end]); // keep delimiters
                 i = end + 1;
@@ -1080,15 +1044,16 @@ fn take_arg(s: &str) -> (String, &str) {
     read_leading_group(t).unwrap_or((String::new(), t))
 }
 
-fn find_unescaped_dollar(s: &str) -> Option<usize> {
+/// The first `target` byte in `s` that no backslash escapes.
+fn find_unescaped(s: &str, target: u8) -> Option<usize> {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' {
-            i += 2;
+            i += 2; // escaped char, skip next
             continue;
         }
-        if b[i] == b'$' {
+        if b[i] == target {
             return Some(i);
         }
         i += 1;
