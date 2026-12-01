@@ -6,7 +6,6 @@
 
 use super::reader_menu::{drag, fixture, hit, paragraph};
 use super::*;
-use crate::ast::Block;
 
 /// The text the reader reports as selected, read with a right press at
 /// `probe` (a spot that does not change the selection).

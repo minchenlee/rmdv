@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::app::lifecycle::WINDOW_MIN_SIZE;
-use iced::advanced::widget::{Id, Operation};
 
 /// A point on the toolbar's blank space: left of the view switch and clear
 /// of the file name, the Show Sidebar button, and Back / Forward.

@@ -7,7 +7,7 @@
 
 use super::gestures::{hscroll_rows, wide_table_app};
 use super::*;
-use crate::ast::{Block, DiagramKind};
+use crate::ast::DiagramKind;
 use crate::render::draw_log;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

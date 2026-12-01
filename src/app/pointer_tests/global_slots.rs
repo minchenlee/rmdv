@@ -24,7 +24,7 @@ fn two_workspaces(tag: &str) -> (App, PathBuf, PathBuf) {
 }
 
 fn cleanup(app: &App, a: &Path) {
-    let _ = std::fs::remove_file(prefs_path(&app));
+    let _ = std::fs::remove_file(prefs_path(app));
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
 }
 

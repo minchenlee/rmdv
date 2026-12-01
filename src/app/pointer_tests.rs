@@ -663,6 +663,12 @@ fn long_doc_app() -> App {
     doc_app("/tmp/pointer-long.md", paragraphs(200))
 }
 
+/// What a click on the file tree row for `path` publishes.
+fn row_click(path: &Path, is_dir: bool) -> Message {
+    let path = path.to_path_buf();
+    Message::TreeRowClicked { path, is_dir }
+}
+
 /// What the Zen editor publishes when `c` is typed.
 fn typed(c: char) -> Message {
     use iced::widget::text_editor::{Action, Edit};
@@ -1789,10 +1795,7 @@ mod group3 {
         let (mut app, dir) = tree_fixture("hidden-cursor");
         let alpha = dir.join("alpha.md");
         let beta = dir.join("beta.md");
-        let _ = app.update(Message::TreeRowClicked {
-            path: alpha.clone(),
-            is_dir: false,
-        });
+        let _ = app.update(row_click(&alpha, false));
         assert_eq!(app.tree_cursor, tree_index(&app, &alpha));
         assert!(!app.tree_cursor_shown);
         // beta opens some other way (finder, link, Quick Slot).

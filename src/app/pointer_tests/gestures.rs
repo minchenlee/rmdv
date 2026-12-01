@@ -4,7 +4,6 @@
 //! these tests drive `App::update` and the headless UI.
 
 use super::*;
-use iced::keyboard;
 
 fn command_wheel(ui: &mut PointerUi, app: &App, at: Point, y: f32) -> Vec<Message> {
     let mut out = ui.move_to(app, at);
@@ -199,15 +198,15 @@ fn trackpad_scrolls_the_editor_by_the_finger_distance() {
     let line = app.typography.code_size * 1.55;
     let at = Point::new(640.0, 400.0);
     let mut ui = PointerUi::new();
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
+    // A trackpad scroll by `lines` lines of finger travel.
+    let mut travel = |lines: f32| {
+        let delta = mouse::ScrollDelta::Pixels {
             x: 0.0,
-            y: -3.0 * line,
-        },
-    );
+            y: -lines * line,
+        };
+        wheel_at(&mut ui, &app, at, delta)
+    };
+    let messages = travel(3.0);
     assert_eq!(
         scroll_lines(&messages),
         vec![3],
@@ -215,25 +214,9 @@ fn trackpad_scrolls_the_editor_by_the_finger_distance() {
     );
 
     // Less than a line waits for more.
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
-            x: 0.0,
-            y: -0.4 * line,
-        },
-    );
+    let messages = travel(0.4);
     assert!(scroll_lines(&messages).is_empty(), "{messages:?}");
-    let messages = wheel_at(
-        &mut ui,
-        &app,
-        at,
-        mouse::ScrollDelta::Pixels {
-            x: 0.0,
-            y: -0.7 * line,
-        },
-    );
+    let messages = travel(0.7);
     assert_eq!(scroll_lines(&messages), vec![1]);
 
     // A mouse wheel notch keeps the editor's own speed (4 lines).
@@ -322,11 +305,7 @@ fn the_swipe_probe_walks_the_reader_once_per_layout_not_per_move() {
         return;
     }
     let mut app = wide_table_app();
-    app.history.back.push(HistoryEntry {
-        path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.back.push(stop("/tmp/pointer-earlier.md"));
     assert!(app.reader_swipe_probe());
     let mut ui = PointerUi::new();
     let column = ui.expect_id(&app, "reader-column");
@@ -368,12 +347,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     if !crate::native_swipe::SUPPORTED {
         return;
     }
-    let redraw = || vec![redraw_event()];
-    let earlier = HistoryEntry {
-        path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    };
+    let earlier = stop("/tmp/pointer-earlier.md");
 
     // Over text with nothing to go back to; a link then adds a Back stop
     // while the pointer rests. The redraw after that update refreshes it.
@@ -384,7 +358,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     set_pointer_ok(false);
     app.history.back.push(earlier.clone());
     assert!(app.reader_swipe_probe());
-    ui.send(&app, at, redraw());
+    ui.redraw(&app, at);
     assert!(pointer_ok(), "the first swipe after arming may go Back");
 
     // The pointer rests over a wide table when a swipe becomes armed.
@@ -396,21 +370,27 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     ui.move_to(&app, at);
     set_pointer_ok(true);
     app.history.back.push(earlier);
-    ui.send(&app, at, redraw());
+    ui.redraw(&app, at);
     assert!(!pointer_ok(), "the table keeps its sideways scroll");
+}
+
+/// A Back or Forward stop at the top of `path`, left in the reader.
+fn stop(path: impl Into<PathBuf>) -> HistoryEntry {
+    HistoryEntry {
+        path: path.into(),
+        position: 0.0,
+        mode: ViewMode::Rendered,
+    }
 }
 
 fn swipe_fixture(tag: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rmdv-swipe-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("fixture dir");
     let earlier = dir.join("earlier.md");
     std::fs::write(&earlier, "# Earlier\n").expect("earlier.md");
     let mut app = long_doc_app();
-    app.history.back.push(HistoryEntry {
-        path: earlier.clone(),
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.back.push(stop(&earlier));
     (app, earlier)
 }
 
@@ -419,11 +399,7 @@ fn a_swipe_is_armed_only_on_the_reader_toward_a_stop() {
     use crate::native_swipe::{BACK, FORWARD};
     let (mut app, earlier) = swipe_fixture("arm");
     assert_eq!(app.swipe_directions(), BACK);
-    app.history.forward.push(HistoryEntry {
-        path: earlier,
-        position: 0.0,
-        mode: ViewMode::Rendered,
-    });
+    app.history.forward.push(stop(earlier));
     assert_eq!(app.swipe_directions(), BACK | FORWARD);
 
     let _ = app.update(Message::OpenCommandPalette);

@@ -3,7 +3,7 @@
 //! or blank space offers. A right press never changes the selection.
 
 use super::*;
-use crate::ast::{Block, DiagramKind};
+use crate::ast::DiagramKind;
 
 const IMAGE: &str = "https://example.com/pic.png";
 

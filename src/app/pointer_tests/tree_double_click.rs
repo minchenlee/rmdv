@@ -31,10 +31,7 @@ fn double_clicking_a_file_opens_it_and_gives_the_reader_the_keys() {
     // What one click costs: a single file load.
     let (mut single, single_dir) = tree_fixture("dbl-file-single");
     let before = single.file_refresh_generation;
-    let _ = single.update(Message::TreeRowClicked {
-        path: single_dir.join("alpha.md"),
-        is_dir: false,
-    });
+    let _ = single.update(row_click(&single_dir.join("alpha.md"), false));
     let one_load = single.file_refresh_generation - before;
     assert!(one_load > 0);
 
@@ -66,20 +63,14 @@ fn the_tree_takes_the_keys_back() {
     let beta = dir.join("beta.md");
     let double = |app: &mut App| {
         for _ in 0..2 {
-            let _ = app.update(Message::TreeRowClicked {
-                path: alpha.clone(),
-                is_dir: false,
-            });
+            let _ = app.update(row_click(&alpha, false));
         }
         assert!(!app.tree_keys_active());
     };
 
     // A single click on a row.
     double(&mut app);
-    let _ = app.update(Message::TreeRowClicked {
-        path: beta.clone(),
-        is_dir: false,
-    });
+    let _ = app.update(row_click(&beta, false));
     assert!(app.tree_keys_active(), "a click in the tree");
 
     // ← (Files tab), as before.
@@ -121,10 +112,7 @@ fn double_clicking_a_folder_toggles_it_once() {
     );
 
     // Two slow clicks are two clicks.
-    let click = Message::TreeRowClicked {
-        path: sub.clone(),
-        is_dir: true,
-    };
+    let click = row_click(&sub, true);
     let _ = app.update(click.clone());
     assert!(app.expanded.contains(&sub));
     let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
