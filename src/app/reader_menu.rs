@@ -32,103 +32,67 @@ impl App {
     ) -> Vec<MenuEntry> {
         let whole_document = self.reader_select_all && self.reader_shows_document();
         let copy = if whole_document {
-            MenuEntry::item("Copy", Message::CopyDocument)
+            Some(Message::CopyDocument)
         } else {
-            match &hit.selection {
-                Some(text) => MenuEntry::item("Copy", Message::CopyCode(text.clone())),
-                None => MenuEntry::disabled("Copy"),
-            }
-        }
-        .shortcut(Some("⌘C"));
-        let select_all = if self.reader_shows_document() && !self.ast.is_empty() {
-            MenuEntry::item("Select All", Message::SelectAllDocument)
-        } else {
-            MenuEntry::disabled("Select All")
-        }
-        .shortcut(Some("⌘A"));
-        let selection = vec![copy, select_all];
+            hit.selection.clone().map(Message::CopyCode)
+        };
+        let select_all = (self.reader_shows_document() && !self.ast.is_empty())
+            .then_some(Message::SelectAllDocument);
+        let selection = vec![
+            menu_item("Copy", copy).shortcut(Some("⌘C")),
+            menu_item("Select All", select_all).shortcut(Some("⌘A")),
+        ];
 
         // The link and the element under the pointer.
-        let mut here: Vec<MenuEntry> = Vec::new();
         let link = hit.link.as_deref().or(match target {
             Some(ReaderTarget::Image { link, .. }) => link.as_deref(),
             _ => None,
         });
-        if let Some(link) = link {
-            here.push(MenuEntry::item(
-                "Open Link",
-                Message::OpenLink(link.to_owned()),
-            ));
-            here.push(MenuEntry::item(
-                "Copy Link Address",
-                Message::CopyCode(link.to_owned()),
-            ));
-        }
-        let mut element = Vec::new();
-        match target {
+        let here = link.map_or_else(Vec::new, |link| {
+            vec![
+                MenuEntry::item("Open Link", Message::OpenLink(link.to_owned())),
+                MenuEntry::item("Copy Link Address", Message::CopyCode(link.to_owned())),
+            ]
+        });
+        let copy_item =
+            |label, text: &String| MenuEntry::item(label, Message::CopyCode(text.clone()));
+        let element = match target {
             Some(ReaderTarget::Image { key, .. }) => {
-                element.push(if self.image_viewable(key) {
-                    MenuEntry::item("Open Image", Message::OpenImageZoom(key.clone()))
-                } else {
-                    MenuEntry::disabled("Open Image")
-                });
-                // Iced's clipboard holds text only: the address, not the
-                // picture.
-                element.push(MenuEntry::item(
-                    "Copy Image Address",
-                    Message::CopyCode(key.clone()),
-                ));
+                let open = self.image_viewable(key);
+                vec![
+                    menu_item(
+                        "Open Image",
+                        open.then(|| Message::OpenImageZoom(key.clone())),
+                    ),
+                    // Iced's clipboard holds text only: the address, not the
+                    // picture.
+                    copy_item("Copy Image Address", key),
+                ]
             }
-            Some(ReaderTarget::Code(code)) => {
-                element.push(MenuEntry::item(
-                    "Copy Code",
-                    Message::CopyCode(code.clone()),
-                ));
-            }
-            Some(ReaderTarget::Heading(id)) => {
-                element.push(match self.heading_link(*id) {
-                    Some(link) => MenuEntry::item("Copy Link to Heading", Message::CopyCode(link)),
-                    None => MenuEntry::disabled("Copy Link to Heading"),
-                });
-            }
-            Some(ReaderTarget::Diagram(hash)) => {
-                element.push(MenuEntry::item(
-                    "Copy Source",
-                    Message::CopyDiagramSource(*hash),
-                ));
-            }
-            Some(ReaderTarget::Math(source)) => {
-                element.push(MenuEntry::item(
-                    "Copy Source",
-                    Message::CopyCode(source.clone()),
-                ));
-            }
-            None => {}
-        }
+            Some(ReaderTarget::Code(code)) => vec![copy_item("Copy Code", code)],
+            Some(ReaderTarget::Heading(id)) => vec![menu_item(
+                "Copy Link to Heading",
+                self.heading_link(*id).map(Message::CopyCode),
+            )],
+            Some(ReaderTarget::Diagram(hash)) => vec![MenuEntry::item(
+                "Copy Source",
+                Message::CopyDiagramSource(*hash),
+            )],
+            Some(ReaderTarget::Math(source)) => vec![copy_item("Copy Source", source)],
+            None => Vec::new(),
+        };
         let blank = here.is_empty() && element.is_empty();
-        let mut sections = Vec::new();
         // A press inside the selection is about the selection first.
-        if hit.in_selection || whole_document {
-            sections.push(selection);
-            sections.push(here);
-            sections.push(element);
+        let mut sections = if hit.in_selection || whole_document {
+            vec![selection, here, element]
         } else {
-            sections.push(here);
-            sections.push(element);
-            sections.push(selection);
-        }
+            vec![here, element, selection]
+        };
         if blank {
             sections.push(self.reader_document_entries());
             sections.push(self.reader_view_entries());
         }
-        let mut entries = Vec::new();
-        for section in sections.into_iter().filter(|s| !s.is_empty()) {
-            if !entries.is_empty() {
-                entries.push(MenuEntry::Separator);
-            }
-            entries.extend(section);
-        }
-        entries
+        menu_sections(sections)
     }
 
     /// Copy Path and Reveal in Finder for the open file. Their shortcuts
@@ -138,12 +102,8 @@ impl App {
             return Vec::new();
         };
         let same = self.focused_file_path().as_ref() == Some(&file);
-        let copy = match file.to_str() {
-            Some(text) => MenuEntry::item("Copy Path", Message::CopyPath(text.to_owned())),
-            None => MenuEntry::disabled("Copy Path"),
-        };
         vec![
-            copy.shortcut(same.then_some("⌘⌥C")),
+            copy_path_item("Copy Path", Some(&file)).shortcut(same.then_some("⌘⌥C")),
             MenuEntry::item("Reveal in Finder", Message::RevealPath(file))
                 .shortcut(same.then_some("⌘⌥R")),
         ]

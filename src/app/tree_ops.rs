@@ -101,13 +101,6 @@ fn parent_resolves_inside(root: &Path, path: &Path) -> bool {
         .is_some_and(|parent| resolves_inside(root, parent))
 }
 
-/// The name a toast uses for `path`.
-fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 /// `a` and `b` name the same file system entry: a case-only rename on a
 /// case-insensitive volume.
 fn same_entry(a: &Path, b: &Path) -> bool {
@@ -420,34 +413,21 @@ impl App {
             // A watcher read of the old path must not land on the new one.
             self.invalidate_pending_watcher_reload();
         }
-        self.expanded = self
-            .expanded
-            .drain()
-            .map(|path| rewire(&path).unwrap_or(path))
-            .collect();
-        for folder in self.tree_new_folders.iter_mut() {
-            if let Some(path) = rewire_path(folder, old, new) {
-                *folder = path;
-            }
+        for set in [&mut self.expanded, &mut self.vault_collapsed] {
+            *set = set
+                .drain()
+                .map(|path| rewire(&path).unwrap_or(path))
+                .collect();
         }
-        self.vault_collapsed = self
-            .vault_collapsed
-            .drain()
-            .map(|path| rewire(&path).unwrap_or(path))
-            .collect();
-        for entry in self
-            .history
-            .back
-            .iter_mut()
-            .chain(self.history.forward.iter_mut())
+        let history = &mut self.history;
+        let stops = history.back.iter_mut().chain(&mut history.forward);
+        let folders = self.tree_new_folders.iter_mut();
+        for path in folders
+            .chain(stops.map(|entry| &mut entry.path))
+            .chain(history.pending.as_mut().map(|(_, pending)| pending))
         {
-            if let Some(path) = rewire(&entry.path) {
-                entry.path = path;
-            }
-        }
-        if let Some((_, pending)) = self.history.pending.as_mut() {
-            if let Some(path) = rewire(pending) {
-                *pending = path;
+            if let Some(moved) = rewire(path) {
+                *path = moved;
             }
         }
         if let Some(store) = self.recent_store.as_deref() {

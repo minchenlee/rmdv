@@ -45,7 +45,7 @@ impl App {
             path: hit.path.clone(),
             line: hit.line,
         };
-        let entries = file_row_entries(open, &hit.path);
+        let entries = file_row_entries(Some(open), &hit.path);
         self.open_context_menu(entries, None);
         Task::none()
     }
@@ -54,20 +54,8 @@ impl App {
         if self.overlay != Overlay::FileFinder {
             return Task::none();
         }
-        let entries = file_row_entries(Message::OpenFileFinderPath(path.clone()), &path);
+        let entries = file_row_entries(Some(Message::OpenFileFinderPath(path.clone())), &path);
         self.open_context_menu(entries, None);
         Task::none()
     }
-}
-
-/// Open (`open`, what a click does), Reveal in Finder, Copy Path.
-fn file_row_entries(open: Message, path: &Path) -> Vec<MenuEntry> {
-    vec![
-        MenuEntry::item("Open", open),
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf())),
-        menu_item(
-            "Copy Path",
-            path.to_str().map(|text| Message::CopyPath(text.to_owned())),
-        ),
-    ]
 }

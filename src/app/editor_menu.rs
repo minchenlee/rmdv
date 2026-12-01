@@ -15,16 +15,9 @@ impl App {
             return Task::none();
         }
         let selected = editor.selection().is_some_and(|text| !text.is_empty());
-        let needs_selection = |label: &str, message: Message| {
-            if selected {
-                MenuEntry::item(label, message)
-            } else {
-                MenuEntry::disabled(label)
-            }
-        };
         let entries = vec![
-            needs_selection("Cut", Message::EditorMenuCut).shortcut(Some("⌘X")),
-            needs_selection("Copy", Message::EditorMenuCopy).shortcut(Some("⌘C")),
+            menu_item("Cut", selected.then_some(Message::EditorMenuCut)).shortcut(Some("⌘X")),
+            menu_item("Copy", selected.then_some(Message::EditorMenuCopy)).shortcut(Some("⌘C")),
             MenuEntry::item("Paste", Message::EditorMenuPaste).shortcut(Some("⌘V")),
             MenuEntry::Separator,
             MenuEntry::item("Select All", Message::EditorAction(Action::SelectAll))
@@ -52,10 +45,8 @@ impl App {
     }
 
     pub(super) fn editor_menu_copy(&self) -> Task<Message> {
-        match self.editor_selection() {
-            Some(text) => iced::clipboard::write::<Message>(text),
-            None => Task::none(),
-        }
+        self.editor_selection()
+            .map_or_else(Task::none, iced::clipboard::write::<Message>)
     }
 
     /// Paste, as ⌘V does, once the clipboard is read.

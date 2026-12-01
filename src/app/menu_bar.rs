@@ -14,10 +14,7 @@ use crate::native_menu::{self, Action, Entry, Key, Menu, Mods, Native, Role, Sho
 
 /// An Open Recent title: the name, then the folder it is in.
 pub(super) fn recent_title(path: &Path, home: Option<&Path>) -> String {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    let name = display_name(path);
     let Some(parent) = path.parent() else {
         return name;
     };
@@ -136,13 +133,13 @@ pub(super) enum Title {
     Own(&'static str),
 }
 
-/// An item: its title, its shortcut, and, for an item whose click runs
-/// its shortcut, which messages count as that command.
+/// An item: its title, its shortcut, and whether a click runs its shortcut
+/// ([`MenuCommand::accepts`] says which messages count as that command).
 #[derive(Clone, Copy)]
 pub(super) struct CommandSpec {
     pub title: Title,
     pub shortcut: Option<Shortcut>,
-    pub keyed: Option<fn(&Message) -> bool>,
+    pub keyed: bool,
 }
 
 const SLOT_TITLES: [&str; crate::quick_slots::SLOT_COUNT] = [
@@ -228,70 +225,40 @@ impl MenuCommand {
 
     pub(super) fn spec(self) -> CommandSpec {
         use MenuCommand as C;
-        fn keyed(title: Title, shortcut: Shortcut, accept: fn(&Message) -> bool) -> CommandSpec {
+        fn keyed(title: Title, shortcut: Shortcut) -> CommandSpec {
             CommandSpec {
                 title,
                 shortcut: Some(shortcut),
-                keyed: Some(accept),
+                keyed: true,
             }
         }
         fn pointer(title: Title, shortcut: Option<Shortcut>) -> CommandSpec {
             CommandSpec {
                 title,
                 shortcut,
-                keyed: None,
+                keyed: false,
             }
         }
         let p = Title::Palette;
         let own = Title::Own;
         match self {
-            C::Settings => keyed(own("Settings…"), Shortcut::cmd(','), |m| {
-                matches!(m, Message::ToggleSettings)
-            }),
-            C::OpenFolder => keyed(p("Open Folder…"), Shortcut::cmd('o'), |m| {
-                matches!(m, Message::OpenFolderPicker)
-            }),
-            C::FindFile => keyed(p("Find File in Workspace…"), Shortcut::cmd('p'), |m| {
-                matches!(m, Message::OpenFileFinder)
-            }),
-            C::Save => keyed(own("Save"), Shortcut::cmd('s'), |m| {
-                matches!(m, Message::SaveFile)
-            }),
-            C::CloseSlot => keyed(own("Close Slot"), Shortcut::cmd('w'), |m| {
-                matches!(m, Message::QuickSlotClose)
-            }),
-            C::CloseWindow => keyed(own("Close Window"), Shortcut::cmd_shift('w'), |m| {
-                matches!(m, Message::QuickSlotCloseWindow)
-            }),
-            C::Refresh => keyed(p("Refresh File / Folder"), Shortcut::cmd('r'), |m| {
-                matches!(m, Message::Refresh)
-            }),
-            C::RevealInFinder => {
-                keyed(p("Reveal File in Finder"), Shortcut::cmd_option('r'), |m| {
-                    matches!(m, Message::RevealFileInFinder)
-                })
-            }
-            C::CopyPath => keyed(
-                p("Copy Focused File Path"),
-                Shortcut::cmd_option('c'),
-                |m| matches!(m, Message::CopyFilePath),
-            ),
-            C::Undo => keyed(own("Undo"), Shortcut::cmd('z'), |m| {
-                matches!(m, Message::EditorUndo)
-            }),
-            C::Redo => keyed(own("Redo"), Shortcut::cmd_shift('z'), |m| {
-                matches!(m, Message::EditorRedo)
-            }),
+            C::Settings => keyed(own("Settings…"), Shortcut::cmd(',')),
+            C::OpenFolder => keyed(p("Open Folder…"), Shortcut::cmd('o')),
+            C::FindFile => keyed(p("Find File in Workspace…"), Shortcut::cmd('p')),
+            C::Save => keyed(own("Save"), Shortcut::cmd('s')),
+            C::CloseSlot => keyed(own("Close Slot"), Shortcut::cmd('w')),
+            C::CloseWindow => keyed(own("Close Window"), Shortcut::cmd_shift('w')),
+            C::Refresh => keyed(p("Refresh File / Folder"), Shortcut::cmd('r')),
+            C::RevealInFinder => keyed(p("Reveal File in Finder"), Shortcut::cmd_option('r')),
+            C::CopyPath => keyed(p("Copy Focused File Path"), Shortcut::cmd_option('c')),
+            C::Undo => keyed(own("Undo"), Shortcut::cmd('z')),
+            C::Redo => keyed(own("Redo"), Shortcut::cmd_shift('z')),
             C::Cut => pointer(own("Cut"), Some(Shortcut::cmd('x'))),
             C::Copy => pointer(own("Copy"), Some(Shortcut::cmd('c'))),
             C::Paste => pointer(own("Paste"), Some(Shortcut::cmd('v'))),
             C::SelectAll => pointer(own("Select All"), Some(Shortcut::cmd('a'))),
-            C::Find => keyed(p("Find in Document"), Shortcut::cmd('f'), |m| {
-                matches!(m, Message::ToggleSearch)
-            }),
-            C::FindInVault => keyed(p("Search All Files…"), Shortcut::cmd_shift('f'), |m| {
-                matches!(m, Message::OpenVaultSearch)
-            }),
+            C::Find => keyed(p("Find in Document"), Shortcut::cmd('f')),
+            C::FindInVault => keyed(p("Search All Files…"), Shortcut::cmd_shift('f')),
             // The toolbar's view names; the shortcuts are its tooltips'.
             C::View(ToolbarView::Read) => pointer(own("Read"), None),
             C::View(ToolbarView::Edit) => pointer(own("Edit"), Some(Shortcut::cmd('e'))),
@@ -299,92 +266,81 @@ impl MenuCommand {
             C::View(ToolbarView::FullMindmap) => {
                 pointer(own("Full Mindmap"), Some(Shortcut::cmd_shift('m')))
             }
-            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('b'), |m| {
-                matches!(m, Message::ToggleSidebar)
-            }),
+            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('b')),
             C::AlwaysShowToolbar => pointer(own("Always Show Toolbar"), None),
             C::ToggleFooter => pointer(p("Toggle Status Footer"), None),
-            C::ShowHidden => keyed(p("Toggle Hidden Files"), Shortcut::cmd_shift('.'), |m| {
-                matches!(m, Message::ToggleHidden)
-            }),
-            C::FontUp => keyed(p("Increase Font Size"), Shortcut::cmd('+'), |m| {
-                matches!(m, Message::FontSizeUp)
-            }),
-            C::FontDown => keyed(p("Decrease Font Size"), Shortcut::cmd('-'), |m| {
-                matches!(m, Message::FontSizeDown)
-            }),
-            C::FontReset => keyed(p("Reset Font Size"), Shortcut::cmd('0'), |m| {
-                matches!(m, Message::FontSizeReset)
-            }),
-            C::NarrowerReading => keyed(
-                p("Narrower Reading Width"),
-                Shortcut::cmd_option('['),
-                |m| matches!(m, Message::ReadingWidthStep(-1)),
-            ),
-            C::WiderReading => keyed(p("Wider Reading Width"), Shortcut::cmd_option(']'), |m| {
-                matches!(m, Message::ReadingWidthStep(1))
-            }),
-            C::CycleTheme => keyed(p("Cycle Theme"), Shortcut::cmd('t'), |m| {
-                matches!(m, Message::ToggleTheme)
-            }),
+            C::ShowHidden => keyed(p("Toggle Hidden Files"), Shortcut::cmd_shift('.')),
+            C::FontUp => keyed(p("Increase Font Size"), Shortcut::cmd('+')),
+            C::FontDown => keyed(p("Decrease Font Size"), Shortcut::cmd('-')),
+            C::FontReset => keyed(p("Reset Font Size"), Shortcut::cmd('0')),
+            C::NarrowerReading => keyed(p("Narrower Reading Width"), Shortcut::cmd_option('[')),
+            C::WiderReading => keyed(p("Wider Reading Width"), Shortcut::cmd_option(']')),
+            C::CycleTheme => keyed(p("Cycle Theme"), Shortcut::cmd('t')),
             C::PickTheme => pointer(p("Pick Theme…"), None),
-            C::CommandPalette => keyed(own("Command Palette…"), Shortcut::cmd_shift('p'), |m| {
-                matches!(m, Message::OpenCommandPalette)
-            }),
-            C::Back => keyed(p("Go Back"), Shortcut::cmd('['), |m| {
-                matches!(m, Message::HistoryGo(HistoryDir::Back))
-            }),
-            C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']'), |m| {
-                matches!(m, Message::HistoryGo(HistoryDir::Forward))
-            }),
+            C::CommandPalette => keyed(own("Command Palette…"), Shortcut::cmd_shift('p')),
+            C::Back => keyed(p("Go Back"), Shortcut::cmd('[')),
+            C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']')),
             C::QuickSlot(index) => {
                 let index = usize::from(index).min(crate::quick_slots::SLOT_COUNT - 1);
                 let digit = char::from_digit(index as u32 + 1, 10).unwrap_or('1');
-                CommandSpec {
-                    title: own(SLOT_TITLES[index]),
-                    shortcut: Some(Shortcut::cmd(digit)),
-                    keyed: Some(match index {
-                        0 => |m| matches!(m, Message::QuickSlotActivate(0)),
-                        1 => |m| matches!(m, Message::QuickSlotActivate(1)),
-                        2 => |m| matches!(m, Message::QuickSlotActivate(2)),
-                        3 => |m| matches!(m, Message::QuickSlotActivate(3)),
-                        4 => |m| matches!(m, Message::QuickSlotActivate(4)),
-                        5 => |m| matches!(m, Message::QuickSlotActivate(5)),
-                        6 => |m| matches!(m, Message::QuickSlotActivate(6)),
-                        7 => |m| matches!(m, Message::QuickSlotActivate(7)),
-                        _ => |m| matches!(m, Message::QuickSlotActivate(8)),
-                    }),
-                }
+                keyed(own(SLOT_TITLES[index]), Shortcut::cmd(digit))
             }
-            C::NextSlot => keyed(own("Next Slot"), Shortcut::with(Key::Down, CMD), |m| {
-                matches!(m, Message::QuickSlotCycle(1))
-            }),
-            C::PreviousSlot => keyed(own("Previous Slot"), Shortcut::with(Key::Up, CMD), |m| {
-                matches!(m, Message::QuickSlotCycle(-1))
-            }),
-            C::KeyboardShortcuts => keyed(p("Show Keyboard Shortcuts"), Shortcut::cmd('/'), |m| {
-                matches!(m, Message::ToggleShortcuts)
-            }),
+            C::NextSlot => keyed(own("Next Slot"), Shortcut::with(Key::Down, CMD)),
+            C::PreviousSlot => keyed(own("Previous Slot"), Shortcut::with(Key::Up, CMD)),
+            C::KeyboardShortcuts => keyed(p("Show Keyboard Shortcuts"), Shortcut::cmd('/')),
             C::Website => pointer(own("rmdv Website"), None),
+        }
+    }
+
+    /// For an item whose click runs its shortcut: whether `message`, what
+    /// the key gives now, counts as the command.
+    pub(super) fn accepts(self, message: &Message) -> bool {
+        use MenuCommand as C;
+        match (self, message) {
+            (C::QuickSlot(index), Message::QuickSlotActivate(slot)) => {
+                usize::from(index).min(crate::quick_slots::SLOT_COUNT - 1) == *slot
+            }
+            (C::Settings, Message::ToggleSettings)
+            | (C::OpenFolder, Message::OpenFolderPicker)
+            | (C::FindFile, Message::OpenFileFinder)
+            | (C::Save, Message::SaveFile)
+            | (C::CloseSlot, Message::QuickSlotClose)
+            | (C::CloseWindow, Message::QuickSlotCloseWindow)
+            | (C::Refresh, Message::Refresh)
+            | (C::RevealInFinder, Message::RevealFileInFinder)
+            | (C::CopyPath, Message::CopyFilePath)
+            | (C::Undo, Message::EditorUndo)
+            | (C::Redo, Message::EditorRedo)
+            | (C::Find, Message::ToggleSearch)
+            | (C::FindInVault, Message::OpenVaultSearch)
+            | (C::ToggleSidebar, Message::ToggleSidebar)
+            | (C::ShowHidden, Message::ToggleHidden)
+            | (C::FontUp, Message::FontSizeUp)
+            | (C::FontDown, Message::FontSizeDown)
+            | (C::FontReset, Message::FontSizeReset)
+            | (C::NarrowerReading, Message::ReadingWidthStep(-1))
+            | (C::WiderReading, Message::ReadingWidthStep(1))
+            | (C::CycleTheme, Message::ToggleTheme)
+            | (C::CommandPalette, Message::OpenCommandPalette)
+            | (C::Back, Message::HistoryGo(HistoryDir::Back))
+            | (C::Forward, Message::HistoryGo(HistoryDir::Forward))
+            | (C::NextSlot, Message::QuickSlotCycle(1))
+            | (C::PreviousSlot, Message::QuickSlotCycle(-1))
+            | (C::KeyboardShortcuts, Message::ToggleShortcuts) => true,
+            _ => false,
         }
     }
 }
 
 /// The key press a shortcut makes, as the key subscription receives it.
 pub(super) fn shortcut_event(shortcut: Shortcut) -> iced::Event {
-    use iced::keyboard::{self, key::Named, key::Physical, Modifiers};
+    use iced::keyboard::{self, key::Code, key::Named, key::Physical, Modifiers};
     let (key, code) = match shortcut.key {
-        Key::Char(c) => (
-            iced::keyboard::Key::Character(c.to_string().into()),
-            char_code(c),
-        ),
-        Key::Up => (
-            iced::keyboard::Key::Named(Named::ArrowUp),
-            Some(keyboard::key::Code::ArrowUp),
-        ),
+        Key::Char(c) => (keyboard::Key::Character(c.to_string().into()), char_code(c)),
+        Key::Up => (keyboard::Key::Named(Named::ArrowUp), Some(Code::ArrowUp)),
         Key::Down => (
-            iced::keyboard::Key::Named(Named::ArrowDown),
-            Some(keyboard::key::Code::ArrowDown),
+            keyboard::Key::Named(Named::ArrowDown),
+            Some(Code::ArrowDown),
         ),
     };
     let mut modifiers = Modifiers::empty();
@@ -658,9 +614,9 @@ impl App {
         use MenuCommand as C;
         let spec = self.command_spec(command);
         let key = |shortcut: Shortcut| key_message(context, shortcut_event(shortcut), false);
-        if let (Some(accept), Some(shortcut)) = (spec.keyed, spec.shortcut) {
+        if let (true, Some(shortcut)) = (spec.keyed, spec.shortcut) {
             let message = key(shortcut);
-            if !accept(&message) {
+            if !command.accepts(&message) {
                 return None;
             }
             let enabled = match command {
@@ -763,10 +719,7 @@ impl App {
             Some(index) => self.recent_message(index as usize),
             None => MenuCommand::from_tag(tag).and_then(|command| self.menu_message(command)),
         };
-        match message {
-            Some(message) => self.update(message),
-            None => Task::none(),
-        }
+        message.map_or_else(Task::none, |message| self.update(message))
     }
 
     /// Which items are enabled and checked now.
@@ -950,6 +903,16 @@ mod tests {
         app
     }
 
+    /// A slot holding `relative_path` of the app's workspace.
+    fn workspace_slot(app: &App, relative_path: &str) -> crate::quick_slots::QuickSlot {
+        let root = app.workspace.as_deref().unwrap();
+        crate::quick_slots::QuickSlot {
+            root: root.to_string_lossy().into_owned(),
+            relative_path: relative_path.into(),
+            context: Default::default(),
+        }
+    }
+
     #[test]
     fn every_menu_command_is_listed_once_and_its_tag_round_trips() {
         let app = reader_app();
@@ -1023,8 +986,8 @@ mod tests {
                 other => panic!("{name}: palette and menu shortcuts differ: {other:?}"),
             }
             // The click runs the palette's command.
-            if let Some(accept) = spec.keyed {
-                assert!(accept(message), "{name}: palette runs {message:?}");
+            if spec.keyed {
+                assert!(command.accepts(message), "{name}: palette runs {message:?}");
             }
         }
         assert!(checked >= 15, "most items name a palette command");
@@ -1036,14 +999,14 @@ mod tests {
         let editing = editing_app();
         for command in MenuCommand::ALL {
             let spec = command.spec();
-            let (Some(accept), Some(shortcut)) = (spec.keyed, spec.shortcut) else {
+            let (true, Some(shortcut)) = (spec.keyed, spec.shortcut) else {
                 continue;
             };
             let event = shortcut_event(shortcut);
             let in_reader = key_message(reader.key_context(), event.clone(), false);
             let in_editor = key_message(editing.key_context(), event, false);
             assert!(
-                accept(&in_reader) || accept(&in_editor),
+                command.accepts(&in_reader) || command.accepts(&in_editor),
                 "{command:?}: the key gives {in_reader:?} / {in_editor:?}"
             );
         }
@@ -1057,54 +1020,43 @@ mod tests {
             titles,
             ["rmdv", "File", "Edit", "View", "Go", "Window", "Help"]
         );
-        let app_menu = &menus[0];
-        assert_eq!(
-            item(app_menu, "About rmdv").1,
-            &Action::Native(Native::About)
-        );
-        assert_eq!(item(app_menu, "Settings…").0, &Some(Shortcut::cmd(',')));
-        assert_eq!(
-            item(app_menu, "Hide rmdv"),
-            (&Some(Shortcut::cmd('h')), &Action::Native(Native::Hide))
-        );
-        assert_eq!(
-            item(app_menu, "Hide Others"),
+        // ⌘M stays Mind Map and ⌘W stays Close Slot; Quit goes through
+        // `terminate:`, which asks about unsaved edits.
+        for (menu, title, shortcut, native) in [
+            ("rmdv", "About rmdv", None, Native::About),
+            ("rmdv", "Hide rmdv", Some(Shortcut::cmd('h')), Native::Hide),
             (
-                &Some(Shortcut::cmd_option('h')),
-                &Action::Native(Native::HideOthers)
-            )
-        );
-        assert_eq!(
-            item(app_menu, "Show All").1,
-            &Action::Native(Native::ShowAll)
-        );
-        // Quit goes through `terminate:`, which asks about unsaved edits.
-        assert_eq!(
-            item(app_menu, "Quit rmdv"),
-            (&Some(Shortcut::cmd('q')), &Action::Native(Native::Quit))
-        );
+                "rmdv",
+                "Hide Others",
+                Some(Shortcut::cmd_option('h')),
+                Native::HideOthers,
+            ),
+            ("rmdv", "Show All", None, Native::ShowAll),
+            ("rmdv", "Quit rmdv", Some(Shortcut::cmd('q')), Native::Quit),
+            ("Window", "Minimize", None, Native::Minimize),
+            ("Window", "Zoom", None, Native::Zoom),
+            (
+                "Window",
+                "Bring All to Front",
+                None,
+                Native::BringAllToFront,
+            ),
+            ("View", "Enter Full Screen", None, Native::ToggleFullScreen),
+        ] {
+            assert_eq!(
+                item(find_menu(&menus, menu), title),
+                (&shortcut, &Action::Native(native)),
+                "{menu}: {title}"
+            );
+        }
+        assert_eq!(item(&menus[0], "Settings…").0, &Some(Shortcut::cmd(',')));
         assert_eq!(find_menu(&menus, "Services").role, Role::Services);
         assert_eq!(find_menu(&menus, "Open Recent").role, Role::Recent);
-        // ⌘M stays Mind Map and ⌘W stays Close Slot.
-        let window = find_menu(&menus, "Window");
-        assert_eq!(window.role, Role::Windows);
-        assert_eq!(
-            item(window, "Minimize"),
-            (&None, &Action::Native(Native::Minimize))
-        );
-        assert_eq!(item(window, "Zoom").1, &Action::Native(Native::Zoom));
-        assert_eq!(
-            item(window, "Bring All to Front").1,
-            &Action::Native(Native::BringAllToFront)
-        );
+        assert_eq!(find_menu(&menus, "Window").role, Role::Windows);
         let file = find_menu(&menus, "File");
         assert_eq!(item(file, "Close Slot").0, &Some(Shortcut::cmd('w')));
         let view = find_menu(&menus, "View");
         assert_eq!(item(view, "Mind Map").0, &Some(Shortcut::cmd('m')));
-        assert_eq!(
-            item(view, "Enter Full Screen"),
-            (&None, &Action::Native(Native::ToggleFullScreen))
-        );
         assert_eq!(find_menu(&menus, "Help").role, Role::Help);
         assert_eq!(find_menu(&menus, "Quick Slots").entries.len(), 9);
     }
@@ -1227,12 +1179,12 @@ mod tests {
         for (surface, app) in surfaces() {
             for command in MenuCommand::ALL {
                 let spec = command.spec();
-                let (Some(accept), Some(shortcut)) = (spec.keyed, spec.shortcut) else {
+                let (true, Some(shortcut)) = (spec.keyed, spec.shortcut) else {
                     continue;
                 };
                 let key = key_message(app.key_context(), shortcut_event(shortcut), false);
                 let click = app.menu_message(command);
-                if !accept(&key) {
+                if !command.accepts(&key) {
                     assert!(
                         click.is_none(),
                         "{surface}: {command:?} is {} but the key runs {key:?}",
@@ -1511,16 +1463,7 @@ mod tests {
     #[test]
     fn slot_titles_name_their_files() {
         let mut app = reader_app();
-        app.quick_slots.slots[1] = Some(crate::quick_slots::QuickSlot {
-            root: app
-                .workspace
-                .as_deref()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            relative_path: "notes/b.md".into(),
-            context: Default::default(),
-        });
+        app.quick_slots.slots[1] = Some(workspace_slot(&app, "notes/b.md"));
         app.quick_slots.active = Some(1);
         let titles = app.menu_titles();
         let title = |index: u8| {
@@ -1553,16 +1496,7 @@ mod tests {
         assert_eq!(app.menu_pushed.pushes, [1, 1, 1], "nothing changed");
         let _ = app.update(Message::ToggleSidebar);
         assert_eq!(app.menu_pushed.pushes, [2, 1, 1], "only the state changed");
-        app.quick_slots.slots[0] = Some(crate::quick_slots::QuickSlot {
-            root: app
-                .workspace
-                .as_deref()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            relative_path: "a.md".into(),
-            context: Default::default(),
-        });
+        app.quick_slots.slots[0] = Some(workspace_slot(&app, "a.md"));
         let _ = app.update(Message::Noop);
         assert_eq!(app.menu_pushed.pushes[1], 2, "a slot title changed");
         app.recent

@@ -33,15 +33,7 @@ impl App {
 /// empty tree space.
 fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<MenuEntry> {
     let is_root = path == root;
-    let copy = |label: &str, text: Option<String>| match text {
-        Some(text) => MenuEntry::item(label, Message::CopyPath(text)),
-        None => MenuEntry::disabled(label),
-    };
-    let relative = (!is_root)
-        .then(|| path.strip_prefix(root).ok())
-        .flatten()
-        .and_then(Path::to_str)
-        .map(str::to_owned);
+    let relative = (!is_root).then(|| path.strip_prefix(root).ok()).flatten();
     let mut entries = Vec::new();
     if !is_dir {
         entries.push(MenuEntry::item("Open", Message::Open(path.to_path_buf())));
@@ -50,10 +42,8 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
         MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf()))
             .shortcut(focused.then_some("⌘⌥R")),
     );
-    entries.push(
-        copy("Copy Path", path.to_str().map(str::to_owned)).shortcut(focused.then_some("⌘⌥C")),
-    );
-    entries.push(copy("Copy Relative Path", relative));
+    entries.push(copy_path_item("Copy Path", Some(path)).shortcut(focused.then_some("⌘⌥C")));
+    entries.push(copy_path_item("Copy Relative Path", relative));
     if !is_dir {
         entries.push(MenuEntry::item(
             "Add to Quick Slot",
@@ -66,28 +56,14 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
     } else {
         path.parent().unwrap_or(root)
     };
-    entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::item(
-        "New File",
-        Message::TreeNewFile(folder.to_path_buf()),
-    ));
-    entries.push(MenuEntry::item(
-        "New Folder",
-        Message::TreeNewFolder(folder.to_path_buf()),
-    ));
     // The workspace root itself is not renamed or trashed from its tree.
-    if is_root {
-        entries.push(MenuEntry::disabled("Rename"));
-        entries.push(MenuEntry::disabled("Move to Trash"));
-    } else {
-        entries.push(MenuEntry::item(
-            "Rename",
-            Message::TreeRenameStart(path.to_path_buf()),
-        ));
-        entries.push(MenuEntry::item(
-            "Move to Trash",
-            Message::TreeTrash(path.to_path_buf()),
-        ));
-    }
+    let own = |message: fn(PathBuf) -> Message| (!is_root).then(|| message(path.to_path_buf()));
+    entries.extend([
+        MenuEntry::Separator,
+        MenuEntry::item("New File", Message::TreeNewFile(folder.to_path_buf())),
+        MenuEntry::item("New Folder", Message::TreeNewFolder(folder.to_path_buf())),
+        menu_item("Rename", own(Message::TreeRenameStart)),
+        menu_item("Move to Trash", own(Message::TreeTrash)),
+    ]);
     entries
 }

@@ -3,6 +3,7 @@
 //! module holds persistence, seeding, activation, checkpointing, and restore.
 
 use super::*;
+use crate::quick_slots::{self, ClearUndo, QuickSlot, SlotContext, SlotMode, SLOT_COUNT};
 
 impl App {
     /// The open workspace, where slots are assigned and checkpointed.
@@ -11,7 +12,7 @@ impl App {
     }
 
     /// Whether `slot` was assigned in the open workspace.
-    pub(super) fn quick_slot_in_workspace(&self, slot: &crate::quick_slots::QuickSlot) -> bool {
+    pub(super) fn quick_slot_in_workspace(&self, slot: &QuickSlot) -> bool {
         self.quick_slots_workspace_root()
             .is_some_and(|root| slot.in_workspace(root))
     }
@@ -31,10 +32,8 @@ impl App {
         if self.prefs.global_quick_slots.is_some() {
             return;
         }
-        let seeded = crate::quick_slots::seed_global(
-            &self.prefs.quick_slots,
-            roots.iter().map(PathBuf::as_path),
-        );
+        let seeded =
+            quick_slots::seed_global(&self.prefs.quick_slots, roots.iter().map(PathBuf::as_path));
         let found = seeded.slots.iter().any(Option::is_some);
         if !found && !settle {
             return;
@@ -80,15 +79,10 @@ impl App {
     pub(super) fn begin_pending_quick_slot_restore(
         &mut self,
         index: usize,
-        slot: crate::quick_slots::QuickSlot,
+        slot: QuickSlot,
     ) -> Option<PendingQuickSlotRestore> {
-        let root_key = crate::quick_slots::workspace_key(self.quick_slots_workspace_root()?);
-        self.quick_slot_activation_generation =
-            self.quick_slot_activation_generation.wrapping_add(1);
-        self.invalidate_pending_watcher_reload();
-        self.quick_slot_preview_restore_guard = None;
-        self.quick_slot_body_restore = None;
-        self.quick_slot_preview_restore = None;
+        let root_key = quick_slots::workspace_key(self.quick_slots_workspace_root()?);
+        self.invalidate_pending_quick_slot_restore();
         let pending = PendingQuickSlotRestore {
             generation: self.quick_slot_activation_generation,
             index,
@@ -104,7 +98,7 @@ impl App {
             && self.quick_slots.active == Some(pending.index)
             && self
                 .quick_slots_workspace_root()
-                .is_some_and(|root| crate::quick_slots::workspace_key(root) == pending.root_key)
+                .is_some_and(|root| quick_slots::workspace_key(root) == pending.root_key)
             && self.quick_slots.occupied(pending.index) == Some(&pending.slot)
     }
 
@@ -130,12 +124,9 @@ impl App {
             return Task::none();
         }
         self.quick_slots_persist_pending = true;
-        let generation = self.quick_slots_persist_generation;
-        Task::perform(
-            async move {
-                tokio::time::sleep(std::time::Duration::from_millis(220)).await;
-                generation
-            },
+        send_after(
+            std::time::Duration::from_millis(220),
+            self.quick_slots_persist_generation,
             Message::QuickSlotsPersist,
         )
     }
@@ -144,31 +135,25 @@ impl App {
         let Some(viewport) = viewport else {
             return 0.0;
         };
-        let max = (viewport.content_bounds().height - viewport.bounds().height).max(0.0);
+        let max = scroll_range(viewport);
         if max <= 0.0 {
             return 0.0;
         }
-        crate::quick_slots::normalize_position(viewport.absolute_offset().y / max)
+        quick_slots::normalize_position(viewport.absolute_offset().y / max)
     }
 
     /// Capture only a reading surface. Raw/Zen intentionally maps to the last
     /// persisted reader surface (Rendered), never to unsaved editor text.
-    pub(super) fn current_quick_slot_context(
-        &self,
-    ) -> Option<(PathBuf, crate::quick_slots::SlotContext)> {
+    pub(super) fn current_quick_slot_context(&self) -> Option<(PathBuf, SlotContext)> {
         let root = self.quick_slots_workspace_root()?;
-        if self.full_mindmap.is_some() {
+        if let Some(full) = self.full_mindmap.as_ref() {
             let path = self.full_mindmap_selected_file()?;
             self.quick_slot_relative_path(root, &path)?;
             return Some((
                 path,
-                crate::quick_slots::SlotContext {
-                    mode: crate::quick_slots::SlotMode::FullMindmap,
-                    preview_position: Self::slot_position(
-                        self.full_mindmap
-                            .as_ref()
-                            .and_then(|full| full.preview_viewport.as_ref()),
-                    ),
+                SlotContext {
+                    mode: SlotMode::FullMindmap,
+                    preview_position: Self::slot_position(full.preview_viewport.as_ref()),
                     ..Default::default()
                 },
             ));
@@ -176,13 +161,13 @@ impl App {
         let path = self.file.clone()?;
         self.quick_slot_relative_path(root, &path)?;
         let mode = if self.view_mode == ViewMode::Mindmap {
-            crate::quick_slots::SlotMode::DocumentMindmap
+            SlotMode::DocumentMindmap
         } else {
-            crate::quick_slots::SlotMode::Rendered
+            SlotMode::Rendered
         };
         Some((
             path,
-            crate::quick_slots::SlotContext {
+            SlotContext {
                 mode,
                 body_position: Self::slot_position(self.body_viewport.as_ref()),
                 mindmap_selection: self.mindmap_selected.map(|id| id.0),
@@ -199,7 +184,7 @@ impl App {
                 return relative.clone();
             }
         }
-        let relative = crate::quick_slots::relative_path(root, path);
+        let relative = quick_slots::relative_path(root, path);
         *memo = Some((root.to_path_buf(), path.to_path_buf(), relative.clone()));
         relative
     }
@@ -207,7 +192,7 @@ impl App {
     pub(super) fn quick_slot_activation_is_current(
         &self,
         index: usize,
-        slot: &crate::quick_slots::QuickSlot,
+        slot: &QuickSlot,
         path: &std::path::Path,
     ) -> bool {
         if self.quick_slots.active != Some(index) || self.editor.is_some() {
@@ -217,20 +202,17 @@ impl App {
         let same_path = |current: Option<PathBuf>| {
             current.is_some_and(|current| canonicalize_existing_path(current) == path)
         };
+        let reading = |view_mode| {
+            self.full_mindmap.is_none()
+                && self.view_mode == view_mode
+                && same_path(self.file.clone())
+        };
         match slot.context.mode {
-            crate::quick_slots::SlotMode::FullMindmap => {
+            SlotMode::FullMindmap => {
                 self.full_mindmap.is_some() && same_path(self.full_mindmap_selected_file())
             }
-            crate::quick_slots::SlotMode::DocumentMindmap => {
-                self.full_mindmap.is_none()
-                    && self.view_mode == ViewMode::Mindmap
-                    && same_path(self.file.clone())
-            }
-            crate::quick_slots::SlotMode::Rendered => {
-                self.full_mindmap.is_none()
-                    && self.view_mode == ViewMode::Rendered
-                    && same_path(self.file.clone())
-            }
+            SlotMode::DocumentMindmap => reading(ViewMode::Mindmap),
+            SlotMode::Rendered => reading(ViewMode::Rendered),
         }
     }
 
@@ -247,7 +229,7 @@ impl App {
             && self
                 .quick_slots
                 .occupied(index)
-                .is_some_and(|slot| slot.context.mode != crate::quick_slots::SlotMode::FullMindmap)
+                .is_some_and(|slot| slot.context.mode != SlotMode::FullMindmap)
         {
             return Task::none();
         }
@@ -285,10 +267,7 @@ impl App {
         self.persist_quick_slots_now();
     }
 
-    pub(super) fn quick_slot_path(
-        &self,
-        index: usize,
-    ) -> Option<(crate::quick_slots::QuickSlot, PathBuf)> {
+    pub(super) fn quick_slot_path(&self, index: usize) -> Option<(QuickSlot, PathBuf)> {
         let slot = self.quick_slots.occupied(index)?.clone();
         let path = slot.resolve()?;
         Some((slot, path))
@@ -298,17 +277,12 @@ impl App {
         let Some(viewport) = self.body_viewport.as_ref() else {
             return Task::none();
         };
-        let max = (viewport.content_bounds().height - viewport.bounds().height).max(0.0);
+        let max = scroll_range(viewport);
         if max <= 0.0 {
             return Task::none();
         }
-        iced::widget::operation::scroll_to(
-            Self::scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: 0.0,
-                y: (crate::quick_slots::normalize_position(position) * max).max(0.0),
-            },
-        )
+        let y = (quick_slots::normalize_position(position) * max).max(0.0);
+        scroll_to_y(Self::scroll_id(), y)
     }
 
     pub(super) fn quick_slot_restore_preview_position(&self, position: f32) -> Task<Message> {
@@ -319,26 +293,18 @@ impl App {
         else {
             return Task::none();
         };
-        let max = (viewport.content_bounds().height - viewport.bounds().height).max(0.0);
-        iced::widget::operation::scroll_to(
-            Self::full_mindmap_preview_scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: 0.0,
-                y: crate::quick_slots::normalize_position(position) * max,
-            },
-        )
+        let y = quick_slots::normalize_position(position) * scroll_range(viewport);
+        scroll_to_y(Self::full_mindmap_preview_scroll_id(), y)
     }
 
     pub(super) fn apply_quick_slot_restore_after_file(
         &mut self,
         path: &std::path::Path,
-        slot: crate::quick_slots::QuickSlot,
+        slot: QuickSlot,
     ) -> Task<Message> {
         self.view_mode = match slot.context.mode {
-            crate::quick_slots::SlotMode::DocumentMindmap => ViewMode::Mindmap,
-            crate::quick_slots::SlotMode::Rendered | crate::quick_slots::SlotMode::FullMindmap => {
-                ViewMode::Rendered
-            }
+            SlotMode::DocumentMindmap => ViewMode::Mindmap,
+            SlotMode::Rendered | SlotMode::FullMindmap => ViewMode::Rendered,
         };
         self.editor = None;
         self.editor_text = None;
@@ -356,20 +322,28 @@ impl App {
         self.finish_pending_quick_slot_restore();
         self.history.arriving = None;
         self.quick_slot_body_restore = Some(slot.context.body_position);
-        if path == self.file.as_deref().unwrap_or(path) {
-            let max = self
-                .body_viewport
-                .as_ref()
-                .map(|viewport| {
-                    (viewport.content_bounds().height - viewport.bounds().height).max(0.0)
-                })
-                .unwrap_or(0.0);
-            if max > 0.0 {
-                self.quick_slot_body_restore = None;
-                return self.quick_slot_restore_position(slot.context.body_position);
-            }
+        let scrollable = self
+            .body_viewport
+            .as_ref()
+            .is_some_and(|viewport| scroll_range(viewport) > 0.0);
+        if path == self.file.as_deref().unwrap_or(path) && scrollable {
+            self.quick_slot_body_restore = None;
+            return self.quick_slot_restore_position(slot.context.body_position);
         }
         Task::none()
+    }
+
+    /// Slot `index` names a file that is gone: the slot still becomes the
+    /// active one, and a toast says what is missing.
+    fn quick_slot_missing(&mut self, index: usize, slot: &QuickSlot) -> Task<Message> {
+        self.invalidate_pending_quick_slot_restore();
+        self.quick_slots.active = Some(index);
+        self.persist_quick_slots_now();
+        self.show_toast(format!(
+            "Quick Slot {} is missing: {}",
+            index + 1,
+            slot.relative_path
+        ))
     }
 
     pub(super) fn begin_quick_slot_activation(&mut self, index: usize) -> Task<Message> {
@@ -386,14 +360,7 @@ impl App {
             if self.dirty {
                 return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
             }
-            self.invalidate_pending_quick_slot_restore();
-            self.quick_slots.active = Some(index);
-            self.persist_quick_slots_now();
-            return self.show_toast(format!(
-                "Quick Slot {} is missing: {}",
-                index + 1,
-                slot.relative_path
-            ));
+            return self.quick_slot_missing(index, &slot);
         };
         // A clean Zen editor still needs the active slot chord/button to leave
         // the editing surface and restore its persisted reading mode. The
@@ -407,14 +374,7 @@ impl App {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !path.is_file() {
-            self.invalidate_pending_quick_slot_restore();
-            self.quick_slots.active = Some(index);
-            self.persist_quick_slots_now();
-            return self.show_toast(format!(
-                "Quick Slot {} is missing: {}",
-                index + 1,
-                slot.relative_path
-            ));
+            return self.quick_slot_missing(index, &slot);
         }
         // Do not checkpoint the current UI back into the target when the
         // active slot is being reactivated. In particular, clean Zen maps to
@@ -432,7 +392,7 @@ impl App {
         // state even if no viewport event arrives before exit.
         self.persist_quick_slots_now();
         match slot.context.mode {
-            crate::quick_slots::SlotMode::FullMindmap => {
+            SlotMode::FullMindmap => {
                 if self.view_mode == ViewMode::Raw || self.editor.is_some() {
                     self.leave_zen_edit_mode(false);
                 }
@@ -448,21 +408,11 @@ impl App {
                     Task::batch([checkpoint, Task::done(Message::QuickSlotRestorePending)])
                 }
             }
-            crate::quick_slots::SlotMode::Rendered
-            | crate::quick_slots::SlotMode::DocumentMindmap => {
+            SlotMode::Rendered | SlotMode::DocumentMindmap => {
                 let Some(pending) = self.begin_pending_quick_slot_restore(index, slot) else {
                     return Task::none();
                 };
-                let load = {
-                    let slot = pending.slot.clone();
-                    Task::perform(load_file(path), move |result| {
-                        Message::QuickSlotFileLoaded {
-                            index: pending.index,
-                            slot,
-                            result,
-                        }
-                    })
-                };
+                let load = quick_slot_file_load(pending.index, pending.slot, path);
                 if self.full_mindmap.is_some() {
                     let exit = self.exit_full_mindmap(false);
                     if self.full_mindmap.is_none() {
@@ -487,7 +437,7 @@ impl App {
     fn begin_quick_slot_workspace_switch(
         &mut self,
         index: usize,
-        slot: crate::quick_slots::QuickSlot,
+        slot: QuickSlot,
     ) -> Task<Message> {
         let root = PathBuf::from(&slot.root);
         let present = root.is_dir() && slot.resolve().is_some_and(|path| path.is_file());
@@ -495,14 +445,7 @@ impl App {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !present {
-            self.invalidate_pending_quick_slot_restore();
-            self.quick_slots.active = Some(index);
-            self.persist_quick_slots_now();
-            return self.show_toast(format!(
-                "Quick Slot {} is missing: {}",
-                index + 1,
-                slot.relative_path
-            ));
+            return self.quick_slot_missing(index, &slot);
         }
         let checkpoint = self.checkpoint_active_quick_slot();
         self.invalidate_pending_quick_slot_restore();
@@ -562,16 +505,16 @@ impl App {
         let Some(root) = self.quick_slots_workspace_root() else {
             return self.show_toast("Open a workspace before assigning Quick Slots".into());
         };
-        let Some(relative_path) = crate::quick_slots::relative_path(root, &path) else {
+        let Some(relative_path) = quick_slots::relative_path(root, &path) else {
             return self
                 .show_toast("Quick Slots only store files inside the active workspace".into());
         };
-        let holds = |slot: &crate::quick_slots::QuickSlot| {
+        let holds = |slot: &QuickSlot| {
             slot.in_workspace(root)
-                && crate::quick_slots::normalize_relative_path(&slot.relative_path)
+                && quick_slots::normalize_relative_path(&slot.relative_path)
                     .is_some_and(|slot_path| slot_path == relative_path)
         };
-        let slots = 0..crate::quick_slots::SLOT_COUNT;
+        let slots = 0..SLOT_COUNT;
         if let Some(index) = slots
             .clone()
             .find(|&i| self.quick_slots.occupied(i).is_some_and(holds))
@@ -585,7 +528,7 @@ impl App {
         let index = slots
             .clone()
             .find(|&i| self.quick_slots.occupied(i).is_none())
-            .unwrap_or(crate::quick_slots::SLOT_COUNT - 1);
+            .unwrap_or(SLOT_COUNT - 1);
         self.assign_quick_slot_checked(index, Some(path), false)
     }
 
@@ -599,7 +542,7 @@ impl App {
         replace_confirmed: bool,
     ) -> Task<Message> {
         self.pending_quick_slot_switch = None;
-        if index >= crate::quick_slots::SLOT_COUNT {
+        if index >= SLOT_COUNT {
             return Task::none();
         }
         if self.full_mindmap.is_none() && self.workspace.is_none() {
@@ -610,7 +553,7 @@ impl App {
             .filter(|(path, _)| target.as_ref().map_or(true, |target| target == path));
         let (path, context, is_current) = match (current, target.clone()) {
             (Some((path, context)), _) => (path, context, true),
-            (None, Some(path)) => (path, crate::quick_slots::SlotContext::default(), false),
+            (None, Some(path)) => (path, SlotContext::default(), false),
             (None, None) => {
                 if self.dirty {
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
@@ -625,14 +568,14 @@ impl App {
         let Some(root) = self.quick_slots_workspace_root() else {
             return self.show_toast("Open a workspace before assigning Quick Slots".into());
         };
-        let Some(relative_path) = crate::quick_slots::relative_path(root, &path) else {
+        let Some(relative_path) = quick_slots::relative_path(root, &path) else {
             return self
                 .show_toast("Quick Slots only store files inside the active workspace".into());
         };
         if !replace_confirmed {
             if let Some(current) = self.quick_slots.occupied(index) {
                 let same_file = current.in_workspace(root)
-                    && crate::quick_slots::normalize_relative_path(&current.relative_path)
+                    && quick_slots::normalize_relative_path(&current.relative_path)
                         .is_some_and(|slot_path| slot_path == relative_path);
                 if !same_file {
                     self.quick_slot_replace = Some(QuickSlotReplace {
@@ -647,8 +590,8 @@ impl App {
                 }
             }
         }
-        let slot = crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(root),
+        let slot = QuickSlot {
+            root: quick_slots::workspace_key(root),
             relative_path,
             context: context.normalized(),
         };
@@ -671,12 +614,11 @@ impl App {
     /// Clear All is always there. Each item shows the chord that does the
     /// same thing.
     pub(super) fn open_quick_slot_context_menu(&mut self, index: usize) -> Task<Message> {
-        const OPEN: [&str; crate::quick_slots::SLOT_COUNT] =
-            ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8", "⌘9"];
-        const ASSIGN: [&str; crate::quick_slots::SLOT_COUNT] = [
+        const OPEN: [&str; SLOT_COUNT] = ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8", "⌘9"];
+        const ASSIGN: [&str; SLOT_COUNT] = [
             "⌥⌘1", "⌥⌘2", "⌥⌘3", "⌥⌘4", "⌥⌘5", "⌥⌘6", "⌥⌘7", "⌥⌘8", "⌥⌘9",
         ];
-        if index >= crate::quick_slots::SLOT_COUNT {
+        if index >= SLOT_COUNT {
             return Task::none();
         }
         let current = self.current_quick_slot_context().map(|(path, _)| path);
@@ -696,8 +638,7 @@ impl App {
         } else {
             vec![menu_item("Assign Current File", assign).shortcut(Some(ASSIGN[index]))]
         };
-        let any =
-            (0..crate::quick_slots::SLOT_COUNT).any(|i| self.quick_slots.occupied(i).is_some());
+        let any = (0..SLOT_COUNT).any(|i| self.quick_slots.occupied(i).is_some());
         let all = vec![menu_item(
             "Clear All",
             any.then_some(Message::QuickSlotClearAll),
@@ -715,7 +656,7 @@ impl App {
             return self.show_toast(format!("Quick Slot {} is empty", index + 1));
         };
         self.invalidate_pending_quick_slot_restore();
-        self.quick_slots_undo = Some(crate::quick_slots::ClearUndo {
+        self.quick_slots_undo = Some(ClearUndo {
             index,
             slot,
             additional: Vec::new(),
@@ -744,7 +685,7 @@ impl App {
         // fields and retain the remaining eight entries in the same payload.
         let mut removed = removed.into_iter();
         let (index, slot) = removed.next().expect("non-empty clear-all");
-        self.quick_slots_undo = Some(crate::quick_slots::ClearUndo {
+        self.quick_slots_undo = Some(ClearUndo {
             index,
             slot,
             additional: removed.collect(),
@@ -787,7 +728,7 @@ impl App {
         let _removed = self.quick_slots.clear(active);
         self.quick_slots_undo = None;
         self.persist_quick_slots_now();
-        let next = ((active + 1)..crate::quick_slots::SLOT_COUNT)
+        let next = ((active + 1)..SLOT_COUNT)
             .chain((0..active).rev())
             .find(|&index| {
                 self.quick_slot_path(index)
@@ -839,7 +780,7 @@ impl App {
         {
             return Task::none();
         }
-        if slot.context.mode == crate::quick_slots::SlotMode::FullMindmap {
+        if slot.context.mode == SlotMode::FullMindmap {
             let Some(full) = self.full_mindmap.as_mut() else {
                 return Task::none();
             };
@@ -879,13 +820,17 @@ impl App {
         if self.file.as_ref() == Some(&path) {
             return self.apply_quick_slot_restore_after_file(&path, slot);
         }
-        let load = Task::perform(load_file(path), move |result| {
-            Message::QuickSlotFileLoaded {
-                index,
-                slot,
-                result,
-            }
-        });
-        load
+        quick_slot_file_load(index, slot, path)
     }
+}
+
+/// Load `path` for slot `index`; the result says which slot it is for.
+fn quick_slot_file_load(index: usize, slot: QuickSlot, path: PathBuf) -> Task<Message> {
+    Task::perform(load_file(path), move |result| {
+        Message::QuickSlotFileLoaded {
+            index,
+            slot,
+            result,
+        }
+    })
 }

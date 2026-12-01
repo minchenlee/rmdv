@@ -2,6 +2,7 @@
 //! files and folders it reopens.
 
 use super::*;
+use crate::window_frame::WindowFrame;
 
 /// The smallest window size. A narrower or shorter window crowds the
 /// toolbar's controls and the reading column.
@@ -39,16 +40,6 @@ pub(super) fn window_frame_settle_step(since: std::time::Duration) -> Option<std
     (since < WINDOW_FRAME_SETTLE).then(|| WINDOW_FRAME_SETTLE - since)
 }
 
-fn window_frame_settle_after(id: iced::window::Id, delay: std::time::Duration) -> Task<Message> {
-    Task::perform(
-        async move {
-            tokio::time::sleep(delay).await;
-            id
-        },
-        Message::WindowFrameSettled,
-    )
-}
-
 /// Ask the window whether it is full screen or maximized; the answer saves
 /// the frame.
 fn sample_window_frame(id: iced::window::Id) -> Task<Message> {
@@ -67,7 +58,7 @@ fn sample_window_frame(id: iced::window::Id) -> Task<Message> {
 /// size is restored and the window is centered.
 pub fn launch_window_settings(
     transparent: bool,
-    saved: Option<crate::window_frame::WindowFrame>,
+    saved: Option<WindowFrame>,
 ) -> iced::window::Settings {
     let screens = saved.and_then(|_| crate::window_frame::visible_screens());
     window_settings_restored(transparent, saved.as_ref(), screens.as_deref())
@@ -76,7 +67,7 @@ pub fn launch_window_settings(
 /// [`window_settings`] with `saved` restored against `screens`.
 pub(super) fn window_settings_restored(
     transparent: bool,
-    saved: Option<&crate::window_frame::WindowFrame>,
+    saved: Option<&WindowFrame>,
     screens: Option<&[crate::window_frame::ScreenRect]>,
 ) -> iced::window::Settings {
     use crate::window_frame::Placement;
@@ -107,7 +98,7 @@ impl App {
             return Task::none();
         }
         self.window_frame_settle_armed = true;
-        window_frame_settle_after(id, WINDOW_FRAME_SETTLE)
+        send_after(WINDOW_FRAME_SETTLE, id, Message::WindowFrameSettled)
     }
 
     /// The settle timer fired: wait again while the window still changes,
@@ -117,7 +108,7 @@ impl App {
             .window_frame_changed_at
             .map_or(WINDOW_FRAME_SETTLE, |at| at.elapsed());
         match window_frame_settle_step(since) {
-            Some(wait) => window_frame_settle_after(id, wait),
+            Some(wait) => send_after(wait, id, Message::WindowFrameSettled),
             None => {
                 self.window_frame_settle_armed = false;
                 sample_window_frame(id)
@@ -130,35 +121,29 @@ impl App {
     /// the normal frame under the zoom and only marks it maximized. With no
     /// normal frame saved yet, a maximized window saves the launch size,
     /// centered: its zoomed size must not become the normal frame.
-    fn current_window_frame(
-        &self,
-        fullscreen: bool,
-        maximized: bool,
-    ) -> Option<crate::window_frame::WindowFrame> {
+    fn current_window_frame(&self, fullscreen: bool, maximized: bool) -> Option<WindowFrame> {
         if fullscreen {
             return None;
         }
         if maximized {
             let launch = window_settings(false).size;
-            return Some(match self.prefs.window {
-                Some(saved) => crate::window_frame::WindowFrame {
-                    maximized: true,
-                    ..saved
-                },
-                None => crate::window_frame::WindowFrame {
-                    width: launch.width,
-                    height: launch.height,
-                    x: None,
-                    y: None,
-                    maximized: true,
-                },
+            let normal = self.prefs.window.unwrap_or(WindowFrame {
+                width: launch.width,
+                height: launch.height,
+                x: None,
+                y: None,
+                maximized,
+            });
+            return Some(WindowFrame {
+                maximized: true,
+                ..normal
             });
         }
         // A minimized window on Windows reports 0×0 at -32000, -32000.
         let size = self
             .window_size
             .filter(|size| size.width >= 1.0 && size.height >= 1.0)?;
-        Some(crate::window_frame::WindowFrame {
+        Some(WindowFrame {
             width: size.width,
             height: size.height,
             x: self.window_position.map(|p| p.x),
@@ -208,9 +193,7 @@ impl App {
             self.save_prefs();
         }
     }
-}
 
-impl App {
     /// The red close button or ⌘Q: close at once, or ask first while the
     /// document has unsaved edits. `window` is `None` for a quit.
     pub(super) fn request_window_close(
@@ -292,9 +275,7 @@ impl App {
         };
         Task::batch([checkpoint, close])
     }
-}
 
-impl App {
     /// Record a file opened now in the recent list.
     pub(super) fn remember_recent_file(&mut self, path: &Path) {
         if let Some(store) = self.recent_store.as_deref() {

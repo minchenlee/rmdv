@@ -10,6 +10,14 @@ pub(super) fn is_tex_path(path: Option<&std::path::Path>) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("tex"))
 }
 
+/// The name a toast or a menu uses for `path`: its file name, or all of it
+/// when it has none.
+pub(super) fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
