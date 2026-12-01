@@ -1,5 +1,7 @@
 //! `rich_doc` tests: round trip, edit locality, history, identity, input
 //! rules. Every test name starts with `rich_doc` (spec 10).
+//!
+//! The `pub(super)` helpers are shared by the other test files of `doc`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +17,8 @@ pub(super) fn doc(src: &str) -> Document {
     Document::parse(src, md())
 }
 
-pub(super) fn fixtures() -> Vec<PathBuf> {
+/// Every `.md` file under the given directories of the repository, sorted.
+pub(super) fn md_files(dirs: &[&str]) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -31,10 +34,20 @@ pub(super) fn fixtures() -> Vec<PathBuf> {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
-    walk(&root.join("demo"), &mut out);
-    walk(&root.join("tests"), &mut out);
+    for dir in dirs {
+        walk(&root.join(dir), &mut out);
+    }
     out.sort();
     out
+}
+
+/// The Markdown files of `demo/` and `tests/`, each with its text.
+pub(super) fn fixtures() -> Vec<(PathBuf, String)> {
+    let read = |p: PathBuf| {
+        let src = std::fs::read_to_string(&p).unwrap();
+        (p, src)
+    };
+    md_files(&["demo", "tests"]).into_iter().map(read).collect()
 }
 
 pub(super) fn text_ids(d: &Document) -> Vec<NodeId> {
@@ -45,26 +58,53 @@ pub(super) fn text_ids(d: &Document) -> Vec<NodeId> {
         .collect()
 }
 
+/// The ids of the first `N` text nodes.
+pub(super) fn first_ids<const N: usize>(d: &Document) -> [NodeId; N] {
+    text_ids(d)[..N].try_into().unwrap()
+}
+
 pub(super) fn caret(d: &mut Document, id: NodeId, byte: usize) {
     d.set_selection(Some(Selection::caret(Pos { node: id, byte })));
 }
 
+/// The caret in node `i` at `byte`.
+pub(super) fn at(d: &mut Document, i: usize, byte: usize) {
+    let id = d.nodes()[i].id();
+    caret(d, id, byte);
+}
+
 pub(super) fn caret_end(d: &mut Document, i: usize) {
-    let n = &d.nodes()[i];
-    let (id, len) = (n.id(), n.rich().unwrap().len());
-    caret(d, id, len);
+    let len = d.nodes()[i].rich().unwrap().len();
+    at(d, i, len);
+}
+
+/// A document and the id of its first node.
+pub(super) fn doc_first(src: &str) -> (Document, NodeId) {
+    let d = doc(src);
+    let id = d.nodes()[0].id();
+    (d, id)
+}
+
+/// A document with the caret in node `i` at `byte`, and that node's id.
+pub(super) fn doc_at(src: &str, i: usize, byte: usize) -> (Document, NodeId) {
+    let mut d = doc(src);
+    let id = d.nodes()[i].id();
+    caret(&mut d, id, byte);
+    (d, id)
+}
+
+/// A document with the caret at the end of node `i`.
+pub(super) fn doc_end(src: &str, i: usize) -> Document {
+    let mut d = doc(src);
+    caret_end(&mut d, i);
+    d
 }
 
 pub(super) fn select(d: &mut Document, a: (NodeId, usize), b: (NodeId, usize)) {
+    let pos = |(node, byte)| Pos { node, byte };
     d.set_selection(Some(Selection {
-        anchor: Pos {
-            node: a.0,
-            byte: a.1,
-        },
-        head: Pos {
-            node: b.0,
-            byte: b.1,
-        },
+        anchor: pos(a),
+        head: pos(b),
     }));
 }
 
@@ -76,14 +116,66 @@ pub(super) fn type_str(d: &mut Document, s: &str) {
     }
 }
 
+/// `doc_at`, then `text` typed one character at a time.
+pub(super) fn doc_typed(src: &str, i: usize, byte: usize, text: &str) -> Document {
+    let (mut d, _) = doc_at(src, i, byte);
+    type_str(&mut d, text);
+    d
+}
+
+/// The command applied (it returned a change), and the document now writes
+/// `want`.
+#[track_caller]
+pub(super) fn applied<T>(change: Option<T>, d: &Document, want: &str) {
+    assert!(change.is_some(), "the command did not apply");
+    assert_eq!(d.markdown(), want);
+}
+
+/// The selection is a caret in `node` at `byte`.
+#[track_caller]
+pub(super) fn assert_caret(d: &Document, node: NodeId, byte: usize) {
+    assert_eq!(d.selection(), Some(Selection::caret(Pos { node, byte })));
+}
+
+/// The text of node `i`.
+pub(super) fn text_of(d: &Document, i: usize) -> &str {
+    d.nodes()[i].rich().unwrap().text()
+}
+
+/// What a node holds, as text: two nodes with the same summary show the
+/// same content. An opaque node is only named.
+pub(super) fn kind_summary(n: &Node) -> String {
+    match n.kind() {
+        Kind::Text { role, rich } => format!("Text({role:?}, {:?})", rich.text()),
+        Kind::Code { lang, text } => format!("Code({lang:?}, {text:?})"),
+        Kind::Diagram { kind, source } => format!("Diagram({kind:?}, {source:?})"),
+        Kind::Table(t) => {
+            let head: Vec<&str> = t.head.iter().map(Rich::text).collect();
+            let rows: Vec<Vec<&str>> = t
+                .rows
+                .iter()
+                .map(|r| r.iter().map(Rich::text).collect())
+                .collect();
+            format!("Table({:?}, {head:?}, {rows:?})", t.align)
+        }
+        Kind::Image {
+            url,
+            alt,
+            title,
+            link,
+        } => format!("Image({url:?}, {alt:?}, {title:?}, {link:?})"),
+        Kind::Rule => String::from("Rule"),
+        Kind::Opaque => String::from("Opaque"),
+    }
+}
+
 // ---- Gate 1: round trip.
 
 #[test]
 fn rich_doc_round_trip_fixtures() {
     let files = fixtures();
     assert!(files.len() >= 20, "found only {} fixtures", files.len());
-    for path in files {
-        let src = std::fs::read_to_string(&path).unwrap();
+    for (path, src) in files {
         let mut d = doc(&src);
         assert_eq!(d.markdown(), src, "{}", path.display());
         assert!(d.nodes().iter().all(|n| !n.dirty()));
@@ -113,8 +205,8 @@ fn rich_doc_fixtures_have_text_nodes() {
     // The adapter must not give up on whole files: most leaves of the
     // fixtures are text.
     let (mut text, mut all) = (0, 0);
-    for path in fixtures() {
-        let d = doc(&std::fs::read_to_string(&path).unwrap());
+    for (_, src) in fixtures() {
+        let d = doc(&src);
         text += d.nodes().iter().filter(|n| n.is_text()).count();
         all += d.nodes().len();
     }
@@ -128,8 +220,7 @@ fn rich_doc_rewrite_keeps_fixture_text() {
     // A leaf in a nested list or a quote cannot be parsed alone (M2): it
     // is written in its file instead.
     let mut failures = Vec::new();
-    for path in fixtures() {
-        let src = std::fs::read_to_string(&path).unwrap();
+    for (path, src) in fixtures() {
         let d = doc(&src);
         for (i, node) in d.nodes().iter().enumerate() {
             if !node.is_text() {
@@ -246,7 +337,7 @@ fn rich_doc_frontmatter_offsets_are_absolute() {
 // ---- Gate 2: edit locality.
 
 /// Lines of `a` and `b` that differ, as a range of line numbers of `a`.
-pub(super) fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
+fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     let la: Vec<&str> = a.split_inclusive('\n').collect();
     let lb: Vec<&str> = b.split_inclusive('\n').collect();
     let head = la.iter().zip(&lb).take_while(|(x, y)| x == y).count();
@@ -260,12 +351,23 @@ pub(super) fn changed_lines(a: &str, b: &str) -> std::ops::Range<usize> {
     head..la.len() - tail
 }
 
-pub(super) fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
+fn node_lines(d: &Document, src: &str, i: usize) -> std::ops::Range<usize> {
     let off = d.offsets();
     let start = src[..off[i]].matches('\n').count();
     let n = &d.nodes()[i];
     let end = start + n.raw().trim_end_matches('\n').matches('\n').count() + 1;
     start..end
+}
+
+/// Gate 2 for one edit: the lines that differ between `src` and `out` lie
+/// inside node `i` of `base`, the parse of `src`. The error says what
+/// changed and where the node is.
+pub(super) fn stays_in_node(base: &Document, src: &str, i: usize, out: &str) -> Result<(), String> {
+    let (lines, changed) = (node_lines(base, src, i), changed_lines(src, out));
+    if changed.start >= lines.start && changed.end <= lines.end {
+        return Ok(());
+    }
+    Err(format!("changed {changed:?}, node {lines:?}"))
 }
 
 const LOCALITY: &str = "---\ntitle: t\n---\n# Title\n\nFirst para with *emph* and\na manual break.\n\n- one\n- two\n- three\n\n```\ncode\n```\n\nSetext\n------\n\n## Closed ##\n\nLast para\n";
@@ -306,12 +408,9 @@ fn rich_doc_edit_locality() {
             if out == src {
                 continue;
             }
-            let lines = node_lines(&base, src, i);
-            let changed = changed_lines(src, &out);
-            assert!(
-                changed.start >= lines.start && changed.end <= lines.end,
-                "{name} on node {i}: changed {changed:?}, node {lines:?}\n{out}"
-            );
+            if let Err(e) = stays_in_node(&base, src, i, &out) {
+                panic!("{name} on node {i}: {e}\n{out}");
+            }
         }
     }
 }
@@ -343,9 +442,7 @@ fn rich_doc_split_and_merge_touch_only_neighbours() {
 #[test]
 fn rich_doc_manual_line_breaks_kept() {
     let src = "This paragraph is wrapped\nby hand at a short width\nso that diffs stay small.\n";
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, "This paragraph is wrapped\nby hand".len());
+    let (mut d, id) = doc_at(src, 0, "This paragraph is wrapped\nby hand".len());
     d.insert_text(" here");
     assert_eq!(
         d.markdown(),
@@ -360,9 +457,7 @@ fn rich_doc_manual_line_breaks_kept() {
         "This paragraph is wrappedby hand here at a short width\nso that diffs stay small.\n"
     );
     // Breaks in a list item keep the continuation indent.
-    let mut d = doc("- item text\n  continued\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 4);
+    let (mut d, _) = doc_at("- item text\n  continued\n", 0, 4);
     d.insert_text("X");
     assert_eq!(d.markdown(), "- itemX text\n  continued\n");
 }
@@ -386,20 +481,17 @@ fn rich_doc_original_markers_kept() {
         ("last line no eol", 0, "last line no eol!"),
     ];
     for (src, i, want) in cases {
-        let mut d = doc(src);
-        caret_end(&mut d, i);
+        let mut d = doc_end(src, i);
         d.insert_text("!");
         assert_eq!(d.markdown(), want, "{src:?}");
     }
     // A new item copies its sibling's bullet.
-    let mut d = doc("* a\n* b\n");
-    caret_end(&mut d, 1);
+    let mut d = doc_end("* a\n* b\n", 1);
     d.split();
     d.insert_text("c");
     assert_eq!(d.markdown(), "* a\n* b\n* c\n");
     // New emphasis uses `*`.
-    let mut d = doc("word here\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("word here\n");
     select(&mut d, (id, 0), (id, 4));
     d.toggle_mark(MarkKind::Italic);
     d.set_selection(None);
@@ -408,31 +500,62 @@ fn rich_doc_original_markers_kept() {
 
 // ---- Escapes.
 
-struct Rng(u64);
+/// The xorshift generator of the random gates.
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+    pub(super) fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[(self.next() % xs.len() as u64) as usize]
     }
 }
 
-fn text_node(rich: Rich, role: Role, path: Vec<Container>, syntax: Syntax) -> Node {
+/// A leaf to write: its role, path and recorded syntax.
+pub(super) type LeafShape = (Role, Vec<Container>, Syntax);
+
+/// A paragraph in an item (key `key + 1`) of a tight list (key `key`).
+pub(super) fn item_shape(key: u64, ordered: bool, opener: &str, indent: &str) -> LeafShape {
+    let list = Container::List {
+        key,
+        ordered,
+        tight: true,
+    };
+    let syntax = Syntax {
+        opener: opener.into(),
+        indent: indent.into(),
+        ..Syntax::default()
+    };
+    let path = vec![list, Container::Item { key: key + 1 }];
+    (Role::Paragraph, path, syntax)
+}
+
+/// The shapes of the escape properties: a paragraph, a heading, a bullet
+/// item.
+pub(super) fn escape_shapes() -> Vec<LeafShape> {
+    vec![
+        (Role::Paragraph, vec![], Syntax::default()),
+        (Role::Heading(2), vec![], Syntax::default()),
+        item_shape(1, false, "- ", "  "),
+    ]
+}
+
+/// A new dirty text leaf, as an edit leaves one.
+pub(super) fn text_node(rich: Rich, (role, path, syntax): LeafShape) -> Node {
     Node {
-        id: NodeId(1),
-        path,
-        kind: Kind::Text { role, rich },
-        raw: String::new(),
-        gap: String::new(),
-        dirty: true,
         syntax,
+        ..Node::text(NodeId(1), path, role, rich)
     }
+}
+
+/// A new dirty top-level paragraph.
+fn paragraph(rich: &Rich) -> Node {
+    text_node(rich.clone(), (Role::Paragraph, vec![], Syntax::default()))
 }
 
 fn reparse(node: &Node) -> (Rich, usize, String) {
@@ -440,6 +563,32 @@ fn reparse(node: &Node) -> (Rich, usize, String) {
     let back = doc(&written);
     let rich = back.nodes()[0].rich().cloned().unwrap_or_default();
     (rich, back.nodes().len(), written)
+}
+
+/// The paragraph `rich`, written alone, reads back as one node with the
+/// same text and marks. Gives what was written.
+#[track_caller]
+fn assert_reads_back(rich: &Rich) -> String {
+    let (back, count, written) = reparse(&paragraph(rich));
+    assert_eq!(count, 1, "{written:?}");
+    assert_eq!(&back, rich, "{written:?}");
+    written
+}
+
+/// Marks with each of `kinds` set.
+fn marks(kinds: &[MarkKind]) -> Marks {
+    let mut m = Marks::default();
+    for kind in kinds {
+        m.set(*kind, true);
+    }
+    m
+}
+
+fn link(url: &str) -> Marks {
+    Marks {
+        link: Some(Arc::from(url)),
+        ..Marks::default()
+    }
 }
 
 const ALPHABET: &[char] = &[
@@ -451,26 +600,7 @@ const ALPHABET: &[char] = &[
 #[test]
 fn rich_doc_escape_property() {
     let mut rng = Rng(0x9e3779b97f4a7c15);
-    let shapes: Vec<(Role, Vec<Container>, Syntax)> = vec![
-        (Role::Paragraph, vec![], Syntax::default()),
-        (Role::Heading(2), vec![], Syntax::default()),
-        (
-            Role::Paragraph,
-            vec![
-                Container::List {
-                    key: 1,
-                    ordered: false,
-                    tight: true,
-                },
-                Container::Item { key: 2 },
-            ],
-            Syntax {
-                opener: "- ".into(),
-                indent: "  ".into(),
-                ..Syntax::default()
-            },
-        ),
-    ];
+    let shapes = escape_shapes();
     for round in 0..3000 {
         let len = 1 + rng.next() % 24;
         let mut text: String = (0..len).map(|_| rng.pick(ALPHABET)).collect();
@@ -480,8 +610,7 @@ fn rich_doc_escape_property() {
         if text.is_empty() {
             continue;
         }
-        let (role, path, syntax) = shapes[round % shapes.len()].clone();
-        let node = text_node(Rich::plain(&text), role, path, syntax);
+        let node = text_node(Rich::plain(&text), shapes[round % shapes.len()].clone());
         let (back, count, written) = reparse(&node);
         assert_eq!(back.text(), text, "written as {written:?}");
         assert_eq!(count, 1, "{text:?} written as {written:?}");
@@ -523,8 +652,7 @@ fn rich_doc_escape_property_marks_and_breaks() {
             }
             rich.push(w, &m);
         }
-        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-        let (back, count, written) = reparse(&node);
+        let (back, count, written) = reparse(&paragraph(&rich));
         assert_eq!(count, 1, "{written:?}");
         assert_eq!(back.text(), rich.text(), "{written:?}");
         assert_eq!(back.breaks(), rich.breaks(), "{written:?}");
@@ -581,9 +709,7 @@ fn rich_doc_undo_returns_to_saved_point() {
 
 #[test]
 fn rich_doc_typing_merges_into_one_entry() {
-    let mut d = doc("hello\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 5);
+    let (mut d, id) = doc_at("hello\n", 0, 5);
     let t0 = Instant::now();
     for (k, c) in [" ", "w", "o"].iter().enumerate() {
         d.insert_text_at(c, t0 + Duration::from_millis(100 * k as u64));
@@ -632,9 +758,7 @@ fn rich_doc_history_cap_drops_oldest() {
 
 #[test]
 fn rich_doc_undo_restores_selection() {
-    let mut d = doc("abc\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 1);
+    let (mut d, id) = doc_at("abc\n", 0, 1);
     d.insert_text("X");
     assert_eq!(d.selection().unwrap().head.byte, 2);
     d.undo();
@@ -715,10 +839,7 @@ fn rich_doc_input_rules_blocks() {
         ("* ", Some(Role::Paragraph), true),
         ("－ ", Some(Role::Paragraph), true),
     ] {
-        let mut d = doc("");
-        let id = d.nodes()[0].id();
-        caret(&mut d, id, 0);
-        type_str(&mut d, typed);
+        let mut d = doc_typed("", 0, 0, typed);
         let n = &d.nodes()[0];
         assert_eq!(n.role(), role, "{typed:?}");
         assert_eq!(n.is_item(), item, "{typed:?}");
@@ -730,19 +851,13 @@ fn rich_doc_input_rules_blocks() {
         }
     }
     // One undo after a conversion restores the typed characters.
-    let mut d = doc("");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
-    type_str(&mut d, "## ");
+    let mut d = doc_typed("", 0, 0, "## ");
     assert_eq!(d.nodes()[0].role(), Some(Role::Heading(2)));
     d.undo();
     assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
-    assert_eq!(d.nodes()[0].rich().unwrap().text(), "## ");
+    assert_eq!(text_of(&d, 0), "## ");
     // Not inside a paragraph that has text.
-    let mut d = doc("abc\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 3);
-    type_str(&mut d, " # ");
+    let d = doc_typed("abc\n", 0, 3, " # ");
     assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
 }
 
@@ -764,10 +879,7 @@ fn rich_doc_input_rules_inline() {
         }),
     ];
     for (typed, text, has) in cases {
-        let mut d = doc("");
-        let id = d.nodes()[0].id();
-        caret(&mut d, id, 0);
-        type_str(&mut d, "a ");
+        let mut d = doc_typed("", 0, 0, "a ");
         type_str(&mut d, typed);
         let rich = d.nodes()[0].rich().unwrap().clone();
         assert_eq!(rich.text(), format!("a {text}"), "{typed:?}");
@@ -785,28 +897,20 @@ fn rich_doc_input_rules_inline() {
     }
     // No conversion inside a word for `_`, or on a spaced body.
     for typed in ["snake_case_", "a * b *", "** x**"] {
-        let mut d = doc("");
-        let id = d.nodes()[0].id();
-        caret(&mut d, id, 0);
-        type_str(&mut d, typed);
-        assert_eq!(d.nodes()[0].rich().unwrap().text(), typed);
+        let d = doc_typed("", 0, 0, typed);
+        assert_eq!(text_of(&d, 0), typed);
     }
     // `**x*` waits for the second star.
-    let mut d = doc("");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
-    type_str(&mut d, "**x*");
-    assert_eq!(d.nodes()[0].rich().unwrap().text(), "**x*");
+    let mut d = doc_typed("", 0, 0, "**x*");
+    assert_eq!(text_of(&d, 0), "**x*");
     type_str(&mut d, "*");
-    assert_eq!(d.nodes()[0].rich().unwrap().text(), "x");
+    assert_eq!(text_of(&d, 0), "x");
     d.set_selection(None);
     assert_eq!(d.markdown(), "**x**\n");
     // A commit of several characters runs the rules on its last one.
-    let mut d = doc("");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
+    let (mut d, _) = doc_at("", 0, 0);
     d.insert_text("**粗體**");
-    assert_eq!(d.nodes()[0].rich().unwrap().text(), "粗體");
+    assert_eq!(text_of(&d, 0), "粗體");
 }
 
 // ---- Structure commands.
@@ -814,8 +918,7 @@ fn rich_doc_input_rules_inline() {
 #[test]
 fn rich_doc_enter_and_backspace() {
     // Enter in an empty item leaves the list.
-    let mut d = doc("- a\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n", 0);
     d.split();
     assert!(d.nodes()[1].is_item());
     d.split();
@@ -823,9 +926,7 @@ fn rich_doc_enter_and_backspace() {
     type_str(&mut d, "after");
     assert_eq!(d.markdown(), "- a\n\nafter\n");
     // Backspace at the start of a heading makes it a paragraph.
-    let mut d = doc("# H\n\np\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
+    let (mut d, _) = doc_at("# H\n\np\n", 0, 0);
     d.join_backward();
     assert_eq!(d.markdown(), "H\n\np\n");
     // ... and then merges with the previous text node.
@@ -834,30 +935,24 @@ fn rich_doc_enter_and_backspace() {
     d.join_backward();
     assert_eq!(d.markdown(), "Hp\n");
     // Enter at the end of a heading gives a paragraph.
-    let mut d = doc("# H\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("# H\n", 0);
     d.split();
     type_str(&mut d, "body");
     assert_eq!(d.markdown(), "# H\n\nbody\n");
     // Enter at the start of a node inserts an empty node above, and the
     // node itself stays clean.
-    let mut d = doc("abc\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
+    let (mut d, id) = doc_at("abc\n", 0, 0);
     d.split();
     assert_eq!(d.nodes().len(), 2);
     assert!(!d.nodes()[1].dirty());
     assert_eq!(d.selection().unwrap().head.node, id);
     // Splitting a node without a final newline keeps the file without one.
     // The leading space of the tail is kept as a character reference.
-    let mut d = doc("one two");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 3);
+    let (mut d, _) = doc_at("one two", 0, 3);
     d.split();
     assert_eq!(d.markdown(), "one\n\n&#32;two");
     // Delete at the end joins the next node; an opaque node is not merged.
-    let mut d = doc("a\n\nb\n\n```\nc\n```\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("a\n\nb\n\n```\nc\n```\n", 0);
     d.join_forward();
     assert_eq!(d.markdown(), "ab\n\n```\nc\n```\n");
     caret_end(&mut d, 0);
@@ -877,9 +972,7 @@ fn rich_doc_delete_across_nodes() {
 
 #[test]
 fn rich_doc_set_block() {
-    let mut d = doc("- a\n\nplain\n");
-    let id = d.nodes()[1].id();
-    caret(&mut d, id, 0);
+    let (mut d, id) = doc_at("- a\n\nplain\n", 1, 0);
     d.set_block(Some(BlockChange::Bullet));
     assert_eq!(d.nodes()[1].path()[0], d.nodes()[0].path()[0]);
     d.set_selection(None);
@@ -954,20 +1047,23 @@ pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usi
 }
 
 /// The model and a fresh parse of its text have the same shape.
+#[track_caller]
 pub(super) fn assert_model_matches_file(d: &Document) {
     let out = d.markdown();
     let back = doc(&out);
     assert_eq!(shape(&back), shape(d), "file:\n{out}");
-    let tight = |d: &Document| -> Vec<bool> {
-        d.nodes()
-            .iter()
-            .filter_map(|n| match n.path().first() {
-                Some(Container::List { tight, .. }) => Some(*tight),
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(tight(&back), tight(d), "tightness, file:\n{out}");
+    assert_eq!(tightness(&back), tightness(d), "tightness, file:\n{out}");
+}
+
+/// Whether the outermost list of each leaf in a list is tight.
+fn tightness(d: &Document) -> Vec<bool> {
+    d.nodes()
+        .iter()
+        .filter_map(|n| match n.path().first() {
+            Some(Container::List { tight, .. }) => Some(*tight),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -978,8 +1074,7 @@ fn rich_doc_review_1_underscore_span_keeps_one_delimiter() {
         "_see [docs](u)_ end\n",
         "__bold `c` here__ end\n",
     ] {
-        let mut d = doc(src);
-        caret_end(&mut d, 0);
+        let mut d = doc_end(src, 0);
         d.insert_text("!");
         assert_eq!(d.markdown(), src.replace(" end\n", " end!\n"), "{src:?}");
     }
@@ -988,9 +1083,7 @@ fn rich_doc_review_1_underscore_span_keeps_one_delimiter() {
 #[test]
 fn rich_doc_review_2_mark_edge_spaces_outside_delimiters() {
     for mark in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
-        let mut d = doc("");
-        let id = d.nodes()[0].id();
-        caret(&mut d, id, 0);
+        let (mut d, _) = doc_at("", 0, 0);
         d.toggle_mark(mark);
         type_str(&mut d, "bold ");
         d.toggle_mark(mark);
@@ -1012,26 +1105,20 @@ fn rich_doc_review_2_mark_edge_spaces_outside_delimiters() {
 fn rich_doc_review_3_edge_soft_break_not_written() {
     let src = "- foo\n  bar\n- baz\n";
     // Delete `bar`: the text ends with the break's space.
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first(src);
     select(&mut d, (id, 4), (id, 7));
     d.delete(None);
     assert_model_matches_file(&d);
     // Enter before `bar`: the head ends with the break's space.
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 4);
+    let (mut d, _) = doc_at(src, 0, 4);
     d.split();
     assert_model_matches_file(&d);
     // Enter on the break itself: the tail starts with it.
-    let mut d = doc(src);
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 3);
+    let (mut d, _) = doc_at(src, 0, 3);
     d.split();
     assert_model_matches_file(&d);
     // A setext heading must not lose its last line.
-    let mut d = doc("Line one\nline two\n===\n");
-    let id = d.nodes()[0].id();
+    let (mut d, id) = doc_first("Line one\nline two\n===\n");
     select(&mut d, (id, 9), (id, 17));
     d.delete(None);
     assert_model_matches_file(&d);
@@ -1042,8 +1129,7 @@ const ADJACENT: &str =
 
 #[test]
 fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
-    let mut d = doc("# Title\nText\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("# Title\nText\n", 0);
     d.insert_text("X");
     assert_eq!(d.markdown(), "# TitleX\nText\n");
     // Every text edit in a document of blocks without blank lines stays
@@ -1054,24 +1140,19 @@ fn rich_doc_review_4_adjacent_blocks_keep_their_gap() {
         if !base.nodes()[i].is_text() {
             continue;
         }
-        let mut d = doc(src);
-        caret_end(&mut d, i);
+        let mut d = doc_end(src, i);
         d.insert_text("!");
         let out = d.markdown();
-        let lines = node_lines(&base, src, i);
-        let changed = changed_lines(src, &out);
-        assert!(
-            changed.start >= lines.start && changed.end <= lines.end,
-            "node {i}: changed {changed:?}, node {lines:?}\n{out}"
-        );
+        if let Err(e) = stays_in_node(&base, src, i, &out) {
+            panic!("node {i}: {e}\n{out}");
+        }
         assert_model_matches_file(&d);
     }
 }
 
 #[test]
 fn rich_doc_review_5_leaving_a_tight_list_in_the_middle() {
-    let mut d = doc("- a\n- b\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n- b\n", 0);
     d.split();
     d.split();
     assert_model_matches_file(&d);
@@ -1096,8 +1177,7 @@ fn rich_doc_review_7_gap_content_survives_edits() {
     let def = "[r]: http://x";
     // Merge across a gap that holds a definition.
     let src = "para one\n\n[r]: http://x\n\npara two\n";
-    let mut d = doc(src);
-    caret_end(&mut d, 0);
+    let mut d = doc_end(src, 0);
     d.join_forward();
     assert!(d.markdown().contains(def), "{}", d.markdown());
     assert_model_matches_file(&d);
@@ -1109,9 +1189,7 @@ fn rich_doc_review_7_gap_content_survives_edits() {
     assert!(d.markdown().contains(def), "{}", d.markdown());
     assert_model_matches_file(&d);
     // A heading becomes a paragraph: the definition must not join it.
-    let mut d = doc("# H\n[r]: http://x\npara\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
+    let (mut d, _) = doc_at("# H\n[r]: http://x\npara\n", 0, 0);
     d.join_backward();
     assert!(d.markdown().contains(def), "{}", d.markdown());
     assert_model_matches_file(&d);
@@ -1132,24 +1210,14 @@ fn rich_doc_review_8_ids_kept_for_edited_nodes_after_save_and_reload() {
 #[test]
 fn rich_doc_review_9_bang_before_link_is_not_an_image() {
     let mut rich = Rich::plain("Hello!");
-    rich.push(
-        "doc",
-        &Marks {
-            link: Some(Arc::from("u")),
-            ..Marks::default()
-        },
-    );
-    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-    let (back, count, written) = reparse(&node);
-    assert_eq!(count, 1, "{written:?}");
-    assert_eq!(back, rich, "{written:?}");
+    rich.push("doc", &link("u"));
+    assert_reads_back(&rich);
 }
 
 #[test]
 fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
     for (src, level) in [("Title\n===\n\npara\n", 1), ("Title\n---\n\npara\n", 2)] {
-        let mut d = doc(src);
-        let id = d.nodes()[0].id();
+        let (mut d, id) = doc_first(src);
         select(&mut d, (id, 0), (id, 5));
         d.delete(None);
         assert_eq!(d.nodes()[0].role(), Some(Role::Heading(level)));
@@ -1162,8 +1230,7 @@ fn rich_doc_review_10_empty_setext_heading_stays_a_heading() {
 #[test]
 fn rich_doc_recheck_f1_gap_skips_empty_paragraph() {
     // Leave the list after `a`, then Backspace at the start of `b`.
-    let mut d = doc("- a\n- b\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n- b\n", 0);
     d.split();
     d.split();
     assert_model_matches_file(&d);
@@ -1172,8 +1239,7 @@ fn rich_doc_recheck_f1_gap_skips_empty_paragraph() {
     d.join_backward();
     assert_model_matches_file(&d);
     // Enter after a paragraph, then Backspace at the start of the item.
-    let mut d = doc("para\n- item\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("para\n- item\n", 0);
     d.split();
     let item = *text_ids(&d).last().unwrap();
     caret(&mut d, item, 0);
@@ -1216,25 +1282,14 @@ fn rich_doc_recheck_f3_new_list_next_to_a_list() {
 fn rich_doc_recheck_f4_escaped_backslash_before_bang_and_link() {
     for text in ["C:\\!", "a\\\\!", "x!"] {
         let mut rich = Rich::plain(text);
-        rich.push(
-            "doc",
-            &Marks {
-                link: Some(Arc::from("u")),
-                ..Marks::default()
-            },
-        );
-        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-        let (back, count, written) = reparse(&node);
-        assert_eq!(count, 1, "{written:?}");
-        assert_eq!(back, rich, "{written:?}");
+        rich.push("doc", &link("u"));
+        assert_reads_back(&rich);
     }
 }
 
 #[test]
 fn rich_doc_recheck_f6_heading_keeps_definition_gap() {
-    let mut d = doc("# H\n[r]: x\npara\n");
-    let id = d.nodes()[0].id();
-    caret(&mut d, id, 0);
+    let (mut d, _) = doc_at("# H\n[r]: x\npara\n", 0, 0);
     d.set_block(Some(BlockChange::Heading(2)));
     assert_eq!(d.markdown(), "## H\n[r]: x\npara\n");
     assert_model_matches_file(&d);
@@ -1412,13 +1467,8 @@ fn rich_doc_random_edits_reparse_to_model() {
                             }
                         } else if with > 0 {
                             let text = if with == 1 { "" } else { rng.pick(CHARS) };
-                            let mut p = text_node(
-                                Rich::plain(text),
-                                Role::Paragraph,
-                                Vec::new(),
-                                Syntax::default(),
-                            );
-                            p.id = d.new_id();
+                            let rich = Rich::plain(text);
+                            let mut p = Node::text(d.new_id(), Vec::new(), Role::Paragraph, rich);
                             p.gap = d.nodes()[b].gap().to_string();
                             nodes.push(p);
                         }
@@ -1438,18 +1488,9 @@ fn rich_doc_random_edits_reparse_to_model() {
                 }
                 let out = d.markdown();
                 let back = doc(&out);
-                let tight = |d: &Document| -> Vec<bool> {
-                    d.nodes()
-                        .iter()
-                        .filter_map(|n| match n.path().first() {
-                            Some(Container::List { tight, .. }) => Some(*tight),
-                            _ => None,
-                        })
-                        .collect()
-                };
                 let (model, file) = (shape(&d), shape(&back));
                 assert!(
-                    model == file && tight(&back) == tight(&d),
+                    model == file && tightness(&back) == tightness(&d),
                     "start {start:?} round {round}\nsteps:\n{}\nfile:\n{out}\nmodel: {:?}\nfile:  {:?}",
                     log.join("\n"),
                     model,
@@ -1474,26 +1515,14 @@ fn rich_doc_random_found_bullet_does_not_join_across_a_definition() {
 #[test]
 fn rich_doc_random_found_longer_span_opens_outside() {
     let mut rich = Rich::plain("");
-    let strike = Marks {
-        strike: true,
-        ..Marks::default()
-    };
-    let both = Marks {
-        italic: true,
-        ..strike.clone()
-    };
-    rich.push("x", &both);
-    rich.push(" y", &strike);
-    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-    let (back, count, written) = reparse(&node);
-    assert_eq!(count, 1, "{written:?}");
-    assert_eq!(back, rich, "{written:?}");
+    rich.push("x", &marks(&[MarkKind::Strike, MarkKind::Italic]));
+    rich.push(" y", &marks(&[MarkKind::Strike]));
+    assert_reads_back(&rich);
 }
 
 #[test]
 fn rich_doc_random_found_lists_meeting_after_a_merge_stay_apart() {
-    let mut d = doc("* a\n* a2\n\n- b\n\n* c\n");
-    caret_end(&mut d, 1);
+    let mut d = doc_end("* a\n* a2\n\n- b\n\n* c\n", 1);
     d.join_forward();
     assert_model_matches_file(&d);
 }
@@ -1510,9 +1539,7 @@ fn rich_doc_recheck2_1_opaque_list_marker_counts() {
     assert_model_matches_file(&d);
     assert!(doc(&d.markdown()).nodes().last().unwrap().is_text());
     // A nested list (opaque) after the paragraph.
-    let mut d = doc("para\n\n- a\n  - b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 0);
+    let (mut d, _) = doc_at("para\n\n- a\n  - b\n", 0, 0);
     d.set_block(Some(BlockChange::Bullet));
     assert_model_matches_file(&d);
     assert!(doc(&d.markdown()).nodes()[0].is_text());
@@ -1549,8 +1576,7 @@ fn rich_doc_recheck2_2_relabel_keeps_untouched_source() {
 
 #[test]
 fn rich_doc_recheck2_3_definition_in_an_empty_paragraph_gap_splits_lists() {
-    let mut d = doc("- a\n\n[r]: x\n\np\n");
-    caret_end(&mut d, 0);
+    let mut d = doc_end("- a\n\n[r]: x\n\np\n", 0);
     d.split();
     d.split();
     let id = *text_ids(&d).last().unwrap();
@@ -1561,21 +1587,6 @@ fn rich_doc_recheck2_3_definition_in_an_empty_paragraph_gap_splits_lists() {
 }
 
 // ---- WP3: `Document::replace` (block selections, ranges ending on embeds).
-
-fn paragraph(d: &mut Document, text: &str) -> Node {
-    Node {
-        id: d.new_id(),
-        path: Vec::new(),
-        kind: Kind::Text {
-            role: Role::Paragraph,
-            rich: Rich::plain(text),
-        },
-        raw: String::new(),
-        gap: String::new(),
-        dirty: true,
-        syntax: Syntax::default(),
-    }
-}
 
 fn opaque_index(d: &Document) -> usize {
     d.nodes()
@@ -1610,7 +1621,12 @@ fn rich_doc_replace_removes_an_embed() {
 fn rich_doc_replace_an_embed_with_a_paragraph() {
     let mut d = doc("before\n\n```\ncode\n```\n\nafter\n");
     let i = opaque_index(&d);
-    let p = paragraph(&mut d, "typed");
+    let p = Node::text(
+        d.new_id(),
+        Vec::new(),
+        Role::Paragraph,
+        Rich::plain("typed"),
+    );
     let id = p.id();
     d.replace(
         i..i + 1,
@@ -1679,24 +1695,10 @@ fn rich_doc_replace_everything_leaves_one_paragraph() {
 
 // ---- WP4 review (reports/rmdv-wysiwyg/wp4-review.md), one test per item.
 
-fn marked(parts: &[(&str, MarkKind)]) -> Rich {
-    let mut rich = Rich::default();
-    for (s, kinds) in parts.iter().map(|(s, k)| (s, *k)) {
-        let mut m = Marks::default();
-        m.set(kinds, true);
-        rich.push(s, &m);
-    }
-    rich
-}
-
 fn plain_or(parts: &[(&str, Option<MarkKind>)]) -> Rich {
     let mut rich = Rich::default();
     for (s, k) in parts {
-        let mut m = Marks::default();
-        if let Some(k) = k {
-            m.set(*k, true);
-        }
-        rich.push(s, &m);
+        rich.push(s, &marks(k.as_slice()));
     }
     rich
 }
@@ -1704,11 +1706,9 @@ fn plain_or(parts: &[(&str, Option<MarkKind>)]) -> Rich {
 /// The written node reads back as the model alone, and also after an HTML
 /// block whose ``` line stops the CJK emphasis rewrite for the rest of the
 /// file.
+#[track_caller]
 fn assert_reads_back_in_both(rich: &Rich) {
-    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-    let (back, count, written) = reparse(&node);
-    assert_eq!(count, 1, "{written:?}");
-    assert_eq!(&back, rich, "alone: {written:?}");
+    let written = assert_reads_back(rich);
     let after_html = doc(&format!("<div>\n```\n</div>\n\n{written}"));
     let last = after_html.nodes().last().unwrap().rich().cloned();
     assert_eq!(last.as_ref(), Some(rich), "after HTML: {written:?}");
@@ -1721,16 +1721,10 @@ fn rich_doc_wp4_review_1_cjk_bold_survives_where_the_rewrite_skips() {
     assert_reads_back_in_both(&plain_or(&[("a`b ", None), ("（x）", b), ("後", None)]));
     // A URL with a backtick. (A code span across a soft break is written
     // on one line: the model keeps no break inside code.)
-    let mut bold = Marks::default();
-    bold.set(MarkKind::Bold, true);
     let mut rich = Rich::default();
-    let link = Marks {
-        link: Some(Arc::from("http://x/`y")),
-        ..Marks::default()
-    };
-    rich.push("l", &link);
+    rich.push("l", &link("http://x/`y"));
     rich.push(" ", &Marks::default());
-    rich.push("（x）", &bold);
+    rich.push("（x）", &marks(&[MarkKind::Bold]));
     rich.push("後", &Marks::default());
     assert_reads_back_in_both(&rich);
     // Plain cases on both sides of the run.
@@ -1745,18 +1739,10 @@ fn rich_doc_wp4_review_1_cjk_bold_survives_where_the_rewrite_skips() {
 
 #[test]
 fn rich_doc_wp4_review_2_references_only_when_needed() {
-    let both = {
-        let mut m = Marks::default();
-        m.set(MarkKind::Bold, true);
-        m.set(MarkKind::Italic, true);
-        m
-    };
     for (a, b) in [("a", "b"), ("中", "文")] {
-        let mut rich = marked(&[(a, MarkKind::Bold)]);
-        rich.push(b, &both);
-        let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-        let (back, count, written) = reparse(&node);
-        assert_eq!((count, &back), (1, &rich), "{written:?}");
+        let mut rich = plain_or(&[(a, Some(MarkKind::Bold))]);
+        rich.push(b, &marks(&[MarkKind::Bold, MarkKind::Italic]));
+        let written = assert_reads_back(&rich);
         assert!(!written.contains("&#"), "{written:?}");
     }
 }
@@ -1766,20 +1752,14 @@ fn rich_doc_wp4_review_3_flanking_fixes_have_no_limit() {
     let parts: Vec<(&str, Option<MarkKind>)> = (0..33)
         .flat_map(|_| [("x", None), ("(a)", Some(MarkKind::Bold)), ("y", None)])
         .collect();
-    let rich = plain_or(&parts);
-    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-    let (back, count, written) = reparse(&node);
-    assert_eq!(count, 1, "{written:?}");
-    assert_eq!(back, rich, "{written:?}");
+    assert_reads_back(&plain_or(&parts));
 }
 
 #[test]
 fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
     // `（*em*` inside an open `***`: after the CJK rewrite the `*` before
     // `em` can close too, and closed the outer run.
-    let mut d = doc("text *em* and **b**\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 5);
+    let (mut d, id) = doc_at("text *em* and **b**\n", 0, 5);
     d.insert_text("（");
     caret(&mut d, id, 2);
     d.insert_text(" ");
@@ -1797,9 +1777,7 @@ fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
 /// Typing `s` with the caret at `at` of the first text node: the text and
 /// whether each typed character is code.
 fn typed_code(src: &str, at: usize, toggle: bool, s: &str) -> (String, bool) {
-    let mut d = doc(src);
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, at);
+    let (mut d, id) = doc_at(src, 0, at);
     if toggle {
         d.toggle_mark(MarkKind::Code);
     }
@@ -1845,9 +1823,7 @@ fn rich_doc_m1_toggle_code_then_type_at_the_end_of_code() {
     assert!(code, "{out:?}");
     assert_eq!(out, "a `codex`\n");
     // Bold still continues.
-    let mut d = doc("a **bold**\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 6);
+    let (mut d, _) = doc_at("a **bold**\n", 0, 6);
     d.insert_text("x");
     assert_eq!(d.markdown(), "a **boldx**\n");
 }
@@ -1895,9 +1871,7 @@ fn arrow(d: &mut Document, id: NodeId, dir: Dir) {
 
 #[test]
 fn rich_doc_m1_cmd_e_then_three_characters_are_code() {
-    let mut d = doc("a b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 3);
+    let (mut d, id) = doc_at("a b\n", 0, 3);
     d.toggle_mark(MarkKind::Code);
     assert!(d.caret_in_code());
     assert!(type_each(&mut d, id, "xyz"), "{:?}", d.markdown());
@@ -1906,9 +1880,7 @@ fn rich_doc_m1_cmd_e_then_three_characters_are_code() {
 
 #[test]
 fn rich_doc_m1_typing_from_inside_code_to_its_end_stays_code() {
-    let mut d = doc("a `code`\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 4);
+    let (mut d, id) = doc_at("a `code`\n", 0, 4);
     assert!(type_each(&mut d, id, "xy"));
     // Delete the rest of the span: the caret is at its end, still inside.
     d.delete(Some(Pos { node: id, byte: 8 }));
@@ -1920,9 +1892,7 @@ fn rich_doc_m1_typing_from_inside_code_to_its_end_stays_code() {
 #[test]
 fn rich_doc_m1_arrow_into_the_end_of_code() {
     // From inside: inside.
-    let mut d = doc("a `code` b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 5);
+    let (mut d, id) = doc_at("a `code` b\n", 0, 5);
     arrow(&mut d, id, Dir::Right);
     assert_eq!(d.selection().unwrap().head.byte, 6);
     assert!(d.caret_in_code());
@@ -1939,9 +1909,7 @@ fn rich_doc_m1_arrow_into_the_end_of_code() {
 
 #[test]
 fn rich_doc_m1_arrow_switches_sides_at_the_end_of_code() {
-    let mut d = doc("a `code` b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 5);
+    let (mut d, id) = doc_at("a `code` b\n", 0, 5);
     arrow(&mut d, id, Dir::Right);
     assert!(d.caret_in_code());
     // → at the end, inside: no move, now outside.
@@ -1975,9 +1943,7 @@ fn rich_doc_m1_arrow_switches_sides_at_the_end_of_code() {
 #[test]
 fn rich_doc_m1_arrow_switches_sides_at_the_start_of_code() {
     // Arrive from inside (←): inside; ← again: outside, no move.
-    let mut d = doc("a `code` b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 3);
+    let (mut d, id) = doc_at("a `code` b\n", 0, 3);
     arrow(&mut d, id, Dir::Left);
     assert_eq!(d.selection().unwrap().head.byte, 2);
     assert!(d.caret_in_code());
@@ -2002,9 +1968,7 @@ fn rich_doc_m1_arrow_switches_sides_at_the_start_of_code() {
 fn rich_doc_m1_click_at_the_end_of_code() {
     for src in ["a `code` b\n", "a `code`\n"] {
         // Right of the box: outside (a plain caret placement).
-        let mut d = doc(src);
-        let id = text_ids(&d)[0];
-        caret(&mut d, id, 6);
+        let (mut d, id) = doc_at(src, 0, 6);
         assert!(!d.caret_in_code(), "{src:?}");
         d.insert_text("x");
         assert!(none_code(&d, id, "x"), "{:?}", d.markdown());
@@ -2016,18 +1980,14 @@ fn rich_doc_m1_click_at_the_end_of_code() {
         assert!(type_each(&mut d, id, "x"), "{:?}", d.markdown());
     }
     // Not at an edge: nothing to set.
-    let mut d = doc("a `code` b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 1);
+    let (mut d, _) = doc_at("a `code` b\n", 0, 1);
     assert!(!d.set_code_side(true));
     assert!(!d.step_code_boundary(Dir::Right));
 }
 
 #[test]
 fn rich_doc_m1_backtick_rule_closes_code_outside() {
-    let mut d = doc("a\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 1);
+    let (mut d, id) = doc_at("a\n", 0, 1);
     for c in " `co`".chars() {
         d.insert_text(&c.to_string());
     }
@@ -2041,14 +2001,9 @@ fn rich_doc_m1_backtick_rule_closes_code_outside() {
 fn rich_doc_m1_other_moves_and_backspace_leave_code() {
     // Typing code, then a move (Shift, ⌘←→, up/down all set a selection):
     // outside.
-    let mut d = doc("a `code` b\n");
-    let id = text_ids(&d)[0];
-    caret(&mut d, id, 5);
+    let (mut d, id) = doc_at("a `code` b\n", 0, 5);
     arrow(&mut d, id, Dir::Right);
-    d.set_selection(Some(Selection {
-        anchor: Pos { node: id, byte: 0 },
-        head: Pos { node: id, byte: 6 },
-    }));
+    select(&mut d, (id, 0), (id, 6));
     caret(&mut d, id, 6);
     assert!(!d.caret_in_code());
     // Backspace past the whole span: no code on either side, outside.
@@ -2102,8 +2057,7 @@ fn rich_text_structure_doc_flank_every_two_spans_read_back() {
                         rich.push(&c.to_string(), &m);
                     }
                     checked += 1;
-                    let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
-                    let (back, count, written) = reparse(&node);
+                    let (back, count, written) = reparse(&paragraph(&rich));
                     let after = doc(&format!("<div>\n```\n</div>\n\n{written}"));
                     let last = after.nodes().last().and_then(|n| n.rich().cloned());
                     // The delimiter character may differ where a span is
