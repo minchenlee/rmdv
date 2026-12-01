@@ -13,6 +13,7 @@
 //! `ast` entries carry block ids made from the node id of the block's first
 //! leaf, so they survive edits, inserts elsewhere and reloads (spec 4.2).
 
+use super::context_menu::{MenuEntry, MENU_ITEM_H, MENU_PAD, MENU_WIDTH};
 use super::*;
 use crate::app::message::{RichBlockOp, RichSelectionOp, TableOp};
 use crate::doc::{
@@ -23,6 +24,7 @@ use crate::edit::{
     self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
     SurfaceStyle, Target, TextPos, TextRole, View,
 };
+use iced::widget::column;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -225,10 +227,9 @@ fn lang_item_of(info: &str) -> Option<usize> {
 
 /// The label of the language button for info string `info`.
 fn lang_label(info: &str) -> String {
-    match lang_item_of(info) {
-        Some(k) => CODE_LANGS[k].0.to_string(),
-        None => code_lang(info).to_string(),
-    }
+    lang_item_of(info)
+        .map_or(code_lang(info), |k| CODE_LANGS[k].0)
+        .to_string()
 }
 
 #[derive(Clone, Debug)]
@@ -273,11 +274,28 @@ struct Group {
     entries: usize,
 }
 
+impl Group {
+    /// The indexes of the block's nodes.
+    fn range(&self) -> Range<usize> {
+        self.start..self.start + self.nodes
+    }
+}
+
 #[derive(Clone)]
 enum EmbedAst {
     Top(usize, usize),
     /// `(top_ast_idx, prior_leaf_blocks_in_outer, unwrapped_blocks)`
     Inner(usize, usize, Vec<(BlockId, Block)>),
+}
+
+impl EmbedAst {
+    /// The blocks the embedded row draws.
+    fn blocks<'a>(&'a self, ast: &'a [(BlockId, Block)]) -> &'a [(BlockId, Block)] {
+        match self {
+            EmbedAst::Top(start, count) => &ast[*start..*start + *count],
+            EmbedAst::Inner(_, _, blocks) => blocks,
+        }
+    }
 }
 
 fn leaf_count(b: &Block) -> usize {
@@ -309,46 +327,50 @@ fn count_prefix_leaves(block: &Block, remaining: &mut usize, lowered: &str) -> u
     }
 }
 
+/// The current hit as an inner embed draws it: which of its `blocks`, and
+/// the hit's index in that block. `None`: the hit is not in the embed.
+fn inner_current(
+    ast: &[(BlockId, Block)],
+    (top_idx, prior_leaves, blocks): (usize, usize, &[(BlockId, Block)]),
+    hl: &Highlight,
+) -> Option<(usize, usize)> {
+    if hl.current_block != Some(top_idx) || hl.query.is_empty() {
+        return None;
+    }
+    let (_, outer) = ast.get(top_idx)?;
+    let lowered = hl.query.to_lowercase();
+    let mut rem_leaves = prior_leaves;
+    let before = count_prefix_leaves(outer, &mut rem_leaves, &lowered);
+    let mut rem = hl.current_in_block.checked_sub(before)?;
+    for (k, (_, b)) in blocks.iter().enumerate() {
+        let n = crate::search::block_match_count(b, &lowered);
+        if rem < n {
+            return Some((k, rem));
+        }
+        rem -= n;
+    }
+    None
+}
+
 fn embed_highlight(ast: &[(BlockId, Block)], embed: &EmbedAst, hl: &Highlight) -> Highlight {
-    match embed {
-        EmbedAst::Top(start, count) => {
-            let top_range = *start..*start + *count;
-            Highlight {
-                query: hl.query.clone(),
-                current_block: hl
-                    .current_block
-                    .filter(|b| top_range.contains(b))
-                    .map(|b| b - top_range.start),
-                current_in_block: hl.current_in_block,
-            }
-        }
+    let (current_block, current_in_block) = match embed {
+        EmbedAst::Top(start, count) => (
+            hl.current_block
+                .filter(|b| (*start..*start + *count).contains(b))
+                .map(|b| b - start),
+            hl.current_in_block,
+        ),
         EmbedAst::Inner(top_idx, prior_leaves, blocks) => {
-            if hl.current_block == Some(*top_idx) && !hl.query.is_empty() {
-                if let Some((_, outer)) = ast.get(*top_idx) {
-                    let lowered = hl.query.to_lowercase();
-                    let mut rem_leaves = *prior_leaves;
-                    let before = count_prefix_leaves(outer, &mut rem_leaves, &lowered);
-                    if let Some(mut rem) = hl.current_in_block.checked_sub(before) {
-                        for (k, (_, b)) in blocks.iter().enumerate() {
-                            let n = crate::search::block_match_count(b, &lowered);
-                            if rem < n {
-                                return Highlight {
-                                    query: hl.query.clone(),
-                                    current_block: Some(k),
-                                    current_in_block: rem,
-                                };
-                            }
-                            rem -= n;
-                        }
-                    }
-                }
-            }
-            Highlight {
-                query: hl.query.clone(),
-                current_block: None,
-                current_in_block: 0,
+            match inner_current(ast, (*top_idx, *prior_leaves, blocks), hl) {
+                Some((k, rem)) => (Some(k), rem),
+                None => (None, 0),
             }
         }
+    };
+    Highlight {
+        query: hl.query.clone(),
+        current_block,
+        current_in_block,
     }
 }
 
@@ -380,85 +402,73 @@ fn inner_blocks_at(
                 end += 1;
             }
             let contains = (ni..end).contains(&target);
-            match &nodes[ni].path()[depth] {
-                Container::Quote { .. } => {
-                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
-                        if let (Block::Blockquote(inner), parser::BlockLoc::Quote(_, inner_locs)) =
-                            (b, loc)
-                        {
-                            if contains {
+            // The parsed block of this container is the next of its kind;
+            // the blocks before it are counted as leaves.
+            let outer = &nodes[ni].path()[depth];
+            while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
+                let found = match (outer, b, loc) {
+                    (Container::Item { .. }, ..) => break,
+                    (
+                        Container::Quote { .. },
+                        Block::Blockquote(inner),
+                        parser::BlockLoc::Quote(_, inner_locs),
+                    ) => {
+                        if contains {
+                            return inner_blocks_at(
+                                &nodes[ni..end],
+                                &spans[ni..end],
+                                target - ni,
+                                inner,
+                                inner_locs,
+                                top_id,
+                                depth + 1,
+                                prior,
+                            );
+                        }
+                        true
+                    }
+                    (
+                        Container::List { .. },
+                        Block::List { items, .. },
+                        parser::BlockLoc::List(_, item_locs),
+                    ) => {
+                        let (mut s, mut item_idx) = (ni, 0);
+                        while contains && s < end {
+                            let ikey = nodes[s].path().get(depth + 1).map(Container::key);
+                            let mut e = s + 1;
+                            while e < end
+                                && nodes[e].path().get(depth + 1).map(Container::key) == ikey
+                            {
+                                e += 1;
+                            }
+                            let item = items.get(item_idx).map(|it| it.blocks.as_slice());
+                            let item = item.unwrap_or(&[]);
+                            if (s..e).contains(&target) {
+                                let item_locs = item_locs.get(item_idx).map(Vec::as_slice);
                                 return inner_blocks_at(
-                                    &nodes[ni..end],
-                                    &spans[ni..end],
-                                    target - ni,
-                                    inner,
-                                    inner_locs,
+                                    &nodes[s..e],
+                                    &spans[s..e],
+                                    target - s,
+                                    item,
+                                    item_locs.unwrap_or(&[]),
                                     top_id,
-                                    depth + 1,
+                                    depth + 2,
                                     prior,
                                 );
                             }
-                            prior += leaf_count(b);
-                            bi += 1;
-                            break;
+                            prior += item.iter().map(leaf_count).sum::<usize>();
+                            item_idx += 1;
+                            s = e;
                         }
-                        prior += leaf_count(b);
-                        bi += 1;
+                        true
                     }
+                    _ => false,
+                };
+                prior += leaf_count(b);
+                bi += 1;
+                if found {
+                    break;
                 }
-                Container::List { .. } => {
-                    while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
-                        if let (Block::List { items, .. }, parser::BlockLoc::List(_, item_locs)) =
-                            (b, loc)
-                        {
-                            if contains {
-                                let mut s = ni;
-                                let mut item_idx = 0;
-                                while s < end {
-                                    let ikey = nodes[s].path().get(depth + 1).map(Container::key);
-                                    let mut e = s + 1;
-                                    while e < end
-                                        && nodes[e].path().get(depth + 1).map(Container::key)
-                                            == ikey
-                                    {
-                                        e += 1;
-                                    }
-                                    if (s..e).contains(&target) {
-                                        let item_blocks = items
-                                            .get(item_idx)
-                                            .map(|it| it.blocks.as_slice())
-                                            .unwrap_or(&[]);
-                                        let item_l = item_locs
-                                            .get(item_idx)
-                                            .map(Vec::as_slice)
-                                            .unwrap_or(&[]);
-                                        return inner_blocks_at(
-                                            &nodes[s..e],
-                                            &spans[s..e],
-                                            target - s,
-                                            item_blocks,
-                                            item_l,
-                                            top_id,
-                                            depth + 2,
-                                            prior,
-                                        );
-                                    }
-                                    if let Some(it) = items.get(item_idx) {
-                                        prior += it.blocks.iter().map(leaf_count).sum::<usize>();
-                                    }
-                                    item_idx += 1;
-                                    s = e;
-                                }
-                            }
-                            prior += leaf_count(b);
-                            bi += 1;
-                            break;
-                        }
-                        prior += leaf_count(b);
-                        bi += 1;
-                    }
-                }
-                Container::Item { .. } => {}
             }
             ni = end;
         } else {
@@ -572,11 +582,6 @@ fn block_text_with_spans(doc: &Document, r: Range<usize>) -> (String, Vec<Range<
     (out, spans)
 }
 
-/// The source of nodes `r` without the gap after the last one.
-fn block_text(doc: &Document, r: Range<usize>) -> String {
-    block_text_with_spans(doc, r).0
-}
-
 /// Visits `block` and every block inside it, in document order.
 fn walk_blocks_mut(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
     visit(block);
@@ -593,6 +598,14 @@ fn walk_blocks_mut(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
 /// The highlight language of a fence info string, as the reader reads it.
 fn code_lang(info: &str) -> &str {
     info.split_whitespace().next().unwrap_or("")
+}
+
+/// The fence info string of code block `node`.
+fn code_info(doc: &Document, node: NodeId) -> Option<&str> {
+    match doc.node(node)?.kind() {
+        Kind::Code { lang, .. } => Some(lang),
+        _ => None,
+    }
 }
 
 /// The runs of a code row: the reader's cursor walk over the spans (an
@@ -677,6 +690,24 @@ fn text_pos(p: Pos) -> TextPos {
     }
 }
 
+/// The start of block `node`.
+fn block_start(node: NodeId) -> Pos {
+    Pos { node, byte: 0 }
+}
+
+/// The document's selection for `target`: a whole block is a caret at its
+/// start.
+fn selection_of(target: &Target) -> Selection {
+    match *target {
+        Target::Caret(p) => Selection::caret(pos(p)),
+        Target::Range { start, end } => Selection {
+            anchor: pos(start),
+            head: pos(end),
+        },
+        Target::Block(key) => Selection::caret(block_start(NodeId(key))),
+    }
+}
+
 /// The surface's label of an item: a task box wins over the bullet or
 /// number, as in the reader. `1)` and `1.` both show `1.`, as the reader
 /// and CommonMark's HTML do.
@@ -722,40 +753,35 @@ impl RichDoc {
         let defs = collect_defs(&self.doc);
         let mut at = 0;
         for g in &self.groups {
-            let group_nodes = &nodes[g.start..g.start + g.nodes];
+            let group_nodes = &nodes[g.range()];
             let group_ast = &ast[at..at + g.entries];
             let needs_inner = group_nodes
                 .iter()
                 .any(|n| !n.is_text() && !n.path().is_empty());
-            let inner_info = if needs_inner {
-                let (text, spans) = block_text_with_spans(&self.doc, g.start..g.start + g.nodes);
+            let inner_info = needs_inner.then(|| {
+                let (text, spans) = block_text_with_spans(&self.doc, g.range());
                 let (_, _, locs) = parse_group_source(&defs, &text, true);
-                Some((spans, locs))
-            } else {
-                None
-            };
+                (spans, locs)
+            });
             for (local, n) in group_nodes.iter().enumerate() {
                 if n.is_text() {
                     continue;
                 }
-                let entry = if n.path().is_empty() {
-                    EmbedAst::Top(at, g.entries)
-                } else if let (Some(&(top_id, ref root_block)), Some((spans, locs))) =
-                    (group_ast.first(), inner_info.as_ref())
-                {
-                    let (prior_leaves, unwrapped) = inner_blocks_at(
-                        group_nodes,
-                        spans,
-                        local,
-                        std::slice::from_ref(root_block),
-                        locs.get(..1).unwrap_or(&[]),
-                        top_id,
-                        0,
-                        0,
-                    );
-                    EmbedAst::Inner(at, prior_leaves, unwrapped)
-                } else {
-                    EmbedAst::Top(at, g.entries)
+                let entry = match (group_ast.first(), &inner_info) {
+                    (Some((top_id, root_block)), Some((spans, locs))) if !n.path().is_empty() => {
+                        let (prior_leaves, unwrapped) = inner_blocks_at(
+                            group_nodes,
+                            spans,
+                            local,
+                            std::slice::from_ref(root_block),
+                            locs.get(..1).unwrap_or(&[]),
+                            *top_id,
+                            0,
+                            0,
+                        );
+                        EmbedAst::Inner(at, prior_leaves, unwrapped)
+                    }
+                    _ => EmbedAst::Top(at, g.entries),
                 };
                 self.embeds.insert(n.id().get(), entry);
             }
@@ -800,7 +826,7 @@ impl RichDoc {
         let mut out = Vec::with_capacity(self.doc.nodes().len());
         for (b, g) in self.groups.iter().enumerate() {
             if !hidden[b] {
-                out.extend(g.start..g.start + g.nodes);
+                out.extend(g.range());
             }
         }
         out
@@ -834,12 +860,8 @@ impl RichDoc {
         if let Some(inc) = self.code_hl.borrow_mut().get_mut(&n.id()) {
             return inc.update(code_lang(lang), text).to_vec();
         }
-        let blocks: &[(BlockId, Block)] = match self.embeds.get(&n.id().get()) {
-            Some(EmbedAst::Top(s, c)) => &ast[*s..*s + *c],
-            Some(EmbedAst::Inner(_, _, blocks)) => blocks,
-            None => &[],
-        };
-        match blocks {
+        let embed = self.embeds.get(&n.id().get());
+        match embed.map_or(&[][..], |e| e.blocks(ast)) {
             // The parsed code ends with the fence's newline; the node's
             // text does not.
             [(_, Block::CodeBlock { code, spans, .. })]
@@ -899,14 +921,10 @@ impl RichDoc {
             Kind::Table(t) => table_content(t),
             // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
             Kind::Opaque | Kind::Image { .. } | Kind::Diagram { .. } | Kind::Rule => {
-                let plain = match self.embeds.get(&key) {
-                    Some(EmbedAst::Top(s, c)) if *c > 0 => {
-                        crate::plain_text::document(&ast[*s..*s + *c])
-                    }
-                    Some(EmbedAst::Inner(_, _, blocks)) if !blocks.is_empty() => {
-                        crate::plain_text::document(blocks)
-                    }
-                    _ => n.raw().trim_end().to_string(),
+                let blocks = self.embeds.get(&key).map(|e| e.blocks(ast));
+                let plain = match blocks.filter(|b| !b.is_empty()) {
+                    Some(blocks) => crate::plain_text::document(blocks),
+                    None => n.raw().trim_end().to_string(),
                 };
                 RowContent::Embed {
                     plain: plain.trim_end().to_string(),
@@ -956,7 +974,7 @@ impl RichDoc {
         start..end
     }
 
-    /// Brings the view's rows to the visible nodes. Rows of nodes in
+    /// The rows of the folded headings.
     fn folded_row_keys(
         &self,
         ast: &[(BlockId, Block)],
@@ -977,7 +995,7 @@ impl RichDoc {
         keys
     }
 
-    /// Rebuilds the view rows whose group is inside `touched`, when what
+    /// Brings the view's rows to the visible nodes. Rows of nodes in
     /// `touched` (and their neighbours, whose lead may change) are rebuilt
     /// even when their key is unchanged.
     fn sync_rows(
@@ -1062,13 +1080,9 @@ impl RichDoc {
             return None;
         };
         let (k, s, l) = table_cell_of(t, a.byte)?;
-        let cols = t.cols().max(1);
         Some(TableSelection {
             node: NodeId(a.key),
-            cell: CellPos {
-                row: k / cols,
-                col: k % cols,
-            },
+            cell: cell_at(t, k),
             anchor: a.byte - s,
             head: b.byte.clamp(s, s + l) - s,
         })
@@ -1105,18 +1119,64 @@ impl RichDoc {
             self.doc.set_table_selection(None);
         }
         let sel = match self.view.target() {
-            Some(Target::Caret(p)) => Some(Selection::caret(pos(p))),
-            Some(Target::Range { start, end }) => Some(Selection {
-                anchor: pos(start),
-                head: pos(end),
-            }),
             Some(Target::Block(_)) | None => None,
+            Some(target) => Some(selection_of(&target)),
         };
         // The same selection keeps the document's side of a code edge,
         // which setting it again would reset (M1 trial, 2026-11-13).
         if self.doc.selection() != sel {
             self.doc.set_selection(sel);
         }
+    }
+
+    /// `take_selection` for a caret or a range; a block selection keeps
+    /// the document's selection.
+    fn take_text_selection(&mut self) {
+        if matches!(
+            self.view.target(),
+            Some(Target::Range { .. } | Target::Caret(_))
+        ) {
+            self.take_selection();
+        }
+    }
+
+    /// Gives `target` back to the view and the document, after a menu or
+    /// the link field had the keys.
+    fn restore_target(&mut self, target: &Target) {
+        match *target {
+            Target::Range { start, end } => self.view.set_selection(start, end),
+            Target::Caret(p) => self.view.set_caret(Some(p)),
+            Target::Block(_) => {}
+        }
+        self.take_selection();
+    }
+
+    /// The view's selection is a range with text in it.
+    fn has_range(&self) -> bool {
+        matches!(self.view.target(), Some(Target::Range { .. }))
+            && self.view.selection_text().is_some_and(|s| !s.is_empty())
+    }
+
+    /// What a copy or cut of `target` takes; a range becomes the
+    /// document's selection.
+    fn fragment_of(&mut self, target: &Target) -> Option<doc::Fragment> {
+        match target {
+            Target::Block(key) => self.doc.copy_unit_fragment(NodeId(*key)),
+            Target::Range { .. } => {
+                self.doc.set_selection(Some(selection_of(target)));
+                self.doc.copy_fragment()
+            }
+            Target::Caret(_) => None,
+        }
+    }
+
+    /// Markdown of the selection, else of the caret's unit, else of the
+    /// whole document.
+    fn selection_markdown(&self) -> String {
+        let doc = &self.doc;
+        doc.copy_fragment()
+            .or_else(|| doc.copy_unit_fragment(doc.selection()?.head.node))
+            .map_or_else(|| doc.markdown(), |f| f.to_markdown())
     }
 }
 
@@ -1240,32 +1300,28 @@ impl App {
         let mut counts = vec![0usize; blocks.len()];
         let mut rel = Vec::with_capacity(offsets.len());
         let mut abs = Vec::with_capacity(offsets.len());
-        for (k, &o) in offsets.iter().enumerate() {
+        for &o in offsets {
             let at = fm + o as usize;
             let b = starts.partition_point(|&s| s <= at).saturating_sub(1);
             counts[b] += 1;
             rel.push(at.saturating_sub(starts[b]));
             abs.push(at as u32);
-            let _ = k;
         }
+        rd.groups.clear();
         let mut k = 0;
-        for (b, r) in blocks.iter().enumerate() {
+        for (r, &entries) in blocks.iter().zip(&counts) {
             let first = rd.doc.nodes()[r.start].id();
-            for j in 0..counts[b] {
+            for j in 0..entries {
                 self.ast[k].0 = block_id(rd.epoch, first, j);
                 k += 1;
             }
-        }
-        rd.groups = blocks
-            .iter()
-            .zip(&counts)
-            .map(|(r, &entries)| Group {
-                first: rd.doc.nodes()[r.start].id(),
+            rd.groups.push(Group {
+                first,
                 start: r.start,
                 nodes: r.len(),
                 entries,
-            })
-            .collect();
+            });
+        }
         rd.rel = rel;
         rd.rebuild_embeds(&self.ast);
         rd.unsettled = false;
@@ -1312,10 +1368,7 @@ impl App {
                 surface = surface.embed(key, Space::new().height(0));
                 continue;
             };
-            let mut slice = match embed {
-                EmbedAst::Top(start, count) => &self.ast[*start..*start + *count],
-                EmbedAst::Inner(_, _, blocks) => blocks.as_slice(),
-            };
+            let mut slice = embed.blocks(&self.ast);
             let src = self.rich.src.as_ref().filter(|s| s.node.get() == key);
             if let Some(s) = src {
                 slice = self.rich_src_preview(s).unwrap_or(slice);
@@ -1360,28 +1413,21 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        let height = rd.view.size().height;
         if let Some(link) = &rd.link {
-            surface = iced::widget::stack![surface, link_field(link, pal)].into();
+            surface = stack![surface, link_field(link, pal)].into();
         } else if let Some(menu) = &self.rich.lang {
-            let height = rd.view.size().height;
-            surface = iced::widget::stack![surface, lang_menu_overlay(menu, height, pal)].into();
+            surface = stack![surface, lang_menu_overlay(menu, height, pal)].into();
         } else if let Some(slash) = &self.rich.slash {
-            surface = iced::widget::stack![surface, slash_menu_overlay(slash, pal)].into();
+            surface = stack![surface, slash_menu_overlay(slash, pal)].into();
         } else if let Some(sel_bar) = &self.rich.sel_bar {
-            surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
+            surface = stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
         }
         // The language button of the code block with the caret.
         if self.rich.lang.is_none() && rd.link.is_none() {
             if let Some((node, bx)) = self.rich_caret_code() {
-                let info = match rd.doc.node(node).map(|n| n.kind()) {
-                    Some(Kind::Code { lang, .. }) => lang.as_str(),
-                    _ => "",
-                };
-                surface = iced::widget::stack![
-                    surface,
-                    code_lang_button(lang_label(info), bx, rd.view.size().height, pal)
-                ]
-                .into();
+                let label = lang_label(code_info(&rd.doc, node).unwrap_or(""));
+                surface = stack![surface, code_lang_button(label, bx, height, pal)].into();
             }
         }
         if rd.disk.is_none() {
@@ -1401,11 +1447,8 @@ impl App {
         )
         .padding(Padding::from([8, 16]))
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.selection.into()),
-            ..Default::default()
-        });
-        Some(iced::widget::column![bar, surface].into())
+        .style(move |_| container::background(pal.selection));
+        Some(column![bar, surface].into())
     }
 
     /// Messages the WYSIWYG document handles. `None`: not handled here.
@@ -1548,8 +1591,8 @@ impl App {
             Message::ScrollToBottom if self.rich_shown() => Some(self.rich_scroll(|_| f32::MAX)),
             Message::RichCopyAsMarkdown => Some(self.rich_copy_as_markdown()),
             Message::RichBlockOp(op) => Some(self.rich_block_op(*op)),
-            Message::RichContextCopy => Some(self.rich_context_copy()),
-            Message::RichContextCut => Some(self.rich_context_cut()),
+            Message::RichContextCopy => Some(self.rich_context_copy(false)),
+            Message::RichContextCut => Some(self.rich_context_copy(true)),
             Message::RichContextPaste => {
                 Some(iced::clipboard::read().map(|t| Message::RichPasteText(t.unwrap_or_default())))
             }
@@ -1591,91 +1634,31 @@ impl App {
     }
 
     fn rich_open_sel_toolbar_now(&mut self) {
-        let Some(rd) = self.rich.doc.as_ref() else {
-            self.rich.sel_bar = None;
-            return;
-        };
-        if rd.link.is_some()
-            || self.rich.slash.is_some()
-            || self.context_menu.is_some()
-            || self.overlay != Overlay::None
-            || !rd.view.editing()
-        {
-            self.rich.sel_bar = None;
-            return;
-        }
-        let has_range = matches!(rd.view.target(), Some(Target::Range { .. }))
-            && rd.view.selection_text().is_some_and(|s| !s.is_empty());
-        if !has_range {
-            self.rich.sel_bar = None;
-            return;
-        }
-        let Some(anchor) = rd.view.selection_rect() else {
-            self.rich.sel_bar = None;
-            return;
-        };
-        self.rich.sel_bar = Some(SelectionToolbar {
-            anchor,
-            inline_enabled: !rd.view.selection_crosses_embed(),
-            turn_into_open: false,
-        });
+        let free = self.rich.slash.is_none()
+            && self.context_menu.is_none()
+            && self.overlay == Overlay::None;
+        self.rich.sel_bar = self
+            .rich
+            .doc
+            .as_ref()
+            .filter(|rd| free && rd.link.is_none() && rd.view.editing() && rd.has_range())
+            .and_then(|rd| {
+                Some(SelectionToolbar {
+                    anchor: rd.view.selection_rect()?,
+                    inline_enabled: !rd.view.selection_crosses_embed(),
+                    turn_into_open: false,
+                })
+            });
     }
 
     fn rich_selection_op(&mut self, op: RichSelectionOp) -> Task<Message> {
-        let Some(rd) = self.rich.doc.as_ref() else {
+        let doc = self.rich.doc.as_ref();
+        let Some((rd, target)) = doc.and_then(|rd| Some((rd, rd.view.target()?))) else {
             self.rich.sel_bar = None;
             return Task::none();
         };
         let inline_allowed = !rd.view.selection_crosses_embed();
-        let Some(target) = rd.view.target() else {
-            self.rich.sel_bar = None;
-            return Task::none();
-        };
         match op {
-            RichSelectionOp::Bold => {
-                if !inline_allowed {
-                    return Task::none();
-                }
-                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Bold), target);
-                self.rich_open_sel_toolbar_now();
-                t
-            }
-            RichSelectionOp::Italic => {
-                if !inline_allowed {
-                    return Task::none();
-                }
-                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Italic), target);
-                self.rich_open_sel_toolbar_now();
-                t
-            }
-            RichSelectionOp::Strike => {
-                if !inline_allowed {
-                    return Task::none();
-                }
-                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Strike), target);
-                self.rich_open_sel_toolbar_now();
-                t
-            }
-            RichSelectionOp::Code => {
-                if !inline_allowed {
-                    return Task::none();
-                }
-                let t = self.rich_edit(Edit::ToggleMark(edit::Mark::Code), target);
-                self.rich_open_sel_toolbar_now();
-                t
-            }
-            RichSelectionOp::Link => {
-                if !inline_allowed {
-                    return Task::none();
-                }
-                self.rich.sel_bar = None;
-                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
-                let url = rd.view.apply(Action::EditLink).and_then(|req| match req {
-                    Request::EditLink { url, .. } => url,
-                    _ => None,
-                });
-                self.rich_open_link(target, url)
-            }
             RichSelectionOp::ToggleTurnInto => {
                 if let Some(sb) = self.rich.sel_bar.as_mut() {
                     sb.turn_into_open = !sb.turn_into_open;
@@ -1686,6 +1669,29 @@ impl App {
                 self.rich.sel_bar = None;
                 self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
                 self.rich_edit(Edit::Convert(kind), target)
+            }
+            // The inline items do nothing on a selection across an embed.
+            _ if !inline_allowed => Task::none(),
+            RichSelectionOp::Link => {
+                self.rich.sel_bar = None;
+                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+                let url = rd.view.apply(Action::EditLink).and_then(|req| match req {
+                    Request::EditLink { url, .. } => url,
+                    _ => None,
+                });
+                self.rich_open_link(target, url)
+            }
+            // Bold, Italic, Strike or Code.
+            mark => {
+                let mark = match mark {
+                    RichSelectionOp::Bold => edit::Mark::Bold,
+                    RichSelectionOp::Italic => edit::Mark::Italic,
+                    RichSelectionOp::Strike => edit::Mark::Strike,
+                    _ => edit::Mark::Code,
+                };
+                let t = self.rich_edit(Edit::ToggleMark(mark), target);
+                self.rich_open_sel_toolbar_now();
+                t
             }
         }
     }
@@ -1698,21 +1704,8 @@ impl App {
             return;
         }
         let md = self.rich.doc.as_mut().map(|rd| {
-            if matches!(
-                rd.view.target(),
-                Some(Target::Range { .. } | Target::Caret(_))
-            ) {
-                rd.take_selection();
-            }
-            rd.doc
-                .copy_fragment()
-                .or_else(|| {
-                    rd.doc
-                        .selection()
-                        .and_then(|s| rd.doc.copy_unit_fragment(s.head.node))
-                })
-                .map(|f| f.to_markdown())
-                .unwrap_or_else(|| rd.doc.markdown())
+            rd.take_text_selection();
+            rd.selection_markdown()
         });
         self.rich.pending_markdown = md.or_else(|| Some(self.source.clone()));
     }
@@ -1724,23 +1717,9 @@ impl App {
             .take()
             .and_then(|m| m.fragment.map(|f| f.to_markdown()))
             .or_else(|| self.rich.pending_markdown.take())
-            .or_else(|| {
-                self.rich.doc.as_ref().map(|rd| {
-                    rd.doc
-                        .copy_fragment()
-                        .or_else(|| {
-                            rd.doc
-                                .selection()
-                                .and_then(|s| rd.doc.copy_unit_fragment(s.head.node))
-                        })
-                        .map(|f| f.to_markdown())
-                        .unwrap_or_else(|| rd.doc.markdown())
-                })
-            })
+            .or_else(|| self.rich.doc.as_ref().map(RichDoc::selection_markdown))
             .unwrap_or_else(|| self.source.clone());
-        if self.overlay != Overlay::None {
-            self.overlay = Overlay::None;
-        }
+        self.overlay = Overlay::None;
         iced::clipboard::write(md)
     }
 
@@ -1757,38 +1736,24 @@ impl App {
                 iced::Point::new(o.x + r.x + r.width + 4.0, o.y + r.y)
             })
             .unwrap_or_else(|| self.right_press_at.unwrap_or(iced::Point::ORIGIN));
-        let fragment = rd.doc.copy_unit_fragment(NodeId(key));
         self.rich.pending_menu = Some(RichPendingMenu {
-            fragment,
+            fragment: rd.doc.copy_unit_fragment(NodeId(key)),
             plain: None,
             target: Some(Target::Block(key)),
-            caret: Some(Pos {
-                node: NodeId(key),
-                byte: 0,
-            }),
+            caret: Some(block_start(NodeId(key))),
         });
-        let turn_into: Vec<context_menu::MenuEntry> = edit::BlockKind::CONVERTIBLE
+        let op = Message::RichBlockOp;
+        let turn_into = edit::BlockKind::CONVERTIBLE
             .iter()
-            .map(|&k| {
-                context_menu::MenuEntry::item(
-                    k.label(),
-                    Message::RichBlockOp(RichBlockOp::Convert(key, k)),
-                )
-            })
+            .map(|&k| MenuEntry::item(k.label(), op(RichBlockOp::Convert(key, k))))
             .collect();
         let entries = vec![
-            context_menu::MenuEntry::submenu("Turn into", turn_into),
-            context_menu::MenuEntry::Separator,
-            context_menu::MenuEntry::item(
-                "Duplicate",
-                Message::RichBlockOp(RichBlockOp::Duplicate(key)),
-            ),
-            context_menu::MenuEntry::item(
-                "Copy as Markdown",
-                Message::RichBlockOp(RichBlockOp::CopyMarkdown(key)),
-            ),
-            context_menu::MenuEntry::Separator,
-            context_menu::MenuEntry::item("Delete", Message::RichBlockOp(RichBlockOp::Delete(key))),
+            MenuEntry::submenu("Turn into", turn_into),
+            MenuEntry::Separator,
+            MenuEntry::item("Duplicate", op(RichBlockOp::Duplicate(key))),
+            MenuEntry::item("Copy as Markdown", op(RichBlockOp::CopyMarkdown(key))),
+            MenuEntry::Separator,
+            MenuEntry::item("Delete", op(RichBlockOp::Delete(key))),
         ];
         self.open_context_menu_at(at, entries, None);
         Task::none()
@@ -1799,12 +1764,7 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
-        if matches!(
-            rd.view.target(),
-            Some(Target::Range { .. } | Target::Caret(_))
-        ) {
-            rd.take_selection();
-        }
+        rd.take_text_selection();
         let plain = rd.view.selection_text().filter(|s| !s.is_empty());
         let target = rd.view.target();
         let fragment = rd.doc.copy_fragment().or_else(|| {
@@ -1812,12 +1772,11 @@ impl App {
                 .or_else(|| rd.view.caret().map(|c| c.key))
                 .and_then(|k| rd.doc.copy_unit_fragment(NodeId(k)))
         });
-        let caret = rd.view.caret().map(pos).or_else(|| {
-            row_key.map(|k| Pos {
-                node: NodeId(k),
-                byte: 0,
-            })
-        });
+        let caret = rd
+            .view
+            .caret()
+            .map(pos)
+            .or_else(|| row_key.map(|k| block_start(NodeId(k))));
         let has_sel = plain.is_some();
         // Table commands only for a press on the table (review r2 #4): the
         // press moved the caret to the cell under it.
@@ -1831,25 +1790,23 @@ impl App {
             target,
             caret,
         });
-        let entries = vec![
+        let mut entries = vec![
             context_menu::menu_item("Copy", has_sel.then_some(Message::RichContextCopy))
                 .shortcut(Some("⌘C")),
             context_menu::menu_item("Cut", has_sel.then_some(Message::RichContextCut))
                 .shortcut(Some("⌘X")),
-            context_menu::MenuEntry::item("Copy as Markdown", Message::RichCopyAsMarkdown),
-            context_menu::MenuEntry::item("Paste", Message::RichContextPaste).shortcut(Some("⌘V")),
-            context_menu::MenuEntry::Separator,
-            context_menu::MenuEntry::item("Select All", Message::RichContextSelectAll)
-                .shortcut(Some("⌘A")),
+            MenuEntry::item("Copy as Markdown", Message::RichCopyAsMarkdown),
+            MenuEntry::item("Paste", Message::RichContextPaste).shortcut(Some("⌘V")),
+            MenuEntry::Separator,
+            MenuEntry::item("Select All", Message::RichContextSelectAll).shortcut(Some("⌘A")),
         ];
-        let mut entries = entries;
         if let Some(ts) = table {
             let at = (ts.cell.row, ts.cell.col);
             for (k, op) in TableOp::ALL.into_iter().enumerate() {
                 if k == 0 || op == TableOp::DeleteRow {
-                    entries.push(context_menu::MenuEntry::Separator);
+                    entries.push(MenuEntry::Separator);
                 }
-                entries.push(context_menu::MenuEntry::item(
+                entries.push(MenuEntry::item(
                     op.label(),
                     Message::RichBlockOp(RichBlockOp::Table(ts.node.get(), at, op)),
                 ));
@@ -1879,25 +1836,19 @@ impl App {
                     .unwrap_or_default();
                 iced::clipboard::write(md)
             }
-            RichBlockOp::Convert(key, kind) => {
-                rd.doc.set_selection(Some(Selection::caret(Pos {
-                    node: NodeId(key),
-                    byte: 0,
-                })));
-                match to_doc_block_kind(kind).and_then(|k| rd.doc.convert(k)) {
-                    Some(change) => self.rich_apply_change(change),
-                    None => {
-                        rd.show_selection();
-                        Task::none()
+            RichBlockOp::Convert(key, _)
+            | RichBlockOp::Duplicate(key)
+            | RichBlockOp::Delete(key) => {
+                let caret = Selection::caret(block_start(NodeId(key)));
+                rd.doc.set_selection(Some(caret));
+                let change = match op {
+                    RichBlockOp::Convert(_, kind) => {
+                        to_doc_block_kind(kind).and_then(|k| rd.doc.convert(k))
                     }
-                }
-            }
-            RichBlockOp::Duplicate(key) => {
-                rd.doc.set_selection(Some(Selection::caret(Pos {
-                    node: NodeId(key),
-                    byte: 0,
-                })));
-                match rd.doc.duplicate_unit() {
+                    RichBlockOp::Duplicate(_) => rd.doc.duplicate_unit(),
+                    _ => rd.doc.delete_unit(),
+                };
+                match change {
                     Some(change) => self.rich_apply_change(change),
                     None => {
                         rd.show_selection();
@@ -1936,58 +1887,28 @@ impl App {
                 }
                 self.rich_apply_change(change)
             }
-            RichBlockOp::Delete(key) => {
-                rd.doc.set_selection(Some(Selection::caret(Pos {
-                    node: NodeId(key),
-                    byte: 0,
-                })));
-                match rd.doc.delete_unit() {
-                    Some(change) => self.rich_apply_change(change),
-                    None => {
-                        rd.show_selection();
-                        Task::none()
-                    }
+        }
+    }
+
+    /// Copy or Cut of the right-click menu, on what the menu opened over.
+    fn rich_context_copy(&mut self, cut: bool) -> Task<Message> {
+        let Some(menu) = self.rich.pending_menu.take() else {
+            return Task::none();
+        };
+        if let Some(frag) = menu.fragment {
+            self.rich.copied_fragment = Some(frag);
+        }
+        let clip = menu.plain.map_or_else(Task::none, iced::clipboard::write);
+        match menu.target {
+            Some(target) if cut => Task::batch([clip, self.rich_edit(Edit::Cut, target)]),
+            Some(target) => {
+                if let Some(rd) = self.rich.doc.as_mut() {
+                    rd.restore_target(&target);
                 }
+                clip
             }
+            None => clip,
         }
-    }
-
-    fn rich_context_copy(&mut self) -> Task<Message> {
-        let Some(menu) = self.rich.pending_menu.take() else {
-            return Task::none();
-        };
-        if let Some(frag) = menu.fragment {
-            self.rich.copied_fragment = Some(frag);
-        }
-        if let (Some(rd), Some(target)) = (self.rich.doc.as_mut(), menu.target) {
-            match target {
-                Target::Range { start, end } => rd.view.set_selection(start, end),
-                Target::Caret(p) => rd.view.set_caret(Some(p)),
-                Target::Block(_) => {}
-            }
-            rd.take_selection();
-        }
-        menu.plain
-            .map(iced::clipboard::write)
-            .unwrap_or_else(Task::none)
-    }
-
-    fn rich_context_cut(&mut self) -> Task<Message> {
-        let Some(menu) = self.rich.pending_menu.take() else {
-            return Task::none();
-        };
-        if let Some(frag) = menu.fragment {
-            self.rich.copied_fragment = Some(frag);
-        }
-        let clip_task = menu
-            .plain
-            .map(iced::clipboard::write)
-            .unwrap_or_else(Task::none);
-        let edit_task = match menu.target {
-            Some(target) => self.rich_edit(Edit::Cut, target),
-            None => Task::none(),
-        };
-        Task::batch([clip_task, edit_task])
     }
 
     fn rich_paste_from_menu(&mut self, text: String) -> Task<Message> {
@@ -1997,14 +1918,8 @@ impl App {
         };
         let target = menu
             .and_then(|m| {
-                m.target.or_else(|| {
-                    m.caret.map(|c| {
-                        Target::Caret(TextPos {
-                            key: c.node.get(),
-                            byte: c.byte,
-                        })
-                    })
-                })
+                m.target
+                    .or_else(|| m.caret.map(|c| Target::Caret(text_pos(c))))
             })
             .or_else(|| rd.view.target());
         match target {
@@ -2057,11 +1972,8 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
-        let top = rd.view.scroll();
-        let Some(first) = rd.view.row_at(top) else {
-            return Task::none();
-        };
-        let Some(start) = rd.view.index_of(first) else {
+        let first = rd.view.row_at(rd.view.scroll());
+        let Some(start) = first.and_then(|key| rd.view.index_of(key)) else {
             return Task::none();
         };
         let n = rd.view.row_count();
@@ -2090,17 +2002,16 @@ impl App {
         {
             let _ = self.rich_close_link();
         }
-        // A press, a scroll or a menu elsewhere closes the language menu.
-        if self.rich.lang.is_some()
-            && matches!(
-                action,
-                Action::Press { .. }
-                    | Action::RightPress { .. }
-                    | Action::OpenBlockMenu { .. }
-                    | Action::Scroll(_)
-                    | Action::ScrollTo(_)
-            )
-        {
+        // A press, a scroll or a menu elsewhere closes the floating menus.
+        let elsewhere = matches!(
+            action,
+            Action::Press { .. }
+                | Action::RightPress { .. }
+                | Action::OpenBlockMenu { .. }
+                | Action::Scroll(_)
+                | Action::ScrollTo(_)
+        );
+        if elsewhere {
             self.rich.lang = None;
         }
         // A press on a diagram or math block (on an opaque block: a double
@@ -2140,22 +2051,13 @@ impl App {
                     return Task::none();
                 }
                 Action::Move {
-                    motion: edit::Motion::Up,
+                    motion: motion @ (edit::Motion::Up | edit::Motion::Down),
                     select: false,
                 } => {
                     let n = sm.filtered().len();
                     if n > 0 {
-                        sm.selected = (sm.selected + n - 1) % n;
-                    }
-                    return Task::none();
-                }
-                Action::Move {
-                    motion: edit::Motion::Down,
-                    select: false,
-                } => {
-                    let n = sm.filtered().len();
-                    if n > 0 {
-                        sm.selected = (sm.selected + 1) % n;
+                        let up = *motion == edit::Motion::Up;
+                        sm.selected = (sm.selected + if up { n - 1 } else { 1 }) % n;
                     }
                     return Task::none();
                 }
@@ -2166,13 +2068,7 @@ impl App {
                         return self.rich_apply_slash(kind);
                     }
                 }
-                Action::Press { .. }
-                | Action::RightPress { .. }
-                | Action::OpenBlockMenu { .. }
-                | Action::Scroll(_)
-                | Action::ScrollTo(_) => {
-                    self.rich.slash = None;
-                }
+                _ if elsewhere => self.rich.slash = None,
                 _ => {}
             }
         }
@@ -2181,16 +2077,10 @@ impl App {
             Action::Move { select: true, .. } | Action::SelectAll
         );
         if kbd_selecting
+            || elsewhere
             || matches!(
                 action,
-                Action::Escape
-                    | Action::Edit(_)
-                    | Action::Move { select: false, .. }
-                    | Action::Press { .. }
-                    | Action::RightPress { .. }
-                    | Action::OpenBlockMenu { .. }
-                    | Action::Scroll(_)
-                    | Action::ScrollTo(_)
+                Action::Escape | Action::Edit(_) | Action::Move { select: false, .. }
             )
         {
             self.rich.sel_bar = None;
@@ -2244,58 +2134,34 @@ impl App {
         // Unfold adjacent folded sections before arrow navigation so the caret
         // enters hidden rows cleanly instead of skipping over them (decisions #95).
         if let Action::Move { motion, .. } = &action {
-            if !self.folded.is_empty() {
-                if let Some(caret) = rd.view.caret() {
-                    let forward = match motion {
-                        edit::Motion::Right => Some(rd.view.caret_at_end_of_row()),
-                        edit::Motion::Down | edit::Motion::PageDown => {
-                            Some(rd.view.caret_at_last_line())
-                        }
-                        edit::Motion::Left => Some(caret.byte == 0),
-                        edit::Motion::Up | edit::Motion::PageUp => {
-                            Some(rd.view.caret_at_first_line())
-                        }
-                        _ => None,
+            use edit::Motion::{Down, Left, PageDown, PageUp, Right, Up};
+            let caret = (!self.folded.is_empty()).then(|| rd.view.caret());
+            if let Some(caret) = caret.flatten() {
+                // The caret is at the edge of its row the motion leaves by.
+                let leaves = match motion {
+                    Right => rd.view.caret_at_end_of_row(),
+                    Down | PageDown => rd.view.caret_at_last_line(),
+                    Left => caret.byte == 0,
+                    Up | PageUp => rd.view.caret_at_first_line(),
+                    _ => false,
+                };
+                let node_idx = leaves.then(|| rd.doc.index_of(NodeId(caret.key)));
+                if let Some(node_idx) = node_idx.flatten() {
+                    let b = rd.group_of(node_idx);
+                    let hidden = rd.hidden_blocks(&self.ast, &self.folded);
+                    let has_entries = |g: &usize| rd.groups[*g].entries > 0;
+                    // From the block's last node: the next block with
+                    // entries; from its first node: the one before.
+                    let next = if matches!(motion, Right | Down | PageDown) {
+                        (node_idx + 1 >= rd.groups[b].range().end)
+                            .then(|| (b + 1..rd.groups.len()).find(has_entries))
+                    } else {
+                        (node_idx == rd.groups[b].start).then(|| (0..b).rev().find(has_entries))
                     };
-                    if forward == Some(true) {
-                        if let Some(node_idx) = rd.doc.index_of(NodeId(caret.key)) {
-                            let b = rd.group_of(node_idx);
-                            let hidden = rd.hidden_blocks(&self.ast, &self.folded);
-                            let target_entry = match motion {
-                                edit::Motion::Right
-                                | edit::Motion::Down
-                                | edit::Motion::PageDown => {
-                                    let is_last_in_group =
-                                        node_idx + 1 >= rd.groups[b].start + rd.groups[b].nodes;
-                                    is_last_in_group
-                                        .then(|| b + 1)
-                                        .filter(|&nb| nb < rd.groups.len())
-                                        .and_then(|nb| {
-                                            (nb..rd.groups.len())
-                                                .find(|&g| rd.groups[g].entries > 0)
-                                                .map(|g| rd.entry_start(g))
-                                        })
-                                }
-                                edit::Motion::Left | edit::Motion::Up | edit::Motion::PageUp => {
-                                    let is_first_in_group = node_idx == rd.groups[b].start;
-                                    (is_first_in_group && b > 0)
-                                        .then(|| {
-                                            (0..b)
-                                                .rev()
-                                                .find(|&g| rd.groups[g].entries > 0)
-                                                .map(|g| rd.entry_start(g))
-                                        })
-                                        .flatten()
-                                }
-                                _ => None,
-                            };
-                            if let Some(entry) =
-                                target_entry.filter(|&e| hidden.get(e) == Some(&true))
-                            {
-                                Self::unfold_to_reveal_in(&self.ast, &mut self.folded, entry);
-                                rd.sync_rows(0..0, &self.ast, &self.folded);
-                            }
-                        }
+                    let entry = next.flatten().map(|g| rd.entry_start(g));
+                    if let Some(entry) = entry.filter(|&e| hidden.get(e) == Some(&true)) {
+                        Self::unfold_to_reveal_in(&self.ast, &mut self.folded, entry);
+                        rd.sync_rows(0..0, &self.ast, &self.folded);
                     }
                 }
             }
@@ -2322,13 +2188,11 @@ impl App {
                 // A link opens as in the reader (D12); the caret stays out.
                 Task::done(Message::OpenLink(url.to_string()))
             }
-            Some(Request::ToggleTask(key)) => {
-                // One edit (spec 6.1); in the reading state no caret comes.
-                match rd.doc.toggle_task(Some(NodeId(key))) {
-                    Some(change) => self.rich_apply_change(change),
-                    None => Task::none(),
-                }
-            }
+            // One edit (spec 6.1); in the reading state no caret comes.
+            Some(Request::ToggleTask(key)) => match rd.doc.toggle_task(Some(NodeId(key))) {
+                Some(change) => self.rich_apply_change(change),
+                None => Task::none(),
+            },
             // No links in code: ⌘K does nothing there.
             Some(Request::EditLink { target, .. }) if target_in_code(&rd.doc, &target) => {
                 Task::none()
@@ -2356,17 +2220,7 @@ impl App {
                 Task::none()
             }
             Some(Request::Copy(target)) => {
-                self.rich.copied_fragment = match target {
-                    Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(key)),
-                    Target::Range { start, end } => {
-                        rd.doc.set_selection(Some(Selection {
-                            anchor: pos(start),
-                            head: pos(end),
-                        }));
-                        rd.doc.copy_fragment()
-                    }
-                    Target::Caret(_) => None,
-                };
+                self.rich.copied_fragment = rd.fragment_of(&target);
                 Task::none()
             }
             Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
@@ -2378,30 +2232,16 @@ impl App {
             }
         };
         self.rich_sync_slash_after_action(trigger_slash_row);
-        let sel_timer = if kbd_selecting {
-            let has_range = self.rich.doc.as_ref().is_some_and(|rd| {
-                matches!(rd.view.target(), Some(Target::Range { .. }))
-                    && rd.view.selection_text().is_some_and(|s| !s.is_empty())
-            });
-            if has_range {
-                let gen = self.rich.sel_bar_gen;
-                Some(Task::perform(
-                    async { tokio::time::sleep(SEL_TOOLBAR_DELAY).await },
-                    move |_| Message::RichSelectionToolbarShow(gen),
-                ))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let mut tasks = Vec::new();
-        tasks.push(task);
+        let mut tasks = vec![task];
         if scrolls {
             tasks.push(self.update_outline_spy(false));
         }
-        if let Some(t) = sel_timer {
-            tasks.push(t);
+        if kbd_selecting && self.rich.doc.as_ref().is_some_and(RichDoc::has_range) {
+            let gen = self.rich.sel_bar_gen;
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(SEL_TOOLBAR_DELAY).await },
+                move |_| Message::RichSelectionToolbarShow(gen),
+            ));
         }
         if tasks.len() == 1 {
             tasks.pop().unwrap()
@@ -2526,15 +2366,10 @@ impl App {
         Some((NodeId(key), b))
     }
 
-    /// Opens the language menu of the code block with the caret; the
-    /// caret stays.
-    /// The AST blocks drawn for embedded row `key`.
-    fn rich_embed_slice(&self, key: u64) -> Option<&[(BlockId, Block)]> {
-        let rd = self.rich.doc.as_ref()?;
-        match rd.embeds.get(&key)? {
-            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
-            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
-        }
+    /// The AST blocks drawn for embedded row `key` (the unwrapped inner
+    /// ones for a row inside a container).
+    pub(super) fn rich_embed_blocks(&self, key: u64) -> Option<&[(BlockId, Block)]> {
+        Some(self.rich.doc.as_ref()?.embeds.get(&key)?.blocks(&self.ast))
     }
 
     /// ⌘V with an image on the clipboard: saves it as
@@ -2597,17 +2432,10 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        // The end of the target, as the document's selection has it.
         let after = match rd.view.target() {
-            Some(Target::Caret(p)) => Some(pos(p)),
-            Some(Target::Range { end, .. }) => Some(pos(end)),
-            Some(Target::Block(key)) => Some(Pos {
-                node: NodeId(key),
-                byte: 0,
-            }),
-            None => rd.doc.nodes().last().map(|n| Pos {
-                node: n.id(),
-                byte: 0,
-            }),
+            Some(target) => Some(selection_of(&target).head),
+            None => rd.doc.nodes().last().map(|n| block_start(n.id())),
         };
         let Some(change) = rd.doc.insert_image(after, url, "") else {
             return Task::none();
@@ -2623,7 +2451,7 @@ impl App {
     fn rich_diagram_node(&self, hash: u64) -> Option<NodeId> {
         let rd = self.rich.doc.as_ref()?;
         rd.embeds.keys().copied().find_map(|key| {
-            let blocks = self.rich_embed_slice(key)?;
+            let blocks = self.rich_embed_blocks(key)?;
             (diagram_hash(blocks) == Some(hash)).then_some(NodeId(key))
         })
     }
@@ -2649,7 +2477,7 @@ impl App {
         };
         let caret = rd.view.caret();
         self.rich_dismiss_popups();
-        let good = self.rich_embed_slice(node.get()).map(<[_]>::to_vec);
+        let good = self.rich_embed_blocks(node.get()).map(<[_]>::to_vec);
         let (field, pad) = split_pad(&source);
         self.rich.src = Some(SrcEditor {
             node,
@@ -2746,24 +2574,22 @@ impl App {
 
     /// The preview shows the block when its diagram drew.
     fn rich_src_follow(&mut self) {
-        let Some(src) = self.rich.src.as_ref() else {
-            return;
-        };
-        let Some(blocks) = self.rich_embed_slice(src.node.get()) else {
-            return;
-        };
-        let ready = diagram_hash(blocks).is_some_and(|h| {
-            matches!(
-                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
-                Some(crate::diagram::DiagramState::Ready { .. })
-            )
+        let good = self.rich.src.as_ref().and_then(|src| {
+            let blocks = self.rich_embed_blocks(src.node.get())?;
+            let drew = diagram_hash(blocks).is_some_and(|h| self.rich_diagram_drew(h));
+            drew.then(|| blocks.to_vec())
         });
-        if ready {
-            let blocks = blocks.to_vec();
-            if let Some(src) = self.rich.src.as_mut() {
-                src.good = Some(blocks);
-            }
+        if let (Some(src), Some(good)) = (self.rich.src.as_mut(), good) {
+            src.good = Some(good);
         }
+    }
+
+    /// The diagram of hash `hash` is drawn in the current theme.
+    fn rich_diagram_drew(&self, hash: u64) -> bool {
+        matches!(
+            self.diagram_cache.peek(&(hash, self.diagram_theme_id)),
+            Some(crate::diagram::DiagramState::Ready { .. })
+        )
     }
 
     /// A render finished: the editor's block keeps its last good preview
@@ -2772,30 +2598,20 @@ impl App {
         let Some(src) = self.rich.src.as_ref() else {
             return;
         };
-        let current = self.rich_embed_slice(src.node.get()).and_then(diagram_hash);
-        if current != Some(hash) {
+        let blocks = self.rich_embed_blocks(src.node.get());
+        if blocks.and_then(diagram_hash) != Some(hash) {
             return;
         }
-        match error {
-            Some(e) => {
-                if let Some(src) = self.rich.src.as_mut() {
-                    src.error = Some(e);
-                }
-            }
-            None => {
-                // The cache has it once the app stored the result.
-                let blocks = self.rich_embed_slice(src.node.get()).map(<[_]>::to_vec);
-                if let Some(src) = self.rich.src.as_mut() {
-                    src.good = blocks;
-                    src.error = None;
-                }
+        // The cache has it once the app stored the result.
+        let good = error.is_none().then(|| blocks.map(<[_]>::to_vec));
+        if let Some(src) = self.rich.src.as_mut() {
+            src.error = error;
+            if let Some(good) = good {
+                src.good = good;
             }
         }
     }
 
-    /// Commits the source editor and closes it. A draft the document would
-    /// not take stays open once, with the hint; the next close gives it up
-    /// (decision row 141).
     /// Before the document is left (another file, a reload, the window
     /// closes): the source editor's draft goes into the document, so the
     /// unsaved-edits guards see it (review r2 #1). `Some`: a draft the
@@ -2811,9 +2627,7 @@ impl App {
         &mut self,
         by_user: bool,
     ) -> Result<Task<Message>, Task<Message>> {
-        if self.rich.src.is_none() {
-            return Ok(Task::none());
-        }
+        // With no editor open the commit is no task.
         let commit = self.rich_close_src_by(by_user);
         if self.rich.src.is_some() {
             Err(commit)
@@ -2822,6 +2636,9 @@ impl App {
         }
     }
 
+    /// Commits the source editor and closes it. A draft the document would
+    /// not take stays open once, with the hint; the next close gives it up
+    /// (decision row 141).
     pub(super) fn rich_close_src(&mut self) -> Task<Message> {
         self.rich_close_src_by(true)
     }
@@ -2927,19 +2744,16 @@ impl App {
     /// The blocks the source editor's preview draws: the block's own when
     /// its diagram drew (or has no last good one), else the last good.
     fn rich_src_preview<'a>(&'a self, s: &'a SrcEditor) -> Option<&'a [(BlockId, Block)]> {
-        let now = self.rich_embed_slice(s.node.get())?;
-        let drew = diagram_hash(now).is_none_or(|h| {
-            matches!(
-                self.diagram_cache.peek(&(h, self.diagram_theme_id)),
-                Some(crate::diagram::DiagramState::Ready { .. })
-            )
-        });
+        let now = self.rich_embed_blocks(s.node.get())?;
+        let drew = diagram_hash(now).is_none_or(|h| self.rich_diagram_drew(h));
         match &s.good {
             Some(good) if !drew => Some(good.as_slice()),
             _ => Some(now),
         }
     }
 
+    /// Opens the language menu of the code block with the caret; the
+    /// caret stays.
     fn rich_open_lang(&mut self) -> Task<Message> {
         let Some((node, anchor)) = self.rich_caret_code() else {
             return Task::none();
@@ -2952,16 +2766,11 @@ impl App {
             .rich
             .doc
             .as_ref()
-            .and_then(|rd| match rd.doc.node(node)?.kind() {
-                Kind::Code { lang, .. } => Some(lang.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let selected = lang_item_of(&info).unwrap_or(0);
+            .and_then(|rd| code_info(&rd.doc, node));
         self.rich.lang = Some(LangMenu {
             node,
             query: String::new(),
-            selected,
+            selected: lang_item_of(info.unwrap_or("")).unwrap_or(0),
             anchor,
             caret,
         });
@@ -2983,9 +2792,8 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
-        let old = match rd.doc.node(menu.node).map(|n| n.kind()) {
-            Some(Kind::Code { lang, .. }) => lang.clone(),
-            _ => return Task::none(),
+        let Some(old) = code_info(&rd.doc, menu.node) else {
+            return Task::none();
         };
         let rest = old.trim_start();
         let rest = rest[code_lang(rest).len()..].trim();
@@ -3055,12 +2863,7 @@ impl App {
     fn rich_close_link(&mut self) -> Option<LinkEdit> {
         let rd = self.rich.doc.as_mut()?;
         let link = rd.link.take()?;
-        match &link.target {
-            Target::Range { start, end } => rd.view.set_selection(*start, *end),
-            Target::Caret(p) => rd.view.set_caret(Some(*p)),
-            Target::Block(_) => {}
-        }
-        rd.take_selection();
+        rd.restore_target(&link.target);
         Some(link)
     }
 
@@ -3103,56 +2906,45 @@ impl App {
     }
 
     fn rich_edit(&mut self, edit: Edit, target: Target) -> Task<Message> {
-        let cut_frag = if matches!(edit, Edit::Cut) {
-            self.rich.doc.as_mut().and_then(|rd| match &target {
-                Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(*key)),
-                Target::Range { start, end } => {
-                    rd.doc.set_selection(Some(Selection {
-                        anchor: pos(*start),
-                        head: pos(*end),
-                    }));
-                    rd.doc.copy_fragment()
-                }
-                Target::Caret(_) => None,
-            })
-        } else {
-            None
-        };
-        if let Some(frag) = cut_frag {
-            self.rich.copied_fragment = Some(frag);
+        if matches!(edit, Edit::Cut) {
+            let cut = self
+                .rich
+                .doc
+                .as_mut()
+                .and_then(|rd| rd.fragment_of(&target));
+            if let Some(frag) = cut {
+                self.rich.copied_fragment = Some(frag);
+            }
         }
         let copied = self.rich.copied_fragment.as_ref();
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
-        let sync_target = |doc: &mut Document, target: &Target| {
-            let sel = match target {
-                Target::Caret(p) => Selection::caret(pos(*p)),
-                Target::Block(key) => Selection::caret(Pos {
-                    node: NodeId(*key),
-                    byte: 0,
-                }),
-                Target::Range { start, end } => Selection {
-                    anchor: pos(*start),
-                    head: pos(*end),
-                },
-            };
-            if doc.selection() != Some(sel) {
-                doc.set_selection(Some(sel));
+        // The document's selection goes to the target, unless it is there.
+        let sync_target = |doc: &mut Document| {
+            let sel = Some(selection_of(&target));
+            if doc.selection() != sel {
+                doc.set_selection(sel);
             }
         };
         let reveal_after_move = matches!(edit, Edit::MoveUnitUp | Edit::MoveUnitDown);
+        // An edit of a whole unit is on the target's.
+        if matches!(
+            edit,
+            Edit::MoveUnitUp
+                | Edit::MoveUnitDown
+                | Edit::Convert(_)
+                | Edit::InsertBlock(_)
+                | Edit::DuplicateUnit
+                | Edit::DeleteUnit
+        ) {
+            sync_target(&mut rd.doc);
+        }
         let change = match (&edit, &target) {
             (Edit::Undo, _) => rd.doc.undo(),
             (Edit::Redo, _) => rd.doc.redo(),
-            (Edit::MoveUnitUp, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.move_unit(-1)
-            }
-            (Edit::MoveUnitDown, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.move_unit(1)
-            }
+            (Edit::MoveUnitUp, _) => rd.doc.move_unit(-1),
+            (Edit::MoveUnitDown, _) => rd.doc.move_unit(1),
             (
                 Edit::MoveUnitTo {
                     source,
@@ -3162,22 +2954,12 @@ impl App {
                 _,
             ) => drop_target_for(&rd.doc, NodeId(*source), *before, *depth)
                 .and_then(|dt| rd.doc.move_unit_to(NodeId(*source), dt)),
-            (Edit::Convert(kind), _) => {
-                sync_target(&mut rd.doc, &target);
-                to_doc_block_kind(*kind).and_then(|k| rd.doc.convert(k))
-            }
+            (Edit::Convert(kind), _) => to_doc_block_kind(*kind).and_then(|k| rd.doc.convert(k)),
             (Edit::InsertBlock(kind), _) => {
-                sync_target(&mut rd.doc, &target);
                 to_doc_block_kind(*kind).and_then(|k| rd.doc.insert_block(k))
             }
-            (Edit::DuplicateUnit, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.duplicate_unit()
-            }
-            (Edit::DeleteUnit, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.delete_unit()
-            }
+            (Edit::DuplicateUnit, _) => rd.doc.duplicate_unit(),
+            (Edit::DeleteUnit, _) => rd.doc.delete_unit(),
             // Inside one table cell (M4 lead decision row 113).
             (_, Target::Caret(p)) if is_table(&rd.doc, p.key) => {
                 table_edit(rd, &edit, NodeId(p.key), p.byte..p.byte, Some(*p))
@@ -3199,21 +2981,14 @@ impl App {
                 let r = start.byte.min(end.byte)..start.byte.max(end.byte);
                 code_edit(rd, &edit, NodeId(start.key), r, None)
             }
-            (Edit::Paste(s), Target::Caret(p)) => {
-                let caret = Some(Selection::caret(pos(*p)));
-                if rd.doc.selection() != caret {
-                    rd.doc.set_selection(caret);
-                }
+            (Edit::Paste(s), Target::Caret(_)) => {
+                sync_target(&mut rd.doc);
                 rd.doc.paste(s, copied)
             }
             (Edit::Paste(s), Target::Range { start, end }) => {
-                let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
-                let is_opaque = opaque(start) || opaque(end);
-                rd.doc.set_selection(Some(Selection {
-                    anchor: pos(*start),
-                    head: pos(*end),
-                }));
-                if is_opaque {
+                let on_embed = ends_on_embed(&rd.doc, start, end);
+                rd.doc.set_selection(Some(selection_of(&target)));
+                if on_embed {
                     // The endpoint-aware delete first, then the paste at
                     // its caret (review r2 #3).
                     one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, copied))
@@ -3222,36 +2997,28 @@ impl App {
                 }
             }
             (Edit::Paste(s), Target::Block(key)) => {
-                sync_target(&mut rd.doc, &target);
+                sync_target(&mut rd.doc);
                 rd.doc
                     .paste(s, copied)
                     .or_else(|| block_edit(rd, *key, &edit))
             }
             (_, Target::Block(key)) => block_edit(rd, *key, &edit),
+            (_, Target::Range { start, end }) if ends_on_embed(&rd.doc, start, end) => {
+                one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, None))
+            }
             (_, Target::Range { start, end }) => {
-                let opaque = |p: &TextPos| rd.doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
-                if opaque(start) || opaque(end) {
-                    one_entry(rd, |rd| range_with_embeds(rd, *start, *end, &edit, None))
+                rd.doc.set_selection(Some(selection_of(&target)));
+                if start.key == end.key {
+                    // In one node: the document's own edit, its input
+                    // rules kept as their own undo step (review r2 #8,
+                    // spec 6.4).
+                    text_edit(rd, &edit, None)
                 } else {
-                    rd.doc.set_selection(Some(Selection {
-                        anchor: pos(*start),
-                        head: pos(*end),
-                    }));
-                    if start.key == end.key {
-                        // In one node: the document's own edit, its input
-                        // rules kept as their own undo step (review r2 #8,
-                        // spec 6.4).
-                        text_edit(rd, &edit, None)
-                    } else {
-                        one_entry(rd, |rd| text_edit(rd, &edit, None))
-                    }
+                    one_entry(rd, |rd| text_edit(rd, &edit, None))
                 }
             }
             (_, Target::Caret(p)) => {
-                let caret = Some(Selection::caret(pos(*p)));
-                if rd.doc.selection() != caret {
-                    rd.doc.set_selection(caret);
-                }
+                sync_target(&mut rd.doc);
                 text_edit(rd, &edit, Some(*p))
             }
         };
@@ -3297,7 +3064,7 @@ impl App {
                 let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
                 let g = rd.groups[b];
                 embeds_stale |= entries.len() != old
-                    || rd.doc.nodes()[g.start..g.start + g.nodes].iter().any(|n| {
+                    || rd.doc.nodes()[g.range()].iter().any(|n| {
                         n.is_text() == rd.embeds.contains_key(&n.id().get())
                             || (!n.is_text() && !n.path().is_empty())
                     });
@@ -3517,7 +3284,7 @@ impl App {
         if rd.hl_key != hl_key {
             rd.hl_key = hl_key;
             rd.view
-                .set_highlights(rich_highlights(rd, &self.ast, &self.query, current));
+                .set_highlights(rich_highlights(rd, &self.query, current));
         }
     }
 
@@ -3602,8 +3369,6 @@ fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
     (start, oe + more, ne + more)
 }
 
-/// Edits of text with a caret or a text-to-text range (the document's
-/// selection is set).
 fn target_in_code(doc: &Document, target: &Target) -> bool {
     match target {
         Target::Caret(p) => is_code(doc, p.key),
@@ -3615,6 +3380,12 @@ fn target_in_code(doc: &Document, target: &Target) -> bool {
 fn is_code(doc: &Document, key: RowKey) -> bool {
     doc.node(NodeId(key))
         .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
+}
+
+/// An end of the range is on an embedded row (or on no node).
+fn ends_on_embed(doc: &Document, start: &TextPos, end: &TextPos) -> bool {
+    let on_embed = |p: &TextPos| doc.node(NodeId(p.key)).is_none_or(|n| !n.is_text());
+    on_embed(start) || on_embed(end)
 }
 
 /// The PNG on the macOS clipboard (a TIFF one converted), if any.
@@ -3731,7 +3502,7 @@ fn src_editor<'a>(
         .size(typ.code_size)
         .padding(Padding::from([8, 12]))
         .height(Length::Shrink);
-    let mut col = iced::widget::column![preview, field].spacing(6);
+    let mut col = column![preview, field].spacing(6);
     if let Some(e) = &s.error {
         col = col.push(iced::widget::text(format!("⚠ {e}")).size(12).color(pal.fg));
     }
@@ -3748,6 +3519,15 @@ fn is_table(doc: &Document, key: RowKey) -> bool {
 fn table_cells(t: &doc::Table) -> impl Iterator<Item = Option<&doc::Rich>> + '_ {
     let cols = t.cols().max(1);
     (0..t.row_count()).flat_map(move |row| (0..cols).map(move |col| t.cell(CellPos { row, col })))
+}
+
+/// The position of the `k`th cell of table `t` in reading order.
+fn cell_at(t: &doc::Table, k: usize) -> CellPos {
+    let cols = t.cols().max(1);
+    CellPos {
+        row: k / cols,
+        col: k % cols,
+    }
 }
 
 /// The start and length of each cell in a table row's text.
@@ -3822,10 +3602,7 @@ fn table_edit(
     if range.end > start + len {
         return None;
     }
-    let cell = CellPos {
-        row: k / cols,
-        col: k % cols,
-    };
+    let cell = cell_at(&t, k);
     let local = range.start - start..range.end - start;
     let target = TableSelection {
         node: id,
@@ -3836,17 +3613,10 @@ fn table_edit(
     if rd.doc.table_selection() != Some(target) {
         rd.doc.set_table_selection(Some(target));
     }
-    let to_cell = |doc: &mut Document, k: usize, at_end: bool| {
-        let cell = CellPos {
-            row: k / cols,
-            col: k % cols,
-        };
-        let byte = if at_end {
-            starts.get(k).map_or(0, |c| c.1)
-        } else {
-            0
-        };
-        doc.set_table_selection(Some(TableSelection::caret(id, cell, byte)));
+    // The caret to the end of cell `k`.
+    let to_cell = |doc: &mut Document, k: usize| {
+        let byte = starts.get(k).map_or(0, |c| c.1);
+        doc.set_table_selection(Some(TableSelection::caret(id, cell_at(&t, k), byte)));
     };
     let add_row = |doc: &mut Document, col: usize| {
         let change = doc.insert_row(id, rows)?;
@@ -3875,18 +3645,18 @@ fn table_edit(
             rd.doc.edit_cell(id, cell, a - start..b - start, "")
         }
         Edit::Indent if k + 1 < starts.len() => {
-            to_cell(doc, k + 1, true);
+            to_cell(doc, k + 1);
             None
         }
         Edit::Indent => add_row(doc, 0),
         Edit::Outdent => {
             if k > 0 {
-                to_cell(doc, k - 1, true);
+                to_cell(doc, k - 1);
             }
             None
         }
         Edit::Enter if cell.row + 1 < rows => {
-            to_cell(doc, k + cols, true);
+            to_cell(doc, k + cols);
             None
         }
         Edit::Enter => add_row(doc, cell.col),
@@ -3951,6 +3721,8 @@ fn code_edit(
     }
 }
 
+/// Edits of text with a caret or a text-to-text range (the document's
+/// selection is set).
 fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Change> {
     match edit {
         Edit::Insert(s) => rd.doc.insert_text(s),
@@ -3992,18 +3764,12 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
 fn paste(rd: &mut RichDoc, text: &str) -> Option<Change> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut change: Option<Change> = None;
-    let join = |a: Option<Change>, b: Option<Change>| match (a, b) {
-        (Some(a), Some(b)) => Some(union(a, b)),
-        (a, b) => a.or(b),
-    };
     for (k, line) in text.split('\n').enumerate() {
         if k > 0 {
-            let c = rd.doc.split();
-            change = join(change, c);
+            change = join(change, rd.doc.split());
         }
         if !line.is_empty() {
-            let c = rd.doc.insert_text(line);
-            change = join(change, c);
+            change = join(change, rd.doc.insert_text(line));
         }
     }
     if change.is_none() && !text.is_empty() {
@@ -4012,13 +3778,20 @@ fn paste(rd: &mut RichDoc, text: &str) -> Option<Change> {
     change
 }
 
-fn union(a: Change, b: Change) -> Change {
-    let mut removed = a.removed;
-    removed.extend(b.removed);
-    Change {
-        range: a.range.start.min(b.range.start)..a.range.end.max(b.range.end),
-        removed,
-        inserted: b.inserted,
+/// Two changes in a row as one: what both wrote and removed, the later
+/// one's insertions.
+fn join(a: Option<Change>, b: Option<Change>) -> Option<Change> {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let mut removed = a.removed;
+            removed.extend(b.removed);
+            Some(Change {
+                range: a.range.start.min(b.range.start)..a.range.end.max(b.range.end),
+                removed,
+                inserted: b.inserted,
+            })
+        }
+        (a, b) => a.or(b),
     }
 }
 
@@ -4026,10 +3799,7 @@ fn source_unit_contains(doc: &Document, source: NodeId, candidate: NodeId) -> bo
     if candidate == source {
         return true;
     }
-    let Some(src_idx) = doc.index_of(source) else {
-        return false;
-    };
-    let Some(cand_idx) = doc.index_of(candidate) else {
+    let (Some(src_idx), Some(cand_idx)) = (doc.index_of(source), doc.index_of(candidate)) else {
         return false;
     };
     if cand_idx < src_idx {
@@ -4094,6 +3864,7 @@ fn drop_target_for(
     before: Option<RowKey>,
     depth: Option<usize>,
 ) -> Option<doc::DropTarget> {
+    let to = |node, before, path| Some(doc::DropTarget { node, before, path });
     if let Some(d) = depth {
         if d == 0 {
             return match before {
@@ -4107,24 +3878,12 @@ fn drop_target_for(
                         if let Some(prev) =
                             prev_node.filter(|p| !source_unit_contains(doc, source, p.id()))
                         {
-                            return Some(doc::DropTarget {
-                                node: prev.id(),
-                                before: false,
-                                path: Vec::new(),
-                            });
+                            return to(prev.id(), false, Vec::new());
                         }
                     }
-                    Some(doc::DropTarget {
-                        node: NodeId(key),
-                        before: true,
-                        path: Vec::new(),
-                    })
+                    to(NodeId(key), true, Vec::new())
                 }
-                None => doc.nodes().last().map(|last| doc::DropTarget {
-                    node: last.id(),
-                    before: false,
-                    path: Vec::new(),
-                }),
+                None => to(doc.nodes().last()?.id(), false, Vec::new()),
             };
         }
         let prev = match before {
@@ -4146,39 +3905,22 @@ fn drop_target_for(
             if source_unit_contains(doc, source, prev.id())
                 && next_node.is_some_and(|n| !source_unit_contains(doc, source, n.id()))
             {
-                return Some(doc::DropTarget {
-                    node: NodeId(key),
-                    before: true,
-                    path,
-                });
+                return to(NodeId(key), true, path);
             }
         }
-        return Some(doc::DropTarget {
-            node: prev.id(),
-            before: false,
-            path,
-        });
+        return to(prev.id(), false, path);
     }
-    if let Some(key) = before {
-        let node = doc.node(NodeId(key))?;
-        let path = if matches!(node.path().last(), Some(Container::Item { .. })) {
-            node.path()[..node.path().len() - 1].to_vec()
-        } else {
-            node.path().to_vec()
-        };
-        Some(doc::DropTarget {
-            node: NodeId(key),
-            before: true,
-            path,
-        })
-    } else {
-        let last = doc.nodes().last()?;
-        Some(doc::DropTarget {
-            node: last.id(),
-            before: false,
-            path: Vec::new(),
-        })
-    }
+    let Some(key) = before else {
+        return to(doc.nodes().last()?.id(), false, Vec::new());
+    };
+    // Beside the node: in its containers, without its own item.
+    let path = doc.node(NodeId(key))?.path();
+    let own_item = path.last().is_some_and(Container::is_item);
+    to(
+        NodeId(key),
+        true,
+        path[..path.len() - usize::from(own_item)].to_vec(),
+    )
 }
 
 fn reveal_row_in_view(view: &edit::View, key: RowKey) {
@@ -4197,20 +3939,12 @@ fn reveal_row_in_view(view: &edit::View, key: RowKey) {
     }
 }
 
-fn empty_paragraph(rd: &mut RichDoc, text: &str) -> doc::Node {
-    let id = rd.doc.new_id();
-    doc::Node {
-        id,
-        path: Vec::new(),
-        kind: Kind::Text {
-            role: Role::Paragraph,
-            rich: doc::Rich::plain(text),
-        },
-        raw: String::new(),
-        gap: String::new(),
-        dirty: true,
-        syntax: doc::Syntax::default(),
-    }
+/// A new paragraph of `text` with `gap` after it.
+fn paragraph(rd: &mut RichDoc, text: &str, gap: String) -> doc::Node {
+    let rich = doc::Rich::plain(text);
+    let mut p = doc::Node::text(rd.doc.new_id(), Vec::new(), Role::Paragraph, rich);
+    p.gap = gap;
+    p
 }
 
 /// An edit on an embedded row selected as a whole (spec 4.5): Backspace,
@@ -4227,10 +3961,8 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
                 node: n.id(),
                 byte: n.rich().map_or(0, |r| r.len()),
             });
-            let after = nodes[i + 1..].iter().find(|n| n.is_text()).map(|n| Pos {
-                node: n.id(),
-                byte: 0,
-            });
+            let after = nodes[i + 1..].iter().find(|n| n.is_text());
+            let after = after.map(|n| block_start(n.id()));
             let caret = if matches!(edit, Edit::Delete) {
                 after.or(before)
             } else {
@@ -4240,9 +3972,7 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
                 Vec::new()
             } else {
                 // Text the format keeps in the gap (definitions) stays.
-                let mut p = empty_paragraph(rd, "");
-                p.gap = gap;
-                vec![p]
+                vec![paragraph(rd, "", gap)]
             };
             let c = rd.doc.replace(
                 i..i + 1,
@@ -4252,10 +3982,10 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
             );
             if rd.doc.selection().is_none() {
                 // Nothing else was text: the paragraph `replace` added.
-                if let Some(n) = rd.doc.nodes().iter().find(|n| n.is_text()) {
-                    let id = n.id();
+                let first = rd.doc.nodes().iter().find(|n| n.is_text());
+                if let Some(id) = first.map(|n| n.id()) {
                     rd.doc
-                        .set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
+                        .set_selection(Some(Selection::caret(block_start(id))));
                 }
             }
             Some(c)
@@ -4263,11 +3993,9 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
         Edit::Insert(s) | Edit::Paste(s) => {
             let first = s.replace("\r\n", "\n");
             let (line, rest) = first.split_once('\n').unwrap_or((first.as_str(), ""));
-            let mut p = empty_paragraph(rd, line);
-            p.gap = gap;
-            let id = p.id;
+            let p = paragraph(rd, line, gap);
             let caret = Selection::caret(Pos {
-                node: id,
+                node: p.id,
                 byte: line.len(),
             });
             let c = rd
@@ -4276,11 +4004,7 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
             if rest.is_empty() {
                 return Some(c);
             }
-            let more = paste(rd, &format!("\n{rest}"));
-            Some(match more {
-                Some(m) => union(c, m),
-                None => c,
-            })
+            join(Some(c), paste(rd, &format!("\n{rest}")))
         }
         _ => None,
     }
@@ -4312,80 +4036,18 @@ fn range_with_embeds(
     let nodes = rd.doc.nodes();
     let mut keep: Vec<doc::Node> = Vec::new();
     let mut caret: Option<Pos> = None;
-    let head = &nodes[ia];
-    // The code before the start of the range stays (review r1 #3).
-    if let Kind::Code { lang, text } = head.kind() {
-        let at = floor_char(text, start.byte);
-        if at > 0 {
-            let mut n = head.clone();
-            // All of it kept: as it is written (review r3 #3).
-            if at < text.len() {
-                n.kind = Kind::Code {
-                    lang: lang.clone(),
-                    text: text[..at].to_string(),
-                };
-                n.dirty = true;
-            }
-            caret = Some(Pos {
-                node: n.id,
-                byte: at,
-            });
-            keep.push(n);
-        }
-    }
-    if let Some(rich) = head.rich() {
-        let mut rich = rich.clone();
-        let at = start.byte.min(rich.len());
-        let _ = rich.split_off(at);
-        let mut n = head.clone();
-        n.kind = Kind::Text {
-            role: head.role().unwrap_or(Role::Paragraph),
-            rich,
-        };
-        n.dirty = true;
+    // The text and code before the start of the range stay (review r1 #3),
+    // and those after its end.
+    if let Some((n, at)) = kept_outside(&nodes[ia], start.byte, true) {
         caret = Some(Pos {
             node: n.id,
             byte: at,
         });
         keep.push(n);
     }
-    let tail = &nodes[ib];
     if ib != ia {
-        // The code after the end of the range stays.
-        if let Kind::Code { lang, text } = tail.kind() {
-            let at = floor_char(text, end.byte);
-            if at < text.len() {
-                let mut n = tail.clone();
-                // None of it selected: kept as it is written (review r3
-                // #3), its fences too.
-                if at > 0 {
-                    n.kind = Kind::Code {
-                        lang: lang.clone(),
-                        text: text[at..].to_string(),
-                    };
-                    n.dirty = true;
-                }
-                caret = caret.or(Some(Pos {
-                    node: n.id,
-                    byte: 0,
-                }));
-                keep.push(n);
-            }
-        }
-        if let Some(rich) = tail.rich() {
-            let mut rich = rich.clone();
-            let at = end.byte.min(rich.len());
-            let rest = rich.split_off(at);
-            let mut n = tail.clone();
-            n.kind = Kind::Text {
-                role: tail.role().unwrap_or(Role::Paragraph),
-                rich: rest,
-            };
-            n.dirty = true;
-            caret = caret.or(Some(Pos {
-                node: n.id,
-                byte: 0,
-            }));
+        if let Some((n, _)) = kept_outside(&nodes[ib], end.byte, false) {
+            caret = caret.or(Some(block_start(n.id)));
             keep.push(n);
         }
     }
@@ -4413,14 +4075,9 @@ fn range_with_embeds(
     // in the same transaction (review r2 #3).
     if let (Some(s), Some(c)) = (typed.as_ref(), caret) {
         if let Some(n) = keep.iter_mut().find(|n| n.id == c.node) {
-            if let Kind::Code { lang, text } = &n.kind {
+            if let Kind::Code { text, .. } = &mut n.kind {
                 let s = s.replace("\r\n", "\n").replace('\r', "\n");
-                let mut t = text.clone();
-                t.insert_str(c.byte, &s);
-                n.kind = Kind::Code {
-                    lang: lang.clone(),
-                    text: t,
-                };
+                text.insert_str(c.byte, &s);
                 // Written from its text, not its old raw (review r4 #3).
                 n.dirty = true;
                 caret = Some(Pos {
@@ -4432,12 +4089,9 @@ fn range_with_embeds(
         }
     }
     if keep.is_empty() {
-        let mut p = empty_paragraph(rd, "");
-        p.gap = rd.doc.nodes()[ib].gap().to_string();
-        caret = Some(Pos {
-            node: p.id,
-            byte: 0,
-        });
+        let gap = rd.doc.nodes()[ib].gap().to_string();
+        let p = paragraph(rd, "", gap);
+        caret = Some(block_start(p.id));
         keep.push(p);
     }
     let c = rd.doc.replace(
@@ -4452,10 +4106,46 @@ fn range_with_embeds(
         (Some(s), Edit::Paste(_)) => rd.doc.paste(&s, copied).or_else(|| paste(rd, &s)),
         (Some(s), _) => paste(rd, &s),
     };
-    Some(match more {
-        Some(m) => union(c, m),
-        None => c,
-    })
+    join(Some(c), more)
+}
+
+/// What a range through embeds leaves of text or code node `n`, an end of
+/// the range: the part before byte `at` (`before`) or the part from it on,
+/// and where the cut is. `None`: none of its code stays, or `n` is neither.
+/// Code that all stays is kept as it is written (review r3 #3), its
+/// fences too.
+fn kept_outside(n: &doc::Node, at: usize, before: bool) -> Option<(doc::Node, usize)> {
+    let mut kept = n.clone();
+    let at = match n.kind() {
+        Kind::Code { lang, text } => {
+            let at = floor_char(text, at);
+            let part = if before { &text[..at] } else { &text[at..] };
+            if part.is_empty() {
+                return None;
+            }
+            if part.len() < text.len() {
+                kept.kind = Kind::Code {
+                    lang: lang.clone(),
+                    text: part.to_string(),
+                };
+                kept.dirty = true;
+            }
+            at
+        }
+        Kind::Text { role, rich } => {
+            let mut rich = rich.clone();
+            let at = at.min(rich.len());
+            let rest = rich.split_off(at);
+            kept.kind = Kind::Text {
+                role: *role,
+                rich: if before { rich } else { rest },
+            };
+            kept.dirty = true;
+            at
+        }
+        _ => return None,
+    };
+    Some((kept, at))
 }
 
 /// Runs `f` and keeps what it did as one history entry (review r1/r2
@@ -4855,46 +4545,37 @@ fn parse_group_source(
     text: &str,
     with_locs: bool,
 ) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<parser::BlockLoc>) {
+    let parse = |source: &str| {
+        if with_locs {
+            parser::parse_with_locs(source)
+        } else {
+            let (blocks, offsets) = parser::parse(source);
+            (blocks, offsets, Vec::new())
+        }
+    };
     // A group alone cannot see the document's link reference definitions,
     // which live in node gaps. Parse them before it, where no open fence or
     // HTML block of the group can take them, and keep only the group's own
     // entries.
     if defs.is_empty() {
-        return if with_locs {
-            parser::parse_with_locs(text)
-        } else {
-            let (b, o) = parser::parse(text);
-            (b, o, Vec::new())
-        };
+        return parse(text);
     }
     let head = format!("{}\n\n", defs.concat().trim());
-    let combined = format!("{head}{text}");
-    let (parsed, offsets, locs) = if with_locs {
-        parser::parse_with_locs(&combined)
-    } else {
-        let (b, o) = parser::parse(&combined);
-        (b, o, Vec::new())
-    };
+    let (parsed, offsets, locs) = parse(&format!("{head}{text}"));
     let own = offsets.partition_point(|&o| (o as usize) < head.len());
     let shift = head.len() as i64;
-    let own_locs = if with_locs {
-        locs.into_iter()
-            .skip(own)
-            .map(|mut loc| {
-                loc.shift(-shift);
-                loc
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Without `with_locs` there are none to shift.
+    let own_locs = locs.into_iter().skip(own).map(|mut loc| {
+        loc.shift(-shift);
+        loc
+    });
     (
         parsed.into_iter().skip(own).collect(),
         offsets[own..]
             .iter()
             .map(|&o| o - head.len() as u32)
             .collect(),
-        own_locs,
+        own_locs.collect(),
     )
 }
 
@@ -4905,12 +4586,12 @@ fn derive_block(
     hl: &mut crate::highlight::HlCache,
 ) -> (Vec<(BlockId, Block)>, Vec<usize>) {
     let g = rd.groups[b];
-    let text = block_text(&rd.doc, g.start..g.start + g.nodes);
+    let text = block_text_with_spans(&rd.doc, g.range()).0;
     let defs = collect_defs(&rd.doc);
     let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
     // A code block of the document keeps one incremental highlight, which
     // its row uses too (gate 3: no full highlight per key).
-    let mut codes = rd.doc.nodes()[g.start..g.start + g.nodes]
+    let mut codes = rd.doc.nodes()[g.range()]
         .iter()
         .filter_map(|n| match n.kind() {
             Kind::Code { text, .. } => Some((n.id(), text.as_str())),
@@ -4956,7 +4637,6 @@ fn derive_block(
 /// marked (spec 8). Embedded rows draw their own through the reader.
 fn rich_highlights(
     rd: &RichDoc,
-    ast: &[(BlockId, Block)],
     query: &str,
     current: Option<crate::search::MatchPos>,
 ) -> Vec<(RowKey, Range<usize>, bool)> {
@@ -4964,11 +4644,10 @@ fn rich_highlights(
     if query.is_empty() {
         return out;
     }
-    let _ = ast;
     let current_group = current.and_then(|m| rd.group_of_entry(m.block).map(|b| (b, m.in_block)));
     for (b, g) in rd.groups.iter().enumerate() {
         let mut nth = 0;
-        for n in &rd.doc.nodes()[g.start..g.start + g.nodes] {
+        for n in &rd.doc.nodes()[g.range()] {
             // Code rows are text rows too; the search counts their hits in
             // document order like the reader does.
             let text = match (n.kind(), n.rich()) {
@@ -4977,13 +4656,8 @@ fn rich_highlights(
                 _ => continue,
             };
             for at in crate::search::find_all(text, query) {
-                let end = (at + query.len()).min(text.len());
-                let mut end = end;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let is_current = current_group == Some((b, nth));
-                out.push((n.id().get(), at..end, is_current));
+                let end = floor_char(text, at + query.len());
+                out.push((n.id().get(), at..end, current_group == Some((b, nth))));
                 nth += 1;
             }
         }
@@ -5015,15 +4689,6 @@ impl App {
         app
     }
 
-    /// Unwrapped AST slice attached to embedded row `key`.
-    pub(super) fn rich_embed_blocks(&self, key: u64) -> Option<&[(BlockId, Block)]> {
-        let rd = self.rich.doc.as_ref()?;
-        match rd.embeds.get(&key)? {
-            EmbedAst::Top(start, count) => Some(&self.ast[*start..*start + *count]),
-            EmbedAst::Inner(_, _, blocks) => Some(blocks.as_slice()),
-        }
-    }
-
     /// Open `/` menu state `(filtered items, selected index)`, for tests.
     pub(super) fn rich_slash_items(&self) -> Option<(Vec<edit::BlockKind>, usize)> {
         self.rich
@@ -5046,7 +4711,7 @@ impl App {
 }
 
 /// Floating selection toolbar dimensions.
-pub(super) const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
+pub(super) const SEL_TOOLBAR_H: f32 = MENU_ITEM_H + 2.0 * MENU_PAD;
 pub(super) const SEL_TURN_INTO_W: f32 = 180.0;
 
 fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
@@ -5055,9 +4720,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
     let inline_enabled = sb.inline_enabled;
     let turn_into_open = sb.turn_into_open;
     iced::widget::responsive(move |window| {
-        let mut row = iced::widget::row![]
-            .spacing(2)
-            .align_y(iced::Alignment::Center);
+        let mut row = irow![].spacing(2).align_y(iced::Alignment::Center);
         for (label, op) in [
             ("B", RichSelectionOp::Bold),
             ("I", RichSelectionOp::Italic),
@@ -5071,7 +4734,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                     .wrapping(iced::widget::text::Wrapping::None),
             )
             .padding(Padding::from([3, 8]))
-            .height(Length::Fixed(context_menu::MENU_ITEM_H))
+            .height(Length::Fixed(MENU_ITEM_H))
             .style(move |_, status| {
                 view::floating_menu_hover_button_style(inline_enabled, false, status, pal)
             })
@@ -5090,7 +4753,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 .wrapping(iced::widget::text::Wrapping::None),
         )
         .padding(Padding::from([3, 8]))
-        .height(Length::Fixed(context_menu::MENU_ITEM_H))
+        .height(Length::Fixed(MENU_ITEM_H))
         .style(move |_, status| {
             view::floating_menu_hover_button_style(true, turn_into_open, status, pal)
         })
@@ -5098,7 +4761,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         row = row.push(divider).push(turn_btn);
         let bar = iced::widget::opaque(
             container(row)
-                .padding(context_menu::MENU_PAD)
+                .padding(MENU_PAD)
                 .style(move |_| view::floating_menu_panel_style(pal)),
         );
         let above = anchor.y - SEL_TOOLBAR_H - 6.0;
@@ -5109,7 +4772,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 .clamp(8.0, (window.height - SEL_TOOLBAR_H - 8.0).max(8.0))
         };
         if turn_into_open {
-            let mut drop_col = iced::widget::column![].width(Length::Fill);
+            let mut drop_col = column![].width(Length::Fill);
             for &kind in &edit::BlockKind::CONVERTIBLE {
                 let item = button(
                     text(kind.label())
@@ -5118,7 +4781,7 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 )
                 .padding(view::MENU_ITEM_PADDING)
                 .width(Length::Fill)
-                .height(Length::Fixed(context_menu::MENU_ITEM_H))
+                .height(Length::Fixed(MENU_ITEM_H))
                 .style(move |_, status| {
                     view::floating_menu_hover_button_style(true, false, status, pal)
                 })
@@ -5127,23 +4790,19 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
             }
             let drop_card = iced::widget::opaque(
                 container(drop_col)
-                    .padding(context_menu::MENU_PAD)
+                    .padding(MENU_PAD)
                     .width(Length::Fixed(SEL_TURN_INTO_W))
                     .style(move |_| view::floating_menu_panel_style(pal)),
             );
-            let drop_est_h = (edit::BlockKind::CONVERTIBLE.len() as f32)
-                * context_menu::MENU_ITEM_H
-                + 2.0 * context_menu::MENU_PAD;
+            let drop_est_h =
+                (edit::BlockKind::CONVERTIBLE.len() as f32) * MENU_ITEM_H + 2.0 * MENU_PAD;
             let drop_below = top + SEL_TOOLBAR_H + 4.0;
             let flip_above =
                 drop_below + drop_est_h > window.height - 8.0 && top - drop_est_h - 4.0 >= 8.0;
             let (stacked, pin_y) = if flip_above {
-                (
-                    iced::widget::column![drop_card, bar],
-                    top - drop_est_h - 4.0,
-                )
+                (column![drop_card, bar], top - drop_est_h - 4.0)
             } else {
-                (iced::widget::column![bar, drop_card], top)
+                (column![bar, drop_card], top)
             };
             clamped_pin(
                 stacked.spacing(4).align_x(iced::Alignment::End),
@@ -5400,7 +5059,7 @@ fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, 
         });
     let items = lang_items(&menu.query);
     let n = items.len();
-    let mut list = iced::widget::column![].width(Length::Fill);
+    let mut list = column![].width(Length::Fill);
     for (idx, (label, _)) in items.into_iter().enumerate() {
         let selected = idx == menu.selected;
         let item = button(
@@ -5410,21 +5069,21 @@ fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, 
         )
         .padding(view::MENU_ITEM_PADDING)
         .width(Length::Fill)
-        .height(Length::Fixed(context_menu::MENU_ITEM_H))
+        .height(Length::Fixed(MENU_ITEM_H))
         .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
         .on_press(Message::RichLangPick(idx));
         list = list.push(iced::widget::mouse_area(item).on_enter(Message::RichLangHover(idx)));
     }
-    let list_h = (n.min(8) as f32) * context_menu::MENU_ITEM_H;
+    let list_h = (n.min(8) as f32) * MENU_ITEM_H;
     let list = iced::widget::scrollable(list).height(Length::Fixed(list_h));
-    let card = container(iced::widget::column![input, list].spacing(4))
-        .padding(context_menu::MENU_PAD)
-        .width(Length::Fixed(context_menu::MENU_WIDTH))
+    let card = container(column![input, list].spacing(4))
+        .padding(MENU_PAD)
+        .width(Length::Fixed(MENU_WIDTH))
         .style(move |_| view::floating_menu_panel_style(pal));
     let a = menu.anchor;
-    let left = (a.x + a.width - 4.0 - context_menu::MENU_WIDTH).max(8.0);
+    let left = (a.x + a.width - 4.0 - MENU_WIDTH).max(8.0);
     // Below the button; above it when there is no room below.
-    let est_h = 2.0 * context_menu::MENU_PAD + 34.0 + 4.0 + list_h;
+    let est_h = 2.0 * MENU_PAD + 34.0 + 4.0 + list_h;
     let button = lang_button_y(a, height);
     let below = button + LANG_BUTTON_H + 4.0;
     let top = if below + est_h > height - 8.0 && button - est_h - 4.0 >= 8.0 {
@@ -5443,9 +5102,9 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
     let items = slash.filtered();
     let selected_idx = slash.selected;
     let anchor = slash.anchor;
-    let est_h = (items.len() as f32) * context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
+    let est_h = (items.len() as f32) * MENU_ITEM_H + 2.0 * MENU_PAD;
     iced::widget::responsive(move |window| {
-        let mut col = iced::widget::column![].width(Length::Fill);
+        let mut col = column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
             let selected = idx == selected_idx;
             let item = button(
@@ -5455,19 +5114,16 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
             )
             .padding(view::MENU_ITEM_PADDING)
             .width(Length::Fill)
-            .height(Length::Fixed(context_menu::MENU_ITEM_H))
+            .height(Length::Fixed(MENU_ITEM_H))
             .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
             .on_press(Message::RichSlashSelect(kind));
             col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
         let card = container(col)
-            .padding(context_menu::MENU_PAD)
-            .width(Length::Fixed(context_menu::MENU_WIDTH))
+            .padding(MENU_PAD)
+            .width(Length::Fixed(MENU_WIDTH))
             .style(move |_| view::floating_menu_panel_style(pal));
-        let left = (anchor.x - 4.0).clamp(
-            8.0,
-            (window.width - context_menu::MENU_WIDTH - 8.0).max(8.0),
-        );
+        let left = (anchor.x - 4.0).clamp(8.0, (window.width - MENU_WIDTH - 8.0).max(8.0));
         let below = anchor.y + anchor.height + 4.0;
         let top = if below + est_h > window.height - 8.0 && anchor.y - est_h - 4.0 >= 8.0 {
             anchor.y - est_h - 4.0
@@ -5513,7 +5169,7 @@ fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
         "Enter to apply · Esc to cancel"
     };
     let card = container(
-        iced::widget::column![
+        column![
             input,
             text(hint)
                 .size(view::MENU_HINT_SIZE)
