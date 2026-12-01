@@ -1,5 +1,5 @@
 use crate::ast::BlockId;
-use crate::mindmap::{fit_label_for_node, MNode};
+use crate::mindmap::{self, MNode};
 use iced::Size;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -23,14 +23,8 @@ pub enum PathSeg {
 
 const MAX_DEPTH: usize = 64;
 
-/// Returns (text, is_string) for a JSON scalar.
-fn json_scalar(v: &serde_json::Value) -> (String, bool) {
-    match v {
-        serde_json::Value::String(s) => (s.clone(), true),
-        serde_json::Value::Null => ("null".to_string(), false),
-        other => (other.to_string(), false),
-    }
-}
+/// The path of every visible node, for its preview.
+type Paths = HashMap<BlockId, Vec<PathSeg>>;
 
 pub(crate) fn from_json(v: &serde_json::Value) -> DataValue {
     match v {
@@ -40,10 +34,9 @@ pub(crate) fn from_json(v: &serde_json::Value) -> DataValue {
                 .map(|(k, val)| (k.clone(), from_json(val)))
                 .collect(),
         ),
-        scalar => {
-            let (text, is_str) = json_scalar(scalar);
-            DataValue::Scalar(text, is_str)
-        }
+        serde_json::Value::String(s) => DataValue::Scalar(s.clone(), true),
+        // Numbers, booleans, and `null` print as they are written.
+        scalar => DataValue::Scalar(scalar.to_string(), false),
     }
 }
 
@@ -64,13 +57,7 @@ pub(crate) fn from_yaml(v: &serde_yaml::Value) -> DataValue {
         serde_yaml::Value::Sequence(a) => DataValue::Array(a.iter().map(from_yaml).collect()),
         serde_yaml::Value::Mapping(m) => DataValue::Object(
             m.iter()
-                .map(|(k, val)| {
-                    let key = match k {
-                        serde_yaml::Value::String(s) => s.clone(),
-                        other => yaml_scalar(other).0,
-                    };
-                    (key, from_yaml(val))
-                })
+                .map(|(k, val)| (yaml_scalar(k).0, from_yaml(val)))
                 .collect(),
         ),
         scalar => {
@@ -91,7 +78,7 @@ fn scalar_label(text: &str, is_string: bool) -> String {
 
 struct Builder<'a> {
     nodes: Vec<MNode>,
-    paths: HashMap<BlockId, Vec<PathSeg>>,
+    paths: Paths,
     explicit_collapsed: Option<&'a HashSet<BlockId>>,
     collapse_depth: Option<u8>,
     depth_collapsed: HashSet<BlockId>,
@@ -116,32 +103,25 @@ impl Builder<'_> {
         id
     }
 
-    /// Push a node, return its index. `full` is the untruncated label text.
-    fn push(&mut self, full: String, level: u8, path: Vec<PathSeg>) -> usize {
+    /// Push a node, return its index and id. `full` is the untruncated label
+    /// text.
+    fn push(&mut self, full: String, level: u8, path: Vec<PathSeg>) -> (usize, BlockId) {
         let id = self.mint();
-        let (label, truncated) = fit_label_for_node(&full);
         self.paths.insert(id, path);
-        let idx = self.nodes.len();
-        self.nodes.push(MNode {
-            id: Some(id),
-            label,
-            full_label: full,
-            truncated,
-            level,
-            children: Vec::new(),
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        });
-        idx
+        self.nodes.push(MNode::new(id, full, level));
+        (self.nodes.len() - 1, id)
+    }
+
+    /// Whether depth folding closes a branch at `level`.
+    fn folds_at(&self, level: u8) -> bool {
+        self.collapse_depth
+            .is_some_and(|depth| depth > 0 && level >= depth)
     }
 
     fn should_collapse(&self, id: BlockId, level: u8) -> bool {
         self.explicit_collapsed
             .is_some_and(|collapsed| collapsed.contains(&id))
-            || self
-                .collapse_depth
-                .is_some_and(|depth| depth > 0 && level >= depth)
+            || self.folds_at(level)
     }
 
     /// Advance structural IDs through a hidden subtree without allocating
@@ -171,11 +151,7 @@ impl Builder<'_> {
         let id = self.mint();
         if matches!(value, DataValue::Object(_) | DataValue::Array(_)) {
             let node_level = level.saturating_add(1);
-            if self
-                .collapse_depth
-                .is_some_and(|depth| depth > 0 && node_level >= depth)
-                && has_rendered_children(value, node_level)
-            {
+            if self.folds_at(node_level) && has_rendered_children(value, node_level) {
                 self.depth_collapsed.insert(id);
             }
             self.skip_children(value, node_level);
@@ -185,7 +161,7 @@ impl Builder<'_> {
     /// Walk `value`, attaching produced child nodes to `parent_idx`.
     fn walk_children(&mut self, parent_idx: usize, value: &DataValue, level: u8, path: &[PathSeg]) {
         if level as usize >= MAX_DEPTH {
-            let idx = self.push("…".to_string(), level, path.to_vec());
+            let (idx, _) = self.push("…".to_string(), level, path.to_vec());
             self.nodes[parent_idx].children.push(idx);
             return;
         }
@@ -221,14 +197,13 @@ impl Builder<'_> {
         match val {
             DataValue::Scalar(text, is_string) => {
                 let full = format!("{head}: {}", scalar_label(text, *is_string));
-                let idx = self.push(full, level + 1, path);
+                let (idx, _) = self.push(full, level + 1, path);
                 self.nodes[parent_idx].children.push(idx);
             }
             DataValue::Object(_) | DataValue::Array(_) => {
                 let node_level = level.saturating_add(1);
-                let idx = self.push(head, node_level, path.clone());
+                let (idx, id) = self.push(head, node_level, path.clone());
                 self.nodes[parent_idx].children.push(idx);
-                let id = self.nodes[idx].id.expect("data mindmap nodes have IDs");
                 if self.should_collapse(id, node_level) && has_rendered_children(val, node_level) {
                     self.nodes[idx].has_hidden_children = true;
                     if self.collapse_depth.is_some() {
@@ -248,7 +223,7 @@ fn build_tree_with_policy(
     doc_title: &str,
     explicit_collapsed: Option<&HashSet<BlockId>>,
     collapse_depth: Option<u8>,
-) -> (Vec<MNode>, HashMap<BlockId, Vec<PathSeg>>, HashSet<BlockId>) {
+) -> (Vec<MNode>, Paths, HashSet<BlockId>) {
     let mut b = Builder {
         nodes: Vec::new(),
         paths: HashMap::new(),
@@ -257,20 +232,7 @@ fn build_tree_with_policy(
         depth_collapsed: HashSet::new(),
         next_id: 0,
     };
-    let root_id = b.mint();
-    let (label, truncated) = fit_label_for_node(doc_title);
-    b.paths.insert(root_id, Vec::new());
-    b.nodes.push(MNode {
-        id: Some(root_id),
-        label,
-        full_label: doc_title.to_string(),
-        truncated,
-        level: 0,
-        children: Vec::new(),
-        has_hidden_children: false,
-        x: 0.0,
-        y: 0.0,
-    });
+    let (_, root_id) = b.push(doc_title.to_string(), 0, Vec::new());
     if b.should_collapse(root_id, 0) && has_rendered_children(root, 0) {
         b.nodes[0].has_hidden_children = true;
         b.skip_children(root, 0);
@@ -289,44 +251,13 @@ pub fn build_tree(
     (nodes, paths)
 }
 
-fn title_for(file: Option<&Path>) -> String {
-    file.and_then(|p| p.file_stem())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Document".into())
-}
-
 /// Root + a single warning child. Used for parse errors and unsupported langs.
-fn fallback(title: &str, warning: &str) -> (Vec<MNode>, HashMap<BlockId, Vec<PathSeg>>) {
-    let mut paths = HashMap::new();
-    let (rl, rt) = fit_label_for_node(title);
-    paths.insert(BlockId(0), Vec::new());
-    let (wl, wt) = fit_label_for_node(warning);
-    paths.insert(BlockId(1), Vec::new());
-    let nodes = vec![
-        MNode {
-            id: Some(BlockId(0)),
-            label: rl,
-            full_label: title.to_string(),
-            truncated: rt,
-            level: 0,
-            children: vec![1],
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        },
-        MNode {
-            id: Some(BlockId(1)),
-            label: wl,
-            full_label: warning.to_string(),
-            truncated: wt,
-            level: 1,
-            children: Vec::new(),
-            has_hidden_children: false,
-            x: 0.0,
-            y: 0.0,
-        },
-    ];
-    (nodes, paths)
+fn fallback(title: &str, warning: String) -> (Vec<MNode>, Paths, HashSet<BlockId>) {
+    let mut root = MNode::new(BlockId(0), title.to_string(), 0);
+    root.children.push(1);
+    let nodes = vec![root, MNode::new(BlockId(1), warning, 1)];
+    let paths = HashMap::from([(BlockId(0), Vec::new()), (BlockId(1), Vec::new())]);
+    (nodes, paths, HashSet::new())
 }
 
 fn parse_to_value(source: &str, lang: &str) -> Option<DataValue> {
@@ -361,33 +292,39 @@ pub(crate) fn from_toml(value: &toml::Value) -> DataValue {
     }
 }
 
+/// Parse `source` and build and lay out its graph in one walk, folded by
+/// an explicit collapsed set or by depth. Also returns the nodes that depth
+/// folding collapsed.
+fn build_layout_with_policy(
+    source: &str,
+    lang: &str,
+    file: Option<&Path>,
+    explicit_collapsed: Option<&HashSet<BlockId>>,
+    collapse_depth: Option<u8>,
+) -> (Vec<MNode>, Size, Paths, HashSet<BlockId>) {
+    let title = mindmap::doc_title(file);
+    let (mut nodes, paths, collapsed) = match lang {
+        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
+            Some(value) => {
+                build_tree_with_policy(&value, &title, explicit_collapsed, collapse_depth)
+            }
+            None => fallback(&title, format!("⚠ invalid {lang}")),
+        },
+        other => fallback(&title, format!("⚠ {other} mindmap not supported")),
+    };
+    let size = mindmap::lay_out(&mut nodes);
+    (nodes, size, paths, collapsed)
+}
+
 pub fn build_layout(
     source: &str,
     lang: &str,
     file: Option<&Path>,
     collapsed: &HashSet<BlockId>,
 ) -> (Vec<MNode>, Size, HashMap<BlockId, Vec<PathSeg>>) {
-    let title = title_for(file);
-    let (nodes, paths) = match lang {
-        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
-            Some(v) => build_tree(&v, &title, collapsed),
-            None => fallback(&title, &format!("⚠ invalid {lang}")),
-        },
-        other => fallback(&title, &format!("⚠ {other} mindmap not supported")),
-    };
-    let (nodes, size) = finish_layout(nodes);
+    let (nodes, size, paths, _) =
+        build_layout_with_policy(source, lang, file, Some(collapsed), None);
     (nodes, size, paths)
-}
-
-fn finish_layout(mut nodes: Vec<MNode>) -> (Vec<MNode>, Size) {
-    let mut y_cursor: f32 = crate::mindmap::PAD;
-    crate::mindmap::layout(&mut nodes, 0, &mut y_cursor);
-    let max_level = nodes.iter().map(|n| n.level).max().unwrap_or(0) as f32;
-    let width = crate::mindmap::PAD * 2.0
-        + crate::mindmap::NODE_W
-        + max_level * (crate::mindmap::NODE_W + crate::mindmap::X_GAP);
-    let height = y_cursor + crate::mindmap::PAD;
-    (nodes, Size::new(width, height))
 }
 
 /// Build and lay out a depth-folded graph in one parse/walk. Hidden descendants
@@ -403,22 +340,7 @@ pub fn build_layout_for_depth(
     HashMap<BlockId, Vec<PathSeg>>,
     HashSet<BlockId>,
 ) {
-    let title = title_for(file);
-    let (nodes, paths, collapsed) = match lang {
-        "json" | "yaml" | "toml" => match parse_to_value(source, lang) {
-            Some(value) => build_tree_with_policy(&value, &title, None, Some(depth)),
-            None => {
-                let (nodes, paths) = fallback(&title, &format!("⚠ invalid {lang}"));
-                (nodes, paths, HashSet::new())
-            }
-        },
-        other => {
-            let (nodes, paths) = fallback(&title, &format!("⚠ {other} mindmap not supported"));
-            (nodes, paths, HashSet::new())
-        }
-    };
-    let (nodes, size) = finish_layout(nodes);
-    (nodes, size, paths, collapsed)
+    build_layout_with_policy(source, lang, file, None, Some(depth))
 }
 
 /// Collapse every branching node at or below `depth`, preserving the root at
@@ -430,8 +352,7 @@ pub fn collapsed_for_depth(
     file: Option<&Path>,
     depth: u8,
 ) -> HashSet<BlockId> {
-    let (_, _, _, collapsed) = build_layout_for_depth(source, lang, file, depth);
-    collapsed
+    build_layout_for_depth(source, lang, file, depth).3
 }
 
 /// Look up a YAML mapping value by the *stringified* form of its key.
@@ -501,13 +422,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
     match lang {
         "json" => {
             let root: serde_json::Value = serde_json::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(k) => cur.get(k)?,
-                    PathSeg::Index(i) => cur.get(i)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(k) => cur.get(k),
+                PathSeg::Index(i) => cur.get(i),
+            })?;
             match cur {
                 serde_json::Value::String(s) => Some(s.clone()),
                 other => serde_json::to_string_pretty(other).ok(),
@@ -515,13 +433,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
         }
         "yaml" => {
             let root: serde_yaml::Value = serde_yaml::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(k) => yaml_get_by_str_key(cur, k)?,
-                    PathSeg::Index(i) => cur.get(*i)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(k) => yaml_get_by_str_key(cur, k),
+                PathSeg::Index(i) => cur.get(*i),
+            })?;
             match cur {
                 serde_yaml::Value::String(s) => Some(s.clone()),
                 other => serde_yaml::to_string(other).ok(),
@@ -529,13 +444,10 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
         }
         "toml" => {
             let root: toml::Value = toml::from_str(source).ok()?;
-            let mut cur = &root;
-            for seg in path {
-                cur = match seg {
-                    PathSeg::Key(key) => cur.get(key)?,
-                    PathSeg::Index(index) => cur.get(*index)?,
-                };
-            }
+            let cur = path.iter().try_fold(&root, |cur, seg| match seg {
+                PathSeg::Key(key) => cur.get(key),
+                PathSeg::Index(index) => cur.get(*index),
+            })?;
             match cur {
                 toml::Value::String(value) => Some(value.clone()),
                 toml::Value::Array(_) => Some(cur.to_string()),
@@ -550,27 +462,42 @@ pub fn subtree_pretty(source: &str, lang: &str, path: &[PathSeg]) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use PathSeg::Index;
 
     fn obj(src: &str) -> DataValue {
         from_json(&serde_json::from_str(src).unwrap())
     }
 
+    fn key(key: &str) -> PathSeg {
+        PathSeg::Key(key.into())
+    }
+
+    /// The tree of the JSON document `src` with nothing collapsed.
+    fn tree(src: &str) -> Vec<MNode> {
+        build_tree(&obj(src), "f.json", &HashSet::new()).0
+    }
+
+    fn ids(nodes: &[MNode]) -> Vec<Option<BlockId>> {
+        nodes.iter().map(|node| node.id).collect()
+    }
+
+    /// The node labelled `label`.
+    fn labelled<'a>(nodes: &'a [MNode], label: &str) -> &'a MNode {
+        nodes.iter().find(|n| n.full_label == label).unwrap()
+    }
+
     #[test]
     fn path_text_reads_like_a_path_expression() {
-        use PathSeg::{Index, Key};
         assert_eq!(path_text(&[]), "");
+        assert_eq!(path_text(&[key("a"), key("b"), Index(2)]), "a.b[2]");
+        assert_eq!(path_text(&[Index(0), key("x_1")]), "[0].x_1");
         assert_eq!(
-            path_text(&[Key("a".into()), Key("b".into()), Index(2)]),
-            "a.b[2]"
-        );
-        assert_eq!(path_text(&[Index(0), Key("x_1".into())]), "[0].x_1");
-        assert_eq!(
-            path_text(&[Key("a".into()), Key("b c".into()), Key("say \"hi\"".into())]),
+            path_text(&[key("a"), key("b c"), key("say \"hi\"")]),
             "a[\"b c\"][\"say \\\"hi\\\"\"]"
         );
-        assert_eq!(path_text(&[Key("1st".into())]), "[\"1st\"]");
+        assert_eq!(path_text(&[key("1st")]), "[\"1st\"]");
         assert_eq!(path_key(&[]), None);
-        assert_eq!(path_key(&[Key("a".into()), Index(3)]).as_deref(), Some("3"));
+        assert_eq!(path_key(&[key("a"), Index(3)]).as_deref(), Some("3"));
     }
 
     #[test]
@@ -596,21 +523,13 @@ mod tests {
 
     #[test]
     fn scalars_stringify() {
-        let j: serde_json::Value = serde_json::from_str(r#"{"n":42,"b":true,"z":null}"#).unwrap();
-        match from_json(&j) {
+        let scalar =
+            |key: &str, text: &str| (key.to_string(), DataValue::Scalar(text.into(), false));
+        match obj(r#"{"n":42,"b":true,"z":null}"#) {
             DataValue::Object(fields) => {
-                assert_eq!(
-                    fields[0],
-                    ("n".into(), DataValue::Scalar("42".into(), false))
-                );
-                assert_eq!(
-                    fields[1],
-                    ("b".into(), DataValue::Scalar("true".into(), false))
-                );
-                assert_eq!(
-                    fields[2],
-                    ("z".into(), DataValue::Scalar("null".into(), false))
-                );
+                assert_eq!(fields[0], scalar("n", "42"));
+                assert_eq!(fields[1], scalar("b", "true"));
+                assert_eq!(fields[2], scalar("z", "null"));
             }
             other => panic!("expected object, got {other:?}"),
         }
@@ -631,8 +550,7 @@ mod tests {
 
     #[test]
     fn array_of_scalars_indexed() {
-        let v = obj(r#"{"tags":["rust","gui"]}"#);
-        let (nodes, _) = build_tree(&v, "f.json", &HashSet::new());
+        let nodes = tree(r#"{"tags":["rust","gui"]}"#);
         let tags = &nodes[1];
         assert_eq!(tags.full_label, "tags");
         assert_eq!(tags.children.len(), 2);
@@ -642,8 +560,7 @@ mod tests {
 
     #[test]
     fn array_of_objects_recurses() {
-        let v = obj(r#"{"items":[{"a":1},{"b":2}]}"#);
-        let (nodes, _) = build_tree(&v, "f.json", &HashSet::new());
+        let nodes = tree(r#"{"items":[{"a":1},{"b":2}]}"#);
         let items = &nodes[1];
         assert_eq!(items.children.len(), 2);
         let first = &nodes[items.children[0]];
@@ -654,19 +571,15 @@ mod tests {
 
     #[test]
     fn empty_object_root_only() {
-        let (nodes, _) = build_tree(&obj("{}"), "f.json", &HashSet::new());
+        let nodes = tree("{}");
         assert_eq!(nodes.len(), 1);
         assert!(nodes[0].children.is_empty());
     }
 
     #[test]
     fn blockid_sequence_is_stable() {
-        let v = obj(r#"{"a":1,"b":{"c":2}}"#);
-        let (n1, _) = build_tree(&v, "f.json", &HashSet::new());
-        let (n2, _) = build_tree(&v, "f.json", &HashSet::new());
-        let ids1: Vec<_> = n1.iter().map(|n| n.id).collect();
-        let ids2: Vec<_> = n2.iter().map(|n| n.id).collect();
-        assert_eq!(ids1, ids2);
+        let src = r#"{"a":1,"b":{"c":2}}"#;
+        assert_eq!(ids(&tree(src)), ids(&tree(src)));
     }
 
     #[test]
@@ -678,82 +591,45 @@ mod tests {
             .find(|n| n.full_label.starts_with("serde"))
             .unwrap();
         let path = paths.get(&leaf.id.unwrap()).unwrap();
-        assert_eq!(
-            path,
-            &vec![PathSeg::Key("deps".into()), PathSeg::Key("serde".into())]
-        );
+        assert_eq!(path, &vec![key("deps"), key("serde")]);
     }
 
     #[test]
     fn collapsed_node_hides_children() {
-        let v = obj(r#"{"deps":{"serde":"1","iced":"0.14"}}"#);
-        let (full, _) = build_tree(&v, "f.json", &HashSet::new());
-        let deps_id = full
-            .iter()
-            .find(|n| n.full_label == "deps")
-            .unwrap()
-            .id
-            .unwrap();
-        let mut collapsed = HashSet::new();
-        collapsed.insert(deps_id);
-        let (nodes, _) = build_tree(&v, "f.json", &collapsed);
-        let deps = nodes.iter().find(|n| n.full_label == "deps").unwrap();
+        let src = r#"{"deps":{"serde":"1","iced":"0.14"}}"#;
+        let deps_id = labelled(&tree(src), "deps").id.unwrap();
+        let (nodes, _) = build_tree(&obj(src), "f.json", &HashSet::from([deps_id]));
+        let deps = labelled(&nodes, "deps");
         assert!(deps.children.is_empty());
         assert!(deps.has_hidden_children);
     }
 
     #[test]
     fn collapsed_root_hides_children_without_retaining_hidden_paths() {
-        let value = obj(r#"{"left":{"deep":1},"right":2}"#);
-        let (full, _) = build_tree(&value, "f.json", &HashSet::new());
-        let full_ids = full.iter().filter_map(|node| node.id).collect::<Vec<_>>();
+        let src = r#"{"left":{"deep":1},"right":2}"#;
+        let full_ids = ids(&tree(src));
 
-        let (collapsed, paths) = build_tree(&value, "f.json", &HashSet::from([BlockId(0)]));
+        let (collapsed, paths) = build_tree(&obj(src), "f.json", &HashSet::from([BlockId(0)]));
 
         assert_eq!(collapsed.len(), 1);
         assert!(collapsed[0].children.is_empty());
         assert!(collapsed[0].has_hidden_children);
         assert_eq!(paths.keys().copied().collect::<Vec<_>>(), vec![BlockId(0)]);
 
-        let (expanded, _) = build_tree(&value, "f.json", &HashSet::new());
-        assert_eq!(
-            expanded
-                .iter()
-                .filter_map(|node| node.id)
-                .collect::<Vec<_>>(),
-            full_ids
-        );
+        assert_eq!(ids(&tree(src)), full_ids);
     }
 
     #[test]
     fn collapsing_an_earlier_branch_preserves_later_sibling_identity() {
-        let value = obj(r#"{"left":{"deep":1},"right":{"deep":2}}"#);
-        let (full, _) = build_tree(&value, "f.json", &HashSet::new());
-        let left_id = full
-            .iter()
-            .find(|node| node.full_label == "left")
-            .and_then(|node| node.id)
-            .unwrap();
-        let right_id = full
-            .iter()
-            .find(|node| node.full_label == "right")
-            .and_then(|node| node.id)
-            .unwrap();
-        let hidden_left_id = full
-            .iter()
-            .find(|node| node.full_label == "deep: 1")
-            .and_then(|node| node.id)
-            .unwrap();
+        let src = r#"{"left":{"deep":1},"right":{"deep":2}}"#;
+        let full = tree(src);
+        let left_id = labelled(&full, "left").id.unwrap();
+        let right_id = labelled(&full, "right").id.unwrap();
+        let hidden_left_id = labelled(&full, "deep: 1").id.unwrap();
 
-        let (collapsed, paths) = build_tree(&value, "f.json", &HashSet::from([left_id]));
+        let (collapsed, paths) = build_tree(&obj(src), "f.json", &HashSet::from([left_id]));
 
-        assert_eq!(
-            collapsed
-                .iter()
-                .find(|node| node.full_label == "right")
-                .and_then(|node| node.id),
-            Some(right_id)
-        );
+        assert_eq!(labelled(&collapsed, "right").id, Some(right_id));
         assert_eq!(paths.len(), collapsed.len());
         assert!(!paths.contains_key(&hidden_left_id));
     }
@@ -810,35 +686,23 @@ mod tests {
     #[test]
     fn subtree_pretty_object_and_scalar() {
         let src = r#"{"deps":{"serde":"1"}}"#;
-        let obj_path = vec![PathSeg::Key("deps".into())];
-        let pretty = subtree_pretty(src, "json", &obj_path).unwrap();
+        let pretty = subtree_pretty(src, "json", &[key("deps")]).unwrap();
         assert!(pretty.contains("serde"));
-        let scalar_path = vec![PathSeg::Key("deps".into()), PathSeg::Key("serde".into())];
-        let s = subtree_pretty(src, "json", &scalar_path).unwrap();
+        let s = subtree_pretty(src, "json", &[key("deps"), key("serde")]).unwrap();
         assert!(s.contains('1'));
     }
 
     #[test]
     fn subtree_pretty_toml_object_and_scalar() {
         let source = "[deps]\niced = \"0.14\"\nmajor = 1\n";
-        let object = subtree_pretty(source, "toml", &[PathSeg::Key("deps".into())]).unwrap();
+        let object = subtree_pretty(source, "toml", &[key("deps")]).unwrap();
         assert!(object.contains("iced = \"0.14\""));
         assert_eq!(
-            subtree_pretty(
-                source,
-                "toml",
-                &[PathSeg::Key("deps".into()), PathSeg::Key("iced".into())]
-            )
-            .as_deref(),
+            subtree_pretty(source, "toml", &[key("deps"), key("iced")]).as_deref(),
             Some("0.14")
         );
         assert_eq!(
-            subtree_pretty(
-                source,
-                "toml",
-                &[PathSeg::Key("deps".into()), PathSeg::Key("major".into())]
-            )
-            .as_deref(),
+            subtree_pretty(source, "toml", &[key("deps"), key("major")]).as_deref(),
             Some("1")
         );
     }
@@ -846,7 +710,7 @@ mod tests {
     #[test]
     fn subtree_pretty_toml_array() {
         let source = "tags = [\"rust\", \"gui\"]\n";
-        let preview = subtree_pretty(source, "toml", &[PathSeg::Key("tags".into())])
+        let preview = subtree_pretty(source, "toml", &[key("tags")])
             .expect("TOML array nodes should produce preview content");
         assert!(preview.contains("rust"));
         assert!(preview.contains("gui"));
@@ -855,21 +719,19 @@ mod tests {
     #[test]
     fn subtree_pretty_bad_path_is_none() {
         let src = r#"{"a":1}"#;
-        assert!(subtree_pretty(src, "json", &[PathSeg::Key("nope".into())]).is_none());
+        assert!(subtree_pretty(src, "json", &[key("nope")]).is_none());
     }
 
     #[test]
     fn subtree_pretty_yaml_non_string_keys() {
         // Integer and boolean keys must resolve via stringified-key fallback.
         let src = "42:\n  nested: ok\ntrue: yes\n";
-        let int_path = vec![PathSeg::Key("42".into()), PathSeg::Key("nested".into())];
-        let v = subtree_pretty(src, "yaml", &int_path).unwrap();
+        let v = subtree_pretty(src, "yaml", &[key("42"), key("nested")]).unwrap();
         assert!(
             v.contains("ok"),
             "int-keyed subtree should resolve, got {v:?}"
         );
-        let bool_path = vec![PathSeg::Key("true".into())];
-        let b = subtree_pretty(src, "yaml", &bool_path).unwrap();
+        let b = subtree_pretty(src, "yaml", &[key("true")]).unwrap();
         assert!(
             b.contains("yes"),
             "bool-keyed subtree should resolve, got {b:?}"
