@@ -127,6 +127,7 @@ fn persisted_slots(app: &App) -> crate::quick_slots::WorkspaceSlots {
     saved_prefs(app).global_quick_slots.unwrap_or_default()
 }
 
+/// Whether the Full Mindmap graph currently shows `id`.
 fn graph_has(app: &App, id: &WorkspaceNodeId) -> bool {
     app.full_mindmap_graph().unwrap().node(id).is_some()
 }
@@ -136,6 +137,9 @@ fn select_file(app: &mut App, file: &Path) {
         file.to_path_buf(),
     )));
 }
+
+// Background completions: each helper below delivers the message its task
+// would send for `request` and drops the follow-up task.
 
 fn workspace_loaded(
     app: &mut App,
@@ -500,10 +504,7 @@ fn quick_slot_activation_rejects_older_generic_load_and_refresh() {
     assert_eq!(app.file.as_deref(), Some(old_file.as_path()));
     assert_eq!(app.source, "# Old\n");
 
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let root = app.workspace.take().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
+    quick_slot_test_cleanup(app);
 }
 
 fn quick_slot_test_cleanup(mut app: App) {
@@ -526,14 +527,8 @@ fn slot_path(app: &App, index: usize) -> Option<&str> {
 }
 
 fn occupy_slot(app: &mut App, index: usize, relative_path: &str) {
-    assert!(app.quick_slots.set(
-        index,
-        QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: relative_path.into(),
-            context: SlotContext::default(),
-        },
-    ));
+    let slot = quick_slot(app, relative_path, SlotContext::default());
+    assert!(app.quick_slots.set(index, slot));
 }
 
 #[test]
@@ -2153,6 +2148,16 @@ fn heading(id: u64, level: u8, label: &str) -> (BlockId, Block) {
     )
 }
 
+/// The deepest level among laid-out Document Mindmap `nodes`.
+fn deepest_level(nodes: &[crate::mindmap::MNode]) -> Option<u8> {
+    nodes.iter().map(|node| node.level).max()
+}
+
+/// Block ids of the laid-out Document Mindmap `nodes` below the root, in order.
+fn ids_below_root(nodes: &[crate::mindmap::MNode]) -> Vec<BlockId> {
+    nodes.iter().skip(1).filter_map(|node| node.id).collect()
+}
+
 #[test]
 fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
     let mut app = App::default();
@@ -2165,7 +2170,7 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
     ];
 
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(3));
+    assert_eq!(deepest_level(&nodes), Some(3));
 
     app.mindmap_selected = Some(BlockId(3));
     app.mindmap_panel_shown = Some(BlockId(3));
@@ -2173,15 +2178,8 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
     let initial_generation = app.mindmap_layout_generation.get();
     let _ = app.update(Message::FoldToLevel(1));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(1));
-    assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
-        vec![BlockId(1), BlockId(4)]
-    );
+    assert_eq!(deepest_level(&nodes), Some(1));
+    assert_eq!(ids_below_root(&nodes), vec![BlockId(1), BlockId(4)]);
     assert!(app.folded.is_empty());
     assert_eq!(
         app.mindmap_collapsed,
@@ -2197,14 +2195,14 @@ fn document_mindmap_fold_levels_limit_visible_heading_depth_and_zero_resets() {
 
     let _ = app.update(Message::FoldToLevel(2));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(2));
+    assert_eq!(deepest_level(&nodes), Some(2));
     assert!(nodes.iter().any(|node| node.id == Some(BlockId(2))));
     assert!(nodes.iter().all(|node| node.id != Some(BlockId(3))));
 
     let _ = app.update(Message::FoldToLevel(0));
     let (nodes, _, _) = app.mindmap_layout();
     assert!(app.mindmap_collapsed.is_empty());
-    assert_eq!(nodes.iter().map(|node| node.level).max(), Some(3));
+    assert_eq!(deepest_level(&nodes), Some(3));
     assert!(nodes.iter().any(|node| node.id == Some(BlockId(3))));
 
     app.mindmap_collapsed.insert(BlockId(1));
@@ -2227,34 +2225,19 @@ fn document_mindmap_fold_levels_use_structural_depth_when_headings_skip_ranks() 
 
     let _ = app.update(Message::FoldToLevel(1));
     let (nodes, _, _) = app.mindmap_layout();
-    assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
-        vec![BlockId(1), BlockId(4)]
-    );
+    assert_eq!(ids_below_root(&nodes), vec![BlockId(1), BlockId(4)]);
 
     let _ = app.update(Message::FoldToLevel(2));
     let (nodes, _, _) = app.mindmap_layout();
     assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
+        ids_below_root(&nodes),
         vec![BlockId(1), BlockId(2), BlockId(4)]
     );
 
     let _ = app.update(Message::FoldToLevel(0));
     let (nodes, _, _) = app.mindmap_layout();
     assert_eq!(
-        nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.id)
-            .collect::<Vec<_>>(),
+        ids_below_root(&nodes),
         vec![BlockId(1), BlockId(2), BlockId(3), BlockId(4)]
     );
 }
@@ -2293,11 +2276,7 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
         app.invalidate_mindmap_layout();
 
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} full graph"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} full graph");
 
         let _ = app.update(Message::FoldToLevel(1));
         assert!(
@@ -2305,20 +2284,12 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
             "{extension} depth update should cache its single-pass layout"
         );
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(1),
-            "{extension} depth 1"
-        );
+        assert_eq!(deepest_level(&nodes), Some(1), "{extension} depth 1");
 
         let _ = app.update(Message::FoldToLevel(0));
         let (nodes, _, _) = app.mindmap_layout();
         assert!(app.mindmap_collapsed.is_empty());
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} reset"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} reset");
 
         app.mindmap_selected = Some(BlockId(0));
         let _ = app.update(Message::MindmapToggleSelected);
@@ -2329,11 +2300,7 @@ fn data_mindmap_depth_folding_supports_json_yaml_and_toml() {
 
         let _ = app.update(Message::MindmapToggleSelected);
         let (nodes, _, _) = app.mindmap_layout();
-        assert_eq!(
-            nodes.iter().map(|node| node.level).max(),
-            Some(3),
-            "{extension} expanded root"
-        );
+        assert_eq!(deepest_level(&nodes), Some(3), "{extension} expanded root");
     }
 }
 
@@ -3415,7 +3382,7 @@ fn full_mindmap_picker_file_checkpoints_active_preview_before_index() {
         "a viewport-less preview checkpoints its normalized relative position"
     );
     assert_eq!(
-        app.full().selected.clone(),
+        app.full().selected,
         Some(WorkspaceNodeId::File(old_file.clone()))
     );
     let pending = app
@@ -3453,10 +3420,7 @@ fn full_mindmap_workspace_navigation_checkpoints_active_preview_before_index() {
     assert_eq!(checkpointed.relative_path, "old.md");
     assert_eq!(checkpointed.context.mode, SlotMode::FullMindmap);
     assert_eq!(checkpointed.context.preview_position, 0.0);
-    assert_eq!(
-        app.full().selected.clone(),
-        Some(WorkspaceNodeId::File(old_file))
-    );
+    assert_eq!(app.full().selected, Some(WorkspaceNodeId::File(old_file)));
     assert_eq!(
         app.full()
             .pending_workspace_load
@@ -4382,10 +4346,7 @@ fn stale_full_mindmap_file_and_workspace_loads_cannot_switch_modes() {
         stale_workspace,
         Ok((replacement.path.clone(), stale_snapshot)),
     );
-    assert_eq!(
-        bridge.full().pending_workspace_load.clone(),
-        Some(replacement)
-    );
+    assert_eq!(bridge.full().pending_workspace_load, Some(replacement));
     assert!(bridge.full_mindmap.is_some());
     assert_eq!(bridge.view_mode, ViewMode::Mindmap);
     assert_eq!(bridge.workspace.as_deref(), Some(old_root.as_path()));
@@ -5398,10 +5359,7 @@ fn full_mindmap_stale_preview_settle_after_new_selection_is_ignored() {
     assert_ne!(stale, current);
 
     let _ = app.update(Message::FullMindmapPreviewSettle { request: stale });
-    assert_eq!(
-        app.full().pending_preview_settle.clone(),
-        Some(current.clone())
-    );
+    assert_eq!(app.full().pending_preview_settle, Some(current.clone()));
     assert!(app.full().pending_preview.is_none());
 
     let _ = app.update(Message::FullMindmapPreviewSettle { request: current });
@@ -5687,7 +5645,7 @@ fn full_mindmap_enter_bypasses_preview_settle_and_opens_immediately() {
     let _ = app.update(Message::FullMindmapPreviewSettle {
         request: stale_settle,
     });
-    assert_eq!(app.full().pending_open.clone(), Some(open_request.clone()));
+    assert_eq!(app.full().pending_open, Some(open_request.clone()));
     file_loaded(
         &mut app,
         open_request,
@@ -5705,13 +5663,7 @@ fn full_mindmap_ready_preview_selection_does_not_duplicate_request() {
     let mut app = workspace_app(&dir);
     let mut full = full_workspace_state(&dir);
     full.selected = Some(WorkspaceNodeId::File(file.clone()));
-    full.preview = FullMindmapPreview::Document {
-        path: file.clone(),
-        blocks: Vec::new(),
-        truncated: false,
-        shape: None,
-        assets: None,
-    };
+    full.preview = document_preview(&file, Vec::new(), None);
     app.full_mindmap = Some(full);
     app.full_mindmap_request_seq = 41;
 
@@ -5765,7 +5717,7 @@ fn full_mindmap_ignores_stale_preview_completion() {
 
     preview_loaded(&mut app, stale, Ok((first, "# Stale\n".into())));
 
-    assert_eq!(app.full().pending_preview.clone(), Some(current));
+    assert_eq!(app.full().pending_preview, Some(current));
     assert_eq!(loading_preview(&app), Some(second.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6053,7 +6005,7 @@ fn ipc_open_survives_full_mindmap_root_change_during_reconciliation() {
         Ok((old_root.clone(), stale_snapshot)),
     );
     assert_eq!(
-        app.full().pending_workspace_load.clone(),
+        app.full().pending_workspace_load,
         Some(root_request.clone())
     );
 
@@ -6120,7 +6072,7 @@ fn full_mindmap_ignores_stale_async_file_completion() {
 
     file_loaded(&mut app, stale, Err("stale failure".into()));
 
-    assert_eq!(app.full().pending_open.clone(), Some(current));
+    assert_eq!(app.full().pending_open, Some(current));
     assert!(app.full().load_error.is_none());
 }
 
@@ -6215,15 +6167,12 @@ fn full_mindmap_request_ids_survive_exit_and_reentry() {
     assert_ne!(old_request.id, current_request.id);
 
     file_loaded(&mut app, old_request.clone(), Err("stale failure".into()));
-    assert_eq!(
-        app.full().pending_open.clone(),
-        Some(current_request.clone())
-    );
+    assert_eq!(app.full().pending_open, Some(current_request.clone()));
     assert!(app.full().load_error.is_none());
 
     file_loaded(&mut app, old_request, Ok((path, "# Stale\n".into())));
     assert!(app.full_mindmap.is_some());
-    assert_eq!(app.full().pending_open.clone(), Some(current_request));
+    assert_eq!(app.full().pending_open, Some(current_request));
     assert!(app.file.is_none());
 }
 
