@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
-use super::markdown_write::fence_open;
+use super::markdown_write::{fence_open, strip_quote_prefix};
 use super::Parsed;
 use crate::doc::model::{
     Alignment, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table, TableSyntax,
@@ -440,13 +440,7 @@ impl Walk<'_, '_> {
                 }),
                 Container::Quote { key } => {
                     let rest = &line[pos..];
-                    let sp = rest.len() - rest.trim_start_matches(' ').len();
-                    let take = if sp <= 3 && rest[sp..].starts_with('>') {
-                        let t = sp + 1;
-                        t + rest[t..].starts_with(' ') as usize
-                    } else {
-                        0
-                    };
+                    let take = strip_quote_prefix(rest).map_or(0, |after| rest.len() - after.len());
                     let first = &rest[..take];
                     let cont = self
                         .quote_cont
@@ -603,8 +597,8 @@ impl Walk<'_, '_> {
             events = rest;
         }
         let kind = self.try_special_inline(events).or_else(|| {
-            let (role, rich) = (Role::Paragraph, inline(self.src, events)?);
-            Some(Kind::Text { role, rich })
+            let role = Role::Paragraph;
+            inline(self.src, events).map(|rich| Kind::Text { role, rich })
         });
         // A task item's image or math keeps its box (`- [ ] ![a](u)`).
         let syntax = Syntax {

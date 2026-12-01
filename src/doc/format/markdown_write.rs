@@ -1,6 +1,7 @@
 //! Leaves back to Markdown (spec 5.2). Only dirty leaves come here.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::markdown_parse::columns;
@@ -57,9 +58,7 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
     let common = shared_depth(a, b);
     let shared = &a.path[..common];
     let list = shared.iter().rposition(Container::is_list);
-    let quote = shared
-        .iter()
-        .rposition(|c| matches!(c, Container::Quote { .. }));
+    let quote = shared.iter().rposition(is_quote);
     // An empty list item's first leaf (e.g. `-\n  - sub`) closes the item
     // in CommonMark if a blank line separates it from its continuation block.
     if shared.last().is_some_and(Container::is_item) && a.path.len() == common && a.is_empty_text()
@@ -74,6 +73,10 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
     }
     let (_, cont) = prefixes_to(a, common);
     format!("{}{eol}", cont.trim_end())
+}
+
+fn is_quote(c: &Container) -> bool {
+    matches!(c, Container::Quote { .. })
 }
 
 /// How many containers, outermost first, `a` and `b` are both in.
@@ -256,12 +259,6 @@ fn marker_number(m: &str) -> Option<u64> {
 /// See `Format::relevel`.
 pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
     let old = std::mem::take(&mut node.syntax.levels);
-    if node.path.is_empty() {
-        if !node.is_text() && !old.is_empty() {
-            rewrite_opaque_prefixes(&mut node.raw, &old, &node.path, &node.syntax.levels);
-        }
-        return;
-    }
     let mut levels = Vec::with_capacity(node.path.len());
     for (d, c) in node.path.iter().enumerate() {
         let key = c.key();
@@ -326,12 +323,7 @@ fn join_level_prefixes(path: &[Container], levels: &[Prefix], first_line: bool) 
     let mut bare_quote = false;
     for (c, l) in path.iter().zip(levels) {
         let part = if first_line { &l.first } else { &l.cont };
-        push_prefix_part(
-            &mut out,
-            &mut bare_quote,
-            part,
-            matches!(c, Container::Quote { .. }),
-        );
+        push_prefix_part(&mut out, &mut bare_quote, part, is_quote(c));
     }
     (out, bare_quote)
 }
@@ -366,10 +358,7 @@ fn format_opaque_lines(
 ) -> String {
     let first = join_level_prefixes(path, levels, true);
     let cont = join_level_prefixes(path, levels, false);
-    let last_quote = path
-        .iter()
-        .rposition(|c| matches!(c, Container::Quote { .. }));
-    let blank_quote: String = match last_quote {
+    let blank_quote: String = match path.iter().rposition(is_quote) {
         Some(q) => join_level_prefixes(&path[..=q], &levels[..=q], false)
             .0
             .trim_end()
@@ -393,16 +382,9 @@ fn format_opaque_lines(
     out
 }
 
+/// Width in columns of the spaces and tabs `s` starts with.
 fn leading_ws_cols(s: &str) -> usize {
-    let mut col = 0usize;
-    for c in s.chars() {
-        match c {
-            ' ' => col += 1,
-            '\t' => col += 4 - col % 4,
-            _ => break,
-        }
-    }
-    col
+    columns(&s[..s.len() - s.trim_start_matches([' ', '\t']).len()])
 }
 
 /// If `node` is an indented code block under its `syntax.levels`, returns the
@@ -679,7 +661,9 @@ fn strip_old_prefixes<'a>(body: &'a str, old: &[Prefix], first_line: bool) -> Co
     cur
 }
 
-fn strip_quote_prefix(s: &str) -> Option<&str> {
+/// `s` after a quote marker: up to three spaces, `>` and one space if
+/// there is one.
+pub(super) fn strip_quote_prefix(s: &str) -> Option<&str> {
     let sp = s.len() - s.trim_start_matches(' ').len();
     if sp > 3 || !s[sp..].starts_with('>') {
         return None;
@@ -812,42 +796,19 @@ pub(super) fn set_list_number(node: &mut Node, d: usize, num: u64) {
     node.dirty = true;
 }
 
-/// The list marker a rewritten item uses: its own, else `- `.
+/// The list marker a rewritten item uses: its own when it is a marker
+/// (`- `, `12. `, `3)\t`) with only whitespace after it (a space when
+/// there is none), else `- `.
 fn item_opener(node: &Node) -> String {
     let o = &node.syntax.opener;
-    if let Some(m) = ordered_marker(o) {
-        return m;
+    let own = marker_char(o).filter(|&(at, _)| {
+        !o.starts_with([' ', '\t']) && o[at + 1..].chars().all(|c| c == ' ' || c == '\t')
+    });
+    match own {
+        Some((at, _)) if at + 1 == o.len() => format!("{o} "),
+        Some(_) => o.clone(),
+        None => "- ".to_string(),
     }
-    let mut chars = o.chars();
-    let bullet = matches!(chars.next(), Some('-' | '*' | '+'));
-    let rest: String = chars.collect();
-    if bullet && rest.chars().all(|c| c == ' ' || c == '\t') && !rest.is_empty() {
-        o.clone()
-    } else if bullet && rest.is_empty() {
-        format!("{o} ")
-    } else {
-        "- ".to_string()
-    }
-}
-
-/// `o` when it is an ordered list marker (`12. `, `3)\t`), with the
-/// whitespace after it (a space when there is none).
-fn ordered_marker(o: &str) -> Option<String> {
-    let digits = o.chars().take_while(char::is_ascii_digit).count();
-    if digits == 0 || digits > 9 {
-        return None;
-    }
-    let rest = &o[digits..];
-    let delim = rest.chars().next().filter(|c| matches!(c, '.' | ')'))?;
-    let ws = &rest[1..];
-    if !ws.chars().all(|c| c == ' ' || c == '\t') {
-        return None;
-    }
-    Some(if ws.is_empty() {
-        format!("{}{delim} ", &o[..digits])
-    } else {
-        o.to_string()
-    })
 }
 
 /// The first-line and continuation prefixes of the first `upto`
@@ -1506,20 +1467,13 @@ fn flip(tag: &Open) -> Open {
     }
 }
 
-fn delim_str(d: Delim, n: usize) -> &'static str {
-    match (d, n) {
-        (Delim::Star, 1) => "*",
-        (Delim::Star, _) => "**",
-        (Delim::Underscore, 1) => "_",
-        (Delim::Underscore, _) => "__",
-    }
-}
-
 fn open_str(tag: &Open) -> &'static str {
     match tag {
         Open::Link(_) => "[",
-        Open::Bold(d) => delim_str(*d, 2),
-        Open::Italic(d) => delim_str(*d, 1),
+        Open::Bold(Delim::Star) => "**",
+        Open::Bold(Delim::Underscore) => "__",
+        Open::Italic(Delim::Star) => "*",
+        Open::Italic(Delim::Underscore) => "_",
         Open::Strike(StrikeDelim::Double) => "~~",
         Open::Strike(StrikeDelim::Single) => "~",
     }
@@ -1582,13 +1536,12 @@ fn write_url(url: &str, in_cell: bool, out: &mut String) {
 /// delimiter for its whole length (the author's, else `*` where `_` could
 /// not open or close), and whitespace at the edges of a span moves outside
 /// it, where delimiters could not open or close.
-fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
+fn segments(rich: &Rich) -> Vec<(Range<usize>, Marks)> {
     let text = rich.text();
-    let runs: Vec<(std::ops::Range<usize>, Marks)> =
-        rich.runs().map(|(r, m)| (r, m.clone())).collect();
+    let runs: Vec<(Range<usize>, Marks)> = rich.runs().map(|(r, m)| (r, m.clone())).collect();
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
     // (kind, span, delimiter, strike delimiter)
-    let mut spans: Vec<(MarkKind, std::ops::Range<usize>, Delim, StrikeDelim)> = Vec::new();
+    let mut spans: Vec<(MarkKind, Range<usize>, Delim, StrikeDelim)> = Vec::new();
     for kind in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
         let mut k = 0;
         while k < runs.len() {
@@ -1624,7 +1577,7 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
     cuts.push(text.len());
     cuts.sort_unstable();
     cuts.dedup();
-    let mut out: Vec<(std::ops::Range<usize>, Marks)> = Vec::new();
+    let mut out: Vec<(Range<usize>, Marks)> = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a >= b {
@@ -1666,13 +1619,9 @@ fn written_breaks(rich: &Rich) -> Vec<usize> {
     let len = rich.len();
     let mut out: Vec<usize> = Vec::new();
     for &b in rich.breaks() {
-        if b == 0 || b + 1 >= len {
-            continue;
+        if b != 0 && b + 1 < len && out.last().is_none_or(|&p| p + 1 != b) {
+            out.push(b);
         }
-        if out.last().is_some_and(|&p| p + 1 == b) {
-            continue;
-        }
-        out.push(b);
     }
     out
 }
@@ -1959,7 +1908,7 @@ fn write_code(
 /// the start or the end of the text cannot be written and is left out.
 fn escape(
     text: &str,
-    range: std::ops::Range<usize>,
+    range: Range<usize>,
     (breaks, hard): (&[usize], &[(usize, HardBreak)]),
     line_break: Option<&str>,
     ctx: Context,
