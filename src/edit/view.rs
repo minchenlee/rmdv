@@ -1123,13 +1123,6 @@ impl Inner {
     fn moved(&mut self, fs: &mut ct::FontSystem, from: Pos, motion: Motion) -> (Pos, ct::Affinity) {
         let Pos { row: i, byte: at } = from;
         let from_aff = self.caret_aff;
-        let vertical = matches!(
-            motion,
-            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown
-        );
-        if !vertical {
-            self.want_x = None;
-        }
         match motion {
             Motion::Up | Motion::Down => {
                 let c = self.caret_local(fs, from, from_aff);
@@ -1427,9 +1420,7 @@ impl Inner {
                             }
                             _ => self.moved(fs, from, motion),
                         };
-                        let keep_x = self.want_x;
                         self.set_caret_aff(to, aff, anchor);
-                        self.want_x = keep_x;
                     }
                     (None, Some(b)) => {
                         // Leave a block selection to the neighbouring text;

@@ -429,9 +429,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
-                } else if state.handle_drag.is_some() {
+                } else if let Some(drag) = state.handle_drag.as_mut() {
                     let slot = self.view.drop_slot_at(lp);
-                    let drag = state.handle_drag.as_mut().unwrap();
                     let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
                     if dist >= DRAG_THRESHOLD {
                         drag.moved = true;
