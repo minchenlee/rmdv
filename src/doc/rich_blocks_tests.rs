@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::tests::doc;
+use super::tests::{applied, caret, doc, doc_at, md_files, select, stays_in_node, text_of};
 use super::*;
 
 #[test]
@@ -102,16 +102,21 @@ fn rich_blocks_doc_code_edit_lang_indent_exit_unwrap_and_fence_lengthen() {
     let id = d.nodes()[0].id();
 
     // Preserves tilde fence and length 4 when language changes or text edited.
-    assert!(d.set_code_lang(id, "python").is_some());
-    assert_eq!(d.markdown(), "~~~~python\nlet x = 1;\n~~~~\n");
+    applied(
+        d.set_code_lang(id, "python"),
+        &d,
+        "~~~~python\nlet x = 1;\n~~~~\n",
+    );
 
     // Typing `~~~~` inside code body auto-lengthens fence to 5 tildes.
-    assert!(d.edit_block_text(id, 10..10, "\n~~~~").is_some());
-    assert_eq!(d.markdown(), "~~~~~python\nlet x = 1;\n~~~~\n~~~~~\n");
+    applied(
+        d.edit_block_text(id, 10..10, "\n~~~~"),
+        &d,
+        "~~~~~python\nlet x = 1;\n~~~~\n~~~~~\n",
+    );
 
     // 1x undo restores previous code state and pre-edit fence.
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), "~~~~python\nlet x = 1;\n~~~~\n");
+    applied(d.undo(), &d, "~~~~python\nlet x = 1;\n~~~~\n");
 
     // Tab / Shift-Tab indentation.
     assert!(d.indent_code_lines(id, 0..0, Dir::Right).is_some());
@@ -120,8 +125,11 @@ fn rich_blocks_doc_code_edit_lang_indent_exit_unwrap_and_fence_lengthen() {
     assert_eq!(d.nodes()[0].code().unwrap().1, "let x = 1;");
 
     // No input rules / escaping inside code blocks (`# `, `**bold**`, `<tag>`).
-    assert!(d.edit_block_text(id, 0..10, "# **a** <x>").is_some());
-    assert_eq!(d.markdown(), "~~~~python\n# **a** <x>\n~~~~\n");
+    applied(
+        d.edit_block_text(id, 0..10, "# **a** <x>"),
+        &d,
+        "~~~~python\n# **a** <x>\n~~~~\n",
+    );
 
     // Double-Enter exit drops extra trailing blank line cleanly.
     assert!(d.edit_block_text(id, 11..11, "\n").is_some());
@@ -171,8 +179,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
 
     // Undo restores non-bold, then restores `"one"`.
     assert!(d.undo().is_some());
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), src);
+    applied(d.undo(), &d, src);
 
     // Insert row keeps delimiter line untouched; insert/delete col rewrites delimiter line.
     assert!(d.insert_row(id, 2).is_some());
@@ -193,8 +200,7 @@ fn rich_blocks_doc_diagram_math_and_opaque_replace_with_source() {
 
     assert!(d.edit_block_text(math_id, 1..4, "y^3").is_some());
     assert!(d.markdown().contains("y^3"));
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), "$$\nx^2\n$$\n\n<div>old</div>\n");
+    applied(d.undo(), &d, "$$\nx^2\n$$\n\n<div>old</div>\n");
 
     // D10 Opaque source replacement re-parses into model nodes cleanly.
     assert!(d
@@ -263,8 +269,7 @@ fn rich_blocks_doc_image_insert_and_pure_asset_paths() {
         d.markdown(),
         "hello\n\n![](assets/image-20261117-153042-2.png)\n"
     );
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), "hello\n");
+    applied(d.undo(), &d, "hello\n");
 }
 
 #[test]
@@ -289,8 +294,11 @@ fn rich_blocks_doc_table_row_col_delete_edge_cases_and_links() {
         head: 3,
     }));
     assert_eq!(d.selected_text().as_deref(), Some("x|y"));
-    assert!(d.toggle_mark(MarkKind::Code).is_some());
-    assert_eq!(d.markdown(), "| A | B |\n| - | - |\n| `x\\|y` | 2 |\n");
+    applied(
+        d.toggle_mark(MarkKind::Code),
+        &d,
+        "| A | B |\n| - | - |\n| `x\\|y` | 2 |\n",
+    );
     assert_eq!(
         doc(&d.markdown()).nodes()[0].table().unwrap().rows[0][0].text(),
         "x|y"
@@ -326,8 +334,6 @@ fn rich_blocks_doc_table_row_col_delete_edge_cases_and_links() {
 
 #[test]
 fn rich_blocks_doc_containers_and_fixture_locality() {
-    use super::tests::{changed_lines, node_lines};
-
     let src = "\
 - list item
 
@@ -364,9 +370,7 @@ fn rich_blocks_doc_containers_and_fixture_locality() {
     assert!(!d1.nodes()[0].dirty());
     assert!(d1.nodes()[1].dirty());
     assert!(!d1.nodes()[2].dirty());
-    let lines1 = node_lines(&base, src, 1);
-    let ch1 = changed_lines(src, &d1.markdown());
-    assert!(ch1.start >= lines1.start && ch1.end <= lines1.end);
+    stays_in_node(&base, src, 1, &d1.markdown()).unwrap();
     assert_eq!(
         doc(&d1.markdown()).nodes()[1].code(),
         Some(("rust no_run", "// top\nlet s = \"```\";"))
@@ -606,10 +610,8 @@ sep
             let out = d.markdown();
             let back = doc(&out);
             assert_eq!(summary(&d), summary(&back), "reparse mismatch on:\n{out}");
-            assert!(d.undo().is_some());
-            assert_eq!(d.markdown(), before_md);
-            assert!(d.redo().is_some());
-            assert_eq!(d.markdown(), out);
+            applied(d.undo(), &d, &before_md);
+            applied(d.redo(), &d, &out);
         }
     }
     for (k, n) in struct_ops.iter().enumerate() {
@@ -714,8 +716,7 @@ fn rich_blocks_doc_replace_with_source_keeps_line_end_and_blank_line() {
         let id = d.nodes()[i].id();
         assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
         assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
-        assert!(d.undo().is_some());
-        assert_eq!(d.markdown(), src);
+        applied(d.undo(), &d, src);
     }
 }
 
@@ -754,10 +755,12 @@ fn rich_blocks_doc_replace_with_source_never_reads_frontmatter() {
 
     let mut d = doc("Para\n\n<div>x</div>\n");
     let id = d.nodes()[1].id();
-    assert!(d.replace_with_source(id, "\n\n<div>y</div>").is_some());
-    assert_eq!(d.markdown(), "Para\n\n\n\n<div>y</div>\n");
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), "Para\n\n<div>x</div>\n");
+    applied(
+        d.replace_with_source(id, "\n\n<div>y</div>"),
+        &d,
+        "Para\n\n\n\n<div>y</div>\n",
+    );
+    applied(d.undo(), &d, "Para\n\n<div>x</div>\n");
 }
 
 #[test]
@@ -834,7 +837,7 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
     let i = first_with(&d, |n| n.code().is_some());
     let path = d.nodes()[i].path().to_vec();
     let id = d.nodes()[i].id();
-    d.set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
+    caret(&mut d, id, 0);
     assert!(d.delete(None).is_some());
     assert_eq!(d.nodes()[i].path(), &path[..], "paragraph left the item");
     // Before typing, the file is still one list.
@@ -854,7 +857,7 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
         "{:?}",
         d.markdown()
     );
-    assert_eq!(back.nodes()[1].rich().unwrap().text(), "x");
+    assert_eq!(text_of(&back, 1), "x");
     assert_eq!(
         back.nodes()[2].path()[0],
         back.nodes()[0].path()[0],
@@ -877,7 +880,7 @@ fn rich_blocks_doc_empty_code_backspace_and_exit_stay_in_item() {
         "{:?}",
         d.markdown()
     );
-    assert_eq!(back.nodes()[2].rich().unwrap().text(), "y");
+    assert_eq!(text_of(&back, 2), "y");
     assert_eq!(
         back.nodes()[3].path()[0],
         back.nodes()[0].path()[0],
@@ -965,10 +968,7 @@ fn rich_blocks_doc_forward_delete_keeps_empty_code_block() {
     let mut d = doc("```\n```\n\nNext\n");
     let code = d.nodes()[0].id();
     let next = d.nodes()[1].id();
-    d.set_selection(Some(Selection::caret(Pos {
-        node: code,
-        byte: 0,
-    })));
+    caret(&mut d, code, 0);
     let _ = d.delete(Some(Pos {
         node: next,
         byte: 0,
@@ -979,10 +979,7 @@ fn rich_blocks_doc_forward_delete_keeps_empty_code_block() {
         d.nodes()[0].kind()
     );
     // Backspace (a position before the caret, or none) still unwraps.
-    d.set_selection(Some(Selection::caret(Pos {
-        node: code,
-        byte: 0,
-    })));
+    caret(&mut d, code, 0);
     assert!(d.delete(None).is_some());
     assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
 }
@@ -1086,8 +1083,7 @@ fn rich_blocks_doc_replace_with_source_keeps_leading_definition() {
                 "left the quote: {out:?}"
             );
         }
-        assert!(d.undo().is_some());
-        assert_eq!(d.markdown(), src);
+        applied(d.undo(), &d, src);
     }
 }
 
@@ -1136,27 +1132,9 @@ fn rich_blocks_doc_table_blank_extra_cells_stay_a_table() {
 
 // ---- M4 WP10 review r1 #6: block_source ----
 
-fn md_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            md_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "md") {
-            out.push(p);
-        }
-    }
-}
-
 #[test]
 fn rich_blocks_edit_block_source_round_trips_every_fixture_node() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    md_files(&root.join("demo"), &mut files);
-    md_files(&root.join("tests/fixtures"), &mut files);
+    let files = md_files(&["demo", "tests/fixtures"]);
     assert!(files.len() > 5, "{files:?}");
     let mut checked = 0;
     for f in files {
@@ -1210,8 +1188,7 @@ fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
         let id = d.nodes()[0].id();
         assert!(d.replace_with_source(id, source).is_some(), "{src:?}");
         assert_eq!(d.markdown(), want, "{src:?} <- {source:?}");
-        assert!(d.undo().is_some());
-        assert_eq!(d.markdown(), src);
+        applied(d.undo(), &d, src);
     }
 }
 
@@ -1272,8 +1249,7 @@ fn rich_blocks_edit_one_entry_without_edits_adds_nothing() {
     assert!(d.end_one_entry().is_none());
     assert_eq!(d.history().len(), len);
     assert!(d.history().can_redo(), "the redo stack is kept");
-    assert!(d.redo().is_some());
-    assert_eq!(d.markdown(), "ab\n");
+    applied(d.redo(), &d, "ab\n");
 }
 
 /// Two edits in two nodes, a split between them: one entry, one undo
@@ -1283,15 +1259,15 @@ fn rich_blocks_edit_one_entry_groups_and_clears_redo() {
     let src = "one\n\ntwo\n";
     let mut d = doc(src);
     let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 3 })));
+    caret(&mut d, a, 3);
     d.insert_text("!");
     assert!(d.undo().is_some());
     assert!(d.history().can_redo());
     let len = d.history().len();
     d.begin_one_entry();
-    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 3 })));
+    caret(&mut d, b, 3);
     d.insert_text("2");
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    caret(&mut d, a, 1);
     d.split();
     d.insert_text("1");
     let change = d.end_one_entry().expect("a change");
@@ -1300,14 +1276,11 @@ fn rich_blocks_edit_one_entry_groups_and_clears_redo() {
     assert_eq!(change.range, 0..3, "the nodes the entry wrote");
     assert_eq!(d.history().len(), len + 1);
     assert!(!d.history().can_redo(), "the entry clears the redo stack");
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), src);
-    assert!(d.redo().is_some());
-    assert_eq!(d.markdown(), after);
+    applied(d.undo(), &d, src);
+    applied(d.redo(), &d, &after);
     // Typing after the entry does not merge into it.
     d.insert_text("x");
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), after);
+    applied(d.undo(), &d, &after);
 }
 
 /// The history at its cap: the group is still one entry, and the oldest
@@ -1318,16 +1291,16 @@ fn rich_blocks_edit_one_entry_at_the_cap_is_one_entry() {
     let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
     d.history = history::History::with_cap(4096);
     for k in 0..200 {
-        d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+        caret(&mut d, a, 1);
         d.insert_text(&format!("{k} "));
     }
     let len = d.history().len();
     assert!(len < 200, "the cap trims: {len}");
     let before = d.markdown();
     d.begin_one_entry();
-    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    caret(&mut d, b, 1);
     d.insert_text("x");
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    caret(&mut d, a, 1);
     d.insert_text("y");
     d.end_one_entry();
     assert!(d.history().len() <= len + 1, "{} {len}", d.history().len());
@@ -1343,10 +1316,7 @@ fn rich_blocks_edit_one_entry_keeps_a_last_input_rule_apart() {
     let src = "##y\n\nzx\n";
     let mut d = doc(src);
     let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
-    d.set_selection(Some(Selection {
-        anchor: Pos { node: a, byte: 2 },
-        head: Pos { node: b, byte: 1 },
-    }));
+    select(&mut d, (a, 2), (b, 1));
     d.begin_one_entry();
     d.delete(None);
     d.insert_text(" ");
@@ -1355,11 +1325,9 @@ fn rich_blocks_edit_one_entry_keeps_a_last_input_rule_apart() {
     assert!(d.undo().is_some());
     assert_eq!(d.nodes()[0].role(), Some(Role::Paragraph));
     assert_eq!(d.nodes()[0].rich().map(|r| r.text()), Some("## x"));
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), src);
+    applied(d.undo(), &d, src);
     assert!(d.redo().is_some());
-    assert!(d.redo().is_some());
-    assert_eq!(d.markdown(), "## x\n");
+    applied(d.redo(), &d, "## x\n");
 }
 
 /// Nested groups are supported: only the outer end makes the entry.
@@ -1370,20 +1338,18 @@ fn rich_blocks_edit_one_entry_nests() {
     let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
     let len = d.history().len();
     d.begin_one_entry();
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    caret(&mut d, a, 1);
     d.insert_text("1");
     d.begin_one_entry();
-    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    caret(&mut d, b, 1);
     d.insert_text("2");
     assert!(d.end_one_entry().is_none(), "the inner end makes no entry");
     assert_eq!(d.history().len(), len);
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 0 })));
+    caret(&mut d, a, 0);
     d.insert_text("0");
-    assert!(d.end_one_entry().is_some());
-    assert_eq!(d.markdown(), "0a1\n\nb2\n");
+    applied(d.end_one_entry(), &d, "0a1\n\nb2\n");
     assert_eq!(d.history().len(), len + 1);
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), src);
+    applied(d.undo(), &d, src);
 }
 
 /// Review r3 #6: a tab after `>` gives one column to the quote; the rest
@@ -1421,15 +1387,13 @@ fn rich_blocks_edit_block_source_tab_after_quote_marker() {
 /// step and undoes as one.
 #[test]
 fn rich_blocks_edit_one_entry_refuses_undo_inside() {
-    let mut d = doc("ab\n");
-    let a = d.nodes()[0].id();
-    d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+    let (mut d, _) = doc_at("ab\n", 0, 1);
     d.split();
     let split = d.markdown();
     let b = d.nodes()[1].id();
     let len = d.history().len();
     d.begin_one_entry();
-    d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+    caret(&mut d, b, 1);
     d.insert_text("!");
     let inside = d.markdown();
     let undo = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.undo().is_none()));
@@ -1439,8 +1403,7 @@ fn rich_blocks_edit_one_entry_refuses_undo_inside() {
     assert_eq!(redo.ok(), Some(true), "redo inside is refused");
     assert!(d.end_one_entry().is_some());
     assert_eq!(d.history().len(), len + 1);
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), split);
+    applied(d.undo(), &d, &split);
 }
 
 /// Review r3 #3: a range that ends at the start of a code block, or starts
@@ -1472,9 +1435,9 @@ fn rich_blocks_edit_with_one_entry_is_one_step() {
     let (a, b) = (d.nodes()[0].id(), d.nodes()[1].id());
     let len = d.history().len();
     let (n, change) = d.with_one_entry(|d| {
-        d.set_selection(Some(Selection::caret(Pos { node: a, byte: 1 })));
+        caret(d, a, 1);
         d.insert_text("1");
-        d.set_selection(Some(Selection::caret(Pos { node: b, byte: 1 })));
+        caret(d, b, 1);
         d.insert_text("2");
         assert!(d.undo().is_none(), "no undo inside");
         7
@@ -1483,8 +1446,7 @@ fn rich_blocks_edit_with_one_entry_is_one_step() {
     assert!(change.is_some());
     assert_eq!(d.markdown(), "a1\n\nb2\n");
     assert_eq!(d.history().len(), len + 1);
-    assert!(d.undo().is_some());
-    assert_eq!(d.markdown(), src);
+    applied(d.undo(), &d, src);
 }
 
 /// Review r4 #6: a tab before an inner quote marker counts by columns too.

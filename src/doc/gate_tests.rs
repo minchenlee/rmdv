@@ -3,7 +3,7 @@
 //! `app/gate_tests.rs`.
 
 use super::tests::{
-    caret, changed_lines, doc, fixtures, node_lines, select, shape, text_ids, type_str,
+    caret, doc, doc_typed, fixtures, select, shape, stays_in_node, text_ids, type_str,
 };
 use super::*;
 
@@ -47,8 +47,7 @@ fn assert_round_trip_with_caret_walk(name: &str, src: &str) {
 fn rich_gate1_round_trip_fixtures_with_caret_walk() {
     let files = fixtures();
     assert!(files.len() >= 20, "found only {} fixtures", files.len());
-    for path in files {
-        let src = std::fs::read_to_string(&path).unwrap();
+    for (path, src) in files {
         assert_round_trip_with_caret_walk(&path.display().to_string(), &src);
     }
 }
@@ -252,8 +251,7 @@ fn edit_table() -> Vec<(&'static str, Edit)> {
 fn rich_gate2_edit_locality_on_every_fixture_node() {
     let mut failures = Vec::new();
     let mut checked = 0;
-    for path in fixtures() {
-        let src = std::fs::read_to_string(&path).unwrap();
+    for (path, src) in fixtures() {
         let base = doc(&src);
         for (name, edit) in edit_table() {
             for i in 0..base.nodes().len() {
@@ -267,13 +265,8 @@ fn rich_gate2_edit_locality_on_every_fixture_node() {
                 if out == src {
                     continue;
                 }
-                let lines = node_lines(&base, &src, i);
-                let changed = changed_lines(&src, &out);
-                if changed.start < lines.start || changed.end > lines.end {
-                    failures.push(format!(
-                        "{} node {i} {name}: changed lines {changed:?}, node lines {lines:?}",
-                        path.display()
-                    ));
+                if let Err(e) = stays_in_node(&base, &src, i, &out) {
+                    failures.push(format!("{} node {i} {name}: {e}", path.display()));
                 }
             }
         }
@@ -317,8 +310,7 @@ fn rich_gate2_edits_reparse_to_the_model_on_every_fixture_node() {
     // Locality alone could hide a wrong file; the written file must also
     // parse back to the model.
     let mut failures = Vec::new();
-    for path in fixtures() {
-        let src = std::fs::read_to_string(&path).unwrap();
+    for (path, src) in fixtures() {
         let base = doc(&src);
         for (name, edit) in edit_table() {
             for i in 0..base.nodes().len() {
@@ -367,10 +359,7 @@ fn rich_gate2_punctuation_at_a_mark_edge_round_trips() {
         (MarkKind::Strike, "end.", "next"),
         (MarkKind::Bold, "重要な内容。", "その後"),
     ] {
-        let mut d = doc("");
-        let id = d.nodes()[0].id();
-        caret(&mut d, id, 0);
-        type_str(&mut d, "a");
+        let mut d = doc_typed("", 0, 0, "a");
         d.toggle_mark(mark);
         type_str(&mut d, inside);
         d.toggle_mark(mark);
