@@ -215,6 +215,8 @@ pub(super) fn context_menu_key_message(key: &iced::keyboard::Key) -> Message {
     match key {
         Key::Named(Named::ArrowUp) => Message::ContextMenuMove(-1),
         Key::Named(Named::ArrowDown) => Message::ContextMenuMove(1),
+        Key::Named(Named::ArrowRight) => Message::ContextMenuSubOpen,
+        Key::Named(Named::ArrowLeft) => Message::ContextMenuSubClose,
         Key::Named(Named::Enter) => Message::ContextMenuActivate,
         Key::Named(Named::Escape) => Message::ContextMenuClose,
         _ => Message::Noop,
@@ -581,6 +583,102 @@ pub(super) struct KeyContext {
     pub menu_open: bool,
     pub renaming: bool,
     pub slots_popover: bool,
+    /// The WYSIWYG surface has a caret or a block selection (MDV-051).
+    pub rich_editing: bool,
+    /// The WYSIWYG surface is shown without a caret.
+    pub rich_reading: bool,
+    /// The ⌘K link field of the WYSIWYG surface is open.
+    pub rich_link_open: bool,
+    /// The language menu of a WYSIWYG code block is open.
+    pub rich_lang_open: bool,
+    /// The source editor of a diagram, math or opaque block is open.
+    pub rich_src_open: bool,
+    /// The WYSIWYG document or surface holds any active selection or caret.
+    pub rich_selection_or_caret: bool,
+}
+
+impl KeyContext {
+    /// A field, overlay, dialog, menu, or page above the reader has the
+    /// keyboard. One check for every layer, so a new one cannot leave the
+    /// WYSIWYG caret taking keys under it (spec 6.1).
+    pub fn layer_owns_keys(&self) -> bool {
+        self.focused
+            || self.overlay_open
+            || self.menu_open
+            || self.slot_replace_open
+            || self.close_confirm_open
+            || self.renaming
+            || self.settings_open
+            || self.vault_open
+            || self.image_zoom_open
+            || self.full_mindmap
+            || self.rich_link_open
+            || self.rich_lang_open
+            || self.rich_src_open
+    }
+}
+
+/// A key while the WYSIWYG surface edits: the app commands that pass.
+/// ⌘\ toggles the sidebar on every surface ⌘B does, and while the
+/// WYSIWYG surface has a caret, where ⌘B is bold (MDV-051 decisions,
+/// 2026-11-13). The key counts by its character, or by its place when the
+/// layout gives a non-Latin one there (Zhuyin gives `、`): iced's
+/// `to_latin` has no Backslash place.
+fn is_sidebar_key(
+    key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> bool {
+    use iced::keyboard::key::{Code, Physical};
+    if !(mods.command() || mods.control()) || mods.shift() || mods.alt() {
+        return false;
+    }
+    match key.to_latin(physical) {
+        Some(c) => c == '\\',
+        None => {
+            matches!(key, iced::keyboard::Key::Character(_))
+                && physical == Physical::Code(Code::Backslash)
+        }
+    }
+}
+
+fn rich_editing_key_message(
+    key: &iced::keyboard::Key,
+    modified_key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> Message {
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::Key;
+    let cmd = mods.command() || mods.control();
+    if cmd && mods.shift() {
+        if let Physical::Code(Code::KeyM) = physical {
+            return Message::ToggleFullMindmap;
+        }
+    }
+    if is_sidebar_key(key, physical, mods) {
+        return Message::ToggleSidebar;
+    }
+    if let Some(message) = reader_font_size_shortcut(modified_key, mods) {
+        return message;
+    }
+    let Key::Character(c) = key else {
+        return Message::Noop;
+    };
+    match c.as_str() {
+        "p" if cmd && mods.shift() => Message::OpenCommandPalette,
+        "P" if cmd => Message::OpenCommandPalette,
+        "p" if cmd => Message::OpenFileFinder,
+        "o" if cmd => Message::OpenFolderPicker,
+        "f" | "F" if cmd && mods.shift() => Message::OpenVaultSearch,
+        "f" if cmd => Message::ToggleSearch,
+        "t" if cmd => Message::ToggleTheme,
+        "m" if cmd => Message::ToggleMindmap,
+        "." if cmd && mods.shift() => Message::ToggleHidden,
+        ">" if cmd => Message::ToggleHidden,
+        "s" if cmd => Message::SaveFile,
+        _ => Message::Noop,
+    }
 }
 
 /// The message for one keyboard event on the surface `context` describes.
@@ -607,6 +705,12 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         menu_open,
         renaming,
         slots_popover,
+        rich_editing,
+        rich_reading,
+        rich_link_open,
+        rich_lang_open,
+        rich_src_open,
+        rich_selection_or_caret,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -675,6 +779,38 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             tree_rename_key_message(&key)
         };
     }
+    // The ⌘K link field takes typing and Enter itself; Esc closes it.
+    if rich_link_open {
+        return match key {
+            Key::Named(Named::Escape) if !released => Message::RichLinkCancel,
+            _ => Message::Noop,
+        };
+    }
+    // The code block's language menu: its field takes typing; arrows move
+    // the highlight, Enter picks, Esc closes.
+    if rich_lang_open {
+        return match key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichLangCancel,
+            Key::Named(Named::ArrowUp) => Message::RichLangMove(-1),
+            Key::Named(Named::ArrowDown) => Message::RichLangMove(1),
+            Key::Named(Named::Enter) => Message::RichLangSubmit,
+            _ => Message::Noop,
+        };
+    }
+    // The source editor of a diagram block: its field takes typing; Esc
+    // closes it, ⌘Z and ⇧⌘Z undo and redo in the document.
+    if rich_src_open {
+        let cmd = mods.command() || mods.control();
+        return match &key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichSrcClose,
+            Key::Character(c) if cmd && c.eq_ignore_ascii_case("z") => {
+                Message::RichSrcUndo(mods.shift())
+            }
+            _ => Message::Noop,
+        };
+    }
     let cmd = mods.command() || mods.control();
     // Quick Slot chords are physical-key based so alternate
     // layouts cannot turn a digit/arrow into a different action.
@@ -688,7 +824,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             physical,
             mods,
             quick_slots_allowed,
-            editing,
+            editing || rich_editing,
             surface_allowed,
         ) {
             return message;
@@ -703,10 +839,31 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if is_settings_key(&key, mods) && !overlay_open {
         return Message::ToggleSettings;
     }
+    // The WYSIWYG surface takes its keys itself (typing, Esc, ⌘Z, ⌘B,
+    // ⌘E); only these app commands and ⌘\ pass.
+    if rich_editing {
+        return rich_editing_key_message(&key, &modified_key, physical, mods);
+    }
+    // Any remaining rich caret/selection must still route ⌘K to link edit,
+    // never to FoldChordStart.
+    if rich_selection_or_caret
+        && cmd
+        && !mods.shift()
+        && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("k"))
+    {
+        return if context.layer_owns_keys() {
+            Message::Noop
+        } else {
+            Message::Rich(crate::edit::Action::EditLink)
+        };
+    }
     // The Settings page owns the keyboard like the vault page. A
     // few global commands still pass; they change state the page
     // shows, so it stays current.
     if settings_open && !overlay_open {
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
+        }
         if let Key::Character(c) = &key {
             return match c.as_str() {
                 "p" if cmd && mods.shift() => Message::OpenCommandPalette,
@@ -825,11 +982,23 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         if let Some(message) = history_key_message(&key, physical, mods) {
             return message;
         }
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
+        }
         match c.as_str() {
             "p" if cmd && mods.shift() => return Message::OpenCommandPalette,
             "P" if cmd => return Message::OpenCommandPalette,
             "p" if cmd => return Message::OpenFileFinder,
-            "k" if cmd && !editing => return Message::FoldChordStart,
+            "k" | "K"
+                if cmd
+                    && !mods.shift()
+                    && !editing
+                    && !rich_selection_or_caret
+                    && !overlay_open
+                    && !focused =>
+            {
+                return Message::FoldChordStart
+            }
             "o" if cmd => return Message::OpenFolderPicker,
             "b" if cmd => return Message::ToggleSidebar,
             // ⌘⇧. — toggle hidden files. Match both '.' and '>'
@@ -958,6 +1127,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         Key::Named(Named::Space) if tree_active => Some(Message::TreeActivate),
         Key::Named(Named::Enter) if outline_active => Some(Message::OutlineActivate),
         Key::Named(Named::Space) if outline_active => Some(Message::OutlineActivate),
+        Key::Named(Named::Enter) if rich_reading && !mindmap => Some(Message::RichEnter),
         Key::Named(Named::ArrowDown) if mods.command() => Some(Message::ScrollToBottom),
         Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
         Key::Named(Named::ArrowDown) => Some(Message::ScrollBy(40.0)),

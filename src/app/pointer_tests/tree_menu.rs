@@ -48,6 +48,7 @@ pub(super) fn menu_lines(app: &App) -> Vec<(String, Option<&'static str>, Option
                 *shortcut,
                 message.as_ref().map(|m| format!("{m:?}")),
             ),
+            MenuEntry::Submenu { label, .. } => (format!("{label} >"), None, None),
             MenuEntry::Separator => ("-".to_owned(), None, None),
         })
         .collect()
