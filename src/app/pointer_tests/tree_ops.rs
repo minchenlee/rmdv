@@ -3,6 +3,8 @@
 //! its own temporary workspace.
 
 use super::*;
+// The macOS-only trash tests below keep these names.
+use super::{open_file as open, toast_text as toast};
 
 fn has_row(app: &App, path: &Path) -> bool {
     tree_row(app, path).is_some()
@@ -183,17 +185,17 @@ fn rename_moves_the_file_and_every_reference_to_it() {
     let beta = dir.join("beta.md");
     let alpha = dir.join("alpha.md");
     let bravo = dir.join("Bravo.md");
-    open_file(&mut app, &beta);
+    open(&mut app, &beta);
     let _ = app.update(Message::QuickSlotAssignPath(beta.clone()));
     assert_eq!(slot_path(&app, 0), Some("beta.md"));
-    open_file(&mut app, &alpha);
+    open(&mut app, &alpha);
     assert!(app.history.back.iter().any(|entry| entry.path == beta));
     assert!(app.recent.paths.contains(&beta));
     app.tree_cursor = tree_index(&app, &beta);
 
     rename(&mut app, &beta, "Bravo.md");
 
-    assert!(app.tree_rename.is_none(), "{:?}", toast_text(&app));
+    assert!(app.tree_rename.is_none(), "{:?}", toast(&app));
     assert!(bravo.is_file() && !beta.exists());
     assert_eq!(slot_path(&app, 0), Some("Bravo.md"), "its Quick Slot");
     assert!(
@@ -222,7 +224,7 @@ fn renaming_a_folder_moves_what_is_inside_it() {
     let (mut app, dir) = tree_fixture("ops-rename-folder");
     let sub = dir.join("sub");
     let gamma = sub.join("gamma.md");
-    open_file(&mut app, &gamma);
+    open(&mut app, &gamma);
     assert!(app.expanded.contains(&sub), "opening gamma reveals sub");
     let _ = app.update(Message::QuickSlotAssignPath(gamma.clone()));
 
@@ -256,7 +258,7 @@ fn rename_refuses_bad_names_and_keeps_editing() {
             Some((beta.clone(), name.to_owned())),
             "{name:?} keeps the editor open to fix it"
         );
-        let toast = toast_text(&app).unwrap_or_default();
+        let toast = toast(&app).unwrap_or_default();
         assert!(toast.contains(says), "{name:?}: {toast:?}");
         let _ = app.update(Message::TreeRenameCancel);
     }
@@ -267,11 +269,11 @@ fn rename_refuses_bad_names_and_keeps_editing() {
 fn rename_can_change_only_the_case() {
     let (mut app, dir) = tree_fixture("ops-rename-case");
     let beta = dir.join("beta.md");
-    open_file(&mut app, &beta);
+    open(&mut app, &beta);
 
     rename(&mut app, &beta, "Beta.md");
 
-    assert!(app.tree_rename.is_none(), "{:?}", toast_text(&app));
+    assert!(app.tree_rename.is_none(), "{:?}", toast(&app));
     assert_eq!(names(&dir), ["Beta.md", "alpha.md", "sub"]);
     assert_eq!(app.file, Some(dir.join("Beta.md")));
 }
@@ -360,8 +362,9 @@ fn move_to_trash_moves_the_file_and_says_so() {
     assert!(!beta.exists());
     assert_eq!(trashed.len(), 1, "the system Trash received it");
     assert!(trashed[0].exists(), "{trashed:?}");
-    assert_eq!(toast_text(&app), Some("Moved beta.md to Trash"));
+    assert_eq!(toast(&app), Some("Moved beta.md to Trash"));
     assert!(!has_row(&app, &beta));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "macos")]
@@ -371,7 +374,7 @@ fn trashing_the_open_document_shows_the_welcome_page() {
     let (mut app, dir) = tree_fixture("ops-trash-open");
     let sub = dir.join("sub");
     let gamma = sub.join("gamma.md");
-    open_file(&mut app, &gamma);
+    open(&mut app, &gamma);
 
     let _ = app.update(Message::TreeTrash(sub.clone()));
 
@@ -384,6 +387,7 @@ fn trashing_the_open_document_shows_the_welcome_page() {
         ui.text_containing(&app, "native markdown viewer").is_some(),
         "the welcome page shows"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -393,9 +397,7 @@ fn move_to_trash_says_it_is_not_supported_here() {
     let beta = dir.join("beta.md");
     let _ = app.update(Message::TreeTrash(beta.clone()));
     assert!(beta.is_file());
-    assert!(toast_text(&app)
-        .unwrap_or_default()
-        .contains("not supported"));
+    assert!(toast(&app).unwrap_or_default().contains("not supported"));
 }
 
 #[test]
@@ -404,7 +406,7 @@ fn move_to_trash_refuses_unsaved_edits_and_the_root() {
     let (mut app, dir) = tree_fixture("ops-trash-dirty");
     let sub = dir.join("sub");
     let gamma = sub.join("gamma.md");
-    open_file(&mut app, &gamma);
+    open(&mut app, &gamma);
     app.source.push_str("unsaved\n");
     app.dirty = true;
 
@@ -412,11 +414,9 @@ fn move_to_trash_refuses_unsaved_edits_and_the_root() {
         let _ = app.update(Message::TreeTrash(target.clone()));
         assert!(gamma.is_file(), "{target:?} with unsaved edits stays");
         assert!(
-            toast_text(&app)
-                .unwrap_or_default()
-                .contains("unsaved edits"),
+            toast(&app).unwrap_or_default().contains("unsaved edits"),
             "{:?}",
-            toast_text(&app)
+            toast(&app)
         );
     }
     assert_eq!(app.file.as_deref(), Some(gamma.as_path()));
@@ -496,11 +496,11 @@ fn a_rename_needs_a_row_to_show_its_field() {
     assert!(!has_row(&app, &untitled), "the tree does not show it");
     assert_eq!(rename_value(&app), None);
     assert!(
-        toast_text(&app)
+        toast(&app)
             .unwrap_or_default()
             .contains("Created Untitled.md"),
         "{:?}",
-        toast_text(&app)
+        toast(&app)
     );
 
     // A rename whose row goes away in a rescan ends.
@@ -528,11 +528,11 @@ fn operations_refuse_paths_through_a_symlinked_folder() {
     let trashed = cleanup.take();
     assert!(trashed.is_empty(), "nothing goes to the Trash: {trashed:?}");
     assert!(
-        toast_text(&app)
+        toast(&app)
             .unwrap_or_default()
             .contains("outside this workspace"),
         "{:?}",
-        toast_text(&app)
+        toast(&app)
     );
     let _ = app.update(Message::TreeNewFile(link.clone()));
     let _ = app.update(Message::TreeNewFolder(link.clone()));
@@ -557,7 +557,7 @@ fn operations_refuse_paths_through_a_symlinked_folder() {
 #[test]
 fn a_close_confirmation_ends_an_inline_rename() {
     let (mut app, dir) = tree_fixture("ops-close");
-    open_file(&mut app, &dir.join("alpha.md"));
+    open(&mut app, &dir.join("alpha.md"));
     app.dirty = true;
     let _ = app.update(Message::TreeRenameStart(dir.join("beta.md")));
     assert!(rename_value(&app).is_some());
