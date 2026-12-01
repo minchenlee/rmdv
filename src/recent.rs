@@ -55,7 +55,7 @@ pub fn load_from(store: &Path) -> Recent {
 pub fn add_file_to(store: &Path, path: &Path) -> Recent {
     let mut recent = load_from(store);
     push_front(&mut recent.paths, path);
-    save_to(store, &recent);
+    crate::fs_atomic::save_json(store, &recent);
     recent
 }
 
@@ -64,7 +64,7 @@ pub fn add_file_to(store: &Path, path: &Path) -> Recent {
 pub fn add_folder_to(store: &Path, path: &Path) -> Recent {
     let mut recent = load_from(store);
     push_front(&mut recent.folders, path);
-    save_to(store, &recent);
+    crate::fs_atomic::save_json(store, &recent);
     recent
 }
 
@@ -86,7 +86,7 @@ pub fn rename_in(store: &Path, old: &Path, new: &Path) -> Recent {
         }
     }
     if changed {
-        save_to(store, &recent);
+        crate::fs_atomic::save_json(store, &recent);
     }
     recent
 }
@@ -95,15 +95,6 @@ fn push_front(list: &mut Vec<PathBuf>, path: &Path) {
     list.retain(|x| x != path);
     list.insert(0, path.to_path_buf());
     list.truncate(MAX);
-}
-
-fn save_to(store: &Path, recent: &Recent) {
-    let result = serde_json::to_string_pretty(recent)
-        .map_err(std::io::Error::other)
-        .and_then(|json| crate::fs_atomic::write_atomic(store, json.as_bytes()));
-    if let Err(error) = result {
-        eprintln!("rmdv: could not save {}: {error}", store.display());
-    }
 }
 
 #[cfg(test)]

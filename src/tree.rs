@@ -99,12 +99,6 @@ impl SidebarFileIndex {
             .retain(|parent, _| !parent.starts_with(folder));
         self.by_parent.extend(scanned.by_parent);
     }
-
-    #[cfg(test)]
-    fn contains(&self, path: &Path) -> bool {
-        path.parent()
-            .is_some_and(|parent| self.files_for(parent).iter().any(|file| file == path))
-    }
 }
 
 /// Bounded branch-local discovery for one expanded explorer folder. Immediate
@@ -124,32 +118,11 @@ pub fn load_expanded_folder(
     folder: &Path,
     show_hidden: bool,
 ) -> Result<ExpandedFolderSnapshot, String> {
-    load_expanded_folder_with_limits(
-        folder,
-        show_hidden,
-        WORKSPACE_TREE_MAX_DEPTH,
-        WORKSPACE_FILE_INDEX_MAX_DEPTH,
-        WORKSPACE_MAX_FILES,
-        WORKSPACE_MAX_ENTRIES,
-    )
+    build_workspace(folder, show_hidden).map(|snapshot| expanded_folder(folder, snapshot))
 }
 
-fn load_expanded_folder_with_limits(
-    folder: &Path,
-    show_hidden: bool,
-    tree_max_depth: usize,
-    file_index_max_depth: usize,
-    max_files: usize,
-    max_entries: usize,
-) -> Result<ExpandedFolderSnapshot, String> {
-    let snapshot = build_workspace_with_limits(
-        folder,
-        show_hidden,
-        tree_max_depth,
-        file_index_max_depth,
-        max_files,
-        max_entries,
-    )?;
+/// The shallow, branch-local view of a scan rooted at `folder`.
+fn expanded_folder(folder: &Path, snapshot: WorkspaceSnapshot) -> ExpandedFolderSnapshot {
     let files = snapshot.sidebar_files.files_for(folder).to_vec();
     let recursive_supported_file_count = snapshot
         .root
@@ -161,13 +134,13 @@ fn load_expanded_folder_with_limits(
     for child in &mut folders {
         child.children.clear();
     }
-    Ok(ExpandedFolderSnapshot {
+    ExpandedFolderSnapshot {
         folders,
         files,
         recursive_supported_file_count,
         truncated: snapshot.truncated,
         listing_truncated: snapshot.listing_truncated,
-    })
+    }
 }
 
 pub fn find_folder<'a>(node: &'a Node, path: &Path) -> Option<&'a Node> {
@@ -240,20 +213,24 @@ pub fn insert_empty_folder(root: &mut Node, folder: &Path) -> bool {
         .iter()
         .position(|child| key(&child.name) > key(&name))
         .unwrap_or(parent.children.len());
-    parent.children.insert(
-        at,
-        Node {
-            path: folder.to_path_buf(),
-            name,
-            is_dir: true,
-            children: Vec::new(),
-            recursive_supported_file_count: Some(RecursiveFileCount::Exact(0)),
-        },
-    );
+    let count = Some(RecursiveFileCount::Exact(0));
+    parent
+        .children
+        .insert(at, Node::folder(folder.to_path_buf(), name, count));
     true
 }
 
 impl Node {
+    fn folder(path: PathBuf, name: String, count: Option<RecursiveFileCount>) -> Self {
+        Node {
+            path,
+            name,
+            is_dir: true,
+            children: Vec::new(),
+            recursive_supported_file_count: count,
+        }
+    }
+
     /// True when the bounded scan stopped before this folder's subtree was
     /// fully discovered (budget, depth, or read interruption below it).
     pub fn scan_incomplete(&self) -> bool {
@@ -282,17 +259,14 @@ pub fn build_workspace(root: &Path, show_hidden: bool) -> Result<WorkspaceSnapsh
 }
 
 fn empty_root(root: &Path) -> Node {
-    let name = root
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.to_string_lossy().into_owned());
-    Node {
-        path: root.to_path_buf(),
-        name,
-        is_dir: true,
-        children: Vec::new(),
-        recursive_supported_file_count: None,
-    }
+    Node::folder(root.to_path_buf(), display_name(root).into_owned(), None)
+}
+
+/// A path's last component, or the whole path when it has none.
+fn display_name(path: &Path) -> Cow<'_, str> {
+    path.file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| path.as_os_str().to_string_lossy())
 }
 
 pub(crate) fn build_workspace_with_limits(
@@ -304,207 +278,173 @@ pub(crate) fn build_workspace_with_limits(
     max_entries: usize,
 ) -> Result<WorkspaceSnapshot, String> {
     let mut root_node = empty_root(root);
-    let mut files = Vec::new();
-    let mut sidebar_files = Vec::new();
-    let mut budget = ScanBudget {
-        examined_entries: 0,
-        supported_files: 0,
-        max_entries,
-        max_files,
-        exhausted: false,
-        truncated: false,
-        listing_truncated: false,
-    };
-    fill_bounded(
-        &mut root_node,
-        0,
+    let mut scan = Scan {
         tree_max_depth,
         file_index_max_depth,
+        max_files,
+        max_entries,
         show_hidden,
-        &mut budget,
-        &mut files,
-        &mut sidebar_files,
-    )?;
+        ..Scan::default()
+    };
+    scan.fill(&mut root_node, 0)?;
     // Exact-empty subtrees are safe to remove even when an unrelated branch
     // exhausted the global budget. Unknown lower bounds and unreadable folders
     // remain visible so interrupted discovery is never presented as empty.
     prune(&mut root_node);
-    files.sort();
-    let sidebar_files = SidebarFileIndex::from_paths(sidebar_files);
+    scan.indexed_files.sort();
     Ok(WorkspaceSnapshot {
         root: root_node,
-        files,
-        sidebar_files,
-        truncated: budget.truncated,
-        listing_truncated: budget.listing_truncated,
+        files: scan.indexed_files,
+        sidebar_files: SidebarFileIndex::from_paths(scan.sidebar_files),
+        truncated: scan.truncated,
+        listing_truncated: scan.listing_truncated,
     })
 }
 
-struct ScanBudget {
+/// The limits, running budget, and collected paths of one bounded scan.
+#[derive(Default)]
+struct Scan {
+    tree_max_depth: usize,
+    file_index_max_depth: usize,
+    max_files: usize,
+    max_entries: usize,
+    show_hidden: bool,
     examined_entries: usize,
     supported_files: usize,
-    max_entries: usize,
-    max_files: usize,
     /// Hard global entry/file budget exhausted. Unlike a depth or read
     /// interruption, this stops later sibling walks too.
     exhausted: bool,
     truncated: bool,
     /// Set only while reading the scan root's own entries (depth 0).
     listing_truncated: bool,
+    indexed_files: Vec<PathBuf>,
+    sidebar_files: Vec<PathBuf>,
 }
 
-fn fill_bounded(
-    node: &mut Node,
-    depth: usize,
-    tree_max_depth: usize,
-    file_index_max_depth: usize,
-    show_hidden: bool,
-    budget: &mut ScanBudget,
-    indexed_files: &mut Vec<PathBuf>,
-    sidebar_files: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if depth >= tree_max_depth {
-        node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        budget.truncated = true;
-        return Ok(());
-    }
-    if budget.exhausted {
-        node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
-        return Ok(());
-    }
-    let rd = match std::fs::read_dir(&node.path) {
-        Ok(rd) => rd,
-        Err(error) if depth == 0 => return Err(error.to_string()),
-        Err(_) => {
-            node.recursive_supported_file_count = Some(RecursiveFileCount::Unavailable);
+impl Scan {
+    fn fill(&mut self, node: &mut Node, depth: usize) -> Result<(), String> {
+        if depth >= self.tree_max_depth {
+            node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+            self.truncated = true;
             return Ok(());
         }
-    };
-    struct ScanEntry {
-        path: PathBuf,
-        name: String,
-        is_dir: bool,
-        is_hidden: bool,
-    }
-
-    let mut entries = Vec::new();
-    let mut subtree_incomplete = false;
-    for entry in rd {
-        if budget.examined_entries >= budget.max_entries {
-            budget.exhausted = true;
-            budget.truncated = true;
-            subtree_incomplete = true;
-            budget.listing_truncated |= depth == 0;
-            break;
+        if self.exhausted {
+            node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+            return Ok(());
         }
-        budget.examined_entries += 1;
-        let e = match entry {
-            Ok(entry) => entry,
+        let rd = match std::fs::read_dir(&node.path) {
+            Ok(rd) => rd,
+            Err(error) if depth == 0 => return Err(error.to_string()),
             Err(_) => {
-                budget.truncated = true;
-                subtree_incomplete = true;
-                budget.listing_truncated |= depth == 0;
-                continue;
+                node.recursive_supported_file_count = Some(RecursiveFileCount::Unavailable);
+                return Ok(());
             }
         };
-        let name = e.file_name().to_string_lossy().into_owned();
-        // Always skip massive build/vcs caches.
-        if name == "node_modules" || name == "target" || name == ".git" {
-            continue;
+        struct ScanEntry {
+            path: PathBuf,
+            name: String,
+            is_dir: bool,
+            is_hidden: bool,
         }
-        // Other dot-entries gated on the toggle.
-        if !show_hidden && name.starts_with('.') {
-            continue;
-        }
-        let path = e.path();
-        entries.push(ScanEntry {
-            is_dir: path.is_dir(),
-            is_hidden: name.starts_with('.'),
-            path,
-            name,
-        });
-    }
 
-    // Among entries admitted by the hard read budget, ordinary entries always
-    // precede optional dot entries. This prevents traversal of an admitted
-    // hidden cache from consuming the remaining budget before Documents. A
-    // directory with >10k immediate entries is still explicitly truncated.
-    entries.sort_by(|a, b| {
-        a.is_hidden
-            .cmp(&b.is_hidden)
-            .then_with(|| b.is_dir.cmp(&a.is_dir))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    let mut dirs: Vec<Node> = Vec::new();
-    let mut local_supported_files = 0;
-    for entry in entries {
-        if entry.is_dir {
-            dirs.push(Node {
-                path: entry.path,
-                name: entry.name,
-                is_dir: true,
-                children: Vec::new(),
-                recursive_supported_file_count: None,
-            });
-        } else if is_markdown_path(&entry.path) {
-            if budget.supported_files >= budget.max_files {
-                budget.exhausted = true;
-                budget.truncated = true;
+        let mut entries = Vec::new();
+        let mut subtree_incomplete = false;
+        for entry in rd {
+            if self.examined_entries >= self.max_entries {
+                self.exhausted = true;
+                self.truncated = true;
                 subtree_incomplete = true;
-                budget.listing_truncated |= depth == 0;
+                self.listing_truncated |= depth == 0;
                 break;
             }
-            budget.supported_files += 1;
-            local_supported_files += 1;
-            sidebar_files.push(entry.path.clone());
-            if depth < file_index_max_depth {
-                indexed_files.push(entry.path.clone());
-            }
-            if budget.supported_files >= budget.max_files {
-                // The cap is full but nothing was left out yet: keep the
-                // budget closed without claiming this listing is cut. A
-                // further file hits the check above and flags it.
-                budget.exhausted = true;
-                budget.truncated = true;
+            self.examined_entries += 1;
+            let Ok(e) = entry else {
+                self.truncated = true;
                 subtree_incomplete = true;
+                self.listing_truncated |= depth == 0;
+                continue;
+            };
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Always skip massive build/vcs caches.
+            if name == "node_modules" || name == "target" || name == ".git" {
+                continue;
+            }
+            // Other dot-entries gated on the toggle.
+            if !self.show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path = e.path();
+            entries.push(ScanEntry {
+                is_dir: path.is_dir(),
+                is_hidden: name.starts_with('.'),
+                path,
+                name,
+            });
+        }
+
+        // Among entries admitted by the hard read budget, ordinary entries always
+        // precede optional dot entries. This prevents traversal of an admitted
+        // hidden cache from consuming the remaining budget before Documents. A
+        // directory with >10k immediate entries is still explicitly truncated.
+        entries.sort_by(|a, b| {
+            a.is_hidden
+                .cmp(&b.is_hidden)
+                .then_with(|| b.is_dir.cmp(&a.is_dir))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let mut dirs: Vec<Node> = Vec::new();
+        let mut local_supported_files = 0;
+        for entry in entries {
+            if entry.is_dir {
+                dirs.push(Node::folder(entry.path, entry.name, None));
+            } else if is_markdown_path(&entry.path) {
+                if self.supported_files >= self.max_files {
+                    self.exhausted = true;
+                    self.truncated = true;
+                    subtree_incomplete = true;
+                    self.listing_truncated |= depth == 0;
+                    break;
+                }
+                self.supported_files += 1;
+                local_supported_files += 1;
+                self.sidebar_files.push(entry.path.clone());
+                if depth < self.file_index_max_depth {
+                    self.indexed_files.push(entry.path.clone());
+                }
+                if self.supported_files >= self.max_files {
+                    // The cap is full but nothing was left out yet: keep the
+                    // budget closed without claiming this listing is cut. A
+                    // further file hits the check above and flags it.
+                    self.exhausted = true;
+                    self.truncated = true;
+                    subtree_incomplete = true;
+                }
             }
         }
-    }
 
-    // Discover all immediate siblings before descending. This prevents one
-    // early subtree from making later top-level folders disappear entirely.
-    for child in &mut dirs {
-        fill_bounded(
-            child,
-            depth + 1,
-            tree_max_depth,
-            file_index_max_depth,
-            show_hidden,
-            budget,
-            indexed_files,
-            sidebar_files,
-        )?;
-        let child_count = child
-            .recursive_supported_file_count
-            .unwrap_or(RecursiveFileCount::LowerBound(0));
-        if !child_count.is_exact() {
-            subtree_incomplete = true;
+        // Discover all immediate siblings before descending. This prevents one
+        // early subtree from making later top-level folders disappear entirely.
+        for child in &mut dirs {
+            self.fill(child, depth + 1)?;
+            subtree_incomplete |= !child
+                .recursive_supported_file_count
+                .is_some_and(RecursiveFileCount::is_exact);
         }
+        let recursive_count = local_supported_files
+            + dirs
+                .iter()
+                .filter_map(|child| child.recursive_supported_file_count)
+                .map(RecursiveFileCount::counted)
+                .sum::<usize>();
+        node.children = dirs;
+        node.recursive_supported_file_count = Some(if subtree_incomplete {
+            RecursiveFileCount::LowerBound(recursive_count)
+        } else {
+            RecursiveFileCount::Exact(recursive_count)
+        });
+        Ok(())
     }
-    let recursive_count = local_supported_files
-        + dirs
-            .iter()
-            .filter_map(|child| child.recursive_supported_file_count)
-            .map(RecursiveFileCount::counted)
-            .sum::<usize>();
-    node.children = dirs;
-    node.recursive_supported_file_count = Some(if subtree_incomplete {
-        RecursiveFileCount::LowerBound(recursive_count)
-    } else {
-        RecursiveFileCount::Exact(recursive_count)
-    });
-    Ok(())
 }
 
 /// Remove dirs with no markdown descendants.
@@ -524,27 +464,6 @@ fn prune(node: &mut Node) -> bool {
         )
 }
 
-/// Flatten tree into visible rows respecting `expanded` set. Root not shown.
-pub fn flatten<'a>(root: &'a Node, expanded: &HashSet<PathBuf>) -> Vec<Row<'a>> {
-    let mut out = Vec::new();
-    for child in &root.children {
-        push(child, 0, expanded, &mut out);
-    }
-    out
-}
-
-fn push<'a>(node: &'a Node, depth: usize, expanded: &HashSet<PathBuf>, out: &mut Vec<Row<'a>>) {
-    out.push(Row {
-        node: RowNode::Retained(node),
-        depth,
-    });
-    if node.is_dir && expanded.contains(&node.path) {
-        for c in &node.children {
-            push(c, depth + 1, expanded, out);
-        }
-    }
-}
-
 /// Flatten the retained folder skeleton for the standard Files sidebar and
 /// splice bounded indexed file paths beneath their visible parent. This keeps
 /// Full Mindmap's retained tree folder-only without removing ordinary sidebar
@@ -555,53 +474,36 @@ pub fn flatten_with_files<'a>(
     expanded: &HashSet<PathBuf>,
 ) -> Vec<Row<'a>> {
     let mut out = Vec::new();
-    for child in &root.children {
-        push_with_files(child, 0, expanded, files, &mut out);
-    }
-    append_indexed_files(&root.path, 0, files, &mut out);
+    push_children(root, 0, expanded, files, &mut out);
     out
 }
 
-fn push_with_files<'a>(
-    node: &'a Node,
+/// The rows inside `parent`: its folders, each followed by its own rows when
+/// it is expanded, then its indexed files.
+fn push_children<'a>(
+    parent: &'a Node,
     depth: usize,
     expanded: &HashSet<PathBuf>,
     files: &'a SidebarFileIndex,
     out: &mut Vec<Row<'a>>,
 ) {
-    out.push(Row {
-        node: RowNode::Retained(node),
-        depth,
-    });
-    if node.is_dir && expanded.contains(&node.path) {
-        for child in &node.children {
-            push_with_files(child, depth + 1, expanded, files, out);
+    for node in &parent.children {
+        out.push(Row {
+            node: RowNode::Retained(node),
+            depth,
+        });
+        if node.is_dir && expanded.contains(&node.path) {
+            push_children(node, depth + 1, expanded, files, out);
         }
-        append_indexed_files(&node.path, depth + 1, files, out);
     }
-}
-
-fn append_indexed_files<'a>(
-    parent: &Path,
-    depth: usize,
-    files: &'a SidebarFileIndex,
-    out: &mut Vec<Row<'a>>,
-) {
-    out.extend(files.files_for(parent).iter().map(|path| Row {
+    out.extend(files.files_for(&parent.path).iter().map(|path| Row {
         node: RowNode::IndexedFile(path),
         depth,
     }));
 }
 
 fn sidebar_file_order(a: &Path, b: &Path) -> std::cmp::Ordering {
-    let a_name = a
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_else(|| a.as_os_str().to_string_lossy());
-    let b_name = b
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_else(|| b.as_os_str().to_string_lossy());
+    let (a_name, b_name) = (display_name(a), display_name(b));
     a_name
         .starts_with('.')
         .cmp(&b_name.starts_with('.'))
@@ -632,10 +534,7 @@ impl<'a> RowNode<'a> {
     pub fn name(self) -> Cow<'a, str> {
         match self {
             Self::Retained(node) => Cow::Borrowed(&node.name),
-            Self::IndexedFile(path) => path
-                .file_name()
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_else(|| path.as_os_str().to_string_lossy()),
+            Self::IndexedFile(path) => display_name(path),
         }
     }
 
@@ -660,20 +559,18 @@ pub fn ancestors_of(root: &Path, target: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::RecursiveFileCount::{Exact, LowerBound};
     use super::*;
 
     #[test]
     fn an_empty_folder_made_in_the_app_joins_its_parent_in_scan_order() {
         let folder = |path: &str, children: Vec<Node>| Node {
-            path: PathBuf::from(path),
-            name: Path::new(path)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            is_dir: true,
             children,
-            recursive_supported_file_count: Some(RecursiveFileCount::Exact(1)),
+            ..Node::folder(
+                PathBuf::from(path),
+                display_name(Path::new(path)).into_owned(),
+                Some(Exact(1)),
+            )
         };
         let mut root = folder(
             "/w",
@@ -706,16 +603,62 @@ mod tests {
         std::env::temp_dir().join(format!("rmdv-tree-{label}-{}-{stamp}", std::process::id()))
     }
 
+    /// A fresh workspace holding `files` (their folders are created) and the
+    /// extra, otherwise empty `dirs`.
+    fn workspace(label: &str, dirs: &[&str], files: &[&str]) -> PathBuf {
+        let root = test_dir(label);
+        std::fs::create_dir_all(&root).unwrap();
+        for dir in dirs {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "# Doc\n").unwrap();
+        }
+        root
+    }
+
+    /// A scan at the production depths with test-sized file and entry budgets.
+    fn scan(
+        root: &Path,
+        show_hidden: bool,
+        max_files: usize,
+        max_entries: usize,
+    ) -> WorkspaceSnapshot {
+        build_workspace_with_limits(root, show_hidden, 12, 8, max_files, max_entries).unwrap()
+    }
+
+    fn count(node: &Node) -> Option<RecursiveFileCount> {
+        node.recursive_supported_file_count
+    }
+
+    fn child<'a>(node: &'a Node, name: &str) -> &'a Node {
+        let found = node.children.iter().find(|child| child.name == name);
+        found.unwrap_or_else(|| panic!("no folder {name} under {}", node.name))
+    }
+
+    fn rows<'a>(snapshot: &'a WorkspaceSnapshot, expanded: &[&Path]) -> Vec<Row<'a>> {
+        let expanded = expanded.iter().map(|path| path.to_path_buf()).collect();
+        flatten_with_files(&snapshot.root, &snapshot.sidebar_files, &expanded)
+    }
+
+    fn shows(rows: &[Row<'_>], path: &Path) -> bool {
+        rows.iter().any(|row| row.node.path() == path)
+    }
+
     #[test]
     fn workspace_snapshot_builds_tree_and_file_index_in_one_bounded_pass() {
-        let root = test_dir("snapshot");
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        std::fs::create_dir_all(root.join(".hidden")).unwrap();
-        std::fs::write(root.join("readme.md"), "# Root\n").unwrap();
-        std::fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
-        std::fs::write(root.join("target/generated.md"), "# Generated\n").unwrap();
-        std::fs::write(root.join(".hidden/secret.md"), "# Secret\n").unwrap();
+        let root = workspace(
+            "snapshot",
+            &[],
+            &[
+                "readme.md",
+                "docs/guide.md",
+                "target/generated.md",
+                ".hidden/secret.md",
+            ],
+        );
 
         let snapshot = build_workspace(&root, false).unwrap();
 
@@ -724,56 +667,45 @@ mod tests {
         assert!(snapshot.files.contains(&root.join("readme.md")));
         assert!(snapshot.files.contains(&root.join("docs/guide.md")));
         assert_eq!(snapshot.root.children.len(), 1);
-        assert!(snapshot
-            .root
-            .children
-            .iter()
-            .any(|node| node.name == "docs"));
         assert!(snapshot.root.children.iter().all(|node| node.is_dir));
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(RecursiveFileCount::Exact(2))
-        );
-        assert_eq!(
-            snapshot
-                .root
-                .children
-                .iter()
-                .find(|node| node.name == "docs")
-                .and_then(|node| node.recursive_supported_file_count),
-            Some(RecursiveFileCount::Exact(1))
-        );
+        assert_eq!(count(&snapshot.root), Some(Exact(2)));
+        let docs = child(&snapshot.root, "docs");
+        assert_eq!(count(&docs), Some(Exact(1)));
 
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn expanded_folder_load_is_shallow_hidden_aware_and_bounded() {
-        let root = test_dir("immediate");
-        std::fs::create_dir_all(root.join("nested")).unwrap();
-        std::fs::write(root.join("b.md"), "# B\n").unwrap();
-        std::fs::write(root.join("a.md"), "# A\n").unwrap();
-        std::fs::write(root.join(".secret.md"), "# Secret\n").unwrap();
-        std::fs::write(root.join("ignored.txt"), "nope\n").unwrap();
-        std::fs::write(root.join("nested/deep.md"), "# Deep\n").unwrap();
+        let root = workspace(
+            "immediate",
+            &[],
+            &[
+                "b.md",
+                "a.md",
+                ".secret.md",
+                "ignored.txt",
+                "nested/deep.md",
+            ],
+        );
+        let load = |show_hidden, max_files| {
+            expanded_folder(&root, scan(&root, show_hidden, max_files, 10))
+        };
 
-        let visible = load_expanded_folder_with_limits(&root, false, 12, 8, 10, 10).unwrap();
+        let visible = load(false, 10);
         assert_eq!(visible.files, vec![root.join("a.md"), root.join("b.md")]);
         let visible_folders = &visible.folders;
         assert_eq!(visible_folders.len(), 1);
         assert!(visible_folders[0].children.is_empty());
-        assert_eq!(
-            visible_folders[0].recursive_supported_file_count,
-            Some(RecursiveFileCount::Exact(1))
-        );
+        assert_eq!(count(&visible_folders[0]), Some(Exact(1)));
         assert!(!visible.truncated);
 
-        let hidden = load_expanded_folder_with_limits(&root, true, 12, 8, 10, 10).unwrap();
+        let hidden = load(true, 10);
         assert_eq!(hidden.files.len(), 3);
         assert!(hidden.files.contains(&root.join(".secret.md")));
         assert!(!hidden.files.contains(&root.join("nested/deep.md")));
 
-        let bounded = load_expanded_folder_with_limits(&root, true, 12, 8, 1, 10).unwrap();
+        let bounded = load(true, 1);
         assert_eq!(bounded.files.len(), 1);
         assert!(bounded.truncated);
 
@@ -782,22 +714,21 @@ mod tests {
 
     #[test]
     fn sidebar_rows_splice_indexed_files_under_only_visible_parents() {
-        let root = test_dir("sidebar-rows");
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::create_dir_all(root.join(".hidden")).unwrap();
-        std::fs::write(root.join("b.md"), "# B\n").unwrap();
-        std::fs::write(root.join("a.md"), "# A\n").unwrap();
-        std::fs::write(root.join(".secret.md"), "# Secret\n").unwrap();
-        std::fs::write(root.join("docs/nested.md"), "# Nested\n").unwrap();
-        std::fs::write(root.join(".hidden/inside.md"), "# Inside\n").unwrap();
+        let root = workspace(
+            "sidebar-rows",
+            &[],
+            &[
+                "b.md",
+                "a.md",
+                ".secret.md",
+                "docs/nested.md",
+                ".hidden/inside.md",
+            ],
+        );
 
         let visible = build_workspace(&root, false).unwrap();
         assert!(visible.root.children.iter().all(|node| node.is_dir));
-        let collapsed = flatten_with_files(
-            &visible.root,
-            &visible.sidebar_files,
-            &HashSet::from([root.clone()]),
-        );
+        let collapsed = rows(&visible, &[&root]);
         assert_eq!(
             collapsed
                 .iter()
@@ -805,15 +736,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["docs", "a.md", "b.md"]
         );
-        assert!(!collapsed
-            .iter()
-            .any(|row| row.node.path() == root.join("docs/nested.md")));
+        assert!(!shows(&collapsed, &root.join("docs/nested.md")));
 
-        let expanded = flatten_with_files(
-            &visible.root,
-            &visible.sidebar_files,
-            &HashSet::from([root.clone(), root.join("docs")]),
-        );
+        let expanded = rows(&visible, &[&root, &root.join("docs")]);
         assert_eq!(
             expanded
                 .iter()
@@ -828,50 +753,34 @@ mod tests {
         );
 
         let shown = build_workspace(&root, true).unwrap();
-        let shown_rows = flatten_with_files(
-            &shown.root,
-            &shown.sidebar_files,
-            &HashSet::from([root.clone()]),
-        );
-        assert!(shown_rows
-            .iter()
-            .any(|row| row.node.path() == root.join(".hidden")));
-        assert!(shown_rows
-            .iter()
-            .any(|row| row.node.path() == root.join(".secret.md")));
+        let shown_rows = rows(&shown, &[&root]);
+        assert!(shows(&shown_rows, &root.join(".hidden")));
+        assert!(shows(&shown_rows, &root.join(".secret.md")));
 
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn sidebar_paths_keep_tree_depth_without_broadening_file_finder_depth() {
-        let root = test_dir("sidebar-depth");
+        let root = workspace("sidebar-depth", &[], &["one/two/deep.md"]);
         let deep_folder = root.join("one/two");
         let deep_file = deep_folder.join("deep.md");
-        std::fs::create_dir_all(&deep_folder).unwrap();
-        std::fs::write(&deep_file, "# Deep\n").unwrap();
 
         let snapshot = build_workspace_with_limits(&root, false, 4, 2, 100, 100).unwrap();
         assert!(!snapshot.files.contains(&deep_file));
-        assert!(snapshot.sidebar_files.contains(&deep_file));
+        let indexed = snapshot.sidebar_files.files_for(&deep_folder);
+        assert!(indexed.contains(&deep_file));
         assert!(snapshot.root.children.iter().all(|node| node.is_dir));
 
-        let rows = flatten_with_files(
-            &snapshot.root,
-            &snapshot.sidebar_files,
-            &HashSet::from([root.clone(), root.join("one"), deep_folder.clone()]),
-        );
-        assert!(rows.iter().any(|row| row.node.path() == deep_file));
+        let rows = rows(&snapshot, &[&root, &root.join("one"), &deep_folder]);
+        assert!(shows(&rows, &deep_file));
 
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn sidebar_flatten_reuses_pre_grouped_sorted_parent_slices() {
-        let root = test_dir("sidebar-pre-grouped");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("z.md"), "# Z\n").unwrap();
-        std::fs::write(root.join("a.md"), "# A\n").unwrap();
+        let root = workspace("sidebar-pre-grouped", &[], &["z.md", "a.md"]);
         let snapshot = build_workspace(&root, false).unwrap();
 
         let parent_files = snapshot.sidebar_files.files_for(&root);
@@ -886,11 +795,7 @@ mod tests {
         let grouped_storage = parent_files.as_ptr();
 
         for _ in 0..3 {
-            let rows = flatten_with_files(
-                &snapshot.root,
-                &snapshot.sidebar_files,
-                &HashSet::from([root.clone()]),
-            );
+            let rows = rows(&snapshot, &[&root]);
             assert_eq!(
                 snapshot.sidebar_files.files_for(&root).as_ptr(),
                 grouped_storage
@@ -903,72 +808,45 @@ mod tests {
 
     #[test]
     fn workspace_snapshot_stops_at_entry_budget() {
-        let root = test_dir("entry-cap");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("one.bin"), "").unwrap();
-        std::fs::write(root.join("two.bin"), "").unwrap();
+        let root = workspace("entry-cap", &[], &["one.bin", "two.bin"]);
 
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 5_000, 1).unwrap();
+        let snapshot = scan(&root, false, 5_000, 1);
 
         assert!(snapshot.truncated);
         assert!(snapshot.files.is_empty());
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(RecursiveFileCount::LowerBound(0))
-        );
+        assert_eq!(count(&snapshot.root), Some(LowerBound(0)));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn workspace_snapshot_marks_the_exact_file_cap_incomplete() {
-        let root = test_dir("file-cap");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("one.md"), "# One\n").unwrap();
+        let root = workspace("file-cap", &[], &["one.md"]);
 
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 1, 10).unwrap();
+        let snapshot = scan(&root, false, 1, 10);
 
         assert!(snapshot.truncated);
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(RecursiveFileCount::LowerBound(1))
-        );
+        assert_eq!(count(&snapshot.root), Some(LowerBound(1)));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn workspace_snapshot_marks_only_interrupted_subtrees_as_lower_bounds() {
-        let root = test_dir("subtree-cap");
-        std::fs::create_dir_all(root.join("a-exact")).unwrap();
-        std::fs::create_dir_all(root.join("b-interrupted")).unwrap();
-        std::fs::write(root.join("a-exact/one.md"), "# One\n").unwrap();
-        std::fs::write(root.join("b-interrupted/two.md"), "# Two\n").unwrap();
-        std::fs::write(root.join("b-interrupted/three.md"), "# Three\n").unwrap();
+        let root = workspace(
+            "subtree-cap",
+            &[],
+            &[
+                "a-exact/one.md",
+                "b-interrupted/two.md",
+                "b-interrupted/three.md",
+            ],
+        );
 
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 2, 20).unwrap();
-        let exact = snapshot
-            .root
-            .children
-            .iter()
-            .find(|node| node.name == "a-exact")
-            .unwrap();
-        let interrupted = snapshot
-            .root
-            .children
-            .iter()
-            .find(|node| node.name == "b-interrupted")
-            .unwrap();
-        assert_eq!(
-            exact.recursive_supported_file_count,
-            Some(RecursiveFileCount::Exact(1))
-        );
-        assert_eq!(
-            interrupted.recursive_supported_file_count,
-            Some(RecursiveFileCount::LowerBound(1))
-        );
-        assert_eq!(
-            snapshot.root.recursive_supported_file_count,
-            Some(RecursiveFileCount::LowerBound(2))
-        );
+        let snapshot = scan(&root, false, 2, 20);
+        let exact = child(&snapshot.root, "a-exact");
+        let interrupted = child(&snapshot.root, "b-interrupted");
+        assert_eq!(count(&exact), Some(Exact(1)));
+        assert_eq!(count(&interrupted), Some(LowerBound(1)));
+        assert_eq!(count(&snapshot.root), Some(LowerBound(2)));
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -981,18 +859,18 @@ mod tests {
 
     #[test]
     fn hidden_workspace_entries_are_additive_and_do_not_crowd_documents() {
-        let root = test_dir("hidden-union");
+        let root = workspace(
+            "hidden-union",
+            &[],
+            &["Documents/visible.md", ".cache/hidden.md"],
+        );
         let documents = root.join("Documents");
         let hidden = root.join(".cache");
-        std::fs::create_dir_all(&documents).unwrap();
-        std::fs::create_dir_all(&hidden).unwrap();
-        std::fs::write(documents.join("visible.md"), "# Visible\n").unwrap();
         for index in 0..12 {
             std::fs::write(hidden.join(format!("cache-{index}.bin")), "").unwrap();
         }
-        std::fs::write(hidden.join("hidden.md"), "# Hidden\n").unwrap();
 
-        let hidden_off = build_workspace_with_limits(&root, false, 12, 8, 20, 8).unwrap();
+        let hidden_off = scan(&root, false, 20, 8);
         assert!(hidden_off.files.contains(&documents.join("visible.md")));
         assert!(!hidden_off.files.contains(&hidden.join("hidden.md")));
 
@@ -1002,7 +880,7 @@ mod tests {
             .contains(&documents.join("visible.md")));
         assert!(complete_hidden_on.files.contains(&hidden.join("hidden.md")));
 
-        let hidden_on = build_workspace_with_limits(&root, true, 12, 8, 20, 8).unwrap();
+        let hidden_on = scan(&root, true, 20, 8);
         assert!(hidden_on.files.contains(&documents.join("visible.md")));
         assert!(hidden_on
             .root
@@ -1016,80 +894,55 @@ mod tests {
 
     #[test]
     fn truncated_workspace_prunes_exact_empty_subtrees_but_keeps_unknowns() {
-        let root = test_dir("truncated-prune");
+        let root = workspace(
+            "truncated-prune",
+            &["a-empty"],
+            &["b-unknown/one.bin", "b-unknown/two.bin"],
+        );
         let empty = root.join("a-empty");
-        let unknown = root.join("b-unknown");
-        std::fs::create_dir_all(&empty).unwrap();
-        std::fs::create_dir_all(&unknown).unwrap();
-        std::fs::write(unknown.join("one.bin"), "").unwrap();
-        std::fs::write(unknown.join("two.bin"), "").unwrap();
 
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 100, 3).unwrap();
+        let snapshot = scan(&root, false, 100, 3);
 
         assert!(snapshot.truncated);
         assert!(snapshot.root.children.iter().all(|node| node.path != empty));
-        assert_eq!(
-            snapshot
-                .root
-                .children
-                .iter()
-                .find(|node| node.path == unknown)
-                .and_then(|node| node.recursive_supported_file_count),
-            Some(RecursiveFileCount::LowerBound(0))
-        );
+        let unknown = child(&snapshot.root, "b-unknown");
+        assert_eq!(count(&unknown), Some(LowerBound(0)));
 
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn expanded_folder_recovers_documents_like_children_missed_from_ancestor_scan() {
-        let root = test_dir("late-documents");
+        let root = workspace(
+            "late-documents",
+            &["liminchen/Documents/Empty"],
+            &[
+                "liminchen/a-heavy/one.bin",
+                "liminchen/a-heavy/two.bin",
+                "liminchen/Documents/Notes/guide.md",
+            ],
+        );
         let home = root.join("liminchen");
-        let early = home.join("a-heavy");
         let documents = home.join("Documents");
-        let notes = documents.join("Notes");
-        let empty = documents.join("Empty");
-        std::fs::create_dir_all(&early).unwrap();
-        std::fs::create_dir_all(&notes).unwrap();
-        std::fs::create_dir_all(&empty).unwrap();
         for index in 0..24 {
             std::fs::create_dir_all(home.join(format!("a-sibling-{index:02}"))).unwrap();
         }
-        std::fs::write(early.join("one.bin"), "").unwrap();
-        std::fs::write(early.join("two.bin"), "").unwrap();
-        std::fs::write(notes.join("guide.md"), "# Guide\n").unwrap();
 
         // Admit every wide immediate sibling, then exhaust the shared budget
         // inside the first subtree before Documents is visited recursively.
-        let ancestor = build_workspace_with_limits(&root, false, 12, 8, 100, 28).unwrap();
-        let home_node = ancestor
-            .root
-            .children
-            .iter()
-            .find(|node| node.path == home)
-            .unwrap();
-        let documents_shell = home_node
-            .children
-            .iter()
-            .find(|node| node.path == documents)
-            .unwrap();
-        assert_eq!(
-            documents_shell.recursive_supported_file_count,
-            Some(RecursiveFileCount::LowerBound(0))
-        );
+        let ancestor = scan(&root, false, 100, 28);
+        let documents_shell = child(child(&ancestor.root, "liminchen"), "Documents");
+        assert_eq!(count(&documents_shell), Some(LowerBound(0)));
         assert!(documents_shell.children.is_empty());
 
-        let expanded =
-            load_expanded_folder_with_limits(&documents, false, 12, 8, 100, 100).unwrap();
+        let expanded = expanded_folder(&documents, scan(&documents, false, 100, 100));
         assert!(!expanded.truncated);
         let expanded_folders = &expanded.folders;
         assert_eq!(expanded_folders.len(), 1);
-        assert_eq!(expanded_folders[0].path, notes);
-        assert_eq!(
-            expanded_folders[0].recursive_supported_file_count,
-            Some(RecursiveFileCount::Exact(1))
-        );
+        assert_eq!(expanded_folders[0].path, documents.join("Notes"));
+        assert_eq!(count(&expanded_folders[0]), Some(Exact(1)));
         assert!(expanded_folders[0].children.is_empty());
+        let empty = documents.join("Empty");
         assert!(expanded_folders.iter().all(|folder| folder.path != empty));
 
         std::fs::remove_dir_all(root).unwrap();
@@ -1097,22 +950,19 @@ mod tests {
 
     #[test]
     fn grafting_a_budget_stopped_folder_fills_its_subtree_and_files() {
-        let root = test_dir("graft-budget-stopped");
+        let root = workspace(
+            "graft-budget-stopped",
+            &[],
+            &["a/1.md", "a/2.md", "a/3.md", "b/note.md", "b/inner/deep.md"],
+        );
         let early = root.join("a");
         let late = root.join("b");
         let inner = late.join("inner");
-        std::fs::create_dir_all(&early).unwrap();
-        std::fs::create_dir_all(&inner).unwrap();
-        for name in ["1.md", "2.md", "3.md"] {
-            std::fs::write(early.join(name), "# Early\n").unwrap();
-        }
         let note = late.join("note.md");
         let deep = inner.join("deep.md");
-        std::fs::write(&note, "# Note\n").unwrap();
-        std::fs::write(&deep, "# Deep\n").unwrap();
 
         // Root (a, b) + a's three files exhaust five entries before b.
-        let mut snapshot = build_workspace_with_limits(&root, false, 12, 8, 100, 5).unwrap();
+        let mut snapshot = scan(&root, false, 100, 5);
         let shell = find_folder(&snapshot.root, &late).expect("later folder stays visible");
         assert!(shell.scan_incomplete());
         assert!(shell.children.is_empty());
@@ -1152,7 +1002,7 @@ mod tests {
                 std::fs::write(dir.join(format!("f{j}.md")), "# F\n").unwrap();
             }
         }
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 5_000, 8).unwrap();
+        let snapshot = scan(&root, false, 5_000, 8);
         assert!(snapshot.truncated, "global budget must run out");
         assert_eq!(snapshot.root.children.len(), 6);
         assert!(
@@ -1168,27 +1018,21 @@ mod tests {
         for i in 0..6 {
             std::fs::create_dir_all(root.join(format!("d{i}"))).unwrap();
         }
-        let snapshot = build_workspace_with_limits(&root, false, 12, 8, 5_000, 3).unwrap();
+        let snapshot = scan(&root, false, 5_000, 3);
         assert!(snapshot.listing_truncated);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn file_cap_flags_listing_only_when_a_file_is_actually_left_out() {
-        let exact = test_dir("cap-exact");
-        for i in 0..3 {
-            std::fs::write(exact.join(format!("f{i}.md")), "# F\n").unwrap_or_else(|_| {
-                std::fs::create_dir_all(&exact).unwrap();
-                std::fs::write(exact.join(format!("f{i}.md")), "# F\n").unwrap();
-            });
-        }
-        let snapshot = build_workspace_with_limits(&exact, false, 12, 8, 3, 10_000).unwrap();
+        let exact = workspace("cap-exact", &[], &["f0.md", "f1.md", "f2.md"]);
+        let snapshot = scan(&exact, false, 3, 10_000);
         assert!(
             !snapshot.listing_truncated,
             "exactly at the cap, none left out"
         );
         std::fs::write(exact.join("f3.md"), "# F\n").unwrap();
-        let over = build_workspace_with_limits(&exact, false, 12, 8, 3, 10_000).unwrap();
+        let over = scan(&exact, false, 3, 10_000);
         assert!(over.listing_truncated);
         std::fs::remove_dir_all(exact).unwrap();
     }

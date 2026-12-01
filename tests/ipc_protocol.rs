@@ -1,95 +1,76 @@
 use rmdv::ipc::{Cmd, FocusBehavior, Mode, Request, Response};
 use serde_json::json;
 
+/// The wire JSON of `id` + `cmd`, after checking that it parses back to the
+/// same request.
+fn round_trip(id: u64, cmd: Cmd) -> serde_json::Value {
+    let req = Request { id, cmd };
+    let s = serde_json::to_string(&req).unwrap();
+    let back: Request = serde_json::from_str(&s).unwrap();
+    assert_eq!(back, req);
+    serde_json::from_str(&s).unwrap()
+}
+
 #[test]
 fn request_open_round_trip() {
-    let req = Request {
-        id: 1,
-        cmd: Cmd::Open {
+    let v = round_trip(
+        1,
+        Cmd::Open {
             file: "/abs/foo.md".into(),
             line: Some(42),
             section: Some("Install/Setup".into()),
             focus: FocusBehavior::Default,
         },
-    };
-    let s = serde_json::to_string(&req).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+    );
     assert_eq!(v["cmd"], "open");
     assert_eq!(v["args"]["file"], "/abs/foo.md");
     assert_eq!(v["args"]["line"], 42);
     assert_eq!(v["args"]["section"], "Install/Setup");
-    let back: Request = serde_json::from_str(&s).unwrap();
-    assert_eq!(back, req);
 }
 
 #[test]
 fn request_goto_line_round_trip() {
-    let req = Request {
-        id: 5,
-        cmd: Cmd::Goto {
+    round_trip(
+        5,
+        Cmd::Goto {
             line: Some(10),
             section: None,
             focus: FocusBehavior::Default,
         },
-    };
-    let s = serde_json::to_string(&req).unwrap();
-    let back: Request = serde_json::from_str(&s).unwrap();
-    assert_eq!(back, req);
+    );
 }
 
 #[test]
 fn request_mode_round_trip() {
-    for m in [Mode::View, Mode::Edit, Mode::Mindmap] {
-        let req = Request {
-            id: 9,
-            cmd: Cmd::Mode {
-                mode: m,
-                focus: FocusBehavior::Default,
-            },
-        };
-        let s = serde_json::to_string(&req).unwrap();
-        let back: Request = serde_json::from_str(&s).unwrap();
-        assert_eq!(back, req);
+    for mode in [Mode::View, Mode::Edit, Mode::Mindmap] {
+        let focus = FocusBehavior::Default;
+        round_trip(9, Cmd::Mode { mode, focus });
     }
 }
 
 #[test]
 fn response_ok_no_result_serialises_without_result_field() {
-    let r = Response {
-        id: 1,
-        ok: true,
-        result: None,
-        error: None,
-    };
-    let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+    let v = serde_json::to_value(Response::ok(1)).unwrap();
     assert_eq!(v, json!({"id":1,"ok":true}));
 }
 
 #[test]
 fn response_error_serialises_with_error_field() {
-    let r = Response {
-        id: 1,
-        ok: false,
-        result: None,
-        error: Some("no file open".into()),
-    };
-    let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+    let v = serde_json::to_value(Response::err(1, "no file open")).unwrap();
     assert_eq!(v, json!({"id":1,"ok":false,"error":"no file open"}));
 }
 
 #[test]
 fn response_current_result_serialises() {
-    let r = Response {
-        id: 3,
-        ok: true,
-        result: Some(json!({
+    let r = Response::ok_with(
+        3,
+        json!({
             "file": "/abs/foo.md",
             "line": 42,
             "mode": "view",
             "folder": "/abs"
-        })),
-        error: None,
-    };
+        }),
+    );
     let s = serde_json::to_string(&r).unwrap();
     let v: serde_json::Value = serde_json::from_str(&s).unwrap();
     assert_eq!(v["ok"], true);
@@ -171,36 +152,38 @@ fn parser_emits_byte_offsets_aligned_with_blocks() {
 
 use rmdv::cli::{parse_from, ParsedCli};
 
-#[test]
-fn cli_bare_file_becomes_open_request() {
-    let p = parse_from(["rmdv", "/abs/foo.md"]).unwrap();
-    match p {
-        ParsedCli::Request(r) => match r.cmd {
-            Cmd::Open {
-                file,
-                line: None,
-                section: None,
-                ..
-            } => assert_eq!(file, "/abs/foo.md"),
-            other => panic!("unexpected cmd: {other:?}"),
-        },
+/// The command an instance request parses to.
+fn cli_cmd<const N: usize>(argv: [&str; N]) -> Cmd {
+    match parse_from(argv).unwrap() {
+        ParsedCli::Request(r) => r.cmd,
         other => panic!("unexpected: {other:?}"),
     }
 }
 
 #[test]
+fn cli_bare_file_becomes_open_request() {
+    match cli_cmd(["rmdv", "/abs/foo.md"]) {
+        Cmd::Open {
+            file,
+            line: None,
+            section: None,
+            ..
+        } => assert_eq!(file, "/abs/foo.md"),
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+}
+
+#[test]
 fn cli_bare_file_with_line_and_section() {
-    let p = parse_from([
+    let cmd = cli_cmd([
         "rmdv",
         "/abs/foo.md",
         "--line",
         "42",
         "--section",
         "Install/Setup",
-    ])
-    .unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
-    match r.cmd {
+    ]);
+    match cmd {
         Cmd::Open {
             file,
             line: Some(42),
@@ -216,10 +199,8 @@ fn cli_bare_file_with_line_and_section() {
 
 #[test]
 fn cli_goto_subcommand() {
-    let p = parse_from(["rmdv", "goto", "--line", "10"]).unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
     assert!(matches!(
-        r.cmd,
+        cli_cmd(["rmdv", "goto", "--line", "10"]),
         Cmd::Goto {
             line: Some(10),
             section: None,
@@ -230,10 +211,8 @@ fn cli_goto_subcommand() {
 
 #[test]
 fn cli_mode_subcommand() {
-    let p = parse_from(["rmdv", "mode", "edit"]).unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
     assert!(matches!(
-        r.cmd,
+        cli_cmd(["rmdv", "mode", "edit"]),
         Cmd::Mode {
             mode: Mode::Edit,
             ..
@@ -243,9 +222,7 @@ fn cli_mode_subcommand() {
 
 #[test]
 fn cli_goto_with_focus_flag_emits_force() {
-    let p = parse_from(["rmdv", "goto", "--line", "10", "--focus"]).unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
-    match r.cmd {
+    match cli_cmd(["rmdv", "goto", "--line", "10", "--focus"]) {
         Cmd::Goto { focus, .. } => assert_eq!(focus, FocusBehavior::Force),
         other => panic!("{other:?}"),
     }
@@ -253,9 +230,7 @@ fn cli_goto_with_focus_flag_emits_force() {
 
 #[test]
 fn cli_open_with_no_focus_flag_emits_suppress() {
-    let p = parse_from(["rmdv", "open", "/abs/foo.md", "--no-focus"]).unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
-    match r.cmd {
+    match cli_cmd(["rmdv", "open", "/abs/foo.md", "--no-focus"]) {
         Cmd::Open { focus, .. } => assert_eq!(focus, FocusBehavior::Suppress),
         other => panic!("{other:?}"),
     }
@@ -263,9 +238,7 @@ fn cli_open_with_no_focus_flag_emits_suppress() {
 
 #[test]
 fn cli_current_subcommand() {
-    let p = parse_from(["rmdv", "current"]).unwrap();
-    let ParsedCli::Request(r) = p else { panic!() };
-    assert!(matches!(r.cmd, Cmd::Current));
+    assert!(matches!(cli_cmd(["rmdv", "current"]), Cmd::Current));
 }
 
 #[test]
@@ -291,10 +264,13 @@ fn cli_no_args_is_empty() {
 
 use rmdv::ipc::sections::{list_sections, resolve_section_path, Section};
 
+fn fixture_sections() -> Vec<Section> {
+    list_sections(&std::fs::read_to_string("tests/fixtures/sections.md").unwrap())
+}
+
 #[test]
 fn list_sections_builds_paths_and_lines() {
-    let src = std::fs::read_to_string("tests/fixtures/sections.md").unwrap();
-    let sections = list_sections(&src);
+    let sections = fixture_sections();
     let by_path: Vec<(&str, u32, u8)> = sections
         .iter()
         .map(|s| (s.path.as_str(), s.line, s.level))
@@ -314,33 +290,28 @@ fn list_sections_builds_paths_and_lines() {
 
 #[test]
 fn resolve_section_bare_title_first_match() {
-    let src = std::fs::read_to_string("tests/fixtures/sections.md").unwrap();
-    let sections = list_sections(&src);
+    let sections = fixture_sections();
     let s = resolve_section_path("Setup", &sections).unwrap();
     assert_eq!(s.path, "Foo/Install/Setup", "first match should win");
 }
 
 #[test]
 fn resolve_section_full_path_disambiguates() {
-    let src = std::fs::read_to_string("tests/fixtures/sections.md").unwrap();
-    let sections = list_sections(&src);
+    let sections = fixture_sections();
     let s = resolve_section_path("Usage/Setup", &sections).unwrap();
     assert_eq!(s.path, "Foo/Usage/Setup");
 }
 
 #[test]
 fn resolve_section_suffix_path() {
-    let src = std::fs::read_to_string("tests/fixtures/sections.md").unwrap();
-    let sections = list_sections(&src);
+    let sections = fixture_sections();
     let s = resolve_section_path("Install/Setup", &sections).unwrap();
     assert_eq!(s.path, "Foo/Install/Setup");
 }
 
 #[test]
 fn resolve_section_missing_returns_none() {
-    let src = std::fs::read_to_string("tests/fixtures/sections.md").unwrap();
-    let sections = list_sections(&src);
-    assert!(resolve_section_path("Nope", &sections).is_none());
+    assert!(resolve_section_path("Nope", &fixture_sections()).is_none());
 }
 
 use rmdv::app::{is_external_link, line_for_fragment, slugify};

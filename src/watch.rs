@@ -7,21 +7,21 @@ pub fn watch_subscription(path: Option<PathBuf>) -> iced::Subscription<PathBuf> 
         return iced::Subscription::none();
     };
     iced::Subscription::run_with(p, |p| {
-        stream::unfold(WatchState::new(Some(p.clone())), |mut s| async move {
-            s.next_change().await.map(|p| (p, s))
+        stream::unfold(WatchState::new(p.clone()), |mut s| async move {
+            Some((s.next_change().await, s))
         })
     })
 }
 
 struct WatchState {
-    path: Option<PathBuf>,
+    path: PathBuf,
     last: Option<SystemTime>,
     interval: tokio::time::Interval,
 }
 
 impl WatchState {
-    fn new(path: Option<PathBuf>) -> Self {
-        let last = path.as_deref().and_then(mtime);
+    fn new(path: PathBuf) -> Self {
+        let last = mtime(&path);
         let mut interval = tokio::time::interval(Duration::from_millis(300));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Self {
@@ -31,14 +31,13 @@ impl WatchState {
         }
     }
 
-    async fn next_change(&mut self) -> Option<PathBuf> {
-        let p = self.path.clone()?;
+    async fn next_change(&mut self) -> PathBuf {
         loop {
             self.interval.tick().await;
-            let now = mtime(&p);
+            let now = mtime(&self.path);
             if now != self.last {
                 self.last = now;
-                return Some(p);
+                return self.path.clone();
             }
         }
     }

@@ -33,15 +33,10 @@ pub fn install_path() -> Option<PathBuf> {
 
 /// Check whether the shell entry point resolves to this exact packaged app.
 pub fn is_installed() -> bool {
-    let Some(target) = cli_target() else {
+    let (Some(target), Some(path)) = (cli_target(), install_path()) else {
         return false;
     };
-    let Some(path) = install_path() else {
-        return false;
-    };
-    std::fs::canonicalize(path)
-        .map(|installed| installed == target)
-        .unwrap_or(false)
+    std::fs::canonicalize(path).is_ok_and(|installed| installed == target)
 }
 
 /// Install the CLI symlink asynchronously.

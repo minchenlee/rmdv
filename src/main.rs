@@ -8,46 +8,30 @@ fn main() -> iced::Result {
     let t0 = Instant::now();
     rmdv::bench::set_process_start(t0);
 
-    let parsed = match parse_from(std::env::args_os()) {
-        Ok(p) => p,
-        Err(e) => {
-            e.exit();
-        }
-    };
-
-    match parsed {
+    match parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit()) {
         ParsedCli::Theme(args) => std::process::exit(run_theme_cmd(&args)),
         ParsedCli::Stateless(Stateless::ListSections { file, pretty }) => {
             std::process::exit(run_list_sections(&file, pretty));
         }
         ParsedCli::Empty => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-            let already = rt.block_on(async {
-                ipc::client::try_send(&ipc::Request {
-                    id: 1,
-                    cmd: ipc::Cmd::Focus,
-                })
-                .await
-                .ok()
-                .flatten()
-                .is_some()
-            });
-            if already {
+            let focus = ipc::Request {
+                id: 1,
+                cmd: ipc::Cmd::Focus,
+            };
+            if matches!(rt.block_on(ipc::client::try_send(&focus)), Ok(Some(_))) {
                 std::process::exit(0);
             }
-            return launch_instance(None);
+            launch_instance(None)
         }
         ParsedCli::Request(req) => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-            let result = rt.block_on(ipc::client::try_send(&req));
-            match result {
+            match rt.block_on(ipc::client::try_send(&req)) {
                 Ok(Some(resp)) => {
-                    print_response(&resp, false);
+                    print_json(&resp, false);
                     std::process::exit(if resp.ok { 0 } else { 1 });
                 }
-                Ok(None) => {
-                    return launch_instance(Some(req));
-                }
+                Ok(None) => launch_instance(Some(req)),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({ "error": e.to_string() }));
                     std::process::exit(2);
@@ -77,24 +61,19 @@ fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
         }
     }
 
-    let initial_path: Option<PathBuf> = match &initial {
-        Some(req) => match &req.cmd {
-            ipc::Cmd::Open { file, .. } => Some(PathBuf::from(file)),
-            ipc::Cmd::OpenFolder { dir } => Some(PathBuf::from(dir)),
-            _ => None,
-        },
-        None => None,
+    let cmd = initial.as_ref().map(|req| &req.cmd);
+    let initial_path = match cmd {
+        Some(ipc::Cmd::Open { file, .. }) => Some(PathBuf::from(file)),
+        Some(ipc::Cmd::OpenFolder { dir }) => Some(PathBuf::from(dir)),
+        _ => None,
     };
-    let pending_nav = match &initial {
-        Some(req) => match &req.cmd {
-            ipc::Cmd::Open { line, section, .. } => Some(rmdv::app::PendingNav {
-                line: *line,
-                section: section.clone(),
-                ..Default::default()
-            }),
-            _ => None,
-        },
-        None => None,
+    let pending_nav = match cmd {
+        Some(ipc::Cmd::Open { line, section, .. }) => Some(rmdv::app::PendingNav {
+            line: *line,
+            section: section.clone(),
+            ..Default::default()
+        }),
+        _ => None,
     };
 
     // The saved window frame is restored here: on macOS onto the screens'
@@ -134,11 +113,16 @@ fn run_list_sections(file: &std::path::Path, pretty: bool) -> i32 {
             return 1;
         }
     };
-    let sections = ipc::sections::list_sections(&src);
+    print_json(&ipc::sections::list_sections(&src), pretty)
+}
+
+/// Print `value` as JSON on stdout. Returns the exit code: 1 when it cannot
+/// be serialized (the error then goes to stderr).
+fn print_json(value: &impl serde::Serialize, pretty: bool) -> i32 {
     let out = if pretty {
-        serde_json::to_string_pretty(&sections)
+        serde_json::to_string_pretty(value)
     } else {
-        serde_json::to_string(&sections)
+        serde_json::to_string(value)
     };
     match out {
         Ok(s) => {
@@ -152,52 +136,27 @@ fn run_list_sections(file: &std::path::Path, pretty: bool) -> i32 {
     }
 }
 
-fn print_response(resp: &ipc::Response, pretty: bool) {
-    let out = if pretty {
-        serde_json::to_string_pretty(resp)
-    } else {
-        serde_json::to_string(resp)
-    };
-    match out {
-        Ok(s) => println!("{s}"),
-        Err(e) => eprintln!("{{\"error\":\"json: {e}\"}}"),
-    }
-}
-
 fn run_theme_cmd(args: &[String]) -> i32 {
     // The theme CLI reads the config dir directly, so migrate before it does.
     rmdv::config_migrate::run();
-    let sub = match args.first().map(String::as_str) {
-        Some(s) => s,
-        None => {
-            eprintln!("usage: rmdv theme <list|dir|import>");
-            return 2;
-        }
+    let Some(sub) = args.first() else {
+        eprintln!("usage: rmdv theme <list|dir|import>");
+        return 2;
     };
-    match sub {
+    match sub.as_str() {
         "list" => {
+            let tone = |dark: bool| if dark { "dark" } else { "light" };
             for p in rmdv::theme::ThemePreset::ALL {
-                println!(
-                    "{:24} {:6} builtin",
-                    rmdv::theme::preset_slug(p),
-                    if p.is_dark() { "dark" } else { "light" }
-                );
+                let slug = rmdv::theme::preset_slug(p);
+                println!("{slug:24} {:6} builtin", tone(p.is_dark()));
             }
             for t in rmdv::theme_load::bundled() {
-                println!(
-                    "{:24} {:6} bundled",
-                    t.slug,
-                    if t.dark { "dark" } else { "light" }
-                );
+                println!("{:24} {:6} bundled", t.slug, tone(t.dark));
             }
             let mut errs = Vec::new();
             for t in rmdv::theme_load::discover(&mut errs) {
-                println!(
-                    "{:24} {:6} custom ({})",
-                    t.slug,
-                    if t.dark { "dark" } else { "light" },
-                    t.path.display()
-                );
+                let path = t.path.display();
+                println!("{:24} {:6} custom ({path})", t.slug, tone(t.dark));
             }
             for e in errs {
                 eprintln!("warning: {e}");

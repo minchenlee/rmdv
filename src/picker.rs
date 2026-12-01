@@ -1,22 +1,5 @@
 use std::path::{Path, PathBuf};
 
-/// A bounded count of files rmdv can open inside a folder.
-///
-/// This deliberately mirrors the workspace tree's filtering rules.  The cap
-/// keeps folder-selection previews useful without turning a quick peek into an
-/// unbounded filesystem walk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SupportedFileCount {
-    pub count: usize,
-    pub capped: bool,
-}
-
-pub const FOLDER_FILE_COUNT_MAX_DEPTH: usize = 12;
-pub const FOLDER_FILE_COUNT_MAX_FILES: usize = 5_000;
-/// Maximum directory entries examined for one chooser preview. This bounds
-/// background work even when a tree contains only unsupported files.
-pub const FOLDER_FILE_COUNT_MAX_ENTRIES: usize = 10_000;
-
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub name: String,
@@ -29,7 +12,6 @@ pub struct Entry {
 pub struct Picker {
     pub cwd: PathBuf,
     pub entries: Vec<Entry>,
-    pub selected: usize,
     pub error: Option<String>,
     pub mode: PickerMode,
     pub show_hidden: bool,
@@ -52,7 +34,6 @@ impl Picker {
         let mut p = Self {
             cwd,
             entries: Vec::new(),
-            selected: 0,
             error: None,
             mode,
             show_hidden,
@@ -63,61 +44,49 @@ impl Picker {
 
     pub fn refresh(&mut self) {
         self.entries.clear();
-        self.selected = 0;
         self.error = None;
-        match std::fs::read_dir(&self.cwd) {
-            Ok(rd) => {
-                let mut items: Vec<Entry> = rd
-                    .filter_map(|e| e.ok())
-                    .filter_map(|e| {
-                        let path = e.path();
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        // Always skip .git (huge, never wanted).
-                        if name == ".git" {
-                            return None;
-                        }
-                        // Other dot-entries gated by toggle.
-                        if !self.show_hidden && name.starts_with('.') {
-                            return None;
-                        }
-                        let is_dir = path.is_dir();
-                        let is_md = !is_dir && is_markdown_path(&path);
-                        match self.mode {
-                            PickerMode::OpenAny => {
-                                if !is_dir && !is_md {
-                                    return None;
-                                }
-                            }
-                            PickerMode::Folder => {
-                                if !is_dir {
-                                    return None;
-                                }
-                            }
-                        }
-                        Some(Entry {
-                            name,
-                            path,
-                            is_dir,
-                            is_md,
-                        })
-                    })
-                    .collect();
-                items.sort_by(|a, b| {
-                    // Optional dot entries are additive. Keep ordinary folders
-                    // first so enabling hidden files cannot crowd familiar
-                    // destinations out of the initial Full Mindmap viewport.
-                    a.name
-                        .starts_with('.')
-                        .cmp(&b.name.starts_with('.'))
-                        .then_with(|| b.is_dir.cmp(&a.is_dir))
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
-                self.entries = items;
-            }
+        let rd = match std::fs::read_dir(&self.cwd) {
+            Ok(rd) => rd,
             Err(e) => {
                 self.error = Some(e.to_string());
+                return;
             }
-        }
+        };
+        let mut items: Vec<Entry> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                // Always skip .git (huge, never wanted); other dot-entries
+                // are gated by the toggle.
+                if name == ".git" || (!self.show_hidden && name.starts_with('.')) {
+                    return None;
+                }
+                let is_dir = path.is_dir();
+                let is_md = !is_dir && is_markdown_path(&path);
+                let wanted = match self.mode {
+                    PickerMode::OpenAny => is_dir || is_md,
+                    PickerMode::Folder => is_dir,
+                };
+                wanted.then_some(Entry {
+                    name,
+                    path,
+                    is_dir,
+                    is_md,
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            // Optional dot entries are additive. Keep ordinary folders
+            // first so enabling hidden files cannot crowd familiar
+            // destinations out of the initial Full Mindmap viewport.
+            a.name
+                .starts_with('.')
+                .cmp(&b.name.starts_with('.'))
+                .then_with(|| b.is_dir.cmp(&a.is_dir))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        self.entries = items;
     }
 
     pub fn navigate_to(&mut self, p: PathBuf) {
@@ -132,15 +101,6 @@ impl Picker {
         }
     }
 
-    pub fn move_selection(&mut self, delta: isize) {
-        if self.entries.is_empty() {
-            return;
-        }
-        let len = self.entries.len() as isize;
-        let next = (self.selected as isize + delta).rem_euclid(len);
-        self.selected = next as usize;
-    }
-
     pub fn home() -> Option<PathBuf> {
         dirs::home_dir()
     }
@@ -151,12 +111,11 @@ impl Picker {
         for c in self.cwd.components() {
             acc.push(c.as_os_str());
             let label = match c {
-                std::path::Component::RootDir => continue,
-                std::path::Component::Normal(s) => s.to_string_lossy().into_owned(),
-                std::path::Component::Prefix(p) => p.as_os_str().to_string_lossy().into_owned(),
+                std::path::Component::Normal(s) => s,
+                std::path::Component::Prefix(p) => p.as_os_str(),
                 _ => continue,
             };
-            out.push((label, acc.clone()));
+            out.push((label.to_string_lossy().into_owned(), acc.clone()));
         }
         out
     }
@@ -172,118 +131,8 @@ pub fn is_markdown_path(p: &Path) -> bool {
     }
     matches!(
         ext,
-        Some("md")
-            | Some("markdown")
-            | Some("tex")
-            | Some("json")
-            | Some("yaml")
-            | Some("yml")
-            | Some("toml")
+        Some("md" | "markdown" | "tex" | "json" | "yaml" | "yml" | "toml")
     )
-}
-
-/// Count supported files below `root` without allocating their paths.
-///
-/// The depth, hidden-file, and large-directory exclusions intentionally match
-/// `tree::build`, so the chooser's count describes the files that would become
-/// navigable after choosing the folder as a workspace.
-pub fn count_supported_files(
-    root: &Path,
-    max_depth: usize,
-    max_files: usize,
-    max_entries: usize,
-    show_hidden: bool,
-) -> Result<SupportedFileCount, String> {
-    let mut count = 0;
-    let mut examined_entries = 0;
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-
-    while let Some((dir, depth)) = stack.pop() {
-        if depth >= max_depth {
-            continue;
-        }
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if depth == 0 => return Err(error.to_string()),
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            if examined_entries >= max_entries {
-                return Ok(SupportedFileCount {
-                    count,
-                    capped: true,
-                });
-            }
-            examined_entries += 1;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(name.as_str(), ".git" | "node_modules" | "target")
-                || (!show_hidden && name.starts_with('.'))
-            {
-                continue;
-            }
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push((path, depth + 1));
-            } else if is_markdown_path(&path) {
-                count += 1;
-                if count >= max_files {
-                    return Ok(SupportedFileCount {
-                        count,
-                        capped: true,
-                    });
-                }
-            }
-        }
-    }
-
-    Ok(SupportedFileCount {
-        count,
-        capped: false,
-    })
-}
-
-/// Walk a workspace folder gathering all markdown files (limited depth + count).
-pub fn walk_markdown(
-    root: &Path,
-    max_depth: usize,
-    max_files: usize,
-    show_hidden: bool,
-) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= max_files {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut sub = Vec::new();
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name == ".git" || name == "node_modules" || name == "target" {
-                continue;
-            }
-            if !show_hidden && name.starts_with('.') {
-                continue;
-            }
-            let p = e.path();
-            if p.is_dir() {
-                if depth + 1 < max_depth {
-                    sub.push((p, depth + 1));
-                }
-            } else if is_markdown_path(&p) {
-                out.push(p);
-                if out.len() >= max_files {
-                    break;
-                }
-            }
-        }
-        sub.reverse();
-        stack.extend(sub);
-    }
-    out.sort();
-    out
 }
 
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
@@ -317,24 +166,17 @@ fn score_lowered(
     let mut prev_match = -1i32;
     let mut prev_char = ' ';
     for (i, ch) in chars.enumerate() {
-        if let Some(qc) = q_iter.peek() {
-            if *qc == ch {
-                let i = i as i32;
-                score += 10;
-                if prev_match >= 0 && i == prev_match + 1 {
-                    score += 15; // contiguous bonus
-                }
-                if prev_char == '/'
-                    || prev_char == '_'
-                    || prev_char == '-'
-                    || prev_char == ' '
-                    || i == 0
-                {
-                    score += 8; // boundary bonus
-                }
-                prev_match = i;
-                q_iter.next();
+        if q_iter.peek() == Some(&ch) {
+            let i = i as i32;
+            score += 10;
+            if prev_match >= 0 && i == prev_match + 1 {
+                score += 15; // contiguous bonus
             }
+            if matches!(prev_char, '/' | '_' | '-' | ' ') || i == 0 {
+                score += 8; // boundary bonus
+            }
+            prev_match = i;
+            q_iter.next();
         }
         prev_char = ch;
     }
@@ -437,76 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn supported_file_count_is_recursive_bounded_and_respects_filters() {
-        let root = std::env::temp_dir().join(format!(
-            "rmdv-picker-file-count-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let nested = root.join("nested");
-        let cap_dir = root.join("cap");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::create_dir_all(&cap_dir).unwrap();
-        std::fs::create_dir_all(root.join(".hidden")).unwrap();
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        std::fs::write(root.join("readme.md"), "# Root\n").unwrap();
-        std::fs::write(nested.join("data.json"), "{}\n").unwrap();
-        std::fs::write(root.join(".hidden/secret.md"), "# Hidden\n").unwrap();
-        std::fs::write(root.join("target/generated.md"), "# Generated\n").unwrap();
-        std::fs::write(cap_dir.join("one.bin"), "").unwrap();
-        std::fs::write(cap_dir.join("two.bin"), "").unwrap();
-
-        assert_eq!(
-            count_supported_files(
-                &root,
-                FOLDER_FILE_COUNT_MAX_DEPTH,
-                10,
-                FOLDER_FILE_COUNT_MAX_ENTRIES,
-                false,
-            )
-            .unwrap(),
-            SupportedFileCount {
-                count: 2,
-                capped: false
-            }
-        );
-        assert_eq!(
-            count_supported_files(
-                &root,
-                FOLDER_FILE_COUNT_MAX_DEPTH,
-                1,
-                FOLDER_FILE_COUNT_MAX_ENTRIES,
-                false,
-            )
-            .unwrap(),
-            SupportedFileCount {
-                count: 1,
-                capped: true
-            }
-        );
-        assert_eq!(
-            count_supported_files(&cap_dir, FOLDER_FILE_COUNT_MAX_DEPTH, 10, 1, false).unwrap(),
-            SupportedFileCount {
-                count: 0,
-                capped: true,
-            }
-        );
-        assert!(count_supported_files(
-            &root.join("missing"),
-            FOLDER_FILE_COUNT_MAX_DEPTH,
-            10,
-            FOLDER_FILE_COUNT_MAX_ENTRIES,
-            false,
-        )
-        .is_err());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn showing_hidden_folders_is_additive_and_keeps_documents_first() {
         let root = std::env::temp_dir().join(format!(
             "rmdv-picker-hidden-union-{}-{}",
@@ -520,22 +292,15 @@ mod tests {
         std::fs::create_dir_all(root.join("Downloads")).unwrap();
         std::fs::create_dir_all(root.join(".cache")).unwrap();
 
+        let names = |picker: &Picker| -> Vec<String> {
+            picker.entries.iter().map(|e| e.name.clone()).collect()
+        };
         let mut picker = Picker::new(Some(root.clone()), PickerMode::Folder, true);
-        let shown: Vec<&str> = picker
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(shown, vec!["Documents", "Downloads", ".cache"]);
+        assert_eq!(names(&picker), ["Documents", "Downloads", ".cache"]);
 
         picker.show_hidden = false;
         picker.refresh();
-        let hidden_off: Vec<&str> = picker
-            .entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        assert_eq!(hidden_off, vec!["Documents", "Downloads"]);
+        assert_eq!(names(&picker), ["Documents", "Downloads"]);
 
         let _ = std::fs::remove_dir_all(root);
     }

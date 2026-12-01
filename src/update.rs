@@ -152,15 +152,10 @@ pub async fn check_and_download() -> Result<Option<ReadyUpdate>> {
     tokio::fs::write(&artifact, &bytes)
         .await
         .context("write staged artifact")?;
+    // AppImage must be executable; tarballs don't care.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // AppImage must be executable; tarballs don't care.
-        if artifact.extension().and_then(|e| e.to_str()) == Some("AppImage") {
-            let mut perm = std::fs::metadata(&artifact)?.permissions();
-            perm.set_mode(0o755);
-            std::fs::set_permissions(&artifact, perm)?;
-        }
+    if artifact.extension().and_then(|e| e.to_str()) == Some("AppImage") {
+        make_executable(&artifact)?;
     }
 
     Ok(Some(ReadyUpdate {
@@ -169,6 +164,14 @@ pub async fn check_and_download() -> Result<Option<ReadyUpdate>> {
         artifact,
         sha256: entry.sha256,
     }))
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perm = std::fs::metadata(path)?.permissions();
+    perm.set_mode(0o755);
+    std::fs::set_permissions(path, perm)
 }
 
 fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
@@ -360,12 +363,7 @@ fn apply_linux(appimage: &Path) -> Result<()> {
     let tmp = exe.with_extension("new");
     std::fs::copy(appimage, &tmp).context("copy new AppImage")?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perm = std::fs::metadata(&tmp)?.permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&tmp, perm)?;
-    }
+    make_executable(&tmp)?;
     std::fs::rename(&tmp, &exe).context("swap executable")?;
 
     // Re-exec the new binary in place of this process.

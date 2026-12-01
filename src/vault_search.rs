@@ -240,6 +240,24 @@ mod tests {
         out
     }
 
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// A fresh directory for one `run` test, and a file in it holding
+    /// `matches` lines of "needle".
+    fn needle_file(tag: &str, name: &str, matches: usize) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rmdv_vault_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, "needle\n".repeat(matches)).unwrap();
+        (dir, file)
+    }
+
     #[test]
     fn match_reports_correct_line() {
         let text = "alpha\nbeta needle here\ngamma";
@@ -382,75 +400,45 @@ mod tests {
         // report `truncated` even though the merge sees only one (full) bucket.
         // Regression for the false-negative where scan_text's capped return was
         // discarded by the per-file-bucket refactor.
-        let dir = std::env::temp_dir().join(format!("rmdv_vault_run_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("big.md");
-        std::fs::write(&file, "needle\n".repeat(MAX_HITS + 50)).unwrap();
+        let (dir, file) = needle_file("run_test", "big.md", MAX_HITS + 50);
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let r = rt.block_on(run(vec![file.clone()], "needle".to_string(), 1));
+        let r = block_on(run(vec![file], "needle".to_string(), 1));
         assert_eq!(r.hits.len(), MAX_HITS);
         assert!(r.truncated, "single file over cap must report truncated");
 
-        let _ = std::fs::remove_file(&file);
-        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn run_skips_files_over_the_size_cap() {
-        let dir = std::env::temp_dir().join(format!("rmdv_vault_size_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let small = dir.join("small.md");
-        std::fs::write(&small, "needle\n").unwrap();
+        let (dir, small) = needle_file("size_test", "small.md", 1);
         // Sparse: the length exceeds the cap without writing 16 MiB of data.
         let big = dir.join("big.md");
         let file = std::fs::File::create(&big).unwrap();
         file.set_len(MAX_FILE_BYTES + 1).unwrap();
         drop(file);
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        assert!(rt.block_on(read_capped(&big)).is_none());
-        let r = rt.block_on(run(
-            vec![big.clone(), small.clone()],
-            "needle".to_string(),
-            1,
-        ));
+        assert!(block_on(read_capped(&big)).is_none());
+        let r = block_on(run(vec![big, small.clone()], "needle".to_string(), 1));
         assert_eq!(r.hits.len(), 1);
         assert_eq!(r.hits[0].path, small);
 
-        let _ = std::fs::remove_file(&small);
-        let _ = std::fs::remove_file(&big);
-        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn run_exact_cap_no_remainder_not_truncated() {
         // Exactly MAX_HITS matches across the corpus with nothing left over must
         // NOT be flagged truncated (guards against an over-eager exact-fill flag).
-        let dir =
-            std::env::temp_dir().join(format!("rmdv_vault_exact_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("exact.md");
-        std::fs::write(&file, "needle\n".repeat(MAX_HITS)).unwrap();
+        let (dir, file) = needle_file("exact_test", "exact.md", MAX_HITS);
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let r = rt.block_on(run(vec![file.clone()], "needle".to_string(), 1));
+        let r = block_on(run(vec![file], "needle".to_string(), 1));
         assert_eq!(r.hits.len(), MAX_HITS);
         assert!(
             !r.truncated,
             "exact fill with no remainder is not truncated"
         );
 
-        let _ = std::fs::remove_file(&file);
-        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

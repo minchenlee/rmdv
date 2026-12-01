@@ -174,16 +174,21 @@ fn apply_delta(new: &str, prefix: usize, suffix: usize, middle: &[u8]) -> String
 mod tests {
     use super::*;
 
+    /// Push `snapshots` in order, then pop every one back, newest first.
+    fn assert_round_trips(snapshots: &[&str]) {
+        let mut s = SnapshotStack::default();
+        for snapshot in snapshots {
+            s.push(snapshot.to_string());
+        }
+        for snapshot in snapshots.iter().rev() {
+            assert_eq!(s.pop().as_deref(), Some(*snapshot));
+        }
+        assert_eq!(s.pop(), None);
+    }
+
     #[test]
     fn push_pop_round_trips() {
-        let mut s = SnapshotStack::default();
-        s.push("hello".into());
-        s.push("hello world".into());
-        s.push("help world".into());
-        assert_eq!(s.pop().as_deref(), Some("help world"));
-        assert_eq!(s.pop().as_deref(), Some("hello world"));
-        assert_eq!(s.pop().as_deref(), Some("hello"));
-        assert_eq!(s.pop(), None);
+        assert_round_trips(&["hello", "hello world", "help world"]);
     }
 
     fn floor_boundary(s: &str, i: usize) -> usize {
@@ -236,21 +241,13 @@ mod tests {
 
     #[test]
     fn unicode_boundary_deltas_round_trip() {
-        let mut s = SnapshotStack::default();
         // é (C3 A9) -> è (C3 A8): byte prefix splits mid-codepoint.
-        s.push("café".into());
-        s.push("cafè".into());
-        assert_eq!(s.pop().as_deref(), Some("cafè"));
-        assert_eq!(s.pop().as_deref(), Some("café"));
+        assert_round_trips(&["café", "cafè"]);
     }
 
     #[test]
     fn identical_consecutive_snapshots() {
-        let mut s = SnapshotStack::default();
-        s.push("same".into());
-        s.push("same".into());
-        assert_eq!(s.pop().as_deref(), Some("same"));
-        assert_eq!(s.pop().as_deref(), Some("same"));
+        assert_round_trips(&["same", "same"]);
     }
 
     #[test]
@@ -269,24 +266,12 @@ mod tests {
 
     #[test]
     fn overlapping_prefix_suffix_repeated_text() {
-        let mut s = SnapshotStack::default();
-        s.push("aaaa".into());
-        s.push("aaaaaa".into());
-        s.push("aaa".into());
-        assert_eq!(s.pop().as_deref(), Some("aaa"));
-        assert_eq!(s.pop().as_deref(), Some("aaaaaa"));
-        assert_eq!(s.pop().as_deref(), Some("aaaa"));
+        assert_round_trips(&["aaaa", "aaaaaa", "aaa"]);
     }
 
     #[test]
     fn empty_strings() {
-        let mut s = SnapshotStack::default();
-        s.push(String::new());
-        s.push("text".into());
-        s.push(String::new());
-        assert_eq!(s.pop().as_deref(), Some(""));
-        assert_eq!(s.pop().as_deref(), Some("text"));
-        assert_eq!(s.pop().as_deref(), Some(""));
+        assert_round_trips(&["", "text", ""]);
     }
 
     #[test]

@@ -6,26 +6,18 @@
 //! run we copy the legacy tree into the new location if — and only if — the new
 //! location does not exist yet, so we never clobber newer state.
 
-use std::path::PathBuf;
 use std::sync::Once;
 
 static MIGRATE_ONCE: Once = Once::new();
-
-fn legacy_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("mdv"))
-}
-
-fn new_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("rmdv"))
-}
 
 /// Run the legacy → new copy exactly once per process. Idempotent and safe to
 /// call before every config read; the `Once` guard makes repeat calls free.
 pub fn run() {
     MIGRATE_ONCE.call_once(|| {
-        let (Some(old), Some(new)) = (legacy_dir(), new_dir()) else {
+        let Some(config) = dirs::config_dir() else {
             return;
         };
+        let (old, new) = (config.join("mdv"), config.join("rmdv"));
         // Only migrate when the legacy dir exists and the new one does not.
         if !old.is_dir() || new.exists() {
             return;
