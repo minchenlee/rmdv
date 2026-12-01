@@ -41,7 +41,7 @@ struct H {
     origin: Vector,
 }
 
-fn renderer() -> iced::Renderer {
+pub(super) fn renderer() -> iced::Renderer {
     use iced::advanced::renderer::Headless;
     iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
         iced::Font::DEFAULT,
@@ -144,7 +144,7 @@ fn clipboard_writes(task: Task<Message>) -> Vec<String> {
     })
 }
 
-fn rd(app: &App) -> &rich::RichDoc {
+pub(super) fn rd(app: &App) -> &rich::RichDoc {
     app.rich.doc.as_ref().expect("a WYSIWYG document")
 }
 
@@ -347,6 +347,14 @@ impl H {
         let _ = self.app.update(message);
     }
 
+    /// The write of the current source came back.
+    fn file_saved(&mut self) {
+        self.apply(Message::FileSaved {
+            result: Ok(()),
+            saved_source: self.app.source.clone(),
+        });
+    }
+
     /// Applies `action`, as the surface reports it.
     fn act(&mut self, action: Action) {
         self.apply(Message::Rich(action));
@@ -405,11 +413,7 @@ impl H {
     }
 
     fn pixels(&mut self) -> Vec<u8> {
-        self.pixels_with_cursor(mouse::Cursor::Unavailable)
-    }
-
-    fn pixels_with_cursor(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
-        self.pixels_at_size(SIZE, cursor)
+        self.pixels_at_size(SIZE, mouse::Cursor::Unavailable)
     }
 
     fn pixels_at_size(&mut self, size: Size, cursor: mouse::Cursor) -> Vec<u8> {
@@ -618,11 +622,7 @@ fn rich_app_save_writes_markdown_and_clears_dirty() {
     assert!(h.app.dirty);
     h.apply(Message::SaveFile);
     assert_eq!(h.app.source, "# Title\n\nA Some *text*.\n");
-    let saved = h.app.source.clone();
-    h.apply(Message::FileSaved {
-        result: Ok(()),
-        saved_source: saved,
-    });
+    h.file_saved();
     assert!(!h.app.dirty);
     assert!(!rd(&h.app).doc.is_dirty());
 }
@@ -960,11 +960,7 @@ fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
     h.apply(Message::RichDiskLoaded(Ok((path, "Other.\n".to_string()))));
     assert!(rd(&h.app).disk.is_some());
     h.apply(Message::SaveFile);
-    let saved = h.app.source.clone();
-    h.apply(Message::FileSaved {
-        result: Ok(()),
-        saved_source: saved,
-    });
+    h.file_saved();
     assert!(
         rd(&h.app).disk.is_none(),
         "the write replaced the disk text"
@@ -1100,11 +1096,7 @@ fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
     let started = h.app.rich_disk_read();
     // ...then ⌘S writes ours before the read returns.
     h.apply(Message::SaveFile);
-    let saved = h.app.source.clone();
-    h.apply(Message::FileSaved {
-        result: Ok(()),
-        saved_source: saved,
-    });
+    h.file_saved();
     h.apply(Message::RichDiskRead(
         started,
         Ok((path, "Other.\n".to_string())),
@@ -3302,22 +3294,13 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         // Document selection present even if view caret was cleared still opens link on Cmd+K.
         let k = row_with(&h.app, "see docs");
         rd(&h.app).view.set_caret(None);
-        h.app
-            .rich
-            .doc
-            .as_mut()
-            .unwrap()
-            .doc
-            .set_selection(Some(crate::doc::Selection {
-                anchor: crate::doc::Pos {
-                    node: NodeId(k),
-                    byte: 4,
-                },
-                head: crate::doc::Pos {
-                    node: NodeId(k),
-                    byte: 8,
-                },
-            }));
+        let node = NodeId(k);
+        let at = |byte| crate::doc::Pos { node, byte };
+        let doc = &mut h.app.rich.doc.as_mut().unwrap().doc;
+        doc.set_selection(Some(crate::doc::Selection {
+            anchor: at(4),
+            head: at(8),
+        }));
         assert!(h.app.key_context().rich_selection_or_caret);
         h.key(cmd("k", key::Code::KeyK));
         assert!(
@@ -3375,7 +3358,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     );
     assert_eq!(h.app.context_menu.as_ref().unwrap().highlighted, Some(2));
 
-    let px = h.pixels_with_cursor(mouse::Cursor::Available(row0_pt));
+    let px = h.pixels_at_size(SIZE, mouse::Cursor::Available(row0_pt));
     let expected_acc = rgba8(h.app.palette.accent);
     let row0_px = pixel_at(&px, row0_pt.x as u32, row0_pt.y as u32);
     let row1_px = pixel_at(&px, row1_pt.x as u32, row1_pt.y as u32);
@@ -3404,7 +3387,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     );
     assert_eq!(h.app.rich_slash_items().unwrap().1, 1);
 
-    let slash_px = h.pixels_with_cursor(mouse::Cursor::Available(slash_row0_pt));
+    let slash_px = h.pixels_at_size(SIZE, mouse::Cursor::Available(slash_row0_pt));
     let slash_row0_px = pixel_at(&slash_px, slash_row0_pt.x as u32, slash_row0_pt.y as u32);
     let slash_row1_px = pixel_at(&slash_px, slash_row1_pt.x as u32, slash_row1_pt.y as u32);
     assert!(
@@ -3431,7 +3414,7 @@ fn rich_floating_menus_hover_and_keyboard_highlight_never_light_two_rows() {
     };
     let b_pt = Point::new(bar_left + MENU_PAD + 3.0, bar_top + MENU_PAD + 3.0) + h.origin;
     h.send(b_pt, vec![moved(b_pt)]);
-    let sel_px = h.pixels_with_cursor(mouse::Cursor::Available(b_pt));
+    let sel_px = h.pixels_at_size(SIZE, mouse::Cursor::Available(b_pt));
     let b_px = pixel_at(&sel_px, b_pt.x as u32, b_pt.y as u32);
     assert!(
         max_channel_diff(b_px, expected_acc) <= 35,
@@ -3753,6 +3736,15 @@ fn rich_block_ops_app_heading_prefix_changes_level() {
 
 // ---- M4 WP10: code blocks (names start with rich_blocks_app_) ----
 
+/// `source` open with the caret at `byte` of the row `key_of` finds; gives
+/// that row's key too.
+fn open_at(source: &str, key_of: fn(&App) -> u64, byte: usize) -> (H, u64) {
+    let h = H::new(source);
+    let key = key_of(&h.app);
+    h.set_caret(key, byte);
+    (h, key)
+}
+
 /// Key of the first node whose kind `f` accepts.
 fn kind_key(app: &App, f: impl Fn(&Kind) -> bool) -> u64 {
     rd(app)
@@ -3789,9 +3781,7 @@ fn rich_blocks_app_code_block_is_an_editable_monospace_row() {
 
 #[test]
 fn rich_blocks_app_code_keys_edit_the_block_text() {
-    let mut h = H::new("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n");
-    let key = code_key(&h.app);
-    h.set_caret(key, 4);
+    let (mut h, key) = open_at("Intro.\n\n```rust\nfn a() {}\n```\n\nAfter.\n", code_key, 4);
     h.type_text("x");
     assert_eq!(h.md(), "Intro.\n\n```rust\nfn ax() {}\n```\n\nAfter.\n");
     // Markdown input rules and escaping do not apply: `# `, `*` stay.
@@ -3825,9 +3815,7 @@ fn rich_blocks_app_code_keys_edit_the_block_text() {
 
 #[test]
 fn rich_blocks_app_code_enter_twice_on_the_last_line_leaves_the_block() {
-    let mut h = H::new("```\ncode\n```\n");
-    let key = code_key(&h.app);
-    h.set_caret(key, 4);
+    let (mut h, key) = open_at("```\ncode\n```\n", code_key, 4);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(h.md(), "```\ncode\n\n```\n");
     h.key(named(key::Named::Enter, key::Code::Enter));
@@ -3840,9 +3828,7 @@ fn rich_blocks_app_code_enter_twice_on_the_last_line_leaves_the_block() {
 
 #[test]
 fn rich_blocks_app_code_backspace_in_an_empty_block_makes_a_paragraph() {
-    let mut h = H::new("Intro.\n\n```\nx\n```\n");
-    let key = code_key(&h.app);
-    h.set_caret(key, 1);
+    let (mut h, key) = open_at("Intro.\n\n```\nx\n```\n", code_key, 1);
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     // Empty now; Backspace at its start does not join the paragraph above.
     assert!(rd(&h.app)
@@ -4083,9 +4069,7 @@ fn rich_blocks_app_table_backspace_at_a_cell_start_does_nothing() {
 
 #[test]
 fn rich_blocks_app_table_tab_and_shift_tab_move_between_cells() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 4);
+    let (mut h, key) = open_at(TABLE, table_key, 4);
     h.key(named(key::Named::Tab, key::Code::Tab));
     assert_eq!(h.caret(), Some(pos(key, 7)));
     h.key(shift_named(key::Named::Tab, key::Code::Tab));
@@ -4096,9 +4080,7 @@ fn rich_blocks_app_table_tab_and_shift_tab_move_between_cells() {
 
 #[test]
 fn rich_blocks_app_table_tab_in_the_last_cell_adds_a_row() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 11);
+    let (mut h, _) = open_at(TABLE, table_key, 11);
     h.key(named(key::Named::Tab, key::Code::Tab));
     h.type_text("g");
     let md = h.md();
@@ -4113,9 +4095,7 @@ fn rich_blocks_app_table_tab_in_the_last_cell_adds_a_row() {
 
 #[test]
 fn rich_blocks_app_table_enter_moves_down_and_adds_a_row_at_the_end() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 3);
+    let (mut h, key) = open_at(TABLE, table_key, 3);
     h.key(named(key::Named::Enter, key::Code::Enter));
     assert_eq!(h.caret(), Some(pos(key, 7)));
     h.key(named(key::Named::Enter, key::Code::Enter));
@@ -4129,9 +4109,7 @@ fn rich_blocks_app_table_enter_moves_down_and_adds_a_row_at_the_end() {
 
 #[test]
 fn rich_blocks_app_table_arrows_cross_cells() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 5);
+    let (mut h, key) = open_at(TABLE, table_key, 5);
     h.key(named(key::Named::ArrowRight, key::Code::ArrowRight));
     assert_eq!(h.caret(), Some(pos(key, 6)));
     h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
@@ -4149,9 +4127,7 @@ fn rich_blocks_app_table_arrows_cross_cells() {
 
 #[test]
 fn rich_blocks_app_table_bold_in_a_cell() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 7);
+    let (mut h, _) = open_at(TABLE, table_key, 7);
     h.key(shift_named(key::Named::ArrowLeft, key::Code::ArrowLeft));
     h.key(cmd("b", key::Code::KeyB));
     assert_eq!(h.md().lines().nth(4), Some("| c | **d** |"));
@@ -4159,9 +4135,7 @@ fn rich_blocks_app_table_bold_in_a_cell() {
 
 #[test]
 fn rich_blocks_app_table_undo_restores_the_cell() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 9);
+    let (mut h, _) = open_at(TABLE, table_key, 9);
     h.type_text("zz");
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(h.md(), TABLE);
@@ -4248,9 +4222,7 @@ fn rich_blocks_app_table_context_menu_row_and_column_items() {
 
 #[test]
 fn rich_blocks_app_table_shift_selection_stays_in_the_cell() {
-    let mut h = H::new(TABLE);
-    let key = table_key(&h.app);
-    h.set_caret(key, 6);
+    let (mut h, _) = open_at(TABLE, table_key, 6);
     let shift_right = || shift_named(key::Named::ArrowRight, key::Code::ArrowRight);
     h.key(shift_right());
     h.key(shift_right());
@@ -4277,9 +4249,7 @@ fn rich_blocks_app_table_select_all_then_type_or_delete() {
         (ch("x", key::Code::KeyX), "x\n"),
         (named(key::Named::Backspace, key::Code::Backspace), ""),
     ] {
-        let mut h = H::new(TABLE);
-        let key = table_key(&h.app);
-        h.set_caret(key, 3);
+        let (mut h, _) = open_at(TABLE, table_key, 3);
         h.key(cmd("a", key::Code::KeyA));
         h.key(cmd("c", key::Code::KeyC));
         h.key(ev);
@@ -4334,9 +4304,7 @@ fn rich_blocks_app_table_range_from_a_paragraph_into_the_table() {
 #[test]
 fn rich_blocks_app_table_slash_in_a_cell_opens_no_menu() {
     // A one-cell table: its row's text is the "/" alone.
-    let mut h = H::new("Intro.\n\n|  |\n|---|\n");
-    let key = table_key(&h.app);
-    h.set_caret(key, 0);
+    let (mut h, key) = open_at("Intro.\n\n|  |\n|---|\n", table_key, 0);
     h.type_text("/");
     assert!(h.app.rich_slash_items().is_none());
     assert_eq!(rd(&h.app).view.row_text(key), "/");
@@ -4523,6 +4491,7 @@ fn fake_png() -> Option<Vec<u8>> {
     Some(b"\x89PNG fake".to_vec())
 }
 
+/// The sorted names of the files in `dir`'s `assets` folder.
 fn assets(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir.join("assets"))
         .map(|r| {
@@ -5002,17 +4971,7 @@ fn rich_blocks_app_table_right_click_acts_on_the_clicked_cell() {
     std::thread::sleep(std::time::Duration::from_millis(400));
     let at = byte_point(&h, key, 8);
     h.right_click(at);
-    let ctx = h.app.context_menu.as_ref().expect("context menu open");
-    let m = ctx
-        .entries
-        .iter()
-        .find_map(|e| match e {
-            MenuEntry::Item {
-                label: l, message, ..
-            } if l == "Delete row" => message.clone(),
-            _ => None,
-        })
-        .expect("Delete row");
+    let m = menu_message(&h.app, "Delete row").expect("Delete row");
     h.app.context_menu = None;
     h.apply(m);
     assert_eq!(h.md(), "Intro.\n\n| a | b |\n|---|---|\n| c | d |\n");
@@ -5053,9 +5012,7 @@ fn rich_blocks_app_table_cmd_k_links_in_the_cell() {
 #[test]
 fn rich_blocks_app_code_info_suffix_keeps_the_incremental_highlight() {
     let src = "Intro.\n\n```rust linenos\nfn a() {}\n```\n";
-    let mut h = H::new(src);
-    let key = code_key(&h.app);
-    h.set_caret(key, 4);
+    let (mut h, key) = open_at(src, code_key, 4);
     h.type_text("xyz");
     h.app.rich_settle();
     assert_eq!(h.md(), "Intro.\n\n```rust linenos\nfn axyz() {}\n```\n");
@@ -5204,17 +5161,8 @@ fn rich_blocks_app_table_right_click_beside_the_table_has_no_table_items() {
     std::thread::sleep(std::time::Duration::from_millis(400));
     let intro = rd(&h.app).doc.nodes()[0].id().get();
     let r = h.row_rect(intro);
-    let at = Point::new(r.x + 10.0, r.y + r.height * 0.5);
-    h.right_click(at);
-    let ctx = h.app.context_menu.as_ref().expect("context menu open");
-    let labels: Vec<&str> = ctx
-        .entries
-        .iter()
-        .filter_map(|e| match e {
-            MenuEntry::Item { label, .. } => Some(label.as_str()),
-            _ => None,
-        })
-        .collect();
+    h.right_click(Point::new(r.x + 10.0, r.y + r.height * 0.5));
+    let labels = menu_labels(&h.app);
     assert!(labels.contains(&"Paste"), "{labels:?}");
     assert!(!labels.contains(&"Delete row"), "{labels:?}");
     assert!(!labels.contains(&"Delete table"), "{labels:?}");
@@ -5431,17 +5379,6 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let dest = dir.join("assets").join("image.png");
-    let names = |d: &Path| -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(d.join("assets"))
-            .map(|r| {
-                r.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort();
-        v
-    };
     let pick = |dest: PathBuf| {
         move |taken: &mut dyn FnMut(&Path) -> bool| {
             let alt = dest.with_file_name("image-2.png");
@@ -5465,7 +5402,7 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
         },
     );
     assert!(out.is_err());
-    assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+    assert!(assets(&dir).is_empty(), "{:?}", assets(&dir));
     // Another program takes the name while the bytes are written: its
     // file stays, and the image takes the next name.
     let theirs = dest.clone();
@@ -5481,7 +5418,7 @@ fn rich_blocks_app_image_write_goes_through_a_temporary_file() {
     assert_eq!(url, "assets/image-2.png");
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "ours");
-    assert_eq!(names(&dir), vec!["image-2.png", "image.png"]);
+    assert_eq!(assets(&dir), vec!["image-2.png", "image.png"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
