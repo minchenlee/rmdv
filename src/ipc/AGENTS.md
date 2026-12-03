@@ -46,7 +46,8 @@ lookup. It does not own Iced view state or document rendering.
 - Preserve one-line JSON request/response semantics, field names, command
   meanings, single-instance fallback, and stale-socket recovery unless the
   design spec and tests change together.
-- Keep Windows and Unix implementations compiling; do not silently replace a
+- Keep Windows and Unix implementations compiling (CI `Windows check` and the
+  Linux/macOS test jobs enforce this); do not silently replace a
   cross-platform `cfg` path with a Unix-only API.
 - Route app behavior through `Message::Ipc`; do not add a second UI-control
   path inside `client.rs`, `server.rs`, or `sections.rs`.
