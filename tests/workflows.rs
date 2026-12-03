@@ -17,8 +17,15 @@ fn triggers(workflow: &str) -> Option<Vec<String>> {
     {
         return None;
     }
-    let tops: Vec<usize> = (0..lines.len()).filter(|&i| lines[i] == "on:").collect();
-    if tops.len() != 1 {
+    // Any column-0 spelling of the `on` key (quoted, `true`, inline) other
+    // than exactly one plain `on:` line makes the file ambiguous to this scan.
+    let is_on_key = |l: &str| {
+        ["on:", "\"on\":", "'on':", "true:", "on :"]
+            .iter()
+            .any(|k| l.starts_with(k))
+    };
+    let tops: Vec<usize> = (0..lines.len()).filter(|&i| is_on_key(&lines[i])).collect();
+    if tops.len() != 1 || lines[tops[0]] != "on:" {
         return None;
     }
     let mut names = Vec::new();
@@ -36,8 +43,13 @@ fn triggers(workflow: &str) -> Option<Vec<String>> {
             return None;
         }
         if indent == want {
-            let name = line.trim();
-            names.push(name.split(':').next().unwrap_or(name).to_string());
+            // A trigger line is exactly `name:`; anything after the colon
+            // (a scalar such as `workflow_dispatch:push`) is not a trigger.
+            let name = line.trim().strip_suffix(':')?;
+            if name.contains(':') || name.contains(' ') {
+                return None;
+            }
+            names.push(name.to_string());
         }
     }
     Some(names)
@@ -77,6 +89,12 @@ fn the_trigger_scan_refuses_what_it_cannot_read() {
     assert_eq!(triggers(tab), None);
     // The inline form has no `on:` line on its own.
     assert_eq!(triggers("on: [push]\n"), None);
+    // A quoted `on` key beside the plain one, and a scalar after the colon.
+    assert_eq!(
+        triggers("'on':\n  push:\non:\n  workflow_dispatch:\n"),
+        None
+    );
+    assert_eq!(triggers("on:\n  workflow_dispatch:push\n"), None);
     // Valid block forms: a trailing comment and four-space indentation.
     let four = "on: # manual only\n    workflow_dispatch:\njobs:\n";
     assert_eq!(triggers(four), Some(vec!["workflow_dispatch".to_string()]));
