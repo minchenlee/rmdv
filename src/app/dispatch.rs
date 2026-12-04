@@ -2620,12 +2620,19 @@ impl App {
                 self.dirty = self.source != self.saved_source;
                 let saved_source = text.clone();
                 let prime = self.prime_diagram_cache();
+                // M5: the answer is matched to its file; the write knows its
+                // place in the order of saves.
+                self.rich
+                    .saves_in_flight
+                    .push((path.clone(), saved_source.clone()));
+                self.rich.last_written = Some(saved_source.clone());
+                let ticket = super::autosave::save_ticket();
                 Task::batch([
                     Task::perform(
                         async move {
                             // Temporary file and rename (M5, spec §7).
                             tokio::task::spawn_blocking(move || {
-                                super::autosave::write_atomic(&path, &text)
+                                super::autosave::write_saved(&path, &text, ticket)
                             })
                             .await
                             .map_err(|e| e.to_string())?
@@ -2642,12 +2649,26 @@ impl App {
             Message::FileSaved {
                 result: Ok(()),
                 saved_source,
+            } if !self.save_answer_is_current(&saved_source) => {
+                // A save of a file that is no longer open: it wrote, and a
+                // newer save (before the switch) wrote after it.
+                let _ = self.rich_take_autosave(&saved_source);
+                Task::none()
+            }
+            Message::FileSaved {
+                result: Ok(()),
+                saved_source,
             } => {
                 let quiet = self.rich_take_autosave(&saved_source);
-                self.bump_file_refresh_generation();
-                // The file now holds a text of ours: a disk version the bar
-                // offered is gone (D9).
-                self.rich_wrote();
+                // A save the text has moved past (more typing, a newer save,
+                // a switch whose open is still loading) leaves the reads and
+                // loads begun since alone: the newer save owns them (M5).
+                if self.source == saved_source {
+                    self.bump_file_refresh_generation();
+                    // The file now holds a text of ours: a disk version the
+                    // bar offered is gone (D9).
+                    self.rich_wrote();
+                }
                 // An older write may finish after a newer save was queued. Only
                 // advance the persisted baseline when this is still the source
                 // shown by the app; otherwise the newer write owns the state.
@@ -2682,6 +2703,11 @@ impl App {
                 saved_source,
             } => {
                 let _ = self.rich_take_autosave(&saved_source);
+                if !self.save_answer_is_current(&saved_source) {
+                    // The file is no longer open, and the switch away from
+                    // it saved after this write was dispatched.
+                    return Task::none();
+                }
                 self.bump_file_refresh_generation();
                 // Keep the guard armed if the failed write is still the active
                 // document state. A later save may already have superseded it.
@@ -3093,6 +3119,19 @@ impl App {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                // Our own save coming back (M5 autosaves often): the text is
+                // the one shown; reloading would only reset the view.
+                if let Ok((path, source)) = &result {
+                    if !self.dirty
+                        && *path == request.path
+                        && self.file.as_ref() == Some(path)
+                        && *source == self.source
+                        && *source == self.saved_source
+                        && self.editor.is_none()
+                    {
+                        return Task::none();
+                    }
+                }
                 let commit = match self.rich_resolve_src(false) {
                     Err(held) => {
                         return Task::batch([
@@ -3401,7 +3440,7 @@ impl App {
             }
             Message::InstallUpdate => {
                 // Installing relaunches rmdv, which would drop unsaved edits.
-                if self.dirty && self.pending_update.is_some() {
+                if self.pending_update.is_some() && self.dirty_after_autosave() {
                     return self.show_unsaved_edits_toast(format!(
                         "unsaved edits in {}; save or discard before installing the update",
                         self.file

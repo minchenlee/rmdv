@@ -622,7 +622,13 @@ fn rich_app_dirty_external_change_offers_both_choices() {
     assert!(rd(&h.app).disk.is_none());
     assert!(ast_text(&h.app).contains("Mine One."));
     assert!(h.app.dirty);
-    // Again, and load the disk version this time.
+    // The same disk version again: already decided, no bar (M5).
+    let _ = h
+        .app
+        .update(Message::RichDiskLoaded(Ok((path.clone(), disk.clone()))));
+    assert!(rd(&h.app).disk.is_none());
+    // A newer disk version, and load it this time.
+    let disk = "# Title\n\nOne.\n\nTwo from disk, again.\n".to_string();
     let _ = h
         .app
         .update(Message::RichDiskLoaded(Ok((path.clone(), disk.clone()))));

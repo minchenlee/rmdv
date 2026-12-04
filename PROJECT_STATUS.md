@@ -1,6 +1,6 @@
 # rmdv — project status
 
-Last verified: 2026-10-26 (Asia/Taipei)
+Last verified: 2026-12-04 (Asia/Taipei) for MDV-051; other sections 2026-10-26
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
@@ -42,6 +42,16 @@ manual evidence before mutation.
   [`docs/plans/completed/MDV-048-pointer-support.md`](docs/plans/completed/MDV-048-pointer-support.md).
 
 ## Live workstreams
+
+- `MDV-051` WYSIWYG editing on `feat/wysiwyg` (not on `main`, not released).
+  M0–M4 accepted. M5 ("replace edit mode") is implemented and waits for the
+  owner's trial: editing in place is on by default (`RMDV_WYSIWYG=0` turns it
+  off), autosave (1 s after the last edit, focus loss, before another file
+  opens, before close), external changes reload or ask (decision 9), saves
+  go through a temporary file and a rename. Zen stays as the source view.
+  Draft PR `feat/wysiwyg` → `main`; merging needs owner authority. Contract:
+  [`docs/plans/active/MDV-051-wysiwyg/roadmap.md`](docs/plans/active/MDV-051-wysiwyg/roadmap.md),
+  decisions in the same folder.
 
 - `MDV-049` Mermaid: external PR #82 (Merman, dagre only) conflicts with
   `8d8b9eb` in `src/diagram.rs`; we rebase it for the author.

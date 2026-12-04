@@ -99,6 +99,12 @@ pub(crate) struct Rich {
     pub(super) autosave_gen: u64,
     /// The text of the autosave in flight: its success shows no toast.
     pub(super) autosave_text: Option<String>,
+    /// Saves dispatched and not yet answered: the file and the text. An
+    /// answer for a file that is no longer open changes nothing.
+    pub(super) saves_in_flight: Vec<(PathBuf, String)>,
+    /// The last text this window wrote to the open file: a read that finds
+    /// it is our own write, not an external change.
+    pub(super) last_written: Option<String>,
 }
 
 /// The source editor of a diagram, math or opaque block (decision row
@@ -271,6 +277,8 @@ impl Default for Rich {
             sel_bar_gen: 0,
             autosave_gen: 0,
             autosave_text: None,
+            saves_in_flight: Vec::new(),
+            last_written: None,
         }
     }
 }
@@ -1218,6 +1226,7 @@ impl App {
         } else {
             // Another document: an editor of the old one goes with it.
             self.rich.src = None;
+            self.rich.last_written = None;
             self.rich_dismiss_popups();
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
@@ -1517,8 +1526,10 @@ impl App {
             }
             Message::RichEnter => Some(self.rich_enter()),
             Message::RichKeepMine => {
-                if let Some(rd) = self.rich.doc.as_mut() {
-                    rd.disk = None;
+                // The disk holds their version now: mine is unsaved against
+                // it, and autosave may replace it (M5).
+                if let Some(theirs) = self.rich.doc.as_mut().and_then(|rd| rd.disk.take()) {
+                    self.saved_source = theirs;
                 }
                 // Mine is the version to keep: autosave writes it (M5).
                 Some(self.rich_schedule_autosave())
@@ -1538,6 +1549,7 @@ impl App {
                 if self.file.as_ref() != Some(path)
                     || *text == self.saved_source
                     || *text == rd.doc.markdown()
+                    || self.rich.last_written.as_deref() == Some(text.as_str())
                 {
                     return Some(Task::none());
                 }

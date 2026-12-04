@@ -378,3 +378,93 @@ fn rich_app_m5_keep_mine_writes_mine() {
     assert!(rd(&app).disk.is_none());
     assert_eq!(rd(&app).doc.markdown(), "kOne.\n");
 }
+
+// ---- review r1 ----
+
+#[test]
+fn rich_app_m5_r1_autosave_never_writes_over_an_unseen_external_change() {
+    // The agent writes before the watcher polls: the timer must not save
+    // over it; the bar offers both versions.
+    let d = dir("r1-race");
+    let path = d.join("a.md");
+    let mut app = open(&path, "One.\n");
+    let _ = type_at_start(&mut app, "m");
+    std::fs::write(&path, "Agent.\n").unwrap();
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(!saves(task));
+    assert_eq!(disk(&path), "Agent.\n");
+    assert_eq!(rd(&app).disk.as_deref(), Some("Agent.\n"));
+    assert!(app.dirty);
+    // The same before a file switch: the open waits, the bar decides.
+    let b = d.join("b.md");
+    std::fs::write(&b, "B.\n").unwrap();
+    let _ = app.update(Message::RichKeepMine);
+    std::fs::write(&path, "Agent again.\n").unwrap();
+    let _ = app.update(Message::PickerOpenFile(b));
+    assert_eq!(disk(&path), "Agent again.\n");
+    assert_eq!(app.file.as_deref(), Some(path.as_path()));
+    assert_eq!(rd(&app).disk.as_deref(), Some("Agent again.\n"));
+}
+
+#[test]
+fn rich_app_m5_r1_no_autosave_while_a_source_editor_is_open() {
+    let d = dir("r1-src");
+    let path = d.join("a.md");
+    let mut app = open(&path, "One.\n\n<div>\nA\n</div>\n");
+    let _ = type_at_start(&mut app, "e");
+    let node = rd(&app)
+        .doc
+        .nodes()
+        .iter()
+        .find(|n| n.is_opaque())
+        .map(|n| n.id())
+        .unwrap();
+    let _ = app.rich_open_src(node);
+    assert!(app.rich.src.is_some());
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(!saves(task));
+    let task = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
+    assert!(!saves(task));
+    assert_eq!(disk(&path), "One.\n\n<div>\nA\n</div>\n");
+    assert!(app.rich.src.is_some(), "the editor stays open");
+}
+
+#[test]
+fn rich_app_m5_r1_a_late_background_save_does_not_break_the_next_open() {
+    let d = dir("r1-late");
+    let (a, b) = (d.join("a.md"), d.join("b.md"));
+    std::fs::write(&b, "B.\n").unwrap();
+    let mut app = open(&a, "One.\n");
+    let _ = type_at_start(&mut app, "1");
+    // The timer's save is dispatched but has not run yet.
+    let late = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    // More typing, then a switch: the switch writes the newer text.
+    let _ = type_at_start(&mut app, "2");
+    let open_b = app.update(Message::PickerOpenFile(b.clone()));
+    assert_eq!(disk(&a), "21One.\n");
+    // The late save runs now: it must not write its older text...
+    let late_msgs = drive(late, is_saved);
+    assert_eq!(disk(&a), "21One.\n", "an older save never wins");
+    // ...and B's load still lands after its answer.
+    for m in late_msgs {
+        let _ = app.update(m);
+    }
+    for m in drive(open_b, |m| matches!(m, Message::FileLoadCompleted { .. })) {
+        let _ = app.update(m);
+    }
+    assert_eq!(app.file.as_deref(), Some(b.as_path()));
+    assert_eq!(app.source, "B.\n");
+    assert!(!app.dirty);
+}
+
+#[test]
+fn rich_app_m5_r1_a_read_only_file_is_not_replaced() {
+    let d = dir("r1-ro");
+    let path = d.join("a.md");
+    std::fs::write(&path, "Locked.\n").unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert!(write_atomic(&path, "New.\n").is_err());
+    assert_eq!(disk(&path), "Locked.\n");
+}

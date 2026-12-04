@@ -2196,3 +2196,27 @@ fn rich_doc_m5_list_nested_with_a_tab_is_editable() {
         assert_eq!(again.nodes().len(), d.nodes().len());
     }
 }
+
+#[test]
+fn rich_doc_m5_tab_edge_cases_round_trip() {
+    // Review r1 #8: a tab wider than the item's indent, a tab-nested list
+    // inside a quote.
+    for src in [
+        "- a\n\n\t\tcode\n",
+        "- a\n\n\tpara\n",
+        "> - a\n>\t- b\n",
+        "1. one\n\t- inner\n\n\t  more\n",
+    ] {
+        let mut d = doc(src);
+        assert_eq!(d.markdown(), src, "open {src:?}");
+        assert!(
+            !(d.nodes().len() == 1 && d.nodes()[0].is_opaque()),
+            "{src:?}: the whole file became opaque"
+        );
+        let first = text_ids(&d)[0];
+        caret(&mut d, first, 0);
+        type_str(&mut d, "x");
+        let out = d.markdown();
+        assert_eq!(out.replacen('x', "", 1), src, "{src:?} -> {out:?}");
+    }
+}

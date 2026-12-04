@@ -1168,7 +1168,7 @@ Setext heading
 2) second
 
 Paragraph with *star em*, _under em_, __under strong__ and **star strong**.
-Hard break with two spaces  
+Hard break with two spaces \x20
 and a backslash\\
 and a manual wrap
 in the middle.
