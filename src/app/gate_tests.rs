@@ -11,6 +11,7 @@ use crate::doc::NodeId;
 use crate::edit::{Action, Edit, Mark, Motion, TextPos};
 use iced::{mouse, Size};
 use iced_runtime::user_interface::{Cache, UserInterface};
+use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
@@ -1140,4 +1141,240 @@ fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
          rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
     assert!(bm < 1.0, "a key in a table cell takes {bm:.3} ms (median)");
+}
+
+// ---- M5 acceptance: edit one block, save, the rest is unchanged ----
+
+/// Every syntax variant whose spelling a save must keep (owner, 12-01):
+/// list markers, emphasis markers, link styles, hard and manual line
+/// breaks, indentation.
+const M5_SYNTAX_KEEPER: &str = "\
+# Syntax keeper
+
+Setext heading
+==============
+
+* star item one
+* star item two
+    * nested four spaces
+
+- dash item
+    - four-space nested
+
++ plus item
+  continued with two spaces
+
+1) paren ordered
+2) second
+
+Paragraph with *star em*, _under em_, __under strong__ and **star strong**.
+Hard break with two spaces  
+and a backslash\\
+and a manual wrap
+in the middle.
+
+Only an [inline link](https://example.com) and *emphasis*
+in this paragraph, with a manual wrap.
+
+Inline [link](https://example.com \"title\"), a [reference link][ref],
+a [collapsed][] one, a [shortcut] one and <https://auto.example>.
+
+    indented code block
+
+> quote with *em*
+> second line
+
+- [ ] open task
+- [x] done task
+
+***
+
+[ref]: https://example.com/ref
+[collapsed]: https://example.com/c
+[shortcut]: https://example.com/s
+";
+
+/// The typed character: in no fixture.
+const M5_MARK: &str = "\u{1C2}";
+
+/// Opens `src` from a real file, types one character in text node `k`,
+/// saves through the autosave's write, and returns the file's bytes and
+/// the edited node's byte range in `src`. `None` when node `k` takes no
+/// plain character there.
+fn m5_edit_one_and_save(path: &Path, src: &str, k: usize) -> Option<(String, Range<usize>)> {
+    std::fs::write(path, src).unwrap();
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), src.into()))));
+    let rd = app.rich.doc.as_ref()?;
+    let offsets = rd.doc.offsets();
+    let (i, node) = rd
+        .doc
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.is_text())
+        .nth(k)?;
+    let text = node.rich()?.text().to_string();
+    let range = offsets[i]..offsets[i + 1];
+    // A char boundary near the middle of the node's text.
+    let mut byte = text.len() / 2;
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    let id = node.id();
+    set_caret(&app, id, byte);
+    act(&mut app, Action::Edit(Edit::Insert(M5_MARK.into())));
+    if !app.dirty {
+        return None;
+    }
+    assert_eq!(app.rich_autosave_blocking(), Ok(true), "{}", path.display());
+    assert!(!app.dirty);
+    Some((std::fs::read_to_string(path).unwrap(), range))
+}
+
+/// The bytes before and after the edited node's range are the input's.
+fn m5_assert_rest_unchanged(name: &str, k: usize, src: &str, out: &str, r: &Range<usize>) {
+    let tail = src.len() - r.end;
+    assert!(
+        out.len() >= r.start + tail,
+        "{name} node {k}: output shorter than the untouched parts"
+    );
+    assert_eq!(
+        &out[..r.start],
+        &src[..r.start],
+        "{name} node {k}: before the edited block"
+    );
+    assert_eq!(
+        &out[out.len() - tail..],
+        &src[r.end..],
+        "{name} node {k}: after the edited block"
+    );
+    assert_ne!(out, src, "{name} node {k}: the edit was not saved");
+}
+
+#[test]
+fn rich_m5_edit_one_block_keeps_every_other_block_byte_for_byte() {
+    let dir = std::env::temp_dir().join(format!("rmdv-m5-locality-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = std::fs::canonicalize(&dir).unwrap().join("doc.md");
+    let mut inputs: Vec<(String, String)> = vec![("syntax keeper".into(), M5_SYNTAX_KEEPER.into())];
+    for f in fixtures() {
+        inputs.push((
+            f.display().to_string(),
+            std::fs::read_to_string(&f).unwrap(),
+        ));
+    }
+    let (mut edits, mut files) = (0, 0);
+    for (name, src) in &inputs {
+        // Up to 24 text nodes per file, spread over the file.
+        let n = {
+            std::fs::write(&path, src).unwrap();
+            let mut app = App::default();
+            app.rich.enabled = true;
+            let _ = app.update(Message::FileLoaded(Ok((path.clone(), src.clone()))));
+            match app.rich.doc.as_ref() {
+                Some(rd) => rd.doc.nodes().iter().filter(|n| n.is_text()).count(),
+                None => continue,
+            }
+        };
+        files += 1;
+        let step = n.div_ceil(24).max(1);
+        for k in (0..n).step_by(step) {
+            if let Some((out, r)) = m5_edit_one_and_save(&path, src, k) {
+                m5_assert_rest_unchanged(name, k, src, &out, &r);
+                edits += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("rich_m5 locality: {edits} edits in {files} files");
+    assert!(files >= 20, "only {files} files");
+    assert!(edits > 250, "only {edits} edits");
+}
+
+#[test]
+fn rich_m5_syntax_keeper_every_node_keeps_its_own_spelling() {
+    // Stronger, for the variants file: the edited block itself keeps its
+    // markers, links and breaks; only the typed character is new.
+    let dir = std::env::temp_dir().join(format!("rmdv-m5-keeper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = std::fs::canonicalize(&dir).unwrap().join("keeper.md");
+    let src = M5_SYNTAX_KEEPER;
+    let mut k = 0;
+    let mut edits = 0;
+    let mut failures = Vec::new();
+    loop {
+        std::fs::write(&path, src).unwrap();
+        let mut app = App::default();
+        app.rich.enabled = true;
+        let _ = app.update(Message::FileLoaded(Ok((path.clone(), src.into()))));
+        let count = rd(&app).doc.nodes().iter().filter(|n| n.is_text()).count();
+        if k >= count {
+            break;
+        }
+        if let Some((out, r)) = m5_edit_one_and_save(&path, src, k) {
+            m5_assert_rest_unchanged("syntax keeper", k, src, &out, &r);
+            // Remove the one typed character: the input comes back.
+            let at = out[r.start..]
+                .find(M5_MARK)
+                .map(|p| r.start + p)
+                .expect("the typed character");
+            let back = format!("{}{}", &out[..at], &out[at + M5_MARK.len()..]);
+            if back != src {
+                failures.push(format!(
+                    "node {k}: block became {:?}, was {:?}",
+                    &out[r.start..out.len() - (src.len() - r.end)],
+                    &src[r.clone()]
+                ));
+            }
+            edits += 1;
+        }
+        k += 1;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(edits >= 15, "only {edits} edits");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// M5 report numbers: opening the 9,468-line document, and the app's part
+/// of one autosave of it (settle, serialize, the save's bookkeeping; the
+/// write itself runs off the update thread).
+#[test]
+fn rich_m5_open_and_save_cost_in_the_9468_line_document() {
+    let src = big_doc(4000);
+    assert_eq!(src.lines().count(), 9468);
+    let mut opens = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        let app = App::rich_for_test(&src);
+        opens.push(t.elapsed().as_secs_f64() * 1e3);
+        std::hint::black_box(&app);
+    }
+    let mut app = App::rich_for_test(&src);
+    let ids = text_ids(&app);
+    let id = ids[ids.len() / 2];
+    let mut saves = Vec::new();
+    for _ in 0..10 {
+        set_caret(&app, id, 3);
+        act(&mut app, Action::Edit(Edit::Insert("x".into())));
+        let t = Instant::now();
+        let task = app.update(Message::SaveFile);
+        saves.push(t.elapsed().as_secs_f64() * 1e3);
+        drop(task);
+        let saved = app.source.clone();
+        let _ = app.update(Message::FileSaved {
+            result: Ok(()),
+            saved_source: saved,
+        });
+        assert!(!app.dirty);
+    }
+    let (om, ox) = median(opens);
+    let (sm, sx) = median(saves);
+    eprintln!(
+        "rich_m5: open median {om:.1} ms (max {ox:.1}); save on the update thread median \
+{sm:.2} ms (max {sx:.2})"
+    );
 }

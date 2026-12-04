@@ -179,7 +179,7 @@ impl App {
             Err(held) => return held,
             Ok(commit) => commit,
         };
-        if self.dirty {
+        if self.dirty_after_autosave() {
             let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
             return Task::batch([commit, toast]);
         }

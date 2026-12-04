@@ -224,7 +224,7 @@ impl App {
             Err(held) => return held,
             Ok(commit) => commit,
         };
-        if self.dirty {
+        if self.dirty_after_autosave() {
             self.close_confirm = Some(CloseConfirm { window });
             return commit;
         }

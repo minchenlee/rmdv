@@ -653,6 +653,9 @@ pub enum Message {
     RichSrcUndo(bool),
     /// The debounce after a WYSIWYG edit of this generation ended.
     RichSettle(u64),
+    /// The autosave delay after the WYSIWYG edit of this generation ended
+    /// (M5, D3).
+    RichAutosave(u64),
     /// Enter in the WYSIWYG reading state: place a caret.
     RichEnter,
     /// The conflict bar: keep the unsaved WYSIWYG edits.

@@ -608,7 +608,7 @@ impl App {
                             self.invalidate_pending_quick_slot_restore();
                             return Task::none();
                         }
-                        if self.dirty {
+                        if self.dirty_after_autosave() {
                             self.invalidate_pending_quick_slot_restore();
                             return self
                                 .show_unsaved_edits_toast(self.unsaved_edits_open_message());
@@ -1514,7 +1514,7 @@ impl App {
                     // Mindmap Mode while it was in flight.
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         if full.pending_open.as_ref() == Some(&request) {
                             full.pending_open = None;
@@ -2328,7 +2328,12 @@ impl App {
                 self.quick_slots_rail_revealed = false;
                 self.quick_slots_modifier_generation =
                     self.quick_slots_modifier_generation.wrapping_add(1);
-                self.refresh_window_mode_after_native_transition(id)
+                // Autosave when the window loses focus (M5, D3).
+                let autosave = self.rich_autosave_now();
+                Task::batch([
+                    autosave,
+                    self.refresh_window_mode_after_native_transition(id),
+                ])
             }
             Message::RefreshWindowMode(id) => {
                 // AppKit local monitors must be registered after Iced has
@@ -2618,9 +2623,13 @@ impl App {
                 Task::batch([
                     Task::perform(
                         async move {
-                            tokio::fs::write(&path, text)
-                                .await
-                                .map_err(|e| e.to_string())
+                            // Temporary file and rename (M5, spec §7).
+                            tokio::task::spawn_blocking(move || {
+                                super::autosave::write_atomic(&path, &text)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())
                         },
                         move |result| Message::FileSaved {
                             result,
@@ -2634,6 +2643,7 @@ impl App {
                 result: Ok(()),
                 saved_source,
             } => {
+                let quiet = self.rich_take_autosave(&saved_source);
                 self.bump_file_refresh_generation();
                 // The file now holds a text of ours: a disk version the bar
                 // offered is gone (D9).
@@ -2661,12 +2671,17 @@ impl App {
                 } else {
                     Task::none()
                 };
+                // An autosave says nothing; the title's dot goes.
+                if quiet {
+                    return close;
+                }
                 Task::batch([self.show_toast("✓ Saved".into()), close])
             }
             Message::FileSaved {
                 result: Err(e),
                 saved_source,
             } => {
+                let _ = self.rich_take_autosave(&saved_source);
                 self.bump_file_refresh_generation();
                 // Keep the guard armed if the failed write is still the active
                 // document state. A later save may already have superseded it.
@@ -3026,7 +3041,7 @@ impl App {
                     }
                     Ok(commit) => commit,
                 };
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     // An IPC/link/vault open can queue navigation before its
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
@@ -4390,6 +4405,7 @@ impl App {
             | Message::RichSrcOpen(_)
             | Message::RichSrcUndo(_)
             | Message::RichSettle(_)
+            | Message::RichAutosave(_)
             | Message::RichEnter
             | Message::RichKeepMine
             | Message::RichLoadDisk

@@ -514,7 +514,7 @@ impl App {
             .file
             .as_deref()
             .is_some_and(|file| file.starts_with(&path));
-        if holds_open && self.dirty {
+        if holds_open && self.dirty_after_autosave() {
             let file = self.file.as_deref().map(display_name).unwrap_or_default();
             return self.show_unsaved_edits_toast(format!(
                 "unsaved edits in {file}; save or discard before moving {name} to Trash"

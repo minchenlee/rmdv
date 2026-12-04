@@ -126,6 +126,7 @@ fn editor_font() -> iced::Font {
     }
 }
 
+mod autosave;
 mod context_menu;
 mod dispatch;
 mod editor_menu;
@@ -1223,7 +1224,7 @@ impl App {
             Err(held) => return Some(held),
             Ok(commit) => commit,
         };
-        if !self.dirty {
+        if !self.dirty_after_autosave() {
             return None;
         }
         let blocked = self.block_dirty_file_open(target);
@@ -4483,6 +4484,8 @@ fn reveal_target(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(test)]
+mod autosave_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]

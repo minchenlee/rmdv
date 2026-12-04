@@ -131,7 +131,7 @@ impl App {
                 Response::ok(id)
             }
             Cmd::Reveal { file, focus } => {
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
                 } else {
                     follow_up = self.begin_ipc_file_open(std::path::PathBuf::from(file), None);
@@ -145,7 +145,7 @@ impl App {
                 section,
                 focus,
             } => {
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
                 } else {
                     let path = std::path::PathBuf::from(file);

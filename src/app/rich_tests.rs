@@ -908,11 +908,14 @@ fn rich_app_review_2_modal_layers_take_the_caret() {
     assert!(!h.app.rich_editing());
     assert_eq!(rd(&h.app).view.caret(), None, "no key reaches the surface");
 
-    // The close confirmation (⌘Q with unsaved edits).
+    // The close confirmation (⌘Q with unsaved edits). M5: autosave saves
+    // before a close, so the question shows only when it may not, here
+    // while the conflict bar waits (D9).
     let mut h = H::new("Some text.\n");
     caret_at(&h, "Some text", 0);
     h.type_text("A");
     assert!(h.app.dirty);
+    h.app.rich.doc.as_mut().unwrap().disk = Some("Theirs.\n".into());
     let _ = h.app.update(Message::QuitRequested);
     assert!(h.app.close_confirm.is_some());
     assert_eq!(rd(&h.app).view.caret(), None);
@@ -5716,17 +5719,18 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
         .app
         .update(Message::FileLoaded(Ok((b_path.clone(), b.into()))));
     // Lead-approved edit (orch msg bf4ccad6, review r3 #1): the read that
-    // lands commits the draft to its own document, which then blocks the
-    // load; B gets nothing of it.
-    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    // lands commits the draft to its own document. M5: that document is
+    // autosaved, then B loads; B gets nothing of the draft.
     assert_eq!(
-        rd(&h.app).doc.markdown(),
+        std::fs::read_to_string(dir.join("doc.md")).unwrap(),
         "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n"
     );
-    assert!(h.app.dirty);
+    assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
+    assert_eq!(rd(&h.app).doc.markdown(), b);
+    assert!(!h.app.dirty);
     assert_eq!(std::fs::read_to_string(&b_path).unwrap(), b, "B on disk");
     // Opening a file from the sidebar commits the draft first, so the
-    // unsaved-edits guard sees it and keeps the document.
+    // unsaved-edits guard sees it and (M5) saves it before the open.
     let (mut h, dir) = image_doc("src-nav2", a);
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, b).unwrap();
@@ -5736,11 +5740,10 @@ fn rich_blocks_app_src_draft_stays_with_its_document() {
     let _ = h.app.update(Message::Open(b_path));
     assert!(h.app.rich_src_state().is_none());
     assert_eq!(
-        rd(&h.app).doc.markdown(),
+        std::fs::read_to_string(dir.join("doc.md")).unwrap(),
         "Intro.\n\n<div>\nA2\n</div>\n\nEnd.\n"
     );
-    assert!(h.app.dirty);
-    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    assert!(!h.app.dirty);
 }
 
 /// Review r1 #1: a preview timer of an editor that closed does not
@@ -6085,21 +6088,25 @@ fn rich_blocks_app_src_draft_is_committed_before_close_picker_and_reload() {
         src_replace_all(&mut h, "<div>\nA2\n</div>");
         (h, dir)
     };
-    // The window closes (⌘Q): the close asks first.
-    let (mut h, _dir) = draft("src-close");
+    // The window closes (⌘Q): the draft is committed, and (M5) autosaved
+    // before the window goes.
+    let (mut h, dir) = draft("src-close");
     let _ = h.app.update(Message::QuitRequested);
     assert!(h.app.rich_src_state().is_none());
     assert_eq!(rd(&h.app).doc.markdown(), want);
-    assert!(h.app.dirty);
-    assert!(h.app.close_confirm.is_some(), "the close asks first");
-    // The file picker opens another file: blocked by the edits.
+    assert_eq!(std::fs::read_to_string(dir.join("doc.md")).unwrap(), want);
+    assert!(!h.app.dirty);
+    assert!(h.app.close_confirm.is_none());
+    assert!(h.app.window_closing);
+    // The file picker opens another file: the draft is committed and saved
+    // first (M5), then the open goes on.
     let (mut h, dir) = draft("src-picker");
     let b_path = dir.join("b.md");
     std::fs::write(&b_path, "B\n").unwrap();
-    let _ = h.app.update(Message::PickerOpenFile(b_path));
-    assert_eq!(rd(&h.app).doc.markdown(), want);
-    assert!(h.app.dirty);
-    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
+    let _ = h.app.update(Message::PickerOpenFile(b_path.clone()));
+    assert_eq!(std::fs::read_to_string(dir.join("doc.md")).unwrap(), want);
+    assert!(!h.app.dirty);
+    assert_eq!(std::fs::read_to_string(&b_path).unwrap(), "B\n");
     // The file changes on disk: the edits stay.
     let (mut h, _dir) = draft("src-reload");
     let path = h.app.file.clone().unwrap();
@@ -6379,6 +6386,8 @@ fn rich_blocks_app_src_close_guard_keeps_the_commit_task() {
     click_embed(&mut h, key);
     assert!(h.app.rich_src_state().is_some(), "editor open");
     src_replace_all(&mut h, "graph LR\n  A --> C");
+    // M5: the close saves instead of asking, unless the conflict bar waits.
+    h.app.rich.doc.as_mut().unwrap().disk = Some("Theirs.\n".into());
     let task = h.app.update(Message::QuitRequested);
     assert!(h.app.close_confirm.is_some(), "the close asks first");
     assert!(task.units() > 0, "the commit's tasks come back");
@@ -6401,9 +6410,11 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     let _ = h
         .app
         .update(Message::FileLoaded(Ok((b_path.clone(), "B\n".into()))));
-    assert_eq!(h.app.file.as_deref(), Some(dir.join("doc.md").as_path()));
-    assert_eq!(rd(&h.app).doc.markdown(), want);
-    assert!(h.app.dirty);
+    // M5: the draft is committed to its document and saved, then B loads.
+    assert_eq!(std::fs::read_to_string(dir.join("doc.md")).unwrap(), want);
+    assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
+    assert_eq!(rd(&h.app).doc.markdown(), "B\n");
+    assert!(!h.app.dirty);
     // Back from B to A with a draft in B.
     let (mut h, dir) = image_doc("src-back", "A\n");
     let b_path = dir.join("b.md");
@@ -6418,9 +6429,9 @@ fn rich_blocks_app_src_draft_is_kept_for_back_and_late_reads() {
     let _ = h
         .app
         .update(Message::HistoryGo(crate::app::types::HistoryDir::Back));
-    assert_eq!(h.app.file.as_deref(), Some(b_path.as_path()));
-    assert_eq!(rd(&h.app).doc.markdown(), want);
-    assert!(h.app.dirty, "the draft is in the document; the guard holds");
+    // M5: the draft is in the document, and saved before Back goes on.
+    assert_eq!(std::fs::read_to_string(&b_path).unwrap(), want);
+    assert!(!h.app.dirty);
 }
 
 /// Review r3 new 2: external changes never give up a rejected draft; only

@@ -271,7 +271,7 @@ impl App {
 
     /// Relaunch rmdv with the current file (or folder), then close this window.
     pub(super) fn restart_app(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let exe = match std::env::current_exe() {

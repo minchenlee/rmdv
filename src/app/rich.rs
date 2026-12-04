@@ -1,7 +1,8 @@
 //! The WYSIWYG document in the app (MDV-051 M1 WP3, spec §4.2–§4.3, §6–§8).
 //!
-//! Behind `RMDV_WYSIWYG=1`. With the flag off nothing here runs: `Rich`
-//! stays empty and every hook returns at its first line.
+//! On by default since M5; `RMDV_WYSIWYG=0` turns it off. With the flag off
+//! nothing here runs: `Rich` stays empty and every hook returns at its
+//! first line.
 //!
 //! The app owns a [`Document`] and an [`edit::View`] for the open Markdown
 //! file. The surface reports [`edit::Action`]s; this module turns them into
@@ -34,7 +35,8 @@ const SEL_TOOLBAR_DELAY: Duration = Duration::from_millis(300);
 /// Space below the top line the scroll spy looks at (as the reader's).
 const SPY_SLACK: f32 = 8.0;
 
-/// The environment flag (spec 9, D2). Tests set [`Rich::enabled`].
+/// The environment flag (spec 9, D2): on unless `RMDV_WYSIWYG=0` (M5).
+/// Tests set [`Rich::enabled`].
 fn flag_on() -> bool {
     #[cfg(test)]
     {
@@ -42,8 +44,13 @@ fn flag_on() -> bool {
     }
     #[cfg(not(test))]
     {
-        std::env::var("RMDV_WYSIWYG").as_deref() == Ok("1")
+        flag_from_env(std::env::var("RMDV_WYSIWYG").ok().as_deref())
     }
+}
+
+/// The flag from the value of `RMDV_WYSIWYG`: only `0` turns it off.
+pub(super) fn flag_from_env(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
 }
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -88,6 +95,10 @@ pub(crate) struct Rich {
     sel_bar: Option<SelectionToolbar>,
     /// Generation counter for the 300 ms keyboard-selection debounce timer.
     sel_bar_gen: u64,
+    /// Bumped per edit: only the last edit's autosave timer saves (M5).
+    pub(super) autosave_gen: u64,
+    /// The text of the autosave in flight: its success shows no toast.
+    pub(super) autosave_text: Option<String>,
 }
 
 /// The source editor of a diagram, math or opaque block (decision row
@@ -258,6 +269,8 @@ impl Default for Rich {
             asset_exists: |p| p.exists(),
             sel_bar: None,
             sel_bar_gen: 0,
+            autosave_gen: 0,
+            autosave_text: None,
         }
     }
 }
@@ -507,7 +520,7 @@ pub(crate) struct RichDoc {
     /// Bumped per edit; a settle of an older edit does nothing.
     generation: u64,
     /// The derived views lag the document.
-    unsettled: bool,
+    pub(super) unsettled: bool,
     /// The folds the rows reflect.
     folded: HashSet<BlockId>,
     /// Style the view was laid out with (Debug text; Typography has no Eq).
@@ -1507,8 +1520,10 @@ impl App {
                 if let Some(rd) = self.rich.doc.as_mut() {
                     rd.disk = None;
                 }
-                Some(Task::none())
+                // Mine is the version to keep: autosave writes it (M5).
+                Some(self.rich_schedule_autosave())
             }
+            Message::RichAutosave(generation) => Some(self.rich_autosave_fired(*generation)),
             Message::RichLoadDisk => {
                 let text = self.rich.doc.as_mut().and_then(|rd| rd.disk.take())?;
                 let path = self.file.clone()?;
@@ -3365,9 +3380,10 @@ impl App {
         self.dirty = true;
         self.bump_file_refresh_generation();
         self.rich_src_check();
-        Task::perform(async { tokio::time::sleep(SETTLE).await }, move |_| {
+        let settle = Task::perform(async { tokio::time::sleep(SETTLE).await }, move |_| {
             Message::RichSettle(generation)
-        })
+        });
+        Task::batch([settle, self.rich_schedule_autosave()])
     }
 
     /// The derived views from the document: `source`, lines, outline,

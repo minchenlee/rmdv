@@ -383,7 +383,7 @@ impl App {
             return self.begin_quick_slot_workspace_switch(index, slot);
         }
         let Some(path) = slot.resolve() else {
-            if self.dirty {
+            if self.dirty_after_autosave() {
                 return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
             }
             self.invalidate_pending_quick_slot_restore();
@@ -403,7 +403,7 @@ impl App {
         if path.is_file() && self.quick_slot_activation_is_current(index, &slot, &path) {
             return Task::none();
         }
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !path.is_file() {
@@ -491,7 +491,7 @@ impl App {
     ) -> Task<Message> {
         let root = PathBuf::from(&slot.root);
         let present = root.is_dir() && slot.resolve().is_some_and(|path| path.is_file());
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !present {
@@ -612,14 +612,14 @@ impl App {
             (Some((path, context)), _) => (path, context, true),
             (None, Some(path)) => (path, crate::quick_slots::SlotContext::default(), false),
             (None, None) => {
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
                 return self.show_toast("Open a file before assigning a Quick Slot".into());
             }
         };
         // The open document's context includes unsaved edits' positions.
-        if is_current && self.dirty {
+        if is_current && self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let Some(root) = self.quick_slots_workspace_root() else {
@@ -708,7 +708,7 @@ impl App {
 
     pub(super) fn clear_quick_slot(&mut self, index: usize) -> Task<Message> {
         self.pending_quick_slot_switch = None;
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let Some(slot) = self.quick_slots.clear(index) else {
@@ -732,7 +732,7 @@ impl App {
 
     pub(super) fn clear_all_quick_slots(&mut self) -> Task<Message> {
         self.pending_quick_slot_switch = None;
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let removed = self.quick_slots.clear_all();
@@ -779,7 +779,7 @@ impl App {
         let Some(active) = self.quick_slots.active else {
             return self.show_toast("No active Quick Slot".into());
         };
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let checkpoint = self.checkpoint_active_quick_slot();
@@ -804,7 +804,7 @@ impl App {
     }
 
     pub(super) fn close_quick_slot_window(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         self.close_window_now(None)
