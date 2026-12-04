@@ -468,3 +468,61 @@ fn rich_app_m5_r1_a_read_only_file_is_not_replaced() {
     assert!(write_atomic(&path, "New.\n").is_err());
     assert_eq!(disk(&path), "Locked.\n");
 }
+
+// ---- review r2 ----
+
+#[test]
+fn rich_app_m5_r2_autosave_follows_a_renamed_file() {
+    let d = dir("r2-rename");
+    let (old, new) = (d.join("a.md"), d.join("renamed.md"));
+    let mut app = open(&old, "One.\n");
+    std::fs::rename(&old, &new).unwrap();
+    app.rewire_renamed(&old, &new);
+    let _ = type_at_start(&mut app, "r");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    finish_save(&mut app, task);
+    assert_eq!(disk(&new), "rOne.\n");
+    assert!(!old.exists(), "the old name is not written again");
+    assert!(!app.dirty);
+}
+
+#[test]
+fn rich_app_m5_r2_a_file_that_is_not_utf8_is_not_autosaved() {
+    let d = dir("r2-latin1");
+    let path = d.join("a.md");
+    let bytes = b"Caf\xe9.\n".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let text = super::loading::document_text(bytes.clone());
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(Ok((path.clone(), text))));
+    let _ = type_at_start(&mut app, "x");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(!saves(task));
+    let task = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
+    assert!(!saves(task));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the bytes stay");
+    assert!(app.dirty, "⌘S is still the way to write it");
+}
+
+#[test]
+fn rich_app_m5_r2_an_old_write_of_ours_restored_by_another_program_asks() {
+    // We write X; an agent writes Y (reloaded, clean); the user edits; the
+    // agent restores X. X is not ours any more: autosave asks.
+    let d = dir("r2-restore");
+    let path = d.join("a.md");
+    let mut app = open(&path, "One.\n");
+    let _ = type_at_start(&mut app, "X");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), "XOne.\n");
+    std::fs::write(&path, "Agent.\n").unwrap();
+    external_change(&mut app, &path);
+    assert_eq!(rd(&app).doc.markdown(), "Agent.\n");
+    let _ = type_at_start(&mut app, "u");
+    std::fs::write(&path, "XOne.\n").unwrap();
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(!saves(task));
+    assert_eq!(disk(&path), "XOne.\n");
+    assert_eq!(rd(&app).disk.as_deref(), Some("XOne.\n"));
+}

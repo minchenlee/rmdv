@@ -82,8 +82,13 @@ impl App {
         let Some(path) = self.file.clone() else {
             return false;
         };
-        let Ok(disk) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             return false;
+        };
+        // Not UTF-8: the document holds a lossy copy (U+FFFD for each bad
+        // byte). Only ⌘S may write it over the original (review r2 d).
+        let Ok(disk) = String::from_utf8(bytes) else {
+            return true;
         };
         if disk == self.saved_source
             || disk == self.source
@@ -131,6 +136,12 @@ impl App {
     /// autosave may. True while edits stay unsaved (Zen, the conflict bar,
     /// a failed write), so the guard blocks as before.
     pub(super) fn dirty_after_autosave(&mut self) -> bool {
+        // An open source editor's draft goes into the document first
+        // (restart, install update, Quick Slots); a draft the document
+        // will not take keeps the guard shut.
+        if self.rich_resolve_src(true).is_err() {
+            return true;
+        }
         if self.dirty {
             let _ = self.rich_autosave_blocking();
         }

@@ -1218,6 +1218,9 @@ impl App {
                 // matched nodes keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
+                // The file holds another text now: an old write of ours
+                // is no longer ours to recognise (review r2 a).
+                self.rich.last_written = None;
                 // The file changed under the editor: its draft goes.
                 self.rich.src = None;
                 self.rich_dismiss_popups();
@@ -1531,6 +1534,7 @@ impl App {
                 // it, and autosave may replace it (M5).
                 if let Some(theirs) = self.rich.doc.as_mut().and_then(|rd| rd.disk.take()) {
                     self.saved_source = theirs;
+                    self.rich.last_written = None;
                 }
                 // Mine is the version to keep: autosave writes it (M5).
                 Some(self.rich_schedule_autosave())

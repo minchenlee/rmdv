@@ -412,9 +412,15 @@ impl App {
     /// Point everything that names `old` (or something inside it) at `new`:
     /// the open document, open folders, history, recent files, and Quick
     /// Slots.
-    fn rewire_renamed(&mut self, old: &Path, new: &Path) {
+    pub(super) fn rewire_renamed(&mut self, old: &Path, new: &Path) {
         let rewire = |path: &Path| rewire_path(path, old, new);
         if let Some(file) = self.file.as_deref().and_then(rewire) {
+            // The WYSIWYG document follows its file, or autosave stops.
+            if let Some(rd) = self.rich.doc.as_mut() {
+                if let Some(path) = rewire(&rd.path) {
+                    rd.path = path;
+                }
+            }
             self.file = Some(file);
             self.quick_slot_relative_memo.replace(None);
             // A watcher read of the old path must not land on the new one.
