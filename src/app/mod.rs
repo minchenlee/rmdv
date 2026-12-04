@@ -3432,7 +3432,7 @@ impl App {
                 crate::native_swipe::Swipe::Forward => HistoryDir::Forward,
             })
         });
-        let macos_open = crate::macos_open::subscription().map(Message::OpenFileFinderPath);
+        let macos_open = crate::macos_open::subscription().map(Message::OpenExternalPath);
         let macos_quit = crate::macos_quit::subscription().map(|()| Message::QuitRequested);
         let native_menu = crate::native_menu::subscription().map(Message::NativeMenu);
         let close_requests = iced::window::close_requests().map(Message::WindowCloseRequested);

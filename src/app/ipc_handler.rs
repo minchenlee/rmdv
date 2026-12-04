@@ -17,6 +17,11 @@ impl App {
         // An IPC/file-finder navigation supersedes any in-flight tab load;
         // its completion must not later reopen the older tab target.
         let path = canonicalize_existing_path(path);
+        // Another file opens in a new tab, as a launch with a file does;
+        // a file that has a tab shows that tab (#90).
+        if !self.tabs.is_empty() && self.file.as_deref() != Some(path.as_path()) {
+            self.pending_new_tab = Some(path.clone());
+        }
         // Capture the outgoing reading context before IPC navigation changes
         // the visible file (or asks Full Mindmap to relinquish its preview).
         // `checkpoint_active_tab` mutates the in-memory tab

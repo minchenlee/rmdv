@@ -229,6 +229,13 @@ impl App {
                     self.load_file_unless_dirty(p)
                 }
             }
+            Message::OpenExternalPath(p) => {
+                if p.is_dir() || self.tabs.is_empty() {
+                    return self.update(Message::OpenFileFinderPath(p));
+                }
+                self.overlay = Overlay::None;
+                self.open_in_new_tab(p)
+            }
             Message::OpenWorkspace(p) => self.open_workspace(p, true),
             Message::OpenFolderPicker => {
                 self.open_overlay(Overlay::FolderPicker);
@@ -471,7 +478,7 @@ impl App {
             }
             Message::FileDropped(path) => {
                 self.drop_hover = false;
-                self.update(Message::OpenFileFinderPath(path))
+                self.update(Message::OpenExternalPath(path))
             }
             Message::WindowCloseRequested(id) => self.request_window_close(Some(id)),
             Message::QuitRequested => self.request_window_close(None),

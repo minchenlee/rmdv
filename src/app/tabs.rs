@@ -60,6 +60,8 @@ impl App {
     }
 
     fn begin_pending_tab_restore(&mut self, index: usize, tab: Tab) -> PendingTabRestore {
+        // A ⌘-click open this switch supersedes adds no tab later.
+        self.pending_new_tab = None;
         self.tab_activation_generation = self.tab_activation_generation.wrapping_add(1);
         self.invalidate_pending_watcher_reload();
         self.body_restore = None;
@@ -459,6 +461,10 @@ impl App {
         if !self.tabs.is_empty() {
             self.pending_new_tab = Some(path.clone());
         }
+        if self.full_mindmap.is_some() {
+            // Full Mindmap closes and the file shows in its new tab.
+            return self.begin_full_mindmap_open(path);
+        }
         self.load_file_unless_dirty(path)
     }
 
@@ -542,6 +548,7 @@ impl App {
                 if !self.tabs.is_empty() {
                     // `show_file_in_tab` inserts it after the active tab.
                     self.pending_new_tab = Some(path.clone());
+                    self.sidebar_open = true;
                 }
                 self.begin_generic_file_load(path)
             }

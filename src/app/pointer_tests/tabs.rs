@@ -599,3 +599,59 @@ fn closing_a_tab_above_a_loading_tab_keeps_its_switch() {
     assert!(app.pending_tab_restore.is_none(), "nothing stays pending");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- Review round 2: opens from outside rmdv and from Full Mindmap ---------
+
+#[test]
+fn a_file_from_finder_or_a_drop_opens_in_a_new_tab() {
+    let (mut app, dir) = tree_fixture("tabs-external");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenExternalPath(beta.clone()));
+    assert_eq!(tab_paths(&app), [alpha.clone(), beta.clone()]);
+    send(&mut app, &mut ui, Message::FileDropped(gamma.clone()));
+    assert_eq!(
+        tab_paths(&app),
+        [alpha.clone(), beta.clone(), gamma.clone()]
+    );
+    // A file that has a tab shows it.
+    send(&mut app, &mut ui, Message::OpenExternalPath(alpha.clone()));
+    assert_eq!(app.tabs.len(), 3);
+    assert_eq!(app.tabs.active, 0);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cli_open_into_a_running_rmdv_opens_a_new_tab() {
+    let (mut app, dir) = tree_fixture("tabs-ipc");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    let task = app.begin_ipc_file_open(beta.clone(), None);
+    run(&mut app, &mut ui, task);
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+    assert_eq!(tab_paths(&app), [alpha, beta]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_in_new_tab_from_full_mindmap_leaves_it_and_shows_the_file() {
+    let (mut app, dir) = tree_fixture("tabs-fmm");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::ToggleFullMindmap);
+    assert!(app.full_mindmap.is_some());
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    settle(&mut app, &mut ui);
+    assert!(app.full_mindmap.is_none(), "Full Mindmap closes");
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+    assert_eq!(tab_paths(&app), [alpha, beta]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8,6 +8,9 @@ pub enum Message {
     /// File-finder activation. Full Mindmap Mode intercepts this narrow path
     /// so fallback opens retain its async dirty-file safety contract.
     OpenFileFinderPath(PathBuf),
+    /// A file or folder from outside rmdv: Finder, a drop on the window. A
+    /// file opens in a new tab once tabs exist (#90).
+    OpenExternalPath(PathBuf),
     OpenWorkspace(PathBuf),
     OpenFolderPicker,
     OpenFileFinder,
