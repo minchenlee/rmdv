@@ -14,15 +14,15 @@ impl App {
         path: PathBuf,
         nav: Option<PendingNav>,
     ) -> Task<Message> {
-        // An IPC/file-finder navigation supersedes any in-flight slot load;
-        // its completion must not later reopen the older slot target.
+        // An IPC/file-finder navigation supersedes any in-flight tab load;
+        // its completion must not later reopen the older tab target.
         let path = canonicalize_existing_path(path);
         // Capture the outgoing reading context before IPC navigation changes
         // the visible file (or asks Full Mindmap to relinquish its preview).
-        // `checkpoint_active_quick_slot` mutates the in-memory slot
+        // `checkpoint_active_tab` mutates the in-memory tab
         // synchronously; the returned task only debounces persistence.
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         if self.full_mindmap.is_none() {
             self.pending_nav = nav;
             return Task::batch([checkpoint, self.begin_generic_file_load(path)]);

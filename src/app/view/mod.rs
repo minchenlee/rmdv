@@ -12,6 +12,7 @@ mod press_outside;
 mod press_watch;
 mod settings;
 mod sidebar;
+mod tab_list;
 mod title_row;
 mod toolbar;
 mod vault_search;
@@ -23,11 +24,14 @@ pub(super) use context_menu::*;
 pub(super) use edge_peek::EdgePeek;
 #[cfg(test)]
 pub(super) use edge_peek::TEST_BUTTONS_DOWN;
+#[cfg(test)]
+pub(super) use edge_peek::{peek_slide_offset, PEEK_SLIDE};
 pub(super) use overlays::*;
 pub(super) use press_outside::PressOutside;
 pub(super) use press_watch::{double_click_interval, PressWatch};
 pub(super) use settings::*;
 pub(super) use sidebar::*;
+pub(super) use tab_list::*;
 pub(super) use title_row::TitleRow;
 pub(super) use toolbar::*;
 pub(super) use vault_search::*;

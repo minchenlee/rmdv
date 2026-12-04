@@ -103,7 +103,7 @@ pub(crate) fn action_tip<'a>(
 }
 
 /// [`action_tip`] whose text is built at view time and has no shortcut
-/// (a Quick Slot from another workspace: "b.md — notes").
+/// (a tab row: its full path).
 pub(crate) fn label_tip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,

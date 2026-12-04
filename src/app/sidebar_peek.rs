@@ -19,7 +19,6 @@ impl App {
             && self.full_mindmap.is_none()
             && self.overlay == Overlay::None
             && !self.settings_open
-            && self.quick_slot_replace.is_none()
             && self.close_confirm.is_none()
     }
 

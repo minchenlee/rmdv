@@ -1,0 +1,478 @@
+//! Tabs in the left panel (#90): one tab list for every workspace, ⌘-click
+//! for a new tab, ⌘1–9 to show a tab, the panel sliding out at the left
+//! edge, and the tabs with their reading positions restored at launch.
+
+use super::group3::{tips, tree_fixture};
+use super::history::{offset, run, scroll_down, send, settle};
+use super::*;
+use iced::keyboard::{self, key::Code, key::Physical, Modifiers};
+
+/// In the left-edge band, below the toolbar row.
+const EDGE: Point = Point::new(2.0, 400.0);
+/// Over the reader, right of any sidebar width.
+const READER: Point = Point::new(900.0, 400.0);
+
+fn key_press(c: &str, code: Code, modifiers: Modifiers) -> iced::Event {
+    let key = keyboard::Key::Character(c.into());
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    })
+}
+
+fn tab_paths(app: &App) -> Vec<PathBuf> {
+    app.tabs.tabs.iter().map(|tab| tab.path.clone()).collect()
+}
+
+fn load(app: &mut App, path: &Path) {
+    let source = std::fs::read_to_string(path).expect("fixture file");
+    let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), source))));
+}
+
+/// The centre of tab row `index` in the panel.
+fn tab_row_center(ui: &mut PointerUi, app: &App, index: usize) -> Point {
+    let list = ui.id_bounds(app, TAB_LIST_ID).expect("the tab list");
+    Point::new(
+        list.x + list.width / 2.0,
+        list.y + TAB_ROW_H * (index as f32 + 0.5),
+    )
+}
+
+/// A workspace whose files are long enough to scroll.
+fn long_fixture(tag: &str) -> (App, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rmdv-tabs-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let mut long = String::from("# Long\n\n");
+    for i in 0..200 {
+        long.push_str(&format!(
+            "Paragraph {i} with enough words to fill a reader line here.\n\n"
+        ));
+    }
+    std::fs::write(dir.join("a.md"), &long).expect("a.md");
+    // A different height from a.md, so the reader reports each switch.
+    std::fs::write(dir.join("b.md"), format!("{long}{long}")).expect("b.md");
+    std::fs::write(dir.join("c.md"), "# C\n\nshort\n").expect("c.md");
+    let dir = canonicalize_existing_path(dir);
+    let mut app = App::default();
+    app.set_workspace(dir.clone(), false);
+    (app, dir)
+}
+
+// --- Plan B: tabs replace Quick Slots; ⌘1–9 shows tab N --------------------
+
+#[test]
+fn cmd_3_shows_the_third_tab() {
+    let (mut app, dir) = tree_fixture("tabs-cmd3");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(gamma.clone()));
+    assert_eq!(tab_paths(&app), [alpha.clone(), beta, gamma.clone()]);
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    let event = key_press("3", Code::Digit3, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    assert!(
+        matches!(message, Message::TabActivate(2)),
+        "⌘3 is tab 3: {message:?}"
+    );
+    send(&mut app, &mut ui, message);
+    assert_eq!(app.tabs.active, 2);
+    assert_eq!(app.file.as_deref(), Some(gamma.as_path()), "tab 3 shows");
+
+    // A number with no tab does nothing.
+    let event = key_press("7", Code::Digit7, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    send(&mut app, &mut ui, message);
+    assert_eq!(app.tabs.active, 2);
+    assert_eq!(app.file.as_deref(), Some(gamma.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_tab_list_names_each_file_and_its_tip_is_the_full_path() {
+    let (mut app, dir) = tree_fixture("tabs-list");
+    let alpha = dir.join("alpha.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    load(&mut app, &alpha);
+    let _ = app.update(Message::OpenInNewTab(gamma.clone()));
+    load(&mut app, &gamma);
+    let mut ui = PointerUi::new();
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
+    assert!(list.x < app.sidebar_width, "in the left panel: {list:?}");
+    for (index, name) in ["alpha.md", "gamma.md"].into_iter().enumerate() {
+        let row = ui.text_bounds(&app, name).expect(name);
+        let center = tab_row_center(&mut ui, &app, index);
+        assert!(
+            (row.center_y() - center.y).abs() < TAB_ROW_H / 2.0,
+            "{name} is row {index}, stacked down the panel: {row:?}"
+        );
+    }
+    let tips = tips(&mut ui, &app);
+    for path in [&alpha, &gamma] {
+        let full = path.to_string_lossy().into_owned();
+        assert!(tips.contains(&full), "{full} in {tips:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_on_a_tab_row_shows_it() {
+    let (mut app, dir) = tree_fixture("tabs-click");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+
+    let at = tab_row_center(&mut ui, &app, 0);
+    let messages = ui.click(&app, at);
+    assert!(
+        has(&messages, |m| matches!(m, Message::TabActivate(0))),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert_eq!(app.tabs.active, 0);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tab_closes_by_its_button_a_middle_click_or_cmd_w() {
+    let (mut app, dir) = tree_fixture("tabs-close");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(gamma.clone()));
+    assert_eq!(app.tabs.len(), 3);
+
+    // Middle click on row 1 (beta.md).
+    let at = tab_row_center(&mut ui, &app, 1);
+    let _ = ui.move_to(&app, at);
+    let (messages, _) = ui.send(
+        &app,
+        at,
+        vec![
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)),
+        ],
+    );
+    assert!(
+        has(&messages, |m| matches!(m, Message::TabClose(1))),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert_eq!(tab_paths(&app), [alpha.clone(), gamma.clone()]);
+    assert_eq!(app.file.as_deref(), Some(gamma.as_path()), "active stays");
+
+    // The × at the right end of row 0 (alpha.md).
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
+    let row = tab_row_center(&mut ui, &app, 0);
+    let mut closed = None;
+    for dx in 6..40 {
+        let at = Point::new(list.x + list.width - dx as f32, row.y);
+        let _ = ui.move_to(&app, at);
+        let messages = ui.click(&app, at);
+        if has(&messages, |m| matches!(m, Message::TabClose(0))) {
+            closed = Some(messages);
+            break;
+        }
+    }
+    let messages = closed.expect("the row's × closes it");
+    assert!(
+        !has(&messages, |m| matches!(m, Message::TabActivate(_))),
+        "the × does not also show the tab: {messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert_eq!(tab_paths(&app), std::slice::from_ref(&gamma));
+
+    // ⌘W closes the active tab; with one tab left it closes the window and
+    // keeps the tab for the next launch.
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    let event = key_press("w", Code::KeyW, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    assert!(matches!(message, Message::TabCloseActive), "{message:?}");
+    send(&mut app, &mut ui, message);
+    assert_eq!(tab_paths(&app), std::slice::from_ref(&gamma));
+    assert_eq!(app.file.as_deref(), Some(gamma.as_path()));
+    let _ = app.update(Message::TabCloseActive);
+    assert_eq!(tab_paths(&app), [gamma], "the last tab stays saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- Decision 1: a click replaces the active tab; ⌘-click opens a new one --
+
+#[test]
+fn a_tree_click_replaces_the_tab_and_a_cmd_click_opens_a_new_one() {
+    let (mut app, dir) = tree_fixture("tabs-tree-click");
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    load(&mut app, &alpha);
+    assert_eq!(tab_paths(&app), std::slice::from_ref(&alpha));
+    let mut ui = PointerUi::new();
+
+    // A plain click: the active tab shows beta.md instead.
+    let row = ui.text_bounds(&app, "beta.md").expect("beta row");
+    let messages = ui.click(&app, center(row));
+    assert!(
+        !has(&messages, |m| matches!(m, Message::OpenInNewTab(_))),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert_eq!(
+        tab_paths(&app),
+        std::slice::from_ref(&beta),
+        "the tab is replaced"
+    );
+
+    // ⌘ held (as the keyboard reports it), then a click: a new tab.
+    let held = key_message(
+        app.key_context(),
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+        false,
+    );
+    assert!(matches!(held, Message::PrimaryModifier(true)), "{held:?}");
+    let _ = app.update(held);
+    // The tree row: the last "alpha.md" drawn (the tab list is above).
+    let at = center(ui.overlay_text_bounds(&app, "alpha.md").expect("alpha row"));
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
+    assert!(at.y > list.y + list.height, "a tree row, below the tabs");
+    let messages = ui.click(&app, at);
+    assert!(
+        has(
+            &messages,
+            |m| matches!(m, Message::TreeRowClicked { path, .. } if *path == alpha)
+        ),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert_eq!(
+        tab_paths(&app),
+        [beta.clone(), alpha.clone()],
+        "⌘-click opens a new tab"
+    );
+    assert_eq!(app.tabs.active, 1, "the new tab is active");
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    // Releasing ⌘ returns clicks to replacing.
+    let released = key_message(
+        app.key_context(),
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        false,
+    );
+    let _ = app.update(released);
+    assert!(!app.primary_modifier_held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- Decision 2: every workspace shares the one tab list -------------------
+
+#[test]
+fn every_workspace_shares_one_tab_list() {
+    let (mut app, first) = long_fixture("shared-a");
+    let second = std::env::temp_dir().join(format!("rmdv-tabs-shared-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&second);
+    std::fs::create_dir_all(&second).expect("second workspace");
+    std::fs::write(second.join("other.md"), "# Other\n").expect("other.md");
+    let second = canonicalize_existing_path(second);
+    let mut ui = PointerUi::new();
+    let a = first.join("a.md");
+    let other = second.join("other.md");
+
+    send(&mut app, &mut ui, Message::Open(a.clone()));
+    // Switch workspace; the tab list stays, and the new file joins it.
+    send(&mut app, &mut ui, Message::OpenWorkspace(second.clone()));
+    assert_eq!(app.workspace.as_deref(), Some(second.as_path()));
+    assert_eq!(
+        tab_paths(&app),
+        std::slice::from_ref(&a),
+        "the tabs survive the switch"
+    );
+    send(&mut app, &mut ui, Message::OpenInNewTab(other.clone()));
+    assert_eq!(tab_paths(&app), [a.clone(), other.clone()]);
+
+    // The first tab belongs to the first workspace: showing it opens that
+    // workspace and then the file.
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    assert_eq!(app.workspace.as_deref(), Some(first.as_path()));
+    assert_eq!(app.file.as_deref(), Some(a.as_path()));
+    assert_eq!(app.tabs.len(), 2, "the same two tabs");
+    send(&mut app, &mut ui, Message::TabActivate(1));
+    assert_eq!(app.workspace.as_deref(), Some(second.as_path()));
+    assert_eq!(app.file.as_deref(), Some(other.as_path()));
+    let _ = std::fs::remove_dir_all(&first);
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+// --- Decision 3: a relaunch restores the tabs and each reading position ----
+
+#[test]
+fn a_relaunch_restores_the_tabs_and_each_scroll_position() {
+    let (mut app, dir) = long_fixture("relaunch");
+    let mut ui = PointerUi::new();
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    send(&mut app, &mut ui, Message::Open(a.clone()));
+    settle(&mut app, &mut ui);
+    scroll_down(&mut app, &mut ui, 12);
+    let a_offset = offset(&app);
+    assert!(a_offset > 400.0, "a.md scrolled: {a_offset}");
+    send(&mut app, &mut ui, Message::OpenInNewTab(b.clone()));
+    settle(&mut app, &mut ui);
+    scroll_down(&mut app, &mut ui, 6);
+    let b_offset = offset(&app);
+    assert!(b_offset > 200.0 && (b_offset - a_offset).abs() > 100.0);
+    // The debounced write lands.
+    let generation = app.tabs_persist_generation;
+    send(&mut app, &mut ui, Message::TabsPersist(generation));
+    let store = app.prefs_persistence_path.clone().expect("isolated prefs");
+
+    // A new launch reads the same preferences file.
+    let mut next = App::default();
+    next.prefs = crate::prefs::load_from(&store);
+    next.prefs_persistence_path = Some(store.clone());
+    let mut ui = PointerUi::new();
+    let task = next.restore_tabs_on_launch(None);
+    run(&mut next, &mut ui, task);
+    settle(&mut next, &mut ui);
+    assert_eq!(tab_paths(&next), [a.clone(), b.clone()]);
+    assert_eq!(next.tabs.active, 1);
+    assert_eq!(next.file.as_deref(), Some(b.as_path()), "the active tab");
+    assert_eq!(next.workspace.as_deref(), Some(dir.as_path()));
+    let restored = offset(&next);
+    assert!(
+        (restored - b_offset).abs() < 40.0,
+        "b.md where it was: {b_offset} vs {restored}"
+    );
+    send(&mut next, &mut ui, Message::TabActivate(0));
+    settle(&mut next, &mut ui);
+    assert_eq!(next.file.as_deref(), Some(a.as_path()));
+    let restored = offset(&next);
+    assert!(
+        (restored - a_offset).abs() < 40.0,
+        "a.md where it was: {a_offset} vs {restored}"
+    );
+    let _ = std::fs::remove_file(&store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_old_quick_slots_preferences_file_launches_without_tabs() {
+    let (_, dir) = long_fixture("legacy");
+    let store = dir.join("prefs.json");
+    let slot = serde_json::json!({
+        "root": dir.to_string_lossy(),
+        "relative_path": "a.md",
+        "context": { "mode": "Rendered", "body_position": 0.5 }
+    });
+    let legacy = serde_json::json!({
+        "theme": "Light",
+        "quick_slots": { "slots": [slot, null, null, null, null, null, null, null, null], "active": 0 },
+        "global_quick_slots": true
+    });
+    std::fs::write(&store, legacy.to_string()).expect("legacy prefs");
+
+    let mut app = App::default();
+    app.prefs = crate::prefs::load_from(&store);
+    app.prefs_persistence_path = Some(store.clone());
+    let mut ui = PointerUi::new();
+    let task = app.restore_tabs_on_launch(None);
+    run(&mut app, &mut ui, task);
+    settle(&mut app, &mut ui);
+    assert!(app.tabs.is_empty(), "slots do not become tabs");
+    assert!(app.file.is_none());
+    // The app keeps working: a file opens in a first tab.
+    send(&mut app, &mut ui, Message::Open(dir.join("c.md")));
+    assert_eq!(tab_paths(&app), [dir.join("c.md")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- Decision 4: the left edge slides the panel out over the page ---------
+
+#[test]
+fn the_left_edge_slides_the_panel_out_over_the_page_with_its_tabs() {
+    let (mut app, dir) = long_fixture("peek");
+    let mut ui = PointerUi::new();
+    send(&mut app, &mut ui, Message::Open(dir.join("a.md")));
+    send(&mut app, &mut ui, Message::OpenInNewTab(dir.join("b.md")));
+    settle(&mut app, &mut ui);
+    if !app.sidebar_open {
+        send(&mut app, &mut ui, Message::ToggleSidebar);
+    }
+    assert!(app.sidebar_open);
+    // ⌘\ hides the panel.
+    let event = key_press("\\", Code::Backslash, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    assert!(
+        matches!(message, Message::ToggleSidebar),
+        "⌘\\: {message:?}"
+    );
+    send(&mut app, &mut ui, message);
+    assert!(!app.sidebar_open, "⌘\\ hides the panel");
+    let _ = ui.move_to(&app, READER);
+    assert!(
+        ui.id_bounds(&app, TAB_LIST_ID).is_none(),
+        "no tabs while hidden"
+    );
+
+    let (messages, _) = ui.move_to(&app, EDGE);
+    assert!(
+        has(&messages, |m| matches!(m, Message::SidebarPeek(true))),
+        "{messages:?}"
+    );
+    apply(&mut app, messages);
+    assert!(app.sidebar_peek && !app.sidebar_open, "peeking, not open");
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tabs slide out");
+    assert!(list.x < app.sidebar_width, "{list:?}");
+
+    // Leaving the panel slides it back.
+    let (messages, _) = ui.move_to(&app, Point::new(60.0, 400.0));
+    apply(&mut app, messages);
+    let (messages, _) = ui.move_to(&app, READER);
+    assert!(
+        has(&messages, |m| matches!(m, Message::SidebarPeek(false))),
+        "{messages:?}"
+    );
+    apply(&mut app, messages);
+    assert!(!app.sidebar_peek);
+
+    // ⌘\ shows it again.
+    let event = key_press("\\", Code::Backslash, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    send(&mut app, &mut ui, message);
+    assert!(app.sidebar_open);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_peek_slides_in_from_off_the_window_and_eases_out() {
+    let width = 240.0;
+    assert_eq!(peek_slide_offset(std::time::Duration::ZERO, width), width);
+    let half = peek_slide_offset(PEEK_SLIDE / 2, width);
+    assert!(half > 0.0 && half < width / 2.0, "eases out: {half}");
+    assert_eq!(peek_slide_offset(PEEK_SLIDE, width), 0.0);
+    assert_eq!(peek_slide_offset(PEEK_SLIDE * 3, width), 0.0, "and stays");
+}

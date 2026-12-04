@@ -43,6 +43,10 @@ manual evidence before mutation.
 
 ## Live workstreams
 
+- `MDV-051` tabs (#90): branch `feat/tabs-90`, draft PR to `main`; not
+  merged. Tabs replace Quick Slots; old `quick_slots` preferences are kept in
+  the file but not read.
+
 - `MDV-049` Mermaid: external PR #82 (Merman, dagre only) conflicts with
   `8d8b9eb` in `src/diagram.rs`; we rebase it for the author.
 - `MDV-050` reading width: external PR #84 conflicts in `message.rs`,

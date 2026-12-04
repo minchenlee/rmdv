@@ -28,7 +28,7 @@ impl App {
         }
         // A confirmation card owns the keyboard; its Esc and Enter must not
         // reach a rename field still focused underneath.
-        if self.close_confirm.is_some() || self.quick_slot_replace.is_some() {
+        if self.close_confirm.is_some() {
             self.tree_rename = None;
         }
         // Every way out of the viewer (Esc, a click beside the image, an
@@ -46,12 +46,6 @@ impl App {
         crate::native_swipe::set_armed(self.swipe_directions());
         self.sync_toolbar_band();
         self.sync_sidebar_peek();
-        // The pinned Quick Slots popover closes for good wherever the rail
-        // may not show (the find bar, the vault page, an unsaved Zen edit),
-        // so it does not pop back later.
-        if self.quick_slots_pinned && !self.quick_slots_rail_allowed() {
-            self.quick_slots_pinned = false;
-        }
         // So does the menu bar, after the state above settled. It is pushed
         // only when it changed; pointer and scroll reports cannot change it
         // and skip the computation.
@@ -77,10 +71,10 @@ impl App {
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
         }
-        // A slot from another workspace activates once that workspace is
-        // open (MDV-048 P8b).
-        if self.pending_quick_slot_switch.is_some() {
-            task = Task::batch([task, self.resume_quick_slot_switch()]);
+        // A tab from another workspace activates once that workspace is
+        // open (#90).
+        if self.pending_tab_switch.is_some() {
+            task = Task::batch([task, self.resume_tab_switch()]);
         }
         if (self.workspace_epoch, self.expanded.len()) == before {
             return task;
@@ -112,9 +106,7 @@ impl App {
         // A clean Zen editor can keep focus under the replace confirmation
         // or a context menu; its Enter must not type into the buffer. The
         // menu's items run after it closes.
-        if (self.quick_slot_replace.is_some()
-            || self.close_confirm.is_some()
-            || self.context_menu.is_some())
+        if (self.close_confirm.is_some() || self.context_menu.is_some())
             && matches!(msg, Message::EditorAction(_))
         {
             return Task::none();
@@ -463,65 +455,16 @@ impl App {
                 let _ = self.update(Message::VaultQueryChanged(String::new()));
                 iced::widget::operation::focus(Self::vault_input_id())
             }
-            Message::QuickSlotsModifier(held) => {
-                if held {
-                    if self.quick_slots_modifier_held {
-                        return Task::none();
-                    }
-
-                    self.quick_slots_modifier_held = true;
-                    self.quick_slots_rail_revealed = false;
-                    self.quick_slots_modifier_generation =
-                        self.quick_slots_modifier_generation.wrapping_add(1);
-                    let generation = self.quick_slots_modifier_generation;
-                    Task::perform(
-                        async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(
-                                QUICK_SLOTS_RAIL_REVEAL_DELAY_MS,
-                            ))
-                            .await;
-                            generation
-                        },
-                        Message::QuickSlotsModifierReveal,
-                    )
-                } else {
-                    self.quick_slots_modifier_held = false;
-                    self.quick_slots_rail_revealed = false;
-                    self.quick_slots_modifier_generation =
-                        self.quick_slots_modifier_generation.wrapping_add(1);
-                    Task::none()
-                }
-            }
-            Message::QuickSlotsModifierReveal(generation) => {
-                if self.quick_slots_modifier_held
-                    && generation == self.quick_slots_modifier_generation
-                {
-                    self.quick_slots_rail_revealed = true;
-                }
+            Message::PrimaryModifier(held) => {
+                self.primary_modifier_held = held;
                 Task::none()
             }
-            Message::QuickSlotsPopover(open) => {
-                self.quick_slots_pinned = open && self.quick_slots_rail_allowed();
-                Task::none()
-            }
-            Message::QuickSlotActivate(index) => {
-                // Choosing a slot is what the popover was opened for.
-                self.quick_slots_pinned = false;
-                self.begin_quick_slot_activation(index)
-            }
-            Message::QuickSlotAssign(index) => self.assign_quick_slot(index),
-            Message::QuickSlotClear(index) => self.clear_quick_slot(index),
-            Message::QuickSlotClearAll => self.clear_all_quick_slots(),
-            Message::QuickSlotUndo => self.undo_quick_slot_clear(),
-            Message::QuickSlotAssignPath(path) => self.assign_quick_slot_path(path),
-            Message::QuickSlotContextMenu(index) => self.open_quick_slot_context_menu(index),
-            Message::QuickSlotReplaceConfirm => self.confirm_quick_slot_replace(),
-            Message::QuickSlotReplaceCancel => {
-                self.quick_slot_replace = None;
-                Task::none()
-            }
-            Message::QuickSlotClose => self.close_active_quick_slot(),
-            Message::QuickSlotCloseWindow => self.close_quick_slot_window(),
+            Message::TabActivate(index) => self.activate_tab(index),
+            Message::TabClose(index) => self.close_tab(index),
+            Message::TabCloseActive => self.close_active_tab(),
+            Message::CloseWindowFromKeys => self.close_window_from_keys(),
+            Message::TabCycle(delta) => self.cycle_tab(delta),
+            Message::OpenInNewTab(path) => self.open_in_new_tab(path),
             Message::DropHover(hovered) => {
                 self.drop_hover = hovered;
                 Task::none()
@@ -538,84 +481,15 @@ impl App {
                 self.close_confirm = None;
                 Task::none()
             }
-            Message::QuickSlotCycle(delta) => {
-                let active = self.quick_slots.active;
-                let start = active.unwrap_or(if delta < 0 {
-                    crate::quick_slots::SLOT_COUNT - 1
-                } else {
-                    0
-                }) as isize;
-                let steps: Vec<usize> = if active.is_some() {
-                    (1..=crate::quick_slots::SLOT_COUNT).collect()
-                } else {
-                    (0..crate::quick_slots::SLOT_COUNT).collect()
-                };
-                let next = steps
-                    .into_iter()
-                    .map(|step| {
-                        (start + isize::from(delta) * step as isize)
-                            .rem_euclid(crate::quick_slots::SLOT_COUNT as isize)
-                            as usize
-                    })
-                    .find(|&index| {
-                        self.quick_slots
-                            .occupied(index)
-                            .and_then(crate::quick_slots::QuickSlot::resolve)
-                            .is_some_and(|path| path.is_file())
-                    });
-                match next {
-                    Some(index) => self.begin_quick_slot_activation(index),
-                    None => self.show_toast("No other valid Quick Slot".into()),
-                }
-            }
-            Message::QuickSlotsPersist(generation) => {
-                if generation < self.quick_slots_persist_generation {
-                    self.quick_slots_persist_pending = false;
-                    return self.schedule_quick_slots_persist();
-                }
-                self.persist_quick_slots_now();
-                Task::none()
-            }
-            Message::QuickSlotRestorePending => self.apply_pending_quick_slot_restore(),
+            Message::TabsPersist(generation) => self.tabs_persist_settled(generation),
+            Message::TabRestorePending => self.apply_pending_tab_restore(),
             Message::HistoryGo(dir) => self.history_go(dir),
             Message::NativeSwipe(dir) => self.native_swipe(dir),
-            Message::QuickSlotFileLoaded {
+            Message::TabFileLoaded {
+                generation,
                 index,
-                slot,
                 result,
-            } => {
-                let current = self
-                    .pending_quick_slot_restore
-                    .as_ref()
-                    .is_some_and(|pending| {
-                        pending.index == index
-                            && pending.slot == slot
-                            && self.quick_slot_restore_is_current(pending)
-                    });
-                if !current {
-                    return Task::none();
-                }
-                match result {
-                    Ok((path, source)) => {
-                        let expected = slot.resolve();
-                        if expected.as_ref() != Some(&path) {
-                            self.invalidate_pending_quick_slot_restore();
-                            return Task::none();
-                        }
-                        if self.dirty {
-                            self.invalidate_pending_quick_slot_restore();
-                            return self
-                                .show_unsaved_edits_toast(self.unsaved_edits_open_message());
-                        }
-                        self.update(Message::FileLoaded(Ok((path, source))))
-                    }
-                    Err(error) => {
-                        self.invalidate_pending_quick_slot_restore();
-                        self.error = Some(error);
-                        Task::none()
-                    }
-                }
-            }
+            } => self.tab_file_loaded(generation, index, result),
             Message::CloseOverlay => {
                 let was_zoom = self.overlay == Overlay::ImageZoom;
                 self.overlay = Overlay::None;
@@ -1053,7 +927,7 @@ impl App {
                 if self.file.is_none() {
                     return Task::none();
                 }
-                let checkpoint = self.checkpoint_active_quick_slot();
+                let checkpoint = self.checkpoint_active_tab();
                 match self.view_mode {
                     ViewMode::Raw => Task::batch([checkpoint, self.exit_zen_edit_mode()]),
                     ViewMode::Rendered | ViewMode::Mindmap => {
@@ -1086,7 +960,7 @@ impl App {
                 // On first open (no selection yet), focus root's first child so
                 // arrow nav and the preview panel start at the top heading.
                 self.mindmap_focus_first_child();
-                let checkpoint = self.checkpoint_active_quick_slot();
+                let checkpoint = self.checkpoint_active_tab();
                 Task::batch([checkpoint, restore])
             }
             Message::ToggleFullMindmap => {
@@ -1094,8 +968,8 @@ impl App {
                 // Manual Full Mindmap navigation supersedes a slot activation
                 // that has not completed yet; stale file/preview results must
                 // not mutate the newly chosen surface.
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
+                let checkpoint = self.checkpoint_active_tab();
+                self.invalidate_pending_tab_restore();
                 if self.full_mindmap.is_some() {
                     Task::batch([checkpoint, self.exit_full_mindmap(false)])
                 } else {
@@ -1103,13 +977,13 @@ impl App {
                 }
             }
             Message::ExitFullMindmap => {
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
+                let checkpoint = self.checkpoint_active_tab();
+                self.invalidate_pending_tab_restore();
                 Task::batch([checkpoint, self.exit_full_mindmap(false)])
             }
             Message::FullMindmapToggleNode(id) => {
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
+                let checkpoint = self.checkpoint_active_tab();
+                self.invalidate_pending_tab_restore();
                 let workspace_path = self.full_mindmap_graph().and_then(|graph| {
                     graph.node(&id).and_then(|node| {
                         matches!(
@@ -1146,9 +1020,6 @@ impl App {
                             load = Some(path);
                         }
                     }
-                }
-                if !matches!(&id, WorkspaceNodeId::File(_)) {
-                    self.clear_active_quick_slot();
                 }
                 if workspace_path.is_some() {
                     self.cancel_full_mindmap_verification();
@@ -1214,7 +1085,7 @@ impl App {
                     None => (url.as_str(), None),
                 };
                 if !target.is_empty() && is_external_link(target) {
-                    let background = cfg!(target_os = "macos") && self.quick_slots_modifier_held;
+                    let background = cfg!(target_os = "macos") && self.primary_modifier_held;
                     self.open_externally(url, background);
                     return Task::none();
                 }
@@ -1253,8 +1124,8 @@ impl App {
                 Task::none()
             }
             Message::FullMindmapDeselect => {
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
+                let checkpoint = self.checkpoint_active_tab();
+                self.invalidate_pending_tab_restore();
                 self.reset_full_mindmap_preview_window();
                 if let Some(full) = self.full_mindmap.as_mut() {
                     full.selected = None;
@@ -1272,7 +1143,6 @@ impl App {
                         full.pending_workspace_load = None;
                     }
                 }
-                self.clear_active_quick_slot();
                 self.invalidate_full_mindmap_layout();
                 checkpoint
             }
@@ -1338,7 +1208,7 @@ impl App {
                 ) {
                     return Task::none();
                 }
-                self.invalidate_pending_quick_slot_restore();
+                self.invalidate_pending_tab_restore();
                 let child = if node.has_hidden_children {
                     if let Some(path) = node.path.clone() {
                         self.cancel_full_mindmap_verification();
@@ -1457,7 +1327,7 @@ impl App {
                 let Some(parent) = root.parent().map(PathBuf::from) else {
                     return Task::none();
                 };
-                self.invalidate_pending_quick_slot_restore();
+                self.invalidate_pending_tab_restore();
                 let exit_after_refresh = self.pending_ipc_file_open.is_some();
                 self.begin_full_mindmap_workspace_load(
                     parent,
@@ -1472,8 +1342,8 @@ impl App {
                 // Files is app-owned navigation away from the active preview;
                 // persist its outgoing Full Mindmap context before the exit or
                 // hidden-filter refresh takes ownership of the state.
-                let checkpoint = self.checkpoint_active_quick_slot();
-                self.invalidate_pending_quick_slot_restore();
+                let checkpoint = self.checkpoint_active_tab();
+                self.invalidate_pending_tab_restore();
                 Task::batch([checkpoint, self.exit_full_mindmap(true)])
             }
             Message::FullMindmapTogglePanel => {
@@ -1544,7 +1414,7 @@ impl App {
                         }
                     }
                     self.pending_nav = None;
-                    self.invalidate_pending_quick_slot_restore();
+                    self.invalidate_pending_tab_restore();
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
                 match result {
@@ -1668,9 +1538,6 @@ impl App {
                                 };
                             }
                         }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
-                        }
                     }
                     Err(error) => {
                         if error == FULL_MINDMAP_PREVIEW_CANCELLED {
@@ -1688,9 +1555,6 @@ impl App {
                                     error,
                                 };
                             }
-                        }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
                         }
                     }
                 }
@@ -1719,19 +1583,7 @@ impl App {
                         // the next layout pass.
                         self.rebuild_full_mindmap_preview_here();
                         let assets = self.prime_full_mindmap_preview_assets();
-                        let restore_position = if self
-                            .full_mindmap
-                            .as_ref()
-                            .is_some_and(|full| full.preview_viewport.is_some())
-                        {
-                            self.take_current_quick_slot_preview_restore()
-                        } else {
-                            None
-                        };
-                        let restore = restore_position.map_or_else(Task::none, |position| {
-                            self.quick_slot_restore_preview_position(position)
-                        });
-                        Task::batch([assets, self.measure_full_mindmap_preview_heights(), restore])
+                        Task::batch([assets, self.measure_full_mindmap_preview_heights()])
                     }
                     Err(error) => {
                         if error == FULL_MINDMAP_PREVIEW_CANCELLED {
@@ -1745,9 +1597,6 @@ impl App {
                                     error,
                                 };
                             }
-                        }
-                        if self.quick_slot_preview_restore_guard.is_some() {
-                            self.invalidate_pending_quick_slot_restore();
                         }
                         Task::none()
                     }
@@ -1952,8 +1801,8 @@ impl App {
                                 self.sidebar_tab = SidebarTab::Files;
                                 self.reveal_current_file();
                             }
-                            followup = if self.pending_quick_slot_restore.is_some() {
-                                Task::done(Message::QuickSlotRestorePending)
+                            followup = if self.pending_tab_restore.is_some() {
+                                Task::done(Message::TabRestorePending)
                             } else {
                                 self.start_pending_ipc_file_open(self.restore_body_scroll())
                             };
@@ -1988,16 +1837,6 @@ impl App {
                             } else {
                                 Task::batch([followup, verification])
                             };
-                        }
-                        if !request.exit_after_refresh && self.pending_quick_slot_restore.is_some()
-                        {
-                            // The accepted snapshot may have replaced the
-                            // provisional navigator state. Retry the pending
-                            // slot only after that replacement is complete.
-                            followup = Task::batch([
-                                followup,
-                                Task::done(Message::QuickSlotRestorePending),
-                            ]);
                         }
                     }
                     Ok((path, _)) => {
@@ -2105,10 +1944,9 @@ impl App {
                 // after a jump to a #fragment.
                 self.record_history();
                 // The jump replaces any scroll restore still waiting for the
-                // Reader's first viewport report (a Quick Slot or a Back
+                // Reader's first viewport report (a tab switch or a Back
                 // stop); otherwise that report would scroll away from it.
-                self.quick_slot_body_restore = None;
-                self.quick_slot_preview_restore = None;
+                self.body_restore = None;
                 self.history.arriving = None;
                 let jump = match heading {
                     Some(idx) => self.scroll_to_block_top(idx),
@@ -2117,7 +1955,7 @@ impl App {
                         Task::done(Message::ScrollToTop)
                     }
                 };
-                let checkpoint = self.checkpoint_active_quick_slot();
+                let checkpoint = self.checkpoint_active_tab();
                 Task::batch([checkpoint, jump])
             }
             Message::MindmapZoom(command) => {
@@ -2343,11 +2181,7 @@ impl App {
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;
-                self.quick_slots_pinned = false;
-                self.quick_slots_modifier_held = false;
-                self.quick_slots_rail_revealed = false;
-                self.quick_slots_modifier_generation =
-                    self.quick_slots_modifier_generation.wrapping_add(1);
+                self.primary_modifier_held = false;
                 self.refresh_window_mode_after_native_transition(id)
             }
             Message::RefreshWindowMode(id) => {
@@ -2829,7 +2663,7 @@ impl App {
                 // The picker owns this file load rather than routing through
                 // `load_file_unless_dirty`; checkpoint the outgoing slot
                 // before the generic load can replace it.
-                let checkpoint = self.checkpoint_active_quick_slot();
+                let checkpoint = self.checkpoint_active_tab();
                 let load = self.begin_generic_file_load(path);
                 if let Some(parent) = parent {
                     Task::batch([checkpoint, Task::done(Message::OpenWorkspace(parent)), load])
@@ -3029,7 +2863,7 @@ impl App {
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
                     self.pending_nav = None;
-                    self.invalidate_pending_quick_slot_restore();
+                    self.invalidate_pending_tab_restore();
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
                 // Non-refresh loads supersede a refresh transaction. The
@@ -3090,7 +2924,7 @@ impl App {
                 }
                 // ⌘-click opens a web link behind rmdv (macOS `open -g`).
                 if is_external_link(target) {
-                    let background = cfg!(target_os = "macos") && self.quick_slots_modifier_held;
+                    let background = cfg!(target_os = "macos") && self.primary_modifier_held;
                     self.open_externally(url, background);
                     return Task::none();
                 }
@@ -3498,9 +3332,13 @@ impl App {
                     }
                 }
                 self.tree_cursor_shown = false;
-                // Then the row's own action, as before the cursor moved.
+                // Then the row's own action, as before the cursor moved. A
+                // file shows in the active tab; ⌘-click opens a new tab, as
+                // in a browser (#90).
                 self.dispatch_message(if is_dir {
                     Message::TreeToggle(path)
+                } else if self.primary_modifier_held {
+                    Message::OpenInNewTab(path)
                 } else {
                     Message::Open(path)
                 })
@@ -3783,13 +3621,7 @@ impl App {
                 if let Some(full) = self.full_mindmap.as_mut() {
                     full.preview_viewport = Some(v);
                 }
-                let preview_restore = self.take_current_quick_slot_preview_restore();
                 self.last_scroll_at = Some(std::time::Instant::now());
-                let checkpoint = if preview_restore.is_some() {
-                    Task::none()
-                } else {
-                    self.checkpoint_active_quick_slot()
-                };
                 let needs_rebuild = self.full_mindmap.as_ref().is_some_and(|full| {
                     matches!(full.preview, FullMindmapPreview::Document { .. })
                         && (bounds_changed
@@ -3798,20 +3630,12 @@ impl App {
                                 .needs_rebuild(Self::full_mindmap_preview_body_offset(full)))
                 });
                 if !needs_rebuild {
-                    let restore = preview_restore.map_or_else(Task::none, |position| {
-                        self.quick_slot_restore_preview_position(position)
-                    });
-                    return Task::batch([checkpoint, restore]);
+                    return Task::none();
                 }
                 self.rebuild_full_mindmap_preview_here();
-                let restore = preview_restore.map_or_else(Task::none, |position| {
-                    self.quick_slot_restore_preview_position(position)
-                });
                 Task::batch([
-                    checkpoint,
                     self.prime_full_mindmap_preview_assets(),
                     self.measure_full_mindmap_preview_heights(),
-                    restore,
                 ])
             }
             Message::BodyScrolled(v) => {
@@ -3829,17 +3653,17 @@ impl App {
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
-                if self.quick_slot_body_restore.is_none() {
+                if self.body_restore.is_none() {
                     // No restore waits on this report: the viewport is
                     // where the reader is.
                     self.history.arriving = None;
                 }
-                let checkpoint = if self.quick_slot_body_restore.is_some() {
+                let checkpoint = if self.body_restore.is_some() {
                     Task::none()
                 } else {
-                    self.checkpoint_active_quick_slot()
+                    self.checkpoint_active_tab()
                 };
-                let restore = self.quick_slot_body_restore.and_then(|position| {
+                let restore = self.body_restore.and_then(|position| {
                     let max = self
                         .body_viewport
                         .as_ref()
@@ -3848,8 +3672,8 @@ impl App {
                         })
                         .unwrap_or(0.0);
                     if max > 0.0 {
-                        self.quick_slot_body_restore = None;
-                        Some(self.quick_slot_restore_position(position))
+                        self.body_restore = None;
+                        Some(self.restore_body_position(position))
                     } else {
                         None
                     }

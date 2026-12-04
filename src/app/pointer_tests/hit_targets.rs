@@ -1,10 +1,9 @@
 //! Hit targets and button states (MDV-048 P7): ghost buttons, sidebar tabs,
-//! and Quick Slot chips are at least 28 px tall; ghost buttons show a
+//! and tab rows are at least 28 px tall; ghost buttons show a
 //! pressed state; a toast's action button answers hover and press; a
 //! Settings switch row toggles from anywhere on the row.
 
 use super::group3::tree_fixture;
-use super::slot_menu::slots_app;
 use super::*;
 
 const MIN_TARGET: f32 = 28.0;
@@ -21,14 +20,14 @@ fn ghost_buttons_and_sidebar_tabs_are_at_least_28_px_tall() {
 }
 
 #[test]
-fn quick_slot_chips_are_at_least_28_px_tall() {
-    let (mut app, dir) = slots_app("targets-slots");
-    app.quick_slots_rail_revealed = true;
+fn tab_rows_are_at_least_28_px_tall() {
+    let (mut app, dir) = tree_fixture("targets-tabs");
+    let alpha = dir.join("alpha.md");
+    let _ = app.update(Message::FileLoaded(Ok((alpha, "# Alpha\n".into()))));
     let mut ui = PointerUi::new();
-    // Slot 2 is empty: its row is the chip alone.
-    let chip = ui.id_bounds(&app, "quick-slot-2").expect("slot 2");
-    assert!(chip.height >= MIN_TARGET, "{chip:?}");
-    assert!(chip.width >= MIN_TARGET, "{chip:?}");
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
+    const { assert!(TAB_ROW_H >= MIN_TARGET) };
+    assert!(list.height >= TAB_ROW_H, "{list:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -90,5 +89,5 @@ fn a_settings_switch_row_toggles_from_its_label() {
     let messages = ui.click(&app, Point::new(x, row_y));
     apply(&mut app, messages);
     assert_eq!(app.show_footer, !before, "one toggle per click");
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
+    let _ = std::fs::remove_file(app.prefs_persistence_path.clone().unwrap());
 }

@@ -56,46 +56,33 @@ pub enum Message {
     /// A shortcut-sheet row click: close the sheet, then run the row's
     /// action.
     ShortcutSheetRun(Box<Message>),
-    /// Activate the slot addressed by its zero-based rail index.
-    /// Pin (true) or close (false) the Quick Slots popover, the toolbar's
-    /// pointer entry to the rail.
-    QuickSlotsPopover(bool),
-    QuickSlotActivate(usize),
-    /// Assign the current reading context to the slot. A slot that holds a
-    /// different file asks for confirmation first.
-    QuickSlotAssign(usize),
-    /// Put this workspace file in the first free Quick Slot; with every slot
-    /// full, ask to replace the last one.
-    QuickSlotAssignPath(PathBuf),
-    /// A right press on the chip of Quick Slot `index`: open its context
-    /// menu.
-    QuickSlotContextMenu(usize),
-    /// Replace the slot named by the open confirmation.
-    QuickSlotReplaceConfirm,
-    /// Close the replace confirmation and keep the slot.
-    QuickSlotReplaceCancel,
-    QuickSlotClear(usize),
-    QuickSlotClearAll,
-    QuickSlotUndo,
-    QuickSlotClose,
-    QuickSlotCloseWindow,
-    QuickSlotCycle(i8),
-    /// Primary modifier press/release controls the transient rail.
-    QuickSlotsModifier(bool),
-    /// Delayed reveal for the transient rail; the generation ignores a
-    /// modifier release or a newer press that superseded this timer.
-    QuickSlotsModifierReveal(u64),
-    /// Debounced persistence generation for ordinary scrolling checkpoints.
-    QuickSlotsPersist(u64),
+    /// Switch to tab `index` (a tab row click, ⌘1–9).
+    TabActivate(usize),
+    /// Close tab `index` (its × button, a middle click).
+    TabClose(usize),
+    /// ⌘W: close the active tab; with one tab, close the window.
+    TabCloseActive,
+    /// ⌘⇧W: close the window.
+    CloseWindowFromKeys,
+    /// ⌘↑ / ⌘↓: the previous or next tab, wrapping around.
+    TabCycle(i8),
+    /// ⌘-click in the file tree: open the file in a new tab.
+    OpenInNewTab(PathBuf),
+    /// The primary modifier (⌘ on macOS, Ctrl elsewhere) was pressed or
+    /// released.
+    PrimaryModifier(bool),
+    /// Debounced persistence generation for tab position checkpoints.
+    TabsPersist(u64),
     /// Go Back or Forward in navigation history (⌘[ ⌘], the mouse side
     /// buttons, the toolbar chevrons, the palette).
     HistoryGo(HistoryDir),
-    /// Internal handoff after entering/exiting Full Mindmap for a slot.
-    QuickSlotRestorePending,
-    /// Identity-bearing file read for a non-Full-Mindmap slot activation.
-    QuickSlotFileLoaded {
+    /// Internal handoff after a Full Mindmap exit that a tab switch waited
+    /// for.
+    TabRestorePending,
+    /// Identity-bearing file read for a tab switch.
+    TabFileLoaded {
+        generation: u64,
         index: usize,
-        slot: crate::quick_slots::QuickSlot,
         result: Result<(PathBuf, String), String>,
     },
     CloseOverlay,
@@ -161,7 +148,7 @@ pub enum Message {
     FileChanged(PathBuf),
     /// Identity-bearing completion for a file watcher reload. A watcher read
     /// must not share the generic navigation completion path: an explicit
-    /// slot/manual open may own the reader by the time it finishes.
+    /// tab/manual open may own the reader by the time it finishes.
     FileChangedLoaded {
         request: PendingWatcherReload,
         result: Result<(PathBuf, String), String>,

@@ -56,8 +56,8 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
     entries.push(copy("Copy Relative Path", relative));
     if !is_dir {
         entries.push(MenuEntry::item(
-            "Add to Quick Slot",
-            Message::QuickSlotAssignPath(path.to_path_buf()),
+            "Open in New Tab",
+            Message::OpenInNewTab(path.to_path_buf()),
         ));
     }
     // New items go inside a folder, or next to a file.

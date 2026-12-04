@@ -26,7 +26,7 @@ Open this folder as a project (⌘O on the folder, or pass it on the CLI) so the
 - **⌘E** → edit mode (live, theme-aware highlighting).
 - **⌘⇧F** → search this whole vault.
 - **Home / End** or **g / G** → reader top/bottom; outside Zen, **⌘↑ / ⌘↓**
-  cycle Quick Slots (Zen keeps Command arrows for native document motion).
+  cycle tabs (Zen keeps Command arrows for native document motion).
 - **Open Themes Folder** (command palette) → drop in a base16 theme.
 
 > Everything here is rendered natively — no browser, no JS, no Electron.

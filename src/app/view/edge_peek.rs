@@ -10,6 +10,10 @@
 //! window drag can swallow the release. The band takes no input and shows
 //! no cursor of its own, so the content under it keeps its hover, cursor,
 //! and clicks. It publishes on entering only, never on plain moves.
+//!
+//! A newly revealed peek slides in from the left edge over
+//! [`PEEK_SLIDE`] (#90, as in Arc). It floats over the content and never
+//! moves it; only its drawing is offset while it slides.
 
 use crate::app::Message;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -18,6 +22,17 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
 /// Width of the band at the left window edge.
 pub(in crate::app) const EDGE_BAND_W: f32 = 5.0;
+
+/// How long a revealed peek takes to slide in.
+pub(in crate::app) const PEEK_SLIDE: std::time::Duration = std::time::Duration::from_millis(160);
+
+/// How far left of its place the peek draws `elapsed` after it was
+/// revealed: `width` at first, easing out to 0 at [`PEEK_SLIDE`].
+pub(in crate::app) fn peek_slide_offset(elapsed: std::time::Duration, width: f32) -> f32 {
+    let t = (elapsed.as_secs_f32() / PEEK_SLIDE.as_secs_f32()).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    width * (1.0 - eased)
+}
 
 /// Whether a mouse button is down, from the system rather than from
 /// events: a window drag can swallow the release (winit's `drag_window` on
@@ -50,6 +65,9 @@ pub(in crate::app) struct EdgePeek<'a> {
     content: Element<'a, Message>,
     on_enter: Option<Message>,
     top: f32,
+    /// The content is a revealed peek, and how wide it is.
+    revealed: bool,
+    slide_width: f32,
 }
 
 impl<'a> EdgePeek<'a> {
@@ -58,7 +76,17 @@ impl<'a> EdgePeek<'a> {
             content: content.into(),
             on_enter: None,
             top: 0.0,
+            revealed: false,
+            slide_width: 0.0,
         }
+    }
+
+    /// The content is a peek that shows now (`revealed`): it slides in
+    /// from `width` left of its place when it first shows.
+    pub(in crate::app) fn slide(mut self, revealed: bool, width: f32) -> Self {
+        self.revealed = revealed;
+        self.slide_width = width.max(0.0);
+        self
     }
 
     /// Published when the pointer enters the band; `None` turns the band off.
@@ -80,6 +108,16 @@ struct State {
     in_band: bool,
     /// A mouse button is down.
     held: bool,
+    /// When the shown peek was revealed; `None` while no peek shows.
+    revealed_at: Option<std::time::Instant>,
+}
+
+impl State {
+    /// The slide offset now, or 0 once the slide finished.
+    fn slide_offset(&self, width: f32) -> f32 {
+        self.revealed_at
+            .map_or(0.0, |at| peek_slide_offset(at.elapsed(), width))
+    }
 }
 
 impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
@@ -96,6 +134,14 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        // The view rebuilt: a peek that shows now for the first time starts
+        // its slide before it is drawn once.
+        let state = tree.state.downcast_mut::<State>();
+        if !self.revealed {
+            state.revealed_at = None;
+        } else if state.revealed_at.is_none() {
+            state.revealed_at = Some(std::time::Instant::now());
+        }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -143,6 +189,10 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        // Keep drawing frames while the peek slides in.
+        if state.slide_offset(self.slide_width) > 0.0 {
+            shell.request_redraw();
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(_)) => state.held = true,
             Event::Mouse(mouse::Event::ButtonReleased(_)) => state.held = false,
@@ -211,15 +261,27 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            child_layout(layout),
-            cursor,
-            viewport,
-        );
+        use iced::advanced::Renderer as _;
+        let offset = tree
+            .state
+            .downcast_ref::<State>()
+            .slide_offset(self.slide_width);
+        let draw = |renderer: &mut iced::Renderer| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                child_layout(layout),
+                cursor,
+                viewport,
+            );
+        };
+        if offset > 0.0 {
+            renderer.with_translation(Vector::new(-offset, 0.0), draw);
+        } else {
+            draw(renderer);
+        }
     }
 
     fn overlay<'b>(
