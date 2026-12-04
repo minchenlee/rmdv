@@ -788,11 +788,11 @@ fn rich_text_structure_doc_escape_property_cjk_and_fullwidth() {
             let w = rng.pick(&chunks);
             let mut m = Marks::default();
             if !w.chars().any(|c| matches!(c, '#' | '~' | '＊') || c == '.') {
-                m.bold = rng.next() % 3 == 0;
-                m.italic = rng.next() % 3 == 0;
-                m.strike = rng.next() % 4 == 0;
-                m.code = rng.next() % 6 == 0;
-                if rng.next() % 6 == 0 {
+                m.bold = rng.next().is_multiple_of(3);
+                m.italic = rng.next().is_multiple_of(3);
+                m.strike = rng.next().is_multiple_of(4);
+                m.code = rng.next().is_multiple_of(6);
+                if rng.next().is_multiple_of(6) {
                     m.link = Some(std::sync::Arc::from("https://x.y/a"));
                 }
             }
@@ -818,6 +818,7 @@ fn rich_text_structure_doc_escape_property_cjk_and_fullwidth() {
         assert_eq!(got.breaks(), rich.breaks(), "{written:?}");
         assert_eq!(got.hard_breaks(), rich.hard_breaks(), "{written:?}");
         let styles = |r: &Rich| {
+            #[allow(clippy::type_complexity)]
             let mut v: Vec<(
                 std::ops::Range<usize>,
                 bool,

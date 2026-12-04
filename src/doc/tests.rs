@@ -503,7 +503,7 @@ fn rich_doc_escape_property_marks_and_breaks() {
         let n = 1 + rng.next() % 8;
         for k in 0..n {
             if k > 0 {
-                if rng.next() % 4 == 0 {
+                if rng.next().is_multiple_of(4) {
                     rich.push_break(&Marks::default());
                 } else {
                     rich.push(" ", &Marks::default());
@@ -513,11 +513,11 @@ fn rich_doc_escape_property_marks_and_breaks() {
             let w = rng.pick(&words);
             let plain_word = w.chars().all(char::is_alphanumeric);
             if plain_word {
-                m.bold = rng.next() % 3 == 0;
-                m.italic = rng.next() % 3 == 0;
-                m.strike = rng.next() % 5 == 0;
-                m.code = rng.next() % 6 == 0;
-                if rng.next() % 6 == 0 {
+                m.bold = rng.next().is_multiple_of(3);
+                m.italic = rng.next().is_multiple_of(3);
+                m.strike = rng.next().is_multiple_of(5);
+                m.code = rng.next().is_multiple_of(6);
+                if rng.next().is_multiple_of(6) {
                     m.link = Some(Arc::from("http://x.y/a_(b)"));
                 }
             }
@@ -622,7 +622,7 @@ fn rich_doc_history_cap_drops_oldest() {
         d.history().bytes()
     );
     assert!(d.history().len() < 200);
-    assert!(d.history().len() >= 1);
+    assert!(!d.history().is_empty());
     while d.undo().is_some() {}
     assert!(
         d.is_dirty(),
@@ -748,6 +748,7 @@ fn rich_doc_input_rules_blocks() {
 
 #[test]
 fn rich_doc_input_rules_inline() {
+    #[allow(clippy::type_complexity)]
     let cases: Vec<(&str, &str, fn(&Marks) -> bool)> = vec![
         ("**bold**", "bold", |m| m.bold),
         ("＊＊粗體＊＊", "粗體", |m| m.bold),
@@ -922,6 +923,7 @@ fn rich_doc_has_no_iced_import() {
 /// The block shape of a document: per leaf (item?, role, text), with
 /// empty non-item paragraphs left out (they write nothing), plus the
 /// sizes of the top-level blocks.
+#[allow(clippy::type_complexity)]
 pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
     let keep = |n: &Node| {
         !(n.role() == Some(Role::Paragraph) && !n.is_item() && n.rich().is_some_and(Rich::is_empty))

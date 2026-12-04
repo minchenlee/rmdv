@@ -380,6 +380,7 @@ fn is_container_block(block: &Block) -> bool {
 /// Extracts `(prior_leaves, unwrapped_blocks)` for `nodes[target]` inside an
 /// outer container block (`Block::Blockquote` or `Block::List`), aligning
 /// nodes and parsed blocks by byte offset in the group's markdown source.
+#[allow(clippy::too_many_arguments)]
 fn inner_blocks_at(
     nodes: &[doc::Node],
     spans: &[Range<usize>],
@@ -3338,6 +3339,7 @@ impl App {
         } else {
             // Structure changed: keep the entries of untouched blocks (by
             // the id of their first node), derive the others.
+            #[allow(clippy::type_complexity)]
             let mut old: HashMap<NodeId, (Vec<(BlockId, Block)>, Vec<usize>)> = HashMap::new();
             let mut ast = std::mem::take(&mut self.ast).into_iter();
             let mut rels = std::mem::take(&mut rd.rel).into_iter();

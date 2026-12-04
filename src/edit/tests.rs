@@ -272,9 +272,8 @@ impl Model {
             crate::render::ReadingWidth::Fill,
             None,
         ))
-        .map(|e| {
+        .inspect(|_| {
             let _ = block;
-            e
         })
     }
 

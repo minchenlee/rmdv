@@ -283,19 +283,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
         // Active handle drag captures Escape before children or surface key handling,
         // and owns pointer events so dragging over embedded widgets stays smooth.
-        if tree.state.downcast_ref::<State>().handle_drag.is_some() {
-            if matches!(
+        if tree.state.downcast_ref::<State>().handle_drag.is_some()
+            && matches!(
                 event,
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 })
-            ) {
-                tree.state.downcast_mut::<State>().handle_drag = None;
-                shell.request_redraw();
-                shell.capture_event();
-                return;
-            }
+            )
+        {
+            tree.state.downcast_mut::<State>().handle_drag = None;
+            shell.request_redraw();
+            shell.capture_event();
+            return;
         }
         if matches!(
             event,
@@ -452,9 +452,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
-                } else if state.handle_drag.is_some() {
+                } else if let Some(drag) = state.handle_drag.as_mut() {
                     let slot = self.view.drop_slot_at(lp);
-                    let drag = state.handle_drag.as_mut().unwrap();
                     let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
                     if dist >= DRAG_THRESHOLD {
                         drag.moved = true;
@@ -648,7 +647,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     let start = state.blink_start.unwrap_or(*now);
                     let phases =
                         now.saturating_duration_since(start).as_millis() / BLINK.as_millis();
-                    state.blink_on = phases % 2 == 0;
+                    state.blink_on = phases.is_multiple_of(2);
                     let next = start + BLINK * (phases as u32 + 1);
                     shell.request_redraw_at(next);
                     if let Some(caret) = self.view.caret_rect() {

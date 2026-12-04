@@ -536,7 +536,7 @@ sep
                         .set_code_lang(id, langs[rng.next() % langs.len()])
                         .is_some(),
                     _ => {
-                        let dir = if rng.next() % 2 == 0 {
+                        let dir = if rng.next().is_multiple_of(2) {
                             Dir::Right
                         } else {
                             Dir::Left
@@ -655,7 +655,7 @@ fn rich_blocks_doc_table_in_container_keeps_other_lines_byte_for_byte() {
 
 // ---- M4 WP9 review round 1 ----
 
-fn first_with<'a>(d: &'a Document, f: impl Fn(&Node) -> bool) -> usize {
+fn first_with(d: &Document, f: impl Fn(&Node) -> bool) -> usize {
     d.nodes()
         .iter()
         .position(f)

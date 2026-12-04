@@ -515,9 +515,7 @@ fn shape_table(
         natural[k % cols] = natural[k % cols].max(w);
     }
     for w in &mut natural {
-        *w = w
-            .max(render::TABLE_MIN_COLUMN)
-            .min(render::TABLE_MAX_COLUMN);
+        *w = w.clamp(render::TABLE_MIN_COLUMN, render::TABLE_MAX_COLUMN);
     }
     let col_w = render::fit_table_columns(&natural, width, 0.0, render::TABLE_MIN_COLUMN);
     let nrows = specs.len().div_ceil(cols);

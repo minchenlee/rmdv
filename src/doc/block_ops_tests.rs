@@ -727,20 +727,20 @@ fn rich_block_ops_doc_random_block_ops_round_trip_and_locality() {
                             node: node_id,
                             byte,
                         })));
-                        let dir = if rng.next() % 2 == 0 { -1 } else { 1 };
+                        let dir = if rng.next().is_multiple_of(2) { -1 } else { 1 };
                         log.push(format!("move_unit({dir}) @ {idx}"));
                         d.move_unit(dir).is_some()
                     }
                     1 => {
                         let t_idx = (rng.next() as usize) % nodes_len;
                         let target_node = d.nodes()[t_idx].id();
-                        let before = rng.next() % 2 == 0;
-                        let target_path = if rng.next() % 3 == 0 {
+                        let before = rng.next().is_multiple_of(2);
+                        let target_path = if rng.next().is_multiple_of(3) {
                             Vec::new()
                         } else {
                             let full = d.nodes()[t_idx].path().to_vec();
                             if matches!(full.last(), Some(Container::Item { .. }))
-                                && rng.next() % 2 == 0
+                                && rng.next().is_multiple_of(2)
                             {
                                 full[..full.len() - 1].to_vec()
                             } else {
@@ -1382,7 +1382,7 @@ fn rich_block_ops_doc_move_unit_random_boundary_gate1_and_gate2() {
                 let n = d.nodes().len();
                 let idx = (rng.next() as usize) % n;
                 let node_id = d.nodes()[idx].id();
-                let dir: i8 = if rng.next() % 2 == 0 { -1 } else { 1 };
+                let dir: i8 = if rng.next().is_multiple_of(2) { -1 } else { 1 };
                 d.set_selection(Some(Selection::caret(Pos {
                     node: node_id,
                     byte: 0,

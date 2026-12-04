@@ -2037,9 +2037,7 @@ impl Document {
         let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
         let first = &self.nodes[ia];
         let last_src = &self.nodes[ib];
-        let Some((_, hr)) = text_node(first) else {
-            return None;
-        };
+        let (_, hr) = text_node(first)?;
         let from = floor_boundary(hr.text(), a.byte);
         let to_rich = if ia == ib {
             let to = floor_boundary(hr.text(), b.byte);

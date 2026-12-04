@@ -1144,7 +1144,7 @@ impl Document {
             if !orig_path.is_empty() {
                 for n in &mut parsed.nodes {
                     let mut combined = orig_path.clone();
-                    combined.extend(n.path.drain(..));
+                    combined.append(&mut n.path);
                     n.path = combined;
                     n.dirty = true;
                 }

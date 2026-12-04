@@ -1155,8 +1155,8 @@ impl Inner {
         });
         let Some((s, cell)) = cell else {
             return (
-                (c.y > 0.5).then(|| c.y - 1.0),
-                (c.y + c.height < height - 0.5).then(|| c.y + c.height + 1.0),
+                (c.y > 0.5).then_some(c.y - 1.0),
+                (c.y + c.height < height - 0.5).then_some(c.y + c.height + 1.0),
             );
         };
         let (top, bottom) = (cell.origin.y, cell.origin.y + cell.shaped.height);

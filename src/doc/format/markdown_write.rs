@@ -2118,13 +2118,13 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
             // closes only before punctuation and opens only after it.
             let under = out.as_bytes()[at] == b'_';
             let both = left(prev, next) && right(prev, next);
-            if closes && reads.iter().any(|&(p, n)| !right(p, n)) && !ws(prev) && !ws(next) {
+            if (closes && reads.iter().any(|&(p, n)| !right(p, n)) && !ws(prev) && !ws(next))
+                || (under && closes && both && !punct(next))
+            {
                 fix = Some(at + len);
-            } else if under && closes && both && !punct(next) {
-                fix = Some(at + len);
-            } else if under && opens && both && !punct(prev) {
-                fix = Some(at - prev.unwrap().len_utf8());
-            } else if opens && reads.iter().any(|&(p, n)| !left(p, n)) && !ws(next) && !ws(prev) {
+            } else if (under && opens && both && !punct(prev))
+                || (opens && reads.iter().any(|&(p, n)| !left(p, n)) && !ws(next) && !ws(prev))
+            {
                 fix = Some(at - prev.unwrap().len_utf8());
             } else if opens && next == Some(' ') {
                 fix = Some(at + len);
@@ -2215,8 +2215,8 @@ fn escape(
     let mut ordered_escape: Option<usize> = None;
     for (i, c) in text[range.clone()].char_indices() {
         let i = range.start + i;
-        if line_break.is_some() && breaks.contains(&i) {
-            out.push_str(line_break.unwrap());
+        if let Some(lb) = line_break.filter(|_| breaks.contains(&i)) {
+            out.push_str(lb);
             *line_start = true;
             continue;
         }

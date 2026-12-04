@@ -830,7 +830,7 @@ impl Document {
                     .any(|c| matches!(c, Container::List { .. } | Container::Quote { .. }))
                     && self.format.has_blank_line(&a.gap)
             });
-            if was == !loose {
+            if was != loose {
                 continue;
             }
             let lo = self.nodes.iter().position(|n| in_list(n).is_some());
@@ -1206,6 +1206,7 @@ impl Document {
     /// else of the one right after it (same containers around, same kind),
     /// else of a new list. Text in a gap (a definition) ends a list, so no
     /// join crosses it.
+    #[allow(clippy::wrong_self_convention)] // mutating helper, not a conversion
     fn into_list(&mut self, prev: Option<Node>, i: usize, node: &mut Node, ordered: bool) {
         if node.is_item() {
             return;

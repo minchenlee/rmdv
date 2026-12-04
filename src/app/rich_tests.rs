@@ -2648,7 +2648,7 @@ fn rich_block_ops_app_selection_toolbar() {
     let _ = h.app.update(Message::RichSelectionOp(
         crate::app::message::RichSelectionOp::ToggleTurnInto,
     ));
-    assert_eq!(h.app.rich_selection_toolbar().unwrap().2, true);
+    assert!(h.app.rich_selection_toolbar().unwrap().2);
     let _ = h.raw(Point::ORIGIN, vec![]);
 
     // Clicking B / I / S / </> toggles inline marks.
