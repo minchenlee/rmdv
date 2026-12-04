@@ -473,9 +473,23 @@ impl Walk<'_, '_> {
                 }
                 Container::Item { key } => {
                     if let Some(cont) = self.item_cont.get(&key).cloned() {
+                        // The item's indentation, in columns: a tab
+                        // (to the next multiple of 4) counts as well as
+                        // spaces, so `- a\n\t- b` nests `b` in `a`.
                         let rest = &line[pos..];
-                        let sp = rest.len() - rest.trim_start_matches(' ').len();
-                        pos += sp.min(cont.len());
+                        let (mut col, mut used) = (0, 0);
+                        for ch in rest.chars() {
+                            if col >= cont.len() {
+                                break;
+                            }
+                            match ch {
+                                ' ' => col += 1,
+                                '\t' => col = (col / 4 + 1) * 4,
+                                _ => break,
+                            }
+                            used += 1;
+                        }
+                        pos += used;
                         out.push(Prefix {
                             key,
                             first: cont.clone(),
@@ -1013,13 +1027,26 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// pulldown-cmark starts a list nested with a tab, and its first item,
+    /// at the line end before it (`- a\n\t- b`): the range starts at the
+    /// marker, as it does for a list nested with spaces.
+    fn own_line(&self, range: Range<usize>) -> Range<usize> {
+        let rest = &self.src[range.clone()];
+        if !rest.starts_with(['\r', '\n']) {
+            return range;
+        }
+        let lead = rest.len() - rest.trim_start_matches([' ', '\t', '\r', '\n']).len();
+        (range.start + lead).min(range.end)..range.end
+    }
+
     fn list(&mut self, range: Range<usize>, ordered: bool, inner: &[Ev<'_>]) {
+        let range = self.own_line(range);
         // The items, and whether a paragraph is a direct child of one.
         let mut items: Vec<(Range<usize>, &[Ev<'_>])> = Vec::new();
         let mut k = 0;
         while k < inner.len() {
             let close = k + matching_end(&inner[k..], 0);
-            items.push((inner[k].1.clone(), &inner[k + 1..close]));
+            items.push((self.own_line(inner[k].1.clone()), &inner[k + 1..close]));
             k = close + 1;
         }
         let loose = items.iter().any(|(_, body)| {

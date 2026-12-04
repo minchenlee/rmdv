@@ -2166,3 +2166,33 @@ fn rich_text_structure_doc_flank_every_two_spans_read_back() {
             .join("\n")
     );
 }
+
+#[test]
+fn rich_doc_m5_list_nested_with_a_tab_is_editable() {
+    // pulldown-cmark starts the tab-nested list at the line end before it;
+    // the leaves used to overlap and the whole file became one opaque leaf.
+    for (src, want) in [
+        (
+            "- dash item\n\t- tab nested\n",
+            // Known limit (decisions.md, M5): the edited line's tab becomes
+            // the parent item's two-space indent; other lines keep theirs.
+            "- dash item\n  - xtab nested\n",
+        ),
+        (
+            "# T\n\n1. one\n\t1. inner\n\nAfter.\n",
+            "# T\n\n1. one\n\t1. inner\n\nxAfter.\n",
+        ),
+        ("- a\r\n\t- b\r\n", "- a\r\n  - xb\r\n"),
+    ] {
+        let mut d = doc(src);
+        assert_eq!(d.markdown(), src);
+        assert!(d.nodes().iter().all(|n| !n.is_opaque()), "{src:?}");
+        let last = *text_ids(&d).last().unwrap();
+        caret(&mut d, last, 0);
+        type_str(&mut d, "x");
+        assert_eq!(d.markdown(), want);
+        // And it reads back as the same structure.
+        let again = doc(want);
+        assert_eq!(again.nodes().len(), d.nodes().len());
+    }
+}
