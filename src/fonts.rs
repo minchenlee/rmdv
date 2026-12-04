@@ -15,6 +15,17 @@
 //! level-1 hanzi, CJK and fullwidth punctuation, kana and bopomofo; rarer
 //! characters still fall back to the system.
 //!
+//! Noto Sans TC lacks many common Simplified hanzi (阶, 计, 时, 这 …): 3078 of
+//! the 6763 GB2312 hanzi are not in the bundled TC subset (964 of them in
+//! level 1). Without a bundled face cosmic-text sends them to the system
+//! fallback (Arial Unicode MS on macOS, which has no bold), so a bold
+//! Simplified heading mixes weights and baselines. `NotoSansSC-{Regular,Bold}.otf`
+//! are static Noto Sans SC 400/700 (SIL OFL 1.1, see
+//! `assets/fonts/NotoSansSC-OFL.txt`) subset to exactly those 3078 hanzi, with
+//! the same vertical metrics as the TC face. [`cjk_segments`] sets a character
+//! in [`CJK_SC_FAMILY`] only when the SC face has it; everything else stays in
+//! [`CJK_FAMILY`], so Traditional text keeps its TC glyph forms.
+//!
 //! `RmdvCJKPunct-{Regular,Bold}.ttf` hold only the fullwidth brackets and
 //! stops, at their own code points, with the half-width shapes of the
 //! font's `halt` feature. They are a derived subset (family renamed, since
@@ -23,15 +34,20 @@
 //! text itself never changes. cosmic-text shapes every punctuation mark as
 //! its own word, so OpenType pair kerning cannot do this.
 
-pub const BUNDLED: [&[u8]; 10] = [
+const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
+const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
+
+pub const BUNDLED: [&[u8]; 12] = [
     include_bytes!("assets/fonts/Inter-Variable.ttf"),
     include_bytes!("assets/fonts/Inter-Medium.ttf"),
     include_bytes!("assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("assets/fonts/Inter-Bold.ttf"),
     include_bytes!("assets/fonts/JetBrainsMono-Regular.otf"),
     include_bytes!("assets/fonts/lucide.ttf"),
-    include_bytes!("assets/fonts/NotoSansTC-Regular.ttf"),
+    TC_REGULAR,
     include_bytes!("assets/fonts/NotoSansTC-Bold.ttf"),
+    SC_REGULAR,
+    include_bytes!("assets/fonts/NotoSansSC-Bold.otf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Regular.ttf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Bold.ttf"),
 ];
@@ -87,6 +103,94 @@ pub const CJK_FAMILY: &str = "Noto Sans TC";
 
 /// Family name of the half-width punctuation face (same code points).
 pub const PUNCT_FAMILY: &str = "rmdv CJK Punct";
+
+/// Family name of the bundled Simplified face (Noto Sans SC). It holds only
+/// the GB2312 hanzi that the [`CJK_FAMILY`] face lacks.
+pub const CJK_SC_FAMILY: &str = "Noto Sans SC";
+
+/// The bundled face a CJK segment is set in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CjkFace {
+    /// [`CJK_FAMILY`]: Noto Sans TC, the default CJK face.
+    Tc,
+    /// [`CJK_SC_FAMILY`]: Simplified hanzi that the TC face lacks.
+    Sc,
+    /// [`PUNCT_FAMILY`]: squeezed (half-width) brackets and stops.
+    Punct,
+}
+
+impl CjkFace {
+    pub fn family(self) -> &'static str {
+        match self {
+            CjkFace::Tc => CJK_FAMILY,
+            CjkFace::Sc => CJK_SC_FAMILY,
+            CjkFace::Punct => PUNCT_FAMILY,
+        }
+    }
+}
+
+/// Sorted code points that `font` maps to a glyph (its cmap).
+fn codepoints(font: &[u8]) -> Vec<u32> {
+    use iced::advanced::graphics::text::cosmic_text::skrifa::{FontRef, MetadataProvider};
+    let mut out: Vec<u32> = FontRef::new(font)
+        .map(|f| f.charmap().mappings().map(|(c, _)| c).collect())
+        .unwrap_or_default();
+    out.sort_unstable();
+    out
+}
+
+/// True when `c` is in the bundled Simplified face. That face holds only
+/// characters the TC face lacks, so these characters go to [`CJK_SC_FAMILY`].
+/// The cmap is read once, on first use (3078 entries).
+pub fn in_sc_face(c: char) -> bool {
+    static SC: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    SC.get_or_init(|| codepoints(SC_REGULAR))
+        .binary_search(&(c as u32))
+        .is_ok()
+}
+
+/// Split `text` into consecutive segments: `true` for characters that the
+/// Simplified face carries ([`in_sc_face`]). The segments always
+/// concatenate to `text`.
+pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
+    let mut out: Vec<(&str, bool)> = Vec::new();
+    let mut start = 0usize;
+    let mut current: Option<bool> = None;
+    for (i, c) in text.char_indices() {
+        let sc = in_sc_face(c);
+        match current {
+            Some(flag) if flag != sc => {
+                out.push((&text[start..i], flag));
+                start = i;
+                current = Some(sc);
+            }
+            None => current = Some(sc),
+            _ => {}
+        }
+    }
+    if let Some(flag) = current {
+        out.push((&text[start..], flag));
+    }
+    out
+}
+
+/// Split a CJK run into segments, each with the bundled face it is set in:
+/// squeezed punctuation ([`squeeze_segments`]) in [`CjkFace::Punct`],
+/// Simplified hanzi the TC face lacks in [`CjkFace::Sc`], the rest in
+/// [`CjkFace::Tc`]. The segments always concatenate to `text`.
+pub fn cjk_segments(text: &str) -> Vec<(&str, CjkFace)> {
+    let mut out = Vec::new();
+    for (part, narrow) in squeeze_segments(text) {
+        if narrow {
+            out.push((part, CjkFace::Punct));
+            continue;
+        }
+        for (sub, sc) in sc_segments(part) {
+            out.push((sub, if sc { CjkFace::Sc } else { CjkFace::Tc }));
+        }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -186,6 +290,147 @@ mod tests {
                 families.iter().all(|f| f == "Noto Sans TC"),
                 "weight {weight:?} shaped with {families:?}"
             );
+        }
+    }
+
+    /// Shape `text` in `family` at `weight` with only the bundled fonts in
+    /// the database (no system fonts), and return each glyph's face family
+    /// and weight.
+    fn shaped_bundled_faces(
+        family: &'static str,
+        text: &str,
+        weight: Weight,
+    ) -> Vec<(String, u16)> {
+        let mut db = fontdb::Database::new();
+        for bytes in BUNDLED {
+            db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+        }
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
+        let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+        buffer.set_text(
+            &mut fonts,
+            text,
+            &Attrs::new().family(Family::Name(family)).weight(weight),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fonts, false);
+        let mut out = Vec::new();
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                let face = fonts.db().face(glyph.font_id).expect("face");
+                out.push((face.families[0].0.clone(), face.weight.0));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn simplified_hanzi_missing_from_tc_resolve_to_the_bundled_noto_sans_sc() {
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            let faces = shaped_bundled_faces(super::CJK_SC_FAMILY, "阶计时这们说还没", weight);
+            assert_eq!(faces.len(), 8, "{faces:?}");
+            assert!(
+                faces
+                    .iter()
+                    .all(|(f, w)| f == "Noto Sans SC" && *w == weight.0),
+                "weight {weight:?} shaped with {faces:?}"
+            );
+        }
+    }
+
+    /// The bundled faces, each with its cmap.
+    fn bundled_cmaps() -> Vec<(String, u16, Vec<u32>)> {
+        let sources = BUNDLED
+            .iter()
+            .map(|bytes| fontdb::Source::Binary(Arc::new(*bytes)));
+        let mut db = fontdb::Database::new();
+        for source in sources {
+            db.load_font_source(source);
+        }
+        db.faces()
+            .map(|face| {
+                let cmap = db
+                    .with_face_data(face.id, |data, _| super::codepoints(data))
+                    .expect("bundled face data");
+                (face.families[0].0.clone(), face.weight.0, cmap)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_gb2312_hanzi_is_in_a_bundled_cjk_face_at_both_weights() {
+        let gb2312: Vec<char> = include_str!("../tests/fixtures/gb2312-hanzi.txt")
+            .trim_end()
+            .chars()
+            .collect();
+        assert_eq!(gb2312.len(), 6763);
+        let faces = bundled_cmaps();
+        for weight in [400u16, 700] {
+            let covered = |family: &str, c: char| {
+                faces.iter().any(|(f, w, cmap)| {
+                    f == family && *w == weight && cmap.binary_search(&(c as u32)).is_ok()
+                })
+            };
+            let missing: String = gb2312
+                .iter()
+                .copied()
+                .filter(|&c| !covered(super::CJK_FAMILY, c) && !covered(super::CJK_SC_FAMILY, c))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "weight {weight}: {} missing: {missing}",
+                missing.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn sc_face_holds_only_hanzi_the_tc_face_lacks() {
+        let faces = bundled_cmaps();
+        let cmap = |family: &str, weight: u16| {
+            faces
+                .iter()
+                .find(|(f, w, _)| f == family && *w == weight)
+                .map(|(_, _, c)| c.clone())
+                .unwrap_or_else(|| panic!("no bundled {family} at {weight}"))
+        };
+        let tc = cmap(super::CJK_FAMILY, 400);
+        let sc = cmap(super::CJK_SC_FAMILY, 400);
+        assert_eq!(sc.len(), 3078);
+        assert_eq!(cmap(super::CJK_FAMILY, 700), tc);
+        assert_eq!(cmap(super::CJK_SC_FAMILY, 700), sc);
+        assert!(sc.iter().all(|c| tc.binary_search(c).is_err()));
+        // in_sc_face reads the same cmap.
+        assert!(sc
+            .iter()
+            .all(|&c| super::in_sc_face(char::from_u32(c).unwrap())));
+        assert!(!super::in_sc_face('段'));
+        assert!(!super::in_sc_face('。'));
+    }
+
+    #[test]
+    fn cjk_segments_send_simplified_hanzi_missing_from_tc_to_the_sc_face() {
+        use super::{cjk_segments as seg, CjkFace::*};
+        assert_eq!(
+            seg("阶段累计耗时"),
+            vec![("阶", Sc), ("段累", Tc), ("计", Sc), ("耗", Tc), ("时", Sc)]
+        );
+        assert_eq!(seg("閱讀體驗"), vec![("閱讀體驗", Tc)]);
+        // Squeezed punctuation keeps its own face next to SC hanzi.
+        assert_eq!(
+            seg("（计）。"),
+            vec![("（", Tc), ("计", Sc), ("）", Punct), ("。", Tc)]
+        );
+        assert_eq!(seg(""), vec![]);
+        for s in [
+            "阶段累计耗时",
+            "他说：「这们」。",
+            "繁體与简体混排",
+            "（计）。",
+        ] {
+            let joined: String = seg(s).iter().map(|(p, _)| *p).collect();
+            assert_eq!(joined, s);
         }
     }
 

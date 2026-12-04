@@ -429,16 +429,9 @@ mod tests {
     #[test]
     fn copying_squeezed_cjk_punctuation_gives_the_original_text() {
         let raw = "他說（好」、「是）。";
-        let spans: Vec<_> = crate::fonts::squeeze_segments(raw)
+        let spans: Vec<_> = crate::fonts::cjk_segments(raw)
             .into_iter()
-            .map(|(seg, half)| {
-                let f = if half {
-                    Font::with_name(crate::fonts::PUNCT_FAMILY)
-                } else {
-                    Font::with_name(crate::fonts::CJK_FAMILY)
-                };
-                span(seg.to_string()).font(f)
-            })
+            .map(|(seg, face)| span(seg.to_string()).font(Font::with_name(face.family())))
             .collect();
         let el = rich_text_links(spans, fills(iced::Color::BLACK));
         let start = Point::new(1.0, 8.0);
