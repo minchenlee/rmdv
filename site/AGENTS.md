@@ -31,7 +31,7 @@ It is separate from the Rust application and has no Cargo build boundary.
   requires updating the matching hash deliberately.
 - Deploys run locally with `wrangler deploy` by the owner. The `deploy-site`
   workflow currently fails: the repo has no `CLOUDFLARE_API_TOKEN` secret.
-- The deploy workflow is `workflow_dispatch` only. Do not imply that a local
+- The deploy workflow is `workflow_dispatch` only (checked by `tests/workflows.rs`). Do not imply that a local
   site edit is live until an explicit deployment and live check has happened.
 
 ## Commands

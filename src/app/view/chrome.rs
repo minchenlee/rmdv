@@ -356,63 +356,115 @@ pub(in crate::app) fn image_zoom_overlay<'a>(
             }
         }
     };
-    // The viewer fills the scrim and closes on a still click beside the
-    // image. While there is no image yet, a click anywhere closes. The idle
-    // cursor and the swallowed wheel keep the reader below inert.
-    let scrim = container(inner)
+    // The preview sits in a centered, rounded panel above a dimming scrim
+    // (layout after minchenlee/rmdv#83 by chungchihhan). The viewer fills the
+    // panel body and closes on a still click beside the image. While there is
+    // no image yet, a click anywhere in the body closes. The panel is opaque
+    // so transparent diagram pixels do not show the document through.
+    let body = container(inner)
         .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Color { a: 0.85, ..pal.bg }.into()),
-            ..Default::default()
-        });
-    let mut scrim_click = mouse_area(scrim)
-        .interaction(iced::mouse::Interaction::Idle)
-        .on_scroll(|_| Message::Noop);
+        .center_y(Length::Fill);
+    let mut body_click = mouse_area(body).interaction(iced::mouse::Interaction::Idle);
     if !ready {
-        scrim_click = scrim_click.on_press(Message::CloseOverlay);
+        body_click = body_click.on_press(Message::CloseOverlay);
     }
-    // Top-right close button. Sits on its own mouse_area so a click on the
-    // X always fires CloseOverlay (independent of the scrim mouse_area
-    // beneath it in the stack).
-    let close_btn_inner = container(crate::icon::glyph(crate::icon::ic::X, 16.0, pal.fg))
-        .padding(Padding::from([6, 8]))
-        .style(move |_| container::Style {
-            background: Some(
-                Color {
-                    a: 0.75,
-                    ..pal.code_bg
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: pal.code_border,
-                width: 1.0,
-                radius: theme::radius::SM.into(),
-            },
-            ..Default::default()
-        });
-    let close_btn = action_tip(
-        mouse_area(close_btn_inner)
-            .interaction(iced::mouse::Interaction::Pointer)
-            .on_press(Message::CloseOverlay),
-        "Close",
-        Some("Esc"),
-        Position::Left,
-        pal,
-    );
-    let close_overlay = container(close_btn)
-        .padding(Padding::from([14, 16]))
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Top)
-        .width(Length::Fill)
-        .height(Length::Fill);
     let zoom_island: Element<'a, Message> = if ready {
         zoom_controls_island(&[], pal, Message::ImageZoomCommand)
     } else {
         Space::new().into()
     };
-    stack![scrim_click, zoom_island, close_overlay].into()
+    let close_btn = action_tip(
+        button(crate::icon::glyph(crate::icon::ic::X, 16.0, pal.fg))
+            .padding(Padding::from([6, 8]))
+            .style(move |_, status| button::Style {
+                background: match status {
+                    button::Status::Hovered => Some(pal.hover().into()),
+                    button::Status::Pressed => Some(pal.active().into()),
+                    _ => None,
+                },
+                border: Border {
+                    radius: theme::radius::SM.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(Message::CloseOverlay),
+        "Close",
+        Some("Esc"),
+        // Below, not left: the gesture hint sits left of the button.
+        Position::Bottom,
+        pal,
+    );
+    let header = irow![
+        text(if diagram.is_some() {
+            "Diagram preview"
+        } else {
+            "Image preview"
+        })
+        .size(14)
+        .color(pal.fg),
+        Space::new().width(Length::Fill),
+        text("Pinch to zoom · Drag to pan")
+            .size(12)
+            .color(pal.muted),
+        close_btn,
+    ]
+    .spacing(12)
+    .align_y(iced::Alignment::Center);
+    let panel = container(
+        column![
+            header,
+            container(stack![body_click, zoom_island]).height(Length::Fill),
+        ]
+        .spacing(8)
+        .height(Length::Fill),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .max_width(1100.0)
+    .max_height(760.0)
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Color { a: 1.0, ..pal.bg }.into()),
+        border: Border {
+            color: pal.border(),
+            width: 1.0,
+            radius: theme::radius::LG.into(),
+        },
+        shadow: theme::shadow::DIALOG,
+        ..Default::default()
+    });
+    // A click on the scrim outside the panel closes. The idle cursor and the
+    // swallowed wheel keep the reader below inert. Both layers are opaque:
+    // every mouse event (any button, press and release) stops here, so
+    // nothing reaches the scrim through the panel or the reader through
+    // the scrim. Known limit: the panel's 16 px rounded corners still
+    // count as the panel, not the scrim.
+    let scrim = iced::widget::opaque(
+        mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_| {
+                container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.45).into()),
+                    ..Default::default()
+                }
+            }),
+        )
+        .interaction(iced::mouse::Interaction::Idle)
+        .on_scroll(|_| Message::Noop)
+        .on_press(Message::CloseOverlay),
+    );
+    let centered = container(iced::widget::opaque(panel))
+        .padding(40)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
+    // `opaque` stops only presses, and a stack hands lower layers a
+    // levitating cursor. The outer mouse_area sees the real cursor and
+    // swallows any wheel the panel left unhandled, so the reader below
+    // never scrolls. Button releases still pass through, as before.
+    mouse_area(stack![scrim, centered])
+        .on_scroll(|_| Message::Noop)
+        .into()
 }
 
 pub(in crate::app) fn welcome_view<'a>(
