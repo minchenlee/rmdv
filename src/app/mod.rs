@@ -1307,8 +1307,10 @@ impl App {
             }
         }
         // Ordinary navigation shows the file in the active tab (or a new
-        // tab after ⌘-click); a tab switch already points at it.
-        if pending_tab_restore.is_none() {
+        // tab after ⌘-click); a tab switch already points at it. A reload of
+        // the open file (live reload, ⌘R) leaves the tabs as they are.
+        let reload = self.file.as_deref() == Some(path.as_path());
+        if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
             self.show_file_in_tab(&path);
         }
         // Opening a DIFFERENT file: the body scrollable's offset gets clamped

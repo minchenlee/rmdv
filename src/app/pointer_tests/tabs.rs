@@ -383,15 +383,14 @@ fn a_relaunch_restores_the_tabs_and_each_scroll_position() {
 fn an_old_quick_slots_preferences_file_launches_without_tabs() {
     let (_, dir) = long_fixture("legacy");
     let store = dir.join("prefs.json");
-    let slot = serde_json::json!({
-        "root": dir.to_string_lossy(),
-        "relative_path": "a.md",
-        "context": { "mode": "Rendered", "body_position": 0.5 }
-    });
+    // The layout older builds wrote: per-workspace banks, then one global
+    // bank.
+    let root = dir.to_string_lossy();
     let legacy = serde_json::json!({
-        "theme": "Light",
-        "quick_slots": { "slots": [slot, null, null, null, null, null, null, null, null], "active": 0 },
-        "global_quick_slots": true
+        "show_footer": false,
+        "quick_slots": {"banks": {root.as_ref(): {"slots": [{"relative_path": "a.md"}], "active": 0}}},
+        "global_quick_slots": {"slots": [{"root": root.as_ref(), "relative_path": "b.md",
+            "context": {"mode": "rendered", "body_position": 0.5}}], "active": 0}
     });
     std::fs::write(&store, legacy.to_string()).expect("legacy prefs");
 
@@ -402,6 +401,7 @@ fn an_old_quick_slots_preferences_file_launches_without_tabs() {
     let task = app.restore_tabs_on_launch(None);
     run(&mut app, &mut ui, task);
     settle(&mut app, &mut ui);
+    assert!(!app.prefs.show_footer, "the other preferences load");
     assert!(app.tabs.is_empty(), "slots do not become tabs");
     assert!(app.file.is_none());
     // The app keeps working: a file opens in a first tab.
@@ -475,4 +475,127 @@ fn the_peek_slides_in_from_off_the_window_and_eases_out() {
     assert!(half > 0.0 && half < width / 2.0, "eases out: {half}");
     assert_eq!(peek_slide_offset(PEEK_SLIDE, width), 0.0);
     assert_eq!(peek_slide_offset(PEEK_SLIDE * 3, width), 0.0, "and stays");
+}
+
+// --- Review fixes: navigation never overwrites another tab -----------------
+
+#[test]
+fn back_after_a_tab_switch_shows_the_other_tab_and_keeps_both() {
+    let (mut app, dir) = long_fixture("back-switch");
+    let mut ui = PointerUi::new();
+    let (a, c) = (dir.join("a.md"), dir.join("c.md"));
+    send(&mut app, &mut ui, Message::Open(a.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(c.clone()));
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    send(&mut app, &mut ui, Message::TabActivate(1));
+    assert_eq!(app.file.as_deref(), Some(c.as_path()));
+
+    send(&mut app, &mut ui, Message::HistoryGo(HistoryDir::Back));
+    assert_eq!(app.file.as_deref(), Some(a.as_path()), "Back shows a.md");
+    assert_eq!(tab_paths(&app), [a.clone(), c.clone()], "both tabs stay");
+    assert_eq!(app.tabs.active, 0, "a.md's own tab is active");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reload_of_the_open_file_leaves_the_tabs_as_they_are() {
+    let (mut app, dir) = tree_fixture("tabs-reload");
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    load(&mut app, &alpha);
+    let _ = app.update(Message::OpenInNewTab(beta.clone()));
+    load(&mut app, &beta);
+    // The active tab and the open file disagree (a switch that failed).
+    app.tabs.active = 0;
+    load(&mut app, &beta);
+    assert_eq!(
+        tab_paths(&app),
+        [alpha.clone(), beta.clone()],
+        "the reload does not copy beta.md over alpha.md's tab"
+    );
+
+    // With the last tab closed, a reload does not bring it back.
+    let _ = app.update(Message::TabClose(1));
+    let _ = app.update(Message::TabClose(0));
+    assert!(app.tabs.is_empty());
+    load(&mut app, &beta);
+    assert!(app.tabs.is_empty(), "a closed tab stays closed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_tab_load_returns_to_the_tab_on_screen() {
+    let (mut app, dir) = tree_fixture("tabs-failed");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    // Tab 2's read fails after the switch began.
+    let task = app.update(Message::TabActivate(1));
+    drop(task);
+    let generation = app.tab_activation_generation;
+    let _ = app.update(Message::TabFileLoaded {
+        generation,
+        index: 1,
+        result: Err("unreadable".into()),
+    });
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+    assert_eq!(app.tabs.active, 0, "the tab on screen is active again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_relaunch_with_the_last_file_gone_shows_the_nearest_tab() {
+    let (mut app, dir) = long_fixture("relaunch-gone");
+    let mut ui = PointerUi::new();
+    let (a, c) = (dir.join("a.md"), dir.join("c.md"));
+    send(&mut app, &mut ui, Message::Open(a.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(c.clone()));
+    let store = app.prefs_persistence_path.clone().expect("isolated prefs");
+    std::fs::remove_file(&c).expect("delete c.md");
+
+    let mut next = App::default();
+    next.prefs = crate::prefs::load_from(&store);
+    next.prefs_persistence_path = Some(store.clone());
+    let task = next.restore_tabs_on_launch(None);
+    run(&mut next, &mut ui, task);
+    assert_eq!(next.file.as_deref(), Some(a.as_path()), "a.md shows");
+    assert_eq!(next.workspace.as_deref(), Some(dir.as_path()));
+    assert_eq!(next.tabs.len(), 2, "the missing file keeps its tab");
+    assert!(next.sidebar_open, "the restored tabs are in view");
+    let _ = std::fs::remove_file(&store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_a_tab_above_a_loading_tab_keeps_its_switch() {
+    let (mut app, dir) = tree_fixture("tabs-close-above");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(gamma.clone()));
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    // Switch to gamma.md; while it loads, close beta.md above it.
+    drop(app.update(Message::TabActivate(2)));
+    let generation = app.tab_activation_generation;
+    let _ = app.update(Message::TabClose(1));
+    let source = std::fs::read_to_string(&gamma).unwrap();
+    let _ = app.update(Message::TabFileLoaded {
+        generation,
+        index: 2,
+        result: Ok((gamma.clone(), source)),
+    });
+    assert_eq!(
+        app.file.as_deref(),
+        Some(gamma.as_path()),
+        "the switch lands"
+    );
+    assert_eq!(app.tabs.active, 1);
+    assert!(app.pending_tab_restore.is_none(), "nothing stays pending");
+    let _ = std::fs::remove_dir_all(&dir);
 }

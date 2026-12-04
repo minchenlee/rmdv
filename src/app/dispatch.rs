@@ -2978,6 +2978,8 @@ impl App {
                 self.cancel_refresh_tracking();
                 self.pending_nav = None;
                 self.history.pending = None;
+                // A failed ⌘-click open leaves no new tab waiting.
+                self.pending_new_tab = None;
                 self.error = Some(e);
                 Task::none()
             }

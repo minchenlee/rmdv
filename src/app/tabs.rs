@@ -120,10 +120,18 @@ impl App {
         if self.tabs.active_tab().map(|tab| tab.path.as_path()) != Some(file) {
             return Task::none();
         }
-        let context = self.current_tab_context().normalized();
+        let mut context = self.current_tab_context().normalized();
+        // No reader report yet (a load just cleared it, a restore still
+        // waits, or the mind map shows): keep the saved position.
+        let unknown = self.body_viewport.is_none()
+            || self.body_restore.is_some()
+            || self.view_mode == ViewMode::Mindmap;
         let Some(tab) = self.tabs.active_tab_mut() else {
             return Task::none();
         };
+        if unknown {
+            context.body_position = tab.context.body_position;
+        }
         if tab.context == context {
             return Task::none();
         }
@@ -139,17 +147,23 @@ impl App {
             canonicalize_existing_path(wanted) == canonicalize_existing_path(path.to_path_buf())
         });
         let root = self.workspace.clone();
-        if new_tab {
+        if self.tabs.active_tab().map(|tab| tab.path.as_path()) == Some(path) {
+            return;
+        }
+        if let Some(index) = self.tabs.position_of(path) {
+            // The file has a tab already (Back to a file another tab shows,
+            // a link, a second ⌘-click): that tab becomes active, and the
+            // active tab keeps its own file.
+            self.tabs.active = index;
+        } else if new_tab {
             let tab = Tab::new(path.to_path_buf(), root.as_deref());
             if self.tabs.open_after_active(tab).is_none() {
                 self.tabs
                     .replace_active(path.to_path_buf(), root.as_deref());
             }
-        } else if self.tabs.active_tab().map(|tab| tab.path.as_path()) != Some(path) {
+        } else {
             self.tabs
                 .replace_active(path.to_path_buf(), root.as_deref());
-        } else {
-            return;
         }
         self.persist_tabs_now();
     }
@@ -306,17 +320,33 @@ impl App {
         index: usize,
         result: Result<(PathBuf, String), String>,
     ) -> Task<Message> {
+        // The tab may have moved since the load began (a tab above it
+        // closed); the pending restore carries its index now.
+        let _ = index;
+        let index = self
+            .pending_tab_restore
+            .as_ref()
+            .map(|pending| pending.index);
         let current = self.pending_tab_restore.as_ref().is_some_and(|pending| {
-            pending.generation == generation
-                && pending.index == index
-                && self.tab_restore_is_current(pending)
+            pending.generation == generation && self.tab_restore_is_current(pending)
         });
         if !current {
+            // The newest switch whose tab moved (a tab above it closed):
+            // nothing waits for it any more.
+            if self
+                .pending_tab_restore
+                .as_ref()
+                .is_some_and(|pending| pending.generation == generation)
+            {
+                self.invalidate_pending_tab_restore();
+                self.realign_active_tab();
+            }
             return Task::none();
         }
         match result {
             Ok((path, source)) => {
-                let expected = self.tabs.get(index).map(|tab| tab.path.clone());
+                let expected =
+                    index.and_then(|index| self.tabs.get(index).map(|tab| tab.path.clone()));
                 if expected.as_ref() != Some(&path) {
                     self.invalidate_pending_tab_restore();
                     return Task::none();
@@ -329,8 +359,23 @@ impl App {
             }
             Err(error) => {
                 self.invalidate_pending_tab_restore();
+                self.realign_active_tab();
                 self.error = Some(error);
                 Task::none()
+            }
+        }
+    }
+
+    /// A switch that did not land: the active tab goes back to the tab of
+    /// the open document, so a later reload cannot overwrite another tab.
+    fn realign_active_tab(&mut self) {
+        let Some(file) = self.file.clone() else {
+            return;
+        };
+        if let Some(index) = self.tabs.position_of(&file) {
+            if index != self.tabs.active {
+                self.tabs.active = index;
+                self.persist_tabs_now();
             }
         }
     }
@@ -384,6 +429,7 @@ impl App {
                 .is_some_and(|load| tab.in_workspace(&load.path));
             if !loading {
                 self.pending_tab_switch = None;
+                self.realign_active_tab();
             }
             return Task::none();
         }
@@ -409,8 +455,8 @@ impl App {
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
             return blocked;
         }
-        // No file open yet: the first file makes the first tab anyway.
-        if self.file.is_some() {
+        // No tab yet: the first file makes the first tab anyway.
+        if !self.tabs.is_empty() {
             self.pending_new_tab = Some(path.clone());
         }
         self.load_file_unless_dirty(path)
@@ -426,9 +472,24 @@ impl App {
         if closing_active && self.dirty {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
-        self.pending_tab_switch = None;
-        if closing_active {
+        // Waiting switches follow their tab; one for the closed tab ends.
+        if let Some(pending) = self.pending_tab_switch.as_mut() {
+            if pending.index == index {
+                self.pending_tab_switch = None;
+            } else if pending.index > index {
+                pending.index -= 1;
+            }
+        }
+        let restore_ends = self
+            .pending_tab_restore
+            .as_ref()
+            .is_some_and(|pending| closing_active || pending.index == index);
+        if restore_ends {
             self.invalidate_pending_tab_restore();
+        } else if let Some(pending) = self.pending_tab_restore.as_mut() {
+            if pending.index > index {
+                pending.index -= 1;
+            }
         }
         self.tabs.close(index);
         self.persist_tabs_now();
@@ -488,7 +549,28 @@ impl App {
                 if self.tabs.is_empty() {
                     return Task::none();
                 }
-                self.activate_tab(self.tabs.active)
+                // The restored tabs show in the left panel.
+                self.sidebar_open = true;
+                // The last file may be gone: the nearest tab whose file is
+                // still there shows instead, so the other tabs show too.
+                let active = self.tabs.active;
+                let order = (active..self.tabs.len()).chain((0..active).rev());
+                let shown = order
+                    .clone()
+                    .find(|&index| self.tabs.get(index).is_some_and(|tab| tab.path.is_file()));
+                match shown {
+                    Some(index) => self.activate_tab(index),
+                    None => {
+                        // No file is left: open a tab's folder, if one is.
+                        let root = order
+                            .filter_map(|index| self.tabs.get(index)?.root.clone())
+                            .find(|root| root.is_dir());
+                        match root {
+                            Some(root) => self.open_workspace(root, true),
+                            None => Task::none(),
+                        }
+                    }
+                }
             }
         }
     }
