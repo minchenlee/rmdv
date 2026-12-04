@@ -655,3 +655,33 @@ fn open_in_new_tab_from_full_mindmap_leaves_it_and_shows_the_file() {
     assert_eq!(tab_paths(&app), [alpha, beta]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn loose_files_with_no_folder_open_still_show_their_tabs() {
+    let dir = std::env::temp_dir().join(format!("rmdv-tabs-loose-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("x")).expect("dirs");
+    std::fs::create_dir_all(dir.join("y")).expect("dirs");
+    std::fs::write(dir.join("x").join("one.md"), "# One\n").expect("one.md");
+    std::fs::write(dir.join("y").join("two.md"), "# Two\n").expect("two.md");
+    let dir = canonicalize_existing_path(dir);
+    let (one, two) = (dir.join("x").join("one.md"), dir.join("y").join("two.md"));
+    let mut app = App::default();
+    assert!(app.workspace.is_none());
+    let mut ui = PointerUi::new();
+    send(&mut app, &mut ui, Message::OpenExternalPath(one.clone()));
+    send(&mut app, &mut ui, Message::OpenExternalPath(two.clone()));
+    assert_eq!(tab_paths(&app), [one.clone(), two.clone()]);
+    assert!(app.workspace.is_some(), "a loose file opens its folder");
+    if !app.sidebar_open {
+        send(&mut app, &mut ui, Message::ToggleSidebar);
+    }
+    assert!(
+        ui.id_bounds(&app, TAB_LIST_ID).is_some(),
+        "the tab list shows"
+    );
+    // The first tab, from another folder, still shows.
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    assert_eq!(app.file.as_deref(), Some(one.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
