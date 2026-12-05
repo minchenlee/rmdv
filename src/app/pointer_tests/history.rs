@@ -97,9 +97,32 @@ fn open(app: &mut App, ui: &mut PointerUi, path: &Path) {
     settle(app, ui);
 }
 
+/// Runs the frames of an eased scroll until it lands, as the window's
+/// frame clock would.
+pub(super) fn finish_glide(app: &mut App, ui: &mut PointerUi) {
+    let start = std::time::Instant::now();
+    for frame in 1..=240u64 {
+        if !app.smooth_scroll.is_active() {
+            return;
+        }
+        let now = start + Duration::from_millis(16 * frame);
+        send(app, ui, Message::SmoothScrollFrame(now));
+        let (messages, _) = ui.send(
+            app,
+            READER,
+            vec![Event::Window(iced::window::Event::RedrawRequested(now))],
+        );
+        for message in messages {
+            send(app, ui, message);
+        }
+    }
+    panic!("the glide did not land within 240 frames");
+}
+
 /// A few frames: the reader reports its viewport and a pending scroll
 /// restore lands, as it does after the runtime redraws.
 pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
+    finish_glide(app, ui);
     for _ in 0..4 {
         let (messages, _) = ui.send(
             app,

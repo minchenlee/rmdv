@@ -4,7 +4,12 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
-    let src = strip_frontmatter(src);
+    let body = strip_frontmatter(src);
+    // Offsets are bytes into the whole `src`, front matter included, so a
+    // block's line matches the file (MDV-042: they were shifted up by the
+    // front matter's lines).
+    let front_matter = (src.len() - body.len()) as u32;
+    let src = body;
     // CommonMark's flanking rules refuse to close `*`/`**` when the closing
     // delimiter sits between CJK punctuation (e.g. `）`) and a CJK letter
     // (e.g. `的`) with no surrounding spaces — common in Chinese/Japanese/Korean
@@ -51,6 +56,11 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     if !inserts.is_empty() {
         for off in &mut state.offsets {
             *off = map_offset_back(*off, &inserts);
+        }
+    }
+    if front_matter > 0 {
+        for off in &mut state.offsets {
+            *off += front_matter;
         }
     }
     let blocks: Vec<(BlockId, Block)> = state

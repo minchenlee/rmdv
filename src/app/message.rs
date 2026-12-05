@@ -174,6 +174,13 @@ pub enum Message {
     LinkHovered(String, u64),
     /// The pointer left that link of that widget.
     LinkLeft(String, u64),
+    /// The pointer rested on a link long enough: load its preview if this
+    /// hover (by token) is still the current one.
+    LinkPreviewDue(u64),
+    /// A link preview loaded (or could not be): token, URL, preview.
+    LinkPreviewReady(u64, String, Option<crate::link_preview::LinkPreview>),
+    /// Settings → Link previews.
+    ToggleLinkPreviews,
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),
@@ -227,7 +234,21 @@ pub enum Message {
     TreeRenameCancel,
     /// Move this file or folder to the system Trash.
     TreeTrash(PathBuf),
+    /// Scroll the reader by this many pixels; eased when smooth scrolling
+    /// is on.
     ScrollBy(f32),
+    /// Space / Page Down (1) or Shift-Space / Page Up (-1): a page of the
+    /// reader's height.
+    ScrollPage(f32),
+    /// Scroll the reader to this absolute offset; eased when smooth
+    /// scrolling is on. Jumps (outline, goto, find) land with this.
+    GlideBodyTo(f32),
+    /// A frame of an eased scroll.
+    SmoothScrollFrame(std::time::Instant),
+    /// The pointer took over (a wheel or a press): end the eased scroll.
+    SmoothScrollStop,
+    /// Settings → Smooth scrolling.
+    ToggleSmoothScroll,
     /// A reader selection drag is past the top (negative) or bottom edge
     /// of the viewport by this many pixels per tick, or back inside.
     ReaderAutoScroll(Option<f32>),
@@ -325,7 +346,7 @@ pub enum Message {
     FontSizeUp,
     FontSizeDown,
     FontSizeReset,
-    /// Pinch or ⌘+scroll over the reader: this many font steps (a fraction
+    /// Pinch over the reader: this many font steps (a fraction
     /// of a step adds up). The font changes on the next
     /// [`Message::ReaderZoomFlush`].
     ReaderZoomBy(f32),

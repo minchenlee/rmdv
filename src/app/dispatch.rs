@@ -162,7 +162,8 @@ impl App {
                 // Precise pass: the estimate snap above lands near the target;
                 // this op re-lands it from real laid-out bounds (the block is
                 // materialized — apply_goto rebuilt the window around it).
-                tasks.push(scroll_block_to_center(id));
+                // Like an outline click, the target lands at the top.
+                tasks.push(scroll_block_to_top(id));
             }
             tasks.push(Task::done(msg));
             return Task::batch(tasks);
@@ -3046,6 +3047,19 @@ impl App {
                             return Task::done(goto_line_message(line));
                         }
                     }
+                    // ⌘-click opens the file in a new tab (or shows its tab),
+                    // as a browser does; a plain click opens it here.
+                    if self.primary_modifier_held {
+                        let canonical = canonicalize_existing_path(path.clone());
+                        let has_tab = self.tabs.position_of(&canonical).is_some();
+                        if let (Some(f), false) = (fragment, has_tab) {
+                            self.pending_nav = Some(PendingNav {
+                                fragment: Some(f.to_string()),
+                                ..Default::default()
+                            });
+                        }
+                        return self.open_in_new_tab(path);
+                    }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
                         return blocked;
                     }
@@ -3549,11 +3563,50 @@ impl App {
                     Task::none()
                 }
             },
-            Message::ScrollBy(dy) => iced::widget::operation::scroll_by(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-            ),
+            Message::ScrollBy(dy) => self.scroll_body_by(dy),
+            Message::ScrollPage(direction) => {
+                let page = smooth_scroll::page_distance(self.body_viewport_h());
+                self.scroll_body_by(page * direction.signum())
+            }
+            Message::GlideBodyTo(y) => self.glide_body_to(y),
+            Message::SmoothScrollFrame(now) => {
+                if !self.reader_shows_document() {
+                    self.smooth_scroll.stop();
+                    return Task::none();
+                }
+                if let Some(v) = self.body_viewport.as_ref() {
+                    let max = (v.content_bounds().height - v.bounds().height).max(0.0);
+                    self.smooth_scroll.stop_at_edge(v.absolute_offset().y, max);
+                }
+                let dy = self.smooth_scroll.step(now);
+                if dy == 0.0 {
+                    return Task::none();
+                }
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                )
+            }
+            Message::SmoothScrollStop => {
+                self.smooth_scroll.stop();
+                Task::none()
+            }
+            Message::ToggleSmoothScroll => {
+                self.prefs.smooth_scroll = !self.prefs.smooth_scroll;
+                self.smooth_scroll.stop();
+                self.save_prefs();
+                self.show_toast(
+                    if self.prefs.smooth_scroll {
+                        "Smooth scrolling on"
+                    } else {
+                        "Smooth scrolling off"
+                    }
+                    .to_string(),
+                )
+            }
             Message::ScrollToTop => {
+                self.smooth_scroll.stop();
+                crate::native_swipe::cut_momentum();
                 // Pre-position the window so the jump never lands on a spacer.
                 // No measure pass: it would anchor against the pre-jump offset.
                 let vh = self.body_viewport_h();
@@ -3565,6 +3618,8 @@ impl App {
                 )
             }
             Message::ScrollToBottom => {
+                self.smooth_scroll.stop();
+                crate::native_swipe::cut_momentum();
                 let vh = self.body_viewport_h();
                 self.virt_window
                     .rebuild(&self.ast, &self.folded, &self.height_cache, f32::MAX, vh);
@@ -3780,7 +3835,10 @@ impl App {
                         Some(idx) => self.rebuild_virt_around_block(idx),
                         None => self.rebuild_virt_here(),
                     }
-                    let spy = self.update_outline_spy(anchor.is_some());
+                    // A jump's slide is still the jump: the clicked section stays marked
+                    // while the page travels to it.
+                    let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
+                    let spy = self.update_outline_spy(jumping);
                     let diagrams = self.prime_diagram_cache();
                     return Task::batch([
                         checkpoint,
@@ -3790,7 +3848,10 @@ impl App {
                         diagrams,
                     ]);
                 }
-                let spy = self.update_outline_spy(anchor.is_some());
+                // A jump's slide is still the jump: the clicked section stays marked
+                // while the page travels to it.
+                let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
+                let spy = self.update_outline_spy(jumping);
                 let diagrams = self.prime_diagram_cache();
                 Task::batch([
                     checkpoint,
@@ -4059,14 +4120,20 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RestoreBodySnap(y) => iced::widget::operation::snap_to(
-                Self::scroll_id(),
-                iced::widget::scrollable::RelativeOffset { x: 0.0, y },
-            ),
-            Message::RestoreBodyScroll(y) => iced::widget::operation::scroll_to(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
-            ),
+            Message::RestoreBodySnap(y) => {
+                self.smooth_scroll.stop();
+                iced::widget::operation::snap_to(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+                )
+            }
+            Message::RestoreBodyScroll(y) => {
+                self.smooth_scroll.stop();
+                iced::widget::operation::scroll_to(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                )
+            }
             Message::BlockHeightsMeasured(measured, at_offset) => {
                 let body_off = self.body_offset();
                 // Compensation is anchored to the offset the measurement was
@@ -4264,8 +4331,27 @@ impl App {
             Message::LinkHovered(url, source) => {
                 let label =
                     link_destination_label(&url, self.file.as_deref(), self.workspace.as_deref());
+                let preview = self.begin_link_preview(&url);
                 self.hovered_link = Some(HoveredLink { url, label, source });
+                preview
+            }
+            Message::LinkPreviewDue(token) => self.load_link_preview(token),
+            Message::LinkPreviewReady(token, url, preview) => {
+                self.finish_link_preview(token, url, preview);
                 Task::none()
+            }
+            Message::ToggleLinkPreviews => {
+                self.prefs.link_previews = !self.prefs.link_previews;
+                self.link_preview = None;
+                self.save_prefs();
+                self.show_toast(
+                    if self.prefs.link_previews {
+                        "Link previews on"
+                    } else {
+                        "Link previews off"
+                    }
+                    .to_string(),
+                )
             }
             Message::LinkLeft(url, source) => {
                 // Moving straight from one link to another can report the

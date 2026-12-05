@@ -139,6 +139,7 @@ mod gestures;
 mod history;
 mod ipc_handler;
 mod lifecycle;
+mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
 mod list_menus;
@@ -152,6 +153,7 @@ mod reader_menu;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
+mod smooth_scroll;
 mod tabs;
 mod toolbar;
 mod tree_menu;
@@ -361,6 +363,8 @@ pub struct App {
     pub last_scroll_at: Option<std::time::Instant>,
     /// The reader scrollbar's fade in and out, and its hover.
     pub reader_scroller: ScrollerFade,
+    /// What is left of an eased keyboard scroll or jump.
+    smooth_scroll: smooth_scroll::SmoothScroll,
     /// The copy number and block key ([`crate::render::copy_key`]) of the
     /// block copy button that copied last, while it shows a check.
     pub copy_flash: Option<(u64, usize)>,
@@ -475,7 +479,7 @@ pub struct App {
     /// pinch stream; see [`crate::zoom_viewer`].
     pub image_zoom_request: crate::mindmap::ZoomRequest,
     pub image_zoom_pinch_log: f64,
-    /// Pinch and ⌘+scroll over the reader, collected into font steps.
+    /// Pinch over the reader, collected into font steps.
     pub(crate) reader_zoom: gestures::ZoomAccumulator,
     /// The latest reader zoom flush that changed the font; its trailing
     /// [`Message::ReaderZoomSave`] writes prefs.
@@ -618,6 +622,13 @@ pub struct App {
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
     hovered_link: Option<HoveredLink>,
+    /// The loaded preview of a hovered link, by its URL as written.
+    link_preview: Option<(String, crate::link_preview::LinkPreview)>,
+    /// Where the pointer was when the preview opened: the card stays there
+    /// while the pointer moves along the link.
+    link_preview_at: Option<iced::Point>,
+    /// Counts link hovers; a preview loaded for an older one is dropped.
+    link_preview_token: u64,
     /// Links handed to the OS, with whether they open in the background.
     /// Tests record them here instead of launching a browser.
     #[cfg(test)]
@@ -748,6 +759,7 @@ impl Default for App {
             last_body_range: std::cell::Cell::new((0, 0)),
             last_scroll_at: None,
             reader_scroller: ScrollerFade::default(),
+            smooth_scroll: smooth_scroll::SmoothScroll::default(),
             copy_flash: None,
             copy_flash_seq: 0,
             reader_autoscroll: None,
@@ -877,6 +889,9 @@ impl Default for App {
             body_restore: None,
             history: NavHistory::default(),
             hovered_link: None,
+            link_preview: None,
+            link_preview_at: None,
+            link_preview_token: 0,
             #[cfg(test)]
             external_opens: Vec::new(),
             prefs_persistence_path: {
@@ -1451,6 +1466,8 @@ impl App {
         self.load_ast_with(prepared);
         let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
+        // A glide belongs to the document it started in.
+        self.smooth_scroll.stop();
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
@@ -2716,6 +2733,46 @@ impl App {
         }
     }
 
+    /// Scrolls the reader by `dy`: eased when smooth scrolling is on.
+    fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
+        // The keyboard takes over from a trackpad flick still coasting.
+        crate::native_swipe::cut_momentum();
+        if self.prefs.smooth_scroll {
+            self.smooth_scroll.add(dy);
+            return Task::none();
+        }
+        iced::widget::operation::scroll_by(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+        )
+    }
+
+    /// Scrolls the reader to the absolute offset `y`: a jump glides the
+    /// last stretch when smooth scrolling is on, after cutting close to a
+    /// far target.
+    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+        crate::native_swipe::cut_momentum();
+        let cut_to = |y: f32| {
+            iced::widget::operation::scroll_to(
+                Self::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+            )
+        };
+        let Some(viewport) = self
+            .body_viewport
+            .as_ref()
+            .filter(|_| self.prefs.smooth_scroll)
+        else {
+            self.smooth_scroll.stop();
+            return cut_to(y);
+        };
+        let current = viewport.absolute_offset().y;
+        let view_h = viewport.bounds().height;
+        let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
+        self.smooth_scroll.slide(glide, view_h);
+        cut.map_or_else(Task::none, cut_to)
+    }
+
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
         let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
             return Task::none();
@@ -3404,6 +3461,8 @@ impl App {
                 Message::SetToolbarMode(self.prefs.toolbar.toggled()),
             ),
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
+            ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
+            ("Toggle Link Previews", Message::ToggleLinkPreviews),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
             ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
             ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
@@ -3679,6 +3738,22 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        // While a glide runs: a step each frame, and a wheel or a press
+        // that hands the reader back to the pointer. Idle otherwise.
+        let glide = if self.smooth_scroll.is_active() {
+            iced::Subscription::batch([
+                iced::window::frames().map(Message::SmoothScrollFrame),
+                iced::event::listen_with(|ev, _status, _id| match ev {
+                    iced::Event::Mouse(
+                        iced::mouse::Event::WheelScrolled { .. }
+                        | iced::mouse::Event::ButtonPressed(_),
+                    ) => Some(Message::SmoothScrollStop),
+                    _ => None,
+                }),
+            ])
+        } else {
+            iced::Subscription::none()
+        };
         let tab_press = if self.tab_press.is_some() {
             iced::event::listen_with(|ev, _status, _id| tab_press_message(&ev))
         } else {
@@ -3772,6 +3847,7 @@ impl App {
             keys,
             scroller,
             reader_autoscroll,
+            glide,
             drag,
             tab_press,
             tab_split,
@@ -4115,8 +4191,7 @@ impl App {
                 .on_scroll(Message::BodyScrolled)
                 .direction(reader_scroll_direction(self.reader_scroller.hovered))
                 .style(move |_, status| reader_scrollable_style(status, pal, scroller_alpha));
-                // ⌘+wheel changes the font size; the gate keeps it from
-                // also scrolling the reader. It also arms a swipe (macOS).
+                // The gate arms a two-finger swipe (macOS).
                 let gate = Gate::Reader {
                     swipe: self.reader_swipe_probe(),
                 };
@@ -4395,6 +4470,27 @@ impl App {
         } else {
             Space::new().into()
         };
+        // A link's preview opens beside the pointer; without a known
+        // pointer or window size it sits above the link pill.
+        let link_preview_layer: Element<'_, Message> = match (
+            self.shown_link_preview(),
+            self.link_preview_at,
+            self.window_size,
+        ) {
+            (Some(preview), Some(at), Some(window)) => {
+                link_preview_layer(preview, link_preview_place(at, window), pal)
+            }
+            (Some(preview), _, _) => link_preview_layer(
+                preview,
+                PreviewPlace {
+                    left: 12.0,
+                    top: None,
+                    bottom: Some(48.0),
+                },
+                pal,
+            ),
+            _ => Space::new().into(),
+        };
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
                 &link.label,
@@ -4428,6 +4524,7 @@ impl App {
             footer_layer,
             kb_button_layer,
             link_pill_layer,
+            link_preview_layer,
             peek_layer,
             overlay_layer
         ]

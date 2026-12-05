@@ -1669,3 +1669,11 @@ mod window_frame;
 // --- #90: tabs in the left panel ---------------------------------------------
 
 mod tabs;
+
+// --- MDV-042: goto lands on its target ----------------------------------------
+
+mod goto;
+
+// --- Smooth scrolling ----------------------------------------------------------
+
+mod glide;

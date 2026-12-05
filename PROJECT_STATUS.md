@@ -87,7 +87,9 @@ manual evidence before mutation.
 - `MDV-044`: the >10,000-item behavior is inferred from source, not tested on
   a real folder.
 - `MDV-038`: a table row clipped at the viewport top can render without text
-  after `goto` (pre-existing). `MDV-042`: `goto` stops about one block high.
+  after `goto` (pre-existing; not reproduced on Linux/Xvfb, needs a macOS
+  capture). `MDV-042` (`goto` stops about one block high) is fixed in PR #109
+  with `MDV-053` smooth scrolling and `MDV-054` link previews.
 - Cold start and parse numbers still need a quiet-machine re-run (`MDV-046`).
 
 ### Stale remote branches

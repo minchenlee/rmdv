@@ -38,6 +38,14 @@ pub struct Prefs {
     /// Show dot files and folders in the sidebar (⌘⇧.).
     #[serde(default)]
     pub show_hidden: bool,
+    /// Keyboard scrolling and jumps glide instead of cutting
+    /// (Settings → Smooth scrolling).
+    #[serde(default = "default_true")]
+    pub smooth_scroll: bool,
+    /// Resting on a link to a Markdown file or a heading previews it
+    /// (Settings → Link previews).
+    #[serde(default = "default_true")]
+    pub link_previews: bool,
     /// Document Mindmap keeps the selected node in view while it moves.
     #[serde(default = "default_true")]
     pub mindmap_autocenter: bool,
@@ -321,6 +329,8 @@ impl Default for Prefs {
             line_spacing: crate::theme::LineSpacing::Default,
             reading_width: crate::theme::ReadingWidth::Default,
             show_hidden: false,
+            smooth_scroll: true,
+            link_previews: true,
             mindmap_autocenter: true,
             mindmap_scroll_pans: false,
             tabs: crate::tabs::Tabs::default(),

@@ -107,6 +107,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn section_lines_count_the_front_matter() {
+        // MDV-042: lines were counted from the end of the front matter, so
+        // `goto --line` and `--section` landed above the heading.
+        let md = "---\ntitle: x\ntags: [a]\n---\n# Guide\n\nIntro.\n\n## Install\n\nRun it.\n";
+        let lines: Vec<(String, u32)> = list_sections(md)
+            .into_iter()
+            .map(|s| (s.title, s.line))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![("Guide".to_string(), 5), ("Install".to_string(), 9)]
+        );
+    }
+
+    #[test]
     fn from_ast_matches_from_source() {
         let md = "# A\ntext\n\n```rust\nfn x() {}\n```\n\n## B\n\n### C\nmore\n\n## D";
         let (blocks, offsets) = parser::parse(md);
