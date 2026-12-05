@@ -150,6 +150,7 @@ mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
 mod slots;
+mod smooth_scroll;
 mod toolbar;
 mod tree_menu;
 mod tree_ops;
@@ -364,6 +365,8 @@ pub struct App {
     pub last_scroll_at: Option<std::time::Instant>,
     /// The reader scrollbar's fade in and out, and its hover.
     pub reader_scroller: ScrollerFade,
+    /// What is left of an eased keyboard scroll or jump.
+    smooth_scroll: smooth_scroll::SmoothScroll,
     /// The copy number and block key ([`crate::render::copy_key`]) of the
     /// block copy button that copied last, while it shows a check.
     pub copy_flash: Option<(u64, usize)>,
@@ -730,6 +733,7 @@ impl Default for App {
             last_body_range: std::cell::Cell::new((0, 0)),
             last_scroll_at: None,
             reader_scroller: ScrollerFade::default(),
+            smooth_scroll: smooth_scroll::SmoothScroll::default(),
             copy_flash: None,
             copy_flash_seq: 0,
             reader_autoscroll: None,
@@ -1379,6 +1383,8 @@ impl App {
         self.mindmap_panel_shown = None;
         self.load_ast_from_source();
         self.error = None;
+        // A glide belongs to the document it started in.
+        self.smooth_scroll.stop();
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
@@ -2567,6 +2573,45 @@ impl App {
         }
     }
 
+    /// Scrolls the reader by `dy`: eased when smooth scrolling is on.
+    fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
+        if self.prefs.smooth_scroll {
+            self.smooth_scroll.add(dy);
+            return Task::none();
+        }
+        iced::widget::operation::scroll_by(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+        )
+    }
+
+    /// Scrolls the reader to the absolute offset `y`: a jump glides the
+    /// last stretch when smooth scrolling is on, after cutting close to a
+    /// far target.
+    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+        let cut_to = |y: f32| {
+            iced::widget::operation::scroll_to(
+                Self::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+            )
+        };
+        let Some(viewport) = self
+            .body_viewport
+            .as_ref()
+            .filter(|_| self.prefs.smooth_scroll)
+        else {
+            self.smooth_scroll.stop();
+            return cut_to(y);
+        };
+        let current = viewport.absolute_offset().y;
+        let (cut, glide) = smooth_scroll::plan_glide(current, y, viewport.bounds().height);
+        self.smooth_scroll.stop();
+        if glide.abs() >= 0.5 {
+            self.smooth_scroll.add(glide);
+        }
+        cut.map_or_else(Task::none, cut_to)
+    }
+
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
         let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
             return Task::none();
@@ -3169,6 +3214,7 @@ impl App {
                 Message::SetToolbarMode(self.prefs.toolbar.toggled()),
             ),
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
+            ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
             ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
             ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
@@ -3446,6 +3492,22 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        // While a glide runs: a step each frame, and a wheel or a press
+        // that hands the reader back to the pointer. Idle otherwise.
+        let glide = if self.smooth_scroll.is_active() {
+            iced::Subscription::batch([
+                iced::window::frames().map(Message::SmoothScrollFrame),
+                iced::event::listen_with(|ev, _status, _id| match ev {
+                    iced::Event::Mouse(
+                        iced::mouse::Event::WheelScrolled { .. }
+                        | iced::mouse::Event::ButtonPressed(_),
+                    ) => Some(Message::SmoothScrollStop),
+                    _ => None,
+                }),
+            ])
+        } else {
+            iced::Subscription::none()
+        };
         let drag = if self.sidebar_drag.is_some() && !full_mindmap {
             iced::event::listen_with(|ev, _status, _id| sidebar_drag_message(&ev))
         } else {
@@ -3527,6 +3589,7 @@ impl App {
             keys,
             scroller,
             reader_autoscroll,
+            glide,
             drag,
             mind_drag,
             full_mind_drag,

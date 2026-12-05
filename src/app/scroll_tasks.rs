@@ -84,7 +84,7 @@ pub(super) fn scroll_block_to_top(id: crate::ast::BlockId) -> Task<Message> {
         fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
             self.target_top
                 .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::RestoreBodyScroll(y))
+                    iced::advanced::widget::operation::Outcome::Some(Message::GlideBodyTo(y))
                 })
         }
     }
@@ -145,7 +145,7 @@ pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
         fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
             self.target_y
                 .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::RestoreBodyScroll(y))
+                    iced::advanced::widget::operation::Outcome::Some(Message::GlideBodyTo(y))
                 })
         }
     }

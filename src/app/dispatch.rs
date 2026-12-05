@@ -3624,11 +3624,49 @@ impl App {
                     Task::none()
                 }
             },
-            Message::ScrollBy(dy) => iced::widget::operation::scroll_by(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-            ),
+            Message::ScrollBy(dy) => self.scroll_body_by(dy),
+            Message::ScrollPage(direction) => {
+                let page = smooth_scroll::page_distance(self.body_viewport_h());
+                self.scroll_body_by(page * direction.signum())
+            }
+            Message::GlideBodyTo(y) => self.glide_body_to(y),
+            Message::SmoothScrollFrame(now) => {
+                if !self.reader_shows_document() {
+                    self.smooth_scroll.stop();
+                    return Task::none();
+                }
+                if let Some(v) = self.body_viewport.as_ref() {
+                    let max = (v.content_bounds().height - v.bounds().height).max(0.0);
+                    self.smooth_scroll.stop_at_edge(v.absolute_offset().y, max);
+                }
+                let dy = self.smooth_scroll.step(now);
+                if dy == 0.0 {
+                    return Task::none();
+                }
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                )
+            }
+            Message::SmoothScrollStop => {
+                self.smooth_scroll.stop();
+                Task::none()
+            }
+            Message::ToggleSmoothScroll => {
+                self.prefs.smooth_scroll = !self.prefs.smooth_scroll;
+                self.smooth_scroll.stop();
+                self.save_prefs();
+                self.show_toast(
+                    if self.prefs.smooth_scroll {
+                        "Smooth scrolling on"
+                    } else {
+                        "Smooth scrolling off"
+                    }
+                    .to_string(),
+                )
+            }
             Message::ScrollToTop => {
+                self.smooth_scroll.stop();
                 // Pre-position the window so the jump never lands on a spacer.
                 // No measure pass: it would anchor against the pre-jump offset.
                 let vh = self.body_viewport_h();
@@ -3640,6 +3678,7 @@ impl App {
                 )
             }
             Message::ScrollToBottom => {
+                self.smooth_scroll.stop();
                 let vh = self.body_viewport_h();
                 self.virt_window
                     .rebuild(&self.ast, &self.folded, &self.height_cache, f32::MAX, vh);
@@ -4116,14 +4155,20 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RestoreBodySnap(y) => iced::widget::operation::snap_to(
-                Self::scroll_id(),
-                iced::widget::scrollable::RelativeOffset { x: 0.0, y },
-            ),
-            Message::RestoreBodyScroll(y) => iced::widget::operation::scroll_to(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
-            ),
+            Message::RestoreBodySnap(y) => {
+                self.smooth_scroll.stop();
+                iced::widget::operation::snap_to(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+                )
+            }
+            Message::RestoreBodyScroll(y) => {
+                self.smooth_scroll.stop();
+                iced::widget::operation::scroll_to(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                )
+            }
             Message::BlockHeightsMeasured(measured, at_offset) => {
                 let body_off = self.body_offset();
                 // Compensation is anchored to the offset the measurement was

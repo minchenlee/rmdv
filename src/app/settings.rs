@@ -15,6 +15,7 @@ pub enum SettingsRow {
     LineSpacing,
     Toolbar,
     ReadingWidth,
+    SmoothScroll,
     Footer,
     HiddenFiles,
     MindmapAutocenter,
@@ -39,6 +40,7 @@ impl SettingsRow {
             LineSpacing,
             Toolbar,
             ReadingWidth,
+            SmoothScroll,
             Footer,
             HiddenFiles,
             MindmapAutocenter,
@@ -126,6 +128,7 @@ impl App {
                 Message::SetReadingWidth(crate::theme::ReadingWidth::Default)
             }
             SettingsRow::Toolbar => Message::SetToolbarMode(self.prefs.toolbar.toggled()),
+            SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
             SettingsRow::Footer => Message::ToggleFooter,
             SettingsRow::HiddenFiles => Message::ToggleHidden,
             SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -188,6 +191,9 @@ impl App {
                 (next != self.prefs.toolbar).then_some(Message::SetToolbarMode(next))
             }
             SettingsRow::SoftSyntax => switch(self.prefs.soft_syntax, Message::ToggleSoftSyntax),
+            SettingsRow::SmoothScroll => {
+                switch(self.prefs.smooth_scroll, Message::ToggleSmoothScroll)
+            }
             SettingsRow::Footer => switch(self.show_footer, Message::ToggleFooter),
             SettingsRow::HiddenFiles => switch(self.show_hidden, Message::ToggleHidden),
             SettingsRow::MindmapAutocenter => {

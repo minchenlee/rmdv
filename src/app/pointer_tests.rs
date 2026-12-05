@@ -1690,3 +1690,7 @@ mod global_slots;
 // --- MDV-042: goto lands on its target ----------------------------------------
 
 mod goto;
+
+// --- Smooth scrolling ----------------------------------------------------------
+
+mod glide;

@@ -231,7 +231,21 @@ pub enum Message {
     TreeRenameCancel,
     /// Move this file or folder to the system Trash.
     TreeTrash(PathBuf),
+    /// Scroll the reader by this many pixels; eased when smooth scrolling
+    /// is on.
     ScrollBy(f32),
+    /// Space / Page Down (1) or Shift-Space / Page Up (-1): a page of the
+    /// reader's height.
+    ScrollPage(f32),
+    /// Scroll the reader to this absolute offset; eased when smooth
+    /// scrolling is on. Jumps (outline, goto, find) land with this.
+    GlideBodyTo(f32),
+    /// A frame of an eased scroll.
+    SmoothScrollFrame(std::time::Instant),
+    /// The pointer took over (a wheel or a press): end the eased scroll.
+    SmoothScrollStop,
+    /// Settings → Smooth scrolling.
+    ToggleSmoothScroll,
     /// A reader selection drag is past the top (negative) or bottom edge
     /// of the viewport by this many pixels per tick, or back inside.
     ReaderAutoScroll(Option<f32>),
