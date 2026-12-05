@@ -986,3 +986,112 @@ fn cmd_option_arrows_move_the_active_tab() {
     assert_eq!(app.tabs.active, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dragging_the_line_under_the_tabs_sets_the_list_height() {
+    let (mut app, dir) = tree_fixture("tabs-split");
+    let mut ui = PointerUi::new();
+    let names: Vec<String> = (0..16).map(|i| format!("note-{i:02}.md")).collect();
+    for name in &names {
+        std::fs::write(dir.join(name), format!("# {name}\n")).expect("fixture file");
+    }
+    send(&mut app, &mut ui, Message::Open(dir.join(&names[0])));
+    for name in &names[1..] {
+        send(&mut app, &mut ui, Message::OpenInNewTab(dir.join(name)));
+    }
+    settle(&mut app, &mut ui);
+    let list_height = |ui: &mut PointerUi, app: &App| {
+        let list = ui.id_bounds(app, TAB_LIST_ID).expect("the tab list");
+        let split = ui.id_bounds(app, TAB_SPLIT_ID).expect("the line under it");
+        split.y - list.y
+    };
+    let before = list_height(&mut ui, &app);
+    assert!(
+        (before - TAB_LIST_MAX_H).abs() < 1.0,
+        "ten rows by default: {before}"
+    );
+
+    // Point at the line (the hover subscription sees the move too), press,
+    // and drag 120 px up in one move, then release.
+    let split = ui.id_bounds(&app, TAB_SPLIT_ID).expect("the line");
+    let at = Point::new(split.x + split.width / 2.0, split.y + split.height / 2.0);
+    let (messages, interaction) = ui.move_to(&app, at);
+    assert_eq!(interaction, iced::mouse::Interaction::ResizingVertically);
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    assert!(app.tab_split_hovered);
+    let hovered = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
+    let message = super::super::keys::tab_split_hover_message(&hovered).expect("a move");
+    send(&mut app, &mut ui, message);
+    let (messages, _) = ui.send(&app, at, vec![left(true)]);
+    assert!(
+        has(&messages, |m| matches!(m, Message::TabSplitDragStart)),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: Point::new(at.x, at.y - 120.0),
+    });
+    let message = super::super::keys::tab_split_drag_message(&moved).expect("a move");
+    send(&mut app, &mut ui, message);
+    let release = super::super::keys::tab_split_drag_message(&left(false)).expect("the end");
+    send(&mut app, &mut ui, release);
+    let after = list_height(&mut ui, &app);
+    assert!(
+        (after - (before - 120.0)).abs() < 1.0,
+        "{before} -> {after}"
+    );
+    assert_eq!(
+        app.prefs.tab_list_height,
+        Some(TAB_LIST_MAX_H - 120.0),
+        "saved"
+    );
+
+    // The active (last) tab stays reachable in the shorter list.
+    assert_eq!(app.tabs.active, 15);
+
+    // A double click on the line returns the default height.
+    send(&mut app, &mut ui, Message::TabSplitReset);
+    let reset = list_height(&mut ui, &app);
+    assert!((reset - before).abs() < 1.0, "{reset}");
+    assert_eq!(app.prefs.tab_list_height, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_peek_slides_back_out_as_the_slide_in_reversed() {
+    let width = 280.0;
+    assert_eq!(peek_retract_offset(std::time::Duration::ZERO, width), 0.0);
+    let half = peek_retract_offset(PEEK_SLIDE / 2, width);
+    // Eased in: slow to start, so at half time it has gone an eighth.
+    assert!((half - width / 8.0).abs() < 1.0, "{half}");
+    assert_eq!(peek_retract_offset(PEEK_SLIDE, width), width);
+    assert_eq!(
+        peek_retract_offset(PEEK_SLIDE * 3, width),
+        width,
+        "and stays"
+    );
+    // Mirror of the slide in.
+    let t = PEEK_SLIDE / 4;
+    let back = peek_retract_offset(PEEK_SLIDE - t, width);
+    let forth = peek_slide_offset(t, width);
+    assert!((back - forth).abs() < 0.5, "{back} vs {forth}");
+}
+
+#[test]
+fn a_tooltip_has_an_opaque_fill_in_every_theme() {
+    for id in crate::theme::ThemePreset::ALL {
+        let pal = crate::theme::palette_for(id);
+        let style = crate::app::view::tip_style(pal);
+        let Some(iced::Background::Color(fill)) = style.background else {
+            panic!("{id:?}: the tooltip has a fill");
+        };
+        assert_eq!(
+            fill.a, 1.0,
+            "{id:?}: the text under a tooltip never shows through"
+        );
+    }
+}

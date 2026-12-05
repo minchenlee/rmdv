@@ -1,6 +1,6 @@
 //! Sidebar peek (MDV-048 polish): while the sidebar is hidden, the pointer at
 //! the left window edge shows it over the content, without moving the
-//! reader. It hides as soon as the pointer leaves it. A peek never
+//! reader. It slides back out as soon as the pointer leaves it. A peek never
 //! changes `sidebar_open`, so the keyboard keeps going where it went before.
 
 use super::*;
@@ -46,11 +46,12 @@ impl App {
         self.sidebar_peek_generation = self.sidebar_peek_generation.wrapping_add(1);
         if from_band {
             self.sidebar_peek = true;
+            self.sidebar_peek_retracting = false;
         } else {
             // A leave from the peek hides it now; the new generation drops
             // the band's pending hide.
             if !entered {
-                self.sidebar_peek = false;
+                return self.retract_sidebar_peek();
             }
             return Task::none();
         }
@@ -63,17 +64,34 @@ impl App {
 
     /// The hide delay ran out. A delay from before the pointer came back does
     /// nothing.
-    pub(super) fn sidebar_peek_hide_after(&mut self, generation: u64) {
+    pub(super) fn sidebar_peek_hide_after(&mut self, generation: u64) -> Task<Message> {
         if generation == self.sidebar_peek_generation && !self.sidebar_peek_hovered {
-            self.sidebar_peek = false;
+            return self.retract_sidebar_peek();
         }
+        Task::none()
+    }
+
+    /// The peek hides by sliding back out to the left edge, the reverse of
+    /// its slide in. It keeps drawing (without input) until the slide ends.
+    fn retract_sidebar_peek(&mut self) -> Task<Message> {
+        if !self.sidebar_peek {
+            return Task::none();
+        }
+        self.sidebar_peek = false;
+        self.sidebar_peek_retracting = true;
+        let generation = self.sidebar_peek_generation;
+        Task::perform(
+            async { tokio::time::sleep(view::PEEK_SLIDE).await },
+            move |_| Message::SidebarPeekRetracted(generation),
+        )
     }
 
     /// Drops the peek once it may no longer show: ⌘B or Keep Sidebar Open
     /// pinned the sidebar, or Full Mindmap, an overlay, or Settings opened.
     pub(super) fn sync_sidebar_peek(&mut self) {
-        if self.sidebar_peek && !self.sidebar_peek_allowed() {
+        if (self.sidebar_peek || self.sidebar_peek_retracting) && !self.sidebar_peek_allowed() {
             self.sidebar_peek = false;
+            self.sidebar_peek_retracting = false;
             self.sidebar_peek_hovered = false;
             // Cancels a pending hide.
             self.sidebar_peek_generation = self.sidebar_peek_generation.wrapping_add(1);

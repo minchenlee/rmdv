@@ -249,6 +249,32 @@ pub(super) fn tab_press_message(event: &iced::Event) -> Option<Message> {
     }
 }
 
+/// While the line between the tab list and the file tree is dragged:
+/// pointer moves set the list's height, and a release (or the next press,
+/// or the window losing focus) ends the drag.
+pub(super) fn tab_split_drag_message(event: &iced::Event) -> Option<Message> {
+    use iced::mouse::{Button, Event};
+    match event {
+        iced::Event::Mouse(Event::CursorMoved { position }) => {
+            Some(Message::TabSplitDragMove(position.y))
+        }
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left) | Event::ButtonPressed(_))
+        | iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::TabSplitDragEnd),
+        _ => None,
+    }
+}
+
+/// While the pointer is over that line: its window y, so a press there
+/// anchors the drag where the pointer is.
+pub(super) fn tab_split_hover_message(event: &iced::Event) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::TabSplitPointer(position.y))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn is_refresh_key(
     key: &iced::keyboard::Key,
     physical: iced::keyboard::key::Physical,

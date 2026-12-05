@@ -252,6 +252,19 @@ pub enum Message {
     TabRelease,
     /// The window lost focus during a tab press: it ends, showing nothing.
     TabPressCancel,
+    /// The pointer entered or left the line between the tab list and the
+    /// file tree.
+    TabSplitHover(bool),
+    /// The pointer's window y while it is over that line, so a drag can
+    /// start from where it was pressed.
+    TabSplitPointer(f32),
+    /// A press on the line between the tab list and the file tree.
+    TabSplitDragStart,
+    /// The pointer's window y during that drag.
+    TabSplitDragMove(f32),
+    TabSplitDragEnd,
+    /// A double click on that line: the tab list's default height.
+    TabSplitReset,
     /// The tab list in the left panel scrolled (#90).
     TabListScrolled(iced::widget::scrollable::Viewport),
     OverlayScrolled(iced::widget::scrollable::Viewport),
@@ -401,6 +414,8 @@ pub enum Message {
     /// The hide delay after the pointer left the sidebar peek ran out; the
     /// number is the peek generation that started it.
     SidebarPeekHideAfter(u64),
+    /// The peek's slide back out finished (for that peek generation).
+    SidebarPeekRetracted(u64),
     /// A toolbar segment: show this view.
     ToolbarView(ToolbarView),
     /// A click on a native menu bar item, by its tag (MDV-048 P8).

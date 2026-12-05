@@ -22,10 +22,11 @@ mod widgets;
 pub(super) use chrome::*;
 pub(super) use context_menu::*;
 pub(super) use edge_peek::EdgePeek;
+pub(super) use edge_peek::PEEK_SLIDE;
 #[cfg(test)]
 pub(super) use edge_peek::TEST_BUTTONS_DOWN;
 #[cfg(test)]
-pub(super) use edge_peek::{peek_slide_offset, PEEK_SLIDE};
+pub(super) use edge_peek::{peek_retract_offset, peek_slide_offset};
 pub(super) use overlays::*;
 pub(super) use press_outside::PressOutside;
 pub(super) use press_watch::{double_click_interval, PressWatch};

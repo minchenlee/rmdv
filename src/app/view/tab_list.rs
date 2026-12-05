@@ -19,6 +19,15 @@ pub(in crate::app) const TAB_LIST_ID: &str = "tab-list";
 /// Id of the tab list's scrollable, to keep the active tab in view.
 pub(in crate::app) const TAB_LIST_SCROLL_ID: &str = "tab-list-scroll";
 
+/// The list's top and bottom padding together.
+pub(in crate::app) const TAB_LIST_PAD_Y: f32 = 4.0;
+
+/// Window height the tab list's divider leaves to the header and file tree.
+pub(in crate::app) const TAB_SPLIT_TREE_MIN: f32 = 220.0;
+
+/// Container id of the divider under the tab list, for tests.
+pub(in crate::app) const TAB_SPLIT_ID: &str = "tab-split";
+
 /// Distance from one tab row's top to the next: the row and its 1 px gap.
 pub(in crate::app) const TAB_ROW_PITCH: f32 = TAB_ROW_H + 1.0;
 
@@ -44,10 +53,24 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
             background: Some(pal.border().into()),
             ..Default::default()
         });
+    // The line under the list: a drag sets the list's height, a double
+    // click returns it to the default.
+    let split = mouse_area(
+        container(divider)
+            .id(iced::widget::Id::new(TAB_SPLIT_ID))
+            .width(Length::Fill)
+            .padding(Padding::from([6, 14])),
+    )
+    .interaction(iced::mouse::Interaction::ResizingVertically)
+    .on_enter(Message::TabSplitHover(true))
+    .on_exit(Message::TabSplitHover(false))
+    .on_press(Message::TabSplitDragStart)
+    .on_release(Message::TabSplitDragEnd)
+    .on_double_click(Message::TabSplitReset);
     Some(
         container(column![
-            container(list).max_height(TAB_LIST_MAX_H),
-            container(divider).padding(Padding::from([6, 14])),
+            container(list).max_height(app.tab_list_max_height()),
+            split,
         ])
         .id(iced::widget::Id::new(TAB_LIST_ID))
         .width(Length::Fill)

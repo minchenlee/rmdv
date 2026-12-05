@@ -489,6 +489,53 @@ impl App {
                 Task::none()
             }
             Message::TabRelease => self.tab_released(),
+            Message::TabSplitHover(over) => {
+                self.tab_split_hovered = over;
+                if !over && self.tab_split_drag.is_none() {
+                    self.tab_split_pointer_y = None;
+                }
+                Task::none()
+            }
+            Message::TabSplitPointer(y) => {
+                self.tab_split_pointer_y = Some(y);
+                Task::none()
+            }
+            Message::TabSplitDragStart => {
+                // Heights follow the pointer's distance from the press; the
+                // first move sets the anchor only if the press's y is unknown.
+                self.tab_split_drag = Some(TabSplitDrag {
+                    start: self.tab_list_shown_height(),
+                    anchor: self.tab_split_pointer_y,
+                });
+                Task::none()
+            }
+            Message::TabSplitDragMove(y) => {
+                let Some(drag) = self.tab_split_drag.as_mut() else {
+                    return Task::none();
+                };
+                let anchor = *drag.anchor.get_or_insert(y);
+                let height = drag.start + (y - anchor);
+                self.tab_list_height = Some(self.clamp_tab_list_height(height));
+                Task::none()
+            }
+            Message::TabSplitDragEnd => {
+                if self.tab_split_drag.take().is_some()
+                    && self.prefs.tab_list_height != self.tab_list_height
+                {
+                    self.prefs.tab_list_height = self.tab_list_height;
+                    self.save_prefs();
+                }
+                Task::none()
+            }
+            Message::TabSplitReset => {
+                self.tab_split_drag = None;
+                self.tab_list_height = None;
+                if self.prefs.tab_list_height.is_some() {
+                    self.prefs.tab_list_height = None;
+                    self.save_prefs();
+                }
+                Task::none()
+            }
             Message::TabPressCancel => {
                 self.tab_press = None;
                 Task::none()
@@ -882,8 +929,11 @@ impl App {
                 Task::none()
             }
             Message::SidebarPeek(entered) => self.sidebar_peek_hover(entered),
-            Message::SidebarPeekHideAfter(generation) => {
-                self.sidebar_peek_hide_after(generation);
+            Message::SidebarPeekHideAfter(generation) => self.sidebar_peek_hide_after(generation),
+            Message::SidebarPeekRetracted(generation) => {
+                if generation == self.sidebar_peek_generation {
+                    self.sidebar_peek_retracting = false;
+                }
                 Task::none()
             }
             Message::ToolbarView(target) => self.toolbar_view(target),

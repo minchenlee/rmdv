@@ -410,6 +410,8 @@ pub struct App {
     /// Bumped on every peek enter and leave; a hide delay that started under
     /// an older generation does nothing.
     sidebar_peek_generation: u64,
+    /// The peek is sliding back out: it still draws, but takes no input.
+    sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
@@ -561,6 +563,14 @@ pub struct App {
     tab_press: Option<TabPress>,
     /// The tab row under the pointer, for its hover fill.
     tab_hovered: Option<usize>,
+    /// The tab list's height while its divider is dragged or after; none
+    /// is the default.
+    tab_list_height: Option<f32>,
+    tab_split_drag: Option<TabSplitDrag>,
+    /// The pointer is over the line under the tab list, and its last window
+    /// y there.
+    tab_split_hovered: bool,
+    tab_split_pointer_y: Option<f32>,
     /// The tree or ⌘P asked for this file in a new tab; the next
     /// open of it inserts a tab instead of replacing the active one.
     pending_new_tab: Option<PathBuf>,
@@ -632,6 +642,7 @@ impl Default for App {
         let prefs = crate::prefs::load();
         #[cfg(test)]
         let prefs = crate::prefs::Prefs::default();
+        let tab_list_height_pref = prefs.tab_list_height;
         let glass_capable = crate::macos_vibrancy::launch_transparent(prefs.glass);
         let font_scale = crate::prefs::clamp_font_scale(prefs.font_scale);
         let (show_hidden, mindmap_autocenter) = (prefs.show_hidden, prefs.mindmap_autocenter);
@@ -752,6 +763,7 @@ impl Default for App {
             sidebar_peek: false,
             sidebar_peek_hovered: false,
             sidebar_peek_generation: 0,
+            sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
             edit_history: crate::history::SnapshotStack::default(),
@@ -806,6 +818,10 @@ impl Default for App {
             pending_tab_switch: None,
             tab_press: None,
             tab_hovered: None,
+            tab_list_height: tab_list_height_pref,
+            tab_split_drag: None,
+            tab_split_hovered: false,
+            tab_split_pointer_y: None,
             pending_new_tab: None,
             close_confirm: None,
             close_after_save: None,
@@ -2103,6 +2119,31 @@ impl App {
     pub(super) fn tab_list_shown(&self) -> bool {
         let docked = self.full_mindmap.is_none() && self.sidebar_open && self.workspace.is_some();
         !self.tabs.is_empty() && (docked || (self.sidebar_peek && self.sidebar_peek_allowed()))
+    }
+
+    /// The most the tab list may take: its set height, or ten rows.
+    pub(super) fn tab_list_max_height(&self) -> f32 {
+        self.clamp_tab_list_height(self.tab_list_height.unwrap_or(view::TAB_LIST_MAX_H))
+    }
+
+    /// The height the tab list shows now: its rows, up to its maximum.
+    fn tab_list_shown_height(&self) -> f32 {
+        let rows = self.tabs.len() as f32 * view::TAB_ROW_PITCH + view::TAB_LIST_PAD_Y;
+        rows.min(self.tab_list_max_height())
+    }
+
+    /// One row at least; at most what leaves the file tree some room.
+    fn clamp_tab_list_height(&self, height: f32) -> f32 {
+        let min = view::TAB_ROW_H + view::TAB_LIST_PAD_Y;
+        let max = self
+            .window_size
+            .map_or(f32::MAX, |size| size.height - view::TAB_SPLIT_TREE_MIN)
+            .max(min);
+        if height.is_finite() {
+            height.clamp(min, max)
+        } else {
+            min
+        }
     }
 
     /// Scroll the tab list just enough to show the active tab's row.
@@ -3418,6 +3459,13 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        let tab_split = if self.tab_split_drag.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_split_drag_message(&ev))
+        } else if self.tab_split_hovered {
+            iced::event::listen_with(|ev, _status, _id| tab_split_hover_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
         let drag = if self.sidebar_drag.is_some() && !full_mindmap {
             iced::event::listen_with(|ev, _status, _id| sidebar_drag_message(&ev))
         } else {
@@ -3501,6 +3549,7 @@ impl App {
             reader_autoscroll,
             drag,
             tab_press,
+            tab_split,
             mind_drag,
             full_mind_drag,
             window_events,
@@ -4137,7 +4186,8 @@ impl App {
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
         let peek_allowed = self.sidebar_peek_allowed();
-        let peek: Element<'_, Message> = if self.sidebar_peek && peek_allowed {
+        let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
+        let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
             sidebar_peek_view(self)
         } else {
             Space::new().into()
@@ -4145,6 +4195,7 @@ impl App {
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
             .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![
