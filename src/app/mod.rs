@@ -27,6 +27,11 @@ pub use image_cache::{ImageCache, ImageState};
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
 const QUICK_SLOTS_RAIL_GAP: f32 = 10.0;
 const QUICK_SLOTS_RAIL_REVEAL_DELAY_MS: u64 = 500;
+/// Viewports below the reader viewport whose diagrams are rendered ahead;
+/// one viewport above is always included (MDV-034).
+const DIAGRAM_LOOKAHEAD_SCREENS: f32 = 2.0;
+/// Document diagram renders running at once (MDV-034).
+const MAX_DIAGRAM_RENDERS_IN_FLIGHT: usize = 4;
 /// In-document search runs on every keystroke below this source size and is
 /// debounced above it, where one search no longer fits inside a frame.
 const SEARCH_DEBOUNCE_MIN_BYTES: usize = 1024 * 1024;
@@ -378,6 +383,8 @@ pub struct App {
     /// Bumped whenever the reader's AST is replaced; a prepared document
     /// from an older generation is dropped (MDV-032).
     pub(crate) prepare_generation: u64,
+    /// Document diagram renders dispatched and not yet landed (MDV-034).
+    pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
     pub(crate) height_cache: crate::virt::HeightCache,
     /// `(id, content key)` of each block of the last parse, and the file it
     /// came from: the next parse of the same file carries ids over (MDV-033).
@@ -745,6 +752,7 @@ impl Default for App {
             sidebar_drag: None,
             hl_cache: Default::default(),
             prepare_generation: 0,
+            diagrams_in_flight: HashSet::new(),
             height_cache: crate::virt::HeightCache::default(),
             ast_identity: Vec::new(),
             ast_identity_file: None,
@@ -2950,11 +2958,54 @@ impl App {
             .trim(IMAGE_CACHE_BYTE_BUDGET, |k| keep.contains(k));
     }
 
-    /// Walk the current AST and dispatch a background render for every
-    /// `Block::Diagram` whose `(hash, theme_id)` is not yet in the cache.
-    /// Inserts `Pending` placeholders so the render path doesn't re-dispatch
-    /// the same hash on every redraw. Returns a `Task::batch` of in-flight
-    /// render futures.
+    /// Indices into `self.ast` of the blocks near the reader viewport: one
+    /// viewport above it to two below (MDV-034), nearest the viewport first.
+    fn diagram_band_blocks(&self) -> Vec<usize> {
+        let display = &self.virt_window.display;
+        if display.is_empty() {
+            return Vec::new();
+        }
+        let mut offset = self.body_offset();
+        let mut vh = self.body_viewport_h().max(400.0);
+        // A short document is rendered whole and never measured, so its
+        // prefix is all estimates: map the real scroll position onto it in
+        // proportion. A windowed document's prefix is measured near the
+        // viewport and needs no mapping.
+        if !self.virt_window.active {
+            let real = self
+                .body_viewport
+                .as_ref()
+                .map(|v| v.content_bounds().height)
+                .unwrap_or(0.0);
+            let estimated = self.virt_window.total_height();
+            if real > 1.0 && estimated > 1.0 {
+                let scale = estimated / real;
+                offset *= scale;
+                vh *= scale;
+            }
+        }
+        let lo = (offset - vh).max(0.0);
+        let hi = offset + vh * (1.0 + DIAGRAM_LOOKAHEAD_SCREENS);
+        let first = self.virt_window.display_pos_at(lo).unwrap_or(0);
+        let last = self
+            .virt_window
+            .display_pos_at(hi)
+            .unwrap_or(display.len() - 1);
+        let at = self.virt_window.display_pos_at(offset).unwrap_or(first);
+        // Viewport downwards, then upwards from just above it.
+        (at..=last)
+            .chain((first..at).rev())
+            .filter_map(|dpos| display.get(dpos).copied())
+            .collect()
+    }
+
+    /// Dispatch background renders for diagrams near the viewport whose
+    /// `(hash, theme_id)` is not cached yet, at most
+    /// `MAX_DIAGRAM_RENDERS_IN_FLIGHT` at a time (MDV-034). Diagrams in the
+    /// band also get their LRU recency bumped, so the ones on screen are never
+    /// the ones evicted. Inserts `Pending` placeholders so the render path
+    /// doesn't re-dispatch the same hash on every redraw. Called on load, on
+    /// scroll, and when a render lands.
     fn prime_diagram_cache(&mut self) -> Task<Message> {
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
@@ -2968,12 +3019,10 @@ impl App {
         // table cells, so walk the tree rather than just the top level.
         fn collect_diagrams<'a>(
             b: &'a Block,
-            out: &mut Vec<(u64, crate::ast::DiagramKind, String)>,
+            out: &mut Vec<(u64, &'a crate::ast::DiagramKind, &'a String)>,
         ) {
             match b {
-                Block::Diagram { hash, kind, source } => {
-                    out.push((*hash, kind.clone(), source.clone()))
-                }
+                Block::Diagram { hash, kind, source } => out.push((*hash, kind, source)),
                 Block::Blockquote(blocks) => {
                     for inner in blocks {
                         collect_diagrams(inner, out);
@@ -2989,20 +3038,30 @@ impl App {
                 _ => {}
             }
         }
-        let mut found: Vec<(u64, crate::ast::DiagramKind, String)> = Vec::new();
-        for (_id, b) in &self.ast {
-            collect_diagrams(b, &mut found);
+        let band = self.diagram_band_blocks();
+        let mut found: Vec<(u64, &crate::ast::DiagramKind, &String)> = Vec::new();
+        for i in band {
+            if let Some((_id, b)) = self.ast.get(i) {
+                collect_diagrams(b, &mut found);
+            }
         }
+        let mut slots = MAX_DIAGRAM_RENDERS_IN_FLIGHT.saturating_sub(self.diagrams_in_flight.len());
         for (hash, kind, source) in found {
             if !seen.insert(hash) {
                 continue;
             }
-            if self.diagram_cache.peek(&(hash, theme_id)).is_some() {
+            // `get`, not `peek`: being near the viewport is a use.
+            if self.diagram_cache.get(&(hash, theme_id)).is_some() {
                 continue;
             }
-            pending_inserts.push((hash, kind, source));
+            if slots == 0 {
+                continue;
+            }
+            slots -= 1;
+            pending_inserts.push((hash, kind.clone(), source.clone()));
         }
         for (hash, kind, source) in pending_inserts {
+            self.diagrams_in_flight.insert((hash, theme_id));
             self.diagram_cache
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();

@@ -1,6 +1,6 @@
 # MDV-034 — Render diagrams near the viewport, fix the diagram LRU
 
-State: design (awaiting owner approval)
+State: implemented, in review (design approved by Min 2026-12-05)
 Owner / accountable lead: Min
 Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
 Created: 2026-12-05
@@ -47,5 +47,32 @@ Updated: 2026-12-05
 
 ## Progress
 
-- [ ] Owner approves this design.
-- [ ] Window priming; recency touch; in-flight queue; tests.
+- [x] Owner approves this design (2026-12-05).
+- [x] `prime_diagram_cache` primes only `diagram_band_blocks()` (one viewport
+      above to two below, nearest first) and bumps recency with `get`.
+- [x] At most 4 document renders in flight (`diagrams_in_flight`); a landed
+      render frees its slot and primes the next one; scrolling primes too.
+- [x] Short (unwindowed) documents map the real scroll offset onto the
+      estimated prefix in proportion, since they are never measured.
+- [ ] Owner trial on Mac with a diagram-heavy document.
+- [ ] When #98 merges: the WYSIWYG surface reads `diagram_cache` with
+      `peek` too; give it the same band from its visible rows.
+
+## Decision log
+
+| Date | Decision | Evidence / reason |
+| --- | --- | --- |
+| 2026-12-05 | No separate queue: unprimed diagrams are found again on the next prime (scroll or landed render). | Same order and bound, no extra state to keep in sync. |
+| 2026-12-05 | No "render all" entry point. | Nothing in `main` needs every diagram at once (no export path uses this cache). |
+| 2026-12-05 | Cap 4 dispatched while `diagram::RENDER_LIMIT` runs 3. | One render is always queued behind the permits, so a free permit is used at once. |
+
+## Final evidence
+
+- `pointer_tests::diagrams_lazy`: opening a 100-diagram file dispatches at
+  most 4 renders, only the first diagrams; scrolling to the end renders every
+  diagram at some point, never has more than 4 in flight, and at the end all
+  diagrams near the viewport are Ready. The test drives every task stream
+  together; the shared nested driver (`history::run`) parks outer renders
+  holding render permits, which loses a render.
+- `cargo test --lib --no-default-features`: 1039 passed; `cargo test --tests`
+  passed; `cargo fmt --all --check` clean.

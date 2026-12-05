@@ -1599,6 +1599,10 @@ mod history;
 
 mod reload;
 
+// --- MDV-034: diagrams render near the viewport -----------------------------
+
+mod diagrams_lazy;
+
 // --- P3 group 2: links --------------------------------------------------------
 
 mod links;
