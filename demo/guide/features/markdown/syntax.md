@@ -11,7 +11,7 @@ Everything rmdv's renderer supports, in one page. Press **⌘M** to mind-map it,
 ## Headings drive the outline
 
 Use Home / End or g / G for reader top/bottom. Outside Zen, ⌘↑ / ⌘↓ cycle
-Quick Slots; Zen reserves Command arrows for native document motion.
+tabs; Zen reserves Command arrows for native document motion.
 
 ### A third-level heading
 #### A fourth-level heading

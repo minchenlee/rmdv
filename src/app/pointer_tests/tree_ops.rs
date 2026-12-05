@@ -230,14 +230,10 @@ fn rename_moves_the_file_and_every_reference_to_it() {
     let alpha = dir.join("alpha.md");
     let bravo = dir.join("Bravo.md");
     open(&mut app, &beta);
-    let _ = app.update(Message::QuickSlotAssignPath(beta.clone()));
-    assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("beta.md")
-    );
+    // beta.md keeps its tab; alpha.md opens in a second one.
+    let _ = app.update(Message::OpenInNewTab(alpha.clone()));
     open(&mut app, &alpha);
+    assert_eq!(app.tabs.len(), 2);
     assert!(app.history.back.iter().any(|entry| entry.path == beta));
     assert!(app.recent.paths.contains(&beta));
     app.tree_cursor = tree_index(&app, &beta);
@@ -247,11 +243,9 @@ fn rename_moves_the_file_and_every_reference_to_it() {
     assert!(app.tree_rename.is_none(), "{:?}", toast(&app));
     assert!(bravo.is_file() && !beta.exists());
     assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("Bravo.md"),
-        "its Quick Slot"
+        app.tabs.get(0).map(|tab| tab.path.as_path()),
+        Some(bravo.as_path()),
+        "its tab"
     );
     assert!(
         app.history.back.iter().any(|entry| entry.path == bravo)
@@ -282,7 +276,6 @@ fn renaming_a_folder_moves_what_is_inside_it() {
     let gamma = sub.join("gamma.md");
     open(&mut app, &gamma);
     assert!(app.expanded.contains(&sub), "opening gamma reveals sub");
-    let _ = app.update(Message::QuickSlotAssignPath(gamma.clone()));
 
     rename(&mut app, &sub, "Notes");
 
@@ -291,10 +284,9 @@ fn renaming_a_folder_moves_what_is_inside_it() {
     assert_eq!(app.file, Some(notes.join("gamma.md")));
     assert!(app.expanded.contains(&notes) && !app.expanded.contains(&sub));
     assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("Notes/gamma.md")
+        app.tabs.active_tab().map(|tab| tab.path.as_path()),
+        Some(notes.join("gamma.md").as_path()),
+        "the tab follows its file"
     );
     assert!(has_row(&app, &notes.join("gamma.md")));
     let _ = std::fs::remove_dir_all(&dir);

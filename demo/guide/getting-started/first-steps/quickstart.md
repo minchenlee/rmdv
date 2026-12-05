@@ -14,7 +14,7 @@ rmdv opens a folder as a *vault* and renders any markdown file you click.
 | ⌘E | Edit the current file |
 | ⌘⇧F | Search the whole vault |
 | Home / End or g / G | Reader top / bottom |
-| ⌘↑ / ⌘↓ | Previous / next Quick Slot outside Zen; native document motion in Zen |
+| ⌘↑ / ⌘↓ | Previous / next tab outside Zen; native document motion in Zen |
 | ⌘= / ⌘− | Zoom text in / out |
 
 ## Navigating a vault

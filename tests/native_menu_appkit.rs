@@ -39,9 +39,9 @@ mod appkit {
                 entries: vec![
                     command("Toggle Sidebar", Shortcut::cmd('b'), SIDEBAR),
                     Entry::Submenu(Menu {
-                        title: "Quick Slots".into(),
+                        title: "Tabs".into(),
                         role: Role::Plain,
-                        entries: vec![command("Slot 1", Shortcut::cmd('1'), SLOT)],
+                        entries: vec![command("Tab 1", Shortcut::cmd('1'), SLOT)],
                     }),
                     Entry::Item {
                         title: "Enter Full Screen".into(),
@@ -178,14 +178,14 @@ mod appkit {
             enabled: State::bit(SIDEBAR),
             checked: State::bit(SIDEBAR),
         });
-        native_menu::set_titles(vec![(SLOT, "Slot 1: a.md".into())]);
+        native_menu::set_titles(vec![(SLOT, "Tab 1: a.md".into())]);
         view.update();
         slots.update();
         assert!(sidebar.isEnabled());
         assert_eq!(sidebar.state(), NSControlStateValueOn);
         assert!(!slot.isEnabled());
         assert_eq!(slot.state(), NSControlStateValueOff);
-        assert_eq!(slot.title().to_string(), "Slot 1: a.md");
+        assert_eq!(slot.title().to_string(), "Tab 1: a.md");
 
         native_menu::set_state(State {
             enabled: State::bit(SLOT),
@@ -197,7 +197,7 @@ mod appkit {
         assert!(!sidebar.isEnabled());
         assert_eq!(sidebar.state(), NSControlStateValueOff);
         assert!(slot.isEnabled());
-        assert_eq!(slot.title().to_string(), "Slot 1: a.md", "a title stays");
+        assert_eq!(slot.title().to_string(), "Tab 1: a.md", "a title stays");
         // A native item validates through the responder chain, not here.
         let full = view.itemAtIndex(2).expect("full screen item");
         assert_eq!(full.title().to_string(), "Enter Full Screen");

@@ -181,12 +181,12 @@ fn workspace_node_entries(id: WorkspaceNodeId) -> Vec<MenuEntry> {
             path.to_str().map(|text| Message::CopyPath(text.to_owned())),
         ),
     ];
-    let slot = match id {
+    let tab = match id {
         WorkspaceNodeId::File(_) => vec![MenuEntry::item(
-            "Add to Quick Slot",
-            Message::QuickSlotAssignPath(path),
+            "Open in New Tab",
+            Message::OpenInNewTab(path),
         )],
         _ => Vec::new(),
     };
-    menu_sections(vec![first, slot])
+    menu_sections(vec![first, tab])
 }

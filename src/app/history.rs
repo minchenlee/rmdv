@@ -1,8 +1,8 @@
 //! Navigation history: Back and Forward between files and `#fragment` jumps,
 //! like a browser. Every file open records the stop it leaves, whatever
-//! opened it (tree, finder, link, mind map, Full Mindmap, Quick Slot, recent
+//! opened it (tree, finder, link, mind map, Full Mindmap, a tab, recent
 //! rows, IPC). A stop keeps its scroll position and reading surface, and
-//! comes back through the Quick Slot scroll restore, so it lands right
+//! comes back through the tab scroll restore (`body_restore`), so it lands right
 //! under the virtual scroll window.
 
 use super::*;
@@ -20,9 +20,9 @@ impl App {
         // A restore still on its way (a quick second Back, before the
         // reader reports the new file's viewport) is where the reader is.
         let position = self
-            .quick_slot_body_restore
+            .body_restore
             .or(self.history.arriving)
-            .unwrap_or_else(|| Self::slot_position(self.body_viewport.as_ref()));
+            .unwrap_or_else(|| Self::scroll_fraction(self.body_viewport.as_ref()));
         Some(HistoryEntry {
             path,
             position,
@@ -73,7 +73,7 @@ impl App {
 
     /// A Back or Forward stop has loaded: show its surface and scroll the
     /// reader back to where it was once the new content reports its size
-    /// (`BodyScrolled` applies `quick_slot_body_restore`).
+    /// (`BodyScrolled` applies `body_restore`).
     pub(super) fn restore_history_after_file(&mut self, entry: HistoryEntry) -> Task<Message> {
         self.view_mode = entry.mode;
         if entry.mode == ViewMode::Mindmap {
@@ -83,7 +83,7 @@ impl App {
         // The body scrollable keeps its offset across files, so a stop saved
         // at the top still needs the scroll to the top.
         if entry.position > 0.0 {
-            self.quick_slot_body_restore = Some(entry.position);
+            self.body_restore = Some(entry.position);
         }
         self.history.arriving = Some(entry.position.max(0.0));
         // It also reports a viewport only when it changes. Coming back past
@@ -111,21 +111,18 @@ impl App {
             (viewport.content_bounds().height - viewport.bounds().height).max(0.0)
         });
         if max > 0.0 {
-            self.quick_slot_body_restore = None;
-            return self.quick_slot_restore_position(entry.position);
+            self.body_restore = None;
+            return self.restore_body_position(entry.position);
         }
-        self.quick_slot_body_restore = Some(entry.position);
+        self.body_restore = Some(entry.position);
         Task::none()
     }
 
-    /// A modal (an overlay, the close or replace confirmation, a context
+    /// A modal (an overlay, the close confirmation, a context
     /// menu) owns the pointer and keyboard; Back and Forward wait until it
     /// closes.
     pub(super) fn history_blocked(&self) -> bool {
-        self.overlay != Overlay::None
-            || self.close_confirm.is_some()
-            || self.quick_slot_replace.is_some()
-            || self.context_menu.is_some()
+        self.overlay != Overlay::None || self.close_confirm.is_some() || self.context_menu.is_some()
     }
 
     /// The ways a two-finger swipe may go now, as
@@ -226,8 +223,8 @@ impl App {
             tasks.push(self.restore_history_here(entry));
             return Task::batch(tasks);
         }
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         self.history.pending = Some((dir, target.path.clone()));
         tasks.push(checkpoint);
         tasks.push(self.begin_generic_file_load(target.path));

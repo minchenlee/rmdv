@@ -38,9 +38,10 @@ manual evidence before mutation.
   M5 waits for an owner trial on a Mac and the gate-3 keystroke timing there.
   Open owner decision: the label of the ⌘E "Edit" button (it opens Zen source
   mode).
-- Multi-file tabs (issue #90): draft PR #97 (`feat/tabs-90`, head `1aab398`)
-  replaces Quick Slots with tabs in the left panel. All required checks pass;
-  waits for owner review and trial.
+- `MDV-052` multi-file tabs (issue #90): draft PR #97 (`feat/tabs-90`) replaces Quick
+  Slots with tabs in the left panel. Owner trial feedback merged via #99 (each
+  opened file gets its own tab, ⌘⇧[ / ⌘⇧] switch tabs). Old `quick_slots`
+  preferences are kept in the file but not read. Waits for owner review.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback). `MDV-004`, `MDV-006`,
   and `MDV-009` were closed on 2026-12-05 as done, obsolete, and superseded.

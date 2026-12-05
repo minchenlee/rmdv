@@ -9,20 +9,38 @@ impl App {
     /// when the hidden-file snapshot is stale, `exit_full_mindmap` completes
     /// through `FullMindmapWorkspaceLoaded` and consumes the same pending open
     /// there.
+    /// An IPC open of `path` would need a new tab, and every tab is taken.
+    fn ipc_open_has_no_tab_room(&self, path: &std::path::Path) -> bool {
+        let path = canonicalize_existing_path(path.to_path_buf());
+        !self.tabs.is_empty()
+            && self.file.as_deref() != Some(path.as_path())
+            && self.tabs.position_of(&path).is_none()
+            && self.tabs_full()
+    }
+
     pub(super) fn begin_ipc_file_open(
         &mut self,
         path: PathBuf,
         nav: Option<PendingNav>,
     ) -> Task<Message> {
-        // An IPC/file-finder navigation supersedes any in-flight slot load;
-        // its completion must not later reopen the older slot target.
+        // An IPC/file-finder navigation supersedes any in-flight tab load;
+        // its completion must not later reopen the older tab target.
         let path = canonicalize_existing_path(path);
+        // Another file opens in a new tab, as a launch with a file does;
+        // a file that has a tab shows that tab (#90).
+        if !self.tabs.is_empty() && self.file.as_deref() != Some(path.as_path()) {
+            // No room for its tab: refuse rather than overwrite a tab.
+            if self.ipc_open_has_no_tab_room(&path) {
+                return self.tabs_full_toast();
+            }
+            self.pending_new_tab = Some(path.clone());
+        }
         // Capture the outgoing reading context before IPC navigation changes
         // the visible file (or asks Full Mindmap to relinquish its preview).
-        // `checkpoint_active_quick_slot` mutates the in-memory slot
+        // `checkpoint_active_tab` mutates the in-memory tab
         // synchronously; the returned task only debounces persistence.
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         if self.full_mindmap.is_none() {
             self.pending_nav = nav;
             return Task::batch([checkpoint, self.begin_generic_file_load(path)]);
@@ -133,6 +151,8 @@ impl App {
             Cmd::Reveal { file, focus } => {
                 if self.dirty {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     follow_up = self.begin_ipc_file_open(std::path::PathBuf::from(file), None);
                     nav_focus = Some(focus);
@@ -147,6 +167,8 @@ impl App {
             } => {
                 if self.dirty {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     let path = std::path::PathBuf::from(file);
                     follow_up = self.begin_ipc_file_open(

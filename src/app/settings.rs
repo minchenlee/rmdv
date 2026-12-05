@@ -306,8 +306,8 @@ impl App {
         if let Err(error) = spawned {
             return self.show_error_toast(format!("Couldn't restart rmdv: {error}"));
         }
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.persist_quick_slots_now();
+        let checkpoint = self.checkpoint_active_tab();
+        self.persist_tabs_now();
         Task::batch([
             checkpoint,
             iced::window::latest().and_then(iced::window::close),
@@ -316,7 +316,7 @@ impl App {
 
     pub(super) fn reveal_prefs_file(&mut self) -> Task<Message> {
         let path = self
-            .quick_slots_persistence_path
+            .prefs_persistence_path
             .clone()
             .or_else(crate::prefs::store_path);
         let Some(path) = path else {

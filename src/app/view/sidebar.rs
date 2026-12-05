@@ -1,4 +1,4 @@
-//! Sidebar: file tree, outline, tab strip, and the drag handles for the sidebar and Mindmap panels.
+//! Sidebar: open tabs, file tree, outline, tab strip, and the drag handles for the sidebar and Mindmap panels.
 
 use super::*;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
@@ -110,7 +110,12 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         SidebarTab::Outline => sidebar_outline_body(app, pal, recently_scrolled),
     };
 
-    container(column![header, body])
+    // The open tabs (#90) sit above the Files and Outline body.
+    let mut panel = column![header];
+    if let Some(tabs) = tab_list(app, pal) {
+        panel = panel.push(tabs);
+    }
+    container(panel.push(body))
         .width(Length::Fixed(app.sidebar_width))
         .height(Length::Fill)
         .style(move |_| container::Style {

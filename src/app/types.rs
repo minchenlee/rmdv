@@ -161,22 +161,6 @@ pub enum ReaderTarget {
     Math(String),
 }
 
-/// An assignment that waits for the user to confirm replacing an occupied slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct QuickSlotReplace {
-    pub(super) index: usize,
-    /// Workspace-relative path the slot holds now.
-    pub(super) current: String,
-    /// The folder name of the workspace the slot holds a file of, when it
-    /// is not the open one ("todo.md — work").
-    pub(super) current_workspace: Option<String>,
-    /// Workspace-relative path that replaces it.
-    pub(super) incoming: String,
-    /// The file to assign, when it is not the current reading context (the
-    /// file tree's Add to Quick Slot).
-    pub(super) path: Option<PathBuf>,
-}
-
 /// Tells real pointer motion over a list from the row hovers that scrolling
 /// under a still pointer causes, so hover moves the keyboard selection only
 /// when the pointer moves.
@@ -212,20 +196,40 @@ impl ListPointer {
     }
 }
 
+/// A tab switch whose file read is in flight: only this generation may
+/// restore the tab's reading context.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct PendingQuickSlotRestore {
+pub(super) struct PendingTabRestore {
     pub(super) generation: u64,
     pub(super) index: usize,
-    pub(super) slot: crate::quick_slots::QuickSlot,
-    pub(super) root_key: String,
+    pub(super) tab: crate::tabs::Tab,
 }
 
-/// A Quick Slot from another workspace, waiting for the slot's root to
-/// become the open workspace.
+/// A drag of the line between the tab list and the file tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TabSplitDrag {
+    /// The list's shown height when the drag began.
+    pub start: f32,
+    /// The pointer's window y at the press (or, unknown, at the first
+    /// move); heights follow its distance.
+    pub anchor: Option<f32>,
+}
+
+/// A left press on a tab row: a release over the same row shows the tab,
+/// and the pointer entering another row first drags it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TabPress {
+    /// Where the pressed tab is now; it follows the drag.
+    pub index: usize,
+    /// The tab moved during this press, so the release shows nothing.
+    pub moved: bool,
+}
+
+/// A tab from another workspace, waiting for that workspace to open.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct PendingQuickSlotSwitch {
+pub(super) struct PendingTabSwitch {
     pub(super) index: usize,
-    pub(super) slot: crate::quick_slots::QuickSlot,
+    pub(super) path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -316,7 +320,7 @@ pub(super) const HISTORY_LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct HistoryEntry {
     pub(super) path: PathBuf,
-    /// Body scroll position, normalized to 0–1 like a Quick Slot's.
+    /// Body scroll position, normalized to 0–1 like a tab's.
     pub(super) position: f32,
     /// `Rendered` or `Mindmap`; Zen edit maps to `Rendered`.
     pub(super) mode: ViewMode,

@@ -103,7 +103,7 @@ pub(crate) fn action_tip<'a>(
 }
 
 /// [`action_tip`] whose text is built at view time and has no shortcut
-/// (a Quick Slot from another workspace: "b.md — notes").
+/// (a tab row: its full path).
 pub(crate) fn label_tip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,
@@ -166,18 +166,24 @@ fn tip<'a>(
     }
     let pill = container(label)
         .padding(Padding::from([4, 8]))
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::SM.into(),
-            },
-            ..Default::default()
-        });
+        .style(move |_| tip_style(pal));
     iced::widget::tooltip(content, pill, position)
         .delay(delay)
         .into()
+}
+
+/// A tooltip's pill: the opaque fill of floating layers, so the text
+/// under it never shows through (a tab's full path over the document).
+pub(crate) fn tip_style(pal: Palette) -> container::Style {
+    container::Style {
+        background: Some(pal.popover().into()),
+        border: Border {
+            color: pal.border(),
+            width: 1.0,
+            radius: theme::radius::SM.into(),
+        },
+        ..Default::default()
+    }
 }
 
 /// Test-only record of the tooltips built by `view`: a tooltip's body is an

@@ -410,13 +410,11 @@ impl App {
     }
 
     /// Point everything that names `old` (or something inside it) at `new`:
-    /// the open document, open folders, history, recent files, and Quick
-    /// Slots.
+    /// the open document, open folders, history, recent files, and tabs.
     fn rewire_renamed(&mut self, old: &Path, new: &Path) {
         let rewire = |path: &Path| rewire_path(path, old, new);
         if let Some(file) = self.file.as_deref().and_then(rewire) {
             self.file = Some(file);
-            self.quick_slot_relative_memo.replace(None);
             // A watcher read of the old path must not land on the new one.
             self.invalidate_pending_watcher_reload();
         }
@@ -453,45 +451,8 @@ impl App {
         if let Some(store) = self.recent_store.as_deref() {
             self.recent = crate::recent::rename_in(store, old, new).existing();
         }
-        self.rewire_quick_slots(old, new);
-    }
-
-    /// A slot under `old` follows it to `new`. Each slot is matched inside
-    /// its own workspace root, so a slot from another workspace with the
-    /// same relative path stays as it is.
-    fn rewire_quick_slots(&mut self, old: &Path, new: &Path) {
-        let rewire = |slot: &mut crate::quick_slots::QuickSlot| {
-            if slot.root.is_empty() {
-                return false;
-            }
-            let root = Path::new(&slot.root);
-            let (Ok(old), Ok(new)) = (old.strip_prefix(root), new.strip_prefix(root)) else {
-                return false;
-            };
-            let moved = crate::quick_slots::normalize_relative_path(&slot.relative_path)
-                .and_then(|relative| rewire_path(Path::new(&relative), old, new));
-            match moved {
-                Some(path) => {
-                    slot.relative_path = path.to_string_lossy().into_owned();
-                    true
-                }
-                None => false,
-            }
-        };
-        let mut changed = false;
-        for index in 0..crate::quick_slots::SLOT_COUNT {
-            if let Some(slot) = self.quick_slots.occupied_mut(index) {
-                changed |= rewire(slot);
-            }
-        }
-        if let Some(undo) = self.quick_slots_undo.as_mut() {
-            rewire(&mut undo.slot);
-            for (_, slot) in undo.additional.iter_mut() {
-                rewire(slot);
-            }
-        }
-        if changed {
-            self.persist_quick_slots_now();
+        if self.tabs.rewire(old, new) {
+            self.persist_tabs_now();
         }
     }
 
@@ -533,16 +494,27 @@ impl App {
         if holds_open {
             self.close_document();
         }
+        // Its tabs close; the tab that takes the open document's place shows.
+        let active_gone = self.tabs.close_under(&path);
+        self.persist_tabs_now();
+        let next = if active_gone && holds_open && !self.tabs.is_empty() {
+            self.activate_tab(self.tabs.active)
+        } else {
+            Task::none()
+        };
         let reindex = self.reindex_workspace();
-        Task::batch([reindex, self.show_toast(format!("Moved {name} to Trash"))])
+        Task::batch([
+            reindex,
+            next,
+            self.show_toast(format!("Moved {name} to Trash")),
+        ])
     }
 
     /// Close the open document and show the welcome page.
     fn close_document(&mut self) {
         self.supersede_file_loads();
         self.invalidate_pending_watcher_reload();
-        self.invalidate_pending_quick_slot_restore();
-        self.clear_active_quick_slot();
+        self.invalidate_pending_tab_restore();
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_zen_edit_mode(false);
         }
@@ -557,7 +529,6 @@ impl App {
         self.mindmap_collapsed.clear();
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
-        self.quick_slot_relative_memo.replace(None);
         self.load_ast_from_source();
         self.rebuild_matches();
         self.error = None;

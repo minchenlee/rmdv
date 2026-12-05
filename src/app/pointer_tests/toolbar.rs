@@ -18,7 +18,7 @@ fn settings_row_index(row: SettingsRow) -> usize {
 #[test]
 fn toolbar_setting_switches_between_hover_and_always_and_persists() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let saved = |path: &Path| crate::prefs::load_from(path).toolbar;
     // A new user sees the toolbar.
     assert_eq!(app.prefs.toolbar, ToolbarMode::Always);
@@ -1102,7 +1102,8 @@ fn file_name_sits_at_the_window_center() {
 fn file_name_follows_the_window_center_beside_the_sidebar() {
     let (app, dir) = tree_fixture("toolbar-center");
     let mut app = always(app);
-    // A name the sidebar's tree does not show too.
+    // A name the sidebar's tree does not show too; its tab row does, so
+    // the toolbar's is the last match.
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from("/tmp/centered-beside.md"),
         "# Beside\n".into(),
@@ -1111,7 +1112,7 @@ fn file_name_follows_the_window_center_beside_the_sidebar() {
     assert!(app.sidebar_open);
     let mut ui = PointerUi::sized(Size::new(1000.0, 700.0));
     let name = ui
-        .text_bounds(&app, "centered-beside.md")
+        .overlay_text_bounds(&app, "centered-beside.md")
         .expect("file name");
     let bar = ui.id_bounds(&app, "toolbar").expect("toolbar");
     assert!(

@@ -271,7 +271,7 @@ fn empty_canvas_offers_fit_and_actual_size() {
 }
 
 #[test]
-fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
+fn a_full_mindmap_node_offers_open_reveal_copy_and_new_tab() {
     let (mut app, dir) = full_mindmap_app("mm-menu-full");
     let file = dir.join("alpha.md");
     let file_id = WorkspaceNodeId::File(file.clone());
@@ -288,7 +288,7 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
             "Reveal in Finder",
             "Copy Path",
             "-",
-            "Add to Quick Slot"
+            "Open in New Tab"
         ]
     );
     assert_eq!(
@@ -305,8 +305,8 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
         runs(Message::CopyPath(file.to_str().unwrap().to_owned()))
     );
     assert_eq!(
-        menu_line(&app, "Add to Quick Slot").2,
-        runs(Message::QuickSlotAssignPath(file.clone()))
+        menu_line(&app, "Open in New Tab").2,
+        runs(Message::OpenInNewTab(file.clone()))
     );
     assert_eq!(
         app.full_mindmap.as_ref().unwrap().selected,
@@ -314,7 +314,7 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_quick_slot() {
         "a right press selects nothing"
     );
 
-    // A folder opens as the root; it goes in no Quick Slot.
+    // A folder opens as the root; it opens in no tab.
     let folder = WorkspaceNodeId::Folder(dir.join("sub"));
     open_menu(
         &mut app,
