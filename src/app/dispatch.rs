@@ -72,6 +72,16 @@ impl App {
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
         }
+        // The document mind map's panel shows a slice the reader band may
+        // not cover; whatever changed what it shows, its diagrams render
+        // (MDV-034).
+        let panel = self.diagram_panel_target();
+        if panel.is_some() && panel != self.diagram_panel_primed {
+            self.diagram_panel_primed = panel;
+            task = Task::batch([task, self.prime_diagram_cache()]);
+        } else if panel.is_none() {
+            self.diagram_panel_primed = None;
+        }
         // A tab from another workspace activates once that workspace is
         // open (#90).
         if self.pending_tab_switch.is_some() {
@@ -2948,6 +2958,9 @@ impl App {
                 self.cancel_refresh_tracking();
                 self.apply_loaded_file(path, src)
             }
+            Message::DocumentPrepared { generation, result } => {
+                self.accept_prepared_document(generation, result)
+            }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
@@ -3768,15 +3781,23 @@ impl App {
                         None => self.rebuild_virt_here(),
                     }
                     let spy = self.update_outline_spy(anchor.is_some());
+                    let diagrams = self.prime_diagram_cache();
                     return Task::batch([
                         checkpoint,
                         restore.unwrap_or_else(Task::none),
                         self.measure_window_heights(),
                         spy,
+                        diagrams,
                     ]);
                 }
                 let spy = self.update_outline_spy(anchor.is_some());
-                Task::batch([checkpoint, restore.unwrap_or_else(Task::none), spy])
+                let diagrams = self.prime_diagram_cache();
+                Task::batch([
+                    checkpoint,
+                    restore.unwrap_or_else(Task::none),
+                    spy,
+                    diagrams,
+                ])
             }
             Message::TableScrolled => {
                 self.last_scroll_at = Some(std::time::Instant::now());
@@ -3828,6 +3849,9 @@ impl App {
                 result,
             } => {
                 let key = (hash, theme_id);
+                // A slot is free whatever happens to this result; fill it
+                // with the next diagram near the viewport (MDV-034).
+                let freed = self.diagrams_in_flight.remove(&key);
                 // Legacy document diagram completions have no request
                 // identity. Keep a Full Mindmap preview's Pending/Ready
                 // ownership authoritative for a shared cache key; the
@@ -3843,16 +3867,28 @@ impl App {
                         })
                 });
                 if preview_pending || preview_has_result {
-                    return Task::none();
+                    return if freed {
+                        self.prime_diagram_cache()
+                    } else {
+                        Task::none()
+                    };
                 }
                 // Drop stale results — theme changed mid-render, or AST
                 // re-parsed away the source block.
                 if theme_id != self.diagram_theme_id {
-                    return Task::none();
+                    return if freed {
+                        self.prime_diagram_cache()
+                    } else {
+                        Task::none()
+                    };
                 }
                 let still_present = diagram_hash_present(&self.ast, hash);
                 if !still_present {
-                    return Task::none();
+                    return if freed {
+                        self.prime_diagram_cache()
+                    } else {
+                        Task::none()
+                    };
                 }
                 let state = match result {
                     Ok(out) => {
@@ -3867,9 +3903,14 @@ impl App {
                     Err(msg) => crate::diagram::DiagramState::Err(msg),
                 };
                 self.diagram_cache.put(key, state);
+                let next = if freed {
+                    self.prime_diagram_cache()
+                } else {
+                    Task::none()
+                };
                 // A Ready diagram replaces its faded-source placeholder with
                 // an image of a different height — refresh measured heights.
-                self.measure_window_heights()
+                Task::batch([self.measure_window_heights(), next])
             }
             Message::FullMindmapPreviewDiagramRendered {
                 identity,

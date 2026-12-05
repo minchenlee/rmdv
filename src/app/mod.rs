@@ -25,6 +25,11 @@ use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
 
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
+/// Viewports below the reader viewport whose diagrams are rendered ahead;
+/// one viewport above is always included (MDV-034).
+const DIAGRAM_LOOKAHEAD_SCREENS: f32 = 2.0;
+/// Document diagram renders running at once (MDV-034).
+const MAX_DIAGRAM_RENDERS_IN_FLIGHT: usize = 4;
 /// In-document search runs on every keystroke below this source size and is
 /// debounced above it, where one search no longer fits inside a frame.
 const SEARCH_DEBOUNCE_MIN_BYTES: usize = 1024 * 1024;
@@ -365,8 +370,20 @@ pub struct App {
     pub reader_autoscroll: Option<f32>,
     pub sidebar_width: f32,
     pub sidebar_drag: Option<f32>,
-    pub(crate) hl_cache: crate::highlight::HlCache,
+    /// Shared with the worker that prepares large documents (MDV-032).
+    pub(crate) hl_cache: std::sync::Arc<std::sync::Mutex<crate::highlight::HlCache>>,
+    /// Bumped whenever the reader's AST is replaced; a prepared document
+    /// from an older generation is dropped (MDV-032).
+    pub(crate) prepare_generation: u64,
+    /// Document diagram renders dispatched and not yet landed (MDV-034).
+    pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
+    /// The mind-map panel target whose diagrams were last primed.
+    pub(crate) diagram_panel_primed: Option<BlockId>,
     pub(crate) height_cache: crate::virt::HeightCache,
+    /// `(id, content key)` of each block of the last parse, and the file it
+    /// came from: the next parse of the same file carries ids over (MDV-033).
+    pub(crate) ast_identity: Vec<(BlockId, u64)>,
+    pub(crate) ast_identity_file: Option<PathBuf>,
     pub toast: Option<Toast>,
     pub toast_seq: u64,
     refresh_seq: u64,
@@ -736,8 +753,13 @@ impl Default for App {
             reader_autoscroll: None,
             sidebar_width: crate::prefs::clamp_sidebar_width(prefs.sidebar_width),
             sidebar_drag: None,
-            hl_cache: crate::highlight::HlCache::default(),
+            hl_cache: Default::default(),
+            prepare_generation: 0,
+            diagrams_in_flight: HashSet::new(),
+            diagram_panel_primed: None,
             height_cache: crate::virt::HeightCache::default(),
+            ast_identity: Vec::new(),
+            ast_identity_file: None,
             toast: None,
             toast_seq: 0,
             refresh_seq: 0,
@@ -1227,6 +1249,9 @@ impl App {
 
     fn bump_file_refresh_generation(&mut self) {
         self.file_refresh_generation = self.file_refresh_generation.wrapping_add(1);
+        // Any newer file intent (open, tab switch, refresh, save, edit) also
+        // outdates a document still being prepared (MDV-032).
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
     }
 
     /// A tab switch's read is the newest file intent: older generic loads and an
@@ -1301,6 +1326,63 @@ impl App {
     }
 
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
+        // MDV-032: a large file is parsed and highlighted on a worker; the
+        // open document stays on screen until it is ready.
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES
+            && data_lang_for(Some(path.as_path())).is_none()
+        {
+            self.prepare_generation = self.prepare_generation.wrapping_add(1);
+            let generation = self.prepare_generation;
+            let hl = self.hl_cache.clone();
+            let is_tex = is_tex_path(Some(path.as_path()));
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
+                        (path, src, prepared)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |result| Message::DocumentPrepared {
+                    generation,
+                    result: std::sync::Arc::new(result),
+                },
+            );
+        }
+        self.apply_loaded_file_now(path, src, None)
+    }
+
+    /// The prepared document of `apply_loaded_file`'s worker, when it is
+    /// still the latest one asked for.
+    pub(super) fn accept_prepared_document(
+        &mut self,
+        generation: u64,
+        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+    ) -> Task<Message> {
+        if generation != self.prepare_generation {
+            return Task::none();
+        }
+        if self.dirty {
+            // Typed into the old document while the new one was parsed.
+            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        }
+        let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
+        match result {
+            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Err(error) => {
+                self.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_loaded_file_now(
+        &mut self,
+        path: PathBuf,
+        src: String,
+        prepared: Option<crate::prepare::Prepared>,
+    ) -> Task<Message> {
         let pending_candidate = self.pending_tab_restore.clone();
         let pending_tab_restore = pending_candidate
             .clone()
@@ -1345,6 +1427,13 @@ impl App {
         if self.file.as_deref() != Some(path.as_path()) {
             self.body_viewport = None;
         }
+        // A reload of the same file keeps the block at the top of the
+        // viewport where it is, even when blocks above it changed (MDV-033).
+        let anchor = if switching_file {
+            None
+        } else {
+            self.reader_scroll_anchor()
+        };
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
@@ -1354,10 +1443,13 @@ impl App {
         self.outline_hold = None;
         self.is_data_doc = data_lang_for(self.file.as_deref()).is_some();
         self.reader_select_all = false;
-        self.mindmap_collapsed.clear();
+        if switching_file {
+            self.mindmap_collapsed.clear();
+        }
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
-        self.load_ast_from_source();
+        self.load_ast_with(prepared);
+        let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
         self.rebuild_matches();
         self.mindmap_focus_first_child();
@@ -1388,6 +1480,7 @@ impl App {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(keep_place);
         fetches.push(nav_task);
         let tab_restore = pending_tab_restore.map_or_else(Task::none, |pending| {
             self.apply_tab_restore_after_file(&path, pending.tab)
@@ -2488,6 +2581,51 @@ impl App {
             .unwrap_or(1000.0)
     }
 
+    /// The block at the top of the reader viewport and how far into it the
+    /// viewport starts. None at the very top or before the first layout.
+    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
+        self.body_viewport.as_ref()?;
+        let offset = self.body_offset();
+        if offset <= 0.0 {
+            return None;
+        }
+        let dpos = self.virt_window.display_pos_at(offset)?;
+        let idx = *self.virt_window.display.get(dpos)?;
+        let (id, _) = self.ast.get(idx)?;
+        Some((*id, offset - self.virt_window.block_top(dpos), offset))
+    }
+
+    /// Scroll so the anchor block sits where it sat before a reparse. No-op
+    /// when it is gone, hidden under a fold, or did not move.
+    fn restore_reader_scroll_anchor(
+        &mut self,
+        anchor: Option<(BlockId, f32, f32)>,
+    ) -> Task<Message> {
+        let Some((id, within, old_offset)) = anchor else {
+            return Task::none();
+        };
+        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
+            return Task::none();
+        };
+        let Some(dpos) = self.virt_window.display_pos(idx) else {
+            return Task::none();
+        };
+        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
+        if (offset - old_offset).abs() <= 1.0 {
+            return Task::none();
+        }
+        let vh = self.body_viewport_h();
+        self.virt_window
+            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
+        iced::widget::operation::scroll_to(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset {
+                x: 0.0,
+                y: offset + self.body_top_pad(),
+            },
+        )
+    }
+
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2610,7 +2748,7 @@ impl App {
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
         let lang = data_lang_for(self.file.as_deref())?;
         let code = prettify_data(lang, &self.source);
-        let spans = self.hl_cache.highlight(lang, &code);
+        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
         let block = Block::CodeBlock {
             lang: Some(lang.to_string()),
             code,
@@ -2736,54 +2874,75 @@ impl App {
     /// Shared by `reparse_source` (post-edit) and the `FileLoaded` handler so a
     /// `.tex` file can't render correctly on load then revert to markdown on edit.
     fn load_ast_from_source(&mut self) {
+        self.load_ast_with(None);
+    }
+
+    /// `load_ast_from_source`, installing `prepared` when a worker already
+    /// parsed `self.source` (MDV-032) instead of parsing it here.
+    fn load_ast_with(&mut self, prepared: Option<crate::prepare::Prepared>) {
+        // Anything still preparing an older text is stale now.
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        self.source_words = self.source.split_whitespace().count();
-        self.source_chars = self.source.chars().count();
         if let Some(ast) = self.synthesize_data_ast() {
+            self.source_words = self.source.split_whitespace().count();
+            self.source_chars = self.source.chars().count();
             self.ast = ast;
             // Data docs are one synthesized block at line 1; reset block_lines
             // and the outline so a stale map from a prior file can't misroute
             // line-nav.
             self.block_lines = vec![1];
             self.outline_sections.clear();
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
             self.rebuild_virt_here();
             return;
         }
-        let is_tex = is_tex_path(self.file.as_deref());
-        let (mut parsed, block_offsets) = if is_tex {
-            crate::tex::parse(&self.source)
-        } else {
-            parser::parse(&self.source)
-        };
-        for (_id, b) in parsed.iter_mut() {
-            if let Block::CodeBlock {
-                lang: Some(l),
-                code,
-                spans,
-            } = b
-            {
-                if spans.is_empty() {
-                    *spans = self.hl_cache.highlight(l, code);
-                }
+        let prepared = prepared.unwrap_or_else(|| {
+            crate::prepare::prepare(
+                &self.source,
+                is_tex_path(self.file.as_deref()),
+                &self.hl_cache,
+            )
+        });
+        let crate::prepare::Prepared {
+            mut blocks,
+            keys,
+            block_lines,
+            outline,
+            words,
+            chars,
+        } = prepared;
+        self.source_words = words;
+        self.source_chars = chars;
+        self.carry_block_ids(&mut blocks, keys);
+        self.block_lines = block_lines;
+        self.ast = blocks;
+        self.outline_sections = outline;
+        // New AST → new display list/prefix sums. Ids carried over by
+        // `carry_block_ids` keep their measured heights.
+        self.rebuild_virt_here();
+    }
+
+    /// MDV-033: give each block of a reparse of the same file the id of the
+    /// block it continues, so heights, folds and widget state survive an
+    /// insert or delete above them. A block whose text changed keeps its id
+    /// but loses its measured height. State for ids that are gone is pruned.
+    fn carry_block_ids(&mut self, parsed: &mut [(BlockId, Block)], keys: Vec<u64>) {
+        let same_file = self.ast_identity_file.is_some() && self.ast_identity_file == self.file;
+        if same_file {
+            let old = std::mem::take(&mut self.ast_identity);
+            for j in crate::identity::carry_ids(&old, parsed, &keys) {
+                self.height_cache.remove(parsed[j].0);
             }
         }
-        let table = crate::ipc::lines::build_byte_to_line(&self.source);
-        self.block_lines = block_offsets
-            .iter()
-            .map(|&b| table.line_for_byte(b as usize))
-            .collect();
-        self.ast = parsed;
-        // Reuse the parse + byte-to-line table from above instead of letting
-        // list_sections_for re-run both on the same source. Valid only while
-        // the span-fill loop above never adds/removes blocks:
-        debug_assert!(self.ast.len() == block_offsets.len());
-        self.outline_sections =
-            crate::ipc::sections::list_sections_from_ast(&self.ast, &block_offsets, &table);
-        // New AST → new display list/prefix sums. BlockIds are content-hashed,
-        // so measured heights survive for unchanged blocks across reparses.
-        self.rebuild_virt_here();
+        let ids: HashSet<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
+        self.height_cache.retain(&ids);
+        self.folded.retain(|id| ids.contains(id));
+        self.mindmap_collapsed.retain(|id| ids.contains(id));
+        self.ast_identity = parsed.iter().map(|(id, _)| *id).zip(keys).collect();
+        self.ast_identity_file = self.file.clone();
     }
 
     /// Evict oldest fetched images once the cache exceeds its byte budget.
@@ -2816,11 +2975,62 @@ impl App {
             .trim(IMAGE_CACHE_BYTE_BUDGET, |k| keep.contains(k));
     }
 
-    /// Walk the current AST and dispatch a background render for every
-    /// `Block::Diagram` whose `(hash, theme_id)` is not yet in the cache.
-    /// Inserts `Pending` placeholders so the render path doesn't re-dispatch
-    /// the same hash on every redraw. Returns a `Task::batch` of in-flight
-    /// render futures.
+    /// Indices into `self.ast` of the blocks near the reader viewport: one
+    /// viewport above it to two below (MDV-034), nearest the viewport first.
+    fn diagram_band_blocks(&self) -> Vec<usize> {
+        let display = &self.virt_window.display;
+        if display.is_empty() {
+            return Vec::new();
+        }
+        let mut offset = self.body_offset();
+        let mut vh = self.body_viewport_h().max(400.0);
+        // A short document is rendered whole and never measured, so its
+        // prefix is all estimates: map the real scroll position onto it in
+        // proportion. A windowed document's prefix is measured near the
+        // viewport and needs no mapping.
+        if !self.virt_window.active {
+            let real = self
+                .body_viewport
+                .as_ref()
+                .map(|v| v.content_bounds().height)
+                .unwrap_or(0.0);
+            let estimated = self.virt_window.total_height();
+            if real > 1.0 && estimated > 1.0 {
+                let scale = estimated / real;
+                offset *= scale;
+                vh *= scale;
+            }
+        }
+        let lo = (offset - vh).max(0.0);
+        let hi = offset + vh * (1.0 + DIAGRAM_LOOKAHEAD_SCREENS);
+        let first = self.virt_window.display_pos_at(lo).unwrap_or(0);
+        let last = self
+            .virt_window
+            .display_pos_at(hi)
+            .unwrap_or(display.len() - 1);
+        let at = self.virt_window.display_pos_at(offset).unwrap_or(first);
+        // Viewport downwards, then upwards from just above it.
+        (at..=last)
+            .chain((first..at).rev())
+            .filter_map(|dpos| display.get(dpos).copied())
+            .collect()
+    }
+
+    /// The heading whose slice the document mind map's panel shows, when
+    /// that panel is on screen.
+    pub(super) fn diagram_panel_target(&self) -> Option<BlockId> {
+        (self.view_mode == ViewMode::Mindmap && self.mindmap_panel_open && !self.is_data_doc)
+            .then_some(self.mindmap_panel_shown)
+            .flatten()
+    }
+
+    /// Dispatch background renders for diagrams near the viewport whose
+    /// `(hash, theme_id)` is not cached yet, at most
+    /// `MAX_DIAGRAM_RENDERS_IN_FLIGHT` at a time (MDV-034). Diagrams in the
+    /// band also get their LRU recency bumped, so the ones on screen are never
+    /// the ones evicted. Inserts `Pending` placeholders so the render path
+    /// doesn't re-dispatch the same hash on every redraw. Called on load, on
+    /// scroll, and when a render lands.
     fn prime_diagram_cache(&mut self) -> Task<Message> {
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
@@ -2834,12 +3044,10 @@ impl App {
         // table cells, so walk the tree rather than just the top level.
         fn collect_diagrams<'a>(
             b: &'a Block,
-            out: &mut Vec<(u64, crate::ast::DiagramKind, String)>,
+            out: &mut Vec<(u64, &'a crate::ast::DiagramKind, &'a String)>,
         ) {
             match b {
-                Block::Diagram { hash, kind, source } => {
-                    out.push((*hash, kind.clone(), source.clone()))
-                }
+                Block::Diagram { hash, kind, source } => out.push((*hash, kind, source)),
                 Block::Blockquote(blocks) => {
                     for inner in blocks {
                         collect_diagrams(inner, out);
@@ -2855,20 +3063,37 @@ impl App {
                 _ => {}
             }
         }
-        let mut found: Vec<(u64, crate::ast::DiagramKind, String)> = Vec::new();
-        for (_id, b) in &self.ast {
-            collect_diagrams(b, &mut found);
+        // The mind-map panel's slice first when it is on screen, then the
+        // reader band.
+        let mut band: Vec<usize> = self
+            .diagram_panel_target()
+            .and_then(|target| self.mindmap_panel_range(target))
+            .map(|(start, end, _)| (start..end).collect())
+            .unwrap_or_default();
+        band.extend(self.diagram_band_blocks());
+        let mut found: Vec<(u64, &crate::ast::DiagramKind, &String)> = Vec::new();
+        for i in band {
+            if let Some((_id, b)) = self.ast.get(i) {
+                collect_diagrams(b, &mut found);
+            }
         }
+        let mut slots = MAX_DIAGRAM_RENDERS_IN_FLIGHT.saturating_sub(self.diagrams_in_flight.len());
         for (hash, kind, source) in found {
             if !seen.insert(hash) {
                 continue;
             }
-            if self.diagram_cache.peek(&(hash, theme_id)).is_some() {
+            // `get`, not `peek`: being near the viewport is a use.
+            if self.diagram_cache.get(&(hash, theme_id)).is_some() {
                 continue;
             }
-            pending_inserts.push((hash, kind, source));
+            if slots == 0 {
+                continue;
+            }
+            slots -= 1;
+            pending_inserts.push((hash, kind.clone(), source.clone()));
         }
         for (hash, kind, source) in pending_inserts {
+            self.diagrams_in_flight.insert((hash, theme_id));
             self.diagram_cache
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();

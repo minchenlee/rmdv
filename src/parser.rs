@@ -437,6 +437,14 @@ fn block_id(pos: usize, b: &Block) -> BlockId {
     BlockId(h.finish())
 }
 
+/// Hash of a block's content alone, without its position (MDV-033): equal
+/// blocks get equal keys wherever they sit.
+pub fn content_key(b: &Block) -> u64 {
+    let mut h = DefaultHasher::new();
+    fmt_block_for_hash(b, &mut h);
+    h.finish()
+}
+
 fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
     use std::mem::discriminant;
     discriminant(b).hash(h);

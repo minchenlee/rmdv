@@ -25,6 +25,8 @@ Criterion: `cargo bench --bench cold_start`.
 | `parse_10k_lines` (~1 MB synthetic markdown, parse only — highlight is lazy) | 8.1 ms |
 | `font_system_load_system_fonts` (one-time, deferred to first view) | 7.7 ms |
 
+MDV-032 (2026-12-05, cloud Linux container, not the M2 above, so compare within the row set): `parse_10k_lines` 14.2 ms, `prepare_10k_lines_cold_highlight` 18.7 ms, `prepare_10k_lines_warm_highlight` 20.3 ms. `prepare` = parse + highlight + byte→line table + outline + content keys, what the reader installs; files ≥ 64 KB now run it off the UI thread.
+
 Highlighting moved out of parser in v0.2 (`HlCache` LRU). Re-parses on hot reload reuse cached spans for unchanged code blocks. Before this change, parsing 10k lines took ~10.5 s because the parser invoked `tree-sitter::Query::new` per code block; isolating highlighting to a cached step dropped that ~99.9%.
 
 ## Virtual scrolling

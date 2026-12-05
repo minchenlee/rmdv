@@ -129,6 +129,12 @@ pub enum Message {
     OverlayHover(usize),
     OverlayDescend,
     FileLoaded(Result<(PathBuf, String), String>),
+    /// A large file parsed and highlighted on a worker (MDV-032); applied
+    /// only while `generation` is still the latest.
+    DocumentPrepared {
+        generation: u64,
+        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+    },
     FileLoadCompleted {
         generation: u64,
         result: Result<(PathBuf, String), String>,
