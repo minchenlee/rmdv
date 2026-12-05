@@ -1595,6 +1595,10 @@ mod window;
 
 mod history;
 
+// --- MDV-033: a reload keeps block identity and the reading place ----------
+
+mod reload;
+
 // --- P3 group 2: links --------------------------------------------------------
 
 mod links;

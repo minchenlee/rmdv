@@ -375,6 +375,10 @@ pub struct App {
     pub sidebar_drag: Option<f32>,
     pub(crate) hl_cache: crate::highlight::HlCache,
     pub(crate) height_cache: crate::virt::HeightCache,
+    /// `(id, content key)` of each block of the last parse, and the file it
+    /// came from: the next parse of the same file carries ids over (MDV-033).
+    pub(crate) ast_identity: Vec<(BlockId, u64)>,
+    pub(crate) ast_identity_file: Option<PathBuf>,
     pub toast: Option<Toast>,
     pub toast_seq: u64,
     refresh_seq: u64,
@@ -737,6 +741,8 @@ impl Default for App {
             sidebar_drag: None,
             hl_cache: crate::highlight::HlCache::default(),
             height_cache: crate::virt::HeightCache::default(),
+            ast_identity: Vec::new(),
+            ast_identity_file: None,
             toast: None,
             toast_seq: 0,
             refresh_seq: 0,
@@ -1365,6 +1371,13 @@ impl App {
         if self.file.as_deref() != Some(path.as_path()) {
             self.body_viewport = None;
         }
+        // A reload of the same file keeps the block at the top of the
+        // viewport where it is, even when blocks above it changed (MDV-033).
+        let anchor = if switching_file {
+            None
+        } else {
+            self.reader_scroll_anchor()
+        };
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
@@ -1374,10 +1387,13 @@ impl App {
         self.outline_hold = None;
         self.is_data_doc = data_lang_for(self.file.as_deref()).is_some();
         self.reader_select_all = false;
-        self.mindmap_collapsed.clear();
+        if switching_file {
+            self.mindmap_collapsed.clear();
+        }
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
         self.load_ast_from_source();
+        let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
         self.rebuild_matches();
         self.mindmap_focus_first_child();
@@ -1408,6 +1424,7 @@ impl App {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(keep_place);
         fetches.push(nav_task);
         let slot_restore = pending_slot_restore.map_or_else(Task::none, |pending| {
             self.apply_quick_slot_restore_after_file(&path, pending.slot)
@@ -2477,6 +2494,51 @@ impl App {
             .unwrap_or(1000.0)
     }
 
+    /// The block at the top of the reader viewport and how far into it the
+    /// viewport starts. None at the very top or before the first layout.
+    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
+        self.body_viewport.as_ref()?;
+        let offset = self.body_offset();
+        if offset <= 0.0 {
+            return None;
+        }
+        let dpos = self.virt_window.display_pos_at(offset)?;
+        let idx = *self.virt_window.display.get(dpos)?;
+        let (id, _) = self.ast.get(idx)?;
+        Some((*id, offset - self.virt_window.block_top(dpos), offset))
+    }
+
+    /// Scroll so the anchor block sits where it sat before a reparse. No-op
+    /// when it is gone, hidden under a fold, or did not move.
+    fn restore_reader_scroll_anchor(
+        &mut self,
+        anchor: Option<(BlockId, f32, f32)>,
+    ) -> Task<Message> {
+        let Some((id, within, old_offset)) = anchor else {
+            return Task::none();
+        };
+        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
+            return Task::none();
+        };
+        let Some(dpos) = self.virt_window.display_pos(idx) else {
+            return Task::none();
+        };
+        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
+        if (offset - old_offset).abs() <= 1.0 {
+            return Task::none();
+        }
+        let vh = self.body_viewport_h();
+        self.virt_window
+            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
+        iced::widget::operation::scroll_to(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset {
+                x: 0.0,
+                y: offset + self.body_top_pad(),
+            },
+        )
+    }
+
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2737,6 +2799,8 @@ impl App {
             // line-nav.
             self.block_lines = vec![1];
             self.outline_sections.clear();
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
             self.rebuild_virt_here();
             return;
         }
@@ -2746,6 +2810,7 @@ impl App {
         } else {
             parser::parse(&self.source)
         };
+        self.carry_block_ids(&mut parsed);
         for (_id, b) in parsed.iter_mut() {
             if let Block::CodeBlock {
                 lang: Some(l),
@@ -2770,9 +2835,33 @@ impl App {
         debug_assert!(self.ast.len() == block_offsets.len());
         self.outline_sections =
             crate::ipc::sections::list_sections_from_ast(&self.ast, &block_offsets, &table);
-        // New AST → new display list/prefix sums. BlockIds are content-hashed,
-        // so measured heights survive for unchanged blocks across reparses.
+        // New AST → new display list/prefix sums. Ids carried over by
+        // `carry_block_ids` keep their measured heights.
         self.rebuild_virt_here();
+    }
+
+    /// MDV-033: give each block of a reparse of the same file the id of the
+    /// block it continues, so heights, folds and widget state survive an
+    /// insert or delete above them. A block whose text changed keeps its id
+    /// but loses its measured height. State for ids that are gone is pruned.
+    fn carry_block_ids(&mut self, parsed: &mut [(BlockId, Block)]) {
+        let keys: Vec<u64> = parsed
+            .iter()
+            .map(|(_, b)| crate::identity::content_key(b))
+            .collect();
+        let same_file = self.ast_identity_file.is_some() && self.ast_identity_file == self.file;
+        if same_file {
+            let old = std::mem::take(&mut self.ast_identity);
+            for j in crate::identity::carry_ids(&old, parsed, &keys) {
+                self.height_cache.remove(parsed[j].0);
+            }
+        }
+        let ids: HashSet<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
+        self.height_cache.retain(&ids);
+        self.folded.retain(|id| ids.contains(id));
+        self.mindmap_collapsed.retain(|id| ids.contains(id));
+        self.ast_identity = parsed.iter().map(|(id, _)| *id).zip(keys).collect();
+        self.ast_identity_file = self.file.clone();
     }
 
     /// Evict oldest fetched images once the cache exceeds its byte budget.

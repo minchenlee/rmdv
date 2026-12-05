@@ -1,0 +1,153 @@
+//! MDV-033: a reload of the open file (an external write, a save) keeps
+//! block ids for blocks that did not change, their measured heights and
+//! folds, and the block at the top of the viewport where it was.
+
+use super::history::{send, settle};
+use super::*;
+
+const READER: Point = Point::new(700.0, 420.0);
+
+fn long_doc(prefix: &str) -> String {
+    let mut s = String::from(prefix);
+    s.push_str("# Top\n\n");
+    for i in 0..400 {
+        if i % 50 == 0 {
+            s.push_str(&format!("## Section {i}\n\n"));
+        }
+        s.push_str(&format!(
+            "Paragraph {i} with enough words to fill a reader line here.\n\n"
+        ));
+    }
+    s
+}
+
+fn fixture(tag: &str) -> (App, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rmdv-reload-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, long_doc("")).expect("doc.md");
+    let dir = canonicalize_existing_path(dir);
+    let mut app = App::default();
+    app.set_workspace(dir.clone(), false);
+    (app, dir)
+}
+
+fn reload(app: &mut App, ui: &mut PointerUi, path: &Path, text: String) {
+    std::fs::write(path, &text).expect("rewrite");
+    send(app, ui, Message::FileLoaded(Ok((path.to_path_buf(), text))));
+    settle(app, ui);
+}
+
+#[test]
+fn inserting_above_the_viewport_keeps_ids_folds_heights_and_place() {
+    let (mut app, dir) = fixture("insert");
+    let mut ui = PointerUi::new();
+    let path = dir.join("doc.md");
+    send(&mut app, &mut ui, Message::Open(path.clone()));
+    settle(&mut app, &mut ui);
+    assert!(app.virt_window.active, "long enough to window");
+
+    // Fold the last section, then scroll well into the document.
+    let fold_id = app
+        .ast
+        .iter()
+        .rev()
+        .find(|(_, b)| matches!(b, Block::Heading { level: 2, .. }))
+        .map(|(id, _)| *id)
+        .expect("a section heading");
+    send(&mut app, &mut ui, Message::ToggleFold(fold_id));
+    for _ in 0..30 {
+        for message in ui.wheel(&app, READER) {
+            send(&mut app, &mut ui, message);
+        }
+    }
+    settle(&mut app, &mut ui);
+    let (anchor_id, within, offset) = app.reader_scroll_anchor().expect("scrolled");
+    assert!(offset > 800.0, "scrolled: {offset}");
+    let anchor_block = app
+        .ast
+        .iter()
+        .find(|(id, _)| *id == anchor_id)
+        .map(|(_, b)| b.clone())
+        .expect("anchor block");
+    let old_ids: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
+    let measured: Vec<BlockId> = old_ids
+        .iter()
+        .copied()
+        .filter(|id| app.height_cache.is_measured(*id))
+        .collect();
+    assert!(!measured.is_empty(), "some heights measured");
+
+    let mut prefix = String::from("# Inserted\n\n");
+    for i in 0..20 {
+        prefix.push_str(&format!(
+            "New paragraph {i} written by another program.\n\n"
+        ));
+    }
+    reload(&mut app, &mut ui, &path, long_doc(&prefix));
+
+    // Every old block survives with its id, after the 21 new ones.
+    let new_ids: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
+    assert_eq!(new_ids.len(), old_ids.len() + 21);
+    assert_eq!(&new_ids[21..], &old_ids[..]);
+    assert!(app.folded.contains(&fold_id), "the fold survives");
+    for id in &measured {
+        assert!(app.height_cache.is_measured(*id), "height kept for {id:?}");
+    }
+
+    // The same block is at the top of the viewport, at the same depth.
+    let (after_id, after_within, after_offset) =
+        app.reader_scroll_anchor().expect("still scrolled");
+    let after_block = app
+        .ast
+        .iter()
+        .find(|(id, _)| *id == after_id)
+        .map(|(_, b)| b.clone())
+        .expect("anchor block after");
+    assert_eq!(after_block, anchor_block, "same block at the top");
+    assert!(
+        (after_within - within).abs() < 8.0,
+        "same depth into it: {within} → {after_within}"
+    );
+    assert!(after_offset > offset + 200.0, "moved down by the insert");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edited_block_keeps_its_id_and_drops_its_height() {
+    let (mut app, dir) = fixture("edit");
+    let mut ui = PointerUi::new();
+    let path = dir.join("doc.md");
+    send(&mut app, &mut ui, Message::Open(path.clone()));
+    settle(&mut app, &mut ui);
+    let old_ids: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
+    let edited = old_ids[2];
+    app.height_cache.set_measured(edited, 123.0);
+    let text = long_doc("").replacen("Paragraph 0 with", "Paragraph zero, edited, with", 1);
+    reload(&mut app, &mut ui, &path, text);
+    let new_ids: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
+    assert_eq!(new_ids, old_ids);
+    assert_ne!(
+        app.height_cache.get(edited, &app.ast[2].1),
+        123.0,
+        "the old height is not reused for new text"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_file_gets_fresh_ids() {
+    let (mut app, dir) = fixture("switch");
+    let mut ui = PointerUi::new();
+    let (a, b) = (dir.join("doc.md"), dir.join("other.md"));
+    std::fs::write(&b, "Other.\n\nMore.\n").expect("other.md");
+    send(&mut app, &mut ui, Message::Open(a.clone()));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.ast_identity_file.as_deref(), Some(a.as_path()));
+    send(&mut app, &mut ui, Message::Open(b.clone()));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.ast_identity_file.as_deref(), Some(b.as_path()));
+    assert_eq!(app.ast_identity.len(), app.ast.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}

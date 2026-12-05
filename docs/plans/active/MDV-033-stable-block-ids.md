@@ -1,6 +1,6 @@
 # MDV-033 — Stable block identity across reparses
 
-State: design (awaiting owner approval)
+State: implemented, in review (design approved by Min 2026-12-05)
 Owner / accountable lead: Min
 Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
 Created: 2026-12-05
@@ -82,9 +82,11 @@ that remain:
 
 ## Sequencing
 
-Land on top of `feat/wysiwyg` (PR into it, as #99 did for tabs), because it
-moves `doc/identity.rs` and edits `load_ast_from_source` / `rich_after_parse`.
-If #98 merges first, the same branch rebases onto `main`.
+Implemented against `main` (`src/identity.rs`, `App::carry_block_ids`), so it
+does not wait on #98. When #98 lands, `doc::identity::match_ids` becomes a
+wrapper over `identity::match_seq` and `rich_after_parse` keeps overriding ids
+from `NodeId`s; the reader-side changes merge with a small conflict in
+`load_ast_from_source`.
 
 ## Acceptance evidence
 
@@ -103,9 +105,13 @@ If #98 merges first, the same branch rebases onto `main`.
 ## Progress
 
 - [x] Map current id scheme and its consumers (main and `feat/wysiwyg`).
-- [ ] Owner approves this design.
-- [ ] Extract matcher; content key; reader id carry-over; height content check.
-- [ ] Scroll anchoring and pruning; tests and bench.
+- [x] Owner approves this design (2026-12-05).
+- [x] Matcher (`src/identity.rs`), `parser::content_key`, reader id carry-over,
+      height drop for edited blocks, `HeightCache` pruning.
+- [x] Scroll anchoring on same-file reload; fold / mind-map collapse kept and
+      pruned; tests.
+- [ ] Unify with `doc::identity` after #98 merges.
+- [ ] Owner trial on Mac: an agent writing above the reading position.
 
 ## Decision log
 
@@ -113,3 +119,19 @@ If #98 merges first, the same branch rebases onto `main`.
 | --- | --- | --- |
 | 2026-12-05 | Reuse WYSIWYG's LCS matcher rather than a second scheme. | One identity rule for reader and editor; already tested and capped. |
 | 2026-12-05 | Separate identity from content key in `HeightCache`. | Stable ids alone would serve stale heights for edited blocks. |
+| 2026-12-05 | Drop the edited block's height at reparse time instead of storing a content key in `HeightCache`. | Same guarantee, no hash per `get` in `prefix_sums`. |
+| 2026-12-05 | Keep mind-map collapse across same-file reloads; still clear mind-map selection and panel. | Collapse is keyed by now-stable ids; the panel caches derived data. |
+
+## Final evidence
+
+- Unit (`identity::tests`): insert at top of 1,000 paragraphs keeps all 1,000
+  ids; edit in place keeps the id and reports it; duplicate `***` rules stay
+  distinct; over-cap window stays unmatched; fresh-id collisions are salted.
+- App (`pointer_tests::reload`): a 21-block insert above the viewport of a
+  400-paragraph file keeps every old id, the fold, measured heights, and the
+  same block at the top of the viewport (within 8 px). With the anchor
+  restore disabled the same test fails ("same block at the top").
+- Matching 10k blocks with one edit: ~5 ms in a debug build (content keys
+  2.5 ms of it), cloud container; release not measured.
+- `cargo test --lib --no-default-features`: 1033 passed. `cargo test --tests
+  --no-default-features`: all passed. `cargo fmt --all --check` clean.

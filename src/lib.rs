@@ -11,6 +11,7 @@ pub mod fs_atomic;
 pub mod highlight;
 pub mod history;
 pub mod icon;
+pub mod identity;
 pub mod ipc;
 pub mod keyed_body;
 pub mod macos_open;
