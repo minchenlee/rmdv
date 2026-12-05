@@ -1,10 +1,10 @@
 # MDV-004 — Make Full Mindmap discoverable
 
-State: ready
+State: done
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18
-Updated: 2026-07-18
+Updated: 2026-12-05
 
 ## Outcome
 
@@ -60,5 +60,9 @@ shortcut guidance so users can find it without overstating release state.
 
 ## Final evidence
 
-- Pending: changed surfaces, exact key evidence, tests/static checks, diff or
-  commit, and release-claim review.
+- Closed 2026-12-05 by verification on `main@33f3ee2`; no new change needed.
+- `README.md` lists Full Mindmap in features (`⌘⇧M`), in the screenshot table,
+  and in the shortcut table; it is described separately from document Mindmap.
+- The in-app shortcut sheet has `sheet_action("⌘⇧M", "Full Mindmap Mode", …)`
+  in `src/app/view/overlays.rs`.
+- Release claim: Full Mindmap is in published releases (v0.10.1, v0.11.0).
