@@ -2092,6 +2092,13 @@ impl App {
         top >= offset - 1.0 && top < offset + self.body_viewport_h()
     }
 
+    /// Whether the tab list is on screen: in the docked left panel or in
+    /// the peek that slides out over the page.
+    pub(super) fn tab_list_shown(&self) -> bool {
+        let docked = self.full_mindmap.is_none() && self.sidebar_open && self.workspace.is_some();
+        !self.tabs.is_empty() && (docked || (self.sidebar_peek && self.sidebar_peek_allowed()))
+    }
+
     /// Scroll the tab list just enough to show the active tab's row.
     fn scroll_tab_list_to_active(&self) -> Task<Message> {
         if self.tabs.is_empty() {

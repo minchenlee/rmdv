@@ -807,3 +807,47 @@ fn the_tab_list_scrolls_to_show_the_active_tab() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_tab_switch_with_the_panel_hidden_shows_its_row_when_the_panel_returns() {
+    let (mut app, dir) = tree_fixture("tabs-autoscroll-hidden");
+    let mut ui = PointerUi::new();
+    let names: Vec<String> = (0..16).map(|i| format!("note-{i:02}.md")).collect();
+    for name in &names {
+        std::fs::write(dir.join(name), format!("# {name}\n")).expect("fixture file");
+    }
+    send(&mut app, &mut ui, Message::Open(dir.join(&names[0])));
+    for name in &names[1..] {
+        send(&mut app, &mut ui, Message::OpenInNewTab(dir.join(name)));
+    }
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    settle(&mut app, &mut ui);
+
+    // Hidden panel: the switch to the last tab has no list to scroll.
+    send(&mut app, &mut ui, Message::ToggleSidebar);
+    assert!(!app.tab_list_shown());
+    send(&mut app, &mut ui, Message::TabCycle(-1));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.tabs.active, 15);
+
+    // The panel comes back scrolled to the last tab.
+    send(&mut app, &mut ui, Message::ToggleSidebar);
+    settle(&mut app, &mut ui);
+    assert!(app.tab_list_shown());
+    let view = app
+        .tab_list_viewport
+        .expect("the tab list reported its scroll");
+    let top = view.bounds().y;
+    let bottom = top + view.bounds().height;
+    let row = ui
+        .all_text_bounds(&app, &names[15])
+        .into_iter()
+        .find(|b| b.x < view.bounds().x + view.bounds().width)
+        .expect("the last tab's row");
+    let y = row.y - view.absolute_offset().y;
+    assert!(
+        y >= top && y + row.height <= bottom,
+        "the last tab is in view: {row:?} in {view:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

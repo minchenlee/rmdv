@@ -13,7 +13,7 @@ impl App {
         // Only while a context menu is open.
         let menu_scope = self.context_menu.is_some().then(|| self.menu_scope());
         let outline_was_shown = self.outline_shown();
-        let tabs_before = (self.tabs.active, self.tabs.len());
+        let tabs_before = (self.tabs.active, self.tabs.len(), self.tab_list_shown());
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
         // A menu closes when what is under it changes: an overlay, a view,
@@ -78,8 +78,14 @@ impl App {
             task = Task::batch([task, self.resume_tab_switch()]);
         }
         // However a tab became active (⌘⇧[ ⌘⇧], ⌘1–9, a new tab, a
-        // close), the tab list scrolls to show its row.
-        if (self.tabs.active, self.tabs.len()) != tabs_before {
+        // close), or the tab list came into view (⌘\, ⌘B, the left-edge
+        // peek), the list scrolls to show the active row.
+        let shown = self.tab_list_shown();
+        if shown != tabs_before.2 {
+            // A list built again starts at the top; the old offset is gone.
+            self.tab_list_viewport = None;
+        }
+        if shown && (self.tabs.active, self.tabs.len(), shown) != tabs_before {
             task = Task::batch([task, self.scroll_tab_list_to_active()]);
         }
         if (self.workspace_epoch, self.expanded.len()) == before {
