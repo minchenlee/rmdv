@@ -44,10 +44,22 @@ pub(super) fn run(app: &mut App, ui: &mut PointerUi, task: Task<Message>) {
     let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return;
     };
+    // A file read still owed to the app gets more time than the 200 ms
+    // that drops idle timers: on a loaded CI runner the read itself can take
+    // longer, and dropping it loses the open.
+    let mut waited_on_read = Duration::ZERO;
     loop {
         let next = runtime.block_on(async {
             tokio::time::timeout(Duration::from_millis(200), stream.next()).await
         });
+        let read_owed = app
+            .generic_load
+            .as_ref()
+            .is_some_and(|(generation, _)| *generation == app.file_refresh_generation);
+        if next.is_err() && read_owed && waited_on_read < Duration::from_secs(5) {
+            waited_on_read += Duration::from_millis(200);
+            continue;
+        }
         match next {
             // A toast's expiry timer runs on the wall clock; a slow machine
             // would clear the toast before the test reads it.
