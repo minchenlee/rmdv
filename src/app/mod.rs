@@ -555,7 +555,7 @@ pub struct App {
     /// A tab from another workspace waits for that workspace to open; it
     /// is then activated.
     pending_tab_switch: Option<PendingTabSwitch>,
-    /// ⌘-click in the file tree asked for this file in a new tab; the next
+    /// The tree or ⌘P asked for this file in a new tab; the next
     /// open of it inserts a tab instead of replacing the active one.
     pending_new_tab: Option<PathBuf>,
     /// Open "save before closing?" confirmation; it owns the keyboard while

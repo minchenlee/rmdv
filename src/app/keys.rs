@@ -221,8 +221,8 @@ pub(super) fn tab_cycle_delta(physical: iced::keyboard::key::Physical) -> Option
         return None;
     };
     match code {
-        Code::ArrowUp => Some(-1),
-        Code::ArrowDown => Some(1),
+        Code::BracketLeft => Some(-1),
+        Code::BracketRight => Some(1),
         _ => None,
     }
 }
@@ -312,14 +312,13 @@ pub(super) fn tab_shortcuts_enabled(
 }
 
 /// Resolve the physical tab chord after the surrounding surfaces have been
-/// classified: ⌘1–9 shows tab 1 to 9, ⌘↑ and ⌘↓ the previous and next tab,
-/// ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W and
-/// clean-buffer ⌘1–9, while ⌘↑ and ⌘↓ yield to the editor's own motion.
+/// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
+/// tab, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
+/// and clean-buffer ⌘1–9 and ⌘⇧[ ⌘⇧]. ⌘[ and ⌘] stay Back and Forward.
 pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
     tabs_allowed: bool,
-    editing: bool,
     surface_allowed: bool,
 ) -> Option<Message> {
     use iced::keyboard::key::{Code, Physical};
@@ -341,7 +340,7 @@ pub(super) fn tab_physical_message(
             Message::TabCloseActive
         });
     }
-    if editing || !tabs_allowed || !plain {
+    if !tabs_allowed || !modifiers.shift() || modifiers.alt() {
         return None;
     }
     tab_cycle_delta(physical).map(Message::TabCycle)
@@ -596,9 +595,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         // ⌘1 still folds instead of showing tab 1.
         let surface_allowed =
             !overlay_open && !vault_open && !settings_open && !focused && !fold_chord;
-        if let Some(message) =
-            tab_physical_message(physical, mods, tabs_allowed, editing, surface_allowed)
-        {
+        if let Some(message) = tab_physical_message(physical, mods, tabs_allowed, surface_allowed) {
             return message;
         }
     }

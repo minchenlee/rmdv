@@ -1,7 +1,7 @@
 //! Tabs (#90): one list of open documents for every workspace, shown down
 //! the left panel. The active tab follows navigation: opening a file
 //! anywhere (the file tree, a link, the finder, Back) shows it in the
-//! active tab. ⌘-click in the file tree opens a file in a new tab.
+//! active tab. A file opened from the tree or ⌘P gets a new tab.
 //! Switching tabs saves the outgoing tab's reading position and restores the
 //! incoming one's; a tab from another workspace opens that workspace first.
 //! The list and each tab's position persist across launches.
@@ -441,8 +441,8 @@ impl App {
         self.activate_tab(pending.index)
     }
 
-    /// ⌘-click in the file tree: open `path` in a new tab after the active
-    /// one. A file that already has a tab switches to that tab instead.
+    /// A file opened from the tree or ⌘P: open `path` in a new tab after the
+    /// active one. A file that already has a tab switches to that tab instead.
     pub(super) fn open_in_new_tab(&mut self, path: PathBuf) -> Task<Message> {
         let canonical = canonicalize_existing_path(path.clone());
         if let Some(index) = self.tabs.position_of(&canonical) {
