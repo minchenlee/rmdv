@@ -740,6 +740,17 @@ impl Document {
     /// Deletes table row `row` (`0` = header, `1..` = body rows). Deleting the
     /// last remaining row deletes the table.
     pub fn delete_row(&mut self, id: NodeId, row: usize) -> Option<Change> {
+        self.delete_row_then(id, row, None)
+    }
+
+    /// Deletes table row `row`; the caret goes to `caret` (a cell and a
+    /// byte in it) when given, else to the same column of the next row.
+    pub fn delete_row_then(
+        &mut self,
+        id: NodeId,
+        row: usize,
+        caret: Option<(CellPos, usize)>,
+    ) -> Option<Change> {
         let i = self.index_of(id)?;
         let mut node = self.nodes[i].clone();
         let (cols, old_rows_len) = {
@@ -752,29 +763,8 @@ impl Document {
         if row == 0 && old_rows_len == 0 {
             return self.delete_table(id);
         }
-        ensure_table_syntax(&mut node.syntax, old_rows_len);
-        let Kind::Table(table) = &mut node.kind else {
-            return None;
-        };
-        if row == 0 {
-            table.head = table.rows.remove(0);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                // The row moves to the header: it is written again, since
-                // its cell count and first-line prefix may not fit there.
-                let (line, _) = ts.body_lines.remove(0);
-                ts.head_line = line;
-                ts.head_dirty = true;
-            }
-        } else {
-            let bidx = row - 1;
-            table.rows.remove(bidx);
-            if let Some(ts) = node.syntax.table.as_mut() {
-                if bidx < ts.body_lines.len() {
-                    ts.body_lines.remove(bidx);
-                }
-            }
-        }
-        let new_row_count = table.row_count();
+        drop_table_row(&mut node, row, old_rows_len)?;
+        let new_row_count = node.table()?.row_count();
         let col = self
             .table_selection
             .filter(|t| t.node == id)
@@ -782,7 +772,57 @@ impl Document {
         let next_row = row.min(new_row_count - 1);
         node.dirty = true;
         let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
-        tx.after_table = Some(TableSelection::caret(id, CellPos { row: next_row, col }, 0));
+        let (cell, byte) = caret.unwrap_or((CellPos { row: next_row, col }, 0));
+        tx.after_table = Some(TableSelection::caret(id, cell, byte));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Drops body row `row` of table `id` and leaves the table: an empty
+    /// paragraph after it takes the caret (one undo step). Enter on an empty
+    /// last row (Min, 2026-12-05), as Enter on an empty last line leaves a
+    /// code block.
+    pub fn exit_table_dropping_row(&mut self, id: NodeId, row: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let old_rows_len = node.table()?.rows.len();
+        if row == 0 || row > old_rows_len {
+            return None;
+        }
+        drop_table_row(&mut node, row, old_rows_len)?;
+        node.dirty = true;
+        let crlf = node.syntax.crlf;
+        let no_eol = node.syntax.no_eol;
+        let orig_gap = std::mem::take(&mut node.gap);
+        if no_eol {
+            node.syntax.no_eol = false;
+        }
+        let para_id = self.ids.node();
+        let para = Node {
+            id: para_id,
+            path: node.path.clone(),
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: orig_gap,
+            dirty: true,
+            syntax: Syntax {
+                crlf,
+                no_eol,
+                ..Syntax::default()
+            },
+        };
+        let tx = self.build(
+            i..i + 1,
+            vec![node, para],
+            Some(Selection::caret(Pos {
+                node: para_id,
+                byte: 0,
+            })),
+            EditKind::Structure,
+        );
         self.pending = None;
         Some(self.apply_at(tx, Instant::now()))
     }
@@ -1334,4 +1374,32 @@ impl Document {
             .and_then(|(i, _)| text_node(&self.nodes[i]))
             .is_some()
     }
+}
+
+/// Removes table row `row` (0: the header, whose place the first body row
+/// takes) from `node`, keeping the recorded lines of the other rows.
+fn drop_table_row(node: &mut Node, row: usize, old_rows_len: usize) -> Option<()> {
+    ensure_table_syntax(&mut node.syntax, old_rows_len);
+    let Kind::Table(table) = &mut node.kind else {
+        return None;
+    };
+    if row == 0 {
+        table.head = table.rows.remove(0);
+        if let Some(ts) = node.syntax.table.as_mut() {
+            // The row moves to the header: it is written again, since
+            // its cell count and first-line prefix may not fit there.
+            let (line, _) = ts.body_lines.remove(0);
+            ts.head_line = line;
+            ts.head_dirty = true;
+        }
+    } else {
+        let bidx = row - 1;
+        table.rows.remove(bidx);
+        if let Some(ts) = node.syntax.table.as_mut() {
+            if bidx < ts.body_lines.len() {
+                ts.body_lines.remove(bidx);
+            }
+        }
+    }
+    Some(())
 }

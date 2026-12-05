@@ -3977,6 +3977,8 @@ fn table_edit(
         doc.set_table_selection(Some(TableSelection::caret(id, cell, 0)));
         Some(change)
     };
+    let row_empty =
+        |row: usize| (0..cols).all(|col| t.cell(CellPos { row, col }).is_none_or(|c| c.is_empty()));
     let doc = &mut rd.doc;
     match edit {
         Edit::Insert(s) | Edit::Paste(s) => {
@@ -3989,6 +3991,22 @@ fn table_edit(
             let p = caret?;
             if matches!(edit, Edit::Cut) {
                 return None;
+            }
+            // ⌫ at the start of an empty body row deletes the row, as ⌫
+            // removes an empty list item; the caret goes to the end of
+            // the row above (Min, 2026-12-05).
+            if matches!(edit, Edit::Backspace)
+                && cell.row >= 1
+                && cell.col == 0
+                && local.start == 0
+                && row_empty(cell.row)
+            {
+                let up = CellPos {
+                    row: cell.row - 1,
+                    col: cols - 1,
+                };
+                let end = t.cell(up).map_or(0, |c| c.len());
+                return rd.doc.delete_row_then(id, cell.row, Some((up, end)));
             }
             let to = rd.view.grapheme_step(p, matches!(edit, Edit::Delete))?;
             if to.key != p.key || to.byte < start || to.byte > start + len {
@@ -4011,6 +4029,11 @@ fn table_edit(
         Edit::Enter if cell.row + 1 < rows => {
             to_cell(doc, k + cols, true);
             None
+        }
+        // Enter on an empty last row drops it and leaves the table, as a
+        // second Enter leaves a list or a code block (Min, 2026-12-05).
+        Edit::Enter if cell.row >= 1 && row_empty(cell.row) => {
+            doc.exit_table_dropping_row(id, cell.row)
         }
         Edit::Enter => add_row(doc, cell.col),
         Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),

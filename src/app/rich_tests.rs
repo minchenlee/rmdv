@@ -6610,3 +6610,54 @@ fn rich_blocks_app_table_add_bar_and_math_card_shots() {
     assert!(h.app.rich_src_state().is_some());
     h.shot("math_source_card");
 }
+
+#[test]
+fn rich_blocks_app_table_enter_on_an_empty_last_row_leaves_the_table() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 11 }));
+    // Enter in a last row with text adds a row; Enter again in that empty
+    // row drops it and leaves the table.
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(rd(&h.app).doc.markdown().lines().count(), 7);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("x");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n\nx\n"
+    );
+    // One undo brings the empty row back.
+    h.key(cmd("z", key::Code::KeyZ));
+    h.key(cmd("z", key::Code::KeyZ));
+    let md = rd(&h.app).doc.markdown();
+    assert_eq!(md.lines().count(), 7, "{md}");
+}
+
+#[test]
+fn rich_blocks_app_table_backspace_at_the_start_of_an_empty_row_deletes_it() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 11 }));
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert_eq!(rd(&h.app).doc.markdown().lines().count(), 7);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    h.type_text("z");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | fz |\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_backspace_keeps_a_row_with_text_and_the_header() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    // The start of `e`: the row has text.
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 8 }));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), TABLE);
+    // The start of the header.
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 0 }));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), TABLE);
+}
