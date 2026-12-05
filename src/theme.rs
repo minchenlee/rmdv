@@ -656,6 +656,23 @@ impl Palette {
     pub fn border_strong(&self) -> Color {
         self.hairline(0.14)
     }
+
+    /// Solid opaque fill of floating menus (context menu, `/` menu, selection
+    /// toolbar, Turn into, link editor), matching `popover`.
+    pub fn floating_menu_bg(&self) -> Color {
+        self.popover()
+    }
+
+    /// Primary text color inside opaque floating menus.
+    pub fn floating_menu_fg(&self) -> Color {
+        self.fg
+    }
+
+    /// Muted hint color inside opaque floating menus: nudged toward
+    /// `floating_menu_fg` so hints meet >= 3.0 contrast on `popover`.
+    pub fn floating_menu_muted(&self) -> Color {
+        mix(self.muted, self.floating_menu_fg(), 0.36)
+    }
 }
 
 /// Linear blend from `a` toward `b`; `t` = 0 keeps `a`. The result is opaque.
@@ -1049,6 +1066,21 @@ mod tests {
             }
             let ratio = contrast_ratio(pal.accent_fg, pal.accent);
             assert!(ratio >= 3.0, "{preset:?} accent_fg/accent = {ratio:.2}");
+
+            // Floating menu text & hints over solid popover background.
+            let menu_bg = pal.floating_menu_bg();
+            assert_eq!(menu_bg, pal.popover(), "{preset:?}");
+            assert!((menu_bg.a - 1.0).abs() < 1e-6, "{preset:?}");
+            let fg_ratio = contrast_ratio(pal.floating_menu_fg(), menu_bg);
+            assert!(
+                fg_ratio >= 4.5,
+                "{preset:?} floating_menu fg/popover = {fg_ratio:.2}"
+            );
+            let hint_ratio = contrast_ratio(pal.floating_menu_muted(), menu_bg);
+            assert!(
+                hint_ratio >= 3.0,
+                "{preset:?} floating_menu muted/popover = {hint_ratio:.2}"
+            );
         }
     }
 

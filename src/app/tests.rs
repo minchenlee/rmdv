@@ -1538,6 +1538,7 @@ fn diagram_hash_present_finds_nested_list_math() {
         crate::ast::BlockId(1),
         Block::List {
             ordered: true,
+            start: 1,
             items: vec![ListItem {
                 task: None,
                 blocks: vec![Block::Diagram {

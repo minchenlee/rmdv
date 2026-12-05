@@ -444,6 +444,7 @@ fn char_code(c: char) -> Option<iced::keyboard::key::Code> {
         'x' => Code::KeyX,
         'y' => Code::KeyY,
         'z' => Code::KeyZ,
+        '\\' => Code::Backslash,
         '0' => Code::Digit0,
         '1' => Code::Digit1,
         '2' => Code::Digit2,
@@ -625,8 +626,19 @@ impl App {
         }
     }
 
+    /// `command`'s spec in this app. With the WYSIWYG flag on, ⌘B is
+    /// bold while the surface has a caret, so Toggle Sidebar shows ⌘\,
+    /// which works everywhere (MDV-051 decisions, 2026-11-13).
+    pub(super) fn command_spec(&self, command: MenuCommand) -> CommandSpec {
+        let mut spec = command.spec();
+        if self.rich.enabled && command == MenuCommand::ToggleSidebar {
+            spec.shortcut = Some(Shortcut::cmd('\\'));
+        }
+        spec
+    }
+
     fn menu_item(&self, command: MenuCommand) -> Entry {
-        let spec = command.spec();
+        let spec = self.command_spec(command);
         Entry::Item {
             title: self.menu_title(spec.title),
             shortcut: spec.shortcut,
@@ -644,7 +656,7 @@ impl App {
 
     fn menu_message_in(&self, context: KeyContext, command: MenuCommand) -> Option<Message> {
         use MenuCommand as C;
-        let spec = command.spec();
+        let spec = self.command_spec(command);
         let key = |shortcut: Shortcut| key_message(context, shortcut_event(shortcut), false);
         if let (Some(accept), Some(shortcut)) = (spec.keyed, spec.shortcut) {
             let message = key(shortcut);

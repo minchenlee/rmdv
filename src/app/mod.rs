@@ -126,6 +126,7 @@ fn editor_font() -> iced::Font {
     }
 }
 
+mod autosave;
 mod context_menu;
 mod dispatch;
 mod editor_menu;
@@ -146,6 +147,7 @@ mod mindmap_menu;
 mod paths;
 mod preview_worker;
 mod reader_menu;
+mod rich;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
@@ -613,6 +615,8 @@ pub struct App {
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
+    /// The WYSIWYG document (MDV-051, `RMDV_WYSIWYG=1`); empty when off.
+    rich: rich::Rich,
     /// The window was created transparent, so window glass can show. Set at
     /// launch from the saved glass mode (macOS only).
     glass_capable: bool,
@@ -867,6 +871,7 @@ impl Default for App {
             watcher_generation: 0,
             pending_watcher_reload: None,
             pending_update: None,
+            rich: rich::Rich::default(),
             glass_capable,
             glass_window: None,
             glass_applied: None,
@@ -1148,6 +1153,8 @@ impl App {
         if is_pdf_path(self.file.as_deref()) {
             return self.show_toast("PDFs are view-only".into());
         }
+        // Zen edits the source: WYSIWYG edits still in the debounce first.
+        self.rich_settle_now();
         if self.zen_restore.is_none() {
             self.zen_restore = Some(ZenRestoreState {
                 sidebar_open: self.sidebar_open,
@@ -1175,6 +1182,8 @@ impl App {
             self.sync_editor_to_source();
         }
         self.editor = None;
+        // The WYSIWYG document skipped the Zen reparses; take the text now.
+        self.rich_sync_after_zen();
         self.editor_text = None;
         self.edit_history.clear();
         self.edit_redo.clear();
@@ -1209,9 +1218,20 @@ impl App {
     /// edits, so leaving it (Full Mindmap, vault search, a picker) is never a
     /// dead end. Any other file stays blocked until the edits are saved.
     fn block_file_open_if_dirty(&mut self, target: &Path) -> Option<Task<Message>> {
-        if !self.dirty {
+        // A committed draft makes the document dirty, so the commit's task
+        // goes with the answer below; with no change it has nothing to do.
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return Some(held),
+            Ok(commit) => commit,
+        };
+        if !self.dirty_after_autosave() {
             return None;
         }
+        let blocked = self.block_dirty_file_open(target);
+        Some(Task::batch([commit, blocked]))
+    }
+
+    fn block_dirty_file_open(&mut self, target: &Path) -> Task<Message> {
         let same_file = self.file.as_ref().is_some_and(|current| {
             current == target
                 || canonicalize_existing_path(current.clone())
@@ -1222,9 +1242,9 @@ impl App {
             self.picker = None;
             self.vault_open = false;
             if self.full_mindmap.is_some() {
-                return Some(self.exit_full_mindmap(false));
+                return self.exit_full_mindmap(false);
             }
-            return Some(Task::none());
+            return Task::none();
         }
         let name = self
             .file
@@ -1232,9 +1252,9 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Some(self.show_unsaved_edits_toast(format!(
+        self.show_unsaved_edits_toast(format!(
             "unsaved edits in {name} \u{2014} press \u{2318}S to save before opening another file"
-        )))
+        ))
     }
 
     fn cancel_refresh_tracking(&mut self) {
@@ -2058,11 +2078,18 @@ impl App {
         if self.outline_sections.is_empty() || self.view_mode != ViewMode::Rendered {
             return Task::none();
         }
-        let offset = self.body_offset();
-        let Some(dpos) = self.virt_window.display_pos_at(offset + OUTLINE_SPY_SLACK) else {
-            return Task::none();
+        let block = if self.rich_shown() {
+            let Some(block) = self.rich_top_entry() else {
+                return Task::none();
+            };
+            block
+        } else {
+            let offset = self.body_offset();
+            let Some(dpos) = self.virt_window.display_pos_at(offset + OUTLINE_SPY_SLACK) else {
+                return Task::none();
+            };
+            self.virt_window.display[dpos]
         };
-        let block = self.virt_window.display[dpos];
         if self.outline_spy_block == Some(block) && self.outline_hold.is_none() {
             return Task::none();
         }
@@ -2524,6 +2551,10 @@ impl App {
         // then absent from the widget tree — the scroll Operation would find
         // nothing and silently no-op. Reveal it first.
         self.unfold_to_reveal(block_idx);
+        if self.rich_shown() {
+            self.nav_anchor = Some(block_idx);
+            return self.rich_reveal_entry(block_idx, true);
+        }
         // Materialize the target before the scroll operation traverses the
         // tree — an off-window block has no widget for the op to find. No
         // measure pass here: it would compute scroll-anchoring against the
@@ -2541,13 +2572,17 @@ impl App {
     /// at `block_idx`, so a search/nav target under (possibly nested) folds is
     /// actually rendered. Mirrors the fold logic in `render::render`: a folded
     /// heading hides following blocks until a heading of level ≤ its own.
-    fn unfold_to_reveal(&mut self, block_idx: usize) {
-        if self.folded.is_empty() || block_idx >= self.ast.len() {
+    pub(super) fn unfold_to_reveal_in(
+        ast: &[(crate::ast::BlockId, Block)],
+        folded: &mut HashSet<crate::ast::BlockId>,
+        block_idx: usize,
+    ) {
+        if folded.is_empty() || block_idx >= ast.len() {
             return;
         }
         // Stack of (heading_level, heading_id, is_folded) enclosing block_idx.
         let mut ancestors: Vec<(u8, crate::ast::BlockId, bool)> = Vec::new();
-        for (i, (id, b)) in self.ast.iter().enumerate() {
+        for (i, (id, b)) in ast.iter().enumerate() {
             if i == block_idx {
                 break;
             }
@@ -2556,15 +2591,53 @@ impl App {
                 while ancestors.last().is_some_and(|(l, _, _)| *l >= lvl) {
                     ancestors.pop();
                 }
-                ancestors.push((lvl, *id, self.folded.contains(id)));
+                ancestors.push((lvl, *id, folded.contains(id)));
             }
         }
         // Any folded heading on the ancestor path hides block_idx; reveal them.
-        for (_, id, folded) in ancestors {
-            if folded {
-                self.folded.remove(&id);
+        for (_, id, is_folded) in ancestors {
+            if is_folded {
+                folded.remove(&id);
             }
         }
+    }
+
+    fn unfold_to_reveal(&mut self, block_idx: usize) {
+        Self::unfold_to_reveal_in(&self.ast, &mut self.folded, block_idx);
+    }
+
+    pub(super) fn toggle_fold_id(&mut self, id: crate::ast::BlockId) -> Task<Message> {
+        if self.folded.contains(&id) {
+            self.folded.remove(&id);
+        } else {
+            let mut parent_level: Option<u8> = None;
+            let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
+            for (bid, b) in &self.ast {
+                if let Block::Heading { level, .. } = b {
+                    let lvl = *level as u8;
+                    if let Some(pl) = parent_level {
+                        if lvl <= pl {
+                            break;
+                        }
+                        new_folds.push(*bid);
+                    } else if *bid == id {
+                        parent_level = Some(lvl);
+                    }
+                }
+            }
+            if parent_level.is_some() {
+                self.folded.insert(id);
+                for bid in new_folds {
+                    self.folded.insert(bid);
+                }
+            }
+        }
+        if self.rich_shown() {
+            self.rich.virt_stale = true;
+            return Task::none();
+        }
+        self.rebuild_virt_here();
+        self.measure_window_heights()
     }
 
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
@@ -2591,6 +2664,10 @@ impl App {
             self.view_mode = ViewMode::Rendered;
         }
         self.unfold_to_reveal(idx);
+        if self.rich_shown() {
+            self.nav_anchor = Some(idx);
+            return self.rich_reveal_entry(idx, false);
+        }
         self.rebuild_virt_around_block(idx);
         self.nav_anchor = Some(idx);
         scroll_block_to_top(id)
@@ -2737,6 +2814,7 @@ impl App {
             // line-nav.
             self.block_lines = vec![1];
             self.outline_sections.clear();
+            self.rich_after_parse(&[]);
             self.rebuild_virt_here();
             return;
         }
@@ -2770,6 +2848,8 @@ impl App {
         debug_assert!(self.ast.len() == block_offsets.len());
         self.outline_sections =
             crate::ipc::sections::list_sections_from_ast(&self.ast, &block_offsets, &table);
+        // WYSIWYG: keys `ast` by node ids, fixes lines for frontmatter.
+        self.rich_after_parse(&block_offsets);
         // New AST → new display list/prefix sums. BlockIds are content-hashed,
         // so measured heights survive for unchanged blocks across reparses.
         self.rebuild_virt_here();
@@ -3153,7 +3233,15 @@ impl App {
             ("Find File in Workspace…  ⌘P", Message::OpenFileFinder),
             ("Go Back  ⌘[", Message::HistoryGo(HistoryDir::Back)),
             ("Go Forward  ⌘]", Message::HistoryGo(HistoryDir::Forward)),
-            ("Toggle Sidebar  ⌘B", Message::ToggleSidebar),
+            (
+                // As the menu: ⌘B is bold on the WYSIWYG surface.
+                if self.rich.enabled {
+                    "Toggle Sidebar  ⌘\\"
+                } else {
+                    "Toggle Sidebar  ⌘B"
+                },
+                Message::ToggleSidebar,
+            ),
             ("Toggle Hidden Files  ⌘⇧.", Message::ToggleHidden),
             ("Find in Document  ⌘F", Message::ToggleSearch),
             ("Search All Files…  ⌘⇧F", Message::OpenVaultSearch),
@@ -3214,6 +3302,9 @@ impl App {
                 ("Mindmap: Show 5 Node Levels  ⌘K 5", Message::FoldToLevel(5)),
                 ("Mindmap: Show 6 Node Levels  ⌘K 6", Message::FoldToLevel(6)),
             ]);
+        }
+        if self.rich.enabled {
+            items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if crate::cli_install::should_offer() {
@@ -3356,6 +3447,18 @@ impl App {
     /// What the keyboard handler needs to know about the app: which
     /// surface owns the keys. [`key_message`] maps a key on it.
     fn key_context(&self) -> KeyContext {
+        let base = self.key_context_base();
+        let full_mindmap = base.full_mindmap;
+        KeyContext {
+            rich_editing: !full_mindmap && self.rich_editing(),
+            rich_reading: !full_mindmap && self.rich_reading(),
+            rich_selection_or_caret: !full_mindmap && self.rich_selection_or_caret(),
+            ..base
+        }
+    }
+
+    /// [`Self::key_context`] without the WYSIWYG fields, which depend on it.
+    fn key_context_base(&self) -> KeyContext {
         let full_mindmap = self.full_mindmap.is_some();
         let focused = self.search_open && !full_mindmap;
         let overlay_open = self.overlay != Overlay::None;
@@ -3389,6 +3492,13 @@ impl App {
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
             slots_popover: self.quick_slots_pinned && self.quick_slots_rail_allowed(),
+            rich_editing: false,
+            rich_reading: false,
+            rich_link_open: self.rich_shown()
+                && self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some()),
+            rich_lang_open: self.rich_shown() && self.rich.lang.is_some(),
+            rich_src_open: self.rich_shown() && self.rich.src.is_some(),
+            rich_selection_or_caret: false,
         }
     }
 
@@ -3787,6 +3897,9 @@ impl App {
                     .center_x(Length::Fill)
                     .into()
                 }
+            } else if let Some(el) = self.rich_body(&hl, recently_scrolled) {
+                // The WYSIWYG surface scrolls itself (MDV-051).
+                el
             } else if self.is_data_doc {
                 if let Some((_, Block::CodeBlock { code, spans, .. })) = self.ast.first() {
                     crate::render::data_view(code, spans, &pal, &self.typography)
@@ -3830,7 +3943,10 @@ impl App {
                     self.copy_flash.map(|(_, key)| key),
                 )
             };
-            if self.view_mode == ViewMode::Raw || self.view_mode == ViewMode::Mindmap {
+            if self.view_mode == ViewMode::Raw
+                || self.view_mode == ViewMode::Mindmap
+                || self.rich_shown()
+            {
                 container(body)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -4369,6 +4485,12 @@ fn reveal_target(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod autosave_tests;
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod rich_tests;
 #[cfg(test)]
 mod tests;
