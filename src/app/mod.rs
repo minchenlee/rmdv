@@ -410,6 +410,8 @@ pub struct App {
     /// Bumped on every peek enter and leave; a hide delay that started under
     /// an older generation does nothing.
     sidebar_peek_generation: u64,
+    /// The peek is sliding back out: it still draws, but takes no input.
+    sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
@@ -757,6 +759,7 @@ impl Default for App {
             sidebar_peek: false,
             sidebar_peek_hovered: false,
             sidebar_peek_generation: 0,
+            sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
             edit_history: crate::history::SnapshotStack::default(),
@@ -4175,7 +4178,8 @@ impl App {
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
         let peek_allowed = self.sidebar_peek_allowed();
-        let peek: Element<'_, Message> = if self.sidebar_peek && peek_allowed {
+        let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
+        let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
             sidebar_peek_view(self)
         } else {
             Space::new().into()
@@ -4183,6 +4187,7 @@ impl App {
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
             .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![

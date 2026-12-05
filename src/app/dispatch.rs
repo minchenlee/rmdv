@@ -916,8 +916,11 @@ impl App {
                 Task::none()
             }
             Message::SidebarPeek(entered) => self.sidebar_peek_hover(entered),
-            Message::SidebarPeekHideAfter(generation) => {
-                self.sidebar_peek_hide_after(generation);
+            Message::SidebarPeekHideAfter(generation) => self.sidebar_peek_hide_after(generation),
+            Message::SidebarPeekRetracted(generation) => {
+                if generation == self.sidebar_peek_generation {
+                    self.sidebar_peek_retracting = false;
+                }
                 Task::none()
             }
             Message::ToolbarView(target) => self.toolbar_view(target),

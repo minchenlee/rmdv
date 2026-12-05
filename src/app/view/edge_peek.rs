@@ -12,8 +12,10 @@
 //! and clicks. It publishes on entering only, never on plain moves.
 //!
 //! A newly revealed peek slides in from the left edge over
-//! [`PEEK_SLIDE`] (#90, as in Arc). It floats over the content and never
-//! moves it; only its drawing is offset while it slides.
+//! [`PEEK_SLIDE`] (#90, as in Arc), and a hidden one slides back out the
+//! same way (the app keeps it as content, `retract`, until the slide ends).
+//! It floats over the content and never moves it; only its drawing is
+//! offset while it slides. A peek sliding out takes no input.
 
 use crate::app::Message;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -32,6 +34,14 @@ pub(in crate::app) fn peek_slide_offset(elapsed: std::time::Duration, width: f32
     let t = (elapsed.as_secs_f32() / PEEK_SLIDE.as_secs_f32()).clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - t).powi(3);
     width * (1.0 - eased)
+}
+
+/// How far left of its place a peek sliding out draws `elapsed` after it
+/// started: 0 at first, easing in to `width` at [`PEEK_SLIDE`] (the slide
+/// in, reversed).
+pub(in crate::app) fn peek_retract_offset(elapsed: std::time::Duration, width: f32) -> f32 {
+    let t = (elapsed.as_secs_f32() / PEEK_SLIDE.as_secs_f32()).clamp(0.0, 1.0);
+    width * t.powi(3)
 }
 
 /// Whether a mouse button is down, from the system rather than from
@@ -68,6 +78,8 @@ pub(in crate::app) struct EdgePeek<'a> {
     /// The content is a revealed peek, and how wide it is.
     revealed: bool,
     slide_width: f32,
+    /// The content is a peek sliding back out.
+    retracting: bool,
 }
 
 impl<'a> EdgePeek<'a> {
@@ -78,6 +90,7 @@ impl<'a> EdgePeek<'a> {
             top: 0.0,
             revealed: false,
             slide_width: 0.0,
+            retracting: false,
         }
     }
 
@@ -86,6 +99,12 @@ impl<'a> EdgePeek<'a> {
     pub(in crate::app) fn slide(mut self, revealed: bool, width: f32) -> Self {
         self.revealed = revealed;
         self.slide_width = width.max(0.0);
+        self
+    }
+
+    /// The content is a peek sliding back out to the left edge.
+    pub(in crate::app) fn retract(mut self, retracting: bool) -> Self {
+        self.retracting = retracting;
         self
     }
 
@@ -108,16 +127,46 @@ struct State {
     in_band: bool,
     /// A mouse button is down.
     held: bool,
-    /// When the shown peek was revealed; `None` while no peek shows.
-    revealed_at: Option<std::time::Instant>,
+    /// Where the peek is in its slide.
+    slide: Slide,
+}
+
+#[derive(Default, Clone, Copy)]
+enum Slide {
+    /// No peek shows.
+    #[default]
+    Hidden,
+    /// Sliding in since then; shown once the slide ends.
+    In(std::time::Instant),
+    /// Sliding out since then; hidden once the slide ends.
+    Out(std::time::Instant),
 }
 
 impl State {
-    /// The slide offset now, or 0 once the slide finished.
+    /// How far left of its place the peek draws now.
     fn slide_offset(&self, width: f32) -> f32 {
-        self.revealed_at
-            .map_or(0.0, |at| peek_slide_offset(at.elapsed(), width))
+        match self.slide {
+            Slide::Hidden => width,
+            Slide::In(at) => peek_slide_offset(at.elapsed(), width),
+            Slide::Out(at) => peek_retract_offset(at.elapsed(), width),
+        }
     }
+
+    /// The slide is moving: frames keep coming until it ends.
+    fn sliding(&self) -> bool {
+        match self.slide {
+            Slide::Hidden => false,
+            Slide::In(at) | Slide::Out(at) => at.elapsed() < PEEK_SLIDE,
+        }
+    }
+}
+
+/// When a slide would have started to be at `fraction` (0 to 1) of its
+/// length now, so a slide that turns around midway does not jump.
+fn started_ago(fraction: f32) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_sub(PEEK_SLIDE.mul_f32(fraction.clamp(0.0, 1.0)))
+        .unwrap_or(now)
 }
 
 impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
@@ -137,11 +186,18 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         // The view rebuilt: a peek that shows now for the first time starts
         // its slide before it is drawn once.
         let state = tree.state.downcast_mut::<State>();
-        if !self.revealed {
-            state.revealed_at = None;
-        } else if state.revealed_at.is_none() {
-            state.revealed_at = Some(std::time::Instant::now());
-        }
+        let width = self.slide_width.max(1.0);
+        // Where the peek is now, as a share of its width off to the left.
+        let hidden_share = (state.slide_offset(width) / width).clamp(0.0, 1.0);
+        state.slide = match (self.revealed, self.retracting, state.slide) {
+            (true, _, Slide::Hidden) => Slide::In(std::time::Instant::now()),
+            // Turning around: continue from where the peek is.
+            (true, _, Slide::Out(_)) => Slide::In(started_ago(1.0 - (hidden_share).cbrt())),
+            (true, _, slide @ Slide::In(_)) => slide,
+            (false, true, Slide::In(_)) => Slide::Out(started_ago(hidden_share.cbrt())),
+            (false, true, slide) => slide,
+            (false, false, _) => Slide::Hidden,
+        };
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -189,8 +245,8 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        // Keep drawing frames while the peek slides in.
-        if state.slide_offset(self.slide_width) > 0.0 {
+        // Keep drawing frames while the peek slides in or out.
+        if state.sliding() {
             shell.request_redraw();
         }
         match event {
@@ -222,6 +278,10 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
                 shell.publish(message.clone());
             }
         }
+        // A peek sliding out is only a picture of itself.
+        if self.retracting {
+            return;
+        }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -242,6 +302,9 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
+        if self.retracting {
+            return mouse::Interaction::None;
+        }
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
             child_layout(layout),
@@ -277,7 +340,9 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
                 viewport,
             );
         };
-        if offset > 0.0 {
+        if offset >= self.slide_width && self.slide_width > 0.0 {
+            // Fully off to the left (a slide out that ended).
+        } else if offset > 0.0 {
             renderer.with_translation(Vector::new(-offset, 0.0), draw);
         } else {
             draw(renderer);
@@ -292,6 +357,10 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for EdgePeek<'a> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        // No tooltip or menu outlives the peek it came from.
+        if self.retracting {
+            return None;
+        }
         self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             child_layout(layout),

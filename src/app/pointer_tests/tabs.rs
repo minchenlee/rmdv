@@ -1057,3 +1057,38 @@ fn dragging_the_line_under_the_tabs_sets_the_list_height() {
     assert_eq!(app.prefs.tab_list_height, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_peek_slides_back_out_as_the_slide_in_reversed() {
+    let width = 280.0;
+    assert_eq!(peek_retract_offset(std::time::Duration::ZERO, width), 0.0);
+    let half = peek_retract_offset(PEEK_SLIDE / 2, width);
+    // Eased in: slow to start, so at half time it has gone an eighth.
+    assert!((half - width / 8.0).abs() < 1.0, "{half}");
+    assert_eq!(peek_retract_offset(PEEK_SLIDE, width), width);
+    assert_eq!(
+        peek_retract_offset(PEEK_SLIDE * 3, width),
+        width,
+        "and stays"
+    );
+    // Mirror of the slide in.
+    let t = PEEK_SLIDE / 4;
+    let back = peek_retract_offset(PEEK_SLIDE - t, width);
+    let forth = peek_slide_offset(t, width);
+    assert!((back - forth).abs() < 0.5, "{back} vs {forth}");
+}
+
+#[test]
+fn a_tooltip_has_an_opaque_fill_in_every_theme() {
+    for id in crate::theme::ThemePreset::ALL {
+        let pal = crate::theme::palette_for(id);
+        let style = crate::app::view::tip_style(pal);
+        let Some(iced::Background::Color(fill)) = style.background else {
+            panic!("{id:?}: the tooltip has a fill");
+        };
+        assert_eq!(
+            fill.a, 1.0,
+            "{id:?}: the text under a tooltip never shows through"
+        );
+    }
+}

@@ -408,6 +408,8 @@ pub enum Message {
     /// The hide delay after the pointer left the sidebar peek ran out; the
     /// number is the peek generation that started it.
     SidebarPeekHideAfter(u64),
+    /// The peek's slide back out finished (for that peek generation).
+    SidebarPeekRetracted(u64),
     /// A toolbar segment: show this view.
     ToolbarView(ToolbarView),
     /// A click on a native menu bar item, by its tag (MDV-048 P8).
