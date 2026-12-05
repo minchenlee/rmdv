@@ -739,3 +739,71 @@ fn a_tab_rows_name_and_close_button_sit_on_its_vertical_middle() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_tab_list_scrolls_to_show_the_active_tab() {
+    let (mut app, dir) = tree_fixture("tabs-autoscroll");
+    let mut ui = PointerUi::new();
+    let names: Vec<String> = (0..16).map(|i| format!("note-{i:02}.md")).collect();
+    for name in &names {
+        std::fs::write(dir.join(name), format!("# {name}\n")).expect("fixture file");
+    }
+    send(&mut app, &mut ui, Message::Open(dir.join(&names[0])));
+    for name in &names[1..] {
+        send(&mut app, &mut ui, Message::OpenInNewTab(dir.join(name)));
+    }
+    assert_eq!(app.tabs.len(), names.len());
+    assert_eq!(app.tabs.active, names.len() - 1);
+
+    // The row of `name`, moved by the list's scroll offset, lies inside
+    // the list's visible box. (Text bounds here are unscrolled layout.)
+    let shown = |ui: &mut PointerUi, app: &App, name: &str| {
+        let view = app
+            .tab_list_viewport
+            .expect("the tab list reported its scroll");
+        let top = view.bounds().y;
+        let bottom = top + view.bounds().height;
+        let scrolled = view.absolute_offset().y;
+        let list = ui.id_bounds(app, TAB_LIST_ID).expect("the tab list");
+        ui.all_text_bounds(app, name).into_iter().any(|b| {
+            let y = b.y - scrolled;
+            b.x < list.x + list.width && y >= top && y + b.height <= bottom
+        })
+    };
+    settle(&mut app, &mut ui);
+    assert!(
+        shown(&mut ui, &app, &names[15]),
+        "the last new tab is in view"
+    );
+    assert!(
+        !shown(&mut ui, &app, &names[0]),
+        "the first tab scrolled out"
+    );
+
+    // ⌘⇧] past the last tab wraps to the first; the list follows it.
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let message = key_message(
+        app.key_context(),
+        key_press("}", Code::BracketRight, shift),
+        false,
+    );
+    send(&mut app, &mut ui, message);
+    settle(&mut app, &mut ui);
+    assert_eq!(app.tabs.active, 0);
+    assert!(shown(&mut ui, &app, &names[0]), "the first tab is in view");
+
+    // ⌘⇧[ wraps back to the last one.
+    let message = key_message(
+        app.key_context(),
+        key_press("{", Code::BracketLeft, shift),
+        false,
+    );
+    send(&mut app, &mut ui, message);
+    settle(&mut app, &mut ui);
+    assert_eq!(app.tabs.active, 15);
+    assert!(
+        shown(&mut ui, &app, &names[15]),
+        "the last tab is in view again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

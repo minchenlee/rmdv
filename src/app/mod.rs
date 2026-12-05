@@ -324,6 +324,8 @@ pub struct App {
     pub full_mindmap_request_seq: u64,
     pub tree_viewport: Option<iced::widget::scrollable::Viewport>,
     pub outline_viewport: Option<iced::widget::scrollable::Viewport>,
+    /// The tab list's last scroll position, to keep the active tab in view.
+    pub tab_list_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Latest window size, tracked via `window::resize_events` for ⌘⌥W
     /// fraction-of-window panel sizing. `None` until the first resize event.
     pub window_size: Option<iced::Size>,
@@ -697,6 +699,7 @@ impl Default for App {
             full_mindmap_request_seq: 0,
             tree_viewport: None,
             outline_viewport: None,
+            tab_list_viewport: None,
             outline_spy_block: None,
             outline_hold: None,
             outline_hovered: false,
@@ -2087,6 +2090,20 @@ impl App {
         let top = self.virt_window.block_top(dpos);
         let offset = self.body_offset();
         top >= offset - 1.0 && top < offset + self.body_viewport_h()
+    }
+
+    /// Scroll the tab list just enough to show the active tab's row.
+    fn scroll_tab_list_to_active(&self) -> Task<Message> {
+        if self.tabs.is_empty() {
+            return Task::none();
+        }
+        edge_scroll(
+            iced::widget::Id::new(view::TAB_LIST_SCROLL_ID),
+            self.tab_list_viewport.as_ref(),
+            self.tabs.active,
+            self.tabs.len(),
+            view::TAB_ROW_PITCH,
+        )
     }
 
     fn scroll_outline_to_cursor(&self) -> Task<Message> {

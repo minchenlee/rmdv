@@ -73,6 +73,7 @@ impl Message {
                 | Message::ReaderAutoScrollTick
                 | Message::TreeScrolled(_)
                 | Message::OutlineScrolled(_)
+                | Message::TabListScrolled(_)
                 | Message::OverlayScrolled(_)
                 | Message::VaultScrolled(_)
                 | Message::BodyScrolled(_)
