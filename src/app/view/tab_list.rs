@@ -69,6 +69,8 @@ fn tab_row<'a>(
         label,
         close,
     ]
+    // The row's full height, so the name and × centre on its middle.
+    .height(Length::Fill)
     .align_y(iced::Alignment::Center);
     let row = button(content)
         .padding(Padding {

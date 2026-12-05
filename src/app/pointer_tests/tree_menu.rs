@@ -118,10 +118,13 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
             "Reveal in Finder",
             "Copy Path",
             "Copy Relative Path",
-            "Open in New Tab",
+            "Open in Current Tab",
         ]
     );
-    assert_eq!(menu_line(&app, "Open").2, runs(Message::Open(beta.clone())));
+    assert_eq!(
+        menu_line(&app, "Open").2,
+        runs(Message::OpenInNewTab(beta.clone()))
+    );
     assert_eq!(
         menu_line(&app, "Reveal in Finder").2,
         runs(Message::RevealPath(beta.clone()))
@@ -135,8 +138,8 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
         runs(Message::CopyPath("beta.md".into()))
     );
     assert_eq!(
-        menu_line(&app, "Open in New Tab").2,
-        runs(Message::OpenInNewTab(beta.clone()))
+        menu_line(&app, "Open in Current Tab").2,
+        runs(Message::Open(beta.clone()))
     );
     // Beta is not the focused file: ⌘⌥R / ⌘⌥C would act on something else.
     assert_eq!(menu_line(&app, "Reveal in Finder").1, None);
@@ -148,7 +151,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
     assert!(app.context_menu.is_none());
     let outputs = ready_outputs(task);
     assert!(
-        matches!(outputs.as_slice(), [Message::Open(path)] if *path == beta),
+        matches!(outputs.as_slice(), [Message::OpenInNewTab(path)] if *path == beta),
         "{outputs:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);

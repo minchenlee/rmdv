@@ -199,10 +199,9 @@ pub(in crate::app) fn file_finder_more_label(total: usize) -> Option<String> {
 }
 
 pub(in crate::app) const TAB_SHORTCUT_HINTS: &[(&str, &str)] = &[
-    ("⌘ Click", "Open file in new tab"),
     ("⌘1–9", "Show tab 1 to 9"),
-    ("⌘↑", "Previous tab (outside Zen)"),
-    ("⌘↓", "Next tab (outside Zen)"),
+    ("⌘⇧[", "Previous tab"),
+    ("⌘⇧]", "Next tab"),
     ("⌘W", "Close tab"),
     ("⌘⇧W", "Close window"),
     ("⌘\\", "Show / hide tabs and files"),

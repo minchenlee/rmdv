@@ -164,6 +164,12 @@ const CMD: Mods = Mods {
     ..NO_MODS
 };
 
+const CMD_SHIFT: Mods = Mods {
+    command: true,
+    shift: true,
+    ..NO_MODS
+};
+
 impl MenuCommand {
     pub(super) const ALL: [MenuCommand; 48] = [
         MenuCommand::Settings,
@@ -359,12 +365,16 @@ impl MenuCommand {
                     }),
                 }
             }
-            C::NextTab => keyed(own("Next Tab"), Shortcut::with(Key::Down, CMD), |m| {
-                matches!(m, Message::TabCycle(1))
-            }),
-            C::PreviousTab => keyed(own("Previous Tab"), Shortcut::with(Key::Up, CMD), |m| {
-                matches!(m, Message::TabCycle(-1))
-            }),
+            C::NextTab => keyed(
+                own("Next Tab"),
+                Shortcut::with(Key::Char(']'), CMD_SHIFT),
+                |m| matches!(m, Message::TabCycle(1)),
+            ),
+            C::PreviousTab => keyed(
+                own("Previous Tab"),
+                Shortcut::with(Key::Char('['), CMD_SHIFT),
+                |m| matches!(m, Message::TabCycle(-1)),
+            ),
             C::KeyboardShortcuts => keyed(p("Show Keyboard Shortcuts"), Shortcut::cmd('/'), |m| {
                 matches!(m, Message::ToggleShortcuts)
             }),

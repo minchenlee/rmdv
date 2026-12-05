@@ -223,11 +223,7 @@ impl App {
                     }
                     return self.update(Message::OpenWorkspace(p));
                 }
-                if self.full_mindmap.is_some() {
-                    self.begin_full_mindmap_open(p)
-                } else {
-                    self.load_file_unless_dirty(p)
-                }
+                self.open_in_new_tab(p)
             }
             Message::OpenExternalPath(p) => {
                 if p.is_dir() || self.tabs.is_empty() {
@@ -2720,11 +2716,7 @@ impl App {
                     let files = self.filtered_files();
                     if let Some((p, _, _)) = files.get(self.overlay_selected).cloned() {
                         self.overlay = Overlay::None;
-                        return if self.full_mindmap.is_some() {
-                            self.begin_full_mindmap_open(p)
-                        } else {
-                            self.load_file_unless_dirty(p)
-                        };
+                        return self.open_in_new_tab(p);
                     }
                     Task::none()
                 }
@@ -3342,14 +3334,12 @@ impl App {
                 }
                 self.tree_cursor_shown = false;
                 // Then the row's own action, as before the cursor moved. A
-                // file shows in the active tab; ⌘-click opens a new tab, as
-                // in a browser (#90).
+                // file opens in its own tab, or shows the tab it already has
+                // (#90).
                 self.dispatch_message(if is_dir {
                     Message::TreeToggle(path)
-                } else if self.primary_modifier_held {
-                    Message::OpenInNewTab(path)
                 } else {
-                    Message::Open(path)
+                    Message::OpenInNewTab(path)
                 })
             }
             Message::TreeActivate => {
@@ -3370,7 +3360,7 @@ impl App {
                     Task::none()
                 } else {
                     let p = r.node.path().to_path_buf();
-                    self.load_file_unless_dirty(p)
+                    self.open_in_new_tab(p)
                 }
             }
             Message::OutlineMove(d) => {

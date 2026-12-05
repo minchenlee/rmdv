@@ -1,5 +1,5 @@
-//! Tabs in the left panel (#90): one tab list for every workspace, ⌘-click
-//! for a new tab, ⌘1–9 to show a tab, the panel sliding out at the left
+//! Tabs in the left panel (#90): one tab list for every workspace, a new tab
+//! for each file opened, ⌘1–9 to show a tab, the panel sliding out at the left
 //! edge, and the tabs with their reading positions restored at launch.
 
 use super::group3::{tips, tree_fixture};
@@ -220,10 +220,10 @@ fn a_tab_closes_by_its_button_a_middle_click_or_cmd_w() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// --- Decision 1: a click replaces the active tab; ⌘-click opens a new one --
+// --- Decision 1: a tree click opens a new tab, or shows the one it has ------
 
 #[test]
-fn a_tree_click_replaces_the_tab_and_a_cmd_click_opens_a_new_one() {
+fn a_tree_click_opens_a_new_tab_and_an_open_file_shows_its_tab() {
     let (mut app, dir) = tree_fixture("tabs-tree-click");
     let alpha = dir.join("alpha.md");
     let beta = dir.join("beta.md");
@@ -231,30 +231,21 @@ fn a_tree_click_replaces_the_tab_and_a_cmd_click_opens_a_new_one() {
     assert_eq!(tab_paths(&app), std::slice::from_ref(&alpha));
     let mut ui = PointerUi::new();
 
-    // A plain click: the active tab shows beta.md instead.
+    // A plain click on another file: a new tab, and it is active.
     let row = ui.text_bounds(&app, "beta.md").expect("beta row");
     let messages = ui.click(&app, center(row));
-    assert!(
-        !has(&messages, |m| matches!(m, Message::OpenInNewTab(_))),
-        "{messages:?}"
-    );
     for message in messages {
         send(&mut app, &mut ui, message);
     }
     assert_eq!(
         tab_paths(&app),
-        std::slice::from_ref(&beta),
-        "the tab is replaced"
+        [alpha.clone(), beta.clone()],
+        "a click opens a new tab"
     );
+    assert_eq!(app.tabs.active, 1, "the new tab is active");
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
 
-    // ⌘ held (as the keyboard reports it), then a click: a new tab.
-    let held = key_message(
-        app.key_context(),
-        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
-        false,
-    );
-    assert!(matches!(held, Message::PrimaryModifier(true)), "{held:?}");
-    let _ = app.update(held);
+    // A click on a file that has a tab shows that tab; no second copy.
     // The tree row: the last "alpha.md" drawn (the tab list is above).
     let at = center(ui.overlay_text_bounds(&app, "alpha.md").expect("alpha row"));
     let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
@@ -270,22 +261,17 @@ fn a_tree_click_replaces_the_tab_and_a_cmd_click_opens_a_new_one() {
     for message in messages {
         send(&mut app, &mut ui, message);
     }
-    assert_eq!(
-        tab_paths(&app),
-        [beta.clone(), alpha.clone()],
-        "⌘-click opens a new tab"
-    );
-    assert_eq!(app.tabs.active, 1, "the new tab is active");
+    assert_eq!(tab_paths(&app), [alpha.clone(), beta.clone()]);
+    assert_eq!(app.tabs.active, 0, "alpha's own tab shows");
     assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
 
-    // Releasing ⌘ returns clicks to replacing.
-    let released = key_message(
-        app.key_context(),
-        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
-        false,
+    // "Open in Current Tab" still replaces the active tab.
+    send(
+        &mut app,
+        &mut ui,
+        Message::Open(dir.join("sub").join("gamma.md")),
     );
-    let _ = app.update(released);
-    assert!(!app.primary_modifier_held);
+    assert_eq!(tab_paths(&app).len(), 2, "the active tab is replaced");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -683,5 +669,73 @@ fn loose_files_with_no_folder_open_still_show_their_tabs() {
     // The first tab, from another folder, still shows.
     send(&mut app, &mut ui, Message::TabActivate(0));
     assert_eq!(app.file.as_deref(), Some(one.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cmd_shift_brackets_step_through_the_tabs_and_cmd_brackets_stay_history() {
+    let (mut app, dir) = tree_fixture("tabs-cycle");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    assert_eq!(app.tabs.active, 1);
+
+    // ⇧ turns `[` into `{` on a US layout; the physical key decides.
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let event = key_press("{", Code::BracketLeft, shift);
+    let message = key_message(app.key_context(), event, false);
+    assert!(
+        matches!(message, Message::TabCycle(-1)),
+        "⌘⇧[ is the previous tab: {message:?}"
+    );
+    send(&mut app, &mut ui, message);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    let event = key_press("}", Code::BracketRight, shift);
+    let message = key_message(app.key_context(), event, false);
+    assert!(
+        matches!(message, Message::TabCycle(1)),
+        "⌘⇧] is the next tab: {message:?}"
+    );
+    send(&mut app, &mut ui, message);
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+
+    let event = key_press("[", Code::BracketLeft, Modifiers::COMMAND);
+    let message = key_message(app.key_context(), event, false);
+    assert!(
+        matches!(message, Message::HistoryGo(_)),
+        "⌘[ stays Back: {message:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tab_rows_name_and_close_button_sit_on_its_vertical_middle() {
+    let (mut app, dir) = tree_fixture("tabs-middle");
+    let alpha = dir.join("alpha.md");
+    load(&mut app, &alpha);
+    let mut ui = PointerUi::new();
+    let list = ui.id_bounds(&app, TAB_LIST_ID).expect("the tab list");
+    let row_mid = tab_row_center(&mut ui, &app, 0).y + 2.0; // the list's top padding
+    let in_list = |b: &Rectangle| b.y >= list.y && b.y + b.height <= list.y + list.height;
+    let close = ui
+        .all_text_bounds(&app, &crate::icon::ic::X.to_string())
+        .into_iter()
+        .find(in_list)
+        .expect("the × glyph");
+    let name = ui
+        .all_text_bounds(&app, "alpha.md")
+        .into_iter()
+        .find(in_list)
+        .expect("the tab name");
+    for (what, b) in [("×", close), ("name", name)] {
+        let mid = b.y + b.height / 2.0;
+        assert!(
+            (mid - row_mid).abs() <= 0.5,
+            "{what} middle {mid} vs row middle {row_mid}: {b:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -37,11 +37,10 @@ machine-readable IPC control interface.
 - Edit mode (`⌘E`)
 - Zen editing with unsaved-edit protection across navigation
 - 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
-- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘↑`/`⌘↓`
-  cycles tabs outside Zen, while Zen keeps Command arrows for native document
-  motion; heading fold is `⌘K 0–6`
-- Tabs down the left panel, shared by every workspace: a file tree click shows
-  the file in the active tab, `⌘`-click opens a new tab, `⌘1–9` jumps to a tab;
+- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
+  cycle tabs; heading fold is `⌘K 0–6`
+- Tabs down the left panel, shared by every workspace: a file tree click opens
+  the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab;
   rmdv reopens the last tabs at their reading positions. With the panel
   hidden, move the pointer to the left window edge and it slides out over the
   page; `⌘\` shows or hides it
@@ -131,8 +130,8 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `=` / `−` | Mindmap zoom in / out | | `0` | Reset mindmap zoom |
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
-| `⌘1–9` | Show tab 1–9 | | `⌘`-click | Open file in a new tab |
-| `⌘↑` / `⌘↓` | Previous / next tab (outside Zen) | | `⌘W` | Close tab |
+| `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
+| `⌘W` | Close tab | | | |
 | `⌘\` | Show / hide tabs and files | | | |
 | `⌘⇧W` | Close window | | `Esc` | Exit Full Mindmap / close overlay |
 

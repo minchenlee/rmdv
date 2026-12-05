@@ -67,9 +67,9 @@ pub enum Message {
     TabCloseActive,
     /// ⌘⇧W: close the window.
     CloseWindowFromKeys,
-    /// ⌘↑ / ⌘↓: the previous or next tab, wrapping around.
+    /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
     TabCycle(i8),
-    /// ⌘-click in the file tree: open the file in a new tab.
+    /// A file from the tree or ⌘P: open it in a new tab, or show its tab.
     OpenInNewTab(PathBuf),
     /// The primary modifier (⌘ on macOS, Ctrl elsewhere) was pressed or
     /// released.
