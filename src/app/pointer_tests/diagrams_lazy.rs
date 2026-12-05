@@ -174,3 +174,32 @@ fn scrolling_through_renders_every_diagram_and_keeps_visible_ones() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_mind_map_panel_primes_the_diagrams_it_shows() {
+    let mut src = String::from("# Root\n\n## Near\n\nText.\n\n");
+    for i in 0..300 {
+        src.push_str(&format!(
+            "Filler paragraph {i} pushing the last section down.\n\n"
+        ));
+    }
+    src.push_str("## Far\n\n$$\ny = far\n$$\n");
+    let mut app = App::default();
+    let _ = app.update(Message::FileLoaded(Ok((PathBuf::from("/tmp/far.md"), src))));
+    let far_hash = diagram_hashes(&app)[0];
+    assert_eq!(state(&app, far_hash), "none", "out of the reader band");
+    let far = app
+        .ast
+        .iter()
+        .rev()
+        .find(|(_, b)| matches!(b, Block::Heading { level: 2, .. }))
+        .map(|(id, _)| *id)
+        .expect("Far heading");
+    app.view_mode = ViewMode::Mindmap;
+    let _ = app.update(Message::MindmapSelectLeaf(far));
+    assert_ne!(
+        state(&app, far_hash),
+        "none",
+        "the panel's diagram is primed"
+    );
+}

@@ -228,3 +228,20 @@ fn a_small_file_still_applies_in_the_same_update() {
     assert_eq!(first_heading(&app), "Small");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_newer_open_outdates_a_document_still_preparing() {
+    let (mut app, dir) = fixture("newer-open");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    std::fs::write(&b, "# Bee\n").expect("b.md");
+    let prepare_a = app.update(Message::FileLoaded(Ok((a.clone(), big_doc("Ay")))));
+    // The read of B starts before A's prepare lands, and finishes after.
+    let read_b = app.update(Message::Open(b.clone()));
+    let mut ui = PointerUi::new();
+    super::history::run(&mut app, &mut ui, prepare_a);
+    assert!(app.file.is_none(), "A no longer applies");
+    super::history::run(&mut app, &mut ui, read_b);
+    assert_eq!(app.file.as_deref(), Some(b.as_path()));
+    assert_eq!(first_heading(&app), "Bee");
+    let _ = std::fs::remove_dir_all(&dir);
+}

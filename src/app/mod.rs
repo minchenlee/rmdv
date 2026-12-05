@@ -377,6 +377,8 @@ pub struct App {
     pub(crate) prepare_generation: u64,
     /// Document diagram renders dispatched and not yet landed (MDV-034).
     pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
+    /// The mind-map panel target whose diagrams were last primed.
+    pub(crate) diagram_panel_primed: Option<BlockId>,
     pub(crate) height_cache: crate::virt::HeightCache,
     /// `(id, content key)` of each block of the last parse, and the file it
     /// came from: the next parse of the same file carries ids over (MDV-033).
@@ -754,6 +756,7 @@ impl Default for App {
             hl_cache: Default::default(),
             prepare_generation: 0,
             diagrams_in_flight: HashSet::new(),
+            diagram_panel_primed: None,
             height_cache: crate::virt::HeightCache::default(),
             ast_identity: Vec::new(),
             ast_identity_file: None,
@@ -1246,6 +1249,9 @@ impl App {
 
     fn bump_file_refresh_generation(&mut self) {
         self.file_refresh_generation = self.file_refresh_generation.wrapping_add(1);
+        // Any newer file intent (open, tab switch, refresh, save, edit) also
+        // outdates a document still being prepared (MDV-032).
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
     }
 
     /// A tab switch's read is the newest file intent: older generic loads and an
@@ -3010,6 +3016,14 @@ impl App {
             .collect()
     }
 
+    /// The heading whose slice the document mind map's panel shows, when
+    /// that panel is on screen.
+    pub(super) fn diagram_panel_target(&self) -> Option<BlockId> {
+        (self.view_mode == ViewMode::Mindmap && self.mindmap_panel_open && !self.is_data_doc)
+            .then_some(self.mindmap_panel_shown)
+            .flatten()
+    }
+
     /// Dispatch background renders for diagrams near the viewport whose
     /// `(hash, theme_id)` is not cached yet, at most
     /// `MAX_DIAGRAM_RENDERS_IN_FLIGHT` at a time (MDV-034). Diagrams in the
@@ -3049,7 +3063,14 @@ impl App {
                 _ => {}
             }
         }
-        let band = self.diagram_band_blocks();
+        // The mind-map panel's slice first when it is on screen, then the
+        // reader band.
+        let mut band: Vec<usize> = self
+            .diagram_panel_target()
+            .and_then(|target| self.mindmap_panel_range(target))
+            .map(|(start, end, _)| (start..end).collect())
+            .unwrap_or_default();
+        band.extend(self.diagram_band_blocks());
         let mut found: Vec<(u64, &crate::ast::DiagramKind, &String)> = Vec::new();
         for i in band {
             if let Some((_id, b)) = self.ast.get(i) {

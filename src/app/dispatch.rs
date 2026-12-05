@@ -72,6 +72,16 @@ impl App {
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
         }
+        // The document mind map's panel shows a slice the reader band may
+        // not cover; whatever changed what it shows, its diagrams render
+        // (MDV-034).
+        let panel = self.diagram_panel_target();
+        if panel.is_some() && panel != self.diagram_panel_primed {
+            self.diagram_panel_primed = panel;
+            task = Task::batch([task, self.prime_diagram_cache()]);
+        } else if panel.is_none() {
+            self.diagram_panel_primed = None;
+        }
         // A tab from another workspace activates once that workspace is
         // open (#90).
         if self.pending_tab_switch.is_some() {
