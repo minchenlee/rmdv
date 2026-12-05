@@ -204,6 +204,28 @@ impl Tabs {
         active_gone
     }
 
+    /// Move tab `from` to position `to` (a drag, or ⌘⌥↑ / ⌘⌥↓). The active
+    /// tab stays active wherever it lands. Returns whether anything moved.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        let len = self.tabs.len();
+        if from >= len || to >= len || from == to {
+            return false;
+        }
+        let active = self.active;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = if active == from {
+            to
+        } else if from < active && active <= to {
+            active - 1
+        } else if to <= active && active < from {
+            active + 1
+        } else {
+            active
+        };
+        true
+    }
+
     /// The tab `delta` steps from the active one, wrapping around.
     pub fn cycled(&self, delta: isize) -> Option<usize> {
         let len = self.tabs.len() as isize;
@@ -318,6 +340,32 @@ mod tests {
         tabs.open_after_active(tab("c.md"));
         assert_eq!(tabs.cycled(1), Some(0));
         assert_eq!(tabs.cycled(-1), Some(1));
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_the_active_tab_active() {
+        let names = |tabs: &Tabs| -> Vec<String> { tabs.tabs.iter().map(Tab::title).collect() };
+        let mut tabs = Tabs::default();
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            tabs.open_after_active(tab(name));
+        }
+        tabs.active = 1; // b
+                         // A tab from below the active one moves above it.
+        assert!(tabs.move_tab(3, 0));
+        assert_eq!(names(&tabs), ["d.md", "a.md", "b.md", "c.md"]);
+        assert_eq!(tabs.active, 2, "b stays active");
+        // A tab from above it moves below it.
+        assert!(tabs.move_tab(0, 3));
+        assert_eq!(names(&tabs), ["a.md", "b.md", "c.md", "d.md"]);
+        assert_eq!(tabs.active, 1);
+        // The active tab itself.
+        assert!(tabs.move_tab(1, 2));
+        assert_eq!(names(&tabs), ["a.md", "c.md", "b.md", "d.md"]);
+        assert_eq!(tabs.active, 2);
+        // Nothing to do.
+        assert!(!tabs.move_tab(2, 2));
+        assert!(!tabs.move_tab(9, 0));
+        assert!(!tabs.move_tab(0, 9));
     }
 
     #[test]

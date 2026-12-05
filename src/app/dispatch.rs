@@ -479,6 +479,20 @@ impl App {
             Message::TabCloseActive => self.close_active_tab(),
             Message::CloseWindowFromKeys => self.close_window_from_keys(),
             Message::TabCycle(delta) => self.cycle_tab(delta),
+            Message::TabMove(delta) => self.move_active_tab(delta),
+            Message::TabPress(index) => self.tab_pressed(index),
+            Message::TabEnter(index) => self.tab_entered(index),
+            Message::TabExit(index) => {
+                if self.tab_hovered == Some(index) {
+                    self.tab_hovered = None;
+                }
+                Task::none()
+            }
+            Message::TabRelease => self.tab_released(),
+            Message::TabPressCancel => {
+                self.tab_press = None;
+                Task::none()
+            }
             Message::OpenInNewTab(path) => self.open_in_new_tab(path),
             Message::DropHover(hovered) => {
                 self.drop_hover = hovered;

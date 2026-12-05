@@ -202,6 +202,8 @@ pub(in crate::app) const TAB_SHORTCUT_HINTS: &[(&str, &str)] = &[
     ("⌘1–9", "Show tab 1 to 9"),
     ("⌘⇧[", "Previous tab"),
     ("⌘⇧]", "Next tab"),
+    ("⌘⌥↑", "Move tab up (or drag it)"),
+    ("⌘⌥↓", "Move tab down"),
     ("⌘W", "Close tab"),
     ("⌘⇧W", "Close window"),
     ("⌘\\", "Show / hide tabs and files"),

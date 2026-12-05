@@ -40,7 +40,8 @@ machine-readable IPC control interface.
 - Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
   cycle tabs; heading fold is `⌘K 0–6`
 - Tabs down the left panel, shared by every workspace: a file tree click opens
-  the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab;
+  the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab,
+  drag a tab or press `⌘⌥↑`/`⌘⌥↓` to reorder;
   rmdv reopens the last tabs at their reading positions. With the panel
   hidden, move the pointer to the left window edge and it slides out over the
   page; `⌘\` shows or hides it
@@ -131,7 +132,7 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
 | `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
-| `⌘W` | Close tab | | | |
+| `⌘W` | Close tab | | `⌘⌥↑` / `⌘⌥↓` | Move tab up / down (or drag it) |
 | `⌘\` | Show / hide tabs and files | | | |
 | `⌘⇧W` | Close window | | `Esc` | Exit Full Mindmap / close overlay |
 

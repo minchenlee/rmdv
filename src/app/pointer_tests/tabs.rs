@@ -25,6 +25,38 @@ fn key_press(c: &str, code: Code, modifiers: Modifiers) -> iced::Event {
     })
 }
 
+/// A left button press (`true`) or release.
+fn left(down: bool) -> iced::Event {
+    let button = iced::mouse::Button::Left;
+    iced::Event::Mouse(if down {
+        iced::mouse::Event::ButtonPressed(button)
+    } else {
+        iced::mouse::Event::ButtonReleased(button)
+    })
+}
+
+/// One pointer event as the runtime delivers it: to the widgets, and to
+/// the tab-press subscription while a tab row is pressed. Returns the
+/// widgets' messages, after running them.
+fn pointer(app: &mut App, ui: &mut PointerUi, at: Point, event: iced::Event) -> Vec<Message> {
+    let listening = app.tab_press.is_some();
+    let (messages, _) = ui.send(app, at, vec![event.clone()]);
+    for message in messages.clone() {
+        send(app, ui, message);
+    }
+    if listening {
+        if let Some(message) = super::super::keys::tab_press_message(&event) {
+            send(app, ui, message);
+        }
+    }
+    messages
+}
+
+fn pointer_to(app: &mut App, ui: &mut PointerUi, at: Point) -> Vec<Message> {
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
+    pointer(app, ui, at, moved)
+}
+
 fn tab_paths(app: &App) -> Vec<PathBuf> {
     app.tabs.tabs.iter().map(|tab| tab.path.clone()).collect()
 }
@@ -137,14 +169,14 @@ fn a_click_on_a_tab_row_shows_it() {
     assert_eq!(app.file.as_deref(), Some(beta.as_path()));
 
     let at = tab_row_center(&mut ui, &app, 0);
-    let messages = ui.click(&app, at);
+    pointer_to(&mut app, &mut ui, at);
+    let messages = pointer(&mut app, &mut ui, at, left(true));
     assert!(
-        has(&messages, |m| matches!(m, Message::TabActivate(0))),
+        has(&messages, |m| matches!(m, Message::TabPress(0))),
         "{messages:?}"
     );
-    for message in messages {
-        send(&mut app, &mut ui, message);
-    }
+    pointer(&mut app, &mut ui, at, left(false));
+    assert!(app.tab_press.is_none(), "the release ends the press");
     assert_eq!(app.tabs.active, 0);
     assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -849,5 +881,108 @@ fn a_tab_switch_with_the_panel_hidden_shows_its_row_when_the_panel_returns() {
         y >= top && y + row.height <= bottom,
         "the last tab is in view: {row:?} in {view:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dragging_a_tab_moves_it_and_a_click_still_shows_a_tab() {
+    let (mut app, dir) = tree_fixture("tabs-drag");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    let gamma = dir.join("sub").join("gamma.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(gamma.clone()));
+    send(&mut app, &mut ui, Message::TabActivate(1));
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+    settle(&mut app, &mut ui);
+
+    // Press alpha, drag it down past beta to gamma's row, release there.
+    let first = tab_row_center(&mut ui, &app, 0);
+    let last = tab_row_center(&mut ui, &app, 2);
+    pointer_to(&mut app, &mut ui, first);
+    pointer(&mut app, &mut ui, first, left(true));
+    let mid = tab_row_center(&mut ui, &app, 1);
+    pointer_to(&mut app, &mut ui, mid);
+    assert_eq!(
+        tab_paths(&app),
+        [beta.clone(), alpha.clone(), gamma.clone()]
+    );
+    pointer_to(&mut app, &mut ui, last);
+    assert_eq!(
+        tab_paths(&app),
+        [beta.clone(), gamma.clone(), alpha.clone()],
+        "the tab follows the pointer"
+    );
+    pointer(&mut app, &mut ui, last, left(false));
+    assert!(app.tab_press.is_none());
+    assert_eq!(app.tabs.active, 0, "beta stays the active tab");
+    assert_eq!(
+        app.file.as_deref(),
+        Some(beta.as_path()),
+        "a drag shows nothing new"
+    );
+    assert_eq!(
+        app.prefs
+            .tabs
+            .tabs
+            .iter()
+            .map(|t| t.path.clone())
+            .collect::<Vec<_>>(),
+        [beta.clone(), gamma.clone(), alpha.clone()],
+        "the new order is saved"
+    );
+
+    // A press and release on one row is a click: that tab shows.
+    pointer(&mut app, &mut ui, last, left(true));
+    pointer(&mut app, &mut ui, last, left(false));
+    assert_eq!(app.tabs.active, 2);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    // A press that ends off its row (dragged out of the list) shows nothing.
+    pointer(&mut app, &mut ui, first, left(true));
+    pointer_to(&mut app, &mut ui, READER);
+    pointer(&mut app, &mut ui, READER, left(false));
+    assert_eq!(app.tabs.active, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cmd_option_arrows_move_the_active_tab() {
+    let (mut app, dir) = tree_fixture("tabs-move-keys");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+    assert_eq!(app.tabs.active, 1);
+
+    let opt = Modifiers::COMMAND | Modifiers::ALT;
+    let up = |app: &App| {
+        let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+            physical_key: Physical::Code(Code::ArrowUp),
+            location: keyboard::Location::Standard,
+            modifiers: opt,
+            text: None,
+            repeat: false,
+        });
+        key_message(app.key_context(), event, false)
+    };
+    let message = up(&app);
+    assert!(matches!(message, Message::TabMove(-1)), "⌘⌥↑: {message:?}");
+    send(&mut app, &mut ui, message);
+    assert_eq!(tab_paths(&app), [beta.clone(), alpha.clone()]);
+    assert_eq!(app.tabs.active, 0, "the moved tab stays active");
+    assert_eq!(app.file.as_deref(), Some(beta.as_path()));
+    // At the top it stays put.
+    let message = up(&app);
+    send(&mut app, &mut ui, message);
+    assert_eq!(tab_paths(&app), [beta.clone(), alpha.clone()]);
+    send(&mut app, &mut ui, Message::TabMove(1));
+    assert_eq!(tab_paths(&app), [alpha, beta]);
+    assert_eq!(app.tabs.active, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

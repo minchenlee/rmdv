@@ -240,6 +240,18 @@ pub enum Message {
     FindStepClicked(bool),
     TreeScrolled(iced::widget::scrollable::Viewport),
     OutlineScrolled(iced::widget::scrollable::Viewport),
+    /// ⌘⌥↑ / ⌘⌥↓: move the active tab one place up or down the list.
+    TabMove(i8),
+    /// A left press on tab row N: a click shows it, a drag moves it.
+    TabPress(usize),
+    /// The pointer entered tab row N; a tab being dragged moves there.
+    TabEnter(usize),
+    /// The pointer left tab row N.
+    TabExit(usize),
+    /// The left button went up (anywhere) after a [`Message::TabPress`].
+    TabRelease,
+    /// The window lost focus during a tab press: it ends, showing nothing.
+    TabPressCancel,
     /// The tab list in the left panel scrolled (#90).
     TabListScrolled(iced::widget::scrollable::Viewport),
     OverlayScrolled(iced::widget::scrollable::Viewport),
