@@ -1,8 +1,8 @@
 # MDV-033 — Stable block identity across reparses
 
-State: implemented, in review (design approved by Min 2026-12-05)
+State: done (design approved and accepted by Min 2026-12-05; merged via PR #107)
 Owner / accountable lead: Min
-Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
+Active writer: none
 Created: 2026-12-05
 Updated: 2026-12-05
 
@@ -111,7 +111,7 @@ from `NodeId`s; the reader-side changes merge with a small conflict in
 - [x] Scroll anchoring on same-file reload; fold / mind-map collapse kept and
       pruned; tests.
 - [ ] Unify with `doc::identity` after #98 merges.
-- [ ] Owner trial on Mac: an agent writing above the reading position.
+- [x] Owner trial on Mac: accepted 2026-12-05.
 
 ## Decision log
 

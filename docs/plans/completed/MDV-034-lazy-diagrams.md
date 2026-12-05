@@ -1,8 +1,8 @@
 # MDV-034 — Render diagrams near the viewport, fix the diagram LRU
 
-State: implemented, in review (design approved by Min 2026-12-05)
+State: done (design approved and accepted by Min 2026-12-05; merged via PR #107)
 Owner / accountable lead: Min
-Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
+Active writer: none
 Created: 2026-12-05
 Updated: 2026-12-05
 
@@ -54,7 +54,7 @@ Updated: 2026-12-05
       render frees its slot and primes the next one; scrolling primes too.
 - [x] Short (unwindowed) documents map the real scroll offset onto the
       estimated prefix in proportion, since they are never measured.
-- [ ] Owner trial on Mac with a diagram-heavy document.
+- [x] Owner trial on Mac: accepted 2026-12-05.
 - [ ] When #98 merges: the WYSIWYG surface reads `diagram_cache` with
       `peek` too; give it the same band from its visible rows.
 

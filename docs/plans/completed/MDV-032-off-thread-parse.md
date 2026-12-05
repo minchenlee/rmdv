@@ -1,8 +1,8 @@
 # MDV-032 — Parse and highlight the open document off the UI thread
 
-State: implemented, in review (design approved by Min 2026-12-05)
+State: done (design approved and accepted by Min 2026-12-05; merged via PR #107)
 Owner / accountable lead: Min
-Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
+Active writer: none
 Created: 2026-12-05
 Updated: 2026-12-05
 
@@ -65,7 +65,7 @@ After MDV-033 (uses its content keys and scroll anchoring).
 - [x] `src/prepare.rs` (pure prepare) + `App::load_ast_with` (apply).
 - [x] `apply_loaded_file` sends files ≥ 64 KB to `spawn_blocking`;
       `Message::DocumentPrepared` applies only the latest `prepare_generation`.
-- [ ] Owner trial on Mac with a multi-MB file.
+- [x] Owner trial on Mac: accepted 2026-12-05.
 
 ## Decision log
 
