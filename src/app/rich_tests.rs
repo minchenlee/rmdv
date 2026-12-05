@@ -6661,3 +6661,153 @@ fn rich_blocks_app_table_backspace_keeps_a_row_with_text_and_the_header() {
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert_eq!(rd(&h.app).doc.markdown(), TABLE);
 }
+
+// ---- table row and column grips (Min, 2026-12-05) ----
+
+/// Opens the menu of grip `grip` of the table in `h` (editing, the pointer
+/// over its cell first) and returns the message of item `label`.
+fn table_grip_item(h: &mut H, grip: crate::edit::TableGrip, label: &str) -> Option<Message> {
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let g = rd(&h.app)
+        .view
+        .row_table_grip_rect(key, grip)
+        .expect("grip");
+    let at = Point::new(g.center_x(), g.center_y()) + h.origin;
+    h.send(
+        at,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
+    );
+    h.click(at);
+    let ctx = h.app.context_menu.as_ref().expect("grip menu open");
+    let m = ctx.entries.iter().find_map(|e| match e {
+        context_menu::MenuEntry::Item {
+            label: l, message, ..
+        } if l == label => message.clone(),
+        _ => None,
+    });
+    h.app.context_menu = None;
+    m
+}
+
+#[test]
+fn rich_blocks_app_table_row_grip_deletes_its_row() {
+    let mut h = H::new(TABLE);
+    let m = table_grip_item(&mut h, crate::edit::TableGrip::Row(1), "Delete row").expect("item");
+    let _ = h.app.update(m);
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| e | f |\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_column_grip_deletes_its_column() {
+    let mut h = H::new(TABLE);
+    let m = table_grip_item(&mut h, crate::edit::TableGrip::Col(0), "Delete column").expect("item");
+    let _ = h.app.update(m);
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        !md.contains('a') && !md.contains('c') && !md.contains('e'),
+        "{md}"
+    );
+    assert!(
+        md.contains('b') && md.contains('d') && md.contains('f'),
+        "{md}"
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_row_grip_inserts_above() {
+    let mut h = H::new(TABLE);
+    let m =
+        table_grip_item(&mut h, crate::edit::TableGrip::Row(2), "Insert row above").expect("item");
+    let _ = h.app.update(m);
+    let md = rd(&h.app).doc.markdown();
+    let lines: Vec<&str> = md.lines().collect();
+    assert_eq!(lines.len(), 7, "{md}");
+    assert_eq!(lines[4], "| c | d |", "{md}");
+    assert_eq!(lines[6], "| e | f |", "{md}");
+}
+
+#[test]
+fn rich_blocks_app_table_header_has_no_row_grip() {
+    let h = H::new(TABLE);
+    let key = table_key(&h.app);
+    assert!(rd(&h.app)
+        .view
+        .row_table_grip_rect(key, crate::edit::TableGrip::Row(0))
+        .is_none());
+}
+
+#[test]
+fn rich_blocks_app_table_grips_shot() {
+    // A picture with RICH_APP_SHOTS set: the grips of the hovered cell.
+    let mut app = App::rich_for_test(TABLE);
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    let g = rd(&h.app)
+        .view
+        .row_table_grip_rect(key, crate::edit::TableGrip::Row(1))
+        .expect("grip");
+    let at = Point::new(g.center_x(), g.center_y()) + h.origin;
+    h.send(
+        at,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
+    );
+    let px = h.pixels_with_cursor(mouse::Cursor::Available(at));
+    save("table_grips", &px);
+    let c = Point::new(g.x + 2.0, g.y + 2.0) + h.origin;
+    let page = pixel_at(&px, (c.x - 30.0) as u32, c.y as u32);
+    let pill = pixel_at(&px, c.x as u32, c.y as u32);
+    assert!(max_channel_diff(pill, page) > 20, "{pill:?} {page:?}");
+}
+
+#[test]
+fn rich_blocks_app_table_row_grip_drag_moves_the_row() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let g = rd(&h.app)
+        .view
+        .row_table_grip_rect(key, crate::edit::TableGrip::Row(1))
+        .expect("grip");
+    let at = Point::new(g.center_x(), g.center_y()) + h.origin;
+    // Below the last row.
+    let to = Point::new(at.x, r.y + r.height + 2.0);
+    h.send(
+        at,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
+    );
+    h.send(
+        at,
+        vec![Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))],
+    );
+    h.send(
+        to,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: to })],
+    );
+    h.send(
+        to,
+        vec![Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))],
+    );
+    assert!(h.app.context_menu.is_none());
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| e | f |\n| c | d |\n"
+    );
+    // One undo puts it back.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), TABLE);
+}

@@ -778,6 +778,48 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Moves body row `from` of table `id` before row `before` (rows count
+    /// from the header, 0; `before` is past the last row to move it to the
+    /// end). The header does not move. Both rows keep their recorded lines;
+    /// the caret goes to the moved row (Min, 2026-12-05: dragging a row's
+    /// grip).
+    pub fn move_row(&mut self, id: NodeId, from: usize, before: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let old_rows_len = node.table()?.rows.len();
+        if from == 0 || from > old_rows_len || before == 0 || before > old_rows_len + 1 {
+            return None;
+        }
+        let (src, mut dst) = (from - 1, before - 1);
+        if dst == src || dst == src + 1 {
+            return None;
+        }
+        if dst > src {
+            dst -= 1;
+        }
+        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let row = table.rows.remove(src);
+        table.rows.insert(dst, row);
+        if let Some(ts) = node.syntax.table.as_mut() {
+            if src < ts.body_lines.len() && dst < ts.body_lines.len() {
+                let line = ts.body_lines.remove(src);
+                ts.body_lines.insert(dst, line);
+            }
+        }
+        let col = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.col);
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(id, CellPos { row: dst + 1, col }, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     /// Drops body row `row` of table `id` and leaves the table: an empty
     /// paragraph after it takes the caret (one undo step). Enter on an empty
     /// last row (Min, 2026-12-05), as Enter on an empty last line leaves a

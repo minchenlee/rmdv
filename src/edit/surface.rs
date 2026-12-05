@@ -11,7 +11,7 @@ use super::embed;
 use super::input::{self, KeyOutcome};
 use super::rows::{Level, Marker, RowContent, RowKey};
 use super::text_layout::{self, Deco};
-use super::view::{Action, Edit, Pos, TextPos, View};
+use super::view::{Action, Edit, Pos, TableGrip, TextPos, View};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -87,6 +87,17 @@ struct HandleDrag {
     depth: Option<usize>,
 }
 
+/// A press on a table row's grip: a click opens the row's menu, a drag
+/// moves the row.
+struct RowDrag {
+    key: RowKey,
+    from: usize,
+    start: Point,
+    moved: bool,
+    /// The row it would go before, and the y of the line that shows it.
+    slot: Option<(usize, f32)>,
+}
+
 pub(crate) struct State {
     pub focused: bool,
     dragging: bool,
@@ -107,6 +118,10 @@ pub(crate) struct State {
     hover_chevron: Option<RowKey>,
     /// The table whose add-column bar is under the pointer.
     hover_add: Option<RowKey>,
+    /// The table cell under the pointer (its grips show) and the grip.
+    hover_cell: Option<(RowKey, usize, usize)>,
+    hover_grip: Option<(RowKey, TableGrip)>,
+    row_drag: Option<RowDrag>,
     handle_drag: Option<HandleDrag>,
     cursor_pos: Option<Point>,
 }
@@ -129,6 +144,9 @@ impl Default for State {
             hover_handle: None,
             hover_chevron: None,
             hover_add: None,
+            hover_cell: None,
+            hover_grip: None,
+            row_drag: None,
             handle_drag: None,
             cursor_pos: None,
         }
@@ -286,6 +304,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             .is_some_and(|p| p.x >= bounds.x + bounds.width - SCROLLBAR_HIT);
         // Active handle drag captures Escape before children or surface key handling,
         // and owns pointer events so dragging over embedded widgets stays smooth.
+        if tree.state.downcast_ref::<State>().row_drag.is_some()
+            && matches!(
+                event,
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                })
+            )
+        {
+            tree.state.downcast_mut::<State>().row_drag = None;
+            shell.request_redraw();
+            shell.capture_event();
+            return;
+        }
         if tree.state.downcast_ref::<State>().handle_drag.is_some()
             && matches!(
                 event,
@@ -319,6 +351,32 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         },
                     )
                 };
+                let grip = if editing {
+                    self.view.0.borrow().table_grip_at(lp)
+                } else {
+                    None
+                };
+                match grip {
+                    Some((key, TableGrip::Row(from))) => {
+                        let s = tree.state.downcast_mut::<State>();
+                        s.focused = true;
+                        s.row_drag = Some(RowDrag {
+                            key,
+                            from,
+                            start: lp,
+                            moved: false,
+                            slot: None,
+                        });
+                        shell.capture_event();
+                        return;
+                    }
+                    Some((key, grip)) => {
+                        publish(shell, Action::TableGrip { key, grip });
+                        shell.capture_event();
+                        return;
+                    }
+                    None => {}
+                }
                 if let Some(key) = add {
                     publish(shell, Action::TableAddColumn(key));
                     shell.capture_event();
@@ -366,7 +424,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         let surface_owns_keys = keyboard_event && editing;
         let dragging = {
             let s = tree.state.downcast_ref::<State>();
-            s.dragging || s.bar_grab.is_some() || s.handle_drag.is_some()
+            s.dragging || s.bar_grab.is_some() || s.handle_drag.is_some() || s.row_drag.is_some()
         };
         let surface_owns_pointer =
             matches!(event, Event::Mouse(_)) && ((on_bar && is_press) || dragging);
@@ -465,6 +523,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
                     }
+                } else if let Some(drag) = state.row_drag.as_mut() {
+                    if (lp.y - drag.start.y).abs() >= DRAG_THRESHOLD {
+                        drag.moved = true;
+                    }
+                    if drag.moved {
+                        drag.slot = self.view.table_row_slot(drag.key, lp.y);
+                        shell.request_redraw();
+                    }
                 } else if let Some(drag) = state.handle_drag.as_mut() {
                     let slot = self.view.drop_slot_at(lp);
                     let dist = (lp.x - drag.start.x).hypot(lp.y - drag.start.y);
@@ -498,6 +564,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         } else {
                             (None, None, None, None)
                         };
+                    let (new_cell, new_grip) = if editing && bounds.contains(*position) && !on_bar {
+                        let inner = self.view.0.borrow();
+                        (inner.table_cell_at(lp), inner.table_grip_at(lp))
+                    } else {
+                        (None, None)
+                    };
+                    if state.hover_cell != new_cell || state.hover_grip != new_grip {
+                        state.hover_cell = new_cell;
+                        state.hover_grip = new_grip;
+                        shell.request_redraw();
+                    }
                     if state.hover_row != new_row
                         || state.hover_handle != new_handle
                         || state.hover_chevron != new_chevron
@@ -513,6 +590,30 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.bar_grab = None;
+                if let Some(drag) = state.row_drag.take() {
+                    let key = drag.key;
+                    match drag.slot.filter(|_| drag.moved) {
+                        Some((before, _)) => publish(
+                            shell,
+                            Action::TableMoveRow {
+                                key,
+                                from: drag.from,
+                                before,
+                            },
+                        ),
+                        None if drag.moved => {}
+                        None => publish(
+                            shell,
+                            Action::TableGrip {
+                                key,
+                                grip: TableGrip::Row(drag.from),
+                            },
+                        ),
+                    }
+                    shell.request_redraw();
+                    shell.capture_event();
+                    return;
+                }
                 if let Some(drag) = state.handle_drag.take() {
                     if drag.moved {
                         let (before, depth) = state
@@ -624,6 +725,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 shell.capture_event();
             }
             Event::Window(iced::window::Event::Unfocused) => {
+                state.row_drag = None;
                 if state.handle_drag.take().is_some() {
                     shell.request_redraw();
                 }
@@ -1051,6 +1153,61 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         clip,
                     );
                 }
+                // The grips of the hovered cell's row and column; over a
+                // grip, its row or column tinted.
+                if let Some((key, row, col)) = state.hover_cell {
+                    if let Some(i) = inner.find(key) {
+                        for grip in [TableGrip::Row(row), TableGrip::Col(col)] {
+                            let Some(r) = inner.table_grip_rect(i, grip) else {
+                                continue;
+                            };
+                            let win = r + Vector::new(bounds.x, bounds.y);
+                            let hot = state.hover_grip == Some((key, grip));
+                            quad(
+                                renderer,
+                                win,
+                                4.0,
+                                if hot { st.accent } else { st.table_border },
+                            );
+                            let dot = if hot { st.accent_fg } else { st.fg };
+                            let (n, step, vertical) = match grip {
+                                TableGrip::Row(_) => (3, 4.0, true),
+                                TableGrip::Col(_) => (3, 5.0, false),
+                            };
+                            for k in 0..n {
+                                let d = (k as f32 - 1.0) * step;
+                                let c = if vertical {
+                                    Point::new(win.center_x(), win.center_y() + d)
+                                } else {
+                                    Point::new(win.center_x() + d, win.center_y())
+                                };
+                                quad(
+                                    renderer,
+                                    Rectangle::new(c - Vector::new(1.0, 1.0), Size::new(2.0, 2.0)),
+                                    1.0,
+                                    dot,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(drag) = state.row_drag.as_ref().filter(|d| d.moved) {
+                    if let (Some((_, y)), Some(i)) = (drag.slot, inner.find(drag.key)) {
+                        if let Some(r) = inner.table_add_rect(i) {
+                            let x = inner.row_x(i);
+                            let w = r.x - super::view::TABLE_ADD_GAP - x;
+                            quad(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(bounds.x + x, bounds.y + y - 1.0),
+                                    Size::new(w.max(0.0), 2.0),
+                                ),
+                                1.0,
+                                st.accent,
+                            );
+                        }
+                    }
+                }
                 if let Some(drag) = state.handle_drag.as_ref().filter(|d| d.moved) {
                     let right = inner.column_x + inner.column_w;
                     let line = Rectangle::new(
@@ -1080,7 +1237,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
-        if state.handle_drag.as_ref().is_some_and(|d| d.moved) {
+        if state.handle_drag.as_ref().is_some_and(|d| d.moved)
+            || state.row_drag.as_ref().is_some_and(|d| d.moved)
+        {
             return mouse::Interaction::Grabbing;
         }
         let bounds = layout.bounds();
@@ -1090,7 +1249,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
             return mouse::Interaction::default();
         }
-        if state.hover_chevron.is_some() || (self.view.editing() && state.hover_add.is_some()) {
+        if state.hover_chevron.is_some()
+            || (self.view.editing() && (state.hover_add.is_some() || state.hover_grip.is_some()))
+        {
             return mouse::Interaction::Pointer;
         }
         if self.view.editing() && state.hover_handle.is_some() {

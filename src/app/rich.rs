@@ -1786,6 +1786,44 @@ impl App {
         iced::clipboard::write(md)
     }
 
+    fn rich_open_table_grip_menu(&mut self, key: RowKey, grip: edit::TableGrip) -> Task<Message> {
+        self.rich_dismiss_popups();
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return Task::none();
+        };
+        let Some(r) = rd.view.row_table_grip_rect(key, grip) else {
+            return Task::none();
+        };
+        let o = rd.view.surface_origin();
+        let (at, ops) = match grip {
+            edit::TableGrip::Row(row) => (
+                (row, 0),
+                [TableOp::RowAbove, TableOp::RowBelow, TableOp::DeleteRow],
+            ),
+            edit::TableGrip::Col(col) => (
+                (0, col),
+                [
+                    TableOp::ColumnLeft,
+                    TableOp::ColumnRight,
+                    TableOp::DeleteColumn,
+                ],
+            ),
+        };
+        let menu_at = iced::Point::new(o.x + r.x, o.y + r.y + r.height + 4.0);
+        let mut entries = Vec::new();
+        for op in ops {
+            if matches!(op, TableOp::DeleteRow | TableOp::DeleteColumn) {
+                entries.push(context_menu::MenuEntry::Separator);
+            }
+            entries.push(context_menu::MenuEntry::item(
+                op.label(),
+                Message::RichBlockOp(RichBlockOp::Table(key, at, op)),
+            ));
+        }
+        self.open_context_menu_at(menu_at, entries, None);
+        Task::none()
+    }
+
     fn rich_open_block_menu(&mut self, key: RowKey) -> Task<Message> {
         self.rich_dismiss_popups();
         let Some(rd) = self.rich.doc.as_ref() else {
@@ -2124,6 +2162,21 @@ impl App {
     fn rich_action(&mut self, action: Action) -> Task<Message> {
         if matches!(action, Action::PasteImage) {
             return self.rich_paste_image();
+        }
+        // A dragged row grip: the row moves (Min, 2026-12-05).
+        if let Action::TableMoveRow { key, from, before } = action {
+            let Some(rd) = self.rich.doc.as_mut() else {
+                return Task::none();
+            };
+            return match rd.doc.move_row(NodeId(key), from, before) {
+                Some(change) => self.rich_apply_change(change),
+                None => Task::none(),
+            };
+        }
+        // A table's row or column grip: that row's or column's menu, beside
+        // the grip (Min, 2026-12-05).
+        if let Action::TableGrip { key, grip } = action {
+            return self.rich_open_table_grip_menu(key, grip);
         }
         // A table's add-column bar: a column after the last, the caret in
         // its header cell (Min, 2026-12-05).
