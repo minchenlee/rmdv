@@ -1095,3 +1095,81 @@ fn a_tooltip_has_an_opaque_fill_in_every_theme() {
         );
     }
 }
+
+#[test]
+fn a_tab_click_closes_the_vault_search_page() {
+    let (mut app, dir) = tree_fixture("tabs-vault");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    send(&mut app, &mut ui, Message::OpenInNewTab(beta.clone()));
+
+    // The tab already on screen sits under the search page.
+    send(&mut app, &mut ui, Message::OpenVaultSearch);
+    assert!(app.vault_open);
+    send(&mut app, &mut ui, Message::TabActivate(1));
+    assert!(!app.vault_open, "its own tab shows the document again");
+
+    // Another tab replaces the search page too.
+    send(&mut app, &mut ui, Message::OpenVaultSearch);
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    settle(&mut app, &mut ui);
+    assert!(!app.vault_open);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cli_open_with_every_tab_taken_keeps_the_file_on_screen() {
+    let (mut app, dir) = tree_fixture("tabs-ipc-full");
+    let mut ui = PointerUi::new();
+    let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
+    send(&mut app, &mut ui, Message::Open(alpha.clone()));
+    let mut filler = 0;
+    while !app.tabs_full() {
+        app.tabs.tabs.push(crate::tabs::Tab::new(
+            dir.join(format!("filler-{filler}.md")),
+            Some(&dir),
+        ));
+        filler += 1;
+    }
+    let before = tab_paths(&app);
+
+    // `rmdv open` answers with the reason and leaves the tab on screen.
+    let (sender, mut answer) = futures::channel::oneshot::channel();
+    let reply = std::sync::Arc::new(std::sync::Mutex::new(Some(sender)));
+    let task = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 7,
+            cmd: crate::ipc::Cmd::Open {
+                file: beta.to_string_lossy().into_owned(),
+                line: None,
+                section: None,
+                focus: crate::ipc::FocusBehavior::Suppress,
+            },
+        },
+        reply,
+    ));
+    run(&mut app, &mut ui, task);
+    settle(&mut app, &mut ui);
+    let response = answer.try_recv().expect("answered").expect("a response");
+    assert!(!response.ok);
+    assert_eq!(response.error, Some(app.tabs_full_message()));
+    assert_eq!(tab_paths(&app), before);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    // A file from Finder is refused the same way.
+    let task = app.begin_ipc_file_open(beta.clone(), None);
+    run(&mut app, &mut ui, task);
+    settle(&mut app, &mut ui);
+    assert_eq!(tab_paths(&app), before);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+
+    // A file that already has a tab still shows.
+    let task = app.begin_ipc_file_open(alpha.clone(), None);
+    run(&mut app, &mut ui, task);
+    assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
