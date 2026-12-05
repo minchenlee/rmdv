@@ -13,6 +13,7 @@ impl App {
         // Only while a context menu is open.
         let menu_scope = self.context_menu.is_some().then(|| self.menu_scope());
         let outline_was_shown = self.outline_shown();
+        let tabs_before = (self.tabs.active, self.tabs.len(), self.tab_list_shown());
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
         // A menu closes when what is under it changes: an overlay, a view,
@@ -75,6 +76,17 @@ impl App {
         // open (#90).
         if self.pending_tab_switch.is_some() {
             task = Task::batch([task, self.resume_tab_switch()]);
+        }
+        // However a tab became active (⌘⇧[ ⌘⇧], ⌘1–9, a new tab, a
+        // close), or the tab list came into view (⌘\, ⌘B, the left-edge
+        // peek), the list scrolls to show the active row.
+        let shown = self.tab_list_shown();
+        if shown != tabs_before.2 {
+            // A list built again starts at the top; the old offset is gone.
+            self.tab_list_viewport = None;
+        }
+        if shown && (self.tabs.active, self.tabs.len(), shown) != tabs_before {
+            task = Task::batch([task, self.scroll_tab_list_to_active()]);
         }
         if (self.workspace_epoch, self.expanded.len()) == before {
             return task;
@@ -3564,6 +3576,10 @@ impl App {
             Message::TreeScrolled(v) => {
                 self.tree_viewport = Some(v);
                 self.last_scroll_at = Some(std::time::Instant::now());
+                Task::none()
+            }
+            Message::TabListScrolled(v) => {
+                self.tab_list_viewport = Some(v);
                 Task::none()
             }
             Message::OutlineScrolled(v) => {

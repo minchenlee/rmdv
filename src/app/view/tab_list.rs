@@ -16,6 +16,12 @@ pub(in crate::app) const TAB_LIST_MAX_H: f32 = TAB_ROW_H * 10.0 + 8.0;
 /// Container id of the tab list, for tests.
 pub(in crate::app) const TAB_LIST_ID: &str = "tab-list";
 
+/// Id of the tab list's scrollable, to keep the active tab in view.
+pub(in crate::app) const TAB_LIST_SCROLL_ID: &str = "tab-list-scroll";
+
+/// Distance from one tab row's top to the next: the row and its 1 px gap.
+pub(in crate::app) const TAB_ROW_PITCH: f32 = TAB_ROW_H + 1.0;
+
 /// The tab list, or nothing while no tab is open.
 pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element<'a, Message>> {
     if app.tabs.is_empty() {
@@ -26,6 +32,8 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
         rows = rows.push(tab_row(index, tab, index == app.tabs.active, pal));
     }
     let list = scrollable(rows)
+        .id(iced::widget::Id::new(TAB_LIST_SCROLL_ID))
+        .on_scroll(Message::TabListScrolled)
         .direction(slim_scroll_direction())
         .style(move |_, status| sleek_scrollable_style(status, pal, false));
     let divider = container(Space::new().height(1.0))
