@@ -1366,7 +1366,17 @@ impl App {
                 self.copy_flash.map(|(_, key)| key),
             );
             let el = match src {
-                Some(s) => src_editor(el, s, &pal, &self.typography),
+                Some(s) => {
+                    let label = match rd.doc.node(s.node).map(|n| n.kind()) {
+                        Some(Kind::Diagram { kind, .. }) => match kind {
+                            doc::DiagramKind::Math => "LaTeX",
+                            doc::DiagramKind::Mermaid => "Mermaid",
+                            doc::DiagramKind::Dot => "DOT",
+                        },
+                        _ => "Markdown",
+                    };
+                    src_editor(el, s, label, &pal, &self.typography)
+                }
                 None => el,
             };
             // A click on a drawn diagram edits this row's block: equal
@@ -2114,6 +2124,26 @@ impl App {
     fn rich_action(&mut self, action: Action) -> Task<Message> {
         if matches!(action, Action::PasteImage) {
             return self.rich_paste_image();
+        }
+        // A table's add-column bar: a column after the last, the caret in
+        // its header cell (Min, 2026-12-05).
+        if let Action::TableAddColumn(key) = action {
+            let cols =
+                self.rich
+                    .doc
+                    .as_ref()
+                    .and_then(|rd| match rd.doc.node(NodeId(key))?.kind() {
+                        Kind::Table(t) => Some(t.cols()),
+                        _ => None,
+                    });
+            let Some(cols) = cols else {
+                return Task::none();
+            };
+            return self.rich_block_op(RichBlockOp::Table(
+                key,
+                (0, cols.saturating_sub(1)),
+                TableOp::ColumnRight,
+            ));
         }
         // Clicking the surface or receiving a text edit cancels an open ⌘K
         // link field before the view moves the caret or edits the text.
@@ -3755,21 +3785,80 @@ fn diagram_hash(blocks: &[(BlockId, Block)]) -> Option<u64> {
 fn src_editor<'a>(
     preview: Element<'a, Message>,
     s: &'a SrcEditor,
+    label: &'static str,
     pal: &Palette,
     typ: &crate::theme::Typography,
 ) -> Element<'a, Message> {
+    // One card (Min's design A, 2026-12-05): the preview on top, a hairline,
+    // then the source on a darker strip (the page's surface) with its language and how to leave.
+    let pal = *pal;
     let field = iced::widget::text_editor(&s.content)
         .id(App::rich_src_input_id())
         .on_action(Message::RichSrcAction)
         .font(iced::Font::MONOSPACE)
         .size(typ.code_size)
-        .padding(Padding::from([8, 12]))
-        .height(Length::Shrink);
-    let mut col = iced::widget::column![preview, field].spacing(6);
+        .padding(Padding::from([4, 0]))
+        .height(Length::Shrink)
+        .style(move |_, _| iced::widget::text_editor::Style {
+            background: iced::Color::TRANSPARENT.into(),
+            border: iced::Border::default(),
+            placeholder: pal.subtle,
+            value: pal.fg,
+            selection: pal.selection,
+        });
+    let hint = iced::widget::text(format!("{label} · Esc"))
+        .size(11)
+        .color(pal.subtle);
+    let src_row = iced::widget::row![field, hint]
+        .spacing(12)
+        .align_y(iced::Alignment::Center);
+    let mut src_col = iced::widget::column![src_row].spacing(4);
     if let Some(e) = &s.error {
-        col = col.push(iced::widget::text(format!("⚠ {e}")).size(12).color(pal.fg));
+        src_col = src_col.push(
+            iced::widget::text(format!("⚠ {e}"))
+                .size(12)
+                .color(pal.muted),
+        );
     }
-    col.into()
+    let strip = container(src_col)
+        .padding(Padding::from([8, 14]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: iced::Border {
+                radius: iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: 9.0,
+                    bottom_left: 9.0,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    let hairline = container(Space::new().height(1))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.code_border.into()),
+            ..Default::default()
+        });
+    container(iced::widget::column![
+        container(preview).padding(Padding::from([10, 12])),
+        hairline,
+        strip
+    ])
+    .width(Length::Fill)
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(pal.code_bg.into()),
+        border: iced::Border {
+            color: pal.code_border,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn is_table(doc: &Document, key: RowKey) -> bool {

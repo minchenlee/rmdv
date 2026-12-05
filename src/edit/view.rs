@@ -25,6 +25,12 @@ pub(crate) const HANDLE_H: f32 = 20.0;
 pub(crate) const HANDLE_GAP: f32 = 4.0;
 /// Heading fold chevron hit square matching `crate::render::FOLD_CHEVRON_HIT`.
 pub(crate) const FOLD_CHEVRON_HIT: f32 = 24.0;
+/// A table's add-column bar (Min's design, 2026-12-05): its width and its
+/// gap to the table's right edge. There is no bar below a table: blocks are
+/// `BLOCK_GAP` apart, so it would cover the next block; Tab in the last cell
+/// and Enter in the last row add a row.
+pub(crate) const TABLE_ADD_W: f32 = 16.0;
+pub(crate) const TABLE_ADD_GAP: f32 = 6.0;
 
 /// Rows this far outside the viewport (in viewports) are still shaped and
 /// get their embedded child widget.
@@ -216,6 +222,9 @@ pub enum Action {
     },
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
+    /// A table's add-column bar clicked: a column after the last. The owner
+    /// edits the table; the view does nothing.
+    TableAddColumn(RowKey),
 }
 
 impl Action {
@@ -498,6 +507,34 @@ impl Inner {
             Point::new(x, y),
             Size::new(FOLD_CHEVRON_HIT, FOLD_CHEVRON_HIT),
         ))
+    }
+
+    /// The add-column bar of table row `i` in widget coordinates.
+    pub fn table_add_rect(&self, i: usize) -> Option<Rectangle> {
+        let row = self.rows.get(i)?;
+        let grid = row.shaped.as_ref()?.grid.as_ref()?;
+        let w: f32 = grid.cols.iter().sum();
+        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
+        let h = grid.rows.iter().sum::<f32>() + rules;
+        Some(Rectangle::new(
+            Point::new(self.row_x(i) + w + TABLE_ADD_GAP, row.top - self.scroll),
+            Size::new(TABLE_ADD_W, h),
+        ))
+    }
+
+    /// The table whose add-column bar is under widget-local point `p`.
+    pub fn table_add_at(&self, p: Point) -> Option<RowKey> {
+        let doc_y = p.y + self.scroll;
+        let start = self.rows.partition_point(|r| r.top + r.height < doc_y);
+        for (i, row) in self.rows.iter().enumerate().skip(start) {
+            if row.top > doc_y {
+                break;
+            }
+            if self.table_add_rect(i).is_some_and(|r| r.contains(p)) {
+                return Some(row.spec.key);
+            }
+        }
+        None
     }
 
     /// Handle under widget-local point `p`, if any.
@@ -1689,6 +1726,10 @@ impl Inner {
                 follow = false;
                 Some(Request::ToggleFold(key))
             }
+            Action::TableAddColumn(_) => {
+                follow = false;
+                None
+            }
         };
         self.layout_pass(fs);
         if follow && self.reveal_caret(fs) {
@@ -2417,6 +2458,12 @@ impl View {
     }
 
     /// Heading fold chevron box for `key` in widget coordinates.
+    /// The add-column bar of table row `key`, in widget coordinates.
+    pub fn row_table_add_rect(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        inner.table_add_rect(inner.find(key)?)
+    }
+
     pub fn row_chevron_rect(&self, key: RowKey) -> Option<Rectangle> {
         let inner = self.0.borrow();
         inner.chevron_rect(inner.find(key)?)

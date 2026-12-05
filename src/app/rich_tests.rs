@@ -6546,3 +6546,67 @@ fn rich_blocks_app_range_from_the_code_end_typing_is_saved() {
     h.type_text("x");
     assert_eq!(rd(&h.app).doc.markdown(), "```\nabcx\n```\n\n&#32;text.\n");
 }
+
+// ---- table add-column bar (Min, 2026-12-05) ----
+
+/// The window point at the middle of table `key`'s add-column bar.
+fn table_add_point(h: &H, key: u64) -> Point {
+    let b = rd(&h.app).view.row_table_add_rect(key).expect("add bar");
+    Point::new(b.center_x(), b.center_y()) + h.origin
+}
+
+#[test]
+fn rich_blocks_app_table_add_bar_appends_a_column() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let at = table_add_point(&h, key);
+    h.click(at);
+    h.type_text("n");
+    let md = rd(&h.app).doc.markdown();
+    let lines: Vec<&str> = md.lines().collect();
+    assert_eq!(lines.len(), 6, "{md}");
+    for line in &lines[2..] {
+        assert_eq!(line.matches('|').count(), 4, "{md}");
+    }
+    // The caret is in the new header cell.
+    assert!(lines[2].find('n') > lines[2].find('b'), "{md}");
+}
+
+#[test]
+fn rich_blocks_app_table_add_bar_is_inert_while_reading() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    let at = table_add_point(&h, key);
+    h.click(at);
+    assert_eq!(rd(&h.app).doc.markdown(), TABLE);
+}
+
+#[test]
+fn rich_blocks_app_table_add_bar_and_math_card_shots() {
+    // Pictures with RICH_APP_SHOTS set: the bar beside a table with the
+    // caret in it, and the math source card.
+    let mut app = App::rich_for_test(TABLE);
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    let px = h.shot("table_add_bar");
+    // The bar's stroke differs from the page behind it.
+    let c = rd(&h.app).view.row_table_add_rect(key).expect("bar");
+    let c = c + Vector::new(h.origin.x, h.origin.y);
+    let edge = pixel_at(&px, c.x as u32, c.center_y() as u32);
+    let page = pixel_at(&px, (c.x + c.width + 30.0) as u32, c.center_y() as u32);
+    assert!(max_channel_diff(edge, page) > 8, "{edge:?} {page:?}");
+
+    let mut app = App::rich_for_test("Intro.\n\n$$\nE = mc^2\n$$\n\nAfter.\n");
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
+    let key = diagram_key(&h.app);
+    click_embed(&mut h, key);
+    assert!(h.app.rich_src_state().is_some());
+    h.shot("math_source_card");
+}

@@ -105,6 +105,8 @@ pub(crate) struct State {
     hover_row: Option<RowKey>,
     hover_handle: Option<RowKey>,
     hover_chevron: Option<RowKey>,
+    /// The table whose add-column bar is under the pointer.
+    hover_add: Option<RowKey>,
     handle_drag: Option<HandleDrag>,
     cursor_pos: Option<Point>,
 }
@@ -126,6 +128,7 @@ impl Default for State {
             hover_row: None,
             hover_handle: None,
             hover_chevron: None,
+            hover_add: None,
             handle_drag: None,
             cursor_pos: None,
         }
@@ -304,13 +307,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         {
             if let Some(p) = cursor.position_over(bounds) {
                 let lp = local(p);
-                let (chev, handle) = {
+                let (chev, handle, add) = {
                     let inner = self.view.0.borrow();
                     (
                         inner.chevron_at(lp),
                         if editing { inner.handle_at(lp) } else { None },
+                        if editing {
+                            inner.table_add_at(lp)
+                        } else {
+                            None
+                        },
                     )
                 };
+                if let Some(key) = add {
+                    publish(shell, Action::TableAddColumn(key));
+                    shell.capture_event();
+                    return;
+                }
                 if let Some(key) = chev {
                     publish(shell, Action::ToggleFold(key));
                     shell.capture_event();
@@ -468,23 +481,32 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 } else if state.dragging {
                     publish(shell, Action::Drag(lp));
                 } else {
-                    let (new_row, new_handle, new_chevron) =
+                    let (new_row, new_handle, new_chevron, new_add) =
                         if bounds.contains(*position) && !on_bar {
                             let inner = self.view.0.borrow();
                             let chev = inner.chevron_at(lp);
-                            let row = inner.gutter_row_at(lp);
+                            let add = if editing {
+                                inner.table_add_at(lp)
+                            } else {
+                                None
+                            };
+                            // The bar sits outside the table: over it, its
+                            // table stays the hovered row.
+                            let row = add.or_else(|| inner.gutter_row_at(lp));
                             let handle = if editing { inner.handle_at(lp) } else { None };
-                            (row, handle, chev)
+                            (row, handle, chev, add)
                         } else {
-                            (None, None, None)
+                            (None, None, None, None)
                         };
                     if state.hover_row != new_row
                         || state.hover_handle != new_handle
                         || state.hover_chevron != new_chevron
+                        || state.hover_add != new_add
                     {
                         state.hover_row = new_row;
                         state.hover_handle = new_handle;
                         state.hover_chevron = new_chevron;
+                        state.hover_add = new_add;
                         shell.request_redraw();
                     }
                 }
@@ -980,6 +1002,55 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         }
                     }
                 }
+                // A table's add-column bar: while the pointer is over the
+                // table or the bar, or the caret is in the table.
+                use iced::advanced::Renderer as _;
+                let caret_row = self.view.caret().map(|c| c.key);
+                let mut shown = vec![state.hover_row, caret_row];
+                if shown[0] == shown[1] {
+                    shown.pop();
+                }
+                for key in shown.into_iter().flatten() {
+                    let Some(r) = inner.find(key).and_then(|i| inner.table_add_rect(i)) else {
+                        continue;
+                    };
+                    let win = r + Vector::new(bounds.x, bounds.y);
+                    let hot = state.hover_add == Some(key);
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: win,
+                            border: iced::Border {
+                                color: if hot { st.accent } else { st.table_border },
+                                width: 1.0,
+                                radius: 5.0.into(),
+                            },
+                            snap: true,
+                            ..renderer::Quad::default()
+                        },
+                        if hot {
+                            st.embed_tint
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    );
+                    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
+                    renderer.fill_text(
+                        Text {
+                            content: "+".to_string(),
+                            bounds: Size::INFINITE,
+                            size: iced::Pixels(15.0),
+                            line_height: LineHeight::default(),
+                            font: iced::Font::default(),
+                            align_x: Alignment::Center,
+                            align_y: iced::alignment::Vertical::Center,
+                            shaping: Shaping::Basic,
+                            wrapping: Wrapping::None,
+                        },
+                        Point::new(win.center_x(), win.center_y()),
+                        if hot { st.fg } else { st.muted },
+                        clip,
+                    );
+                }
                 if let Some(drag) = state.handle_drag.as_ref().filter(|d| d.moved) {
                     let right = inner.column_x + inner.column_w;
                     let line = Rectangle::new(
@@ -1019,7 +1090,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
             return mouse::Interaction::default();
         }
-        if state.hover_chevron.is_some() {
+        if state.hover_chevron.is_some() || (self.view.editing() && state.hover_add.is_some()) {
             return mouse::Interaction::Pointer;
         }
         if self.view.editing() && state.hover_handle.is_some() {
