@@ -2622,11 +2622,9 @@ impl App {
             return cut_to(y);
         };
         let current = viewport.absolute_offset().y;
-        let (cut, glide) = smooth_scroll::plan_glide(current, y, viewport.bounds().height);
-        self.smooth_scroll.stop();
-        if glide.abs() >= 0.5 {
-            self.smooth_scroll.add(glide);
-        }
+        let view_h = viewport.bounds().height;
+        let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
+        self.smooth_scroll.slide(glide, view_h);
         cut.map_or_else(Task::none, cut_to)
     }
 

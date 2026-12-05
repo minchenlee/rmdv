@@ -3820,7 +3820,10 @@ impl App {
                         Some(idx) => self.rebuild_virt_around_block(idx),
                         None => self.rebuild_virt_here(),
                     }
-                    let spy = self.update_outline_spy(anchor.is_some());
+                    // A jump's slide is still the jump: the clicked section stays marked
+                    // while the page travels to it.
+                    let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
+                    let spy = self.update_outline_spy(jumping);
                     return Task::batch([
                         checkpoint,
                         restore.unwrap_or_else(Task::none),
@@ -3828,7 +3831,10 @@ impl App {
                         spy,
                     ]);
                 }
-                let spy = self.update_outline_spy(anchor.is_some());
+                // A jump's slide is still the jump: the clicked section stays marked
+                // while the page travels to it.
+                let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
+                let spy = self.update_outline_spy(jumping);
                 Task::batch([checkpoint, restore.unwrap_or_else(Task::none), spy])
             }
             Message::TableScrolled => {

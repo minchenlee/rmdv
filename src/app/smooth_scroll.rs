@@ -19,10 +19,25 @@ const SETTLE_PX: f32 = 0.5;
 /// busy) counts as this long, so one late frame does not jump.
 const MAX_FRAME: Duration = Duration::from_millis(50);
 
-/// A jump this many view heights or farther starts close to the target and
-/// glides the rest: gliding across the whole document would show blank
-/// spacers for blocks the virtual window has not built.
-pub(super) const GLIDE_MAX_VIEWS: f32 = 0.6;
+/// A jump farther than this many view heights starts this far from the
+/// target and slides the rest: sliding across the whole document would
+/// show blank spacers for blocks the virtual window has not built. The
+/// window built around a jump's target reaches about 1.9 views above it.
+pub(super) const GLIDE_MAX_VIEWS: f32 = 1.8;
+
+/// Shortest and longest slide of a jump.
+const JUMP_MIN: Duration = Duration::from_millis(240);
+const JUMP_MAX: Duration = Duration::from_millis(420);
+
+/// A jump's slide: a fixed distance over a fixed time, eased in and out, so
+/// the reader sees the page travel instead of a cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Timed {
+    total: f32,
+    done: f32,
+    elapsed: Duration,
+    duration: Duration,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct SmoothScroll {
@@ -30,9 +45,16 @@ pub(super) struct SmoothScroll {
     remaining: f32,
     /// When the last step was taken; `None` until the first frame.
     last: Option<Instant>,
+    /// Set while a jump slides; key steps chase instead.
+    timed: Option<Timed>,
 }
 
 impl SmoothScroll {
+    /// Whether a jump is sliding (not a key step).
+    pub(super) fn is_sliding(&self) -> bool {
+        self.timed.is_some()
+    }
+
     /// Whether frames are needed.
     pub(super) fn is_active(&self) -> bool {
         self.remaining != 0.0
@@ -42,6 +64,8 @@ impl SmoothScroll {
     /// direction drops what was left of the other way, as a reader expects
     /// from tapping `k` right after `j`.
     pub(super) fn add(&mut self, dy: f32) {
+        // A key during a jump's slide takes over from where it is.
+        self.timed = None;
         if self.remaining != 0.0 && self.remaining.signum() != dy.signum() {
             self.remaining = 0.0;
         }
@@ -49,6 +73,21 @@ impl SmoothScroll {
             self.last = None;
         }
         self.remaining += dy;
+    }
+
+    /// Slides `distance` over a time that grows with it (a jump).
+    pub(super) fn slide(&mut self, distance: f32, view_h: f32) {
+        self.stop();
+        if distance.abs() < SETTLE_PX {
+            return;
+        }
+        self.remaining = distance;
+        self.timed = Some(Timed {
+            total: distance,
+            done: 0.0,
+            elapsed: Duration::ZERO,
+            duration: jump_duration(distance, view_h),
+        });
     }
 
     /// Stops at once, leaving the reader where it is.
@@ -69,6 +108,18 @@ impl SmoothScroll {
             })
             .min(MAX_FRAME);
         self.last = Some(now);
+        if let Some(timed) = self.timed.as_mut() {
+            timed.elapsed += dt;
+            let t = (timed.elapsed.as_secs_f32() / timed.duration.as_secs_f32()).min(1.0);
+            let target = timed.total * ease_in_out(t);
+            let dy = target - timed.done;
+            timed.done = target;
+            self.remaining = timed.total - target;
+            if t >= 1.0 {
+                self.stop();
+            }
+            return dy;
+        }
         let share = 1.0 - (-dt.as_secs_f32() / TAU.as_secs_f32()).exp();
         let mut dy = self.remaining * share;
         if (self.remaining - dy).abs() < SETTLE_PX {
@@ -90,6 +141,22 @@ impl SmoothScroll {
             self.stop();
         }
     }
+}
+
+/// Ease-in-out (cubic): the slide starts and ends gently.
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// How long a jump of `distance` slides in a view `view_h` tall.
+fn jump_duration(distance: f32, view_h: f32) -> Duration {
+    let views = distance.abs() / view_h.max(1.0);
+    let ms = JUMP_MIN.as_secs_f32() * 1000.0 + 100.0 * views;
+    Duration::from_secs_f32(ms / 1000.0).clamp(JUMP_MIN, JUMP_MAX)
 }
 
 /// How to reach `target` from `current` in a view `view_h` tall: an offset
@@ -209,9 +276,39 @@ mod tests {
     fn a_far_jump_cuts_close_then_glides() {
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         let (cut, glide) = plan_glide(0.0, 10_000.0, 800.0);
-        assert!(near(cut.unwrap(), 10_000.0 - 480.0) && near(glide, 480.0));
+        assert!(near(cut.unwrap(), 10_000.0 - 1440.0) && near(glide, 1440.0));
         let (cut, glide) = plan_glide(10_000.0, 0.0, 800.0);
-        assert!(near(cut.unwrap(), 480.0) && near(glide, -480.0));
+        assert!(near(cut.unwrap(), 1440.0) && near(glide, -1440.0));
+    }
+
+    #[test]
+    fn a_jump_slides_visibly_and_lands_exactly() {
+        let mut scroll = SmoothScroll::default();
+        scroll.slide(1440.0, 800.0);
+        let start = Instant::now();
+        let mut moved = scroll.step(start);
+        let mut frames = 1;
+        let mut biggest: f32 = moved;
+        while scroll.is_active() {
+            let dy = scroll.step(start + Duration::from_millis(16 * frames));
+            biggest = biggest.max(dy);
+            moved += dy;
+            frames += 1;
+        }
+        assert!((moved - 1440.0).abs() < 1e-2, "lands: {moved}");
+        assert!(frames >= 15, "slides over {frames} frames (≥ 240 ms)");
+        assert!(biggest < 200.0, "no frame jumps far: {biggest}");
+    }
+
+    #[test]
+    fn a_key_during_a_slide_takes_over() {
+        let mut scroll = SmoothScroll::default();
+        scroll.slide(800.0, 800.0);
+        let start = Instant::now();
+        let first = scroll.step(start);
+        scroll.add(40.0);
+        let rest = run(&mut scroll, start, 120);
+        assert!((first + rest - 840.0).abs() < 1e-2, "{}", first + rest);
     }
 
     #[test]
