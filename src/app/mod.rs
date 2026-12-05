@@ -373,7 +373,11 @@ pub struct App {
     pub reader_autoscroll: Option<f32>,
     pub sidebar_width: f32,
     pub sidebar_drag: Option<f32>,
-    pub(crate) hl_cache: crate::highlight::HlCache,
+    /// Shared with the worker that prepares large documents (MDV-032).
+    pub(crate) hl_cache: std::sync::Arc<std::sync::Mutex<crate::highlight::HlCache>>,
+    /// Bumped whenever the reader's AST is replaced; a prepared document
+    /// from an older generation is dropped (MDV-032).
+    pub(crate) prepare_generation: u64,
     pub(crate) height_cache: crate::virt::HeightCache,
     /// `(id, content key)` of each block of the last parse, and the file it
     /// came from: the next parse of the same file carries ids over (MDV-033).
@@ -739,7 +743,8 @@ impl Default for App {
             reader_autoscroll: None,
             sidebar_width: crate::prefs::clamp_sidebar_width(prefs.sidebar_width),
             sidebar_drag: None,
-            hl_cache: crate::highlight::HlCache::default(),
+            hl_cache: Default::default(),
+            prepare_generation: 0,
             height_cache: crate::virt::HeightCache::default(),
             ast_identity: Vec::new(),
             ast_identity_file: None,
@@ -1326,6 +1331,63 @@ impl App {
     }
 
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
+        // MDV-032: a large file is parsed and highlighted on a worker; the
+        // open document stays on screen until it is ready.
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES
+            && data_lang_for(Some(path.as_path())).is_none()
+        {
+            self.prepare_generation = self.prepare_generation.wrapping_add(1);
+            let generation = self.prepare_generation;
+            let hl = self.hl_cache.clone();
+            let is_tex = is_tex_path(Some(path.as_path()));
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
+                        (path, src, prepared)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |result| Message::DocumentPrepared {
+                    generation,
+                    result: std::sync::Arc::new(result),
+                },
+            );
+        }
+        self.apply_loaded_file_now(path, src, None)
+    }
+
+    /// The prepared document of `apply_loaded_file`'s worker, when it is
+    /// still the latest one asked for.
+    pub(super) fn accept_prepared_document(
+        &mut self,
+        generation: u64,
+        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+    ) -> Task<Message> {
+        if generation != self.prepare_generation {
+            return Task::none();
+        }
+        if self.dirty {
+            // Typed into the old document while the new one was parsed.
+            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        }
+        let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
+        match result {
+            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Err(error) => {
+                self.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_loaded_file_now(
+        &mut self,
+        path: PathBuf,
+        src: String,
+        prepared: Option<crate::prepare::Prepared>,
+    ) -> Task<Message> {
         self.quick_slot_relative_memo.replace(None);
         let pending_candidate = self.pending_quick_slot_restore.clone();
         let pending_slot_restore = pending_candidate.clone().filter(|pending| {
@@ -1392,7 +1454,7 @@ impl App {
         }
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
-        self.load_ast_from_source();
+        self.load_ast_with(prepared);
         let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
         self.rebuild_matches();
@@ -2661,7 +2723,7 @@ impl App {
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
         let lang = data_lang_for(self.file.as_deref())?;
         let code = prettify_data(lang, &self.source);
-        let spans = self.hl_cache.highlight(lang, &code);
+        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
         let block = Block::CodeBlock {
             lang: Some(lang.to_string()),
             code,
@@ -2787,12 +2849,20 @@ impl App {
     /// Shared by `reparse_source` (post-edit) and the `FileLoaded` handler so a
     /// `.tex` file can't render correctly on load then revert to markdown on edit.
     fn load_ast_from_source(&mut self) {
+        self.load_ast_with(None);
+    }
+
+    /// `load_ast_from_source`, installing `prepared` when a worker already
+    /// parsed `self.source` (MDV-032) instead of parsing it here.
+    fn load_ast_with(&mut self, prepared: Option<crate::prepare::Prepared>) {
+        // Anything still preparing an older text is stale now.
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        self.source_words = self.source.split_whitespace().count();
-        self.source_chars = self.source.chars().count();
         if let Some(ast) = self.synthesize_data_ast() {
+            self.source_words = self.source.split_whitespace().count();
+            self.source_chars = self.source.chars().count();
             self.ast = ast;
             // Data docs are one synthesized block at line 1; reset block_lines
             // and the outline so a stale map from a prior file can't misroute
@@ -2804,37 +2874,27 @@ impl App {
             self.rebuild_virt_here();
             return;
         }
-        let is_tex = is_tex_path(self.file.as_deref());
-        let (mut parsed, block_offsets) = if is_tex {
-            crate::tex::parse(&self.source)
-        } else {
-            parser::parse(&self.source)
-        };
-        self.carry_block_ids(&mut parsed);
-        for (_id, b) in parsed.iter_mut() {
-            if let Block::CodeBlock {
-                lang: Some(l),
-                code,
-                spans,
-            } = b
-            {
-                if spans.is_empty() {
-                    *spans = self.hl_cache.highlight(l, code);
-                }
-            }
-        }
-        let table = crate::ipc::lines::build_byte_to_line(&self.source);
-        self.block_lines = block_offsets
-            .iter()
-            .map(|&b| table.line_for_byte(b as usize))
-            .collect();
-        self.ast = parsed;
-        // Reuse the parse + byte-to-line table from above instead of letting
-        // list_sections_for re-run both on the same source. Valid only while
-        // the span-fill loop above never adds/removes blocks:
-        debug_assert!(self.ast.len() == block_offsets.len());
-        self.outline_sections =
-            crate::ipc::sections::list_sections_from_ast(&self.ast, &block_offsets, &table);
+        let prepared = prepared.unwrap_or_else(|| {
+            crate::prepare::prepare(
+                &self.source,
+                is_tex_path(self.file.as_deref()),
+                &self.hl_cache,
+            )
+        });
+        let crate::prepare::Prepared {
+            mut blocks,
+            keys,
+            block_lines,
+            outline,
+            words,
+            chars,
+        } = prepared;
+        self.source_words = words;
+        self.source_chars = chars;
+        self.carry_block_ids(&mut blocks, keys);
+        self.block_lines = block_lines;
+        self.ast = blocks;
+        self.outline_sections = outline;
         // New AST → new display list/prefix sums. Ids carried over by
         // `carry_block_ids` keep their measured heights.
         self.rebuild_virt_here();
@@ -2844,11 +2904,7 @@ impl App {
     /// block it continues, so heights, folds and widget state survive an
     /// insert or delete above them. A block whose text changed keeps its id
     /// but loses its measured height. State for ids that are gone is pruned.
-    fn carry_block_ids(&mut self, parsed: &mut [(BlockId, Block)]) {
-        let keys: Vec<u64> = parsed
-            .iter()
-            .map(|(_, b)| crate::identity::content_key(b))
-            .collect();
+    fn carry_block_ids(&mut self, parsed: &mut [(BlockId, Block)], keys: Vec<u64>) {
         let same_file = self.ast_identity_file.is_some() && self.ast_identity_file == self.file;
         if same_file {
             let old = std::mem::take(&mut self.ast_identity);

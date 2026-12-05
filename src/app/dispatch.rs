@@ -3039,6 +3039,9 @@ impl App {
                 self.cancel_refresh_tracking();
                 self.apply_loaded_file(path, src)
             }
+            Message::DocumentPrepared { generation, result } => {
+                self.accept_prepared_document(generation, result)
+            }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();

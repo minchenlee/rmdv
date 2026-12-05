@@ -415,7 +415,11 @@ impl App {
     fn rewire_renamed(&mut self, old: &Path, new: &Path) {
         let rewire = |path: &Path| rewire_path(path, old, new);
         if let Some(file) = self.file.as_deref().and_then(rewire) {
+            if self.ast_identity_file == self.file {
+                self.ast_identity_file = Some(file.clone());
+            }
             self.file = Some(file);
+            self.prepare_generation = self.prepare_generation.wrapping_add(1);
             self.quick_slot_relative_memo.replace(None);
             // A watcher read of the old path must not land on the new one.
             self.invalidate_pending_watcher_reload();
@@ -548,6 +552,7 @@ impl App {
         }
         self.view_mode = ViewMode::Rendered;
         self.file = None;
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
         self.source.clear();
         self.saved_source.clear();
         self.dirty = false;

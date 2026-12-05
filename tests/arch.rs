@@ -17,6 +17,7 @@ const GUARDED: &[&str] = &[
     "src/tex.rs",
     "src/tree.rs",
     "src/identity.rs",
+    "src/prepare.rs",
     "src/ipc",
 ];
 

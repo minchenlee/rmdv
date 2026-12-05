@@ -28,6 +28,7 @@ pub mod pdf;
 pub mod picker;
 pub mod plain_text;
 pub mod prefs;
+pub mod prepare;
 pub mod quick_slots;
 pub mod recent;
 pub mod render;

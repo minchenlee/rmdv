@@ -151,3 +151,80 @@ fn another_file_gets_fresh_ids() {
     assert_eq!(app.ast_identity.len(), app.ast.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- MDV-032: large documents are prepared off the UI thread ---------------
+
+fn big_doc(tag: &str) -> String {
+    let mut s = format!("# {tag}\n\n");
+    while s.len() < crate::prepare::OFF_THREAD_BYTES + 1024 {
+        s.push_str("A paragraph long enough to make the file large quickly.\n\n");
+        s.push_str("```rust\nfn main() { println!(\"hi\"); }\n```\n\n");
+    }
+    s
+}
+
+fn first_heading(app: &App) -> String {
+    match app.ast.first() {
+        Some(entry @ (_, Block::Heading { .. })) => {
+            crate::plain_text::document(std::slice::from_ref(entry))
+                .trim()
+                .to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn a_large_file_is_prepared_on_a_worker_and_then_applied() {
+    let (mut app, dir) = fixture("big");
+    let path = dir.join("big.md");
+    let text = big_doc("Big");
+    std::fs::write(&path, &text).expect("big.md");
+    // The update itself does not parse: the old document stays.
+    let task = app.update(Message::FileLoaded(Ok((path.clone(), text.clone()))));
+    assert!(app.ast.is_empty(), "nothing parsed on the UI thread");
+    assert!(app.file.is_none());
+    let mut ui = PointerUi::new();
+    super::history::run(&mut app, &mut ui, task);
+    assert_eq!(app.file.as_deref(), Some(path.as_path()));
+    assert_eq!(first_heading(&app), "Big");
+    assert!(app
+        .ast
+        .iter()
+        .any(|(_, b)| matches!(b, Block::CodeBlock { spans, .. } if !spans.is_empty())));
+    assert_eq!(app.block_lines.len(), app.ast.len());
+    assert_eq!(app.outline_sections.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stale_prepared_document_is_dropped() {
+    let (mut app, dir) = fixture("stale");
+    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    let first = app.update(Message::FileLoaded(Ok((a.clone(), big_doc("First")))));
+    // A newer open wins even though it is small and applies at once.
+    let _ = app.update(Message::FileLoaded(Ok((b.clone(), "# Second\n".into()))));
+    assert_eq!(first_heading(&app), "Second");
+    let mut ui = PointerUi::new();
+    super::history::run(&mut app, &mut ui, first);
+    assert_eq!(
+        app.file.as_deref(),
+        Some(b.as_path()),
+        "the older result lost"
+    );
+    assert_eq!(first_heading(&app), "Second");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_small_file_still_applies_in_the_same_update() {
+    let (mut app, dir) = fixture("small");
+    let path = dir.join("small.md");
+    let _ = app.update(Message::FileLoaded(Ok((
+        path.clone(),
+        "# Small\n\nText.\n".into(),
+    ))));
+    assert_eq!(app.file.as_deref(), Some(path.as_path()));
+    assert_eq!(first_heading(&app), "Small");
+    let _ = std::fs::remove_dir_all(&dir);
+}

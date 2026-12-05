@@ -1,6 +1,6 @@
 # MDV-032 — Parse and highlight the open document off the UI thread
 
-State: design (awaiting owner approval)
+State: implemented, in review (design approved by Min 2026-12-05)
 Owner / accountable lead: Min
 Active writer: Claude (thread "讓 rmdv 開檔和捲動不卡")
 Created: 2026-12-05
@@ -60,5 +60,31 @@ After MDV-033 (uses its content keys and scroll anchoring).
 
 ## Progress
 
-- [ ] Owner approves this design.
-- [ ] Bench; split prepare/apply; worker + guard; two-phase highlight.
+- [x] Owner approves this design (2026-12-05).
+- [x] Bench (`prepare_10k_lines_*` in `benches/cold_start.rs`).
+- [x] `src/prepare.rs` (pure prepare) + `App::load_ast_with` (apply).
+- [x] `apply_loaded_file` sends files ≥ 64 KB to `spawn_blocking`;
+      `Message::DocumentPrepared` applies only the latest `prepare_generation`.
+- [ ] Owner trial on Mac with a multi-MB file.
+
+## Decision log
+
+| Date | Decision | Evidence / reason |
+| --- | --- | --- |
+| 2026-12-05 | Highlight inside the worker; drop the two-phase highlight. | The whole prepare runs off-thread, so a second pass adds state without removing UI-thread work. `HlCache` is shared as `Arc<Mutex<_>>`, locked per code block. |
+| 2026-12-05 | Keep saves and Zen-exit reparses synchronous. | They reparse text already in memory after a user action; the async path covers open and watcher reloads, where the stall was. Revisit if a multi-MB save stalls. |
+| 2026-12-05 | Any later AST replacement, rename or close bumps `prepare_generation`. | A result for an older text must never land over a newer one. |
+
+## Final evidence
+
+- Cloud container, `cargo bench --no-default-features --bench cold_start`:
+  `parse_10k_lines` 14.2 ms, `prepare_10k_lines_cold_highlight` 18.7 ms,
+  `prepare_10k_lines_warm_highlight` 20.3 ms (~1 MB). A 1 MB open used to
+  hold the UI thread ~20 ms; now it does not. Below 64 KB the inline cost is
+  ~1.3 ms by the same rate.
+- Tests (`pointer_tests::reload`): a large file leaves the AST untouched in
+  the `update` and applies after the worker, with highlight, lines and
+  outline; a stale prepared result is dropped; small files still apply in
+  the same update. `prepare::tests` covers the pure function.
+- `cargo test --lib --no-default-features`: 1037 passed; `cargo test --tests`
+  passed; `cargo fmt --all --check` clean.
