@@ -205,6 +205,15 @@ pub(super) struct PendingTabRestore {
     pub(super) tab: crate::tabs::Tab,
 }
 
+/// A drag of the line between the tab list and the file tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TabSplitDrag {
+    /// The list's shown height when the drag began.
+    pub start: f32,
+    /// The pointer's y at the first move; heights follow its distance.
+    pub anchor: Option<f32>,
+}
+
 /// A left press on a tab row: a release over the same row shows the tab,
 /// and the pointer entering another row first drags it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

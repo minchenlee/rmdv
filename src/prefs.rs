@@ -76,6 +76,14 @@ pub struct Prefs {
         deserialize_with = "lenient_sidebar_width"
     )]
     pub sidebar_width: f32,
+    /// Height of the tab list above the file tree, set by dragging the line
+    /// between them; none is the default (ten rows).
+    #[serde(
+        default,
+        deserialize_with = "lenient_tab_list_height",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tab_list_height: Option<f32>,
     /// The statistic the status footer pill shows; a click cycles it.
     #[serde(default, deserialize_with = "lenient_footer_stat")]
     pub footer_stat: FooterStat,
@@ -190,6 +198,19 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     } else {
         default_sidebar_width()
     }
+}
+
+/// A missing, malformed, or non-positive tab list height falls back to the
+/// default instead of failing the whole file.
+fn lenient_tab_list_height<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0))
 }
 
 fn default_glass_opacity() -> f32 {
@@ -307,6 +328,7 @@ impl Default for Prefs {
             legacy_global_quick_slots: None,
             toolbar: ToolbarMode::Always,
             sidebar_width: default_sidebar_width(),
+            tab_list_height: None,
             footer_stat: FooterStat::default(),
             window: None,
         }
@@ -625,5 +647,21 @@ mod tests {
             serde_json::from_str(r#"{"show_footer":false,"tabs":{"tabs":7}}"#).unwrap();
         assert!(!prefs.show_footer);
         assert!(prefs.tabs.is_empty());
+    }
+
+    #[test]
+    fn the_tab_list_height_round_trips_and_a_bad_one_is_the_default() {
+        let prefs: Prefs = serde_json::from_str(r#"{"tab_list_height":180.0}"#).unwrap();
+        assert_eq!(prefs.tab_list_height, Some(180.0));
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains("\"tab_list_height\":180.0"), "{saved}");
+        for bad in [r#""tall""#, "-5", "0", "null"] {
+            let raw = format!(r#"{{"show_footer":false,"tab_list_height":{bad}}}"#);
+            let prefs: Prefs = serde_json::from_str(&raw).unwrap();
+            assert_eq!(prefs.tab_list_height, None, "{bad}");
+            assert!(!prefs.show_footer, "{bad}: other preferences stay");
+        }
+        let unset = serde_json::to_string(&Prefs::default()).unwrap();
+        assert!(!unset.contains("tab_list_height"), "{unset}");
     }
 }

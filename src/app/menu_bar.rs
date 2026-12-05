@@ -75,6 +75,7 @@ impl Message {
                 | Message::OutlineScrolled(_)
                 | Message::TabListScrolled(_)
                 | Message::TabExit(_)
+                | Message::TabSplitDragMove(_)
                 | Message::OverlayScrolled(_)
                 | Message::VaultScrolled(_)
                 | Message::BodyScrolled(_)

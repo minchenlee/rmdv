@@ -252,6 +252,13 @@ pub enum Message {
     TabRelease,
     /// The window lost focus during a tab press: it ends, showing nothing.
     TabPressCancel,
+    /// A press on the line between the tab list and the file tree.
+    TabSplitDragStart,
+    /// The pointer's window y during that drag.
+    TabSplitDragMove(f32),
+    TabSplitDragEnd,
+    /// A double click on that line: the tab list's default height.
+    TabSplitReset,
     /// The tab list in the left panel scrolled (#90).
     TabListScrolled(iced::widget::scrollable::Viewport),
     OverlayScrolled(iced::widget::scrollable::Viewport),

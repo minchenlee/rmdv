@@ -986,3 +986,74 @@ fn cmd_option_arrows_move_the_active_tab() {
     assert_eq!(app.tabs.active, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dragging_the_line_under_the_tabs_sets_the_list_height() {
+    let (mut app, dir) = tree_fixture("tabs-split");
+    let mut ui = PointerUi::new();
+    let names: Vec<String> = (0..16).map(|i| format!("note-{i:02}.md")).collect();
+    for name in &names {
+        std::fs::write(dir.join(name), format!("# {name}\n")).expect("fixture file");
+    }
+    send(&mut app, &mut ui, Message::Open(dir.join(&names[0])));
+    for name in &names[1..] {
+        send(&mut app, &mut ui, Message::OpenInNewTab(dir.join(name)));
+    }
+    settle(&mut app, &mut ui);
+    let list_height = |ui: &mut PointerUi, app: &App| {
+        let list = ui.id_bounds(app, TAB_LIST_ID).expect("the tab list");
+        let split = ui.id_bounds(app, TAB_SPLIT_ID).expect("the line under it");
+        split.y - list.y
+    };
+    let before = list_height(&mut ui, &app);
+    assert!(
+        (before - TAB_LIST_MAX_H).abs() < 1.0,
+        "ten rows by default: {before}"
+    );
+
+    // Press the line, drag it 120 px up, release.
+    let split = ui.id_bounds(&app, TAB_SPLIT_ID).expect("the line");
+    let at = Point::new(split.x + split.width / 2.0, split.y + split.height / 2.0);
+    let (messages, interaction) = ui.move_to(&app, at);
+    assert_eq!(interaction, iced::mouse::Interaction::ResizingVertically);
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    let (messages, _) = ui.send(&app, at, vec![left(true)]);
+    assert!(
+        has(&messages, |m| matches!(m, Message::TabSplitDragStart)),
+        "{messages:?}"
+    );
+    for message in messages {
+        send(&mut app, &mut ui, message);
+    }
+    for y in [at.y, at.y - 60.0, at.y - 120.0] {
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: Point::new(at.x, y),
+        });
+        let message = super::super::keys::tab_split_drag_message(&moved).expect("a move");
+        send(&mut app, &mut ui, message);
+    }
+    let release = super::super::keys::tab_split_drag_message(&left(false)).expect("the end");
+    send(&mut app, &mut ui, release);
+    let after = list_height(&mut ui, &app);
+    assert!(
+        (after - (before - 120.0)).abs() < 1.0,
+        "{before} -> {after}"
+    );
+    assert_eq!(
+        app.prefs.tab_list_height,
+        Some(TAB_LIST_MAX_H - 120.0),
+        "saved"
+    );
+
+    // The active (last) tab stays reachable in the shorter list.
+    assert_eq!(app.tabs.active, 15);
+
+    // A double click on the line returns the default height.
+    send(&mut app, &mut ui, Message::TabSplitReset);
+    let reset = list_height(&mut ui, &app);
+    assert!((reset - before).abs() < 1.0, "{reset}");
+    assert_eq!(app.prefs.tab_list_height, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
