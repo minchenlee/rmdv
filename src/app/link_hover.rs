@@ -101,9 +101,9 @@ impl App {
     /// A link was hovered: start the delay before its preview loads.
     pub(super) fn begin_link_preview(&mut self, url: &str) -> Task<Message> {
         self.link_preview_token = self.link_preview_token.wrapping_add(1);
-        if self.link_preview.as_ref().is_some_and(|(u, _)| u != url) {
-            self.link_preview = None;
-        }
+        // A preview belongs to one hover: the same URL in another document
+        // (or after an edit) can go somewhere else.
+        self.link_preview = None;
         let target = url.split_once('#').map_or(url, |(t, _)| t);
         if !self.prefs.link_previews || is_external_link(target) {
             return Task::none();
@@ -123,9 +123,6 @@ impl App {
         let Some(url) = self.hovered_link.as_ref().map(|h| h.url.clone()) else {
             return Task::none();
         };
-        if self.link_preview.as_ref().is_some_and(|(u, _)| *u == url) {
-            return Task::none();
-        }
         let Some(source) = preview_source(&url, self.file.as_deref(), &self.source) else {
             return Task::none();
         };
@@ -253,8 +250,18 @@ mod tests {
             app.shown_link_preview().map(|p| p.title.as_str()),
             Some("B")
         );
+        // Hovering the same URL again (say, in another document) loads it
+        // afresh instead of showing the old card.
+        let _ = app.update(Message::LinkHovered("b.md".into(), 3));
+        assert!(app.shown_link_preview().is_none());
+        let third = app.link_preview_token;
+        app.finish_link_preview(third, "b.md".into(), Some(preview("B2")));
+        assert_eq!(
+            app.shown_link_preview().map(|p| p.title.as_str()),
+            Some("B2")
+        );
         // Leaving the link hides it.
-        let _ = app.update(Message::LinkLeft("b.md".into(), 2));
+        let _ = app.update(Message::LinkLeft("b.md".into(), 3));
         assert!(app.shown_link_preview().is_none());
     }
 }
