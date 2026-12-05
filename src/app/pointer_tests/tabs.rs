@@ -1032,13 +1032,11 @@ fn dragging_the_line_under_the_tabs_sets_the_list_height() {
     for message in messages {
         send(&mut app, &mut ui, message);
     }
-    for y in [at.y - 120.0] {
-        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
-            position: Point::new(at.x, y),
-        });
-        let message = super::super::keys::tab_split_drag_message(&moved).expect("a move");
-        send(&mut app, &mut ui, message);
-    }
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: Point::new(at.x, at.y - 120.0),
+    });
+    let message = super::super::keys::tab_split_drag_message(&moved).expect("a move");
+    send(&mut app, &mut ui, message);
     let release = super::super::keys::tab_split_drag_message(&left(false)).expect("the end");
     send(&mut app, &mut ui, release);
     let after = list_height(&mut ui, &app);
