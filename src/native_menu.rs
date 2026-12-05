@@ -278,7 +278,7 @@ pub fn set_state(state: State) {
     }
 }
 
-/// Record titles that change at run time (Quick Slot names), by tag.
+/// Record titles that change at run time (tab names), by tag.
 pub fn set_titles(titles: Vec<(u32, String)>) {
     if let Ok(mut shared) = SHARED.lock() {
         shared.titles = titles;

@@ -19,7 +19,7 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
   - [`message.rs`](app/message.rs) and [`types.rs`](app/types.rs) — `Message` and small shared state types
   - [`dispatch.rs`](app/dispatch.rs) — `App::update`; [`ipc_handler.rs`](app/ipc_handler.rs) — CLI/IPC requests and goto
   - [`full_mindmap.rs`](app/full_mindmap.rs), [`full_mindmap_state.rs`](app/full_mindmap_state.rs), [`full_mindmap_view.rs`](app/full_mindmap_view.rs), and [`preview_worker.rs`](app/preview_worker.rs) — Full Mindmap Mode
-  - [`slots.rs`](app/slots.rs) — Quick Slots; [`keys.rs`](app/keys.rs) — key bindings
+  - [`tabs.rs`](app/tabs.rs) — tabs (model in [`src/tabs.rs`](tabs.rs)); [`keys.rs`](app/keys.rs) — key bindings
   - [`loading.rs`](app/loading.rs), [`paths.rs`](app/paths.rs), [`scroll_tasks.rs`](app/scroll_tasks.rs), [`image_cache.rs`](app/image_cache.rs) — async loads, path helpers, scroll tasks, image cache
   - [`view/`](app/view/) — free view functions (chrome, sidebar, overlays, vault search, widgets)
 - [`theme.rs`](theme.rs) — palettes plus the `radius` and `shadow` tokens; use them instead of literal radii and shadows

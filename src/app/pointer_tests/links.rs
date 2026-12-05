@@ -136,7 +136,7 @@ fn an_external_link_opens_in_the_background_with_command_held() {
     let (mut app, dir) = fixture("external");
     send(&mut app, Message::Open(dir.join("a.md")));
     send(&mut app, Message::OpenLink("https://example.com/x".into()));
-    app.quick_slots_modifier_held = true;
+    app.primary_modifier_held = true;
     send(&mut app, Message::OpenLink("https://example.com/y".into()));
     assert_eq!(
         app.external_opens,

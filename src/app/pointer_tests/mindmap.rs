@@ -251,8 +251,9 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
     assert!(app.mindmap_panel_open);
     let mut ui = PointerUi::new();
     assert_tips(&tips(&mut ui, &app), &["Hide Panel  ⌘⌥B"]);
+    // The last ×: each tab row in the sidebar has one too.
     let close = ui
-        .text_bounds(&app, &ic::X.to_string())
+        .overlay_text_bounds(&app, &ic::X.to_string())
         .expect("panel close button");
     assert!(close.x > 1280.0 - app.mindmap_panel_width, "{close:?}");
     let messages = ui.click(&app, center(close));
@@ -266,7 +267,13 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
         app.mindmap_selected.is_some(),
         "closing keeps the selection"
     );
-    assert!(ui.text_bounds(&app, &ic::X.to_string()).is_none());
+    let panel_x = 1280.0 - app.mindmap_panel_width;
+    assert!(
+        !ui.all_text_bounds(&app, &ic::X.to_string())
+            .iter()
+            .any(|x| x.x > panel_x),
+        "the panel's close button is gone"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-panel-close");
@@ -784,8 +791,9 @@ fn the_panel_close_button_does_not_cover_panel_text() {
     let _ = app.update(Message::MindmapSelectLeaf(DOC_ROOT));
     assert!(app.mindmap_panel_open);
     let mut ui = PointerUi::new();
+    // The last ×: each tab row in the sidebar has one too.
     let close = ui
-        .text_bounds(&app, &ic::X.to_string())
+        .overlay_text_bounds(&app, &ic::X.to_string())
         .expect("panel close button");
     // The close button's whole hit area, not just its glyph.
     let close = Rectangle {
@@ -907,7 +915,7 @@ fn a_data_mindmap_double_click_stays_in_the_mind_map() {
 
 #[test]
 fn a_document_mindmap_double_click_drops_a_pending_scroll_restore() {
-    // A Quick Slot or Back restore still waits for the Reader to report a
+    // A tab or Back restore still waits for the Reader to report a
     // scrollable viewport. The heading jump replaces it: the first report
     // of the new Reader must not scroll back to the saved position.
     for target in ["Child", "root"] {
@@ -922,14 +930,12 @@ fn a_document_mindmap_double_click_drops_a_pending_scroll_restore() {
                 .and_then(|node| node.id)
                 .expect("the Child heading")
         };
-        app.quick_slot_body_restore = Some(0.7);
+        app.body_restore = Some(0.7);
         app.history.arriving = Some(0.7);
-        app.quick_slot_preview_restore = Some(0.4);
         let _ = app.update(Message::MindmapActivateNode(id));
         assert_eq!(app.view_mode, ViewMode::Rendered, "{target}");
-        assert_eq!(app.quick_slot_body_restore, None, "{target}");
+        assert_eq!(app.body_restore, None, "{target}");
         assert_eq!(app.history.arriving, None, "{target}");
-        assert_eq!(app.quick_slot_preview_restore, None, "{target}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -976,7 +982,7 @@ fn settings_row_index(row: SettingsRow) -> usize {
 #[test]
 fn scroll_pans_setting_switches_persists_and_has_a_command() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let saved = |path: &Path| crate::prefs::load_from(path).mindmap_scroll_pans;
     // Off by default: scrolling zooms, as before.
     assert!(!app.prefs.mindmap_scroll_pans);

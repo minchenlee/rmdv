@@ -189,7 +189,7 @@ pub(super) struct MenuScope {
     sidebar_open: bool,
     sidebar_tab: SidebarTab,
     window_fullscreen: bool,
-    modal: (bool, bool),
+    modal: bool,
     file: Option<PathBuf>,
     workspace: Option<PathBuf>,
 }
@@ -223,10 +223,7 @@ impl App {
             sidebar_open: self.sidebar_open,
             sidebar_tab: self.sidebar_tab,
             window_fullscreen: self.window_fullscreen,
-            modal: (
-                self.quick_slot_replace.is_some(),
-                self.close_confirm.is_some(),
-            ),
+            modal: self.close_confirm.is_some(),
             file: self.file.clone(),
             workspace: self.workspace.clone(),
         }

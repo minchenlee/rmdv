@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 fn fresh_app() -> (App, PathBuf) {
     let app = App::default();
     let path = app
-        .quick_slots_persistence_path
+        .prefs_persistence_path
         .clone()
         .expect("the test prefs path");
     let _ = std::fs::remove_file(&path);
