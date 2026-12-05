@@ -1,10 +1,10 @@
 # MDV-006 — Reconcile stale documentation
 
-State: ready
+State: done (closed as obsolete)
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18
-Updated: 2026-07-18
+Updated: 2026-12-05
 
 ## Outcome
 
@@ -62,5 +62,11 @@ and measured-height behavior—against their current owning code and branch.
 
 ## Final evidence
 
-- Pending: claim-to-evidence table, changed files, diff check, and any branch-
-  ownership decision.
+- Closed 2026-12-05 by verification on `main@33f3ee2`; no edits needed.
+- KB hints / fullscreen-exit claim: `docs/specs/2026-06-14-kb-hints-custom-themes-design.md`
+  no longer exists (superpowers documents removed in PR #88).
+- Zoom status claim (`46e3a6b` uncommitted): appears only in archived
+  `docs/status-history/` snapshots, which keep their original evidence dates.
+  The commit is not in the repository.
+- Measured heights: `docs/performance.md` describes the June 2026 virtual-scroll
+  re-enable with measured heights, which matches current code.
