@@ -5,9 +5,8 @@
 //! `event::listen` subscription cannot stop that. [`WheelGate`] wraps the
 //! scrollable (or the editor) and sees each wheel event first:
 //!
-//! - [`Gate::Reader`]: ⌘+wheel changes the reader font size and does not
-//!   also scroll the reader. On macOS the gate also tells the swipe bridge
-//!   (`crate::native_swipe`) whether the pointer is over the reader and
+//! - [`Gate::Reader`]: takes no wheel event. On macOS the gate tells the
+//!   swipe bridge (`crate::native_swipe`) whether the pointer is over the reader and
 //!   over nothing that scrolls horizontally ([`HScrollProbe`]).
 //! - [`Gate::EditorScroll`]: a trackpad (pixel) scroll moves the editor by
 //!   the finger distance. Iced's `text_editor` turns `y` pixels into `y / 4`
@@ -23,7 +22,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 /// What the gate does with the wheel events it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app) enum Gate {
-    /// ⌘+wheel publishes [`Message::ReaderZoomBy`]. With `swipe` (macOS,
+    /// The wheel scrolls the reader. With `swipe` (macOS,
     /// a swipe armed), the pointer position tells the swipe bridge whether
     /// a two-finger swipe may start there.
     Reader { swipe: bool },
@@ -51,13 +50,9 @@ impl WheelGate<'_> {
     /// the message to publish if there is one.
     fn take_wheel(&self, state: &mut State, delta: mouse::ScrollDelta) -> Option<Option<Message>> {
         match self.gate {
-            Gate::Reader { .. } => {
-                if !state.modifiers.command() {
-                    return None;
-                }
-                let steps = crate::app::gestures::wheel_zoom_steps(delta);
-                (steps != 0.0).then_some(Some(Message::ReaderZoomBy(steps)))
-            }
+            // The reader's wheel always scrolls; ⌘+wheel no longer changes
+            // the font size (pinch and ⌘+ / ⌘− still do).
+            Gate::Reader { .. } => None,
             Gate::EditorScroll { line_height } => match delta {
                 // A mouse wheel keeps the editor's own speed.
                 mouse::ScrollDelta::Lines { .. } => None,

@@ -462,7 +462,7 @@ pub struct App {
     /// pinch stream; see [`crate::zoom_viewer`].
     pub image_zoom_request: crate::mindmap::ZoomRequest,
     pub image_zoom_pinch_log: f64,
-    /// Pinch and ⌘+scroll over the reader, collected into font steps.
+    /// Pinch over the reader, collected into font steps.
     pub(crate) reader_zoom: gestures::ZoomAccumulator,
     /// The latest reader zoom flush that changed the font; its trailing
     /// [`Message::ReaderZoomSave`] writes prefs.
@@ -3961,8 +3961,7 @@ impl App {
                 .on_scroll(Message::BodyScrolled)
                 .direction(reader_scroll_direction(self.reader_scroller.hovered))
                 .style(move |_, status| reader_scrollable_style(status, pal, scroller_alpha));
-                // ⌘+wheel changes the font size; the gate keeps it from
-                // also scrolling the reader. It also arms a swipe (macOS).
+                // The gate arms a two-finger swipe (macOS).
                 let gate = Gate::Reader {
                     swipe: self.reader_swipe_probe(),
                 };

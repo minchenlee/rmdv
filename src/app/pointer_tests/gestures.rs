@@ -1,4 +1,4 @@
-//! Reader and editor gestures (MDV-048 P5): pinch and ⌘+scroll change the
+//! Reader and editor gestures (MDV-048 P5): pinch changes the
 //! reader font by the ⌘+ and ⌘− steps, and a trackpad scrolls the editor by
 //! the finger distance. The step math is tested in `super::super::gestures`;
 //! these tests drive `App::update` and the headless UI.
@@ -33,50 +33,20 @@ fn over_reader_text(ui: &mut PointerUi, app: &App) -> Point {
 }
 
 #[test]
-fn command_wheel_over_the_reader_zooms_and_does_not_scroll() {
+fn command_wheel_over_the_reader_scrolls_and_does_not_zoom() {
+    // Min (2026-12-05): ⌘+wheel no longer changes the font size; pinch
+    // and ⌘+ / ⌘− still do.
     let app = long_doc_app();
     let mut ui = PointerUi::new();
     let at = over_reader_text(&mut ui, &app);
-
-    // A plain wheel scrolls, as before.
-    let plain = ui.wheel(&app, at);
+    let scrolled = command_wheel(&mut ui, &app, at, -120.0);
     assert!(
-        has(&plain, |m| matches!(m, Message::BodyScrolled(_))),
-        "a plain wheel scrolls the reader: {plain:?}"
-    );
-
-    let mut ui = PointerUi::new();
-    let zoom = command_wheel(&mut ui, &app, at, 120.0);
-    assert!(
-        !has(&zoom, |m| matches!(m, Message::BodyScrolled(_))),
-        "⌘+wheel must not scroll the reader: {zoom:?}"
+        has(&scrolled, |m| matches!(m, Message::BodyScrolled(_))),
+        "⌘+wheel scrolls the reader: {scrolled:?}"
     );
     assert!(
-        has(
-            &zoom,
-            |m| matches!(m, Message::ReaderZoomBy(s) if *s > 1.9 && *s < 2.1)
-        ),
-        "⌘+wheel up asks for two larger steps (120 px): {zoom:?}"
-    );
-
-    // ⌘ released: the wheel scrolls again.
-    let released = ui
-        .send(
-            &app,
-            at,
-            vec![
-                Event::Keyboard(keyboard::Event::ModifiersChanged(
-                    keyboard::Modifiers::empty(),
-                )),
-                Event::Mouse(mouse::Event::WheelScrolled {
-                    delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -120.0 },
-                }),
-            ],
-        )
-        .0;
-    assert!(
-        !has(&released, |m| matches!(m, Message::ReaderZoomBy(_))),
-        "without ⌘ the wheel does not zoom: {released:?}"
+        !has(&scrolled, |m| matches!(m, Message::ReaderZoomBy(_))),
+        "⌘+wheel does not zoom: {scrolled:?}"
     );
 }
 
