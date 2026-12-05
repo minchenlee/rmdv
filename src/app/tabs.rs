@@ -246,6 +246,24 @@ impl App {
     /// Switch to tab `index`: save the outgoing tab's position, open the
     /// tab's workspace when it is another one, then load its file and
     /// restore its position.
+    /// No new tab fits: rmdv keeps at most [`crate::tabs::MAX_TABS`].
+    pub(super) fn tabs_full(&self) -> bool {
+        self.tabs.len() >= crate::tabs::MAX_TABS
+    }
+
+    /// Why a file that needs a new tab did not open: an existing tab is
+    /// never overwritten for it.
+    pub(super) fn tabs_full_toast(&mut self) -> Task<Message> {
+        self.show_toast(self.tabs_full_message())
+    }
+
+    pub(super) fn tabs_full_message(&self) -> String {
+        format!(
+            "Close a tab first: rmdv keeps up to {} tabs",
+            crate::tabs::MAX_TABS
+        )
+    }
+
     pub(super) fn activate_tab(&mut self, index: usize) -> Task<Message> {
         // The newest switch wins over one still waiting for its workspace.
         self.pending_tab_switch = None;
@@ -253,6 +271,8 @@ impl App {
             return Task::none();
         };
         if self.tab_is_shown(index, &tab) {
+            // Its document is under the vault search page: the page closes.
+            self.vault_open = false;
             return Task::none();
         }
         if self.dirty {
@@ -261,6 +281,9 @@ impl App {
         if !tab.path.is_file() {
             return self.show_toast(format!("File not found: {}", tab.title()));
         }
+        // The tab shows in place of the vault search page, as a search hit
+        // does.
+        self.vault_open = false;
         let checkpoint = if index == self.tabs.active {
             Task::none()
         } else {
@@ -448,11 +471,8 @@ impl App {
         if let Some(index) = self.tabs.position_of(&canonical) {
             return self.activate_tab(index);
         }
-        if self.tabs.len() >= crate::tabs::MAX_TABS {
-            return self.show_toast(format!(
-                "Close a tab first: rmdv keeps up to {} tabs",
-                crate::tabs::MAX_TABS
-            ));
+        if self.tabs_full() {
+            return self.tabs_full_toast();
         }
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
             return blocked;
@@ -626,6 +646,12 @@ impl App {
                     return self.activate_tab(index);
                 }
                 if !self.tabs.is_empty() {
+                    // No room: the saved tabs come back as they were, and
+                    // the file does not take the place of one of them.
+                    if self.tabs_full() {
+                        let toast = self.tabs_full_toast();
+                        return Task::batch([toast, self.restore_tabs_on_launch(None)]);
+                    }
                     // `show_file_in_tab` inserts it after the active tab.
                     self.pending_new_tab = Some(path.clone());
                     self.sidebar_open = true;

@@ -9,6 +9,15 @@ impl App {
     /// when the hidden-file snapshot is stale, `exit_full_mindmap` completes
     /// through `FullMindmapWorkspaceLoaded` and consumes the same pending open
     /// there.
+    /// An IPC open of `path` would need a new tab, and every tab is taken.
+    fn ipc_open_has_no_tab_room(&self, path: &std::path::Path) -> bool {
+        let path = canonicalize_existing_path(path.to_path_buf());
+        !self.tabs.is_empty()
+            && self.file.as_deref() != Some(path.as_path())
+            && self.tabs.position_of(&path).is_none()
+            && self.tabs_full()
+    }
+
     pub(super) fn begin_ipc_file_open(
         &mut self,
         path: PathBuf,
@@ -20,6 +29,10 @@ impl App {
         // Another file opens in a new tab, as a launch with a file does;
         // a file that has a tab shows that tab (#90).
         if !self.tabs.is_empty() && self.file.as_deref() != Some(path.as_path()) {
+            // No room for its tab: refuse rather than overwrite a tab.
+            if self.ipc_open_has_no_tab_room(&path) {
+                return self.tabs_full_toast();
+            }
             self.pending_new_tab = Some(path.clone());
         }
         // Capture the outgoing reading context before IPC navigation changes
@@ -138,6 +151,8 @@ impl App {
             Cmd::Reveal { file, focus } => {
                 if self.dirty {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     follow_up = self.begin_ipc_file_open(std::path::PathBuf::from(file), None);
                     nav_focus = Some(focus);
@@ -152,6 +167,8 @@ impl App {
             } => {
                 if self.dirty {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     let path = std::path::PathBuf::from(file);
                     follow_up = self.begin_ipc_file_open(
