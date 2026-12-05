@@ -1686,3 +1686,7 @@ mod window_frame;
 // --- P8b: global Quick Slots -------------------------------------------------
 
 mod global_slots;
+
+// --- MDV-042: goto lands on its target ----------------------------------------
+
+mod goto;

@@ -148,7 +148,8 @@ impl App {
                 // Precise pass: the estimate snap above lands near the target;
                 // this op re-lands it from real laid-out bounds (the block is
                 // materialized — apply_goto rebuilt the window around it).
-                tasks.push(scroll_block_to_center(id));
+                // Like an outline click, the target lands at the top.
+                tasks.push(scroll_block_to_top(id));
             }
             tasks.push(Task::done(msg));
             return Task::batch(tasks);

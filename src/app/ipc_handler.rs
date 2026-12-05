@@ -167,7 +167,14 @@ impl App {
                 focus,
             } => {
                 nav_focus = Some(focus);
-                apply_goto(self, id, line, section)
+                let resp = apply_goto(self, id, line, section);
+                if resp.ok {
+                    // The landing runs on the next message (see
+                    // `queued_snap`); send one now so the jump does not
+                    // wait for the pointer to move.
+                    follow_up = Task::done(Message::Noop);
+                }
+                resp
             }
             Cmd::Screenshot { path } => {
                 // Capture is async: stash the path + sender, fire the
@@ -281,7 +288,6 @@ pub(super) fn apply_goto(
         return Response::err(id, "could not locate block");
     };
     let block_top = app.virt_window.block_top(dpos);
-    let block_h = app.virt_window.block_height(dpos);
     // Body estimate + the scrollable's vertical content padding.
     let top_pad = app.body_top_pad();
     let estimated_h = app.virt_window.total_height() + top_pad + BODY_BOTTOM_PAD;
@@ -296,12 +302,21 @@ pub(super) fn apply_goto(
         })
         .unwrap_or((estimated_h, 0.0));
     let max_scroll = (content_h - view_h).max(1.0);
-    let target = top_pad + block_top + block_h * 0.5 - view_h * 0.38;
+    // The target lands at the top of the view, as an outline click does
+    // (MDV-042: centering it left the previous block filling the top, so
+    // the jump read as stopping one block short).
+    let target = goto_estimate_offset(top_pad, block_top);
     let rel = (target / max_scroll).clamp(0.0, 1.0);
     app.queued_snap = Some(rel);
     app.queued_goto = app.ast.get(idx).map(|(bid, _)| *bid);
     app.nav_anchor = Some(idx);
     crate::ipc::Response::ok(id)
+}
+
+/// Body scroll offset that puts a block whose estimated top is `block_top`
+/// at the top of the view.
+pub(super) fn goto_estimate_offset(top_pad: f32, block_top: f32) -> f32 {
+    (top_pad + block_top).max(0.0)
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {
