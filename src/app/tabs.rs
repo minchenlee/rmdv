@@ -471,6 +471,8 @@ impl App {
     /// Close tab `index`. Closing the active tab shows the tab that takes
     /// its place; closing the last tab leaves the reader as it is.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
+        // A press on a row ends with any close; its index may be stale.
+        self.tab_press = None;
         if index >= self.tabs.len() {
             return Task::none();
         }
@@ -519,6 +521,84 @@ impl App {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         self.close_window_now(None)
+    }
+
+    /// ⌘⌥↑ / ⌘⌥↓: the active tab moves one place, stopping at either end.
+    pub(super) fn move_active_tab(&mut self, delta: i8) -> Task<Message> {
+        let from = self.tabs.active;
+        let Some(to) = from.checked_add_signed(isize::from(delta)) else {
+            return Task::none();
+        };
+        if self.move_tab(from, to) {
+            self.persist_tabs_now();
+        }
+        Task::none()
+    }
+
+    /// Move a tab and keep the rest of the tab state pointing at the same
+    /// tabs: a pending switch or restore follows its tab.
+    fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if !self.tabs.move_tab(from, to) {
+            return false;
+        }
+        let follow = |index: &mut usize| {
+            *index = if *index == from {
+                to
+            } else if from < *index && *index <= to {
+                *index - 1
+            } else if to <= *index && *index < from {
+                *index + 1
+            } else {
+                *index
+            };
+        };
+        if let Some(pending) = self.pending_tab_switch.as_mut() {
+            follow(&mut pending.index);
+        }
+        if let Some(pending) = self.pending_tab_restore.as_mut() {
+            follow(&mut pending.index);
+        }
+        true
+    }
+
+    pub(super) fn tab_pressed(&mut self, index: usize) -> Task<Message> {
+        if index < self.tabs.len() {
+            self.tab_press = Some(TabPress {
+                index,
+                moved: false,
+            });
+            self.tab_hovered = Some(index);
+        }
+        Task::none()
+    }
+
+    /// The pointer entered a tab row. During a press, the pressed tab
+    /// moves to that row, so the list reorders under the pointer.
+    pub(super) fn tab_entered(&mut self, index: usize) -> Task<Message> {
+        self.tab_hovered = Some(index);
+        let Some(press) = self.tab_press else {
+            return Task::none();
+        };
+        if press.index != index && self.move_tab(press.index, index) {
+            self.tab_press = Some(TabPress { index, moved: true });
+        }
+        Task::none()
+    }
+
+    /// The press ends. Without a drag, a release over the pressed row
+    /// shows its tab, as a click does; after a drag, the new order is kept.
+    pub(super) fn tab_released(&mut self) -> Task<Message> {
+        let Some(press) = self.tab_press.take() else {
+            return Task::none();
+        };
+        if press.moved {
+            self.persist_tabs_now();
+            return Task::none();
+        }
+        if self.tab_hovered == Some(press.index) {
+            return self.activate_tab(press.index);
+        }
+        Task::none()
     }
 
     pub(super) fn cycle_tab(&mut self, delta: i8) -> Task<Message> {

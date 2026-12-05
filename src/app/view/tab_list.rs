@@ -1,7 +1,7 @@
 //! The tab list at the top of the left panel (#90): one row per open
 //! document, top to bottom, as in Arc. A row shows the file name, and its
-//! full path on hover; a click shows the tab, the × button or a middle
-//! click closes it.
+//! full path on hover; a click shows the tab, a drag moves it, the ×
+//! button or a middle click closes it.
 
 use super::*;
 use iced::widget::column;
@@ -29,7 +29,9 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
     }
     let mut rows = Column::new().spacing(1).padding(Padding::from([2, 8]));
     for (index, tab) in app.tabs.tabs.iter().enumerate() {
-        rows = rows.push(tab_row(index, tab, index == app.tabs.active, pal));
+        let hovered = app.tab_hovered == Some(index)
+            || app.tab_press.is_some_and(|press| press.index == index);
+        rows = rows.push(tab_row(index, tab, index == app.tabs.active, hovered, pal));
     }
     let list = scrollable(rows)
         .id(iced::widget::Id::new(TAB_LIST_SCROLL_ID))
@@ -57,6 +59,7 @@ fn tab_row<'a>(
     index: usize,
     tab: &'a crate::tabs::Tab,
     active: bool,
+    hovered: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
     let label = container(
@@ -80,7 +83,14 @@ fn tab_row<'a>(
     // The row's full height, so the name and × centre on its middle.
     .height(Length::Fill)
     .align_y(iced::Alignment::Center);
-    let row = button(content)
+    let background = if active {
+        Some(Background::Color(pal.tree_selected_bg))
+    } else if hovered {
+        Some(Background::Color(pal.hover()))
+    } else {
+        None
+    };
+    let row = container(content)
         .padding(Padding {
             top: 0.0,
             right: 2.0,
@@ -89,29 +99,22 @@ fn tab_row<'a>(
         })
         .width(Length::Fill)
         .height(Length::Fixed(TAB_ROW_H))
-        .style(move |_, status| {
-            let background = if active {
-                Some(Background::Color(pal.tree_selected_bg))
-            } else {
-                match status {
-                    button::Status::Hovered | button::Status::Pressed => {
-                        Some(Background::Color(pal.hover()))
-                    }
-                    _ => None,
-                }
-            };
-            button::Style {
-                background,
-                text_color: pal.fg,
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
+        .style(move |_| container::Style {
+            background,
+            text_color: Some(pal.fg),
+            border: Border {
+                radius: theme::radius::SM.into(),
                 ..Default::default()
-            }
-        })
-        .on_press(Message::TabActivate(index));
-    let row = mouse_area(row).on_middle_press(Message::TabClose(index));
+            },
+            ..Default::default()
+        });
+    // A press starts a click or a drag (the app tracks the release); the
+    // pointer entering another row during a press moves the tab there.
+    let row = mouse_area(row)
+        .on_press(Message::TabPress(index))
+        .on_enter(Message::TabEnter(index))
+        .on_exit(Message::TabExit(index))
+        .on_middle_press(Message::TabClose(index));
     label_tip(
         row,
         tab.path.to_string_lossy().into_owned(),

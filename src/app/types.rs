@@ -205,6 +205,16 @@ pub(super) struct PendingTabRestore {
     pub(super) tab: crate::tabs::Tab,
 }
 
+/// A left press on a tab row: a release over the same row shows the tab,
+/// and the pointer entering another row first drags it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TabPress {
+    /// Where the pressed tab is now; it follows the drag.
+    pub index: usize,
+    /// The tab moved during this press, so the release shows nothing.
+    pub moved: bool,
+}
+
 /// A tab from another workspace, waiting for that workspace to open.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PendingTabSwitch {

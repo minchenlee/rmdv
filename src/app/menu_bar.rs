@@ -74,6 +74,7 @@ impl Message {
                 | Message::TreeScrolled(_)
                 | Message::OutlineScrolled(_)
                 | Message::TabListScrolled(_)
+                | Message::TabExit(_)
                 | Message::OverlayScrolled(_)
                 | Message::VaultScrolled(_)
                 | Message::BodyScrolled(_)
@@ -123,6 +124,8 @@ pub(super) enum MenuCommand {
     Tab(u8),
     NextTab,
     PreviousTab,
+    MoveTabUp,
+    MoveTabDown,
     KeyboardShortcuts,
     Website,
 }
@@ -160,8 +163,9 @@ const NO_MODS: Mods = Mods {
     control: false,
 };
 
-const CMD: Mods = Mods {
+const CMD_OPT: Mods = Mods {
     command: true,
+    option: true,
     ..NO_MODS
 };
 
@@ -172,7 +176,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 48] = [
+    pub(super) const ALL: [MenuCommand; 50] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -219,6 +223,8 @@ impl MenuCommand {
         MenuCommand::Tab(8),
         MenuCommand::NextTab,
         MenuCommand::PreviousTab,
+        MenuCommand::MoveTabUp,
+        MenuCommand::MoveTabDown,
         MenuCommand::KeyboardShortcuts,
         MenuCommand::Website,
     ];
@@ -375,6 +381,14 @@ impl MenuCommand {
                 own("Previous Tab"),
                 Shortcut::with(Key::Char('['), CMD_SHIFT),
                 |m| matches!(m, Message::TabCycle(-1)),
+            ),
+            C::MoveTabUp => keyed(own("Move Tab Up"), Shortcut::with(Key::Up, CMD_OPT), |m| {
+                matches!(m, Message::TabMove(-1))
+            }),
+            C::MoveTabDown => keyed(
+                own("Move Tab Down"),
+                Shortcut::with(Key::Down, CMD_OPT),
+                |m| matches!(m, Message::TabMove(1)),
             ),
             C::KeyboardShortcuts => keyed(p("Show Keyboard Shortcuts"), Shortcut::cmd('/'), |m| {
                 matches!(m, Message::ToggleShortcuts)
@@ -604,6 +618,8 @@ impl App {
                 Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
                 item(C::NextTab),
                 item(C::PreviousTab),
+                item(C::MoveTabUp),
+                item(C::MoveTabDown),
             ],
         );
         // Minimize has no ⌘M: ⌘M is Mind Map.
@@ -671,6 +687,8 @@ impl App {
                 C::Forward => self.can_go(HistoryDir::Forward),
                 C::Tab(index) => usize::from(index) < self.tabs.len(),
                 C::NextTab | C::PreviousTab => self.tabs.len() > 1,
+                C::MoveTabUp => self.tabs.active > 0 && !self.tabs.is_empty(),
+                C::MoveTabDown => self.tabs.active + 1 < self.tabs.len(),
                 _ => true,
             };
             return enabled.then(|| match command {
@@ -1246,6 +1264,8 @@ mod tests {
                                 | MenuCommand::Tab(_)
                                 | MenuCommand::NextTab
                                 | MenuCommand::PreviousTab
+                                | MenuCommand::MoveTabUp
+                                | MenuCommand::MoveTabDown
                         ),
                         "{surface}: {command:?} is disabled but the key runs {key:?}"
                     );

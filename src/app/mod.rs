@@ -557,6 +557,10 @@ pub struct App {
     /// A tab from another workspace waits for that workspace to open; it
     /// is then activated.
     pending_tab_switch: Option<PendingTabSwitch>,
+    /// A left press on a tab row, until the button goes up.
+    tab_press: Option<TabPress>,
+    /// The tab row under the pointer, for its hover fill.
+    tab_hovered: Option<usize>,
     /// The tree or ⌘P asked for this file in a new tab; the next
     /// open of it inserts a tab instead of replacing the active one.
     pending_new_tab: Option<PathBuf>,
@@ -800,6 +804,8 @@ impl Default for App {
             prefs,
             menu_pushed: menu_bar::MenuPushed::default(),
             pending_tab_switch: None,
+            tab_press: None,
+            tab_hovered: None,
             pending_new_tab: None,
             close_confirm: None,
             close_after_save: None,
@@ -3407,6 +3413,11 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        let tab_press = if self.tab_press.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_press_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
         let drag = if self.sidebar_drag.is_some() && !full_mindmap {
             iced::event::listen_with(|ev, _status, _id| sidebar_drag_message(&ev))
         } else {
@@ -3489,6 +3500,7 @@ impl App {
             scroller,
             reader_autoscroll,
             drag,
+            tab_press,
             mind_drag,
             full_mind_drag,
             window_events,

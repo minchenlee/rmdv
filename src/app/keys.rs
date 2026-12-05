@@ -227,6 +227,28 @@ pub(super) fn tab_cycle_delta(physical: iced::keyboard::key::Physical) -> Option
     }
 }
 
+/// ⌘⌥↑ moves the active tab up the list, ⌘⌥↓ down.
+fn tab_move_delta(physical: iced::keyboard::key::Physical) -> Option<i8> {
+    use iced::keyboard::key::{Code, Physical};
+    match physical {
+        Physical::Code(Code::ArrowUp) => Some(-1),
+        Physical::Code(Code::ArrowDown) => Some(1),
+        _ => None,
+    }
+}
+
+/// While a tab row is pressed: the left release ends the press wherever
+/// the pointer is, and the window losing focus cancels it, so a tab never
+/// stays stuck to the pointer.
+pub(super) fn tab_press_message(event: &iced::Event) -> Option<Message> {
+    use iced::mouse::{Button, Event};
+    match event {
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left)) => Some(Message::TabRelease),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::TabPressCancel),
+        _ => None,
+    }
+}
+
 pub(super) fn is_refresh_key(
     key: &iced::keyboard::Key,
     physical: iced::keyboard::key::Physical,
@@ -313,8 +335,8 @@ pub(super) fn tab_shortcuts_enabled(
 
 /// Resolve the physical tab chord after the surrounding surfaces have been
 /// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
-/// tab, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
-/// and clean-buffer ⌘1–9 and ⌘⇧[ ⌘⇧]. ⌘[ and ⌘] stay Back and Forward.
+/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
+/// and clean-buffer ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
 pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
@@ -340,7 +362,13 @@ pub(super) fn tab_physical_message(
             Message::TabCloseActive
         });
     }
-    if !tabs_allowed || !modifiers.shift() || modifiers.alt() {
+    if !tabs_allowed {
+        return None;
+    }
+    if modifiers.alt() && !modifiers.shift() {
+        return tab_move_delta(physical).map(Message::TabMove);
+    }
+    if !modifiers.shift() || modifiers.alt() {
         return None;
     }
     tab_cycle_delta(physical).map(Message::TabCycle)
