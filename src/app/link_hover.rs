@@ -150,6 +150,7 @@ impl App {
             return;
         }
         self.link_preview = preview.map(|p| (url, p));
+        self.link_preview_at = self.link_preview.as_ref().and(reader_pointer());
     }
 
     /// The preview to show now: only for the link under the pointer.

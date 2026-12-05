@@ -607,6 +607,9 @@ pub struct App {
     hovered_link: Option<HoveredLink>,
     /// The loaded preview of a hovered link, by its URL as written.
     link_preview: Option<(String, crate::link_preview::LinkPreview)>,
+    /// Where the pointer was when the preview opened: the card stays there
+    /// while the pointer moves along the link.
+    link_preview_at: Option<iced::Point>,
     /// Counts link hovers; a preview loaded for an older one is dropped.
     link_preview_token: u64,
     /// Links handed to the OS, with whether they open in the background.
@@ -865,6 +868,7 @@ impl Default for App {
             history: NavHistory::default(),
             hovered_link: None,
             link_preview: None,
+            link_preview_at: None,
             link_preview_token: 0,
             #[cfg(test)]
             external_opens: Vec::new(),
@@ -4238,10 +4242,30 @@ impl App {
         } else {
             Space::new().into()
         };
+        // A link's preview opens beside the pointer; without a known
+        // pointer or window size it sits above the link pill.
+        let link_preview_layer: Element<'_, Message> = match (
+            self.shown_link_preview(),
+            self.link_preview_at,
+            self.window_size,
+        ) {
+            (Some(preview), Some(at), Some(window)) => {
+                link_preview_layer(preview, link_preview_place(at, window), pal)
+            }
+            (Some(preview), _, _) => link_preview_layer(
+                preview,
+                PreviewPlace {
+                    left: 12.0,
+                    top: None,
+                    bottom: Some(48.0),
+                },
+                pal,
+            ),
+            _ => Space::new().into(),
+        };
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
                 &link.label,
-                self.shown_link_preview(),
                 pal,
                 if sidebar_visible {
                     self.sidebar_width
@@ -4272,6 +4296,7 @@ impl App {
             footer_layer,
             kb_button_layer,
             link_pill_layer,
+            link_preview_layer,
             peek_layer,
             overlay_layer
         ]

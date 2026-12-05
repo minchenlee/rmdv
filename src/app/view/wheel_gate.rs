@@ -19,6 +19,30 @@ use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell}
 use iced::keyboard;
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
+/// The pointer's last position over the reader, in window coordinates, as
+/// `f32` bits (x high, y low); all ones while none is known. The link
+/// preview card opens beside it. One window, so one slot; written only by
+/// the reader's gate, without a message per pointer move.
+static READER_POINTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn store_reader_pointer(at: Option<Point>) {
+    let bits = at.map_or(u64::MAX, |p| {
+        (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())
+    });
+    READER_POINTER.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where the pointer last was over the reader, if it is there.
+pub(in crate::app) fn reader_pointer() -> Option<Point> {
+    let bits = READER_POINTER.load(std::sync::atomic::Ordering::Relaxed);
+    (bits != u64::MAX).then(|| {
+        Point::new(
+            f32::from_bits((bits >> 32) as u32),
+            f32::from_bits(bits as u32),
+        )
+    })
+}
+
 /// What the gate does with the wheel events it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app) enum Gate {
@@ -298,6 +322,15 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for WheelGate<'a> {
     ) {
         if self.gate == (Gate::Reader { swipe: true }) {
             self.sync_swipe_pointer(tree, event, layout, cursor, renderer);
+        }
+        if let Gate::Reader { .. } = self.gate {
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    store_reader_pointer(cursor.position_over(layout.bounds()));
+                }
+                Event::Mouse(mouse::Event::CursorLeft) => store_reader_pointer(None),
+                _ => {}
+            }
         }
         let state = tree.state.downcast_mut::<State>();
         match event {

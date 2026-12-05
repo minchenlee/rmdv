@@ -131,13 +131,8 @@ pub(in crate::app) fn status_footer<'a>(
 /// The destination of the link under the pointer, bottom left of the
 /// reader, as a browser shows it. It takes no pointer events, so the link
 /// under it stays hovered.
-pub(in crate::app) fn link_pill<'a>(
-    label: &str,
-    preview: Option<&crate::link_preview::LinkPreview>,
-    pal: Palette,
-    left: f32,
-) -> Element<'a, Message> {
-    use iced::widget::{column, container, text as text_w};
+pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Element<'a, Message> {
+    use iced::widget::{container, text as text_w};
     let pill = container(
         text_w(label.to_string())
             .size(12.0)
@@ -156,13 +151,7 @@ pub(in crate::app) fn link_pill<'a>(
         shadow: theme::shadow::HINT,
         ..Default::default()
     });
-    let stack: Element<'a, Message> = match preview {
-        Some(preview) => column![link_preview_card(preview, pal), pill]
-            .spacing(6)
-            .into(),
-        None => pill.into(),
-    };
-    container(stack)
+    container(pill)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
@@ -217,6 +206,66 @@ fn link_preview_card<'a>(
 
 /// Widest a link preview card grows.
 const LINK_PREVIEW_WIDTH: f32 = 420.0;
+
+/// Where a link preview card sits for a pointer at `at` in a window of
+/// `window` size: left edge and either a top (below the pointer's line)
+/// or a bottom (above it, in the lower part of the window).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app) struct PreviewPlace {
+    pub(in crate::app) left: f32,
+    pub(in crate::app) top: Option<f32>,
+    pub(in crate::app) bottom: Option<f32>,
+}
+
+/// Room between the pointer and the card: clear of the link's own line.
+const PREVIEW_GAP_BELOW: f32 = 22.0;
+const PREVIEW_GAP_ABOVE: f32 = 14.0;
+/// Least room kept between the card and the window edges.
+const PREVIEW_MARGIN: f32 = 8.0;
+
+pub(in crate::app) fn link_preview_place(at: iced::Point, window: iced::Size) -> PreviewPlace {
+    let width = LINK_PREVIEW_WIDTH.min(window.width - 2.0 * PREVIEW_MARGIN);
+    let left = (at.x - 16.0)
+        .min(window.width - width - PREVIEW_MARGIN)
+        .max(PREVIEW_MARGIN);
+    if at.y < window.height * 0.55 {
+        PreviewPlace {
+            left,
+            top: Some(at.y + PREVIEW_GAP_BELOW),
+            bottom: None,
+        }
+    } else {
+        PreviewPlace {
+            left,
+            top: None,
+            bottom: Some((window.height - at.y + PREVIEW_GAP_ABOVE).max(PREVIEW_MARGIN)),
+        }
+    }
+}
+
+/// A hovered link's preview card beside the pointer.
+pub(in crate::app) fn link_preview_layer<'a>(
+    preview: &crate::link_preview::LinkPreview,
+    place: PreviewPlace,
+    pal: Palette,
+) -> Element<'a, Message> {
+    use iced::widget::container;
+    let card = container(link_preview_card(preview, pal))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: place.top.unwrap_or(0.0),
+            right: PREVIEW_MARGIN,
+            bottom: place.bottom.unwrap_or(0.0),
+            left: place.left,
+        })
+        .align_x(iced::alignment::Horizontal::Left);
+    if place.top.is_some() {
+        card.align_y(iced::alignment::Vertical::Top).into()
+    } else {
+        card.align_y(iced::alignment::Vertical::Bottom).into()
+    }
+}
 
 /// Room kept on the right of the link pill for the word-count footer.
 const LINK_PILL_RIGHT_ROOM: f32 = 220.0;
@@ -985,4 +1034,35 @@ pub(in crate::app) fn drop_highlight<'a>(pal: Palette) -> Element<'a, Message> {
             ..Default::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod link_preview_place_tests {
+    use super::*;
+    use iced::{Point, Size};
+
+    const WINDOW: Size = Size::new(1200.0, 800.0);
+
+    #[test]
+    fn a_card_opens_below_a_link_in_the_upper_window() {
+        let place = link_preview_place(Point::new(300.0, 200.0), WINDOW);
+        assert_eq!(place.top, Some(222.0));
+        assert_eq!(place.bottom, None);
+        assert_eq!(place.left, 284.0);
+    }
+
+    #[test]
+    fn a_card_opens_above_a_link_low_in_the_window() {
+        let place = link_preview_place(Point::new(300.0, 700.0), WINDOW);
+        assert_eq!(place.top, None);
+        assert_eq!(place.bottom, Some(114.0));
+    }
+
+    #[test]
+    fn a_card_stays_inside_the_window_at_the_right_edge() {
+        let place = link_preview_place(Point::new(1190.0, 100.0), WINDOW);
+        assert_eq!(place.left, 1200.0 - 420.0 - 8.0);
+        let place = link_preview_place(Point::new(2.0, 100.0), WINDOW);
+        assert_eq!(place.left, 8.0);
+    }
 }
