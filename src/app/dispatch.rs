@@ -3034,6 +3034,19 @@ impl App {
                             return Task::done(goto_line_message(line));
                         }
                     }
+                    // ⌘-click opens the file in a new tab (or shows its tab),
+                    // as a browser does; a plain click opens it here.
+                    if self.primary_modifier_held {
+                        let canonical = canonicalize_existing_path(path.clone());
+                        let has_tab = self.tabs.position_of(&canonical).is_some();
+                        if let (Some(f), false) = (fragment, has_tab) {
+                            self.pending_nav = Some(PendingNav {
+                                fragment: Some(f.to_string()),
+                                ..Default::default()
+                            });
+                        }
+                        return self.open_in_new_tab(path);
+                    }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
                         return blocked;
                     }

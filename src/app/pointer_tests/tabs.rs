@@ -1173,3 +1173,45 @@ fn a_cli_open_with_every_tab_taken_keeps_the_file_on_screen() {
     assert_eq!(app.file.as_deref(), Some(alpha.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_command_click_on_a_note_link_opens_it_in_a_new_tab_at_its_heading() {
+    let dir = std::env::temp_dir().join(format!("rmdv-tab-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    std::fs::write(dir.join("a.md"), "# A\n\nSee [part](b.md#part).\n").expect("a.md");
+    let mut b = String::from("# B\n\n");
+    for i in 0..80 {
+        b.push_str(&format!("Filler paragraph {i} with words.\n\n"));
+    }
+    b.push_str("## Part\n\nHere.\n");
+    std::fs::write(dir.join("b.md"), &b).expect("b.md");
+    let dir = canonicalize_existing_path(dir);
+    let mut app = App::default();
+    app.set_workspace(dir.clone(), false);
+    let mut ui = PointerUi::new();
+    send(&mut app, &mut ui, Message::Open(dir.join("a.md")));
+    settle(&mut app, &mut ui);
+    assert_eq!(tab_paths(&app).len(), 1);
+
+    // A plain click opens the note in this tab.
+    send(&mut app, &mut ui, Message::OpenLink("b.md".into()));
+    settle(&mut app, &mut ui);
+    assert_eq!(tab_paths(&app).len(), 1, "a plain click keeps one tab");
+    send(&mut app, &mut ui, Message::Open(dir.join("a.md")));
+    settle(&mut app, &mut ui);
+
+    // ⌘-click opens it in a new tab, at the heading.
+    app.primary_modifier_held = true;
+    send(&mut app, &mut ui, Message::OpenLink("b.md#part".into()));
+    settle(&mut app, &mut ui);
+    app.primary_modifier_held = false;
+    assert_eq!(
+        tab_paths(&app),
+        vec![dir.join("a.md"), dir.join("b.md")],
+        "a new tab after the first"
+    );
+    assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
+    assert!(offset(&app) > 0.0, "the reader moved to the heading");
+    let _ = std::fs::remove_dir_all(dir);
+}
