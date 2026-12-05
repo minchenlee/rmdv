@@ -1578,6 +1578,14 @@ mod window;
 
 mod history;
 
+// --- MDV-033: a reload keeps block identity and the reading place ----------
+
+mod reload;
+
+// --- MDV-034: diagrams render near the viewport -----------------------------
+
+mod diagrams_lazy;
+
 // --- P3 group 2: links --------------------------------------------------------
 
 mod links;

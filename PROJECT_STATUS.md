@@ -53,7 +53,7 @@ manual evidence before mutation.
   roadmap work.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
-- Phase-5 tasks (`MDV-032`–`MDV-035`) start with a design for the owner.
+- Phase-5: `MDV-032`, `MDV-033`, `MDV-034` done (PR #107, 2026-12-05); `MDV-035` still starts with a design for the owner.
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
 - Website deploys run locally with `wrangler deploy` by the owner;

@@ -94,6 +94,10 @@ impl HeightCache {
         self.measured.insert(id, h);
     }
 
+    pub fn remove(&mut self, id: BlockId) {
+        self.measured.remove(&id);
+    }
+
     pub fn retain(&mut self, ids: &HashSet<BlockId>) {
         self.measured.retain(|k, _| ids.contains(k));
     }
