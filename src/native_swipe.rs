@@ -17,6 +17,12 @@
 //!
 //! A completed swipe comes back through [`subscription`] as a [`Swipe`].
 //! Other platforms keep the plain wheel; nothing here runs there.
+//!
+//! The same monitor ends a trackpad flick's momentum when the keyboard
+//! takes over ([`cut_momentum`]): AppKit keeps sending momentum scrolls for
+//! a second or more after the fingers lift, also after the reader reached
+//! its top, so a Space pressed there would glide down and then be pulled
+//! back up by the flick's leftover.
 
 #[cfg(not(test))]
 use std::sync::atomic::AtomicBool;
@@ -57,6 +63,27 @@ static POINTER_OK: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 thread_local! {
     static POINTER_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set by [`cut_momentum`]; the next trackpad gesture clears it.
+static CUT_MOMENTUM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The keyboard (or a jump) scrolls the reader: drop the rest of the
+/// current trackpad flick's momentum. The next touch on the trackpad
+/// starts over. Does nothing off macOS.
+pub fn cut_momentum() {
+    CUT_MOMENTUM.store(true, Ordering::Relaxed);
+}
+
+/// Whether a scroll event goes on to Iced: a momentum event after
+/// [`cut_momentum`] does not. A new gesture (`gesture_starts`) clears the
+/// cut. Pure, so the rule is tested off macOS.
+pub fn momentum_passes(gesture_starts: bool, momentum: bool) -> bool {
+    if gesture_starts {
+        CUT_MOMENTUM.store(false, Ordering::Relaxed);
+        return true;
+    }
+    !(momentum && CUT_MOMENTUM.load(Ordering::Relaxed))
 }
 
 /// The directions a swipe may go now ([`BACK`], [`FORWARD`]); `0` turns
@@ -111,7 +138,7 @@ pub fn decide(dx: f64, dy: f64, directions: u8, pointer_ok: bool) -> Decision {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{armed, decide, pointer_ok, Decision, Swipe};
+    use super::{armed, decide, momentum_passes, pointer_ok, Decision, Swipe};
     use block2::RcBlock;
     use futures::stream::{self, BoxStream};
     use futures::StreamExt;
@@ -182,12 +209,20 @@ mod imp {
         });
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             // SAFETY: AppKit passes a non-null event for a local monitor, and
-            // the callback returns this same still-valid event to AppKit.
-            consider(unsafe { event.as_ref() }, channel);
+            // the callback returns this same still-valid event to AppKit, or
+            // nil to drop it.
+            let ns_event = unsafe { event.as_ref() };
+            let phase = ns_event.phase();
+            let starts = phase == NSEventPhase::MayBegin || phase == NSEventPhase::Began;
+            let momentum = ns_event.momentumPhase() != NSEventPhase::None;
+            if !momentum_passes(starts, momentum) {
+                return std::ptr::null_mut();
+            }
+            consider(ns_event, channel);
             event.as_ptr()
         });
-        // SAFETY: The callback returns the exact event pointer AppKit gave us,
-        // satisfying the method's valid-pointer contract.
+        // SAFETY: The callback returns the exact event pointer AppKit gave us
+        // or nil (which drops the event), satisfying the method's contract.
         let monitor = unsafe {
             NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &block)
         };
@@ -291,6 +326,29 @@ mod imp {
 }
 
 pub use imp::{install, subscription};
+
+#[cfg(test)]
+mod momentum_tests {
+    use super::*;
+
+    // One test owns the process-wide flag, so the steps run in order.
+    #[test]
+    fn a_cut_drops_momentum_until_the_next_gesture() {
+        assert!(momentum_passes(true, false), "a gesture start passes");
+        assert!(momentum_passes(false, true), "momentum passes before a cut");
+        cut_momentum();
+        assert!(
+            !momentum_passes(false, true),
+            "momentum after a cut is dropped"
+        );
+        assert!(momentum_passes(false, false), "a plain wheel still passes");
+        assert!(momentum_passes(true, false), "a new gesture passes");
+        assert!(
+            momentum_passes(false, true),
+            "and its momentum passes again"
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

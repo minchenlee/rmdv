@@ -3606,6 +3606,7 @@ impl App {
             }
             Message::ScrollToTop => {
                 self.smooth_scroll.stop();
+                crate::native_swipe::cut_momentum();
                 // Pre-position the window so the jump never lands on a spacer.
                 // No measure pass: it would anchor against the pre-jump offset.
                 let vh = self.body_viewport_h();
@@ -3618,6 +3619,7 @@ impl App {
             }
             Message::ScrollToBottom => {
                 self.smooth_scroll.stop();
+                crate::native_swipe::cut_momentum();
                 let vh = self.body_viewport_h();
                 self.virt_window
                     .rebuild(&self.ast, &self.folded, &self.height_cache, f32::MAX, vh);

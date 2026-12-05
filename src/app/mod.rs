@@ -2735,6 +2735,8 @@ impl App {
 
     /// Scrolls the reader by `dy`: eased when smooth scrolling is on.
     fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
+        // The keyboard takes over from a trackpad flick still coasting.
+        crate::native_swipe::cut_momentum();
         if self.prefs.smooth_scroll {
             self.smooth_scroll.add(dy);
             return Task::none();
@@ -2749,6 +2751,7 @@ impl App {
     /// last stretch when smooth scrolling is on, after cutting close to a
     /// far target.
     fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+        crate::native_swipe::cut_momentum();
         let cut_to = |y: f32| {
             iced::widget::operation::scroll_to(
                 Self::scroll_id(),
