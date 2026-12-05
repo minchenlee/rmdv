@@ -124,7 +124,7 @@ fn reader_zoom_stops_at_the_keyboard_limit() {
 fn a_reader_zoom_gesture_writes_prefs_once_after_it_ends() {
     let mut app = long_doc_app();
     let path = app
-        .quick_slots_persistence_path
+        .prefs_persistence_path
         .clone()
         .expect("the test prefs path");
     let _ = std::fs::remove_file(&path);

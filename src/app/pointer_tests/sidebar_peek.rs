@@ -118,7 +118,7 @@ fn left_edge_reveals_the_sidebar_over_the_content() {
 }
 
 #[test]
-fn leaving_the_peek_hides_it_at_once() {
+fn leaving_the_peek_slides_it_back_out_at_once() {
     let (mut app, dir) = peek_app("leave");
     let mut ui = PointerUi::new();
     reveal(&mut app, &mut ui);
@@ -135,9 +135,23 @@ fn leaving_the_peek_hides_it_at_once() {
         !has(&after, |m| matches!(m, Message::SidebarPeekHideAfter(_))),
         "no hide is scheduled: {after:?}"
     );
+    // It slides back out: still drawn for the slide, but deaf to the
+    // pointer, so a click on it reaches nothing.
+    assert!(app.sidebar_peek_retracting, "the slide out runs");
+    let (messages, _) = ui.move_to(&app, Point::new(60.0, 400.0));
+    assert!(
+        !has(&messages, |m| matches!(m, Message::SidebarPeek(true))),
+        "the sliding peek takes no hover: {messages:?}"
+    );
+    assert!(
+        has(&after, |m| matches!(m, Message::SidebarPeekRetracted(_))),
+        "the slide ends: {after:?}"
+    );
+    apply(&mut app, after);
+    assert!(!app.sidebar_peek_retracting);
     assert!(
         ui.text_bounds(&app, "beta.md").is_none(),
-        "the reader is clear at once"
+        "the reader is clear once the slide ends"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -164,8 +178,12 @@ fn the_peek_hides_when_the_pointer_leaves_the_window_across_the_band() {
         has(&hide, |m| matches!(m, Message::SidebarPeekHideAfter(_))),
         "a hide is scheduled: {hide:?}"
     );
-    apply(&mut app, hide);
+    let mut ended = Vec::new();
+    for message in hide {
+        ended.extend(wait_outputs(app.update(message)));
+    }
     assert!(!app.sidebar_peek, "the peek does not stay open");
+    apply(&mut app, ended);
     assert!(
         ui.text_bounds(&app, "beta.md").is_none(),
         "the reader is clear again"

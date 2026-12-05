@@ -23,6 +23,7 @@ a design for the owner, not code. Sources:
 
 | ID | Priority | State | Outcome | Acceptance | Plan | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
+| MDV-052 | P1 | submitted | Multi-file tabs (#90): tabs replace Quick Slots and stack down the left panel; a tree click or ⌘P opens a file in a new tab (or shows its tab); ⌘⇧[ / ⌘⇧] step through tabs, ⌘1–9 show tab N, drag or ⌘⌥↑ / ⌘⌥↓ reorder; the line under the list sets its height; one tab list for every workspace; tabs and reading positions return at launch; with the panel hidden, the left window edge slides it out over the page and back (`⌘\` toggles it). | PR #97 from `feat/tabs-90` with `Closes #90` (follow-ups #99, #101, #103–#105); lib and integration tests, clippy baseline, and the site shortcut check pass; owner trial on macOS done (2026-12-05). | — | Merge authority. |
 | MDV-045 | P3 | done | Website screenshots: seven uniform full-screen-size captures (1470x956 logical, 2x) in a window frame with shadow; plain hero. | Before/after shown to the owner; deployed by the owner (rmdv-site `34037c9a`, 2026-10-18). Merged at `2fd7e5f`. | — | — |
 | MDV-046 | P3 | proposed | Re-test cold start and parse numbers on a quiet machine (v0.8.0 claims). | Recorded numbers next to the v0.8.0 claims; docs flag cleared or corrected. | — | Quiet machine. |
 | MDV-047 | P3 | proposed | Promo videos: README GIF and an agent-scenario short clip. | Owner records with the manual tour; files stored and linked. | — | Owner recording time. |

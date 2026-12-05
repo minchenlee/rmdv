@@ -240,26 +240,35 @@ impl PointerUi {
     /// page under them, so this finds an overlay row whose label the page
     /// (for example the welcome page's shortcut list) shows too.
     fn overlay_text_bounds(&mut self, app: &App, text: &str) -> Option<Rectangle> {
-        struct Last<'a> {
+        self.all_text_bounds(app, text).pop()
+    }
+
+    /// Every widget showing exactly `text`, in drawing order: a tab row
+    /// and a tree row can name the same file.
+    fn all_text_bounds(&mut self, app: &App, text: &str) -> Vec<Rectangle> {
+        struct All<'a> {
             text: &'a str,
-            found: Option<Rectangle>,
+            found: Vec<Rectangle>,
         }
-        impl Operation for Last<'_> {
+        impl Operation for All<'_> {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
                 operate(self);
             }
             fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
                 if text == self.text {
-                    self.found = Some(bounds);
+                    self.found.push(bounds);
                 }
             }
         }
-        let mut last = Last { text, found: None };
+        let mut all = All {
+            text,
+            found: Vec::new(),
+        };
         let cache = self.cache.take().unwrap_or_default();
         let mut ui = UserInterface::build(app.view(), self.size, cache, &mut self.renderer);
-        ui.operate(&self.renderer, &mut last);
+        ui.operate(&self.renderer, &mut all);
         self.cache = Some(ui.into_cache());
-        last.found
+        all.found
     }
 
     fn text_containing(&mut self, app: &App, needle: &str) -> Option<String> {
@@ -434,32 +443,6 @@ fn clicking_blank_panel_space_keeps_overlays_open() {
         has(&messages, |m| matches!(m, Message::CloseOverlay)),
         "a click on the scrim closes the palette: {messages:?}"
     );
-}
-
-#[test]
-fn clicking_quick_slot_confirm_card_keeps_it_open() {
-    let mut app = App::default();
-    app.quick_slot_replace = Some(QuickSlotReplace {
-        index: 0,
-        current: "a.md".into(),
-        current_workspace: None,
-        incoming: "b.md".into(),
-        path: None,
-    });
-    let mut ui = PointerUi::new();
-    let title = ui
-        .text_bounds(&app, "Replace Quick Slot 1?")
-        .expect("confirm title");
-    let messages = ui.click(&app, center(title));
-    assert!(
-        !has(&messages, |m| matches!(m, Message::QuickSlotReplaceCancel)),
-        "a click on the card must not cancel: {messages:?}"
-    );
-    let messages = ui.click(&app, Point::new(20.0, 20.0));
-    assert!(has(&messages, |m| matches!(
-        m,
-        Message::QuickSlotReplaceCancel
-    )));
 }
 
 #[test]
@@ -1647,10 +1630,6 @@ mod mindmap_menu;
 
 mod list_menus;
 
-// --- P6: the Quick Slot context menu ----------------------------------------
-
-mod slot_menu;
-
 // --- P7: reader selection with the pointer ------------------------------------
 
 mod reader_select;
@@ -1667,10 +1646,6 @@ mod outline_spy;
 
 mod sidebar_divider;
 
-// --- P7: the Quick Slots popover --------------------------------------------
-
-mod slot_popover;
-
 // --- P7: hit targets and button states ----------------------------------------
 
 mod hit_targets;
@@ -1683,6 +1658,6 @@ mod chrome_affordances;
 
 mod window_frame;
 
-// --- P8b: global Quick Slots -------------------------------------------------
+// --- #90: tabs in the left panel ---------------------------------------------
 
-mod global_slots;
+mod tabs;

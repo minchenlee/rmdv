@@ -3,15 +3,6 @@
 use super::*;
 
 impl App {
-    pub(super) fn full_mindmap_selected_file(&self) -> Option<PathBuf> {
-        self.full_mindmap.as_ref().and_then(|full| {
-            full.selected.as_ref().and_then(|selected| match selected {
-                WorkspaceNodeId::File(path) => Some(path.clone()),
-                _ => None,
-            })
-        })
-    }
-
     pub(super) fn new_full_mindmap_state() -> FullMindmapState {
         static NEXT_PREVIEW_NAMESPACE: AtomicU64 = AtomicU64::new(1);
         let preview_namespace = NEXT_PREVIEW_NAMESPACE.fetch_add(1, Ordering::Relaxed);
@@ -537,7 +528,7 @@ impl App {
         // the outgoing document context at this boundary; the helper's later
         // Full Mindmap checkpoint is a no-op because the new navigator has no
         // selected preview yet.
-        let checkpoint = self.checkpoint_active_quick_slot();
+        let checkpoint = self.checkpoint_active_tab();
         Task::batch([checkpoint, self.enter_full_mindmap_at(forced_start)])
     }
 
@@ -566,7 +557,6 @@ impl App {
         self.cancel_refresh_tracking();
         self.cancel_full_mindmap_verification();
         self.reset_full_mindmap_preview_window();
-        self.quick_slot_preview_restore = None;
         self.full_mindmap = None;
         if return_to_files {
             self.sidebar_open = true;
@@ -725,22 +715,20 @@ impl App {
         let path = canonicalize_existing_path(path);
         self.cancel_refresh_tracking();
         // Full Mindmap workspace changes replace the selected preview/root;
-        // preserve the outgoing slot context before any request state moves.
+        // preserve the outgoing tab position before any request state moves.
         // The non-Full-Mindmap path is covered by `set_workspace`'s snapshot
         // replacement, which checkpoints before swapping the active root.
         let checkpoint = if self.full_mindmap.is_some() {
-            self.checkpoint_active_quick_slot()
+            self.checkpoint_active_tab()
         } else {
             Task::none()
         };
-        if (self.pending_quick_slot_restore.is_some()
-            || self.quick_slot_preview_restore_guard.is_some())
-            && self.quick_slots_workspace_root().is_some_and(|current| {
-                crate::quick_slots::workspace_key(current)
-                    != crate::quick_slots::workspace_key(&path)
+        if self.pending_tab_restore.is_some()
+            && self.workspace.as_deref().is_some_and(|current| {
+                crate::tabs::workspace_key(current) != crate::tabs::workspace_key(&path)
             })
         {
-            self.invalidate_pending_quick_slot_restore();
+            self.invalidate_pending_tab_restore();
         }
         if self.full_mindmap.is_none() {
             self.set_workspace(path, true);
@@ -940,7 +928,6 @@ impl App {
     /// the final stale-result guard in the message handlers.
     pub(super) fn cancel_full_mindmap_preview(&mut self) {
         self.reset_full_mindmap_preview_window();
-        self.quick_slot_preview_restore = None;
         if let Some(full) = self.full_mindmap.as_mut() {
             full.pending_preview_settle = None;
             full.pending_preview = None;
@@ -968,7 +955,7 @@ impl App {
             return blocked;
         }
         let path = canonicalize_existing_path(path);
-        self.invalidate_pending_quick_slot_restore();
+        self.invalidate_pending_tab_restore();
         if self.full_mindmap.is_none() {
             return self.load_file_unless_dirty(path);
         }
@@ -987,13 +974,13 @@ impl App {
             if request.exit_after_refresh {
                 // Esc/toggle/Return to Files already owns the terminal intent.
                 // A queued activation must not turn that exit into a file open.
-                let checkpoint = self.checkpoint_active_quick_slot();
+                let checkpoint = self.checkpoint_active_tab();
                 self.cancel_full_mindmap_preview();
                 return checkpoint;
             }
             // Enter is deliberate activation even while a refresh is queued:
-            // save the outgoing slot context, then cancel the preview.
-            let checkpoint = self.checkpoint_active_quick_slot();
+            // save the outgoing tab position, then cancel the preview.
+            let checkpoint = self.checkpoint_active_tab();
             self.cancel_full_mindmap_preview();
             let load = self.begin_full_mindmap_workspace_load(
                 request.path,
@@ -1006,11 +993,11 @@ impl App {
             return Task::batch([checkpoint, load]);
         }
         // Enter is deliberate activation: cancel any read-only preview settle
-        // or in-flight preview only after its outgoing slot context is saved.
-        let checkpoint = self.checkpoint_active_quick_slot();
+        // or in-flight preview only after its outgoing tab position is saved.
+        let checkpoint = self.checkpoint_active_tab();
         self.cancel_full_mindmap_preview();
         // Full Mindmap file activation is app-owned navigation away from the
-        // current preview. Preserve its outgoing Quick Slot context before
+        // current preview. Preserve its outgoing tab position before
         // replacing the pending preview/open request.
         self.full_mindmap_request_seq = self.full_mindmap_request_seq.wrapping_add(1);
         let request = PendingFullMindmapOpen {
@@ -1076,12 +1063,8 @@ impl App {
     }
 
     pub(super) fn select_full_mindmap_node(&mut self, id: WorkspaceNodeId) -> Task<Message> {
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
-        // A manual canvas selection supersedes any pending slot-specific
-        // preview snap. Slot activation sets the snap directly and does not
-        // route through this selection handler.
-        self.quick_slot_preview_restore = None;
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         let node = self
             .full_mindmap_graph()
             .and_then(|graph| graph.node(&id).cloned());
@@ -1104,27 +1087,6 @@ impl App {
                 }
                 _ => None,
             });
-        let active_matches = self.quick_slots.active.is_some_and(|index| {
-            let Some(path) = preview_path.as_ref() else {
-                return false;
-            };
-            let Some(root) = self.quick_slots_workspace_root() else {
-                return false;
-            };
-            let Some(relative) = crate::quick_slots::relative_path(root, path) else {
-                return false;
-            };
-            self.quick_slots
-                .occupied(index)
-                .is_some_and(|slot| slot.in_workspace(root) && slot.relative_path == relative)
-        });
-        if self.quick_slots.active.is_some() && !active_matches {
-            // Manual canvas navigation is no longer viewing the active slot's
-            // file. Clear only the active marker; the bookmarked slot itself
-            // remains intact for later activation.
-            self.quick_slots.active = None;
-            self.persist_quick_slots_now();
-        }
         if let Some(full) = self.full_mindmap.as_mut() {
             full.deferred_file_selection = match &id {
                 WorkspaceNodeId::File(path) if node.is_none() => Some(path.clone()),
@@ -1313,20 +1275,6 @@ impl App {
     ) -> Task<Message> {
         if self.full_mindmap.is_none() {
             return Task::none();
-        }
-        let keep_quick_slot_restore =
-            self.quick_slot_preview_restore_guard
-                .as_ref()
-                .is_some_and(|guard| {
-                    self.quick_slot_restore_is_current(guard)
-                        && guard.slot.resolve().is_some_and(|target| target == path)
-                });
-        if !keep_quick_slot_restore {
-            // Source reparses for a different/stale identity must invalidate
-            // the position and its guard together. A current slot restore for
-            // this same file survives until the accepted parse can consume it.
-            self.quick_slot_preview_restore = None;
-            self.quick_slot_preview_restore_guard = None;
         }
         // A source-backed reparse is a new accepted preview even when the
         // path is unchanged. Clear old measurement ownership/window shape so

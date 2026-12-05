@@ -8,6 +8,9 @@ pub enum Message {
     /// File-finder activation. Full Mindmap Mode intercepts this narrow path
     /// so fallback opens retain its async dirty-file safety contract.
     OpenFileFinderPath(PathBuf),
+    /// A file or folder from outside rmdv: Finder, a drop on the window. A
+    /// file opens in a new tab once tabs exist (#90).
+    OpenExternalPath(PathBuf),
     OpenWorkspace(PathBuf),
     OpenFolderPicker,
     OpenFileFinder,
@@ -56,46 +59,33 @@ pub enum Message {
     /// A shortcut-sheet row click: close the sheet, then run the row's
     /// action.
     ShortcutSheetRun(Box<Message>),
-    /// Activate the slot addressed by its zero-based rail index.
-    /// Pin (true) or close (false) the Quick Slots popover, the toolbar's
-    /// pointer entry to the rail.
-    QuickSlotsPopover(bool),
-    QuickSlotActivate(usize),
-    /// Assign the current reading context to the slot. A slot that holds a
-    /// different file asks for confirmation first.
-    QuickSlotAssign(usize),
-    /// Put this workspace file in the first free Quick Slot; with every slot
-    /// full, ask to replace the last one.
-    QuickSlotAssignPath(PathBuf),
-    /// A right press on the chip of Quick Slot `index`: open its context
-    /// menu.
-    QuickSlotContextMenu(usize),
-    /// Replace the slot named by the open confirmation.
-    QuickSlotReplaceConfirm,
-    /// Close the replace confirmation and keep the slot.
-    QuickSlotReplaceCancel,
-    QuickSlotClear(usize),
-    QuickSlotClearAll,
-    QuickSlotUndo,
-    QuickSlotClose,
-    QuickSlotCloseWindow,
-    QuickSlotCycle(i8),
-    /// Primary modifier press/release controls the transient rail.
-    QuickSlotsModifier(bool),
-    /// Delayed reveal for the transient rail; the generation ignores a
-    /// modifier release or a newer press that superseded this timer.
-    QuickSlotsModifierReveal(u64),
-    /// Debounced persistence generation for ordinary scrolling checkpoints.
-    QuickSlotsPersist(u64),
+    /// Switch to tab `index` (a tab row click, ⌘1–9).
+    TabActivate(usize),
+    /// Close tab `index` (its × button, a middle click).
+    TabClose(usize),
+    /// ⌘W: close the active tab; with one tab, close the window.
+    TabCloseActive,
+    /// ⌘⇧W: close the window.
+    CloseWindowFromKeys,
+    /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
+    TabCycle(i8),
+    /// A file from the tree or ⌘P: open it in a new tab, or show its tab.
+    OpenInNewTab(PathBuf),
+    /// The primary modifier (⌘ on macOS, Ctrl elsewhere) was pressed or
+    /// released.
+    PrimaryModifier(bool),
+    /// Debounced persistence generation for tab position checkpoints.
+    TabsPersist(u64),
     /// Go Back or Forward in navigation history (⌘[ ⌘], the mouse side
     /// buttons, the toolbar chevrons, the palette).
     HistoryGo(HistoryDir),
-    /// Internal handoff after entering/exiting Full Mindmap for a slot.
-    QuickSlotRestorePending,
-    /// Identity-bearing file read for a non-Full-Mindmap slot activation.
-    QuickSlotFileLoaded {
+    /// Internal handoff after a Full Mindmap exit that a tab switch waited
+    /// for.
+    TabRestorePending,
+    /// Identity-bearing file read for a tab switch.
+    TabFileLoaded {
+        generation: u64,
         index: usize,
-        slot: crate::quick_slots::QuickSlot,
         result: Result<(PathBuf, String), String>,
     },
     CloseOverlay,
@@ -161,7 +151,7 @@ pub enum Message {
     FileChanged(PathBuf),
     /// Identity-bearing completion for a file watcher reload. A watcher read
     /// must not share the generic navigation completion path: an explicit
-    /// slot/manual open may own the reader by the time it finishes.
+    /// tab/manual open may own the reader by the time it finishes.
     FileChangedLoaded {
         request: PendingWatcherReload,
         result: Result<(PathBuf, String), String>,
@@ -250,6 +240,33 @@ pub enum Message {
     FindStepClicked(bool),
     TreeScrolled(iced::widget::scrollable::Viewport),
     OutlineScrolled(iced::widget::scrollable::Viewport),
+    /// ⌘⌥↑ / ⌘⌥↓: move the active tab one place up or down the list.
+    TabMove(i8),
+    /// A left press on tab row N: a click shows it, a drag moves it.
+    TabPress(usize),
+    /// The pointer entered tab row N; a tab being dragged moves there.
+    TabEnter(usize),
+    /// The pointer left tab row N.
+    TabExit(usize),
+    /// The left button went up (anywhere) after a [`Message::TabPress`].
+    TabRelease,
+    /// The window lost focus during a tab press: it ends, showing nothing.
+    TabPressCancel,
+    /// The pointer entered or left the line between the tab list and the
+    /// file tree.
+    TabSplitHover(bool),
+    /// The pointer's window y while it is over that line, so a drag can
+    /// start from where it was pressed.
+    TabSplitPointer(f32),
+    /// A press on the line between the tab list and the file tree.
+    TabSplitDragStart,
+    /// The pointer's window y during that drag.
+    TabSplitDragMove(f32),
+    TabSplitDragEnd,
+    /// A double click on that line: the tab list's default height.
+    TabSplitReset,
+    /// The tab list in the left panel scrolled (#90).
+    TabListScrolled(iced::widget::scrollable::Viewport),
     OverlayScrolled(iced::widget::scrollable::Viewport),
     VaultScrolled(iced::widget::scrollable::Viewport),
     BodyScrolled(iced::widget::scrollable::Viewport),
@@ -397,6 +414,8 @@ pub enum Message {
     /// The hide delay after the pointer left the sidebar peek ran out; the
     /// number is the peek generation that started it.
     SidebarPeekHideAfter(u64),
+    /// The peek's slide back out finished (for that peek generation).
+    SidebarPeekRetracted(u64),
     /// A toolbar segment: show this view.
     ToolbarView(ToolbarView),
     /// A click on a native menu bar item, by its tag (MDV-048 P8).

@@ -25,8 +25,6 @@ use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
 
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
-const QUICK_SLOTS_RAIL_GAP: f32 = 10.0;
-const QUICK_SLOTS_RAIL_REVEAL_DELAY_MS: u64 = 500;
 /// In-document search runs on every keystroke below this source size and is
 /// debounced above it, where one search no longer fits inside a frame.
 const SEARCH_DEBOUNCE_MIN_BYTES: usize = 1024 * 1024;
@@ -149,7 +147,7 @@ mod reader_menu;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
-mod slots;
+mod tabs;
 mod toolbar;
 mod tree_menu;
 mod tree_ops;
@@ -187,14 +185,6 @@ pub use types::{
 use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
 use zoom_raster::*;
-
-fn quick_slots_rail_left_offset(sidebar_open: bool, sidebar_width: f32, full_mindmap: bool) -> f32 {
-    if sidebar_open && !full_mindmap {
-        sidebar_width + QUICK_SLOTS_RAIL_GAP
-    } else {
-        QUICK_SLOTS_RAIL_GAP
-    }
-}
 
 pub struct App {
     pub file: Option<PathBuf>,
@@ -334,6 +324,8 @@ pub struct App {
     pub full_mindmap_request_seq: u64,
     pub tree_viewport: Option<iced::widget::scrollable::Viewport>,
     pub outline_viewport: Option<iced::widget::scrollable::Viewport>,
+    /// The tab list's last scroll position, to keep the active tab in view.
+    pub tab_list_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Latest window size, tracked via `window::resize_events` for ⌘⌥W
     /// fraction-of-window panel sizing. `None` until the first resize event.
     pub window_size: Option<iced::Size>,
@@ -418,6 +410,8 @@ pub struct App {
     /// Bumped on every peek enter and leave; a hide delay that started under
     /// an older generation does nothing.
     sidebar_peek_generation: u64,
+    /// The peek is sliding back out: it still draws, but takes no input.
+    sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
@@ -493,11 +487,6 @@ pub struct App {
     /// shown node id. Recomputed when `mindmap_panel_shown` changes; cleared by
     /// `invalidate_mindmap_layout`.
     mindmap_data_panel: std::cell::RefCell<Option<(crate::ast::BlockId, String)>>,
-    /// Last `(root, file) -> relative path` answer for the active Quick Slot.
-    /// The scroll checkpoint and the slot rail ask for the same pair on every
-    /// event, and each fresh answer costs two `canonicalize` calls. Cleared
-    /// whenever a file (re)loads.
-    quick_slot_relative_memo: std::cell::RefCell<Option<(PathBuf, PathBuf, Option<String>)>>,
     /// Bumped whenever `workspace_files` is replaced; keys `file_finder_memo`.
     workspace_files_rev: u64,
     /// Bumped whenever a new workspace snapshot replaces the tree; lazy
@@ -562,18 +551,29 @@ pub struct App {
     pub(crate) nav_anchor: Option<usize>,
     /// User preferences (persisted to `~/.config/rmdv/prefs.json`).
     pub prefs: crate::prefs::Prefs,
-    /// The global Quick Slot bank: nine slots for every workspace, each
-    /// naming the workspace root it was assigned in. Persisted into
-    /// `prefs.json` as `global_quick_slots`.
-    pub quick_slots: crate::quick_slots::WorkspaceSlots,
+    /// The open tabs (#90), one list for every workspace. Persisted into
+    /// `prefs.json` as `tabs`.
+    pub tabs: crate::tabs::Tabs,
     /// What the app pushed to the native menu bar last (MDV-048 P8).
     menu_pushed: menu_bar::MenuPushed,
-    /// A slot from another workspace waits for that workspace to open
-    /// (MDV-048 P8b); it is then activated as a slot of this workspace.
-    pending_quick_slot_switch: Option<PendingQuickSlotSwitch>,
-    quick_slots_undo: Option<crate::quick_slots::ClearUndo>,
-    /// Open "replace slot?" confirmation; it owns the keyboard while set.
-    quick_slot_replace: Option<QuickSlotReplace>,
+    /// A tab from another workspace waits for that workspace to open; it
+    /// is then activated.
+    pending_tab_switch: Option<PendingTabSwitch>,
+    /// A left press on a tab row, until the button goes up.
+    tab_press: Option<TabPress>,
+    /// The tab row under the pointer, for its hover fill.
+    tab_hovered: Option<usize>,
+    /// The tab list's height while its divider is dragged or after; none
+    /// is the default.
+    tab_list_height: Option<f32>,
+    tab_split_drag: Option<TabSplitDrag>,
+    /// The pointer is over the line under the tab list, and its last window
+    /// y there.
+    tab_split_hovered: bool,
+    tab_split_pointer_y: Option<f32>,
+    /// The tree or ⌘P asked for this file in a new tab; the next
+    /// open of it inserts a tab instead of replacing the active one.
+    pending_new_tab: Option<PathBuf>,
     /// Open "save before closing?" confirmation; it owns the keyboard while
     /// set.
     close_confirm: Option<CloseConfirm>,
@@ -587,17 +587,16 @@ pub struct App {
     recent: crate::recent::Recent,
     /// Where the recent list is stored; tests use a private file.
     recent_store: Option<PathBuf>,
-    pub quick_slots_modifier_held: bool,
-    quick_slots_rail_revealed: bool,
-    /// The toolbar's Quick Slots button pinned the rail as a popover.
-    quick_slots_pinned: bool,
-    quick_slots_modifier_generation: u64,
-    quick_slots_persist_generation: u64,
-    quick_slots_persist_pending: bool,
-    quick_slot_activation_generation: u64,
-    pending_quick_slot_restore: Option<PendingQuickSlotRestore>,
-    quick_slot_preview_restore_guard: Option<PendingQuickSlotRestore>,
-    quick_slot_body_restore: Option<f32>,
+    /// The primary modifier (⌘ on macOS, Ctrl elsewhere) is held: a click
+    /// in the file tree opens a new tab, a web link opens behind rmdv.
+    pub primary_modifier_held: bool,
+    tabs_persist_generation: u64,
+    tabs_persist_pending: bool,
+    tab_activation_generation: u64,
+    pending_tab_restore: Option<PendingTabRestore>,
+    /// A reader position (0–1) that waits for the reader's first viewport
+    /// report after a tab switch or a Back/Forward stop.
+    body_restore: Option<f32>,
     /// Back and Forward navigation history.
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
@@ -606,8 +605,8 @@ pub struct App {
     /// Tests record them here instead of launching a browser.
     #[cfg(test)]
     pub(super) external_opens: Vec<(String, bool)>,
-    quick_slot_preview_restore: Option<f32>,
-    quick_slots_persistence_path: Option<PathBuf>,
+    /// Where tests save preferences instead of the user's file.
+    prefs_persistence_path: Option<PathBuf>,
     watcher_generation: u64,
     pending_watcher_reload: Option<PendingWatcherReload>,
     /// A downloaded + verified update awaiting user-initiated install. Drives
@@ -623,10 +622,10 @@ pub struct App {
 }
 
 #[cfg(test)]
-fn test_quick_slots_persistence_path() -> PathBuf {
+fn test_prefs_persistence_path() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     std::env::temp_dir().join(format!(
-        "rmdv-app-quick-slots-test-{}-{}.json",
+        "rmdv-app-prefs-test-{}-{}.json",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
@@ -643,10 +642,11 @@ impl Default for App {
         let prefs = crate::prefs::load();
         #[cfg(test)]
         let prefs = crate::prefs::Prefs::default();
+        let tab_list_height_pref = prefs.tab_list_height;
         let glass_capable = crate::macos_vibrancy::launch_transparent(prefs.glass);
         let font_scale = crate::prefs::clamp_font_scale(prefs.font_scale);
         let (show_hidden, mindmap_autocenter) = (prefs.show_hidden, prefs.mindmap_autocenter);
-        let mut app = Self {
+        let app = Self {
             file: None,
             source: String::new(),
             source_words: 0,
@@ -714,6 +714,7 @@ impl Default for App {
             full_mindmap_request_seq: 0,
             tree_viewport: None,
             outline_viewport: None,
+            tab_list_viewport: None,
             outline_spy_block: None,
             outline_hold: None,
             outline_hovered: false,
@@ -762,6 +763,7 @@ impl Default for App {
             sidebar_peek: false,
             sidebar_peek_hovered: false,
             sidebar_peek_generation: 0,
+            sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
             edit_history: crate::history::SnapshotStack::default(),
@@ -793,7 +795,6 @@ impl Default for App {
             mindmap_layout: std::cell::RefCell::new(None),
             mindmap_layout_generation: std::cell::Cell::new(0),
             mindmap_data_panel: std::cell::RefCell::new(None),
-            quick_slot_relative_memo: std::cell::RefCell::new(None),
             workspace_files_rev: 0,
             workspace_epoch: 0,
             sidebar_folder_scans: HashSet::new(),
@@ -809,12 +810,19 @@ impl Default for App {
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
             nav_anchor: None,
-            quick_slots: prefs.global_quick_slots.clone().unwrap_or_default(),
+            // `App::new` restores the saved tabs; a bare default (tests)
+            // starts without any.
+            tabs: crate::tabs::Tabs::default(),
             prefs,
             menu_pushed: menu_bar::MenuPushed::default(),
-            pending_quick_slot_switch: None,
-            quick_slots_undo: None,
-            quick_slot_replace: None,
+            pending_tab_switch: None,
+            tab_press: None,
+            tab_hovered: None,
+            tab_list_height: tab_list_height_pref,
+            tab_split_drag: None,
+            tab_split_hovered: false,
+            tab_split_pointer_y: None,
+            pending_new_tab: None,
             close_confirm: None,
             close_after_save: None,
             window_closing: false,
@@ -836,28 +844,23 @@ impl Default for App {
                 }
                 #[cfg(test)]
                 {
-                    Some(test_quick_slots_persistence_path().with_extension("recent.json"))
+                    Some(test_prefs_persistence_path().with_extension("recent.json"))
                 }
             },
-            quick_slots_modifier_held: false,
-            quick_slots_rail_revealed: false,
-            quick_slots_pinned: false,
-            quick_slots_modifier_generation: 0,
-            quick_slots_persist_generation: 0,
-            quick_slots_persist_pending: false,
-            quick_slot_activation_generation: 0,
-            pending_quick_slot_restore: None,
-            quick_slot_preview_restore_guard: None,
-            quick_slot_body_restore: None,
+            primary_modifier_held: false,
+            tabs_persist_generation: 0,
+            tabs_persist_pending: false,
+            tab_activation_generation: 0,
+            pending_tab_restore: None,
+            body_restore: None,
             history: NavHistory::default(),
             hovered_link: None,
             #[cfg(test)]
             external_opens: Vec::new(),
-            quick_slot_preview_restore: None,
-            quick_slots_persistence_path: {
+            prefs_persistence_path: {
                 #[cfg(test)]
                 {
-                    Some(test_quick_slots_persistence_path())
+                    Some(test_prefs_persistence_path())
                 }
                 #[cfg(not(test))]
                 {
@@ -871,9 +874,6 @@ impl Default for App {
             glass_window: None,
             glass_applied: None,
         };
-        // Launch seeds the global Quick Slot bank once from the most
-        // recently opened workspace that has slots.
-        app.seed_global_quick_slots();
         app
     }
 }
@@ -1032,26 +1032,11 @@ impl App {
     /// Write `prefs` to the isolated test path when one is set, otherwise to
     /// the user's config.
     fn save_prefs(&self) {
-        if let Some(path) = self.quick_slots_persistence_path.as_deref() {
+        if let Some(path) = self.prefs_persistence_path.as_deref() {
             crate::prefs::save_to(path, &self.prefs);
         } else {
             crate::prefs::save(&self.prefs);
         }
-    }
-
-    /// The Quick Slots rail may show: no overlay, vault page, find bar, or
-    /// unsaved Zen edit takes the keys. The bank is global, so it shows with
-    /// no workspace open too (a slot opens its own workspace); only
-    /// assigning needs one.
-    fn quick_slots_rail_allowed(&self) -> bool {
-        quick_slots_rail_visible(
-            true,
-            self.overlay != Overlay::None,
-            self.vault_open,
-            self.search_open,
-            self.view_mode == ViewMode::Raw && self.editor.is_some(),
-            self.dirty,
-        )
     }
 
     /// Remember the sidebar width for the next launch; one write per drag.
@@ -1096,10 +1081,7 @@ impl App {
     }
 
     fn begin_watcher_reload(&mut self, path: PathBuf) -> Option<PendingWatcherReload> {
-        if self.file.as_ref() != Some(&path)
-            || self.pending_quick_slot_restore.is_some()
-            || self.quick_slot_preview_restore_guard.is_some()
-        {
+        if self.file.as_ref() != Some(&path) || self.pending_tab_restore.is_some() {
             return None;
         }
         self.watcher_generation = self.watcher_generation.wrapping_add(1);
@@ -1115,8 +1097,7 @@ impl App {
         self.watcher_generation == request.generation
             && self.pending_watcher_reload.as_ref() == Some(request)
             && self.file.as_ref() == Some(&request.path)
-            && self.pending_quick_slot_restore.is_none()
-            && self.quick_slot_preview_restore_guard.is_none()
+            && self.pending_tab_restore.is_none()
     }
 
     /// Return the current source in an Arc so read-only Full Mindmap parsing
@@ -1248,8 +1229,8 @@ impl App {
         self.file_refresh_generation = self.file_refresh_generation.wrapping_add(1);
     }
 
-    /// A Quick Slot read is the newest file intent: older generic loads and an
-    /// in-flight refresh must not land after it and override the slot.
+    /// A tab switch's read is the newest file intent: older generic loads and an
+    /// in-flight refresh must not land after it and override the tab.
     fn supersede_file_loads(&mut self) {
         self.cancel_refresh_tracking();
         self.bump_file_refresh_generation();
@@ -1260,8 +1241,8 @@ impl App {
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
             return blocked;
         }
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         Task::batch([checkpoint, self.begin_generic_file_load(path)])
     }
 
@@ -1320,14 +1301,12 @@ impl App {
     }
 
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
-        self.quick_slot_relative_memo.replace(None);
-        let pending_candidate = self.pending_quick_slot_restore.clone();
-        let pending_slot_restore = pending_candidate.clone().filter(|pending| {
-            self.quick_slot_restore_is_current(pending)
-                && pending.slot.resolve().is_some_and(|target| target == path)
-        });
-        if pending_candidate.is_some() && pending_slot_restore.is_none() {
-            self.invalidate_pending_quick_slot_restore();
+        let pending_candidate = self.pending_tab_restore.clone();
+        let pending_tab_restore = pending_candidate
+            .clone()
+            .filter(|pending| self.tab_restore_is_current(pending) && pending.tab.path == path);
+        if pending_candidate.is_some() && pending_tab_restore.is_none() {
+            self.invalidate_pending_tab_restore();
         }
         let switching_file = self.file.as_deref() != Some(path.as_path());
         // Read the stop being left before any state below changes.
@@ -1344,12 +1323,6 @@ impl App {
         });
         self.bump_file_refresh_generation();
         self.remember_recent_file(&path);
-        if switching_file && pending_slot_restore.is_none() {
-            // Manual/file-finder navigation leaves the old slot checkpointed
-            // but unslotted; only an explicit Quick Slot activation may make
-            // the new file active.
-            self.clear_active_quick_slot();
-        }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_zen_edit_mode(false);
         }
@@ -1357,6 +1330,13 @@ impl App {
             if let Some(parent) = path.parent().map(PathBuf::from) {
                 self.set_workspace(parent, false);
             }
+        }
+        // Ordinary navigation shows the file in the active tab (or a new
+        // tab after ⌘-click); a tab switch already points at it. A reload of
+        // the open file (live reload, ⌘R) leaves the tabs as they are.
+        let reload = self.file.as_deref() == Some(path.as_path());
+        if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
+            self.show_file_in_tab(&path);
         }
         // Opening a DIFFERENT file: the body scrollable's offset gets clamped
         // by iced on the next layout, but if the new content fits the viewport
@@ -1409,10 +1389,10 @@ impl App {
         };
         fetches.push(prime);
         fetches.push(nav_task);
-        let slot_restore = pending_slot_restore.map_or_else(Task::none, |pending| {
-            self.apply_quick_slot_restore_after_file(&path, pending.slot)
+        let tab_restore = pending_tab_restore.map_or_else(Task::none, |pending| {
+            self.apply_tab_restore_after_file(&path, pending.tab)
         });
-        fetches.push(slot_restore);
+        fetches.push(tab_restore);
         if let Some(entry) = history_restore {
             fetches.push(self.restore_history_after_file(entry));
         }
@@ -1425,20 +1405,14 @@ impl App {
 
     fn replace_workspace_snapshot(&mut self, path: PathBuf, snapshot: tree::WorkspaceSnapshot) {
         let path = canonicalize_existing_path(path);
-        let root_changed = self.quick_slots_workspace_root().is_some_and(|current| {
-            crate::quick_slots::workspace_key(current) != crate::quick_slots::workspace_key(&path)
-        });
-        if root_changed {
-            self.invalidate_pending_quick_slot_restore();
-        }
         let workspace_changed = self.workspace.as_ref().is_some_and(|current| {
-            crate::quick_slots::workspace_key(current) != crate::quick_slots::workspace_key(&path)
+            crate::tabs::workspace_key(current) != crate::tabs::workspace_key(&path)
         });
         if workspace_changed {
             self.clear_history();
         }
-        let _ = self.checkpoint_active_quick_slot();
-        self.persist_quick_slots_now();
+        let _ = self.checkpoint_active_tab();
+        self.persist_tabs_now();
         self.workspace_files = snapshot.files;
         self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -1448,7 +1422,6 @@ impl App {
         self.workspace_truncated = snapshot.listing_truncated;
         self.begin_workspace_epoch();
         self.workspace = Some(path);
-        self.seed_global_quick_slots_from_workspace();
     }
 
     fn begin_workspace_epoch(&mut self) {
@@ -1795,7 +1768,7 @@ impl App {
     }
 
     /// Open Folder: open `path` as the workspace. Outside Full Mindmap it
-    /// shows the sidebar when `open_sidebar` is set; a Quick Slot switch
+    /// shows the sidebar when `open_sidebar` is set; a tab switch
     /// keeps the sidebar as it is.
     pub(super) fn open_workspace(&mut self, path: PathBuf, open_sidebar: bool) -> Task<Message> {
         self.cancel_refresh_tracking();
@@ -2141,6 +2114,52 @@ impl App {
         top >= offset - 1.0 && top < offset + self.body_viewport_h()
     }
 
+    /// Whether the tab list is on screen: in the docked left panel or in
+    /// the peek that slides out over the page.
+    pub(super) fn tab_list_shown(&self) -> bool {
+        let docked = self.full_mindmap.is_none() && self.sidebar_open && self.workspace.is_some();
+        !self.tabs.is_empty() && (docked || (self.sidebar_peek && self.sidebar_peek_allowed()))
+    }
+
+    /// The most the tab list may take: its set height, or ten rows.
+    pub(super) fn tab_list_max_height(&self) -> f32 {
+        self.clamp_tab_list_height(self.tab_list_height.unwrap_or(view::TAB_LIST_MAX_H))
+    }
+
+    /// The height the tab list shows now: its rows, up to its maximum.
+    fn tab_list_shown_height(&self) -> f32 {
+        let rows = self.tabs.len() as f32 * view::TAB_ROW_PITCH + view::TAB_LIST_PAD_Y;
+        rows.min(self.tab_list_max_height())
+    }
+
+    /// One row at least; at most what leaves the file tree some room.
+    fn clamp_tab_list_height(&self, height: f32) -> f32 {
+        let min = view::TAB_ROW_H + view::TAB_LIST_PAD_Y;
+        let max = self
+            .window_size
+            .map_or(f32::MAX, |size| size.height - view::TAB_SPLIT_TREE_MIN)
+            .max(min);
+        if height.is_finite() {
+            height.clamp(min, max)
+        } else {
+            min
+        }
+    }
+
+    /// Scroll the tab list just enough to show the active tab's row.
+    fn scroll_tab_list_to_active(&self) -> Task<Message> {
+        if self.tabs.is_empty() {
+            return Task::none();
+        }
+        edge_scroll(
+            iced::widget::Id::new(view::TAB_LIST_SCROLL_ID),
+            self.tab_list_viewport.as_ref(),
+            self.tabs.active,
+            self.tabs.len(),
+            view::TAB_ROW_PITCH,
+        )
+    }
+
     fn scroll_outline_to_cursor(&self) -> Task<Message> {
         const ROW_H: f32 = SIDEBAR_ROW_H;
         let total = self.outline_sections.len();
@@ -2208,16 +2227,8 @@ impl App {
             app.error = Some(format!("theme load: {}", errs.join("; ")));
         }
         app.restore_saved_theme();
-        let task = match initial {
-            Some(p) => {
-                if p.is_dir() {
-                    Task::done(Message::OpenWorkspace(p))
-                } else {
-                    app.begin_generic_file_load(p)
-                }
-            }
-            None => Task::none(),
-        };
+        // The saved tabs come back, with the active tab's file (#90).
+        let task = app.restore_tabs_on_launch(initial);
         // Background update check on launch. A failed/absent manifest is a
         // silent no-op (maps to DismissUpdate, which clears nothing).
         let update_check = Task::perform(crate::update::check_and_download(), |res| match res {
@@ -2911,7 +2922,6 @@ impl App {
 
     fn open_overlay(&mut self, kind: Overlay) {
         self.overlay = kind;
-        self.quick_slots_pinned = false;
         self.overlay_query.clear();
         self.overlay_selected = 0;
         self.overlay_viewport = None;
@@ -3192,7 +3202,7 @@ impl App {
                 Message::ToggleAutoFocusOnNav,
             ),
             ("Show Keyboard Shortcuts  ⌘/", Message::ToggleShortcuts),
-            ("Clear All Quick Slots", Message::QuickSlotClearAll),
+            ("Close Tab  ⌘W", Message::TabCloseActive),
             ("Take Screenshot", Message::TakeScreenshot),
         ];
         if cfg!(target_os = "macos") {
@@ -3374,7 +3384,7 @@ impl App {
             mindmap: self.view_mode == ViewMode::Mindmap && !full_mindmap,
             vault_open,
             full_mindmap,
-            quick_slots_allowed: quick_slots_shortcuts_enabled(
+            tabs_allowed: tab_shortcuts_enabled(
                 overlay_open,
                 vault_open,
                 focused,
@@ -3382,13 +3392,11 @@ impl App {
                 self.dirty,
             ),
             settings_open: self.settings_open,
-            slot_replace_open: self.quick_slot_replace.is_some(),
             select_all: self.reader_select_all,
             close_confirm_open: self.close_confirm.is_some(),
             image_zoom_open: self.overlay == Overlay::ImageZoom,
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
-            slots_popover: self.quick_slots_pinned && self.quick_slots_rail_allowed(),
         }
     }
 
@@ -3446,6 +3454,18 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        let tab_press = if self.tab_press.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_press_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
+        let tab_split = if self.tab_split_drag.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_split_drag_message(&ev))
+        } else if self.tab_split_hovered {
+            iced::event::listen_with(|ev, _status, _id| tab_split_hover_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
         let drag = if self.sidebar_drag.is_some() && !full_mindmap {
             iced::event::listen_with(|ev, _status, _id| sidebar_drag_message(&ev))
         } else {
@@ -3495,7 +3515,7 @@ impl App {
                 crate::native_swipe::Swipe::Forward => HistoryDir::Forward,
             })
         });
-        let macos_open = crate::macos_open::subscription().map(Message::OpenFileFinderPath);
+        let macos_open = crate::macos_open::subscription().map(Message::OpenExternalPath);
         let macos_quit = crate::macos_quit::subscription().map(|()| Message::QuitRequested);
         let native_menu = crate::native_menu::subscription().map(Message::NativeMenu);
         let close_requests = iced::window::close_requests().map(Message::WindowCloseRequested);
@@ -3528,6 +3548,8 @@ impl App {
             scroller,
             reader_autoscroll,
             drag,
+            tab_press,
+            tab_split,
             mind_drag,
             full_mind_drag,
             window_events,
@@ -4148,26 +4170,6 @@ impl App {
         } else {
             Space::new().into()
         };
-        let quick_slots_layer: Element<'_, Message> = if quick_slots_rail_visible(
-            self.quick_slots_rail_revealed || self.quick_slots_pinned,
-            self.overlay != Overlay::None,
-            self.vault_open,
-            self.search_open,
-            self.view_mode == ViewMode::Raw && self.editor.is_some(),
-            self.dirty,
-        ) {
-            quick_slots_rail(
-                self,
-                pal,
-                quick_slots_rail_left_offset(
-                    self.sidebar_open && self.workspace.is_some(),
-                    self.sidebar_width,
-                    full_mindmap,
-                ),
-            )
-        } else {
-            Space::new().into()
-        };
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
                 &link.label,
@@ -4184,13 +4186,16 @@ impl App {
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
         let peek_allowed = self.sidebar_peek_allowed();
-        let peek: Element<'_, Message> = if self.sidebar_peek && peek_allowed {
+        let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
+        let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
             sidebar_peek_view(self)
         } else {
             Space::new().into()
         };
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
+            .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![
@@ -4198,15 +4203,10 @@ impl App {
             footer_layer,
             kb_button_layer,
             link_pill_layer,
-            quick_slots_layer,
             peek_layer,
             overlay_layer
         ]
         .into();
-        let slot_replace_layer: Element<'_, Message> = match &self.quick_slot_replace {
-            Some(pending) => quick_slot_replace_overlay(pending, pal),
-            None => Space::new().into(),
-        };
         let close_confirm_layer: Element<'_, Message> = if self.close_confirm.is_some() {
             close_confirm_overlay(self.file.as_deref(), pal)
         } else {
@@ -4240,7 +4240,6 @@ impl App {
         };
         let root = iced::widget::stack![
             base,
-            slot_replace_layer,
             close_confirm_layer,
             progress_layer,
             toast_layer,

@@ -45,19 +45,28 @@ pub struct Prefs {
     /// zooming it (Settings → Scroll pans the mind map).
     #[serde(default, deserialize_with = "lenient_off")]
     pub mindmap_scroll_pans: bool,
-    /// The older workspace-scoped Quick Slot banks. Kept as they were and
-    /// no longer written, so a downgrade still finds them; the global bank
-    /// is seeded from one of them once.
-    #[serde(default, deserialize_with = "lenient_quick_slots")]
-    pub quick_slots: crate::quick_slots::QuickSlotsStore,
-    /// The global Quick Slot bank. `None` until it is seeded; each slot
-    /// names the workspace root it was assigned in.
+    /// The open tabs (#90), restored on the next launch with each tab's
+    /// reading position. A malformed list loads as no tabs.
     #[serde(
         default,
-        deserialize_with = "lenient_global_quick_slots",
+        deserialize_with = "lenient_tabs",
+        skip_serializing_if = "crate::tabs::Tabs::is_empty"
+    )]
+    pub tabs: crate::tabs::Tabs,
+    /// The Quick Slots of older builds (removed by #90). Kept verbatim and
+    /// written back unchanged, so a downgrade still finds them; never read.
+    #[serde(
+        default,
+        rename = "quick_slots",
         skip_serializing_if = "Option::is_none"
     )]
-    pub global_quick_slots: Option<crate::quick_slots::WorkspaceSlots>,
+    pub legacy_quick_slots: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "global_quick_slots",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_global_quick_slots: Option<serde_json::Value>,
     /// When the top toolbar shows (Settings → Toolbar).
     #[serde(default, deserialize_with = "lenient_toolbar")]
     pub toolbar: ToolbarMode,
@@ -67,6 +76,14 @@ pub struct Prefs {
         deserialize_with = "lenient_sidebar_width"
     )]
     pub sidebar_width: f32,
+    /// Height of the tab list above the file tree, set by dragging the line
+    /// between them; none is the default (ten rows).
+    #[serde(
+        default,
+        deserialize_with = "lenient_tab_list_height",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tab_list_height: Option<f32>,
     /// The statistic the status footer pill shows; a click cycles it.
     #[serde(default, deserialize_with = "lenient_footer_stat")]
     pub footer_stat: FooterStat,
@@ -183,6 +200,19 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     }
 }
 
+/// A missing, malformed, or non-positive tab list height falls back to the
+/// default instead of failing the whole file.
+fn lenient_tab_list_height<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0))
+}
+
 fn default_glass_opacity() -> f32 {
     crate::macos_vibrancy::DEFAULT_OPACITY
 }
@@ -266,36 +296,16 @@ where
     Ok(value.as_bool().unwrap_or(false))
 }
 
-/// A malformed or newer-format Quick Slot store (e.g. after a downgrade) falls
-/// back to empty slots instead of failing the whole file and resetting every
-/// other preference.
-fn lenient_quick_slots<'de, D>(
-    deserializer: D,
-) -> Result<crate::quick_slots::QuickSlotsStore, D::Error>
+/// A malformed or newer-format tab list falls back to no tabs instead of
+/// failing the whole file and resetting every other preference.
+fn lenient_tabs<'de, D>(deserializer: D) -> Result<crate::tabs::Tabs, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// A malformed global bank becomes an empty one (it was seeded already, so
-/// it is not seeded again) instead of failing the whole file.
-fn lenient_global_quick_slots<'de, D>(
-    deserializer: D,
-) -> Result<Option<crate::quick_slots::WorkspaceSlots>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    if value.is_null() {
-        return Ok(None);
-    }
-    Ok(Some(
-        serde_json::from_value::<crate::quick_slots::WorkspaceSlots>(value)
-            .unwrap_or_default()
-            .normalized_global(),
-    ))
+    Ok(serde_json::from_value::<crate::tabs::Tabs>(value)
+        .unwrap_or_default()
+        .normalized())
 }
 
 impl Default for Prefs {
@@ -313,10 +323,12 @@ impl Default for Prefs {
             show_hidden: false,
             mindmap_autocenter: true,
             mindmap_scroll_pans: false,
-            quick_slots: crate::quick_slots::QuickSlotsStore::default(),
-            global_quick_slots: None,
+            tabs: crate::tabs::Tabs::default(),
+            legacy_quick_slots: None,
+            legacy_global_quick_slots: None,
             toolbar: ToolbarMode::Always,
             sidebar_width: default_sidebar_width(),
+            tab_list_height: None,
             footer_stat: FooterStat::default(),
             window: None,
         }
@@ -353,23 +365,13 @@ pub fn load_from(path: &std::path::Path) -> Prefs {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Prefs>(&s).ok())
-        .map(|mut prefs| {
-            prefs.quick_slots = prefs.quick_slots.normalized();
-            prefs.global_quick_slots = prefs
-                .global_quick_slots
-                .map(|bank| bank.normalized_global());
-            prefs
-        })
         .unwrap_or_default()
 }
 
 pub fn save_to(path: &std::path::Path, prefs: &Prefs) {
     let prefs = {
         let mut prefs = prefs.clone();
-        prefs.quick_slots = prefs.quick_slots.normalized();
-        prefs.global_quick_slots = prefs
-            .global_quick_slots
-            .map(|bank| bank.normalized_global());
+        prefs.tabs = prefs.tabs.normalized();
         prefs
     };
     let result = serde_json::to_string_pretty(&prefs)
@@ -383,16 +385,6 @@ pub fn save_to(path: &std::path::Path, prefs: &Prefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn malformed_quick_slots_keep_other_preferences() {
-        let prefs: Prefs = serde_json::from_str(
-            r#"{"auto_focus_on_nav":true,"show_footer":false,"quick_slots":42}"#,
-        )
-        .expect("other preferences must still load");
-        assert!(prefs.auto_focus_on_nav);
-        assert!(!prefs.show_footer);
-    }
 
     #[test]
     fn glass_preferences_default_to_window_at_60_percent_and_tolerate_unknown_modes() {
@@ -586,119 +578,90 @@ mod tests {
         assert_eq!(prefs.window, Some(frame), "{json}");
     }
 
-    use crate::quick_slots::{QuickSlot, SlotContext, WorkspaceSlots};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    #[test]
-    fn isolated_config_round_trip_never_uses_real_store() {
+    fn temp_prefs_path(label: &str) -> std::path::PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "rmdv-prefs-test-{}.json",
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut prefs = Prefs::default();
-        let mut bank = WorkspaceSlots::default();
-        bank.set(
-            0,
-            QuickSlot {
-                root: String::new(),
-                relative_path: "notes/today.md".into(),
-                context: SlotContext::default(),
-            },
-        );
-        prefs
-            .quick_slots
-            .put_bank(std::path::Path::new("/workspace"), bank);
-        save_to(&path, &prefs);
-        let loaded = load_from(&path);
-        assert!(loaded
-            .quick_slots
-            .bank(std::path::Path::new("/workspace"))
-            .occupied(0)
-            .is_some());
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn malformed_global_quick_slots_keep_other_preferences_and_count_as_seeded() {
-        let prefs: Prefs = serde_json::from_str(
-            r#"{"show_footer":false,"global_quick_slots":42,"quick_slots":{"banks":{"/w":{"slots":[{"relative_path":"a.md"}]}}}}"#,
-        )
-        .expect("other preferences must still load");
-        assert!(!prefs.show_footer);
-        assert_eq!(
-            prefs.global_quick_slots,
-            Some(WorkspaceSlots::default()),
-            "a broken bank is empty, not seeded again"
-        );
-        assert!(prefs
-            .quick_slots
-            .bank(std::path::Path::new("/w"))
-            .occupied(0)
-            .is_some());
-        let absent: Prefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(absent.global_quick_slots, None, "absent: not seeded yet");
-        let null: Prefs = serde_json::from_str(r#"{"global_quick_slots":null}"#).unwrap();
-        assert_eq!(null.global_quick_slots, None);
-    }
-
-    #[test]
-    fn the_global_bank_round_trips_beside_the_untouched_old_banks() {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "rmdv-prefs-global-test-{}-{}.json",
+        std::env::temp_dir().join(format!(
+            "rmdv-prefs-{label}-{}-{}.json",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        ))
+    }
+
+    #[test]
+    fn isolated_config_round_trip_keeps_tabs_and_their_positions() {
+        let path = temp_prefs_path("tabs");
         let mut prefs = Prefs::default();
-        let mut old = WorkspaceSlots::default();
-        old.set(
-            0,
-            QuickSlot {
-                root: String::new(),
-                relative_path: "old.md".into(),
-                context: SlotContext::default(),
-            },
-        );
+        let mut tab = crate::tabs::Tab::new("/work/notes/a.md".into(), None);
+        tab.context.body_position = 0.25;
+        prefs.tabs.open_after_active(tab);
         prefs
-            .quick_slots
-            .put_bank(std::path::Path::new("/old"), old);
-        let mut global = WorkspaceSlots::default();
-        global.set(
-            3,
-            QuickSlot {
-                root: "/work/notes".into(),
-                relative_path: "b.md".into(),
-                context: SlotContext::default(),
-            },
-        );
-        // A global slot without a workspace root cannot open; it is dropped.
-        global.set(
-            4,
-            QuickSlot {
-                root: String::new(),
-                relative_path: "lost.md".into(),
-                context: SlotContext::default(),
-            },
-        );
-        global.active = Some(3);
-        prefs.global_quick_slots = Some(global);
+            .tabs
+            .open_after_active(crate::tabs::Tab::new("/work/notes/b.md".into(), None));
+        prefs.tabs.active = 0;
         save_to(&path, &prefs);
-        let json = std::fs::read_to_string(&path).unwrap();
         let loaded = load_from(&path);
-        let global = loaded.global_quick_slots.expect("saved global bank");
-        assert_eq!(
-            global.occupied(3).map(|slot| slot.root.as_str()),
-            Some("/work/notes")
-        );
-        assert_eq!(global.active, Some(3));
-        assert!(global.occupied(4).is_none(), "{json}");
-        assert_eq!(loaded.quick_slots, prefs.quick_slots, "old banks unchanged");
-        // The old banks keep their older shape: no root field.
-        let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(raw["quick_slots"]["banks"]["/old"]["slots"][0]
-            .get("root")
-            .is_none());
+        assert_eq!(loaded.tabs, prefs.tabs);
+        assert_eq!(loaded.tabs.tabs[0].context.body_position, 0.25);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// #90: a preferences file written by a build with Quick Slots loads
+    /// without losing other preferences, and its slot data is written back
+    /// untouched, so a downgrade still finds it.
+    #[test]
+    fn an_older_quick_slots_file_loads_and_keeps_its_slots_verbatim() {
+        let path = temp_prefs_path("legacy-slots");
+        let raw = r#"{
+            "show_footer": false,
+            "quick_slots": {"banks": {"/old": {"slots": [{"relative_path": "old.md"}], "active": 0}}},
+            "global_quick_slots": {"slots": [null, {"root": "/work", "relative_path": "b.md",
+                "context": {"mode": "full_mindmap", "preview_position": 0.4}}], "active": 1}
+        }"#;
+        std::fs::write(&path, raw).unwrap();
+        let loaded = load_from(&path);
+        assert!(!loaded.show_footer, "other preferences still load");
+        assert!(loaded.tabs.is_empty(), "slots do not become tabs");
+        save_to(&path, &loaded);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let original: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(written["quick_slots"], original["quick_slots"]);
+        assert_eq!(
+            written["global_quick_slots"],
+            original["global_quick_slots"]
+        );
+        // Malformed slot data of any shape loads too.
+        let odd: Prefs = serde_json::from_str(
+            r#"{"show_footer":false,"quick_slots":42,"global_quick_slots":"x"}"#,
+        )
+        .expect("other preferences must still load");
+        assert!(!odd.show_footer);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn malformed_tabs_keep_other_preferences() {
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"show_footer":false,"tabs":{"tabs":7}}"#).unwrap();
+        assert!(!prefs.show_footer);
+        assert!(prefs.tabs.is_empty());
+    }
+
+    #[test]
+    fn the_tab_list_height_round_trips_and_a_bad_one_is_the_default() {
+        let prefs: Prefs = serde_json::from_str(r#"{"tab_list_height":180.0}"#).unwrap();
+        assert_eq!(prefs.tab_list_height, Some(180.0));
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains("\"tab_list_height\":180.0"), "{saved}");
+        for bad in [r#""tall""#, "-5", "0", "null"] {
+            let raw = format!(r#"{{"show_footer":false,"tab_list_height":{bad}}}"#);
+            let prefs: Prefs = serde_json::from_str(&raw).unwrap();
+            assert_eq!(prefs.tab_list_height, None, "{bad}");
+            assert!(!prefs.show_footer, "{bad}: other preferences stay");
+        }
+        let unset = serde_json::to_string(&Prefs::default()).unwrap();
+        assert!(!unset.contains("tab_list_height"), "{unset}");
     }
 }
