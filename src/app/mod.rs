@@ -567,6 +567,10 @@ pub struct App {
     /// is the default.
     tab_list_height: Option<f32>,
     tab_split_drag: Option<TabSplitDrag>,
+    /// The pointer is over the line under the tab list, and its last window
+    /// y there.
+    tab_split_hovered: bool,
+    tab_split_pointer_y: Option<f32>,
     /// The tree or ⌘P asked for this file in a new tab; the next
     /// open of it inserts a tab instead of replacing the active one.
     pending_new_tab: Option<PathBuf>,
@@ -816,6 +820,8 @@ impl Default for App {
             tab_hovered: None,
             tab_list_height: tab_list_height_pref,
             tab_split_drag: None,
+            tab_split_hovered: false,
+            tab_split_pointer_y: None,
             pending_new_tab: None,
             close_confirm: None,
             close_after_save: None,
@@ -3455,6 +3461,8 @@ impl App {
         };
         let tab_split = if self.tab_split_drag.is_some() {
             iced::event::listen_with(|ev, _status, _id| tab_split_drag_message(&ev))
+        } else if self.tab_split_hovered {
+            iced::event::listen_with(|ev, _status, _id| tab_split_hover_message(&ev))
         } else {
             iced::Subscription::none()
         };

@@ -264,6 +264,17 @@ pub(super) fn tab_split_drag_message(event: &iced::Event) -> Option<Message> {
     }
 }
 
+/// While the pointer is over that line: its window y, so a press there
+/// anchors the drag where the pointer is.
+pub(super) fn tab_split_hover_message(event: &iced::Event) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::TabSplitPointer(position.y))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn is_refresh_key(
     key: &iced::keyboard::Key,
     physical: iced::keyboard::key::Physical,

@@ -210,7 +210,8 @@ pub(super) struct PendingTabRestore {
 pub(super) struct TabSplitDrag {
     /// The list's shown height when the drag began.
     pub start: f32,
-    /// The pointer's y at the first move; heights follow its distance.
+    /// The pointer's window y at the press (or, unknown, at the first
+    /// move); heights follow its distance.
     pub anchor: Option<f32>,
 }
 

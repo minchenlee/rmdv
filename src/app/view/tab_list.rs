@@ -62,6 +62,8 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
             .padding(Padding::from([6, 14])),
     )
     .interaction(iced::mouse::Interaction::ResizingVertically)
+    .on_enter(Message::TabSplitHover(true))
+    .on_exit(Message::TabSplitHover(false))
     .on_press(Message::TabSplitDragStart)
     .on_release(Message::TabSplitDragEnd)
     .on_double_click(Message::TabSplitReset);

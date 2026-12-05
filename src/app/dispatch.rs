@@ -489,10 +489,23 @@ impl App {
                 Task::none()
             }
             Message::TabRelease => self.tab_released(),
+            Message::TabSplitHover(over) => {
+                self.tab_split_hovered = over;
+                if !over && self.tab_split_drag.is_none() {
+                    self.tab_split_pointer_y = None;
+                }
+                Task::none()
+            }
+            Message::TabSplitPointer(y) => {
+                self.tab_split_pointer_y = Some(y);
+                Task::none()
+            }
             Message::TabSplitDragStart => {
+                // Heights follow the pointer's distance from the press; the
+                // first move sets the anchor only if the press's y is unknown.
                 self.tab_split_drag = Some(TabSplitDrag {
                     start: self.tab_list_shown_height(),
-                    anchor: None,
+                    anchor: self.tab_split_pointer_y,
                 });
                 Task::none()
             }

@@ -1011,7 +1011,8 @@ fn dragging_the_line_under_the_tabs_sets_the_list_height() {
         "ten rows by default: {before}"
     );
 
-    // Press the line, drag it 120 px up, release.
+    // Point at the line (the hover subscription sees the move too), press,
+    // and drag 120 px up in one move, then release.
     let split = ui.id_bounds(&app, TAB_SPLIT_ID).expect("the line");
     let at = Point::new(split.x + split.width / 2.0, split.y + split.height / 2.0);
     let (messages, interaction) = ui.move_to(&app, at);
@@ -1019,6 +1020,10 @@ fn dragging_the_line_under_the_tabs_sets_the_list_height() {
     for message in messages {
         send(&mut app, &mut ui, message);
     }
+    assert!(app.tab_split_hovered);
+    let hovered = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at });
+    let message = super::super::keys::tab_split_hover_message(&hovered).expect("a move");
+    send(&mut app, &mut ui, message);
     let (messages, _) = ui.send(&app, at, vec![left(true)]);
     assert!(
         has(&messages, |m| matches!(m, Message::TabSplitDragStart)),
@@ -1027,7 +1032,7 @@ fn dragging_the_line_under_the_tabs_sets_the_list_height() {
     for message in messages {
         send(&mut app, &mut ui, message);
     }
-    for y in [at.y, at.y - 60.0, at.y - 120.0] {
+    for y in [at.y - 120.0] {
         let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved {
             position: Point::new(at.x, y),
         });

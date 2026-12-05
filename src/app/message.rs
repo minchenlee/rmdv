@@ -252,6 +252,12 @@ pub enum Message {
     TabRelease,
     /// The window lost focus during a tab press: it ends, showing nothing.
     TabPressCancel,
+    /// The pointer entered or left the line between the tab list and the
+    /// file tree.
+    TabSplitHover(bool),
+    /// The pointer's window y while it is over that line, so a drag can
+    /// start from where it was pressed.
+    TabSplitPointer(f32),
     /// A press on the line between the tab list and the file tree.
     TabSplitDragStart,
     /// The pointer's window y during that drag.
