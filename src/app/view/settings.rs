@@ -118,6 +118,7 @@ fn section_title(row: SettingsRow) -> &'static str {
         | SettingsRow::Toolbar => "Appearance",
         SettingsRow::ReadingWidth
         | SettingsRow::SmoothScroll
+        | SettingsRow::LinkPreviews
         | SettingsRow::Footer
         | SettingsRow::HiddenFiles
         | SettingsRow::MindmapAutocenter
@@ -163,6 +164,7 @@ fn switch_toggle(row: SettingsRow) -> Option<Message> {
     Some(match row {
         SettingsRow::SoftSyntax => Message::ToggleSoftSyntax,
         SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
+        SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
         SettingsRow::Footer => Message::ToggleFooter,
         SettingsRow::HiddenFiles => Message::ToggleHidden,
         SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -311,6 +313,12 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
             "Smooth scrolling",
             "Keyboard scrolling and jumps glide instead of cutting.".into(),
             switch(app.prefs.smooth_scroll, Message::ToggleSmoothScroll, pal),
+            pal,
+        ),
+        SettingsRow::LinkPreviews => labeled(
+            "Link previews",
+            "Rest on a link to a note or heading to see its first lines.".into(),
+            switch(app.prefs.link_previews, Message::ToggleLinkPreviews, pal),
             pal,
         ),
         SettingsRow::MindmapScrollPans => labeled(

@@ -131,8 +131,13 @@ pub(in crate::app) fn status_footer<'a>(
 /// The destination of the link under the pointer, bottom left of the
 /// reader, as a browser shows it. It takes no pointer events, so the link
 /// under it stays hovered.
-pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Element<'a, Message> {
-    use iced::widget::{container, text as text_w};
+pub(in crate::app) fn link_pill<'a>(
+    label: &str,
+    preview: Option<&crate::link_preview::LinkPreview>,
+    pal: Palette,
+    left: f32,
+) -> Element<'a, Message> {
+    use iced::widget::{column, container, text as text_w};
     let pill = container(
         text_w(label.to_string())
             .size(12.0)
@@ -151,7 +156,13 @@ pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Ele
         shadow: theme::shadow::HINT,
         ..Default::default()
     });
-    container(pill)
+    let stack: Element<'a, Message> = match preview {
+        Some(preview) => column![link_preview_card(preview, pal), pill]
+            .spacing(6)
+            .into(),
+        None => pill.into(),
+    };
+    container(stack)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
@@ -164,6 +175,48 @@ pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Ele
         .align_y(iced::alignment::Vertical::Bottom)
         .into()
 }
+
+/// A hovered link's preview: the heading it goes to and the first lines
+/// under it, in a card above the link pill.
+fn link_preview_card<'a>(
+    preview: &crate::link_preview::LinkPreview,
+    pal: Palette,
+) -> Element<'a, Message> {
+    use iced::widget::{column, container, text as text_w};
+    let mut body = column![text_w(preview.title.clone())
+        .size(14.0)
+        .font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::DEFAULT
+        })
+        .color(pal.fg)]
+    .spacing(6);
+    if !preview.body.is_empty() {
+        body = body.push(
+            text_w(preview.body.clone())
+                .size(12.5)
+                .line_height(1.45)
+                .color(pal.muted),
+        );
+    }
+    container(body)
+        .padding([10, 14])
+        .max_width(LINK_PREVIEW_WIDTH)
+        .style(move |_| container::Style {
+            background: Some(pal.popover().into()),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: theme::radius::MD.into(),
+            },
+            shadow: theme::shadow::HINT,
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Widest a link preview card grows.
+const LINK_PREVIEW_WIDTH: f32 = 420.0;
 
 /// Room kept on the right of the link pill for the word-count footer.
 const LINK_PILL_RIGHT_ROOM: f32 = 220.0;

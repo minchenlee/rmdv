@@ -16,6 +16,7 @@ pub enum SettingsRow {
     Toolbar,
     ReadingWidth,
     SmoothScroll,
+    LinkPreviews,
     Footer,
     HiddenFiles,
     MindmapAutocenter,
@@ -41,6 +42,7 @@ impl SettingsRow {
             Toolbar,
             ReadingWidth,
             SmoothScroll,
+            LinkPreviews,
             Footer,
             HiddenFiles,
             MindmapAutocenter,
@@ -129,6 +131,7 @@ impl App {
             }
             SettingsRow::Toolbar => Message::SetToolbarMode(self.prefs.toolbar.toggled()),
             SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
+            SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
             SettingsRow::Footer => Message::ToggleFooter,
             SettingsRow::HiddenFiles => Message::ToggleHidden,
             SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -193,6 +196,9 @@ impl App {
             SettingsRow::SoftSyntax => switch(self.prefs.soft_syntax, Message::ToggleSoftSyntax),
             SettingsRow::SmoothScroll => {
                 switch(self.prefs.smooth_scroll, Message::ToggleSmoothScroll)
+            }
+            SettingsRow::LinkPreviews => {
+                switch(self.prefs.link_previews, Message::ToggleLinkPreviews)
             }
             SettingsRow::Footer => switch(self.show_footer, Message::ToggleFooter),
             SettingsRow::HiddenFiles => switch(self.show_hidden, Message::ToggleHidden),

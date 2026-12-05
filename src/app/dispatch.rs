@@ -4366,8 +4366,27 @@ impl App {
             Message::LinkHovered(url, source) => {
                 let label =
                     link_destination_label(&url, self.file.as_deref(), self.workspace.as_deref());
+                let preview = self.begin_link_preview(&url);
                 self.hovered_link = Some(HoveredLink { url, label, source });
+                preview
+            }
+            Message::LinkPreviewDue(token) => self.load_link_preview(token),
+            Message::LinkPreviewReady(token, url, preview) => {
+                self.finish_link_preview(token, url, preview);
                 Task::none()
+            }
+            Message::ToggleLinkPreviews => {
+                self.prefs.link_previews = !self.prefs.link_previews;
+                self.link_preview = None;
+                self.save_prefs();
+                self.show_toast(
+                    if self.prefs.link_previews {
+                        "Link previews on"
+                    } else {
+                        "Link previews off"
+                    }
+                    .to_string(),
+                )
             }
             Message::LinkLeft(url, source) => {
                 // Moving straight from one link to another can report the

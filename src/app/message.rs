@@ -178,6 +178,13 @@ pub enum Message {
     LinkHovered(String, u64),
     /// The pointer left that link of that widget.
     LinkLeft(String, u64),
+    /// The pointer rested on a link long enough: load its preview if this
+    /// hover (by token) is still the current one.
+    LinkPreviewDue(u64),
+    /// A link preview loaded (or could not be): token, URL, preview.
+    LinkPreviewReady(u64, String, Option<crate::link_preview::LinkPreview>),
+    /// Settings → Link previews.
+    ToggleLinkPreviews,
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),

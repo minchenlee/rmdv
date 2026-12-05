@@ -136,6 +136,7 @@ mod gestures;
 mod history;
 mod ipc_handler;
 mod lifecycle;
+mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
 mod list_menus;
@@ -605,6 +606,10 @@ pub struct App {
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
     hovered_link: Option<HoveredLink>,
+    /// The loaded preview of a hovered link, by its URL as written.
+    link_preview: Option<(String, crate::link_preview::LinkPreview)>,
+    /// Counts link hovers; a preview loaded for an older one is dropped.
+    link_preview_token: u64,
     /// Links handed to the OS, with whether they open in the background.
     /// Tests record them here instead of launching a browser.
     #[cfg(test)]
@@ -855,6 +860,8 @@ impl Default for App {
             quick_slot_body_restore: None,
             history: NavHistory::default(),
             hovered_link: None,
+            link_preview: None,
+            link_preview_token: 0,
             #[cfg(test)]
             external_opens: Vec::new(),
             quick_slot_preview_restore: None,
@@ -3215,6 +3222,7 @@ impl App {
             ),
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
             ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
+            ("Toggle Link Previews", Message::ToggleLinkPreviews),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
             ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
             ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
@@ -4234,6 +4242,7 @@ impl App {
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
                 &link.label,
+                self.shown_link_preview(),
                 pal,
                 if sidebar_visible {
                     self.sidebar_width

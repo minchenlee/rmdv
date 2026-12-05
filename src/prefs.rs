@@ -42,6 +42,10 @@ pub struct Prefs {
     /// (Settings → Smooth scrolling).
     #[serde(default = "default_true")]
     pub smooth_scroll: bool,
+    /// Resting on a link to a Markdown file or a heading previews it
+    /// (Settings → Link previews).
+    #[serde(default = "default_true")]
+    pub link_previews: bool,
     /// Document Mindmap keeps the selected node in view while it moves.
     #[serde(default = "default_true")]
     pub mindmap_autocenter: bool,
@@ -316,6 +320,7 @@ impl Default for Prefs {
             reading_width: crate::theme::ReadingWidth::Default,
             show_hidden: false,
             smooth_scroll: true,
+            link_previews: true,
             mindmap_autocenter: true,
             mindmap_scroll_pans: false,
             quick_slots: crate::quick_slots::QuickSlotsStore::default(),
