@@ -42,9 +42,8 @@ manual evidence before mutation.
   replaces Quick Slots with tabs in the left panel. All required checks pass;
   waits for owner review and trial.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
-  `HlCache`), `MDV-003` (image-only PDF feedback), `MDV-004` (Full Mindmap
-  discoverability), `MDV-006` (stale documentation reconciliation), `MDV-009`
-  (Mindmap zoom controls on merged Full Mindmap).
+  `HlCache`) and `MDV-003` (image-only PDF feedback). `MDV-004`, `MDV-006`,
+  and `MDV-009` were closed on 2026-12-05 as done, obsolete, and superseded.
 
 ## Human decisions / blockers
 
@@ -67,7 +66,7 @@ manual evidence before mutation.
 
 1. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
 2. Owner reviews and trials PR #97 (tabs), then decides on merge.
-3. Pick the next ready P2 item (`MDV-002`, `-003`, `-004`, `-006`, `-009`).
+3. Pick the next ready P2 item (`MDV-003` or `MDV-002`).
 
 ## Verification state
 
@@ -81,10 +80,6 @@ manual evidence before mutation.
 
 ### Not verified / follow-up
 
-- `docs/BACKLOG.md` still lists `MDV-049` and `MDV-050` as `submitted` with
-  "Rebase onto `8d8b9eb`", and `MDV-048` as "Not released"; all three shipped
-  in `v0.11.0`. `MDV-008` (Clippy baseline) may be done by #91. Reconcile in a
-  backlog PR.
 - Whether the v0.11.0 website is deployed was not checked.
 - The x86_64, Linux, and Windows installers of recent releases were checked by
   SHA-256 only, not opened.

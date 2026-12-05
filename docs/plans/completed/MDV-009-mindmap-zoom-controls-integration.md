@@ -1,10 +1,10 @@
 # MDV-009 — Integrate Mindmap Zoom Controls
 
-State: ready
+State: done (closed as superseded)
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18
-Updated: 2026-07-18
+Updated: 2026-12-05
 
 ## Outcome
 
@@ -68,5 +68,12 @@ without regressing document Mindmap or workspace navigation.
 
 ## Final evidence
 
-- Pending: classification, candidate SHA, static review, commands/results,
-  native acceptance, and final branch disposition.
+- Closed 2026-12-05 by verification on `main@33f3ee2`; superseded by MDV-048
+  (pointer support, released in v0.11.0).
+- `src/mindmap.rs`: pinch (native macOS magnification bridge), ⌘+scroll, and
+  keyboard (`KEYBOARD_ZOOM_FACTOR` 1.25) zoom; `set_zoom_about` keeps the world
+  point under the anchor still; scale clamped to `ZOOM_MIN` 0.2 / `ZOOM_MAX` 4.0;
+  Zoom to Fit and Actual Size via `ZoomCommand`, shared by Full Mindmap
+  (`full_mindmap_zoom_request`).
+- The historical `feat/mindmap-zoom-controls@46e3a6b` is not on the remote or
+  in the repository; nothing was ported.
