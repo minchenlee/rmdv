@@ -1049,6 +1049,8 @@ fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
         let mut off = reader_app(src);
         let mut on = App::rich_for_test(src);
         for app in [&mut off, &mut on] {
+            // The probes look for light body text on a dark ground.
+            app.pin_dark_theme_for_test();
             if scale != 1.0 {
                 app.font_scale = scale;
                 app.rebuild_typography();

@@ -734,8 +734,11 @@ fn rich_app_a_window_drag_press_keeps_the_caret_and_its_keys() {
         h.origin
     );
     let out = h.click(Point::new(SIZE.width * 0.5, h.origin.y - 2.0));
-    assert!(
+    // Only where rmdv draws its own title bar (macOS) does the strip move
+    // the window; elsewhere it still takes the press.
+    assert_eq!(
         out.iter().any(|m| matches!(m, Message::WindowDrag)),
+        crate::app::view::APP_DRAWS_TITLEBAR,
         "{out:?}"
     );
     assert!(h.app.rich_editing());
@@ -1962,7 +1965,11 @@ fn rich_text_structure_app_embed_after_image_paragraph_in_item() {
 
 #[test]
 fn rich_text_structure_app_search_current_highlight_in_nested_embed() {
-    let mut h = H::new("- item hit\n\n  ```\n  code hit\n  ```\n");
+    // The probe tells the current hit (orange) from the other hits by
+    // color; on a light theme the other hits' yellow passes it too.
+    let mut app = App::rich_for_test("- item hit\n\n  ```\n  code hit\n  ```\n");
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
     let code_k = row_with(&h.app, "code hit");
     let code_rect = h.row_rect(code_k);
     h.app.query = "hit".into();

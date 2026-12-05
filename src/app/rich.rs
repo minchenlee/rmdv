@@ -5049,6 +5049,17 @@ impl App {
         app
     }
 
+    /// Pins One Dark. `App::default` follows the system appearance, so a
+    /// pixel test that reads theme colors would pass on a dark desktop and
+    /// fail on a light one (CI runners). No prefs are written.
+    pub(crate) fn pin_dark_theme_for_test(&mut self) {
+        let t = theme::ThemePreset::OneDark;
+        self.theme_preset = t;
+        self.theme_id = theme::ThemeId::Preset(t);
+        self.apply_palette(theme::palette_for(t));
+        let _ = self.update(Message::Noop);
+    }
+
     /// Unwrapped AST slice attached to embedded row `key`.
     pub(super) fn rich_embed_blocks(&self, key: u64) -> Option<&[(BlockId, Block)]> {
         let rd = self.rich.doc.as_ref()?;
