@@ -1,50 +1,37 @@
 # rmdv — project status
 
-Last verified: 2026-12-05 (Asia/Taipei), against `origin/main@e99f9f6`
+Last verified: 2026-12-06 (Asia/Taipei), against `origin/main@a566662`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Latest published release: `v0.11.0` → `ff1520d` (2026-11-11, Release run
-42962700100). It shipped MDV-048 pointer support, #82 (Merman Mermaid
-renderer) and #84 (reading width presets); notes:
-[`docs/releases/v0.11.0-release-notes.md`](docs/releases/v0.11.0-release-notes.md).
-`Cargo.toml` on `main` is `0.11.0`.
+Latest published release: `v0.12.0` → `a566662` (2026-12-06, Release run
+47592735489). It shipped multi-file tabs (MDV-052, #97), smoother open and
+scroll (MDV-032/033/034, #107), smooth scrolling, link previews and the
+`goto` fix (MDV-053/054/042, #109), the preview panel (#95) and the
+Simplified Chinese font fix (#94); notes:
+[`docs/releases/v0.12.0-release-notes.md`](docs/releases/v0.12.0-release-notes.md).
+`Cargo.toml` on `main` is `0.12.0`.
 Authority: This is a routing snapshot. Verify Git, GitHub, runtime identity, and
 manual evidence before mutation.
 
 ## Current outcome
 
-- `v0.11.0` is published. The previous snapshot (v0.10.1, last verified
-  2026-10-26) is archived in
-  [`docs/status-history/2026-10-26-v0.10.1-project-status.md`](docs/status-history/2026-10-26-v0.10.1-project-status.md).
-- Merged to `main` after `v0.11.0`, not released:
-  - #91 Clippy baseline gate and UI-free architecture test (`Clippy baseline`
-    is now a required check).
-  - #92 AGENTS.md: changes reach `main` only through a PR with green checks.
-  - #94 bundled Noto Sans SC subset for Simplified hanzi missing from TC.
-  - #95 image and diagram previews in a centered panel (supersedes external
-    PR #83, closed unmerged).
-  - #96 `tests/workflows.rs` keeps `deploy-site` manual-only; PR template with
-    What changes / Verification / Risk.
-  - #88 removed the superpowers documents and their links.
-- External PR #93 (Windows diagram text and `[diagram]` theme) was closed
-  unmerged on 2026-11-27.
+- `v0.12.0` is published with macOS (aarch64, x86_64), Linux AppImage and
+  Windows assets, `latest.json` and `SHA256SUMS`. The previous snapshot
+  (v0.11.0, last verified 2026-12-05) is archived in
+  [`docs/status-history/2026-12-05-v0.11.0-project-status.md`](docs/status-history/2026-12-05-v0.11.0-project-status.md).
+- Site version strings (`site/index.html`, `site/llms.txt`,
+  `site/sitemap.xml`) say v0.12.0 on `main`; the owner deploys the site by hand.
 
 ## Live workstreams
 
-- `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`, head `c4315e2`).
-  M1–M5 implemented. CI: `Tests / Linux tests` and `Tests / macOS tests` fail
-  (partly timing and font tests); Clippy, Linux x86_64 and Windows check pass.
-  M5 waits for an owner trial on a Mac and the gate-3 keystroke timing there.
+- `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`, head `9701889`).
+  M1–M5 implemented, plus the owner's M5 trial feedback. Not in v0.12.0. M5
+  waits for an owner trial on a Mac and the gate-3 keystroke timing there.
   Open owner decision: the label of the ⌘E "Edit" button (it opens Zen source
   mode).
-- `MDV-052` multi-file tabs (issue #90): draft PR #97 (`feat/tabs-90`) replaces Quick
-  Slots with tabs in the left panel. Owner trial feedback merged via #99 (each
-  opened file gets its own tab, ⌘⇧[ / ⌘⇧] switch tabs). Old `quick_slots`
-  preferences are kept in the file but not read. Waits for owner review.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
-  `HlCache`) and `MDV-003` (image-only PDF feedback). `MDV-004`, `MDV-006`,
-  and `MDV-009` were closed on 2026-12-05 as done, obsolete, and superseded.
+  `HlCache`) and `MDV-003` (image-only PDF feedback).
 
 ## Human decisions / blockers
 
@@ -65,34 +52,33 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
-2. Owner reviews and trials PR #97 (tabs), then decides on merge.
+1. Owner deploys the site with the v0.12.0 version strings.
+2. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
 3. Pick the next ready P2 item (`MDV-003` or `MDV-002`).
 
 ## Verification state
 
-### Verified now (2026-12-05)
+### Verified now (2026-12-06)
 
-- `origin/main` is `e99f9f6` (merge of #88); tag `v0.11.0` points at
-  `ff1520d`; `Cargo.toml` version is `0.11.0`.
-- Open PRs: #97 and #98 only, both draft. Open issues: #90 only.
-- Check runs on PR heads: #97 `1aab398` all green; #98 `c4315e2` Linux and
-  macOS tests red, other checks green.
+- `origin/main` is `a566662` (merge of #110); annotated tag `v0.12.0` points
+  at `a566662`; `Cargo.toml` version is `0.12.0`.
+- Release run 47592735489 (tag push) succeeded; the GitHub release `v0.12.0`
+  is published (not a draft) and is the latest release.
+- Open PRs: #98 only (draft). Open issues: none.
 
 ### Not verified / follow-up
 
-- Whether the v0.11.0 website is deployed was not checked.
+- Whether the v0.12.0 website is deployed was not checked.
 - The x86_64, Linux, and Windows installers of recent releases were checked by
   SHA-256 only, not opened.
 - `MDV-044`: the >10,000-item behavior is inferred from source, not tested on
   a real folder.
 - `MDV-038`: a table row clipped at the viewport top can render without text
   after `goto` (pre-existing; not reproduced on Linux/Xvfb, needs a macOS
-  capture). `MDV-042` (`goto` stops about one block high) is fixed in PR #109
-  with `MDV-053` smooth scrolling and `MDV-054` link previews.
+  capture).
 - Cold start and parse numbers still need a quiet-machine re-run (`MDV-046`).
 
-### Stale remote branches
+### Stale remote branches (listed 2026-12-05, not re-checked)
 
 Fully merged into `main` (safe to delete once the owner agrees):
 `chore/slop-tidy-1204`, `codex/release-v0.9.0`, `docs/mdv-048-done`,
