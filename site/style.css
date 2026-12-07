@@ -1188,3 +1188,10 @@ body::before {
 }
 :root { --lap-edge-hi: #e9eaed; --lap-edge: #c4c6cb; --lap-edge-dark: #8d9097; }
 :root[data-theme="dark"] { --lap-edge-hi: #7b7e85; --lap-edge: #50535a; --lap-edge-dark: #2a2c31; }
+
+/* The 404 page keeps a plain footer of its own. */
+main > footer:not(.site-footer) { margin: 56px 0 0; padding: 22px 0 44px; display: grid; gap: 8px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 13.5px; }
+main > footer:not(.site-footer) div { display: flex; flex-direction: column; }
+main > footer:not(.site-footer) strong { color: var(--fg); font-size: 15px; }
+main > footer:not(.site-footer) p { margin: 0; }
+main > footer:not(.site-footer) a { color: inherit; }
