@@ -457,6 +457,29 @@ fn highlight_pass(v: Vec<Inline>) -> Vec<Inline> {
     merge_texts(out)
 }
 
+/// Drop an Obsidian block id (` ^blk1`) from the end of a paragraph; links
+/// reach it as `#^blk1`, and Obsidian does not show it.
+pub fn strip_block_id(mut v: Vec<Inline>) -> Vec<Inline> {
+    if let Some(Inline::Text(t)) = v.last_mut() {
+        let trimmed = t.trim_end();
+        if let Some(at) = trimmed.rfind('^') {
+            let id = &trimmed[at + 1..];
+            let before = &trimmed[..at];
+            if !id.is_empty()
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && (before.is_empty() || before.ends_with([' ', '\t', '\n']))
+            {
+                let keep = before.trim_end().len();
+                t.truncate(keep);
+                if t.is_empty() {
+                    v.pop();
+                }
+            }
+        }
+    }
+    v
+}
+
 // ---------------------------------------------------------------------------
 // Callouts in block quotes
 // ---------------------------------------------------------------------------
@@ -956,6 +979,16 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn block_ids_come_off_paragraph_ends_only() {
+        let t = |s: &str| vec![Inline::Text(s.into())];
+        assert_eq!(strip_block_id(t("Target ^blk1")), t("Target"));
+        assert_eq!(strip_block_id(t("Line\n^a-1")), t("Line"));
+        assert_eq!(strip_block_id(t("x^2")), t("x^2"));
+        assert_eq!(strip_block_id(t("2^10 ^")), t("2^10 ^"));
+        assert_eq!(strip_block_id(t("a ^b c")), t("a ^b c"));
     }
 
     #[test]

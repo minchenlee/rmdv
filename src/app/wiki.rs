@@ -99,12 +99,12 @@ impl App {
         if let Some(p) = resolve_wiki_target(target, self.file.as_deref(), &[]) {
             return Some(p);
         }
-        let root = self.workspace.clone().or_else(|| {
-            self.file
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-        })?;
+        // The workspace, when it holds the file; else the file's folder.
+        let parent = self.file.as_deref().and_then(Path::parent);
+        let root = match (&self.workspace, self.file.as_deref()) {
+            (Some(ws), Some(file)) if file.starts_with(ws) => ws.clone(),
+            _ => parent?.to_path_buf(),
+        };
         let direct = root.join(target);
         if direct.is_file() {
             return Some(direct);

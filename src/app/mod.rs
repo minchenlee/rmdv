@@ -2792,10 +2792,10 @@ impl App {
         self.scroll_to_block_top(idx)
     }
 
-    /// Shows the Reader with the heading at `idx` at the top. Any other
-    /// block is a no-op.
+    /// Shows the Reader with the block at `idx` at the top: a heading, or
+    /// the block a `#^footnote` / `#^block-id` link names.
     fn scroll_to_block_top(&mut self, idx: usize) -> Task<Message> {
-        let Some((id, Block::Heading { .. })) = self.ast.get(idx) else {
+        let Some((id, _)) = self.ast.get(idx) else {
             return Task::none();
         };
         let id = *id;

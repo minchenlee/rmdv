@@ -73,7 +73,8 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             is_tex,
         } => {
             let line = line_for_fragment(&source, &fragment, is_tex)?;
-            Some(crate::link_preview::excerpt(&source, Some(line), &fragment))
+            let title = fragment_title(&source, &fragment);
+            Some(crate::link_preview::excerpt(&source, Some(line), &title))
         }
         PreviewSource::File { path, fragment } => {
             use std::io::Read;
@@ -94,6 +95,17 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
                 .unwrap_or_default();
             Some(crate::link_preview::excerpt(&text, line, &name))
         }
+    }
+}
+
+/// What a preview of `#fragment` is called when no heading leads it:
+/// `Footnote 1` for `#^1` with a `[^1]:` definition, `Block` for another
+/// `#^id`, the fragment itself otherwise.
+fn fragment_title(source: &str, fragment: &str) -> String {
+    match fragment.strip_prefix('^') {
+        Some(label) if source.contains(&format!("[^{label}]:")) => format!("Footnote {label}"),
+        Some(_) => "Block".to_string(),
+        None => fragment.to_string(),
     }
 }
 

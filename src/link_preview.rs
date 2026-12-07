@@ -45,6 +45,8 @@ pub fn excerpt(source: &str, line: Option<u32>, fallback_title: &str) -> LinkPre
     };
     // A heading's preview ends at the next heading of its level or higher;
     // the whole file's runs on.
+    // A link to one block (`#^footnote`, `#^block-id`) previews that block.
+    let single = line.is_some() && level.is_none();
     let section_end = |block: &Block| match (block, level, line) {
         (Block::Heading { level: here, .. }, Some(level), Some(_)) => *here <= level,
         _ => false,
@@ -55,7 +57,18 @@ pub fn excerpt(source: &str, line: Option<u32>, fallback_title: &str) -> LinkPre
         if section_end(block) || used >= MAX_CHARS {
             break;
         }
-        let Some(text) = crate::plain_text::block_text(block) else {
+        let text = match block {
+            // A footnote's text, without its `[label]`.
+            Block::Callout { kind, blocks, .. } if kind == "footnote" => Some(
+                blocks
+                    .iter()
+                    .filter_map(crate::plain_text::block_text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => crate::plain_text::block_text(block),
+        };
+        let Some(text) = text else {
             continue;
         };
         let text = text.trim();
@@ -64,6 +77,9 @@ pub fn excerpt(source: &str, line: Option<u32>, fallback_title: &str) -> LinkPre
         }
         used += text.chars().count();
         parts.push(text.to_string());
+        if single {
+            break;
+        }
     }
     LinkPreview {
         title: title.unwrap_or_else(|| fallback_title.to_string()),
@@ -87,6 +103,16 @@ fn cut(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_footnote_or_block_link_previews_just_that_block() {
+        let src = "# T\n\nText[^1] and more.\n\nTarget ^b1\n\nAfter.\n\n[^1]: The note.\n";
+        let foot = excerpt(src, Some(9), "Footnote 1");
+        assert_eq!(foot.title, "Footnote 1");
+        assert_eq!(foot.body, "The note.");
+        let block = excerpt(src, Some(5), "Block");
+        assert_eq!(block.body, "Target");
+    }
 
     const DOC: &str = "---\ntitle: x\n---\n# Guide\n\nIntro **text** with a [link](b.md).\n\n## Install\n\nRun `cargo install`.\n\n- one\n- two\n\n### Detail\n\nDeep.\n\n## Use\n\nOther section.\n";
 

@@ -1299,7 +1299,7 @@ fn enrich_block(b: Block) -> Vec<Block> {
     let mut embeds = Vec::new();
     let mut out = match b {
         Block::Paragraph(inlines) => {
-            let inlines = enrich_inlines(inlines, &mut embeds);
+            let inlines = crate::compat::strip_block_id(enrich_inlines(inlines, &mut embeds));
             if embeds.is_empty() || !is_blank(&inlines) {
                 vec![Block::Paragraph(inlines)]
             } else {

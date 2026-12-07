@@ -1144,12 +1144,6 @@ fn push_span<'a>(
             }
         }
         Inline::Link { url, children } => {
-            // A footnote reference (`[^1]`) reads smaller, like a superscript.
-            let size = if url.starts_with("#^") {
-                size * 0.78
-            } else {
-                size
-            };
             for x in children {
                 let mut child = st.clone();
                 child.link = Some(url.clone());
@@ -1279,10 +1273,12 @@ fn render_callout<'a>(
     let mut col = Column::new().spacing(8);
     if has_title || fold.is_some() {
         let head: Element<'a, Message> = if fold.is_some() && img.toggled.is_some() {
-            mouse_area(container(head).width(Length::Fill))
+            // A layer over the whole row, title text included, takes the
+            // press: the title's selectable text would otherwise keep it.
+            let hit = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .interaction(iced::mouse::Interaction::Pointer)
-                .on_press(Message::ToggleCallout(key))
-                .into()
+                .on_press(Message::ToggleCallout(key));
+            stack![container(head).width(Length::Fill), hit].into()
         } else {
             head.into()
         };
