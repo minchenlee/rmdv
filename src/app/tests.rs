@@ -8105,6 +8105,20 @@ fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
         Some(file.clone())
     );
     assert_eq!(pasted_finder_path("~/my notes", home), Some(dir.clone()));
+    assert_eq!(
+        pasted_finder_path(
+            &format!("file://localhost{}", abs.replace(' ', "%20")),
+            None
+        ),
+        Some(file.clone())
+    );
+    // A URL keeps a literal backslash; only a pasted shell path unescapes.
+    assert_eq!(
+        pasted_finder_path(&format!("file://{}", abs.replace(' ', "%5C%20")), None),
+        None
+    );
+    assert_eq!(pasted_finder_path("/", None), None);
+    assert_eq!(pasted_finder_path("~", home), None);
     assert_eq!(tilde_path(&file, home), "~/my notes/ob.md");
 
     // Fuzzy queries and missing paths are not paths.

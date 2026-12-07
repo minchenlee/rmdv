@@ -25,18 +25,22 @@ pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) ->
             s = &s[1..s.len() - 1];
         }
     }
-    let decoded;
-    if let Some(rest) = s.strip_prefix("file://") {
-        decoded = crate::compat::percent_decoded(rest).into_owned();
-        s = &decoded;
+    let text = if let Some(rest) = s.strip_prefix("file://") {
+        // `file://localhost/x` and `file:///x` both name `/x`.
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        crate::compat::percent_decoded(rest).into_owned()
+    } else {
+        // Terminal escapes spaces in a dragged path; a URL never does.
+        s.replace("\\ ", " ")
+    };
+    let s = text.as_str();
+    // A bare `/` or `~` is a fuzzy query, not a request to open a root.
+    if s == "/" || s == "~" {
+        return None;
     }
-    let unescaped = s.replace("\\ ", " ");
-    let s = unescaped.as_str();
-    let path = if s == "~" {
-        home?.to_path_buf()
-    } else if let Some(rest) = s.strip_prefix("~/") {
+    let path = if let Some(rest) = s.strip_prefix("~/") {
         home?.join(rest)
-    } else if s.starts_with('/') {
+    } else if std::path::Path::new(s).is_absolute() {
         PathBuf::from(s)
     } else {
         return None;
