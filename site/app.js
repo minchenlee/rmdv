@@ -37,28 +37,23 @@
     });
   }
 
-  // ── scrollspy: highlight the section under the cursor ──
-  const navLinks = [...document.querySelectorAll('.top-nav a[href^="#"]')];
-  const spied = navLinks
-    .map((a) => document.getElementById(a.hash.slice(1)))
-    .filter(Boolean);
-  if ('IntersectionObserver' in window && spied.length) {
-    const spy = new IntersectionObserver((entries) => {
-      entries.forEach((e) => {
-        if (!e.isIntersecting) return;
-        navLinks.forEach((a) => a.classList.toggle('active', a.hash === '#' + e.target.id));
-      });
-    }, { rootMargin: '-30% 0px -60% 0px' });
-    spied.forEach((s) => spy.observe(s));
-  }
+  const themeToggle = $('#theme-toggle');
+  if (themeToggle) themeToggle.addEventListener('click', toggleTheme);
 
-  // Nav clicks glide; j/k stays instant (CSS scroll-behavior is auto).
-  navLinks.forEach((a) =>
+  // ── in-page links ──────────────────────────────────────
+  // A link to a node of the map (map.js) selects that node; any other target
+  // glides into view. j/k stays instant (CSS scroll-behavior is auto).
+  function goTo(id) {
+    if (window.rmdvMap && window.rmdvMap.show(id)) return true;
+    const el = document.getElementById(id);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    return true;
+  }
+  document.querySelectorAll('.top-nav a[href^="#"], .hero a[href^="#"]').forEach((a) =>
     a.addEventListener('click', (e) => {
-      const el = document.getElementById(a.hash.slice(1));
-      if (!el) return;
+      if (!goTo(a.hash.slice(1))) return;
       e.preventDefault();
-      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
       history.replaceState(null, '', a.hash);
     })
   );
@@ -145,10 +140,17 @@
     hint: '',
     run: () => s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }),
   }));
+  // One command per node of the map.
+  const features = [...document.querySelectorAll('.pane[id]')].map((p) => ({
+    label: 'Show: ' + p.querySelector('h3').textContent.trim(),
+    hint: '',
+    run: () => goTo(p.id),
+  }));
   const commands = [
     { label: 'Toggle theme', hint: 't', run: toggleTheme },
     { label: 'Go to top', hint: 'g', run: () => window.scrollTo({ top: 0 }) },
     ...sections,
+    ...features,
     { label: 'Download latest release', hint: '', run: () => { location.href = $('#dl-primary').href; } },
     { label: 'Open GitHub repository', hint: '', run: () => { location.href = 'https://github.com/minchenlee/rmdv'; } },
     { label: 'View releases / changelog', hint: '', run: () => { location.href = 'https://github.com/minchenlee/rmdv/releases'; } },
@@ -288,55 +290,133 @@
   const paletteHint = $('#palette-hint');
   if (paletteHint) paletteHint.addEventListener('click', () => openOverlay(palette));
 
-  // ── image lightbox — click a screenshot to view full-size ──
-  const lightbox = $('#lightbox');
-  if (lightbox) {
-    const lbImg = $('#lightbox-img');
-    const stage = $('#lightbox-stage');
-    const closeBtn = $('#lightbox-close');
-    let lastFocus = null;
+  // ── screenshot viewer ──────────────────────────────────
+  // The picture grows out of its place. The wheel (or a pinch) zooms at the
+  // cursor, a drag pans, and the page behind is blurred and does not scroll.
+  const zoom = $('#zoom');
+  if (zoom) {
+    const zi = $('#zoom-img');
+    const zoomClose = $('#zoom-close');
+    let src = null, trigger = null, base = null, maxS = 4, open = false, hideT = 0;
+    let pos = { x: 0, y: 0, s: 1 };
 
-    function openLightbox(src, alt) {
-      lastFocus = document.activeElement;
-      lbImg.src = src;
-      lbImg.alt = alt || '';
-      stage.classList.remove('zoomed');
-      lightbox.hidden = false;
-      requestAnimationFrame(() => lightbox.classList.add('in'));
-      closeBtn.focus();
+    // The drawn area of an <img>, without the bands that object-fit: contain leaves.
+    function drawn(img) {
+      const r = img.getBoundingClientRect();
+      const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+      let w = r.width, h = w * nh / nw;
+      if (h > r.height + 1) { h = r.height; w = h * nw / nh; }
+      const top = getComputedStyle(img).objectPosition.endsWith(' 0%') ? r.top : r.top + (r.height - h) / 2;
+      return { x: r.left + (r.width - w) / 2, y: top, w, h, ratio: nw / nh };
+    }
+    function fitRect(ratio) {
+      const vw = innerWidth, vh = innerHeight, pad = vw < 620 ? 8 : 40;
+      const w = Math.min(vw - pad * 2, (vh - pad * 2) * ratio);
+      return { x: (vw - w) / 2, y: (vh - w / ratio) / 2, w, h: w / ratio };
+    }
+    function apply(anim) {
+      zi.classList.toggle('anim', !!anim && !reduced);
+      zi.style.transform = `translate(${pos.x}px,${pos.y}px) scale(${pos.s})`;
+    }
+    function clamp() {
+      const w = base.w * pos.s, h = base.h * pos.s;
+      pos.x = w <= innerWidth ? (innerWidth - w) / 2 : Math.min(40, Math.max(innerWidth - w - 40, pos.x));
+      pos.y = h <= innerHeight ? (innerHeight - h) / 2 : Math.min(40, Math.max(innerHeight - h - 40, pos.y));
+    }
+    function zoomAt(f, cx, cy, anim) {
+      const s = Math.max(1, Math.min(maxS, pos.s * f)), k = s / pos.s;
+      pos = { x: cx - (cx - pos.x) * k, y: cy - (cy - pos.y) * k, s };
+      clamp(); apply(anim);
+    }
+    function reset(anim) { pos = { x: base.x, y: base.y, s: 1 }; apply(anim); }
+    function toSource() { const d = drawn(src); pos = { x: d.x, y: d.y, s: d.w / base.w }; }
+
+    function openZoom(btn) {
+      // Each trigger holds one picture, or a dark and a light one; take the visible one.
+      const img = [...btn.querySelectorAll('img')].find((i) => i.offsetParent !== null);
+      if (!img || open) return;
+      clearTimeout(hideT);
+      open = true; src = img; trigger = btn;
+      const d = drawn(img);
+      base = fitRect(d.ratio);
+      maxS = Math.max(2.5, Math.min(5, (img.naturalWidth * 2) / base.w));
+      zi.src = img.currentSrc || img.src;
+      zi.alt = img.alt;
+      zi.style.width = base.w + 'px';
+      zi.style.height = base.h + 'px';
+      const full = zi.src.replace('-1x.webp', '.webp');
+      if (full !== zi.src) {
+        const hi = new Image();
+        hi.onload = () => { if (open && src === img) zi.src = full; };
+        hi.src = full;
+      }
+      zoom.hidden = false;
+      document.documentElement.classList.add('zooming');
+      toSource(); apply(false);
+      src.classList.add('zoom-src');
+      zoom.getBoundingClientRect();
+      requestAnimationFrame(() => { zoom.classList.add('in'); reset(true); });
+      zoomClose.focus({ preventScroll: true });
+    }
+    function closeZoom() {
+      if (!open) return;
+      open = false;
+      zoom.classList.remove('in');
+      toSource(); apply(true);
+      const s = src, t = trigger;
+      // Fixed timeout (not transitionend), so an interrupted transition cannot leave it open.
+      hideT = setTimeout(() => {
+        zoom.hidden = true;
+        document.documentElement.classList.remove('zooming');
+        s.classList.remove('zoom-src');
+        if (t && t.focus) t.focus({ preventScroll: true });
+      }, reduced ? 0 : 340);
     }
 
-    function closeLightbox() {
-      lightbox.classList.remove('in');
-      const finish = () => {
-        lightbox.hidden = true;
-        lbImg.src = 'assets/shot-hero-1x.webp';
-        stage.classList.remove('zoomed');
-        if (lastFocus && lastFocus.focus) lastFocus.focus();
-      };
-      // Wait for the fade-out, then hide. Fixed timeout (not transitionend)
-      // so an interrupted/absent transition can't leave it stuck open.
-      if (reduced) finish();
-      else setTimeout(finish, 180);
-    }
-
-    document.querySelectorAll('.shot-trigger').forEach((button) => {
-      const img = button.querySelector('img');
-      if (!img) return;
-      button.addEventListener('click', () => openLightbox(img.currentSrc || img.src, img.alt));
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest && e.target.closest('.shot-trigger');
+      if (btn) openZoom(btn);
+    });
+    zoom.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (open) zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.0028)), e.clientX, e.clientY, false);
+    }, { passive: false });
+    zoom.addEventListener('click', (e) => { if (e.target === zoom) closeZoom(); });
+    zoomClose.addEventListener('click', closeZoom);
+    zi.addEventListener('dblclick', (e) => {
+      if (pos.s > 1.05) reset(true); else zoomAt(2.2, e.clientX, e.clientY, true);
     });
 
-    // Click the image toggles native-size zoom; the stage scrolls when zoomed.
-    lbImg.addEventListener('click', (e) => {
-      e.stopPropagation();
-      stage.classList.toggle('zoomed');
+    let drag = null;
+    zi.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, px: pos.x, py: pos.y };
+      zi.setPointerCapture(e.pointerId);
+      zi.classList.add('grab');
     });
-    // Click anywhere off the image (backdrop / stage padding) closes.
-    stage.addEventListener('click', closeLightbox);
-    closeBtn.addEventListener('click', closeLightbox);
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !lightbox.hidden) { e.preventDefault(); closeLightbox(); }
+    zi.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      pos.x = drag.px + e.clientX - drag.x;
+      pos.y = drag.py + e.clientY - drag.y;
+      clamp(); apply(false);
     });
+    const drop = () => { drag = null; zi.classList.remove('grab'); };
+    zi.addEventListener('pointerup', drop);
+    zi.addEventListener('pointercancel', drop);
+
+    // While the viewer is open it owns the keyboard, so the page behind does not scroll or react.
+    window.addEventListener('keydown', (e) => {
+      if (!open || e.metaKey || e.ctrlKey || e.altKey) return;
+      const cx = innerWidth / 2, cy = innerHeight / 2;
+      if (e.key === 'Escape') closeZoom();
+      else if (e.key === '=' || e.key === '+') zoomAt(1.4, cx, cy, true);
+      else if (e.key === '-' || e.key === '−') zoomAt(1 / 1.4, cx, cy, true);
+      else if (e.key === '0') reset(true);
+      else if ((e.key === 'Enter' || e.key === ' ') && document.activeElement === zoomClose) closeZoom();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+    window.addEventListener('resize', closeZoom);
   }
 
 })();
