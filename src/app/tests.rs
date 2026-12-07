@@ -8106,18 +8106,57 @@ fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
 }
 
 #[test]
-fn ipc_search_needs_a_folder_then_runs_the_query() {
+fn ipc_search_replies_when_results_arrive() {
     let mut app = App::default();
     let search = || crate::ipc::Cmd::Search {
         query: "retry".into(),
     };
     assert!(!ipc_reply(&mut app, search()).ok);
     app.workspace = Some(std::path::PathBuf::from("/workspace"));
-    assert!(ipc_reply(&mut app, search()).ok);
-    // The reply's follow-up opens the page and runs the query; drive it.
+
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 9,
+            cmd: search(),
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert!(rx.try_recv().unwrap().is_none(), "no reply before results");
+    // The follow-up opens the page and runs the query; drive it.
     let _ = app.update(Message::OpenVaultSearch);
     let _ = app.update(Message::VaultQueryChanged("retry".into()));
     let _ = app.update(Message::VaultRunSearch);
     assert!(app.vault_open);
-    assert_eq!(app.vault_searched_query.as_deref(), Some("retry"));
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq: app.vault_seq,
+        },
+    ));
+    let reply = rx.try_recv().unwrap().expect("reply after results");
+    assert!(reply.ok);
+    assert_eq!(reply.result.unwrap()["matches"], serde_json::json!(0));
+
+    // Inside Full Mindmap the search page would be hidden: refuse.
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(!ipc_reply(&mut app, search()).ok);
+}
+
+#[test]
+fn ipc_view_from_full_mindmap_over_document_mindmap_lands_in_reader() {
+    let mut app = App::default();
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    app.view_mode = ViewMode::Mindmap;
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    let reply = ipc_reply(
+        &mut app,
+        crate::ipc::Cmd::Mode {
+            mode: crate::ipc::Mode::View,
+            focus: crate::ipc::FocusBehavior::Suppress,
+        },
+    );
+    assert!(reply.ok);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
 }

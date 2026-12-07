@@ -344,6 +344,19 @@ impl App {
                     self.vault_file_count = n;
                     self.vault_truncated = r.truncated;
                     self.vault_cursor = 0;
+                    if let Some((id, tx)) = self.pending_ipc_search.take() {
+                        Self::reply(
+                            &tx,
+                            crate::ipc::Response::ok_with(
+                                id,
+                                serde_json::json!({
+                                    "matches": self.vault_results.len(),
+                                    "files": n,
+                                    "truncated": r.truncated,
+                                }),
+                            ),
+                        );
+                    }
                     self.list_pointer.settle();
                     // New result set: drop the stale viewport so virtualization
                     // renders from the top, and scroll the list back to 0.

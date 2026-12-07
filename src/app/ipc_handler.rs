@@ -128,8 +128,12 @@ impl App {
                         follow_up = Task::done(Message::ToggleFullMindmap);
                         Response::ok(id)
                     }
-                    // `view` leaves Full Mindmap for the document it shows.
+                    // `view` leaves Full Mindmap for the document it shows,
+                    // in the reader even if document Mindmap was under it.
                     Mode::View => {
+                        if self.view_mode == ViewMode::Mindmap {
+                            self.view_mode = ViewMode::Rendered;
+                        }
                         follow_up = Task::done(Message::ExitFullMindmap);
                         Response::ok(id)
                     }
@@ -141,7 +145,19 @@ impl App {
             Cmd::Search { query } => {
                 if self.workspace.is_none() {
                     Response::err(id, "search needs an open folder")
+                } else if self.full_mindmap.is_some() {
+                    Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
                 } else {
+                    // Reply when the results arrive, so a following
+                    // `screenshot` sees them (see `VaultSearchDone`).
+                    if let Some((old_id, old_tx)) = self.pending_ipc_search.take() {
+                        Self::reply(
+                            &old_tx,
+                            Response::err(old_id, "superseded by a newer search"),
+                        );
+                    }
+                    self.pending_ipc_search = Some((id, std::sync::Arc::clone(&tx)));
+                    defer_reply = true;
                     follow_up = Task::done(Message::OpenVaultSearch)
                         .chain(Task::done(Message::VaultQueryChanged(query)))
                         .chain(Task::done(Message::VaultRunSearch));

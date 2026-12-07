@@ -194,6 +194,11 @@ use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
 use zoom_raster::*;
 
+/// Where an IPC handler leaves its reply sender until the reply is ready.
+pub type IpcReplySlot = std::sync::Arc<
+    std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+>;
+
 pub struct App {
     pub file: Option<PathBuf>,
     pub source: String,
@@ -555,6 +560,9 @@ pub struct App {
     /// the file is written; the palette command stashes `None` (toast only).
     /// `Message::ScreenshotCaptured` writes the file and replies if a sender
     /// is present.
+    /// `rmdv search` replies once its results arrive: the request id and
+    /// sender wait here for `Message::VaultSearchDone`.
+    pub pending_ipc_search: Option<(u64, IpcReplySlot)>,
     pub pending_screenshot: Option<(
         std::path::PathBuf,
         Option<
@@ -845,6 +853,7 @@ impl Default for App {
             pending_ipc_file_open: None,
             queued_snap: None,
             queued_goto: None,
+            pending_ipc_search: None,
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
             nav_anchor: None,
