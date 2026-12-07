@@ -160,6 +160,7 @@
     if (chipPath) chipPath.textContent = pathOf(n);
     draw();
     reveal(n);
+    if (!fromScroll) syncScroll(n, false);
     clearTimeout(swapT);
     if (instant || reduced) { paneHost.classList.remove('swap'); showPane(n); return; }
     paneHost.classList.add('swap');
@@ -188,9 +189,48 @@
     else { const kid = children(n.dataset.id)[0]; if (kid) select(kid); }
   }
 
+  // ── scroll steps: while the explorer is pinned, the page scroll walks the map ──
+  // The track is one step tall per stop (the root, then every feature). Scrolling
+  // across a step selects its node. Selecting a node any other way moves the page
+  // to that node's step; the explorer is pinned, so that move is not visible.
+  const stops = [byId.root].concat(nodes.filter(isLeaf));
+  let fromScroll = false, lastStop = 0, jumping = 0;
+  root.style.setProperty('--stops', stops.length);
+  function stopOf(n) {
+    let i = stops.indexOf(n);
+    if (i < 0 && isFolder(n)) { const kid = children(n.dataset.id)[0]; i = stops.indexOf(kid); }
+    return i < 0 ? stops.length - 1 : i;
+  }
+  function range() { return Math.max(0, track.offsetHeight - explorer.offsetHeight); }
+  function trackTop() { return track.getBoundingClientRect().top + scrollY - (header ? header.offsetHeight : 0); }
+  function stopTop(i) { return trackTop() + (i + 0.5) * range() / stops.length; }
+  function pinned() { const s = scrollY - trackTop(); return root.classList.contains('pin') && s >= 0 && s <= range(); }
+  function syncScroll(n, always, smooth) {
+    if (!root.classList.contains('pin')) {
+      if (always) scrollTo({ top: trackTop(), behavior: smooth ? 'smooth' : 'auto' });
+      return;
+    }
+    if (!always && !pinned()) return;
+    lastStop = stopOf(n);
+    if (smooth) { clearTimeout(jumping); jumping = setTimeout(() => { jumping = 0; }, 1200); }
+    scrollTo({ top: stopTop(lastStop), behavior: smooth ? 'smooth' : 'instant' });
+  }
+  window.addEventListener('scrollend', () => { clearTimeout(jumping); jumping = 0; });
+  function stepFromScroll() {
+    if (!root.classList.contains('pin') || !range()) return;
+    const s = scrollY - trackTop();
+    const i = Math.max(0, Math.min(stops.length - 1, Math.floor(s / range() * stops.length)));
+    if (i === lastStop) return;
+    lastStop = i;
+    if (jumping) return;
+    stopTour();
+    fromScroll = true;
+    select(stops[i]);
+    fromScroll = false;
+  }
+
   function goMap() {
-    const hh = header ? header.offsetHeight : 0;
-    scrollTo({ top: track.getBoundingClientRect().top + scrollY - hh, behavior: reduced ? 'auto' : 'smooth' });
+    syncScroll(current, true, !reduced);
     graph.focus({ preventScroll: true });
   }
 
@@ -313,6 +353,7 @@
       p = p * p * (3 - 2 * p);
     }
     explorer.style.setProperty('--p', p.toFixed(4));
+    stepFromScroll();
     if (seen() !== wasSeen) arm();
   }
   function queuePin() { if (!pinQueued) { pinQueued = true; requestAnimationFrame(pinNow); } }

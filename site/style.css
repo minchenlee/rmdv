@@ -46,6 +46,13 @@
   --syn-comment: rgb(100, 102, 108);
   --syn-string: rgb(80, 137, 75);
   --syn-keyword: rgb(151, 43, 150);
+  --glass: rgba(255, 255, 255, .52);
+  --glass-bar: rgba(250, 250, 250, .62);
+  --glass-node: rgba(255, 255, 255, .72);
+  --glass-edge: inset 0 0 0 1px rgba(255, 255, 255, .75), 0 0 0 1px rgba(0, 0, 0, .07);
+  --glass-lift: 0 1px 2px rgba(0, 0, 0, .04), 0 18px 48px rgba(40, 44, 52, .10);
+  --glow-a: rgba(217, 119, 87, .20);
+  --glow-b: rgba(64, 120, 242, .12);
 }
 
 :root[data-theme="dark"] {
@@ -66,6 +73,13 @@
   --syn-comment: rgb(154, 162, 178);
   --syn-string: rgb(152, 195, 121);
   --syn-keyword: rgb(198, 120, 221);
+  --glass: rgba(255, 255, 255, .045);
+  --glass-bar: rgba(33, 37, 43, .58);
+  --glass-node: rgba(255, 255, 255, .06);
+  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 0 1px rgba(255, 255, 255, .09);
+  --glass-lift: 0 18px 56px rgba(0, 0, 0, .34);
+  --glow-a: rgba(229, 160, 107, .16);
+  --glow-b: rgba(97, 175, 239, .13);
 }
 
 * { box-sizing: border-box; }
@@ -76,9 +90,10 @@ html {
   overflow-x: clip;
 }
 
+html { background: var(--bg); }
+
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--fg);
   font: 400 16px/1.65 system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   text-rendering: optimizeLegibility;
@@ -122,7 +137,9 @@ code {
   top: 0;
   z-index: var(--z-sticky);
   border-bottom: 1px solid var(--rule);
-  background: var(--bg);
+  background: var(--glass-bar);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
 }
 
 .top-inner {
@@ -392,7 +409,7 @@ main {
 .label { margin: 0; color: var(--subtle); font: 12px/1.5 var(--mono); }
 
 .hero {
-  min-height: calc(54vh - 52px);
+  min-height: calc(68vh - 52px);
   padding: 56px 0 30px;
   display: flex;
   flex-direction: column;
@@ -644,7 +661,7 @@ main {
 @keyframes pop { from { opacity: 0; transform: translateX(-10px); } }
 
 /* Pinned: scrolling makes the explorer grow to the full window and stay while you browse. */
-.pin .explorer-track { height: calc(100vh - var(--hh, 53px) + 70vh); }
+.pin .explorer-track { height: calc(100vh - var(--hh, 53px) + var(--stops, 13) * 30vh); }
 .pin .explorer {
   position: sticky;
   top: var(--hh, 53px);
@@ -1052,3 +1069,46 @@ pre.code code { padding: 0; background: transparent; font-size: inherit; }
 .palette-hint-inline { width: auto; min-height: 0; margin-top: 8px; padding: 2px 0; border-top: 0; gap: 8px; }
 .palette-hint-inline span { margin-right: 0; }
 .palette-hint-inline:hover { background: transparent; }
+
+
+/* ── Glass: the same frosted surfaces as the app ──
+   Two soft lights sit behind the page; panels are clear, with a hairline edge. */
+:root { --blur: blur(22px) saturate(160%); }
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(52vw 46vh at 12% 8%, var(--glow-a), transparent 70%),
+    radial-gradient(48vw 52vh at 92% 38%, var(--glow-b), transparent 72%),
+    radial-gradient(46vw 40vh at 30% 100%, var(--glow-a), transparent 72%);
+}
+.js .explorer { border-radius: 16px; box-shadow: var(--glass-edge), var(--glass-lift); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+.js .map { border: 0; border-right: 1px solid var(--rule); border-radius: 16px 0 0 16px; background: var(--glass); }
+.js .panes { border: 0; border-radius: 0 16px 16px 0; background: var(--glass-bar); }
+.pin .explorer { border-radius: calc(16px * (1 - var(--p, 0))); }
+.pin .map { border-radius: calc(16px * (1 - var(--p, 0))) 0 0 calc(16px * (1 - var(--p, 0))); }
+.pin .panes { border-radius: 0 calc(16px * (1 - var(--p, 0))) calc(16px * (1 - var(--p, 0))) 0; }
+.js .node { border-color: transparent; border-radius: 10px; background: var(--glass-node); box-shadow: var(--glass-edge); }
+.js .node:hover { border-color: var(--accent); }
+.js .node.open { border-color: var(--rule-strong); }
+.js .node-root { background: var(--accent); box-shadow: 0 6px 18px var(--selection); }
+.js .node[aria-current] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--selection), var(--glass-edge); }
+.row, .mini, .pane-link, .tour-toggle, .theme-toggle, .btn:not(.primary):not(.quiet) { border-color: transparent; background: var(--glass); box-shadow: var(--glass-edge); }
+.row { border-radius: 12px; }
+.row:hover, .pane-link:hover, .tour-toggle:hover, .theme-toggle:hover { border-color: var(--accent); }
+.btn { border-radius: 10px; }
+.btn.primary { box-shadow: 0 8px 22px var(--selection); }
+.tour-toggle, .map-chip { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+.map-chip { border-color: transparent; border-radius: 14px; background: var(--glass-bar); box-shadow: var(--glass-edge), var(--glass-lift); }
+.site-footer .palette-hint { width: auto; min-height: 0; margin: 0 0 12px; padding: 0; gap: 8px; border: 0; background: none; }
+.site-footer .palette-hint span { margin-right: 0; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root { --glass: var(--surface); --glass-bar: var(--surface); --glass-node: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass: var(--surface); --glass-bar: var(--surface); --glass-node: var(--surface); --blur: none; }
+  body::before { display: none; }
+}
