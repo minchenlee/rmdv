@@ -353,7 +353,6 @@
       p = p * p * (3 - 2 * p);
     }
     explorer.style.setProperty('--p', p.toFixed(4));
-    if (window.rmdvLaptop) window.rmdvLaptop(p);
     stepFromScroll();
     if (seen() !== wasSeen) arm();
   }

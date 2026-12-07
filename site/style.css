@@ -409,7 +409,7 @@ main {
 .label { margin: 0; color: var(--subtle); font: 12px/1.5 var(--mono); }
 
 .hero {
-  min-height: calc(46vh - 52px);
+  min-height: calc(66vh - 52px);
   padding: 56px 0 30px;
   display: flex;
   flex-direction: column;
@@ -1113,81 +1113,29 @@ body::before {
   body::before { display: none; }
 }
 
-/* ── Laptop: at first the explorer is the screen of a drawn laptop, tilted back.
-   Scrolling brings the screen forward until it is the whole window (--p: 0 → 1). */
-.laptop-lid, .laptop-base { display: none; }
+/* ── Floating window: at first the explorer floats above the page, a little
+   smaller and leaning back. Scrolling brings it forward until it is the whole
+   window (--p: 0 → 1). */
 .pin .explorer {
   --q: calc(1 - var(--p, 0));
-  transform: translateY(calc(-420px * var(--q))) perspective(1800px) translateY(calc(420px * var(--q))) rotateX(calc(12deg * var(--q))) scale(calc(1 - .64 * var(--q)));
+  transform: perspective(1800px) rotateX(calc(7deg * var(--q))) scale(calc(1 - .07 * var(--q)));
   transform-origin: 50% 0;
-  border-radius: calc(9px * var(--q));
-  box-shadow: none;
+  border-radius: calc(20px * var(--q));
 }
-.pin .map { border-radius: calc(9px * var(--q)) 0 0 calc(9px * var(--q)); }
-.pin .panes { border-radius: 0 calc(9px * var(--q)) calc(9px * var(--q)) 0; }
-.pin .laptop-lid, .pin .laptop-base { display: block; position: absolute; pointer-events: none; opacity: calc(var(--q) * 5); }
-/* Lid: a black bezel, a thin metal edge, a camera. */
-.pin .laptop-lid {
-  inset: -18px -16px -16px;
-  z-index: 3;
-  border: solid #0b0b0d;
-  border-width: 18px 16px 16px;
-  border-radius: 24px 24px 14px 14px;
-  box-shadow:
-    0 0 0 1px var(--lap-edge-dark),
-    0 0 0 2.5px var(--lap-edge),
-    0 -1px 0 3px var(--lap-edge-hi),
-    inset 0 0 0 1px rgba(255, 255, 255, .06),
-    0 40px 90px rgba(0, 0, 0, .28);
-}
-.pin .laptop-lid::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: -12px;
-  width: 6px;
-  height: 6px;
-  margin-left: -3px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #3b4a66, #10131a 60%);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .07);
-}
-/* A soft reflection across the glass. */
-.pin .laptop-lid::after {
+.pin .explorer::after {
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 8px;
-  background: linear-gradient(118deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, 0) 32%);
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .06), 0 50px 110px -20px var(--float-shadow), 0 0 90px -30px var(--glow-a);
   opacity: var(--q);
+  pointer-events: none;
 }
-/* Base: the hinge, the deck edge and the thumb groove. */
-.pin .laptop-base {
-  left: -7%;
-  top: calc(100% + 16px);
-  z-index: 3;
-  width: 114%;
-  height: 20px;
-  border-radius: 3px 3px 18px 18px / 3px 3px 14px 14px;
-  background:
-    linear-gradient(90deg, rgba(0, 0, 0, .28), transparent 3%, transparent 97%, rgba(0, 0, 0, .28)),
-    linear-gradient(var(--lap-edge-hi), var(--lap-edge) 30%, var(--lap-edge-dark));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 26px 40px rgba(0, 0, 0, .3);
-}
-.pin .laptop-base::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 0;
-  width: 15%;
-  height: 7px;
-  transform: translateX(-50%);
-  border-radius: 0 0 9px 9px;
-  background: linear-gradient(var(--lap-edge-dark), var(--lap-edge));
-  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .35);
-}
-:root { --lap-edge-hi: #e9eaed; --lap-edge: #c4c6cb; --lap-edge-dark: #8d9097; }
-:root[data-theme="dark"] { --lap-edge-hi: #7b7e85; --lap-edge: #50535a; --lap-edge-dark: #2a2c31; }
+.pin .map { border-radius: calc(20px * var(--q)) 0 0 calc(20px * var(--q)); }
+.pin .panes { border-radius: 0 calc(20px * var(--q)) calc(20px * var(--q)) 0; }
+:root { --float-shadow: rgba(40, 44, 52, .30); }
+:root[data-theme="dark"] { --float-shadow: rgba(0, 0, 0, .62); }
 
 /* The 404 page keeps a plain footer of its own. */
 main > footer:not(.site-footer) { margin: 56px 0 0; padding: 22px 0 44px; display: grid; gap: 8px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 13.5px; }
@@ -1195,21 +1143,3 @@ main > footer:not(.site-footer) div { display: flex; flex-direction: column; }
 main > footer:not(.site-footer) strong { color: var(--fg); font-size: 15px; }
 main > footer:not(.site-footer) p { margin: 0; }
 main > footer:not(.site-footer) a { color: inherit; }
-
-/* With WebGL (laptop.js) the body is drawn on a canvas behind the explorer.
-   CSS keeps only what sits on top of the screen: the notch and the reflection. */
-/* The canvas is part of the page, so it scrolls with the explorer and never lags behind it. */
-.pin .explorer-track { position: relative; }
-.laptop-gl { position: absolute; left: calc((100% - var(--vw, 100vw)) / 2); width: var(--vw, 100vw); pointer-events: none; }
-.laptop-gl[hidden] { display: none; }
-.gl.pin .laptop-base { display: none; }
-.gl.pin .laptop-lid { inset: 0; border: 0; border-radius: 9px; box-shadow: none; }
-.gl.pin .laptop-lid::before {
-  top: 0;
-  width: 96px;
-  height: 21px;
-  margin-left: -48px;
-  border-radius: 0 0 9px 9px;
-  background: radial-gradient(circle at 50% 46%, #26324a 0 2px, #0a0c10 2.6px 3.4px, transparent 3.6px), #030304;
-  box-shadow: none;
-}
