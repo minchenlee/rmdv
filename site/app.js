@@ -296,6 +296,7 @@
   const zoom = $('#zoom');
   if (zoom) {
     const zi = $('#zoom-img');
+    const zv = $('#zoom-video');
     const zoomClose = $('#zoom-close');
     let src = null, trigger = null, back = null, base = null, maxS = 4, open = false, hideT = 0;
     let pos = { x: 0, y: 0, s: 1 };
@@ -303,7 +304,7 @@
     // The drawn area of an <img>, without the bands that object-fit: contain leaves.
     function drawn(img) {
       const r = img.getBoundingClientRect();
-      const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+      const nw = img.videoWidth || img.naturalWidth || img.width, nh = img.videoHeight || img.naturalHeight || img.height;
       let w = r.width, h = w * nh / nw;
       if (h > r.height + 1) { h = r.height; w = h * nw / nh; }
       const top = getComputedStyle(img).objectPosition.endsWith(' 0%') ? r.top : r.top + (r.height - h) / 2;
@@ -317,6 +318,8 @@
     function apply(anim) {
       zi.classList.toggle('anim', !!anim && !reduced);
       zi.style.transform = `translate(${pos.x}px,${pos.y}px) scale(${pos.s})`;
+      // A playing clip rides on top of the picture with the same transform.
+      if (zv && !zv.hidden) { zv.classList.toggle('anim', !!anim && !reduced); zv.style.transform = zi.style.transform; }
     }
     function clamp() {
       const w = base.w * pos.s, h = base.h * pos.s;
@@ -335,19 +338,27 @@
       // Each trigger holds one picture, or a dark and a light one; take the visible one.
       const img = [...btn.querySelectorAll('img')].find((i) => i.offsetParent !== null);
       if (!img || open) return;
+      const clip = zv && btn.querySelector('video.shot-clip.ready');
       clearTimeout(hideT);
-      open = true; src = img; trigger = btn;
+      open = true; src = clip || img; trigger = btn;
       // Focus returns to where it was: the thumbnail, or the map when Enter opened the viewer.
       back = document.activeElement && document.activeElement !== document.body ? document.activeElement : btn;
-      const d = drawn(img);
+      const d = drawn(src);
       base = fitRect(d.ratio);
-      maxS = Math.max(2.5, Math.min(5, (img.naturalWidth * 2) / base.w));
+      maxS = Math.max(2.5, Math.min(5, ((src.videoWidth || img.naturalWidth) * 2) / base.w));
       zi.src = img.currentSrc || img.src;
       zi.alt = img.alt;
       zi.style.width = base.w + 'px';
       zi.style.height = base.h + 'px';
       const full = zi.src.replace('-1x.webp', '.webp');
-      if (full !== zi.src) {
+      if (clip) {
+        zv.src = clip.currentSrc;
+        zv.currentTime = clip.currentTime;
+        zv.style.width = base.w + 'px';
+        zv.style.height = base.h + 'px';
+        zv.hidden = false;
+        zv.play().catch(() => {});
+      } else if (full !== zi.src) {
         const hi = new Image();
         hi.onload = () => { if (open && src === img) zi.src = full; };
         hi.src = full;
@@ -371,6 +382,7 @@
         zoom.hidden = true;
         document.documentElement.classList.remove('zooming');
         s.classList.remove('zoom-src');
+        if (zv && !zv.hidden) { zv.pause(); zv.hidden = true; zv.removeAttribute('src'); zv.load(); }
         if (t && t.focus) t.focus({ preventScroll: true });
       }, reduced ? 0 : 340);
     }

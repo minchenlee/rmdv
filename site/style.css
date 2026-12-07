@@ -1143,3 +1143,33 @@ main > footer:not(.site-footer) div { display: flex; flex-direction: column; }
 main > footer:not(.site-footer) strong { color: var(--fg); font-size: 15px; }
 main > footer:not(.site-footer) p { margin: 0; }
 main > footer:not(.site-footer) a { color: inherit; }
+
+/* ── Clips: a short silent video over a pane's screenshot (map.js) ── */
+.pane-shot { position: relative; }
+.shot-trigger { position: relative; }
+.shot-clip { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; opacity: 0; pointer-events: none; }
+.shot-clip.ready { opacity: 1; }
+.shot-clip.zoom-src { visibility: hidden; }
+.shot-trigger.has-clip img { visibility: hidden; }
+.clip-toggle {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--glass-bar);
+  box-shadow: var(--glass-edge);
+  color: var(--fg);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  cursor: pointer;
+}
+.clip-toggle::before { content: ''; width: 8px; height: 10px; border-left: 3px solid currentColor; border-right: 3px solid currentColor; }
+.clip-toggle[aria-pressed="false"]::before { width: 0; height: 0; border: 5px solid transparent; border-left: 8px solid currentColor; border-right: 0; margin-left: 2px; }
+.zoom-video { pointer-events: none; }
+.zoom-video[hidden] { display: none; }

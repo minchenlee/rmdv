@@ -148,7 +148,58 @@
   function showPane(n) {
     panes.forEach((p) => { p.hidden = p.dataset.pane !== n.dataset.id; });
     paneHost.scrollTop = 0;
+    playClips();
   }
+
+  // ── clips: a pane can show a short silent video in place of its screenshot ──
+  // <figure class="pane-shot" data-clip="clip-name"> plays assets/clip-name-dark.webm
+  // (or -light, or .mp4). The screenshot stays as the picture until the video can play,
+  // and is all there is without JavaScript or with "reduce motion".
+  const clipOf = new Map();
+  let clipsOff = false;
+  function clipFig() { const pane = paneOf[current.dataset.id]; return pane && !pane.hidden ? pane.querySelector('.pane-shot[data-clip]') : null; }
+  function ensureClip(fig) {
+    const base = 'assets/' + fig.dataset.clip + (root.dataset.theme === 'dark' ? '-dark' : '-light');
+    let v = clipOf.get(fig);
+    if (v && v.dataset.base === base) return v;
+    const btn = fig.querySelector('.shot-trigger');
+    if (v) { v.remove(); btn.classList.remove('has-clip'); }
+    v = document.createElement('video');
+    v.className = 'shot-clip';
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.tabIndex = -1;
+    v.setAttribute('aria-hidden', 'true');
+    v.dataset.base = base;
+    [['webm', 'video/webm'], ['mp4', 'video/mp4']].forEach(([ext, type]) => {
+      const s = document.createElement('source'); s.src = base + '.' + ext; s.type = type; v.appendChild(s);
+    });
+    v.addEventListener('canplay', () => { v.classList.add('ready'); btn.classList.add('has-clip'); }, { once: true });
+    // Not the loop attribute: the tour needs to know when a clip has played through once.
+    v.addEventListener('ended', () => { v.dataset.played = '1'; v.currentTime = 0; if (!clipsOff) v.play().catch(() => {}); });
+    v.lastChild.addEventListener('error', () => { btn.classList.remove('has-clip'); v.remove(); clipOf.delete(fig); });
+    btn.appendChild(v);
+    clipOf.set(fig, v);
+    let t = fig.querySelector('.clip-toggle');
+    if (!t) {
+      t = document.createElement('button');
+      t.type = 'button'; t.className = 'clip-toggle';
+      t.addEventListener('click', () => { clipsOff = !clipsOff; playClips(); });
+      fig.appendChild(t);
+    }
+    return v;
+  }
+  function playClips() {
+    const fig = reduced ? null : clipFig();
+    clipOf.forEach((v, f) => { if (f !== fig) v.pause(); });
+    document.querySelectorAll('.clip-toggle').forEach((t) => {
+      t.setAttribute('aria-label', clipsOff ? 'Play video' : 'Pause video');
+      t.setAttribute('aria-pressed', clipsOff ? 'false' : 'true');
+    });
+    if (!fig) return;
+    const v = ensureClip(fig);
+    if (clipsOff || document.hidden || !seen()) { v.pause(); return; }
+    if (v.paused) { delete v.dataset.played; v.play().catch(() => {}); }
+  }
+  new MutationObserver(playClips).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
   function select(n, instant) {
     if (!n || (n === current && !instant)) return;
     const p = parentOf(n);
@@ -194,7 +245,7 @@
   // across a step selects its node. Selecting a node any other way moves the page
   // to that node's step; the explorer is pinned, so that move is not visible.
   const stops = [byId.root].concat(nodes.filter(isLeaf));
-  let fromScroll = false, lastStop = 0, jumping = 0;
+  let fromScroll = false, lastStop = 0, jumping = 0, booting = false;
   root.style.setProperty('--stops', stops.length);
   function stopOf(n) {
     let i = stops.indexOf(n);
@@ -222,7 +273,7 @@
     const i = Math.max(0, Math.min(stops.length - 1, Math.floor(s / range() * stops.length)));
     if (i === lastStop) return;
     lastStop = i;
-    if (jumping) return;
+    if (jumping || booting) return;
     stopTour();
     fromScroll = true;
     select(stops[i]);
@@ -366,7 +417,7 @@
   const tourBar = document.getElementById('tour-bar');
   const tour = nodes.filter(isLeaf);
   const STEP = 5200;
-  let touring = !reduced, wasSeen = false, tourT = 0;
+  let touring = !reduced, wasSeen = false, tourT = 0, waited = 0;
   function seen() {
     const r = explorer.getBoundingClientRect(), vh = innerHeight;
     return !document.hidden && Math.min(r.bottom, vh) - Math.max(r.top, 0) > vh * 0.4;
@@ -382,6 +433,7 @@
   function arm() {
     clearInterval(tourT);
     wasSeen = seen();
+    playClips();
     const run = touring && wasSeen;
     // A screen reader hears pane changes the visitor makes, not the ones the tour makes.
     paneHost.setAttribute('aria-live', touring ? 'off' : 'polite');
@@ -391,6 +443,10 @@
       // Never change the pane under an open dialog or under a focused control.
       if (root.classList.contains('zooming') || document.querySelector('.overlay:not([hidden])')) return;
       if (paneHost.contains(document.activeElement)) return;
+      // Let a clip play through once before moving on (at most two extra steps).
+      const fig = clipFig(), clip = fig && clipOf.get(fig);
+      if (clip && !clip.paused && !clip.dataset.played && waited < 2) { waited += 1; bar(true); return; }
+      waited = 0;
       select(tour[(tour.indexOf(current) + 1) % tour.length]);
       bar(true);
     }, STEP);
@@ -444,7 +500,15 @@
   select(first, true);
   fit(false);
   if (!reduced) { stage.classList.add('intro'); setTimeout(() => stage.classList.remove('intro'), 1400); }
-  window.addEventListener('load', () => { draw(); if (!userMoved) fit(false); pinNow(); if (first !== byId.root) goMap(); });
+  window.addEventListener('load', () => { draw(); if (!userMoved) fit(false); pinNow(); });
+  if (first !== byId.root) {
+    // A link to a pane: the browser also scrolls to the anchor by itself, at a time of
+    // its own. Hold the selection for a moment, then put the page at that node's step.
+    booting = true;
+    const land = () => { syncScroll(first, true, false); graph.focus({ preventScroll: true }); };
+    window.addEventListener('load', land);
+    setTimeout(() => { land(); booting = false; }, 900);
+  }
   pinNow();
   setTour(touring);
 })();
