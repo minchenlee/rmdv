@@ -8117,6 +8117,23 @@ fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
         pasted_finder_path(&format!("file://{}", abs.replace(' ', "%5C%20")), None),
         None
     );
+    // Shell-escaped punctuation, as Terminal pastes a dragged file.
+    let paren = dir.join("a (1).md");
+    std::fs::write(&paren, "x").unwrap();
+    let paren_s = paren
+        .to_string_lossy()
+        .replace(' ', "\\ ")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    assert_eq!(pasted_finder_path(&paren_s, None), Some(paren.clone()));
+    // The path as written wins over its unescaped form.
+    let literal = dir.join("x\\ y.md");
+    std::fs::write(&literal, "x").unwrap();
+    std::fs::write(dir.join("x y.md"), "x").unwrap();
+    assert_eq!(
+        pasted_finder_path(&literal.to_string_lossy(), None),
+        Some(literal.clone())
+    );
     assert_eq!(pasted_finder_path("/", None), None);
     assert_eq!(pasted_finder_path("~", home), None);
     assert_eq!(tilde_path(&file, home), "~/my notes/ob.md");

@@ -15,9 +15,10 @@ pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
 }
 
 /// A path pasted into the file finder (⌘P): absolute, `~/…`, or a
-/// `file://` URL, optionally wrapped in quotes or with shell-escaped
-/// spaces (`a\ b.md`, as Terminal pastes a dragged file). Returns the
-/// path only when it exists, so ordinary fuzzy queries are unaffected.
+/// `file://` URL, optionally wrapped in quotes or shell-escaped
+/// (`a\\ \\(1\\).md`, as Terminal pastes a dragged file). The path as
+/// written wins; the unescaped form is tried only when it does not exist.
+/// Returns a path only when it exists, so fuzzy queries are unaffected.
 pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
     let mut s = query.trim();
     for q in ['"', '\''] {
@@ -25,15 +26,41 @@ pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) ->
             s = &s[1..s.len() - 1];
         }
     }
-    let text = if let Some(rest) = s.strip_prefix("file://") {
+    if let Some(rest) = s.strip_prefix("file://") {
         // `file://localhost/x` and `file:///x` both name `/x`.
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-        crate::compat::percent_decoded(rest).into_owned()
-    } else {
-        // Terminal escapes spaces in a dragged path; a URL never does.
-        s.replace("\\ ", " ")
-    };
-    let s = text.as_str();
+        let decoded = crate::compat::percent_decoded(rest);
+        // `file:///C:/x` names `C:/x` on Windows.
+        let b = decoded.as_bytes();
+        let path = if b.len() > 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &decoded[1..]
+        } else {
+            &decoded[..]
+        };
+        return existing_pasted_path(path, home);
+    }
+    existing_pasted_path(s, home).or_else(|| {
+        // Terminal backslash-escapes spaces and punctuation in a dragged
+        // path. Windows paths use `\\` as the separator, so not there.
+        if cfg!(windows) || !s.contains('\\') {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        existing_pasted_path(&out, home)
+    })
+}
+
+fn existing_pasted_path(s: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
     // A bare `/` or `~` is a fuzzy query, not a request to open a root.
     if s == "/" || s == "~" {
         return None;
