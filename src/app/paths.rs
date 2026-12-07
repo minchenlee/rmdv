@@ -16,7 +16,7 @@ pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
 
 /// A path pasted into the file finder (⌘P): absolute, `~/…`, or a
 /// `file://` URL, optionally wrapped in quotes or shell-escaped
-/// (`a\\ \\(1\\).md`, as Terminal pastes a dragged file). The path as
+/// (`a\ \(1\).md`, as Terminal pastes a dragged file). The path as
 /// written wins; the unescaped form is tried only when it does not exist.
 /// Returns a path only when it exists, so fuzzy queries are unaffected.
 pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
