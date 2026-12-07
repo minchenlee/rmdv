@@ -8068,3 +8068,56 @@ fn percent_encoded_links_and_footnote_fragments_resolve() {
         Some(5)
     );
 }
+
+fn ipc_reply(app: &mut App, cmd: crate::ipc::Cmd) -> crate::ipc::Response {
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request { id: 7, cmd },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    rx.try_recv().unwrap().expect("IPC reply")
+}
+
+#[test]
+fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
+    use crate::ipc::{Cmd, FocusBehavior, Mode};
+    let mode = |mode| Cmd::Mode {
+        mode,
+        focus: FocusBehavior::Suppress,
+    };
+    let mut app = App::default();
+    assert!(!ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Edit)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
+    assert!(app.full_mindmap.is_some());
+    assert_ne!(app.view_mode, ViewMode::Raw);
+    assert!(ipc_reply(&mut app, mode(Mode::View)).ok);
+    let current = ipc_reply(&mut app, Cmd::Current);
+    assert_eq!(
+        current.result.unwrap()["full_mindmap"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn ipc_search_needs_a_folder_then_runs_the_query() {
+    let mut app = App::default();
+    let search = || crate::ipc::Cmd::Search {
+        query: "retry".into(),
+    };
+    assert!(!ipc_reply(&mut app, search()).ok);
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    assert!(ipc_reply(&mut app, search()).ok);
+    // The reply's follow-up opens the page and runs the query; drive it.
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    assert!(app.vault_open);
+    assert_eq!(app.vault_searched_query.as_deref(), Some("retry"));
+}

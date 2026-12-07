@@ -6,6 +6,9 @@ pub enum Mode {
     View,
     Edit,
     Mindmap,
+    /// Full Mindmap Mode: the open folder as one mindmap (⌘⇧M).
+    #[serde(rename = "full-mindmap")]
+    FullMindmap,
 }
 
 /// Per-call window focus behavior for navigation commands.
@@ -70,6 +73,10 @@ pub enum Cmd {
     Current,
     Screenshot {
         path: String,
+    },
+    /// Open the folder search page and run this query (⌘⇧F).
+    Search {
+        query: String,
     },
     Resize {
         width: u32,

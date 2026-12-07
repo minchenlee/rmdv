@@ -39,7 +39,7 @@ fn request_goto_line_round_trip() {
 
 #[test]
 fn request_mode_round_trip() {
-    for m in [Mode::View, Mode::Edit, Mode::Mindmap] {
+    for m in [Mode::View, Mode::Edit, Mode::Mindmap, Mode::FullMindmap] {
         let req = Request {
             id: 9,
             cmd: Cmd::Mode {
@@ -530,4 +530,41 @@ async fn silent_connection_does_not_block_other_clients() {
     assert!(resp.ok);
     drop(silent);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn full_mindmap_mode_and_search_on_the_wire() {
+    let mode = serde_json::to_value(Mode::FullMindmap).unwrap();
+    assert_eq!(mode, serde_json::json!("full-mindmap"));
+    let req = Request {
+        id: 3,
+        cmd: Cmd::Search {
+            query: "retry".into(),
+        },
+    };
+    let s = serde_json::to_string(&req).unwrap();
+    assert_eq!(serde_json::from_str::<Request>(&s).unwrap(), req);
+}
+
+#[test]
+fn cli_full_mindmap_mode_and_search_subcommands() {
+    let ParsedCli::Request(r) = parse_from(["rmdv", "mode", "full-mindmap"]).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        r.cmd,
+        Cmd::Mode {
+            mode: Mode::FullMindmap,
+            ..
+        }
+    ));
+    let ParsedCli::Request(r) = parse_from(["rmdv", "search", "retry policy"]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        r.cmd,
+        Cmd::Search {
+            query: "retry policy".into()
+        }
+    );
 }

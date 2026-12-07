@@ -98,6 +98,7 @@ impl App {
                     "line": current_line_estimate(self),
                     "mode": mode,
                     "folder": self.workspace.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "full_mindmap": self.full_mindmap.is_some(),
                 });
                 Response::ok_with(id, body)
             }
@@ -114,9 +115,44 @@ impl App {
                     Response::ok(id)
                 }
             }
+            Cmd::Mode { mode, focus }
+                if self.full_mindmap.is_some() || mode == Mode::FullMindmap =>
+            {
+                nav_focus = Some(focus);
+                match mode {
+                    Mode::FullMindmap if self.full_mindmap.is_some() => Response::ok(id),
+                    Mode::FullMindmap if self.workspace.is_none() => {
+                        Response::err(id, "Full Mindmap needs an open folder")
+                    }
+                    Mode::FullMindmap => {
+                        follow_up = Task::done(Message::ToggleFullMindmap);
+                        Response::ok(id)
+                    }
+                    // `view` leaves Full Mindmap for the document it shows.
+                    Mode::View => {
+                        follow_up = Task::done(Message::ExitFullMindmap);
+                        Response::ok(id)
+                    }
+                    Mode::Edit | Mode::Mindmap => {
+                        Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                    }
+                }
+            }
+            Cmd::Search { query } => {
+                if self.workspace.is_none() {
+                    Response::err(id, "search needs an open folder")
+                } else {
+                    follow_up = Task::done(Message::OpenVaultSearch)
+                        .chain(Task::done(Message::VaultQueryChanged(query)))
+                        .chain(Task::done(Message::VaultRunSearch));
+                    Response::ok(id)
+                }
+            }
             Cmd::Mode { mode, focus } => {
                 let is_pdf = is_view_only_path(self.file.as_deref());
                 match mode {
+                    // Handled by the arm above.
+                    Mode::FullMindmap => {}
                     Mode::View => {
                         if self.view_mode == ViewMode::Raw {
                             follow_up = self.exit_zen_edit_mode();
