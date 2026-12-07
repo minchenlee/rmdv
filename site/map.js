@@ -169,12 +169,21 @@
   // Enter, or a click on the node that is already selected: follow the pane's
   // link, look at its screenshot closely, or step into a folder.
   function open(n) {
+    // A pane that is still fading in is shown at once, so a quick Enter is not lost.
+    clearTimeout(swapT);
+    paneHost.classList.remove('swap');
+    showPane(n);
     const pane = paneOf[n.dataset.id];
     const link = pane && pane.querySelector('.pane-link');
     const pic = pane && pane.querySelector('.shot-trigger');
     if (link) {
       const el = document.getElementById(link.hash.slice(1));
-      if (el) el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      if (el) {
+        el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+        // Move focus with the view, so the next Tab reaches the section's own links.
+        el.tabIndex = -1;
+        el.focus({ preventScroll: true });
+      }
     } else if (pic) pic.click();
     else { const kid = children(n.dataset.id)[0]; if (kid) select(kid); }
   }
@@ -191,8 +200,9 @@
     n.addEventListener('click', (e) => {
       e.preventDefault();
       if (dragged) return;
-      if (current === n) open(n); else select(n);
+      // Focus the map first: opening a screenshot then moves focus into the viewer.
       graph.focus({ preventScroll: true });
+      if (current === n) open(n); else select(n);
     });
     // Only a real pointer move counts; a node that scrolls under a resting cursor does not.
     n.addEventListener('mouseenter', () => {
@@ -337,7 +347,9 @@
     bar(run);
     if (!run) return;
     tourT = setInterval(() => {
+      // Never change the pane under an open dialog or under a focused control.
       if (root.classList.contains('zooming') || document.querySelector('.overlay:not([hidden])')) return;
+      if (paneHost.contains(document.activeElement)) return;
       select(tour[(tour.indexOf(current) + 1) % tour.length]);
       bar(true);
     }, STEP);
@@ -353,6 +365,9 @@
   tourBtn.addEventListener('click', () => setTour(!touring));
   graph.addEventListener('pointerdown', (e) => { if (!e.target.closest('.tour-toggle')) stopTour(); }, true);
   paneHost.addEventListener('pointerdown', stopTour, true);
+  paneHost.addEventListener('focusin', stopTour);
+  // Turning on "reduce motion" while the page is open stops the tour.
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', (e) => { if (e.matches) stopTour(); });
   document.addEventListener('visibilitychange', arm);
 
   // The chip shows only when the map is out of view and the footer is not in view.

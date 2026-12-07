@@ -297,7 +297,7 @@
   if (zoom) {
     const zi = $('#zoom-img');
     const zoomClose = $('#zoom-close');
-    let src = null, trigger = null, base = null, maxS = 4, open = false, hideT = 0;
+    let src = null, trigger = null, back = null, base = null, maxS = 4, open = false, hideT = 0;
     let pos = { x: 0, y: 0, s: 1 };
 
     // The drawn area of an <img>, without the bands that object-fit: contain leaves.
@@ -337,6 +337,8 @@
       if (!img || open) return;
       clearTimeout(hideT);
       open = true; src = img; trigger = btn;
+      // Focus returns to where it was: the thumbnail, or the map when Enter opened the viewer.
+      back = document.activeElement && document.activeElement !== document.body ? document.activeElement : btn;
       const d = drawn(img);
       base = fitRect(d.ratio);
       maxS = Math.max(2.5, Math.min(5, (img.naturalWidth * 2) / base.w));
@@ -363,7 +365,7 @@
       open = false;
       zoom.classList.remove('in');
       toSource(); apply(true);
-      const s = src, t = trigger;
+      const s = src, t = back && back.isConnected ? back : trigger;
       // Fixed timeout (not transitionend), so an interrupted transition cannot leave it open.
       hideT = setTimeout(() => {
         zoom.hidden = true;

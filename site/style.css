@@ -419,11 +419,12 @@ main {
 .hero-lead { max-width: 52ch; margin: 0; color: var(--muted); font-size: 18px; line-height: 1.55; text-wrap: pretty; }
 .hero .cta { margin-top: 0; }
 
+/* The button needs the script, so it shows only with it. */
 .theme-toggle {
   width: 30px;
   height: 30px;
   padding: 0;
-  display: inline-grid;
+  display: none;
   place-items: center;
   border: 1px solid var(--rule-strong);
   border-radius: 50%;
@@ -438,6 +439,7 @@ main {
   box-shadow: inset 0 0 0 1.5px var(--fg);
   transition: transform 320ms var(--ease);
 }
+.js .theme-toggle { display: inline-grid; }
 :root[data-theme="dark"] .theme-toggle span { transform: rotate(180deg); }
 .theme-toggle:hover { border-color: var(--accent); }
 
