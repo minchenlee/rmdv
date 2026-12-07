@@ -197,7 +197,11 @@ impl App {
                             Some(&full.preview_window),
                             &self.image_cache,
                             Some(path.as_path()),
-                            &HashSet::new(),
+                            {
+                                static NO_FOLDS: std::sync::OnceLock<HashSet<BlockId>> =
+                                    std::sync::OnceLock::new();
+                                NO_FOLDS.get_or_init(HashSet::new)
+                            },
                             None,
                             &self.diagram_cache,
                             self.diagram_theme_id,

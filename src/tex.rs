@@ -132,6 +132,12 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
             hash.hash(h);
         }
         Block::Rule => {}
+        Block::Callout { kind, blocks, .. } => {
+            kind.hash(h);
+            for x in blocks {
+                fmt_block_for_hash(x, h);
+            }
+        }
     }
 }
 
@@ -140,7 +146,7 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
     discriminant(i).hash(h);
     match i {
         Inline::Text(s) | Inline::Code(s) => s.hash(h),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 fmt_inline(x, h);
             }
@@ -1416,7 +1422,7 @@ fn inline_to_string(v: &[Inline]) -> String {
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
         Inline::Text(t) | Inline::Code(t) => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 stringify_inline(x, s);
             }

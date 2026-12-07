@@ -8049,3 +8049,22 @@ fn full_mindmap_show_more_skips_verification_hidden_first_item() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn percent_encoded_links_and_footnote_fragments_resolve() {
+    let file = std::path::Path::new("/w/Page 1a2b.md");
+    assert_eq!(
+        resolve_image_path("Page%201a2b/Child%20Page.md", Some(file)),
+        Some(std::path::PathBuf::from("/w/Page 1a2b/Child Page.md"))
+    );
+    assert_eq!(
+        resolve_image_path("wiki:Other", Some(file)),
+        Some(std::path::PathBuf::from("/w/Other.md"))
+    );
+    let src = "# Title\n\nText[^n].\n\n## 中文 標題\n\n[^n]: Note.\n";
+    assert_eq!(line_for_fragment(src, "^n", false), Some(7));
+    assert_eq!(
+        line_for_fragment(src, "%E4%B8%AD%E6%96%87-%E6%A8%99%E9%A1%8C", false),
+        Some(5)
+    );
+}

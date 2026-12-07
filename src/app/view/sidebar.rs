@@ -589,7 +589,10 @@ pub(in crate::app) fn tree_row_width(node: tree::RowNode<'_>, depth: usize) -> f
     let indent = TREE_INDENT * depth as f32;
     let chevron = 14.0;
     let leaf = 13.0 + 4.0 + 7.0; // icon + gap before + gap after
-    let label = node.name().chars().count() as f32 * CHAR_ADVANCE;
+    let label = crate::compat::display_file_name(&node.name())
+        .chars()
+        .count() as f32
+        * CHAR_ADVANCE;
     let padding_h = 16.0; // button padding 8 each side
     indent + chevron + leaf + label + padding_h
 }
@@ -667,7 +670,7 @@ pub(in crate::app) fn tree_row<'a>(
             Message::TreeRenameCancel,
         )
         .into(),
-        None => text(node.name().into_owned())
+        None => text(crate::compat::display_file_name(&node.name()).into_owned())
             .size(13)
             .color(label_color)
             .font(label_font)

@@ -140,11 +140,11 @@ pub(in crate::app) fn file_finder_overlay<'a>(
             let path_clone = p.clone();
             let parent = std::path::Path::new(&rel)
                 .parent()
-                .map(|x| x.to_string_lossy().into_owned())
+                .map(|x| crate::compat::display_path(&x.to_string_lossy()))
                 .unwrap_or_default();
             let name = std::path::Path::new(&rel)
                 .file_name()
-                .map(|x| x.to_string_lossy().into_owned())
+                .map(|x| crate::compat::display_file_name(&x.to_string_lossy()).into_owned())
                 .unwrap_or_else(|| rel.clone());
             let inner = irow![
                 text(name).size(13).color(pal.fg),

@@ -8,7 +8,7 @@ use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell};
 use iced::widget::{
     container, image as image_widget, mouse_area, row, scrollable, span, stack, svg as svg_widget,
-    text, tooltip, Column, Space,
+    text, tooltip, Column, Row, Space,
 };
 use iced::{Background, Element, Event, Length, Padding, Rectangle, Size, Vector};
 use std::cell::Cell;
@@ -52,7 +52,7 @@ pub fn render<'a>(
     virt: Option<&crate::virt::VirtWindow>,
     image_cache: &'a ImageCache,
     current_file: Option<&'a Path>,
-    folded: &std::collections::HashSet<BlockId>,
+    folded: &'a std::collections::HashSet<BlockId>,
     hovered_heading: Option<BlockId>,
     diagram_cache: &'a DiagramCache,
     diagram_theme_id: u32,
@@ -69,6 +69,7 @@ pub fn render<'a>(
         diagram_theme_id,
         recently_scrolled,
         copied,
+        toggled: Some(folded),
     };
     // Which blocks to materialize: the precomputed fold-aware window (body
     // view; built in `App::update`, never here), or the full fold-aware list
@@ -175,6 +176,7 @@ pub(crate) fn render_heading_with_chevron<'a>(
         diagram_theme_id: 0,
         recently_scrolled: false,
         copied: None,
+        toggled: None,
     };
     let head = render_block(b, pal, typ, query, current_in_block, &img);
     let glyph = if folded {
@@ -599,6 +601,10 @@ struct ImgCtx<'a> {
     /// The key ([`copy_key`]) of the block whose copy button copied last,
     /// while its check shows.
     copied: Option<usize>,
+    /// Fold state: callouts whose key ([`callout_key`]) is here show the
+    /// opposite of their default (folded ↔ open). `None` where nothing
+    /// can be toggled.
+    toggled: Option<&'a std::collections::HashSet<BlockId>>,
 }
 
 fn render_block<'a>(
@@ -739,6 +745,12 @@ fn render_block<'a>(
             )
             .into()
         }
+        Block::Callout {
+            kind,
+            title,
+            blocks,
+            fold,
+        } => render_callout(b, kind, title, blocks, *fold, pal, typ, &mut ctx, img),
         Block::Rule => {
             let pal_r = *pal;
             container(Space::new().height(1.0))
@@ -843,7 +855,9 @@ const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 fn inlines_have_cjk(inlines: &[Inline]) -> bool {
     inlines.iter().any(|i| match i {
         Inline::Text(t) | Inline::Code(t) => t.chars().any(is_cjk_fallback_char),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => inlines_have_cjk(c),
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+            inlines_have_cjk(c)
+        }
         Inline::Link { children, .. } => inlines_have_cjk(children),
     })
 }
@@ -896,6 +910,8 @@ struct Style {
     italic: bool,
     bold: bool,
     strike: bool,
+    /// `==highlighted==`.
+    mark: bool,
     link: Option<String>,
 }
 
@@ -931,6 +947,8 @@ fn make_span<'a>(
     }
     if let Some(c) = bg {
         s = s.background(c);
+    } else if st.mark {
+        s = s.background(mark_color(pal));
     } else if code {
         s = s.background(pal.chip()).border(iced::Border {
             radius: crate::theme::radius::XS.into(),
@@ -946,6 +964,17 @@ fn make_span<'a>(
         s = s.color(pal.fg);
     }
     s
+}
+
+/// Background of `==highlighted==` text: a marker yellow, softer on dark
+/// themes.
+fn mark_color(pal: &Palette) -> iced::Color {
+    let dark = pal.bg.r + pal.bg.g + pal.bg.b < 1.5;
+    if dark {
+        iced::Color::from_rgba8(0xd4, 0xa0, 0x17, 0.38)
+    } else {
+        iced::Color::from_rgba8(0xff, 0xe0, 0x5c, 0.65)
+    }
 }
 
 fn push_styled_runs<'a>(
@@ -1107,7 +1136,20 @@ fn push_span<'a>(
                 push_span(x, out, pal, size, child, ctx);
             }
         }
+        Inline::Highlight(c) => {
+            for x in c {
+                let mut child = st.clone();
+                child.mark = true;
+                push_span(x, out, pal, size, child, ctx);
+            }
+        }
         Inline::Link { url, children } => {
+            // A footnote reference (`[^1]`) reads smaller, like a superscript.
+            let size = if url.starts_with("#^") {
+                size * 0.78
+            } else {
+                size
+            };
             for x in children {
                 let mut child = st.clone();
                 child.link = Some(url.clone());
@@ -1115,6 +1157,175 @@ fn push_span<'a>(
             }
         }
     }
+}
+
+/// The fold-state key of a callout: its content hash, salted so it never
+/// equals a heading's id in the same fold set.
+pub fn callout_key(b: &Block) -> BlockId {
+    BlockId(crate::parser::content_key(b) ^ 0xC0A1_1007_F01D_5EED)
+}
+
+/// Push the [`callout_key`] of every foldable callout in `b`.
+pub fn collect_callout_keys(b: &Block, out: &mut Vec<BlockId>) {
+    match b {
+        Block::Callout { blocks, fold, .. } => {
+            if fold.is_some() {
+                out.push(callout_key(b));
+            }
+            blocks.iter().for_each(|x| collect_callout_keys(x, out));
+        }
+        Block::Blockquote(blocks) => blocks.iter().for_each(|x| collect_callout_keys(x, out)),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| i.blocks.iter())
+            .for_each(|x| collect_callout_keys(x, out)),
+        _ => {}
+    }
+}
+
+/// The accent of a callout kind (Obsidian's families).
+fn callout_color(kind: &str, pal: &Palette) -> iced::Color {
+    let c = |r: u8, g: u8, b: u8| iced::Color::from_rgb8(r, g, b);
+    match kind {
+        "tip" | "hint" | "important" | "success" | "check" | "done" => c(0x2e, 0xa0, 0x43),
+        "warning" | "caution" | "attention" | "question" | "help" | "faq" => c(0xd9, 0x82, 0x1a),
+        "danger" | "error" | "failure" | "fail" | "missing" | "bug" => c(0xd7, 0x3a, 0x49),
+        "example" => c(0x89, 0x57, 0xe5),
+        "quote" | "cite" | "aside" | "details" => pal.muted,
+        _ => pal.accent,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_callout<'a>(
+    b: &'a Block,
+    kind: &'a str,
+    title: &'a [Inline],
+    blocks: &'a [Block],
+    fold: Option<bool>,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
+) -> Element<'a, Message> {
+    let query = ctx.query;
+    let current = ctx.current_in_block;
+    let body = |c: Column<'a, Message>| {
+        blocks.iter().fold(c, |c, b| {
+            c.push(render_block(b, pal, typ, query, current, img))
+        })
+    };
+    // A footnote: its label, then its text, unboxed.
+    if kind == "footnote" {
+        let label = text(format!("{}.", inline_to_plain(title)))
+            .size(typ.body_size * 0.85)
+            .color(pal.muted);
+        return row![
+            container(label).width(Length::Shrink).padding(Padding {
+                top: 2.0,
+                right: 6.0,
+                ..Padding::ZERO
+            }),
+            body(Column::new().spacing(6)).width(Length::Fill),
+        ]
+        .into();
+    }
+    let accent = callout_color(kind, pal);
+    let key = callout_key(b);
+    let toggled = img.toggled.is_some_and(|t| t.contains(&key));
+    let folded = fold.is_some_and(|f| f != toggled);
+    let title_spans: Vec<RtSpan<'a>> = if title.is_empty() {
+        Vec::new()
+    } else {
+        inline_spans_with_style(
+            title,
+            pal,
+            typ.body_size,
+            Style {
+                bold: true,
+                ..Style::default()
+            },
+            ctx,
+        )
+    };
+    let default_title = match kind {
+        "aside" => None,
+        "details" => Some("Details".to_string()),
+        k => Some(crate::compat::callout_default_title(k)),
+    };
+    let mut head = Row::new().spacing(6).align_y(iced::Alignment::Center);
+    if fold.is_some() {
+        let glyph = if folded {
+            crate::icon::ic::CHEVRON_RIGHT
+        } else {
+            crate::icon::ic::CHEVRON_DOWN
+        };
+        head = head.push(crate::icon::glyph(glyph, 14.0, accent));
+    }
+    let has_title = !title_spans.is_empty() || default_title.is_some();
+    if !title_spans.is_empty() {
+        head = head.push(rich_text_spaced(
+            title_spans,
+            typ.line_height,
+            TextFills::of(pal),
+        ));
+    } else if let Some(t) = default_title.clone() {
+        head = head.push(text(t).size(typ.body_size).color(accent).font(iced::Font {
+            weight: iced::font::Weight::Bold,
+            ..iced::Font::with_name("Inter")
+        }));
+    }
+    let mut col = Column::new().spacing(8);
+    if has_title || fold.is_some() {
+        let head: Element<'a, Message> = if fold.is_some() && img.toggled.is_some() {
+            mouse_area(container(head).width(Length::Fill))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::ToggleCallout(key))
+                .into()
+        } else {
+            head.into()
+        };
+        col = col.push(head);
+    }
+    if !folded {
+        col = body(col);
+    }
+    let pal_c = *pal;
+    container(col)
+        .padding(Padding {
+            top: 10.0,
+            right: 14.0,
+            bottom: 10.0,
+            left: 14.0,
+        })
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(iced::Color { a: 0.08, ..accent }.into()),
+            border: iced::Border {
+                color: iced::Color { a: 0.35, ..accent },
+                width: 1.0,
+                radius: crate::theme::radius::MD.into(),
+            },
+            text_color: Some(pal_c.fg),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn inline_to_plain(v: &[Inline]) -> String {
+    let mut s = String::new();
+    fn go(i: &Inline, s: &mut String) {
+        match i {
+            Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Link { children: c, .. } => c.iter().for_each(|x| go(x, s)),
+        }
+    }
+    v.iter().for_each(|i| go(i, &mut s));
+    s
 }
 
 fn render_image<'a>(

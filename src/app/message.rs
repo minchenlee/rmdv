@@ -596,6 +596,9 @@ pub enum Message {
     FoldChordCancel,
     FoldToLevel(u8),
     ToggleFold(crate::ast::BlockId),
+    /// Fold or unfold a foldable callout or `<details>` block (its
+    /// [`crate::render::callout_key`]).
+    ToggleCallout(crate::ast::BlockId),
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),

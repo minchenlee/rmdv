@@ -115,7 +115,7 @@ impl App {
                 }
             }
             Cmd::Mode { mode, focus } => {
-                let is_pdf = is_pdf_path(self.file.as_deref());
+                let is_pdf = is_view_only_path(self.file.as_deref());
                 match mode {
                     Mode::View => {
                         if self.view_mode == ViewMode::Raw {

@@ -48,6 +48,7 @@ machine-readable IPC control interface.
 - Auto-update: checks GitHub releases, SHA-256 verifies; signed + notarized on macOS
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
+- Reads notes exported from Notion, Obsidian, Bear, Typora and Apple Notes: callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
 
 ## Screenshots
 

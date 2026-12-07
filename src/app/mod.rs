@@ -160,6 +160,7 @@ mod tree_menu;
 mod tree_ops;
 mod types;
 mod view;
+mod wiki;
 mod zoom_raster;
 use context_menu::*;
 use full_mindmap_state::*;
@@ -243,6 +244,8 @@ pub struct App {
     pub workspace_snapshot_show_hidden: bool,
     /// True when the bounded workspace index stopped at its entry/file budget.
     pub workspace_truncated: bool,
+    /// `![[image]]` embeds found by walking a workspace, by (root, target).
+    wiki_image_cache: HashMap<(PathBuf, String), Option<PathBuf>>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
     /// workspace_files walk. Toggled by `Message::ToggleHidden` (⌘⇧.).
     /// `.git`/node_modules/target are always filtered regardless.
@@ -705,6 +708,7 @@ impl Default for App {
             workspace_tree: None,
             workspace_snapshot_show_hidden: show_hidden,
             workspace_truncated: false,
+            wiki_image_cache: HashMap::new(),
             show_hidden,
             expanded: HashSet::new(),
             sidebar_open: false,
@@ -1166,6 +1170,9 @@ impl App {
         if is_pdf_path(self.file.as_deref()) {
             return self.show_toast("PDFs are view-only".into());
         }
+        if is_csv_path(self.file.as_deref()) {
+            return self.show_toast("CSV files are view-only".into());
+        }
         if self.zen_restore.is_none() {
             self.zen_restore = Some(ZenRestoreState {
                 sidebar_open: self.sidebar_open,
@@ -1305,8 +1312,13 @@ impl App {
     /// byte-budgeted `image_cache` through `Message::ImageFetched`.
     fn prime_document_images(&mut self) -> Vec<Task<Message>> {
         let mut fetches: Vec<Task<Message>> = Vec::new();
+        let mut urls = Vec::new();
         for (_id, block) in &self.ast {
-            if let Block::Image { url, .. } = block {
+            collect_image_urls(block, &mut urls);
+        }
+        for url in urls {
+            {
+                let url = &url;
                 if is_remote_url(url) {
                     if !self.image_cache.contains_key(url) {
                         self.image_cache.insert(url.clone(), ImageState::Loading);
@@ -2974,6 +2986,7 @@ impl App {
         self.source_words = words;
         self.source_chars = chars;
         self.carry_block_ids(&mut blocks, keys);
+        self.resolve_wiki_urls(&mut blocks);
         self.block_lines = block_lines;
         self.ast = blocks;
         self.outline_sections = outline;
@@ -2996,7 +3009,13 @@ impl App {
         }
         let ids: HashSet<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
         self.height_cache.retain(&ids);
-        self.folded.retain(|id| ids.contains(id));
+        // Callout fold keys are content hashes, kept while the callout is.
+        let mut callouts = Vec::new();
+        for (_, b) in parsed.iter() {
+            crate::render::collect_callout_keys(b, &mut callouts);
+        }
+        self.folded
+            .retain(|id| ids.contains(id) || callouts.contains(id));
         self.mindmap_collapsed.retain(|id| ids.contains(id));
         self.ast_identity = parsed.iter().map(|(id, _)| *id).zip(keys).collect();
         self.ast_identity_file = self.file.clone();
@@ -3010,13 +3029,18 @@ impl App {
         if self.image_cache.cost_bytes() <= IMAGE_CACHE_BYTE_BUDGET {
             return;
         }
-        let mut keep: HashSet<String> = self
-            .ast
+        let mut urls = Vec::new();
+        for (_, b) in &self.ast {
+            collect_image_urls(b, &mut urls);
+        }
+        let mut keep: HashSet<String> = urls
             .iter()
-            .filter_map(|(_, b)| match b {
-                Block::Image { url, .. } if is_remote_url(url) => Some(url.clone()),
-                Block::Image { url, .. } => local_image_key(url, self.file.as_deref()),
-                _ => None,
+            .filter_map(|url| {
+                if is_remote_url(url) {
+                    Some(url.clone())
+                } else {
+                    local_image_key(url, self.file.as_deref())
+                }
             })
             .chain(self.zoom_url.clone())
             .collect();
@@ -3105,7 +3129,7 @@ impl App {
         ) {
             match b {
                 Block::Diagram { hash, kind, source } => out.push((*hash, kind, source)),
-                Block::Blockquote(blocks) => {
+                Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
                     for inner in blocks {
                         collect_diagrams(inner, out);
                     }
@@ -4600,7 +4624,9 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
         .iter()
         .map(|i| match i {
             Inline::Text(t) | Inline::Code(t) => t.len(),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => inline_text_bytes(c),
+            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+                inline_text_bytes(c)
+            }
             Inline::Link { children, url } => inline_text_bytes(children).saturating_add(url.len()),
         })
         .sum()
@@ -4627,6 +4653,27 @@ fn block_text_bytes(block: &Block) -> usize {
             .saturating_add(link.as_ref().map_or(0, String::len)),
         Block::Diagram { source, .. } => source.len(),
         Block::Rule => 0,
+        Block::Callout { title, blocks, .. } => blocks
+            .iter()
+            .map(block_text_bytes)
+            .sum::<usize>()
+            .saturating_add(inline_text_bytes(title)),
+    }
+}
+
+/// Every image url in `block`, including images nested in quotes,
+/// callouts and list items.
+fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
+    match block {
+        Block::Image { url, .. } => out.push(url.clone()),
+        Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
+            blocks.iter().for_each(|b| collect_image_urls(b, out))
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| i.blocks.iter())
+            .for_each(|b| collect_image_urls(b, out)),
+        _ => {}
     }
 }
 
@@ -4639,7 +4686,7 @@ fn diagram_hash_present(blocks: &[(crate::ast::BlockId, Block)], hash: u64) -> b
 fn block_contains_diagram_hash(block: &Block, hash: u64) -> bool {
     match block {
         Block::Diagram { hash: h, .. } => *h == hash,
-        Block::Blockquote(blocks) => blocks
+        Block::Blockquote(blocks) | Block::Callout { blocks, .. } => blocks
             .iter()
             .any(|block| block_contains_diagram_hash(block, hash)),
         Block::List { items, .. } => items.iter().any(|item| {

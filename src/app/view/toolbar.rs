@@ -96,8 +96,8 @@ pub(in crate::app) fn toolbar<'a>(
             let label = file
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("?")
-                .to_string();
+                .map(|n| crate::compat::display_file_name(n).into_owned())
+                .unwrap_or_else(|| "?".to_string());
             container(
                 text(label)
                     .size(12.5)

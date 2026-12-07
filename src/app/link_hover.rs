@@ -90,7 +90,7 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             };
             let name = path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
+                .map(|n| crate::compat::display_file_name(&n.to_string_lossy()).into_owned())
                 .unwrap_or_default();
             Some(crate::link_preview::excerpt(&text, line, &name))
         }
