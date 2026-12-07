@@ -408,9 +408,15 @@
 
     // While the viewer is open it owns the keyboard, so the page behind does not scroll or react.
     window.addEventListener('keydown', (e) => {
-      if (!open || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!open) return;
+      // The shortcut sheet would open under the viewer; keep it closed until the viewer is.
+      if ((e.metaKey || e.ctrlKey) && e.key === '/') { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const cx = innerWidth / 2, cy = innerHeight / 2;
-      if (e.key === 'Escape') closeZoom();
+      const pan = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[e.key];
+      if (pan) { pos.x += pan[0]; pos.y += pan[1]; clamp(); apply(true); }
+      if (pan) { /* handled above */ }
+      else if (e.key === 'Escape') closeZoom();
       else if (e.key === '=' || e.key === '+') zoomAt(1.4, cx, cy, true);
       else if (e.key === '-' || e.key === '−') zoomAt(1 / 1.4, cx, cy, true);
       else if (e.key === '0') reset(true);
