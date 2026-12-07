@@ -12,7 +12,7 @@ pub(super) fn collect_preview_assets(
         Block::Diagram { hash, kind, source } => {
             diagrams.push((*hash, kind.clone(), source.clone()))
         }
-        Block::Blockquote(blocks) => {
+        Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
             for block in blocks {
                 collect_preview_assets(block, images, diagrams);
             }

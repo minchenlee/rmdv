@@ -45,6 +45,23 @@ fn block(b: &Block) -> Option<String> {
             ..
         } => source.trim().to_string(),
         Block::Diagram { .. } | Block::Rule => return None,
+        Block::Callout {
+            kind,
+            title,
+            blocks,
+            ..
+        } => {
+            let title = if kind == "footnote" {
+                format!("[{}]", inlines_text(title))
+            } else {
+                inlines_text(title)
+            };
+            std::iter::once(title)
+                .filter(|t| !t.is_empty())
+                .chain(blocks.iter().filter_map(block))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        }
     };
     (!text.is_empty()).then_some(text)
 }
@@ -91,7 +108,7 @@ fn inlines_text(inlines: &[Inline]) -> String {
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
         Inline::Text(s) | Inline::Code(s) => out.push_str(s),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             c.iter().for_each(|x| push_inline(x, out));
         }
         Inline::Link { children, .. } => children.iter().for_each(|x| push_inline(x, out)),

@@ -17,7 +17,55 @@ pub(super) async fn load_file(p: PathBuf) -> Result<(PathBuf, String), String> {
         return Ok((p, md));
     }
     let bytes = read_document_bytes(&p).await?;
+    if is_csv_path(Some(&p)) {
+        let path = p.clone();
+        let text = document_text(bytes);
+        let md = tokio::task::spawn_blocking(move || csv_document(&path, &text))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((p, md));
+    }
     Ok((p, document_text(bytes)))
+}
+
+/// A CSV file (a Notion database export) as a Markdown table. First-column
+/// values link to the row's page when the folder beside the CSV, named like
+/// it, holds a Markdown file of that name (Notion ids ignored). Blocking.
+pub(super) fn csv_document(path: &Path, text: &str) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base = stem.strip_suffix("_all").unwrap_or(&stem).to_string();
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut pages: std::collections::HashMap<String, String> = Default::default();
+    for dir_name in [
+        base.clone(),
+        crate::compat::strip_notion_id(&base).to_string(),
+    ] {
+        let Ok(entries) = std::fs::read_dir(parent.join(&dir_name)) else {
+            continue;
+        };
+        for entry in entries.flatten().take(10_000) {
+            let p = entry.path();
+            let is_md = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            let Some(file_stem) = p.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if is_md {
+                let key = crate::compat::strip_notion_id(&file_stem).to_string();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                pages
+                    .entry(key)
+                    .or_insert_with(|| format!("{dir_name}/{name}"));
+            }
+        }
+        if !pages.is_empty() {
+            break;
+        }
+    }
+    let title = crate::compat::strip_notion_id(&base).to_string();
+    crate::compat::csv_to_markdown(&title, text, &|v| pages.get(v).cloned())
 }
 
 /// Largest document the main viewer will read. Files past this are refused

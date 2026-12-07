@@ -857,6 +857,26 @@ impl App {
                 self.rebuild_virt_here();
                 self.measure_window_heights()
             }
+            Message::ToggleCallout(key) => {
+                if !self.folded.remove(&key) {
+                    self.folded.insert(key);
+                }
+                // The top-level block holding the callout changes height.
+                let holder = self
+                    .ast
+                    .iter()
+                    .find(|(_, b)| {
+                        let mut keys = Vec::new();
+                        crate::render::collect_callout_keys(b, &mut keys);
+                        keys.contains(&key)
+                    })
+                    .map(|(id, _)| *id);
+                if let Some(id) = holder {
+                    self.height_cache.remove(id);
+                }
+                self.rebuild_virt_here();
+                self.measure_window_heights()
+            }
             Message::ToggleFold(id) => {
                 if self.folded.contains(&id) {
                     self.folded.remove(&id);

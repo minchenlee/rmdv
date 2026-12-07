@@ -22,6 +22,19 @@ pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
+/// `.csv` files: shown as a table converted to Markdown, so view-only.
+pub(super) fn is_csv_path(path: Option<&std::path::Path>) -> bool {
+    path.and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+}
+
+/// Files whose shown text is converted from another format (PDF, CSV), so
+/// edit mode would save the conversion over the original.
+pub(super) fn is_view_only_path(path: Option<&std::path::Path>) -> bool {
+    is_pdf_path(path) || is_csv_path(path)
+}
+
 pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static str> {
     let ext = path.and_then(|p| p.extension()).and_then(|e| e.to_str())?;
     match ext.to_ascii_lowercase().as_str() {
@@ -65,6 +78,7 @@ pub(super) fn link_destination_label(
                     None => path.display().to_string(),
                 },
             };
+            label = crate::compat::display_path(&label);
             if let Some(fragment) = fragment {
                 label.push('#');
                 label.push_str(fragment);
@@ -156,7 +170,23 @@ pub fn slugify(title: &str) -> String {
 /// GitHub-style slug of each heading title. `is_tex` selects the LaTeX parser
 /// so `.tex` documents' `\section{}` headings are seen.
 pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32> {
-    let want = slugify(fragment);
+    let fragment = crate::compat::percent_decoded(fragment);
+    // `#^label`: a footnote definition (`[^label]:`) or an Obsidian block
+    // id (a line ending in ` ^label`).
+    if let Some(label) = fragment.strip_prefix('^') {
+        let def = format!("[^{label}]:");
+        let block = format!(" ^{label}");
+        return src
+            .lines()
+            .position(|l| {
+                let t = l.trim();
+                t.starts_with(&def) || t.ends_with(&block)
+            })
+            .map(|i| i as u32 + 1);
+    }
+    let want = slugify(&fragment);
+    // A heading's own text (`#Some Heading`, as wikilinks write it) works
+    // as well as its slug.
     crate::ipc::sections::list_sections_for(src, is_tex)
         .into_iter()
         .find(|s| slugify(&s.title) == want)
@@ -164,6 +194,21 @@ pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32>
 }
 
 pub fn resolve_image_path(url: &str, current_file: Option<&std::path::Path>) -> Option<PathBuf> {
+    // An unresolved `[[wikilink]]` (see `App::resolve_wiki_urls`): the
+    // note it names, beside the current file.
+    if let Some(target) = url.strip_prefix(crate::compat::WIKI_SCHEME) {
+        let base = current_file.and_then(|f| f.parent())?;
+        let p = base.join(target);
+        return Some(if p.extension().is_some() {
+            p
+        } else {
+            p.with_extension("md")
+        });
+    }
+    // Link destinations are URLs: `Page%20Name.md` names `Page Name.md`
+    // (Notion, Apple Notes and most exporters write them so).
+    let decoded = crate::compat::percent_decoded(url);
+    let url = decoded.as_ref();
     let p = std::path::Path::new(url);
     if p.is_absolute() {
         return Some(p.to_path_buf());

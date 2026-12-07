@@ -82,11 +82,11 @@ impl Tab {
         Some(self)
     }
 
-    /// The tab's title: its file name.
+    /// The tab's title: its file name (a Notion export's page id left out).
     pub fn title(&self) -> String {
         self.path
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| crate::compat::display_file_name(&name.to_string_lossy()).into_owned())
             .unwrap_or_else(|| self.path.to_string_lossy().into_owned())
     }
 
