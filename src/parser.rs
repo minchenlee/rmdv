@@ -820,7 +820,11 @@ impl ParseState {
         if md.trim().is_empty() {
             return;
         }
-        let (blocks, _) = parse(md);
+        // Every complete tag was taken out already; a `<` left over (an
+        // unfinished `<div`) is literal. Escaped, it cannot start another
+        // HTML block and send this parse back here forever.
+        let md = md.replace('<', "\\<");
+        let (blocks, _) = parse(&md);
         for (_, b) in blocks {
             self.push_block(b);
         }
@@ -2204,6 +2208,17 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn unfinished_html_tag_does_not_recurse() {
+        let b = blocks_of("<div\n");
+        assert_eq!(b, vec![Block::Paragraph(vec![text("<div")])]);
+        let b = blocks_of("<aside>\n<span\n");
+        assert!(
+            matches!(&b[0], Block::Callout { blocks, .. } if !blocks.is_empty()),
+            "{b:?}"
+        );
     }
 
     #[test]

@@ -1233,7 +1233,8 @@ fn render_callout<'a>(
     let accent = callout_color(kind, pal);
     let key = callout_key(b);
     let toggled = img.toggled.is_some_and(|t| t.contains(&key));
-    let folded = fold.is_some_and(|f| f != toggled);
+    // Where nothing can be toggled (previews), every callout shows open.
+    let folded = img.toggled.is_some() && fold.is_some_and(|f| f != toggled);
     let title_spans: Vec<RtSpan<'a>> = if title.is_empty() {
         Vec::new()
     } else {

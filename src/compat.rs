@@ -143,12 +143,21 @@ pub fn resolve_wiki_target(
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let want_clean = display_file_name(&want_name).to_lowercase();
-    let mut by_name = None;
-    for c in candidates {
-        let s = c.to_string_lossy().replace('\\', "/").to_lowercase();
-        if want_suffix.contains('/') && s.ends_with(&format!("/{want_suffix}")) {
+    // A target with a folder (`B/Note`) names that path; check every
+    // candidate for it before falling back to the name alone.
+    if want_suffix.contains('/') {
+        let suffix = format!("/{want_suffix}");
+        if let Some(c) = candidates.iter().find(|c| {
+            c.to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase()
+                .ends_with(&suffix)
+        }) {
             return Some(c.clone());
         }
+    }
+    let mut by_name = None;
+    for c in candidates {
         let Some(name) = c.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
             continue;
         };
@@ -1041,5 +1050,10 @@ mod tests {
             Some(PathBuf::from("/w/c/d/Deep.md"))
         );
         assert_eq!(resolve_wiki_target("Missing", None, &files), None);
+        let same_name = vec![PathBuf::from("/v/A/Note.md"), PathBuf::from("/v/B/Note.md")];
+        assert_eq!(
+            resolve_wiki_target("B/Note", None, &same_name),
+            Some(PathBuf::from("/v/B/Note.md"))
+        );
     }
 }
