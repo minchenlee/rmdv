@@ -14,6 +14,45 @@ pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
+/// A path pasted into the file finder (⌘P): absolute, `~/…`, or a
+/// `file://` URL, optionally wrapped in quotes or with shell-escaped
+/// spaces (`a\ b.md`, as Terminal pastes a dragged file). Returns the
+/// path only when it exists, so ordinary fuzzy queries are unaffected.
+pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    let mut s = query.trim();
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            s = &s[1..s.len() - 1];
+        }
+    }
+    let decoded;
+    if let Some(rest) = s.strip_prefix("file://") {
+        decoded = crate::compat::percent_decoded(rest).into_owned();
+        s = &decoded;
+    }
+    let unescaped = s.replace("\\ ", " ");
+    let s = unescaped.as_str();
+    let path = if s == "~" {
+        home?.to_path_buf()
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        home?.join(rest)
+    } else if s.starts_with('/') {
+        PathBuf::from(s)
+    } else {
+        return None;
+    };
+    path.exists().then_some(path)
+}
+
+/// `path` with the home folder written as `~`, for display.
+pub(super) fn tilde_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
 /// PDFs are extracted to markdown for viewing only; their source isn't editable
 /// text, so edit mode (⌘E / `ViewMode::Raw`) is disabled for them.
 pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
