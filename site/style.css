@@ -409,7 +409,7 @@ main {
 .label { margin: 0; color: var(--subtle); font: 12px/1.5 var(--mono); }
 
 .hero {
-  min-height: calc(50vh - 52px);
+  min-height: calc(46vh - 52px);
   padding: 56px 0 30px;
   display: flex;
   flex-direction: column;
@@ -1118,7 +1118,7 @@ body::before {
 .laptop-lid, .laptop-base { display: none; }
 .pin .explorer {
   --q: calc(1 - var(--p, 0));
-  transform: perspective(1800px) rotateX(calc(14deg * var(--q))) scale(calc(1 - .61 * var(--q)));
+  transform: translateY(calc(-420px * var(--q))) perspective(1800px) translateY(calc(420px * var(--q))) rotateX(calc(12deg * var(--q))) scale(calc(1 - .64 * var(--q)));
   transform-origin: 50% 0;
   border-radius: calc(9px * var(--q));
   box-shadow: none;
@@ -1198,7 +1198,9 @@ main > footer:not(.site-footer) a { color: inherit; }
 
 /* With WebGL (laptop.js) the body is drawn on a canvas behind the explorer.
    CSS keeps only what sits on top of the screen: the notch and the reflection. */
-.laptop-gl { position: fixed; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+/* The canvas is part of the page, so it scrolls with the explorer and never lags behind it. */
+.pin .explorer-track { position: relative; }
+.laptop-gl { position: absolute; left: calc((100% - var(--vw, 100vw)) / 2); width: var(--vw, 100vw); pointer-events: none; }
 .laptop-gl[hidden] { display: none; }
 .gl.pin .laptop-base { display: none; }
 .gl.pin .laptop-lid { inset: 0; border: 0; border-radius: 9px; box-shadow: none; }
