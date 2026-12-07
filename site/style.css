@@ -1112,3 +1112,79 @@ body::before {
   :root { --glass: var(--surface); --glass-bar: var(--surface); --glass-node: var(--surface); --blur: none; }
   body::before { display: none; }
 }
+
+/* ── Laptop: at first the explorer is the screen of a drawn laptop, tilted back.
+   Scrolling brings the screen forward until it is the whole window (--p: 0 → 1). */
+.laptop-lid, .laptop-base { display: none; }
+.pin .explorer {
+  --q: calc(1 - var(--p, 0));
+  transform: perspective(1800px) rotateX(calc(16deg * var(--q))) scale(calc(1 - .16 * var(--q)));
+  transform-origin: 50% 0;
+  border-radius: calc(9px * var(--q));
+  box-shadow: none;
+}
+.pin .map { border-radius: calc(9px * var(--q)) 0 0 calc(9px * var(--q)); }
+.pin .panes { border-radius: 0 calc(9px * var(--q)) calc(9px * var(--q)) 0; }
+.pin .laptop-lid, .pin .laptop-base { display: block; position: absolute; pointer-events: none; opacity: calc(var(--q) * 5); }
+/* Lid: a black bezel, a thin metal edge, a camera. */
+.pin .laptop-lid {
+  inset: -18px -16px -16px;
+  z-index: 3;
+  border: solid #0b0b0d;
+  border-width: 18px 16px 16px;
+  border-radius: 24px 24px 14px 14px;
+  box-shadow:
+    0 0 0 1px var(--lap-edge-dark),
+    0 0 0 2.5px var(--lap-edge),
+    0 -1px 0 3px var(--lap-edge-hi),
+    inset 0 0 0 1px rgba(255, 255, 255, .06),
+    0 40px 90px rgba(0, 0, 0, .28);
+}
+.pin .laptop-lid::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -12px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #3b4a66, #10131a 60%);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .07);
+}
+/* A soft reflection across the glass. */
+.pin .laptop-lid::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: linear-gradient(118deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, 0) 32%);
+  opacity: var(--q);
+}
+/* Base: the hinge, the deck edge and the thumb groove. */
+.pin .laptop-base {
+  left: -7%;
+  top: calc(100% + 16px);
+  z-index: 3;
+  width: 114%;
+  height: 20px;
+  border-radius: 3px 3px 18px 18px / 3px 3px 14px 14px;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, .28), transparent 3%, transparent 97%, rgba(0, 0, 0, .28)),
+    linear-gradient(var(--lap-edge-hi), var(--lap-edge) 30%, var(--lap-edge-dark));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 26px 40px rgba(0, 0, 0, .3);
+}
+.pin .laptop-base::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 15%;
+  height: 7px;
+  transform: translateX(-50%);
+  border-radius: 0 0 9px 9px;
+  background: linear-gradient(var(--lap-edge-dark), var(--lap-edge));
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .35);
+}
+:root { --lap-edge-hi: #e9eaed; --lap-edge: #c4c6cb; --lap-edge-dark: #8d9097; }
+:root[data-theme="dark"] { --lap-edge-hi: #7b7e85; --lap-edge: #50535a; --lap-edge-dark: #2a2c31; }
