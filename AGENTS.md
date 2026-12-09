@@ -46,8 +46,8 @@
   copying them into every module guide.
 - Do not describe an uncommitted change as merged, released, deployed, or
   manually accepted.
-- Do not push, merge, tag, release, publish, or deploy without explicit owner
-  authority.
+- After verification, you may push a branch and open a PR. Do not merge, tag,
+  release, publish, or deploy without explicit owner authority.
 
 ## Merge flow
 
