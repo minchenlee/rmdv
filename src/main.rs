@@ -1,5 +1,5 @@
 use rmdv::app::App;
-use rmdv::cli::{parse_from, ParsedCli, Stateless};
+use rmdv::cli::{parse_with_flags, ParsedCli, Stateless};
 use rmdv::ipc;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -8,17 +8,28 @@ fn main() -> iced::Result {
     let t0 = Instant::now();
     rmdv::bench::set_process_start(t0);
 
-    let parsed = match parse_from(std::env::args_os()) {
+    let (parsed, flags) = match parse_with_flags(std::env::args_os()) {
         Ok(p) => p,
         Err(e) => {
             e.exit();
         }
     };
+    let offline = flags.offline || rmdv::net::env_requests_offline();
+    if offline {
+        rmdv::net::set_offline();
+    }
 
     match parsed {
         ParsedCli::Theme(args) => std::process::exit(run_theme_cmd(&args)),
         ParsedCli::Stateless(Stateless::ListSections { file, pretty }) => {
             std::process::exit(run_list_sections(&file, pretty));
+        }
+        ParsedCli::Stateless(Stateless::Export {
+            file,
+            output,
+            title,
+        }) => {
+            std::process::exit(run_export(&file, output.as_deref(), title, offline));
         }
         ParsedCli::Empty => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -37,8 +48,43 @@ fn main() -> iced::Result {
             }
             return launch_instance(None);
         }
-        ParsedCli::Request(req) => {
+        ParsedCli::Request(mut req) => {
+            // `rmdv -`: spool stdin to a file the instance can open by path.
+            if let ipc::Cmd::Open { file, .. } = &mut req.cmd {
+                if rmdv::stdin_doc::is_stdin_arg(file) {
+                    match rmdv::stdin_doc::spool_stdin() {
+                        Ok(path) => *file = path.to_string_lossy().into_owned(),
+                        Err(e) => {
+                            eprintln!("{}", serde_json::json!({ "error": e }));
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            if offline {
+                // A running instance must go offline before it is handed the
+                // document, or it would fetch its remote images. An instance
+                // that refuses (an older rmdv) is not handed the document.
+                let off = ipc::Request {
+                    id: 1,
+                    cmd: ipc::Cmd::Offline,
+                };
+                match rt.block_on(ipc::client::try_send(&off)) {
+                    Ok(Some(resp)) if !resp.ok => {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({ "error": "the running rmdv cannot go offline; quit it and retry" })
+                        );
+                        std::process::exit(1);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("{}", serde_json::json!({ "error": e.to_string() }));
+                        std::process::exit(2);
+                    }
+                }
+            }
             let result = rt.block_on(ipc::client::try_send(&req));
             match result {
                 Ok(Some(resp)) => {
@@ -150,6 +196,75 @@ fn run_list_sections(file: &std::path::Path, pretty: bool) -> i32 {
             1
         }
     }
+}
+
+fn run_export(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    title: Option<String>,
+    offline: bool,
+) -> i32 {
+    use std::io::Write;
+    let from_stdin = rmdv::stdin_doc::is_stdin_arg(&file.to_string_lossy());
+    let to_stdout = match output {
+        Some(o) => rmdv::stdin_doc::is_stdin_arg(&o.to_string_lossy()),
+        None => from_stdin,
+    };
+    let (src, base_dir, default_title) = if from_stdin {
+        match rmdv::stdin_doc::read_text(std::io::stdin().lock()) {
+            Ok(s) => (s, std::env::current_dir().ok(), None),
+            Err(e) => {
+                eprintln!("rmdv export: {e}");
+                return 1;
+            }
+        }
+    } else {
+        match std::fs::read_to_string(file) {
+            Ok(s) => (
+                s,
+                file.parent().map(std::path::Path::to_path_buf),
+                file.file_stem().map(|s| s.to_string_lossy().into_owned()),
+            ),
+            Err(e) => {
+                eprintln!("rmdv export: read {}: {e}", file.display());
+                return 1;
+            }
+        }
+    };
+    let html = rmdv::export_html::to_html(
+        &src,
+        &rmdv::export_html::ExportOptions {
+            base_dir,
+            title,
+            fallback_title: default_title,
+            offline,
+        },
+    );
+    if to_stdout {
+        let mut out = std::io::stdout().lock();
+        if let Err(e) = out.write_all(html.as_bytes()).and_then(|_| out.flush()) {
+            eprintln!("rmdv export: write stdout: {e}");
+            return 1;
+        }
+        return 0;
+    }
+    let out = match output {
+        Some(o) => o.to_path_buf(),
+        None => rmdv::export_html::default_output(file),
+    };
+    if out == file {
+        eprintln!(
+            "rmdv export: refusing to overwrite the input {}",
+            file.display()
+        );
+        return 1;
+    }
+    if let Err(e) = std::fs::write(&out, html) {
+        eprintln!("rmdv export: write {}: {e}", out.display());
+        return 1;
+    }
+    println!("{}", out.display());
+    0
 }
 
 fn print_response(resp: &ipc::Response, pretty: bool) {

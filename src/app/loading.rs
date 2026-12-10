@@ -158,6 +158,9 @@ pub(super) static IMAGE_FETCH_PERMITS: std::sync::LazyLock<tokio::sync::Semaphor
 
 pub(super) async fn fetch_image(url: String) -> (String, Result<Vec<u8>, String>) {
     let res = async {
+        if crate::net::is_offline() {
+            return Err(crate::net::OFFLINE_BLOCKED.to_string());
+        }
         let client = IMAGE_CLIENT.as_ref().map_err(Clone::clone)?;
         let _permit = IMAGE_FETCH_PERMITS
             .acquire()
