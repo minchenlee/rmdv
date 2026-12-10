@@ -19,6 +19,7 @@ fn convert(tex: &str, depth: usize) -> String {
         s: &chars,
         i: 0,
         depth,
+        compound: false,
     };
     p.seq(None)
 }
@@ -27,6 +28,9 @@ struct Parser<'a> {
     s: &'a [char],
     i: usize,
     depth: usize,
+    /// The atom just read is more than one symbol (a fraction, a root,
+    /// a `{group}`): a script after it needs parentheses around it.
+    compound: bool,
 }
 
 impl Parser<'_> {
@@ -37,6 +41,8 @@ impl Parser<'_> {
     /// Items until `end` (a closing `}`) or the end of the input.
     fn seq(&mut self, end: Option<char>) -> String {
         let mut out = String::new();
+        // Where the last atom starts in `out`, and whether it is compound.
+        let mut last = (0, false);
         while let Some(c) = self.peek() {
             if Some(c) == end {
                 self.i += 1;
@@ -45,10 +51,27 @@ impl Parser<'_> {
             match c {
                 '^' | '_' => {
                     self.i += 1;
+                    // `\frac{2}{3}^2` is (2/3)², not 2/3².
+                    if last.1 {
+                        let base = out.split_off(last.0);
+                        out.push('(');
+                        out.push_str(base.trim());
+                        out.push(')');
+                        last.1 = false;
+                    }
                     let arg = self.arg();
                     out.push_str(&script(&arg, c == '^'));
                 }
-                _ => out.push_str(&self.atom()),
+                _ => {
+                    let start = out.len();
+                    self.compound = false;
+                    let atom = self.atom();
+                    let compound = self.compound;
+                    if !atom.trim().is_empty() {
+                        last = (start, compound);
+                    }
+                    out.push_str(&atom);
+                }
             }
         }
         out
@@ -109,7 +132,11 @@ impl Parser<'_> {
         };
         self.i += 1;
         match c {
-            '{' => self.seq(Some('}')),
+            '{' => {
+                let group = self.seq(Some('}'));
+                self.compound = group.trim().chars().filter(|c| !is_combining(*c)).count() > 1;
+                group
+            }
             '}' => String::new(),
             '~' => " ".into(),
             '\\' => self.command(),
@@ -145,11 +172,13 @@ impl Parser<'_> {
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
                 let a = self.arg();
                 let b = self.arg();
+                self.compound = true;
                 format!("{}/{}", wrap(&a), wrap(&b))
             }
             "binom" => {
                 let a = self.arg();
                 let b = self.arg();
+                self.compound = true;
                 format!("C({a}, {b})")
             }
             "sqrt" => {
@@ -161,6 +190,7 @@ impl Parser<'_> {
                     Some(n) => format!("{}√", script(n, true)),
                     None => "√".to_string(),
                 };
+                self.compound = true;
                 format!("{root}{}", wrap(&x))
             }
             "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf"
@@ -642,6 +672,11 @@ mod tests {
         assert_eq!(u(r"f(x) \to \infty"), "f(x) → ∞");
         assert_eq!(u(r"\hat{x}"), "x\u{302}");
         assert_eq!(u(r"-1"), "−1");
+        // A script on a compound base keeps its reach.
+        assert_eq!(u(r"\frac{2}{3}^2"), "(2/3)²");
+        assert_eq!(u(r"\sqrt{x}^2"), "(√x)²");
+        assert_eq!(u(r"{a+b}^2"), "(a+b)²");
+        assert_eq!(u(r"{x}^2"), "x²");
     }
 
     #[test]
