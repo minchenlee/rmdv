@@ -2510,6 +2510,12 @@ impl App {
                 self.refresh_link_complete();
                 Task::none()
             }
+            Message::ConflictKeepMine => self.conflict_keep_mine(),
+            Message::ConflictUseDisk => self.conflict_use_disk(),
+            Message::RevealLocalHistory => self.reveal_local_history(),
+            Message::LocalHistoryFailed(e) => {
+                self.show_error_toast(format!("Couldn't keep local history: {e}"))
+            }
             Message::LinkCompleteMove(by) => self.link_complete_move(by),
             Message::LinkCompleteAccept => self.link_complete_accept(None),
             Message::LinkCompletePick(i) => self.link_complete_accept(Some(i)),
@@ -2585,9 +2591,21 @@ impl App {
                 self.dirty = self.source != self.saved_source;
                 let saved_source = text.clone();
                 let prime = self.prime_diagram_cache();
+                // A save settles any conflict: the disk text it replaces
+                // goes to local history first.
+                self.external_conflict = None;
+                let history_root = self.history_root.clone();
                 Task::batch([
                     Task::perform(
                         async move {
+                            if let Some(root) = history_root {
+                                if let Ok(before) = tokio::fs::read_to_string(&path).await {
+                                    if before != text {
+                                        crate::local_history::snapshot(&root, &path, &before)
+                                            .map_err(|e| format!("local history: {e}"))?;
+                                    }
+                                }
+                            }
                             tokio::fs::write(&path, text)
                                 .await
                                 .map_err(|e| e.to_string())
@@ -2993,9 +3011,6 @@ impl App {
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
-                if self.dirty {
-                    return self.show_toast("External change ignored (unsaved edits)".into());
-                }
                 let p = canonicalize_existing_path(p);
                 let Some(request) = self.begin_watcher_reload(p.clone()) else {
                     return Task::none();
@@ -3011,7 +3026,13 @@ impl App {
                 }
                 self.pending_watcher_reload = None;
                 if self.dirty {
-                    return self.show_toast("External change ignored (unsaved edits)".into());
+                    // Unsaved edits: ask which text to keep.
+                    return match result {
+                        Ok((path, source)) if path == request.path => {
+                            self.external_change_while_dirty(path, source)
+                        }
+                        _ => Task::none(),
+                    };
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {

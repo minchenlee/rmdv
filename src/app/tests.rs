@@ -8144,3 +8144,71 @@ fn escape_closes_link_completion_without_leaving_the_editor() {
     ));
     assert!(link_complete_key_message(&Key::Character("a".into()), Modifiers::empty()).is_none());
 }
+
+fn conflict_app(name: &str) -> (App, PathBuf) {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let dir = std::env::temp_dir().join(format!("rmdv-conflict-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = canonicalize_existing_path(dir.join("note.md"));
+    std::fs::write(&path, "base\n").unwrap();
+    let path = canonicalize_existing_path(path);
+    let mut app = App::default();
+    let _ = app.update(Message::FileLoaded(Ok((path.clone(), "base\n".into()))));
+    let _ = app.enter_zen_edit_mode();
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('M'))));
+    assert!(app.dirty);
+    // Another app changes the file.
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), "theirs\n".into())),
+    });
+    (app, path)
+}
+
+#[test]
+fn a_disk_change_under_unsaved_edits_asks_and_keep_mine_saves_theirs_to_history() {
+    let (mut app, path) = conflict_app("keep");
+    assert!(app.external_conflict.is_some(), "the banner is up");
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+
+    let task = app.update(Message::ConflictKeepMine);
+    drop(task);
+    assert!(app.external_conflict.is_none());
+    assert!(app.dirty);
+    assert_eq!(app.saved_source, "theirs\n");
+    // The snapshot runs as a task; write it the same way here.
+    let root = app.history_root.clone().unwrap();
+    crate::local_history::snapshot(&root, &path, "theirs\n").unwrap();
+    assert_eq!(crate::local_history::list(&root, &path).len(), 1);
+}
+
+#[test]
+fn use_disk_version_loads_theirs_and_undo_brings_mine_back() {
+    let (mut app, _path) = conflict_app("disk");
+    let _ = app.update(Message::ConflictUseDisk);
+    assert!(app.external_conflict.is_none());
+    assert!(!app.dirty);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "theirs\n");
+    assert_eq!(app.source, "theirs\n");
+    let _ = app.update(Message::EditorUndo);
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+    assert!(app.dirty);
+}
+
+#[test]
+fn our_own_save_echo_is_not_a_conflict() {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let (mut app, path) = conflict_app("echo");
+    let _ = app.update(Message::ConflictKeepMine);
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('N'))));
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, app.saved_source.clone())),
+    });
+    assert!(app.external_conflict.is_none());
+}

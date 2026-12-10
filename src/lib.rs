@@ -17,6 +17,7 @@ pub mod ipc;
 pub mod keyed_body;
 pub mod link_complete;
 pub mod link_preview;
+pub mod local_history;
 pub mod macos_open;
 pub mod macos_quit;
 pub mod macos_vibrancy;

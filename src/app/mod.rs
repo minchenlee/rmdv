@@ -129,6 +129,7 @@ fn editor_font() -> iced::Font {
     }
 }
 
+mod conflict;
 mod context_menu;
 mod dispatch;
 mod editor_menu;
@@ -253,6 +254,10 @@ pub struct App {
     broken_links: HashSet<String>,
     /// The editor's open link completion popup ([`link_complete`]).
     link_complete: Option<link_complete::LinkComplete>,
+    /// The disk text that changed under unsaved edits ([`conflict`]).
+    external_conflict: Option<conflict::ExternalConflict>,
+    /// Where local history snapshots go (`None`: kept nowhere).
+    history_root: Option<PathBuf>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
     /// workspace_files walk. Toggled by `Message::ToggleHidden` (⌘⇧.).
     /// `.git`/node_modules/target are always filtered regardless.
@@ -718,6 +723,17 @@ impl Default for App {
             wiki_image_cache: HashMap::new(),
             broken_links: HashSet::new(),
             link_complete: None,
+            external_conflict: None,
+            history_root: {
+                #[cfg(test)]
+                {
+                    Some(test_prefs_persistence_path().with_extension("history"))
+                }
+                #[cfg(not(test))]
+                {
+                    crate::local_history::default_root()
+                }
+            },
             show_hidden,
             expanded: HashSet::new(),
             sidebar_open: false,
@@ -1474,6 +1490,7 @@ impl App {
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
         self.dirty = false;
+        self.external_conflict = None;
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
@@ -3478,6 +3495,10 @@ impl App {
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
             ("Reveal File in Finder  ⌘⌥R", Message::RevealFileInFinder),
+            (
+                "Show Local History of This File",
+                Message::RevealLocalHistory,
+            ),
             ("Copy Focused File Path  ⌘⌥C", Message::CopyFilePath),
             ("Find File in Workspace…  ⌘P", Message::OpenFileFinder),
             ("Go Back  ⌘[", Message::HistoryGo(HistoryDir::Back)),
@@ -4569,6 +4590,7 @@ impl App {
             kb_button_layer,
             link_pill_layer,
             link_preview_layer,
+            self.conflict_layer(pal),
             self.link_complete_layer(
                 pal,
                 if sidebar_visible {
