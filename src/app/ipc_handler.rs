@@ -98,6 +98,7 @@ impl App {
                     "line": current_line_estimate(self),
                     "mode": mode,
                     "folder": self.workspace.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "full_mindmap": self.full_mindmap.is_some(),
                     "offline": crate::net::is_offline(),
                 });
                 Response::ok_with(id, body)
@@ -119,9 +120,63 @@ impl App {
                     Response::ok(id)
                 }
             }
+            Cmd::Mode { mode, focus }
+                if self.full_mindmap.is_some() || mode == Mode::FullMindmap =>
+            {
+                nav_focus = Some(focus);
+                match mode {
+                    Mode::FullMindmap if self.full_mindmap.is_some() => Response::ok(id),
+                    Mode::FullMindmap if self.workspace.is_none() => {
+                        Response::err(id, "Full Mindmap needs an open folder")
+                    }
+                    Mode::FullMindmap => {
+                        follow_up = Task::done(Message::ToggleFullMindmap);
+                        Response::ok(id)
+                    }
+                    // `view` leaves Full Mindmap for the document it shows,
+                    // in the reader even if document Mindmap was under it.
+                    Mode::View => {
+                        if self.view_mode == ViewMode::Mindmap {
+                            self.view_mode = ViewMode::Rendered;
+                        }
+                        follow_up = Task::done(Message::ExitFullMindmap);
+                        Response::ok(id)
+                    }
+                    Mode::Edit | Mode::Mindmap => {
+                        Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                    }
+                }
+            }
+            Cmd::Search { query } => {
+                if self.workspace.is_none() {
+                    Response::err(id, "search needs an open folder")
+                } else if self.full_mindmap.is_some() {
+                    Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                } else {
+                    // Reply when the results arrive, so a following
+                    // `screenshot` sees them (see `VaultSearchDone`).
+                    self.cancel_pending_ipc_search();
+                    self.pending_ipc_search = Some((id, std::sync::Arc::clone(&tx), None));
+                    defer_reply = true;
+                    // Results must not sit under the finder, palette or
+                    // image viewer.
+                    let close = if self.overlay == Overlay::None {
+                        Task::none()
+                    } else {
+                        self.update(Message::CloseOverlay)
+                    };
+                    follow_up = close
+                        .chain(Task::done(Message::OpenVaultSearch))
+                        .chain(Task::done(Message::VaultQueryChanged(query)))
+                        .chain(Task::done(Message::VaultRunSearch));
+                    Response::ok(id)
+                }
+            }
             Cmd::Mode { mode, focus } => {
                 let is_pdf = is_view_only_path(self.file.as_deref());
                 match mode {
+                    // Handled by the arm above.
+                    Mode::FullMindmap => {}
                     Mode::View => {
                         if self.view_mode == ViewMode::Raw {
                             follow_up = self.exit_zen_edit_mode();
@@ -256,6 +311,17 @@ impl App {
             follow_up = Task::batch([follow_up, raise]);
         }
         follow_up
+    }
+
+    /// Answer a waiting `rmdv search` with an error: its search was
+    /// replaced or dropped, so its results will never arrive.
+    pub(super) fn cancel_pending_ipc_search(&mut self) {
+        if let Some((id, tx, _)) = self.pending_ipc_search.take() {
+            Self::reply(
+                &tx,
+                crate::ipc::Response::err(id, "search cancelled: superseded by another search"),
+            );
+        }
     }
 
     pub(super) fn reply(

@@ -42,6 +42,8 @@ pub enum CliMode {
     View,
     Edit,
     Mindmap,
+    /// Full Mindmap Mode (the open folder as one mindmap).
+    FullMindmap,
 }
 
 impl From<CliMode> for Mode {
@@ -50,6 +52,7 @@ impl From<CliMode> for Mode {
             CliMode::View => Mode::View,
             CliMode::Edit => Mode::Edit,
             CliMode::Mindmap => Mode::Mindmap,
+            CliMode::FullMindmap => Mode::FullMindmap,
         }
     }
 }
@@ -74,6 +77,8 @@ pub enum Command {
     Current,
     /// Capture the window to a PNG file. Blocks until the file is written.
     Screenshot { path: PathBuf },
+    /// Search the open folder and show the results page.
+    Search { query: String },
     /// Resize the window to an explicit logical width x height.
     Resize { width: u32, height: u32 },
     /// Show the update banner with a fake version (demos/screenshots).
@@ -245,6 +250,7 @@ fn to_parsed(cli: Cli) -> ParsedCli {
                 path: path_to_string(path),
             }),
             Command::Resize { width, height } => req(Cmd::Resize { width, height }),
+            Command::Search { query } => req(Cmd::Search { query }),
             Command::DemoBanner { version } => req(Cmd::DemoBanner { version }),
             Command::ListSections { file } => ParsedCli::Stateless(Stateless::ListSections {
                 file,

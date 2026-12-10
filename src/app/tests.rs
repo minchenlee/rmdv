@@ -8069,6 +8069,170 @@ fn percent_encoded_links_and_footnote_fragments_resolve() {
     );
 }
 
+fn ipc_reply(app: &mut App, cmd: crate::ipc::Cmd) -> crate::ipc::Response {
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request { id: 7, cmd },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    rx.try_recv().unwrap().expect("IPC reply")
+}
+
+#[test]
+fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
+    use crate::ipc::{Cmd, FocusBehavior, Mode};
+    let mode = |mode| Cmd::Mode {
+        mode,
+        focus: FocusBehavior::Suppress,
+    };
+    let mut app = App::default();
+    assert!(!ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Edit)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
+    assert!(app.full_mindmap.is_some());
+    assert_ne!(app.view_mode, ViewMode::Raw);
+    assert!(ipc_reply(&mut app, mode(Mode::View)).ok);
+    let current = ipc_reply(&mut app, Cmd::Current);
+    assert_eq!(
+        current.result.unwrap()["full_mindmap"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn ipc_search_replies_when_results_arrive() {
+    let mut app = App::default();
+    let search = || crate::ipc::Cmd::Search {
+        query: "retry".into(),
+    };
+    assert!(!ipc_reply(&mut app, search()).ok);
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 9,
+            cmd: search(),
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert!(rx.try_recv().unwrap().is_none(), "no reply before results");
+    // The follow-up opens the page and runs the query; drive it.
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    assert!(app.vault_open);
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq: app.vault_seq,
+        },
+    ));
+    let reply = rx.try_recv().unwrap().expect("reply after results");
+    assert!(reply.ok);
+    assert_eq!(reply.result.unwrap()["matches"], serde_json::json!(0));
+
+    // Inside Full Mindmap the search page would be hidden: refuse.
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(!ipc_reply(&mut app, search()).ok);
+}
+
+fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate::ipc::Response> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 11,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    rx
+}
+
+#[test]
+fn ipc_search_reply_is_tied_to_its_own_search() {
+    let done = |seq| {
+        Message::VaultSearchDone(crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq,
+        })
+    };
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+
+    // A newer search started by hand cancels the waiting reply instead of
+    // handing it the newer results.
+    let mut rx = start_ipc_search(&mut app);
+    let ipc_seq = app.vault_seq;
+    let _ = app.update(Message::VaultRunSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    let _ = app.update(done(ipc_seq));
+    let _ = app.update(done(app.vault_seq));
+    assert!(app.pending_ipc_search.is_none());
+
+    // Reopening the page drops the in-flight run, so the reply cannot wait
+    // for it.
+    let mut rx = start_ipc_search(&mut app);
+    let _ = app.update(Message::OpenVaultSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn ipc_search_closes_an_open_overlay() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+    let (tx, _rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 12,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert_eq!(app.overlay, Overlay::None);
+}
+
+#[test]
+fn ipc_view_from_full_mindmap_over_document_mindmap_lands_in_reader() {
+    let mut app = App::default();
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    app.view_mode = ViewMode::Mindmap;
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    let reply = ipc_reply(
+        &mut app,
+        crate::ipc::Cmd::Mode {
+            mode: crate::ipc::Mode::View,
+            focus: crate::ipc::FocusBehavior::Suppress,
+        },
+    );
+    assert!(reply.ok);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+}
+
 #[test]
 fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
     let root = full_mindmap_test_dir("pasted-path");
