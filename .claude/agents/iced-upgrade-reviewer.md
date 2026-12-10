@@ -24,8 +24,8 @@ When reviewing diffs:
 4. Verify `Task::perform`, `Task::done`, `Task::batch`, `Task::none()` usage (not `Command::*`).
 5. Check `Element<'_, Message>` lifetimes — 0.14 may need `'a` not `'static`.
 6. Confirm `iced::clipboard::write::<Message>(...)` form (turbofish required).
-7. Watch for `text_editor` — undo/redo NOT built in (per memory `rmdv_iced_gotchas`); ensure custom impl preserved.
-8. Watch for `event::listen_with` capture filter — must ignore `Status::Captured` for global shortcuts (per memory).
+7. Watch for `text_editor` — undo/redo NOT built in; ensure custom impl preserved.
+8. Watch for `event::listen_with` capture filter — must ignore `Status::Captured` for global shortcuts.
 
 ## Reporting
 

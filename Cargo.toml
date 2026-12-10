@@ -6,6 +6,21 @@ rust-version = "1.95"
 description = "Lightweight beautiful markdown viewer"
 license = "MIT"
 repository = "https://github.com/minchenlee/rmdv"
+homepage = "https://rmdv.mclee.dev"
+readme = "README.md"
+keywords = ["markdown", "viewer", "mermaid", "editor", "iced"]
+categories = ["text-processing", "gui", "command-line-utilities"]
+# Keep the crates.io package to what a build needs (limit: 10 MB).
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/LICENSE",
+    "/README.md",
+    "/build.rs",
+    "/src/**",
+    "/assets/themes/**",
+    "/assets/icon.png",
+]
 build = "build.rs"
 
 [dependencies]
@@ -45,7 +60,9 @@ tree-sitter-toml-ng = "0.7"
 merman = { version = "=0.9.1", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }
 layout-rs = "0.1"
 iced_math = "0.5"
-iced_selection = "0.5"
+# rmdv's fork of iced_selection (vendor/iced_selection, see VENDORED.md).
+# Renamed so it can be published next to rmdv: crates.io ignores [patch].
+iced_selection = { package = "rmdv-iced-selection", version = "0.5.0", path = "vendor/iced_selection" }
 lru = "0.12"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
@@ -133,8 +150,3 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
-
-# Vendored iced_selection 0.5.0 (MIT) with hooks that let the reader drive one
-# selection across blocks. See vendor/iced_selection/VENDORED.md.
-[patch.crates-io]
-iced_selection = { path = "vendor/iced_selection" }

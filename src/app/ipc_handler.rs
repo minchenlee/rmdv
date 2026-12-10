@@ -99,8 +99,13 @@ impl App {
                     "mode": mode,
                     "folder": self.workspace.as_ref().map(|p| p.to_string_lossy().into_owned()),
                     "full_mindmap": self.full_mindmap.is_some(),
+                    "offline": crate::net::is_offline(),
                 });
                 Response::ok_with(id, body)
+            }
+            Cmd::Offline => {
+                crate::net::set_offline();
+                Response::ok(id)
             }
             Cmd::Focus => {
                 follow_up = iced::window::latest().and_then(|wid| iced::window::gain_focus(wid));

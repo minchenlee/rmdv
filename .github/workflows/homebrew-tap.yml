@@ -1,0 +1,85 @@
+name: Homebrew tap
+
+# Updates the cask in minchenlee/homebrew-rmdv after a release is published.
+# A release made with GITHUB_TOKEN does not fire `release` events, so this
+# follows the Release workflow instead (and can be run by hand for any tag).
+#
+# Needs the repository secret HOMEBREW_TAP_TOKEN: a fine-grained token with
+# Contents read/write on minchenlee/homebrew-rmdv only. Without it the job
+# skips, so this workflow is safe to land before the tap exists.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish to the tap (e.g. v0.12.0). Empty = latest release.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    name: Update cask
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check for the tap token
+        id: gate
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping the tap update."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Pick the release
+        if: steps.gate.outputs.run == 'true'
+        id: rel
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            # A dry-run Release run publishes nothing; latest stays put and
+            # the update below is a no-op.
+            tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Render the cask
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          gh release download "${{ steps.rel.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          scripts/render-homebrew-cask.sh "${{ steps.rel.outputs.version }}" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/rmdv.rb"
+          ruby -c "$RUNNER_TEMP/rmdv.rb"
+
+      - name: Push to the tap
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/minchenlee/homebrew-rmdv.git" "$RUNNER_TEMP/tap"
+          cd "$RUNNER_TEMP/tap"
+          mkdir -p Casks
+          cp "$RUNNER_TEMP/rmdv.rb" Casks/rmdv.rb
+          if git diff --quiet -- Casks/rmdv.rb && git ls-files --error-unmatch Casks/rmdv.rb >/dev/null 2>&1; then
+            echo "Cask already at ${{ steps.rel.outputs.version }}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/rmdv.rb
+          git commit -m "rmdv ${{ steps.rel.outputs.version }}"
+          git push origin HEAD

@@ -1353,6 +1353,9 @@ fn render_image<'a>(
             Some(ImageState::LoadedSvg { svg, .. }) => {
                 clickable(svg_widget(svg.clone()).into(), url.to_string())
             }
+            _ if crate::net::is_offline() => {
+                placeholder(format!("[image not loaded, offline: {alt} ({url})]"))
+            }
             Some(ImageState::Failed) => placeholder(format!("[image failed: {alt} ({url})]")),
             _ => placeholder(format!("[loading: {alt} ({url})]")),
         }

@@ -89,6 +89,9 @@ pub enum Cmd {
     DemoBanner {
         version: String,
     },
+    /// Turn offline mode on for the running instance (one way: it stays on
+    /// until the app quits). `rmdv --offline` sends it before its open.
+    Offline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

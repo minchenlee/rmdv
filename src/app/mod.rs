@@ -3579,6 +3579,15 @@ impl App {
             })
             .collect();
         scored.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        // A pasted path that exists (inside the workspace or not) is the
+        // first row, so Enter opens it.
+        let home = dirs::home_dir();
+        if let Some(p) = pasted_finder_path(&self.overlay_query, home.as_deref()) {
+            let p = canonicalize_existing_path(p);
+            scored.retain(|(q, _, _)| q != &p);
+            let label = tilde_path(&p, home.as_deref());
+            scored.insert(0, (p, label, i32::MAX));
+        }
         scored.truncate(FILE_FINDER_RESULT_CAP);
         self.file_finder_memo.replace(Some(FileFinderMemo {
             query: self.overlay_query.clone(),

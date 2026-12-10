@@ -14,6 +14,76 @@ pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
+/// A path pasted into the file finder (⌘P): absolute, `~/…`, or a
+/// `file://` URL, optionally wrapped in quotes or shell-escaped
+/// (`a\ \(1\).md`, as Terminal pastes a dragged file). The path as
+/// written wins; the unescaped form is tried only when it does not exist.
+/// Returns a path only when it exists, so fuzzy queries are unaffected.
+pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    let mut s = query.trim();
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            s = &s[1..s.len() - 1];
+        }
+    }
+    if let Some(rest) = s.strip_prefix("file://") {
+        // `file://localhost/x` and `file:///x` both name `/x`.
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = crate::compat::percent_decoded(rest);
+        // `file:///C:/x` names `C:/x` on Windows.
+        let b = decoded.as_bytes();
+        let path = if b.len() > 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &decoded[1..]
+        } else {
+            &decoded[..]
+        };
+        return existing_pasted_path(path, home);
+    }
+    existing_pasted_path(s, home).or_else(|| {
+        // Terminal backslash-escapes spaces and punctuation in a dragged
+        // path. Windows paths use `\\` as the separator, so not there.
+        if cfg!(windows) || !s.contains('\\') {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        existing_pasted_path(&out, home)
+    })
+}
+
+fn existing_pasted_path(s: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    // A bare `/` or `~` is a fuzzy query, not a request to open a root.
+    if s == "/" || s == "~" {
+        return None;
+    }
+    let path = if let Some(rest) = s.strip_prefix("~/") {
+        home?.join(rest)
+    } else if std::path::Path::new(s).is_absolute() {
+        PathBuf::from(s)
+    } else {
+        return None;
+    };
+    path.exists().then_some(path)
+}
+
+/// `path` with the home folder written as `~`, for display.
+pub(super) fn tilde_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
 /// PDFs are extracted to markdown for viewing only; their source isn't editable
 /// text, so edit mode (⌘E / `ViewMode::Raw`) is disabled for them.
 pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
