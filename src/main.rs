@@ -114,8 +114,24 @@ fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
     if std::env::var_os("MallocLargeCache").is_none() {
         use std::os::unix::process::CommandExt;
         if let Ok(exe) = std::env::current_exe() {
+            // `rmdv -` already consumed stdin into a spooled file; hand the
+            // replacement process that file instead of the drained pipe.
+            let spooled = match &initial {
+                Some(ipc::Request {
+                    cmd: ipc::Cmd::Open { file, .. },
+                    ..
+                }) => Some(std::ffi::OsString::from(file)),
+                _ => None,
+            };
+            let args: Vec<std::ffi::OsString> = std::env::args_os()
+                .skip(1)
+                .map(|a| match &spooled {
+                    Some(path) if a == rmdv::stdin_doc::STDIN_ARG => path.clone(),
+                    _ => a,
+                })
+                .collect();
             let err = std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
+                .args(args)
                 .env("MallocLargeCache", "0")
                 .exec();
             // exec only returns on failure; run without the knob.
@@ -252,7 +268,7 @@ fn run_export(
         Some(o) => o.to_path_buf(),
         None => rmdv::export_html::default_output(file),
     };
-    if out == file {
+    if same_file(&out, file) {
         eprintln!(
             "rmdv export: refusing to overwrite the input {}",
             file.display()
@@ -265,6 +281,17 @@ fn run_export(
     }
     println!("{}", out.display());
     0
+}
+
+/// Whether two paths name one file (through `..`, absolute paths or links).
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }
 
 fn print_response(resp: &ipc::Response, pretty: bool) {

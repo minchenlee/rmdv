@@ -77,3 +77,23 @@ fn export_subprocess_writes_beside_the_input() {
     assert!(html.contains("<title>note</title>"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_refuses_to_overwrite_its_input_through_another_path() {
+    let exe = env!("CARGO_BIN_EXE_rmdv");
+    let dir = std::env::temp_dir().join(format!("rmdv-export-alias-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let md = dir.join("note.md");
+    std::fs::write(&md, "# Keep me\n").unwrap();
+    let alias = dir.join("sub").join("..").join("note.md");
+    let out = std::process::Command::new(exe)
+        .arg("export")
+        .arg(&md)
+        .arg("-o")
+        .arg(&alias)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&md).unwrap(), "# Keep me\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

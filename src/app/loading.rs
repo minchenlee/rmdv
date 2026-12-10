@@ -166,6 +166,10 @@ pub(super) async fn fetch_image(url: String) -> (String, Result<Vec<u8>, String>
             .acquire()
             .await
             .map_err(|e| e.to_string())?;
+        // Offline may have been switched on while this fetch waited its turn.
+        if crate::net::is_offline() {
+            return Err(crate::net::OFFLINE_BLOCKED.to_string());
+        }
         let mut resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("http {}", resp.status()));
