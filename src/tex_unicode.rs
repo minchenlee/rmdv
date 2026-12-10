@@ -6,15 +6,27 @@
 
 /// The Unicode reading of the TeX math `tex`.
 pub fn to_unicode(tex: &str) -> String {
+    tidy(&convert(tex, 0))
+}
+
+/// Deepest nesting (groups, commands' arguments) read as math; past it
+/// the rest stays as written, so no input can exhaust the stack.
+const MAX_DEPTH: usize = 64;
+
+fn convert(tex: &str, depth: usize) -> String {
     let chars: Vec<char> = tex.chars().collect();
-    let mut p = Parser { s: &chars, i: 0 };
-    let out = p.seq(None);
-    tidy(&out)
+    let mut p = Parser {
+        s: &chars,
+        i: 0,
+        depth,
+    };
+    p.seq(None)
 }
 
 struct Parser<'a> {
     s: &'a [char],
     i: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -46,10 +58,6 @@ impl Parser<'_> {
     fn arg(&mut self) -> String {
         self.skip_spaces();
         match self.peek() {
-            Some('{') => {
-                self.i += 1;
-                self.seq(Some('}'))
-            }
             Some(_) => self.atom(),
             None => String::new(),
         }
@@ -73,7 +81,7 @@ impl Parser<'_> {
             }
             inner.push(c);
         }
-        Some(to_unicode(&inner))
+        Some(tidy(&convert(&inner, self.depth + 1)))
     }
 
     fn skip_spaces(&mut self) {
@@ -83,6 +91,19 @@ impl Parser<'_> {
     }
 
     fn atom(&mut self) -> String {
+        if self.depth >= MAX_DEPTH {
+            // Too deep: the rest as written.
+            let rest: String = self.s[self.i..].iter().collect();
+            self.i = self.s.len();
+            return rest;
+        }
+        self.depth += 1;
+        let out = self.atom_inner();
+        self.depth -= 1;
+        out
+    }
+
+    fn atom_inner(&mut self) -> String {
         let Some(c) = self.peek() else {
             return String::new();
         };
@@ -634,5 +655,16 @@ mod tests {
         // Unbalanced input does not panic.
         assert_eq!(u(r"\frac{1"), "1/");
         assert_eq!(u("x^"), "x^");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let n = 100_000;
+        let braces = format!("{}x{}", "{".repeat(n), "}".repeat(n));
+        assert!(!u(&braces).is_empty());
+        let fracs = r"\frac".repeat(n);
+        let _ = u(&fracs);
+        let roots = r"\sqrt[".repeat(n);
+        let _ = u(&roots);
     }
 }
