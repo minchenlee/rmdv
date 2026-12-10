@@ -694,7 +694,8 @@ impl ParseState {
             Event::InlineMath(s) => {
                 let tex = self.clean_synthetic_marker(s.into_string());
                 let text = crate::tex_unicode::to_unicode(&tex);
-                self.push_inline(Inline::Math { tex, text }, offset, true)
+                let shown = crate::tex_unicode::to_math_text(&tex);
+                self.push_inline(Inline::Math { tex, text, shown }, offset, true)
             }
             Event::Rule => self.push_block(Block::Rule),
             Event::TaskListMarker(checked) => {
@@ -1971,7 +1972,9 @@ mod tests {
     fn inline_has_synthetic_marker(i: &Inline) -> bool {
         match i {
             Inline::Text(s) | Inline::Code(s) => has_synthetic_marker(s),
-            Inline::Math { tex, text } => has_synthetic_marker(tex) || has_synthetic_marker(text),
+            Inline::Math { tex, text, .. } => {
+                has_synthetic_marker(tex) || has_synthetic_marker(text)
+            }
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                 c.iter().any(inline_has_synthetic_marker)
             }
@@ -2144,7 +2147,8 @@ mod tests {
         };
         assert!(inlines.contains(&Inline::Math {
             tex: "E=mc^2".into(),
-            text: "E = mc²".into()
+            text: "E = mc²".into(),
+            shown: "𝐸 = 𝑚𝑐²".into(),
         }));
     }
 

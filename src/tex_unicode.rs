@@ -6,14 +6,22 @@
 
 /// The Unicode reading of the TeX math `tex`.
 pub fn to_unicode(tex: &str) -> String {
-    tidy(&convert(tex, 0))
+    tidy(&convert(tex, 0, false))
+}
+
+/// The reading set as math: variables in Unicode math italic (`𝑥`, `𝛼`),
+/// digits, operators and function names upright, as TeX sets them. Meant
+/// for a math font; [`to_unicode`] stays the plain text for search and
+/// copying.
+pub fn to_math_text(tex: &str) -> String {
+    tidy(&convert(tex, 0, true))
 }
 
 /// Deepest nesting (groups, commands' arguments) read as math; past it
 /// the rest stays as written, so no input can exhaust the stack.
 const MAX_DEPTH: usize = 64;
 
-fn convert(tex: &str, depth: usize) -> String {
+fn convert(tex: &str, depth: usize, italic: bool) -> String {
     let chars: Vec<char> = tex.chars().collect();
     let mut p = Parser {
         s: &chars,
@@ -21,6 +29,7 @@ fn convert(tex: &str, depth: usize) -> String {
         depth,
         compound: false,
         open: false,
+        italic,
     };
     p.seq(None)
 }
@@ -35,6 +44,8 @@ struct Parser<'a> {
     /// The atom just read is a fraction or a root, which runs into
     /// whatever follows: `\frac{1}{2}3` must not read 1/23.
     open: bool,
+    /// Letters are variables, set in math italic.
+    italic: bool,
 }
 
 impl Parser<'_> {
@@ -66,7 +77,16 @@ impl Parser<'_> {
                     }
                     last.2 = false;
                     let arg = self.arg();
+                    // `\log_2 x` reads log₂ x: the space after a function
+                    // name moves past its scripts.
+                    let spaced = out.ends_with(' ');
+                    if spaced {
+                        out.pop();
+                    }
                     out.push_str(&script(&arg, c == '^'));
+                    if spaced {
+                        out.push(' ');
+                    }
                 }
                 _ => {
                     let start = out.len();
@@ -121,7 +141,7 @@ impl Parser<'_> {
             }
             inner.push(c);
         }
-        Some(tidy(&convert(&inner, self.depth + 1)))
+        Some(tidy(&convert(&inner, self.depth + 1, self.italic)))
     }
 
     fn skip_spaces(&mut self) {
@@ -161,8 +181,17 @@ impl Parser<'_> {
             '*' => "∗".into(),
             '\'' => "′".into(),
             c if c.is_whitespace() => " ".into(),
+            c if self.italic && c.is_ascii_alphabetic() => italic(c).to_string(),
             c => c.to_string(),
         }
+    }
+
+    /// The next argument with letters upright (`\mathrm{d}`).
+    fn upright_arg(&mut self) -> String {
+        let was = std::mem::replace(&mut self.italic, false);
+        let a = self.arg();
+        self.italic = was;
+        a
     }
 
     fn command(&mut self) -> String {
@@ -232,10 +261,14 @@ impl Parser<'_> {
                     }
                     return out;
                 }
-                self.arg()
+                if matches!(name.as_str(), "mathit" | "boldsymbol" | "bm") {
+                    self.arg()
+                } else {
+                    self.upright_arg()
+                }
             }
-            "mathbb" => self.arg().chars().map(double_struck).collect(),
-            "mathcal" | "mathscr" => self.arg().chars().map(script_letter).collect(),
+            "mathbb" => self.upright_arg().chars().map(double_struck).collect(),
+            "mathcal" | "mathscr" => self.upright_arg().chars().map(script_letter).collect(),
             "hat" | "widehat" => accent(&self.arg(), '\u{302}'),
             "bar" | "overline" => accent(&self.arg(), '\u{305}'),
             "tilde" | "widetilde" => accent(&self.arg(), '\u{303}'),
@@ -256,6 +289,7 @@ impl Parser<'_> {
             "pmod" => format!(" (mod {})", self.arg()),
             "bmod" | "mod" => " mod ".into(),
             _ => match symbol(&name) {
+                Some(s) if self.italic => s.chars().map(italic).collect(),
                 Some(s) => s.to_string(),
                 None if is_function(&name) => format!("{name} "),
                 None => name,
@@ -315,7 +349,7 @@ fn script(x: &str, up: bool) -> String {
     // `x^(2³)`, never `x²³`.
     let nested = x.chars().any(|c| SCRIPT_CHARS.contains(c));
     if let Some(s) = (!nested)
-        .then(|| x.chars().map(map).collect::<Option<String>>())
+        .then(|| x.chars().map(|c| map(plain(c))).collect::<Option<String>>())
         .flatten()
     {
         if !s.is_empty() {
@@ -425,7 +459,34 @@ fn to_sub(c: char) -> Option<char> {
     })
 }
 
+/// A Latin letter or lowercase Greek letter in Unicode math italic.
+fn italic(c: char) -> char {
+    let shifted = |base: u32, from: char| char::from_u32(base + (c as u32 - from as u32));
+    match c {
+        'h' => Some('ℎ'),
+        'a'..='z' => shifted(0x1D44E, 'a'),
+        'A'..='Z' => shifted(0x1D434, 'A'),
+        'α'..='ω' => shifted(0x1D6FC, 'α'),
+        _ => None,
+    }
+    .unwrap_or(c)
+}
+
+/// [`italic`] undone.
+fn plain(c: char) -> char {
+    let back = |from: u32, base: char| char::from_u32(base as u32 + (c as u32 - from));
+    match c as u32 {
+        0x210E => Some('h'),
+        0x1D44E..=0x1D467 => back(0x1D44E, 'a'),
+        0x1D434..=0x1D44D => back(0x1D434, 'A'),
+        0x1D6FC..=0x1D714 => back(0x1D6FC, 'α'),
+        _ => None,
+    }
+    .unwrap_or(c)
+}
+
 fn double_struck(c: char) -> char {
+    let c = plain(c);
     match c {
         'C' => 'ℂ',
         'H' => 'ℍ',
@@ -441,6 +502,7 @@ fn double_struck(c: char) -> char {
 }
 
 fn script_letter(c: char) -> char {
+    let c = plain(c);
     match c {
         'B' => 'ℬ',
         'E' => 'ℰ',
@@ -734,6 +796,26 @@ mod tests {
         // Unbalanced input does not panic.
         assert_eq!(u(r"\frac{1"), "1/");
         assert_eq!(u("x^"), "x^");
+    }
+
+    #[test]
+    fn math_text_sets_variables_in_italic_and_the_rest_upright() {
+        let m = super::to_math_text;
+        assert_eq!(m(r"E=mc^2"), "𝐸 = 𝑚𝑐²");
+        assert_eq!(m(r"\alpha_i^2 \le \frac{1}{n}"), "𝛼ᵢ² ≤ 1/𝑛");
+        assert_eq!(m(r"\sin\theta + h"), "sin 𝜃 + ℎ");
+        assert_eq!(m(r"\mathrm{d}x"), "d𝑥");
+        assert_eq!(m(r"\mathbb{R}^n"), "ℝⁿ");
+        assert_eq!(m(r"\text{if } x"), "if 𝑥");
+        assert_eq!(m(r"\Delta t"), "Δ 𝑡");
+        // The plain reading is unchanged, for search and copying.
+        assert_eq!(u(r"\sin\theta + h"), "sin θ + h");
+    }
+
+    #[test]
+    fn a_function_name_keeps_its_scripts_close() {
+        assert_eq!(u(r"\log_2 x"), "log₂ x");
+        assert_eq!(u(r"\sin^2 x"), "sin² x");
     }
 
     #[test]

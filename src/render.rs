@@ -1132,6 +1132,64 @@ fn push_code_with_hl<'a>(
     let _ = pal;
 }
 
+/// Inline math: its reading in math italic, set in the math font a touch
+/// larger, since Latin Modern's letters run smaller than Inter's. Search
+/// matches the plain reading, so a match lights the whole formula.
+fn push_math<'a>(
+    text: &str,
+    shown: &'a str,
+    pal: &Palette,
+    size: f32,
+    st: &Style,
+    out: &mut Vec<RtSpan<'a>>,
+    ctx: &mut HlCtx<'_>,
+) {
+    let mut bg = None;
+    if !ctx.query.is_empty() {
+        let hits = text
+            .to_lowercase()
+            .matches(ctx.lower_query.as_str())
+            .count();
+        if hits > 0 {
+            let current = ctx
+                .current_in_block
+                .is_some_and(|c| (ctx.counter..ctx.counter + hits).contains(&c));
+            bg = Some(if current {
+                ctx.pal.match_current_bg
+            } else {
+                ctx.pal.match_bg
+            });
+            ctx.counter += hits;
+        }
+    }
+    // Runs: the math font, except the glyphs it draws for display math
+    // only (a radical that hangs below the line, `^` as an accent), which
+    // keep the body face.
+    let body_face = |c: char| matches!(c, '√' | '∛' | '∜' | '^');
+    let mut start = 0;
+    for (i, c) in shown.char_indices().chain([(shown.len(), ' ')]) {
+        let end_of_run = i == shown.len()
+            || (i > start && body_face(c) != shown[start..].starts_with(body_face));
+        if !end_of_run || i == start {
+            continue;
+        }
+        let run = &shown[start..i];
+        let mut s = make_span(run, pal, size, st, false, None, bg);
+        if !run.starts_with(body_face) {
+            let mut font = iced::Font::with_name(crate::fonts::MATH_FAMILY);
+            if st.bold {
+                font.weight = iced::font::Weight::Bold;
+            }
+            s = s.font(font).size(size * MATH_SCALE);
+        }
+        out.push(s);
+        start = i;
+    }
+}
+
+/// Inline math's size against the body text.
+const MATH_SCALE: f32 = 1.08;
+
 fn push_span<'a>(
     i: &'a Inline,
     out: &mut Vec<RtSpan<'a>>,
@@ -1143,12 +1201,7 @@ fn push_span<'a>(
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
         Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
-        // Inline math: its Unicode reading, in italics like typeset math.
-        Inline::Math { text, .. } => {
-            let mut child = st.clone();
-            child.italic = true;
-            push_text_with_hl(text.as_str(), pal, size, &child, false, out, ctx)
-        }
+        Inline::Math { text, shown, .. } => push_math(text, shown, pal, size, &st, out, ctx),
         Inline::Emph(c) => {
             for x in c {
                 let mut child = st.clone();
