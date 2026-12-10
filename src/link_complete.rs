@@ -201,6 +201,8 @@ fn encode_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            // First, so a name like `100%20.md` survives decoding.
+            '%' => out.push_str("%25"),
             ' ' => out.push_str("%20"),
             '(' => out.push_str("%28"),
             ')' => out.push_str("%29"),
@@ -283,6 +285,12 @@ mod tests {
             ["Project%20Plan.md)", "../archive/old%20project.md)"]
         );
         assert_eq!(got[1].detail, "../archive");
+        let odd = [PathBuf::from("/w/notes/100%20.md")];
+        let q = Trigger {
+            kind: TriggerKind::Markdown,
+            query: "100".into(),
+        };
+        assert_eq!(items(&q, &odd, Some(cur), &[])[0].insert, "100%2520.md)");
 
         let wiki = Trigger {
             kind: TriggerKind::Wiki,
