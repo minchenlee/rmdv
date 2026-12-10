@@ -8216,3 +8216,35 @@ fn our_own_save_echo_is_not_a_conflict() {
     });
     assert!(app.external_conflict.is_none());
 }
+
+#[test]
+fn accepting_after_an_undo_replaces_only_the_query_left() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        workspace_files: vec![PathBuf::from("/w/Project.md")],
+        editor: Some(Content::with_text("")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[pr");
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[Project]]");
+}
+
+#[test]
+fn a_disk_change_back_to_the_baseline_clears_the_conflict() {
+    let (mut app, path) = conflict_app("baseline");
+    assert!(app.external_conflict.is_some());
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "base\n".into())),
+    });
+    assert!(app.external_conflict.is_none());
+}

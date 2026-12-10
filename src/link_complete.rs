@@ -144,6 +144,17 @@ pub fn items(
                         .unwrap_or_default();
                     let is_md = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
                     let name = if is_md { stem } else { label.clone() };
+                    // Another file of the same name would win the lookup
+                    // (beside this file first): write the path instead.
+                    let shared = files
+                        .iter()
+                        .any(|o| o != p && o.file_name() == p.file_name());
+                    let name = if shared {
+                        let rel = rel.strip_suffix(".md").unwrap_or(&rel);
+                        rel.to_string()
+                    } else {
+                        name
+                    };
                     format!("{name}{closer}")
                 }
                 TriggerKind::Markdown => format!("{}{closer}", encode_path(&rel)),
@@ -280,6 +291,21 @@ mod tests {
         let got = items(&wiki, &files, Some(cur), &[]);
         assert_eq!(got.len(), 3, "the edited file is not offered");
         assert!(got.iter().any(|i| i.insert == "Project Plan]]"));
+    }
+
+    #[test]
+    fn a_wikilink_to_a_shared_name_writes_its_path() {
+        let files: Vec<PathBuf> = ["/w/a/Note.md", "/w/b/Note.md", "/w/a/here.md"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let wiki = Trigger {
+            kind: TriggerKind::Wiki,
+            query: "note".into(),
+        };
+        let got = items(&wiki, &files, Some(Path::new("/w/a/here.md")), &[]);
+        let inserts: Vec<_> = got.iter().map(|i| i.insert.as_str()).collect();
+        assert_eq!(inserts, ["Note]]", "../b/Note]]"]);
     }
 
     #[test]

@@ -2555,6 +2555,7 @@ impl App {
                 if changed {
                     self.bump_file_refresh_generation();
                 }
+                self.refresh_link_complete();
                 Task::none()
             }
             Message::EditorRedo => {
@@ -2572,6 +2573,7 @@ impl App {
                 if changed {
                     self.bump_file_refresh_generation();
                 }
+                self.refresh_link_complete();
                 Task::none()
             }
             Message::SaveFile => {

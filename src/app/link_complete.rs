@@ -73,10 +73,19 @@ impl App {
 
     /// Replace the query with suggestion `index`; one undo step.
     pub(super) fn link_complete_accept(&mut self, index: Option<usize>) -> Task<Message> {
-        let Some(lc) = self.link_complete.take() else {
+        let Some(shown) = self.link_complete.take() else {
             return Task::none();
         };
-        let Some(item) = lc.items.get(index.unwrap_or(lc.selected)) else {
+        let Some(chosen) = shown.items.get(index.unwrap_or(shown.selected)) else {
+            return Task::none();
+        };
+        // The text may have changed since the popup drew (an undo): take
+        // the query as it is now, and only if it still offers that item.
+        let Some(lc) = self.link_complete_now() else {
+            return Task::none();
+        };
+        let Some(item) = lc.items.iter().find(|i| *i == chosen) else {
+            self.link_complete = Some(lc);
             return Task::none();
         };
         let mut insert = item.insert.clone();

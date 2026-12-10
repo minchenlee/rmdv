@@ -21,7 +21,12 @@ impl App {
         path: PathBuf,
         disk: String,
     ) -> Task<Message> {
-        if disk == self.saved_source || self.file.as_deref() != Some(path.as_path()) {
+        if self.file.as_deref() != Some(path.as_path()) {
+            return Task::none();
+        }
+        if disk == self.saved_source {
+            // Back to the text the edits started from: nothing to choose.
+            self.external_conflict = None;
             return Task::none();
         }
         self.external_conflict = Some(ExternalConflict { path, disk });
