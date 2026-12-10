@@ -131,7 +131,7 @@ fn collect_inline_urls(inlines: &[Inline], out: &mut HashSet<String>) {
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                 collect_inline_urls(c, out)
             }
-            Inline::Text(_) | Inline::Code(_) => {}
+            Inline::Text(_) | Inline::Code(_) | Inline::Math { .. } => {}
         }
     }
 }

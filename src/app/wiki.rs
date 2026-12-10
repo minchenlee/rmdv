@@ -87,7 +87,7 @@ impl App {
                 Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                     self.resolve_inlines(c)
                 }
-                Inline::Text(_) | Inline::Code(_) => {}
+                Inline::Text(_) | Inline::Code(_) | Inline::Math { .. } => {}
             }
         }
     }

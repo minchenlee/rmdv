@@ -1,0 +1,638 @@
+//! Inline math (`$…$`) as Unicode text: `$\alpha_i^2 \le \frac{1}{n}$`
+//! reads `αᵢ² ≤ 1/n`. It flows inside a paragraph like any other text,
+//! wraps, and selects; display math (`$$…$$`) is typeset by `iced_math`
+//! instead. What has no Unicode form keeps a readable spelling
+//! (`x^(a+b)`, `\unknown` → `unknown`).
+
+/// The Unicode reading of the TeX math `tex`.
+pub fn to_unicode(tex: &str) -> String {
+    let chars: Vec<char> = tex.chars().collect();
+    let mut p = Parser { s: &chars, i: 0 };
+    let out = p.seq(None);
+    tidy(&out)
+}
+
+struct Parser<'a> {
+    s: &'a [char],
+    i: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<char> {
+        self.s.get(self.i).copied()
+    }
+
+    /// Items until `end` (a closing `}`) or the end of the input.
+    fn seq(&mut self, end: Option<char>) -> String {
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            if Some(c) == end {
+                self.i += 1;
+                return out;
+            }
+            match c {
+                '^' | '_' => {
+                    self.i += 1;
+                    let arg = self.arg();
+                    out.push_str(&script(&arg, c == '^'));
+                }
+                _ => out.push_str(&self.atom()),
+            }
+        }
+        out
+    }
+
+    /// One argument: a `{group}`, a command, or one character.
+    fn arg(&mut self) -> String {
+        self.skip_spaces();
+        match self.peek() {
+            Some('{') => {
+                self.i += 1;
+                self.seq(Some('}'))
+            }
+            Some(_) => self.atom(),
+            None => String::new(),
+        }
+    }
+
+    /// `[optional]` after a command, if there.
+    fn optional(&mut self) -> Option<String> {
+        if self.peek() != Some('[') {
+            return None;
+        }
+        self.i += 1;
+        let mut depth = 0;
+        let mut inner = String::new();
+        while let Some(c) = self.peek() {
+            self.i += 1;
+            match c {
+                '[' => depth += 1,
+                ']' if depth == 0 => break,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            inner.push(c);
+        }
+        Some(to_unicode(&inner))
+    }
+
+    fn skip_spaces(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.i += 1;
+        }
+    }
+
+    fn atom(&mut self) -> String {
+        let Some(c) = self.peek() else {
+            return String::new();
+        };
+        self.i += 1;
+        match c {
+            '{' => self.seq(Some('}')),
+            '}' => String::new(),
+            '~' => " ".into(),
+            '\\' => self.command(),
+            '-' => "−".into(),
+            '*' => "∗".into(),
+            '\'' => "′".into(),
+            c if c.is_whitespace() => " ".into(),
+            c => c.to_string(),
+        }
+    }
+
+    fn command(&mut self) -> String {
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            self.i += 1;
+        }
+        if self.i == start {
+            // `\{`, `\,`, `\\` …: one symbol.
+            let Some(c) = self.peek() else {
+                return String::new();
+            };
+            self.i += 1;
+            return match c {
+                ',' | ':' | ';' | ' ' => " ".into(),
+                '!' => String::new(),
+                '\\' => " ".into(),
+                '|' => "‖".into(),
+                c => c.to_string(),
+            };
+        }
+        let name: String = self.s[start..self.i].iter().collect();
+        match name.as_str() {
+            "frac" | "dfrac" | "tfrac" | "cfrac" => {
+                let a = self.arg();
+                let b = self.arg();
+                format!("{}/{}", wrap(&a), wrap(&b))
+            }
+            "binom" => {
+                let a = self.arg();
+                let b = self.arg();
+                format!("C({a}, {b})")
+            }
+            "sqrt" => {
+                let n = self.optional();
+                let x = self.arg();
+                let root = match n.as_deref() {
+                    Some("3") => "∛".to_string(),
+                    Some("4") => "∜".to_string(),
+                    Some(n) => format!("{}√", script(n, true)),
+                    None => "√".to_string(),
+                };
+                format!("{root}{}", wrap(&x))
+            }
+            "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf"
+            | "mathtt" | "boldsymbol" | "bm" | "operatorname" | "mbox" | "hbox" => {
+                self.skip_spaces();
+                if self.peek() == Some('{') && name.starts_with("text") || name == "mbox" {
+                    // Text keeps its spaces and backslashes as written.
+                    self.i += 1;
+                    let mut depth = 0;
+                    let mut out = String::new();
+                    while let Some(c) = self.peek() {
+                        self.i += 1;
+                        match c {
+                            '{' => depth += 1,
+                            '}' if depth == 0 => break,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                        out.push(c);
+                    }
+                    return out;
+                }
+                self.arg()
+            }
+            "mathbb" => self.arg().chars().map(double_struck).collect(),
+            "mathcal" | "mathscr" => self.arg().chars().map(script_letter).collect(),
+            "hat" | "widehat" => accent(&self.arg(), '\u{302}'),
+            "bar" | "overline" => accent(&self.arg(), '\u{305}'),
+            "tilde" | "widetilde" => accent(&self.arg(), '\u{303}'),
+            "vec" | "overrightarrow" => accent(&self.arg(), '\u{20d7}'),
+            "dot" => accent(&self.arg(), '\u{307}'),
+            "ddot" => accent(&self.arg(), '\u{308}'),
+            "underline" => accent(&self.arg(), '\u{332}'),
+            "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl"
+            | "Bigr" | "displaystyle" | "textstyle" | "limits" | "nolimits" => {
+                // `\left.` is an invisible delimiter.
+                if matches!(name.as_str(), "left" | "right") && self.peek() == Some('.') {
+                    self.i += 1;
+                }
+                String::new()
+            }
+            "quad" => "  ".into(),
+            "qquad" => "    ".into(),
+            "pmod" => format!(" (mod {})", self.arg()),
+            "bmod" | "mod" => " mod ".into(),
+            _ => match symbol(&name) {
+                Some(s) => s.to_string(),
+                None if is_function(&name) => format!("{name} "),
+                None => name,
+            },
+        }
+    }
+}
+
+/// `a` as one operand of `/` or `√`: in parentheses when it has more
+/// than one symbol.
+fn wrap(a: &str) -> String {
+    let a = a.trim();
+    if a.chars().count() <= 1
+        || a.chars()
+            .all(|c| c.is_alphanumeric() || is_combining(c) || is_script(c))
+            && !a.contains(char::is_whitespace)
+            && a.chars().filter(|c| c.is_alphabetic()).count() <= 1
+    {
+        a.to_string()
+    } else {
+        format!("({a})")
+    }
+}
+
+fn is_combining(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{20d0}'..='\u{20ff}')
+}
+
+fn is_script(c: char) -> bool {
+    to_sup(c) == Some(c) || to_sub(c) == Some(c) || "⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉".contains(c)
+}
+
+fn accent(x: &str, mark: char) -> String {
+    let mut out = String::new();
+    let mut chars = x.chars();
+    if let Some(first) = chars.next() {
+        out.push(first);
+        out.push(mark);
+    }
+    out.extend(chars);
+    out
+}
+
+/// `x` as a superscript (`up`) or subscript: Unicode script characters
+/// when every character has one, else `^(x)` / `_(x)`.
+fn script(x: &str, up: bool) -> String {
+    let x = x.trim();
+    let map = if up { to_sup } else { to_sub };
+    if let Some(s) = x.chars().map(map).collect::<Option<String>>() {
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    let mark = if up { '^' } else { '_' };
+    if x.chars().count() <= 1 {
+        format!("{mark}{x}")
+    } else {
+        format!("{mark}({x})")
+    }
+}
+
+fn to_sup(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '⁰',
+        '1' => '¹',
+        '2' => '²',
+        '3' => '³',
+        '4' => '⁴',
+        '5' => '⁵',
+        '6' => '⁶',
+        '7' => '⁷',
+        '8' => '⁸',
+        '9' => '⁹',
+        '+' => '⁺',
+        '−' | '-' => '⁻',
+        '=' => '⁼',
+        '(' => '⁽',
+        ')' => '⁾',
+        'a' => 'ᵃ',
+        'b' => 'ᵇ',
+        'c' => 'ᶜ',
+        'd' => 'ᵈ',
+        'e' => 'ᵉ',
+        'f' => 'ᶠ',
+        'g' => 'ᵍ',
+        'h' => 'ʰ',
+        'i' => 'ⁱ',
+        'j' => 'ʲ',
+        'k' => 'ᵏ',
+        'l' => 'ˡ',
+        'm' => 'ᵐ',
+        'n' => 'ⁿ',
+        'o' => 'ᵒ',
+        'p' => 'ᵖ',
+        'r' => 'ʳ',
+        's' => 'ˢ',
+        't' => 'ᵗ',
+        'u' => 'ᵘ',
+        'v' => 'ᵛ',
+        'w' => 'ʷ',
+        'x' => 'ˣ',
+        'y' => 'ʸ',
+        'z' => 'ᶻ',
+        'T' => 'ᵀ',
+        '′' => '′',
+        '∗' => '*',
+        ' ' => ' ',
+        c @ ('⁰' | '¹' | '²' | '³' | '⁴' | '⁵' | '⁶' | '⁷' | '⁸' | '⁹') => c,
+        _ => return None,
+    })
+}
+
+fn to_sub(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '₀',
+        '1' => '₁',
+        '2' => '₂',
+        '3' => '₃',
+        '4' => '₄',
+        '5' => '₅',
+        '6' => '₆',
+        '7' => '₇',
+        '8' => '₈',
+        '9' => '₉',
+        '+' => '₊',
+        '−' | '-' => '₋',
+        '=' => '₌',
+        '(' => '₍',
+        ')' => '₎',
+        'a' => 'ₐ',
+        'e' => 'ₑ',
+        'h' => 'ₕ',
+        'i' => 'ᵢ',
+        'j' => 'ⱼ',
+        'k' => 'ₖ',
+        'l' => 'ₗ',
+        'm' => 'ₘ',
+        'n' => 'ₙ',
+        'o' => 'ₒ',
+        'p' => 'ₚ',
+        'r' => 'ᵣ',
+        's' => 'ₛ',
+        't' => 'ₜ',
+        'u' => 'ᵤ',
+        'v' => 'ᵥ',
+        'x' => 'ₓ',
+        ' ' => ' ',
+        c @ ('₀' | '₁' | '₂' | '₃' | '₄' | '₅' | '₆' | '₇' | '₈' | '₉') => c,
+        _ => return None,
+    })
+}
+
+fn double_struck(c: char) -> char {
+    match c {
+        'C' => 'ℂ',
+        'H' => 'ℍ',
+        'N' => 'ℕ',
+        'P' => 'ℙ',
+        'Q' => 'ℚ',
+        'R' => 'ℝ',
+        'Z' => 'ℤ',
+        'A'..='Z' => char::from_u32(0x1D538 + (c as u32 - 'A' as u32)).unwrap_or(c),
+        '1' => '𝟙',
+        c => c,
+    }
+}
+
+fn script_letter(c: char) -> char {
+    match c {
+        'B' => 'ℬ',
+        'E' => 'ℰ',
+        'F' => 'ℱ',
+        'H' => 'ℋ',
+        'I' => 'ℐ',
+        'L' => 'ℒ',
+        'M' => 'ℳ',
+        'R' => 'ℛ',
+        'A'..='Z' => char::from_u32(0x1D49C + (c as u32 - 'A' as u32)).unwrap_or(c),
+        c => c,
+    }
+}
+
+fn is_function(name: &str) -> bool {
+    matches!(
+        name,
+        "sin"
+            | "cos"
+            | "tan"
+            | "cot"
+            | "sec"
+            | "csc"
+            | "arcsin"
+            | "arccos"
+            | "arctan"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "log"
+            | "ln"
+            | "lg"
+            | "exp"
+            | "lim"
+            | "liminf"
+            | "limsup"
+            | "max"
+            | "min"
+            | "sup"
+            | "inf"
+            | "det"
+            | "dim"
+            | "ker"
+            | "deg"
+            | "gcd"
+            | "arg"
+            | "Pr"
+            | "hom"
+    )
+}
+
+fn symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        // Greek.
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ϵ",
+        "varepsilon" => "ε",
+        "zeta" => "ζ",
+        "eta" => "η",
+        "theta" => "θ",
+        "vartheta" => "ϑ",
+        "iota" => "ι",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "mu" => "μ",
+        "nu" => "ν",
+        "xi" => "ξ",
+        "omicron" => "ο",
+        "pi" => "π",
+        "varpi" => "ϖ",
+        "rho" => "ρ",
+        "varrho" => "ϱ",
+        "sigma" => "σ",
+        "varsigma" => "ς",
+        "tau" => "τ",
+        "upsilon" => "υ",
+        "phi" => "ϕ",
+        "varphi" => "φ",
+        "chi" => "χ",
+        "psi" => "ψ",
+        "omega" => "ω",
+        "Gamma" => "Γ",
+        "Delta" => "Δ",
+        "Theta" => "Θ",
+        "Lambda" => "Λ",
+        "Xi" => "Ξ",
+        "Pi" => "Π",
+        "Sigma" => "Σ",
+        "Upsilon" => "Υ",
+        "Phi" => "Φ",
+        "Psi" => "Ψ",
+        "Omega" => "Ω",
+        // Big operators.
+        "sum" => "∑",
+        "prod" => "∏",
+        "coprod" => "∐",
+        "int" => "∫",
+        "iint" => "∬",
+        "iiint" => "∭",
+        "oint" => "∮",
+        "bigcup" => "⋃",
+        "bigcap" => "⋂",
+        "bigoplus" => "⨁",
+        "bigotimes" => "⨂",
+        // Relations.
+        "le" | "leq" => "≤",
+        "ge" | "geq" => "≥",
+        "ne" | "neq" => "≠",
+        "approx" => "≈",
+        "equiv" => "≡",
+        "sim" => "∼",
+        "simeq" => "≃",
+        "cong" => "≅",
+        "propto" => "∝",
+        "ll" => "≪",
+        "gg" => "≫",
+        "prec" => "≺",
+        "succ" => "≻",
+        "preceq" => "⪯",
+        "succeq" => "⪰",
+        "in" => "∈",
+        "notin" => "∉",
+        "ni" => "∋",
+        "subset" => "⊂",
+        "supset" => "⊃",
+        "subseteq" => "⊆",
+        "supseteq" => "⊇",
+        "subsetneq" => "⊊",
+        "mid" => "∣",
+        "nmid" => "∤",
+        "parallel" => "∥",
+        "perp" => "⊥",
+        "models" => "⊨",
+        "vdash" => "⊢",
+        "coloneqq" => "≔",
+        "doteq" => "≐",
+        // Binary operators.
+        "pm" => "±",
+        "mp" => "∓",
+        "times" => "×",
+        "div" => "÷",
+        "cdot" => "·",
+        "ast" => "∗",
+        "star" => "⋆",
+        "circ" => "∘",
+        "bullet" => "∙",
+        "oplus" => "⊕",
+        "ominus" => "⊖",
+        "otimes" => "⊗",
+        "odot" => "⊙",
+        "cup" => "∪",
+        "cap" => "∩",
+        "setminus" => "∖",
+        "wedge" | "land" => "∧",
+        "vee" | "lor" => "∨",
+        "neg" | "lnot" => "¬",
+        // Arrows.
+        "to" | "rightarrow" => "→",
+        "leftarrow" | "gets" => "←",
+        "leftrightarrow" => "↔",
+        "Rightarrow" | "implies" => "⇒",
+        "Leftarrow" => "⇐",
+        "Leftrightarrow" | "iff" => "⇔",
+        "mapsto" => "↦",
+        "longrightarrow" => "⟶",
+        "longleftarrow" => "⟵",
+        "Longrightarrow" => "⟹",
+        "uparrow" => "↑",
+        "downarrow" => "↓",
+        "hookrightarrow" => "↪",
+        // Misc.
+        "infty" => "∞",
+        "partial" => "∂",
+        "nabla" => "∇",
+        "forall" => "∀",
+        "exists" => "∃",
+        "nexists" => "∄",
+        "emptyset" | "varnothing" => "∅",
+        "angle" => "∠",
+        "triangle" => "△",
+        "hbar" => "ℏ",
+        "ell" => "ℓ",
+        "Re" => "ℜ",
+        "Im" => "ℑ",
+        "aleph" => "ℵ",
+        "prime" => "′",
+        "dagger" => "†",
+        "deg" => "°",
+        "ldots" | "dots" | "dotsc" | "dotsb" => "…",
+        "cdots" => "⋯",
+        "vdots" => "⋮",
+        "ddots" => "⋱",
+        "therefore" => "∴",
+        "because" => "∵",
+        "top" => "⊤",
+        "bot" => "⊥",
+        // Delimiters.
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        "lceil" => "⌈",
+        "rceil" => "⌉",
+        "lfloor" => "⌊",
+        "rfloor" => "⌋",
+        "lvert" | "rvert" | "vert" => "|",
+        "lVert" | "rVert" | "Vert" => "‖",
+        "lbrace" => "{",
+        "rbrace" => "}",
+        "backslash" => "\\",
+        _ => return None,
+    })
+}
+
+/// Spaces around relations and arrows, none doubled or at the ends.
+fn tidy(s: &str) -> String {
+    const SPACED: &str = "=≤≥≠≈≡∼≃≅∝≪≫∈∉⊂⊃⊆⊇→←↔⇒⇐⇔↦⟶⟹<>±×÷";
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if SPACED.contains(c) {
+            // A leading `−`/`±` stays tight (`−x`, `±1`).
+            if !out.trim_end().is_empty() {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push(c);
+                out.push(' ');
+            } else {
+                out.push(c);
+            }
+            continue;
+        }
+        if c == ' ' && (out.ends_with([' ', '(', '[', '{', '⟨']) || out.is_empty()) {
+            continue;
+        }
+        if matches!(c, ')' | ']' | '}' | '⟩' | ',') && out.ends_with(' ') {
+            out.pop();
+        }
+        out.push(c);
+    }
+    out.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_unicode as u;
+
+    #[test]
+    fn common_inline_math_reads_naturally() {
+        assert_eq!(u("x^2"), "x²");
+        assert_eq!(u("a_i"), "aᵢ");
+        assert_eq!(u("x_{n+1}"), "xₙ₊₁");
+        assert_eq!(u(r"\alpha + \beta"), "α + β");
+        assert_eq!(u(r"a \le b"), "a ≤ b");
+        assert_eq!(u(r"\frac{1}{2}"), "1/2");
+        assert_eq!(u(r"\frac{a+b}{c}"), "(a+b)/c");
+        assert_eq!(u(r"\sqrt{x}"), "√x");
+        assert_eq!(u(r"\sqrt{x+1}"), "√(x+1)");
+        assert_eq!(u(r"\sqrt[3]{x}"), "∛x");
+        assert_eq!(u(r"x \in \mathbb{R}"), "x ∈ ℝ");
+        assert_eq!(u(r"\sum_{i=1}^{n} i"), "∑ᵢ₌₁ⁿ i");
+        assert_eq!(u(r"E = mc^2"), "E = mc²");
+        assert_eq!(u(r"\sin x"), "sin x");
+        assert_eq!(u(r"f(x) \to \infty"), "f(x) → ∞");
+        assert_eq!(u(r"\hat{x}"), "x\u{302}");
+        assert_eq!(u(r"-1"), "−1");
+    }
+
+    #[test]
+    fn what_has_no_unicode_form_stays_readable() {
+        assert_eq!(u("x^{q}"), "x^q");
+        assert_eq!(u("e^{i\\pi}"), "e^(iπ)");
+        assert_eq!(u(r"\text{if } x"), "if x");
+        assert_eq!(u(r"\unknowncmd"), "unknowncmd");
+        assert_eq!(u(r"\left( x \right)"), "(x)");
+        assert_eq!(u(""), "");
+        // Unbalanced input does not panic.
+        assert_eq!(u(r"\frac{1"), "1/");
+        assert_eq!(u("x^"), "x^");
+    }
+}

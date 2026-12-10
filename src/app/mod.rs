@@ -4651,7 +4651,7 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
     items
         .iter()
         .map(|i| match i {
-            Inline::Text(t) | Inline::Code(t) => t.len(),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => t.len(),
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                 inline_text_bytes(c)
             }

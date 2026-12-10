@@ -552,7 +552,7 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
     use std::mem::discriminant;
     discriminant(i).hash(h);
     match i {
-        Inline::Text(s) | Inline::Code(s) => s.hash(h),
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => s.hash(h),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 fmt_inline(x, h);
@@ -674,8 +674,8 @@ impl ParseState {
             Event::SoftBreak | Event::HardBreak => {
                 self.push_inline(Inline::Text("\n".into()), offset, false)
             }
-            // Block-only math scope: display math becomes a Math diagram block;
-            // inline math renders as literal `$…$` source text for now. The hash
+            // Display math becomes a Math diagram block; inline math becomes
+            // `Inline::Math`, read as Unicode text in the paragraph. The hash
             // must be computed over the cleaned source so cache keys are stable.
             Event::DisplayMath(s) => {
                 let source = self.clean_synthetic_marker(s.into_string());
@@ -692,8 +692,9 @@ impl ParseState {
                 );
             }
             Event::InlineMath(s) => {
-                let s = self.clean_synthetic_marker(s.into_string());
-                self.push_inline(Inline::Text(format!("${}$", s)), offset, true)
+                let tex = self.clean_synthetic_marker(s.into_string());
+                let text = crate::tex_unicode::to_unicode(&tex);
+                self.push_inline(Inline::Math { tex, text }, offset, true)
             }
             Event::Rule => self.push_block(Block::Rule),
             Event::TaskListMarker(checked) => {
@@ -1405,7 +1406,7 @@ fn inline_to_string(v: &[Inline]) -> String {
 
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
-        Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 stringify_inline(x, s);
@@ -1969,6 +1970,7 @@ mod tests {
     fn inline_has_synthetic_marker(i: &Inline) -> bool {
         match i {
             Inline::Text(s) | Inline::Code(s) => has_synthetic_marker(s),
+            Inline::Math { tex, text } => has_synthetic_marker(tex) || has_synthetic_marker(text),
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                 c.iter().any(inline_has_synthetic_marker)
             }
@@ -2023,7 +2025,7 @@ mod tests {
 
     #[test]
     fn no_synthetic_marker_leaks_into_inline_math() {
-        // Inline math renders as literal `$…$` text; no marker may appear in it.
+        // No marker may appear in inline math's TeX or its Unicode reading.
         let src = "計算 $x（X）*的*$ 完成";
         assert!(
             !any_synthetic_marker_in_ast(src),
@@ -2123,17 +2125,26 @@ mod tests {
 
     #[test]
     fn real_inline_math_still_parses_as_math() {
+        // Inline math reads as Unicode (`crate::tex_unicode`).
         for (src, want) in [
-            ("$x^2$", "$x^2$"),
-            ("$a$ and $b$", "$a$ and $b$"),
-            ("$\\alpha$,", "$\\alpha$,"),
-            ("($n$)", "($n$)"),
-            ("$a+b$.", "$a+b$."),
+            ("$x^2$", "x²"),
+            ("$a$ and $b$", "a and b"),
+            ("$\\alpha$,", "α,"),
+            ("($n$)", "(n)"),
+            ("$a+b$.", "a+b."),
         ] {
             assert_eq!(plain_text(src), want, "{src}");
         }
-        // Math inside bold stays one bold span with the math source inside.
-        assert_eq!(strong_texts("**$x^2$**"), vec!["$x^2$".to_string()]);
+        // Math inside bold stays one bold span with the math inside.
+        assert_eq!(strong_texts("**$x^2$**"), vec!["x²".to_string()]);
+        let (blocks, _) = parse("Energy $E=mc^2$ here");
+        let Block::Paragraph(inlines) = &blocks[0].1 else {
+            panic!("paragraph");
+        };
+        assert!(inlines.contains(&Inline::Math {
+            tex: "E=mc^2".into(),
+            text: "E = mc²".into()
+        }));
     }
 
     #[test]

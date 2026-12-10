@@ -863,7 +863,9 @@ const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 
 fn inlines_have_cjk(inlines: &[Inline]) -> bool {
     inlines.iter().any(|i| match i {
-        Inline::Text(t) | Inline::Code(t) => t.chars().any(is_cjk_fallback_char),
+        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
+            t.chars().any(is_cjk_fallback_char)
+        }
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             inlines_have_cjk(c)
         }
@@ -1141,6 +1143,12 @@ fn push_span<'a>(
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
         Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
+        // Inline math: its Unicode reading, in italics like typeset math.
+        Inline::Math { text, .. } => {
+            let mut child = st.clone();
+            child.italic = true;
+            push_text_with_hl(text.as_str(), pal, size, &child, false, out, ctx)
+        }
         Inline::Emph(c) => {
             for x in c {
                 let mut child = st.clone();
@@ -1340,7 +1348,7 @@ fn inline_to_plain(v: &[Inline]) -> String {
     let mut s = String::new();
     fn go(i: &Inline, s: &mut String) {
         match i {
-            Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
             Inline::Emph(c)
             | Inline::Strong(c)
             | Inline::Strike(c)

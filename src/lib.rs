@@ -40,6 +40,7 @@ pub mod selectable;
 pub mod tabs;
 pub mod terminal;
 pub mod tex;
+pub mod tex_unicode;
 pub mod theme;
 pub mod theme_import;
 pub mod theme_load;
