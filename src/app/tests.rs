@@ -8248,3 +8248,25 @@ fn a_disk_change_back_to_the_baseline_clears_the_conflict() {
     });
     assert!(app.external_conflict.is_none());
 }
+
+#[test]
+fn heading_completion_offers_headings_typed_in_this_edit() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        editor: Some(Content::with_text("# Fresh Title\n\nsee ")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[x](#fr".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert!(app
+        .editor
+        .as_ref()
+        .unwrap()
+        .text()
+        .ends_with("[x](#fresh-title)"));
+}

@@ -71,10 +71,12 @@ impl App {
         self.saved_source = c.disk;
         self.dirty = false;
         self.reparse_source();
-        Task::batch([
-            task,
-            self.show_toast("Loaded the disk version. ⌘Z brings your edits back.".into()),
-        ])
+        // The disk text may bring images and diagrams this text did not have.
+        let mut tasks = self.prime_document_images();
+        tasks.push(self.prime_diagram_cache());
+        tasks.push(task);
+        tasks.push(self.show_toast("Loaded the disk version. ⌘Z brings your edits back.".into()));
+        Task::batch(tasks)
     }
 
     /// Write `text` as a snapshot of `path`, away from the update thread.

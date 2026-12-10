@@ -35,11 +35,13 @@ impl App {
         let col = cursor.position.column.min(line.text.len());
         let before = line.text.get(..col)?;
         let trigger = lc::trigger(before)?;
-        let headings: Vec<&str> = self
-            .outline_sections
-            .iter()
-            .map(|s| s.title.as_str())
-            .collect();
+        // Headings of the text being edited, not of the last parse.
+        let titles = if trigger.query.starts_with('#') {
+            lc::headings_in(&ed.text())
+        } else {
+            Vec::new()
+        };
+        let headings: Vec<&str> = titles.iter().map(String::as_str).collect();
         let items = lc::items(
             &trigger,
             &self.workspace_files,

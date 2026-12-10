@@ -168,6 +168,48 @@ pub fn items(
         .collect()
 }
 
+/// The ATX headings (`# Title`) of Markdown `text`, outside code fences,
+/// as the reader titles them (closing `#`s and inline marks dropped).
+pub fn headings_in(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fence: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if line.len() - t.len() > 3 {
+            continue;
+        }
+        let ticks: String = t.chars().take_while(|&c| c == '`' || c == '~').collect();
+        if ticks.len() >= 3 && ticks.chars().all(|c| c == ticks.chars().next().unwrap()) {
+            match &fence {
+                Some(open) if ticks.starts_with(open.as_str()) => fence = None,
+                None => fence = Some(ticks),
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let level = t.chars().take_while(|&c| c == '#').count();
+        if !(1..=6).contains(&level) {
+            continue;
+        }
+        let rest = &t[level..];
+        if !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+            continue;
+        }
+        let title = rest.trim().trim_end_matches('#').trim_end();
+        let title: String = title
+            .chars()
+            .filter(|c| !matches!(c, '*' | '_' | '`'))
+            .collect();
+        if !title.is_empty() {
+            out.push(title);
+        }
+    }
+    out
+}
+
 /// `p` relative to `base` (with `../` as needed), `/`-separated; `p`
 /// itself when there is no base.
 fn display(p: &Path, base: Option<&Path>) -> String {
@@ -299,6 +341,12 @@ mod tests {
         let got = items(&wiki, &files, Some(cur), &[]);
         assert_eq!(got.len(), 3, "the edited file is not offered");
         assert!(got.iter().any(|i| i.insert == "Project Plan]]"));
+    }
+
+    #[test]
+    fn headings_are_read_from_the_text_outside_fences() {
+        let text = "# One\n\n```\n# not\n```\n## Two **bold** ##\n#nospace\n    # indented code\n";
+        assert_eq!(headings_in(text), ["One", "Two bold"]);
     }
 
     #[test]
