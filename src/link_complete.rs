@@ -198,13 +198,38 @@ pub fn headings_in(text: &str) -> Vec<String> {
         if !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
             continue;
         }
-        let title = rest.trim().trim_end_matches('#').trim_end();
-        let title: String = title
-            .chars()
-            .filter(|c| !matches!(c, '*' | '_' | '`'))
-            .collect();
+        let title = plain_title(rest.trim().trim_end_matches('#').trim_end());
         if !title.is_empty() {
             out.push(title);
+        }
+    }
+    out
+}
+
+/// A heading's text as the reader shows it: code spans kept literally
+/// (backticks dropped), `*` emphasis marks dropped, and `_` dropped only
+/// where it opens or closes a word (`_x_`), not inside one (`API_KEY`).
+fn plain_title(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let word = |j: Option<usize>| {
+        j.and_then(|j| chars.get(j))
+            .is_some_and(|c| c.is_alphanumeric())
+    };
+    let mut out = String::new();
+    let mut in_code = false;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '`' {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            out.push(c);
+            continue;
+        }
+        match c {
+            '*' => {}
+            '_' if !(word(i.checked_sub(1)) && word(Some(i + 1))) => {}
+            c => out.push(c),
         }
     }
     out
@@ -347,6 +372,10 @@ mod tests {
     fn headings_are_read_from_the_text_outside_fences() {
         let text = "# One\n\n```\n# not\n```\n## Two **bold** ##\n#nospace\n    # indented code\n";
         assert_eq!(headings_in(text), ["One", "Two bold"]);
+        assert_eq!(
+            headings_in("# `API_KEY` and _x_ and snake_case\n"),
+            ["API_KEY and x and snake_case"]
+        );
     }
 
     #[test]

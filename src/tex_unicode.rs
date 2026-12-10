@@ -285,7 +285,13 @@ fn accent(x: &str, mark: char) -> String {
 fn script(x: &str, up: bool) -> String {
     let x = x.trim();
     let map = if up { to_sup } else { to_sub };
-    if let Some(s) = x.chars().map(map).collect::<Option<String>>() {
+    // An argument with scripts of its own (`2^3`) keeps its nesting:
+    // `x^(2³)`, never `x²³`.
+    let nested = x.chars().any(|c| SCRIPT_CHARS.contains(c));
+    if let Some(s) = (!nested)
+        .then(|| x.chars().map(map).collect::<Option<String>>())
+        .flatten()
+    {
         if !s.is_empty() {
             return s;
         }
@@ -297,6 +303,10 @@ fn script(x: &str, up: bool) -> String {
         format!("{mark}({x})")
     }
 }
+
+/// Every superscript and subscript character `to_sup`/`to_sub` produce.
+const SCRIPT_CHARS: &str =
+    "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ";
 
 fn to_sup(c: char) -> Option<char> {
     Some(match c {
@@ -677,6 +687,7 @@ mod tests {
         assert_eq!(u(r"\sqrt{x}^2"), "(√x)²");
         assert_eq!(u(r"{a+b}^2"), "(a+b)²");
         assert_eq!(u(r"{x}^2"), "x²");
+        assert_eq!(u(r"x^{2^3}"), "x^(2³)");
     }
 
     #[test]
