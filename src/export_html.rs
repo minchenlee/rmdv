@@ -347,14 +347,14 @@ impl Writer<'_> {
                     self.out.push_str(&esc(line));
                 }
             }
-            // Inline math: its Unicode reading, italic, with the TeX kept
-            // as a tooltip.
-            Inline::Math { tex, text } => {
-                self.out.push_str("<em class=\"math\" title=\"");
+            // Inline math: its reading set in math italic, in a math font,
+            // with the TeX kept as a tooltip.
+            Inline::Math { tex, shown, .. } => {
+                self.out.push_str("<span class=\"imath\" title=\"");
                 self.out.push_str(&esc(tex));
                 self.out.push_str("\">");
-                self.out.push_str(&esc(text));
-                self.out.push_str("</em>");
+                self.out.push_str(&esc(shown));
+                self.out.push_str("</span>");
             }
             Inline::Code(c) => {
                 let _ = write!(self.out, "<code>{}</code>", esc(c));
@@ -675,6 +675,7 @@ th{background:var(--code-bg);font-weight:600}
 figure.diagram{margin:0 0 1em;padding:1em;background:#fff;border:1px solid var(--code-border);border-radius:8px;overflow:auto;text-align:center}
 figure.diagram svg{max-width:100%;height:auto}
 .math{overflow-x:auto;text-align:center}.math svg{max-width:100%;height:auto}
+.imath{font-family:"Latin Modern Math","STIX Two Math","Cambria Math",math,serif;font-size:1.1em;white-space:nowrap}
 .callout{border:1px solid var(--code-border);border-left:4px solid var(--accent);border-radius:8px;padding:.6em 1em;background:var(--code-bg)}
 .callout-title{font-weight:600;margin-bottom:.3em}
 summary.callout-title{cursor:pointer}

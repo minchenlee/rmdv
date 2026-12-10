@@ -37,7 +37,7 @@
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
 
-pub const BUNDLED: [&[u8]; 12] = [
+pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/Inter-Variable.ttf"),
     include_bytes!("assets/fonts/Inter-Medium.ttf"),
     include_bytes!("assets/fonts/Inter-SemiBold.ttf"),
@@ -50,7 +50,13 @@ pub const BUNDLED: [&[u8]; 12] = [
     include_bytes!("assets/fonts/NotoSansSC-Bold.otf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Regular.ttf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Bold.ttf"),
+    // Inline math (`$…$`) is set in it: real math italic, upright digits
+    // and operators that match display math, which iced_math draws in it.
+    include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
+
+/// The family inline math is set in.
+pub const MATH_FAMILY: &str = "Latin Modern Math";
 
 /// Brackets and stops that the half-width face covers: opening brackets
 /// first (the first `OPENING` characters), then closing brackets and stops.
