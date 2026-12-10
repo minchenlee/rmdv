@@ -8559,3 +8559,13 @@ fn file_finder_lists_a_pasted_path_outside_the_workspace_first() {
     assert_eq!(app.overlay, Overlay::None);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn command_palette_offers_html_export_and_offline_mode() {
+    let app = App::default();
+    let labels: Vec<&str> = app.command_items().into_iter().map(|(l, _)| l).collect();
+    assert!(labels.contains(&"Export as HTML"));
+    assert!(labels
+        .iter()
+        .any(|l| *l == "Turn Offline Mode On" || *l == "Turn Offline Mode Off"));
+}

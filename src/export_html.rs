@@ -13,7 +13,7 @@
 
 use crate::ast::{Block, DiagramKind, HlSpan, HlStyle, Inline, ListItem};
 use crate::diagram::render_blocking;
-use crate::theme::{Palette, SyntaxPalette};
+use crate::theme::{Palette, ReadingWidth, SyntaxPalette, Typography};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,89 @@ pub struct ExportOptions {
     pub fallback_title: Option<String>,
     /// Never reference a remote resource: remote images become links.
     pub offline: bool,
+    /// The rmdv look to copy. `None` follows the reader's system light/dark
+    /// setting with rmdv's default themes.
+    pub style: Option<ExportStyle>,
+}
+
+/// The theme, type sizes and column width an export copies from rmdv.
+#[derive(Debug, Clone, Copy)]
+pub struct ExportStyle {
+    pub palette: Palette,
+    pub typography: Typography,
+    /// The reading column's cap in CSS pixels (`INFINITY` = full width).
+    pub max_width: f32,
+}
+
+impl ExportStyle {
+    /// A style from a palette and rmdv's reading settings.
+    pub fn new(
+        palette: Palette,
+        typography: Typography,
+        reading_width: ReadingWidth,
+    ) -> ExportStyle {
+        ExportStyle {
+            palette,
+            typography,
+            max_width: reading_width.max_width(typography.body_size),
+        }
+    }
+}
+
+/// How `rmdv export` picks its look: `auto` follows the reader's system,
+/// any other value names a theme; `None` uses the theme saved in rmdv's
+/// settings (or `auto` when none is saved), with the saved font size, line
+/// spacing and reading width. `Err` names an unknown theme.
+pub fn style_for_cli(theme: Option<&str>) -> Result<Option<ExportStyle>, String> {
+    let prefs = crate::prefs::load();
+    let slug = match theme {
+        Some(t) => t.to_string(),
+        None => match prefs.theme.clone() {
+            Some(t) => t,
+            None => return Ok(None),
+        },
+    };
+    if slug.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let (palette, base) = if let Some(preset) = crate::theme::preset_by_slug(&slug) {
+        (crate::theme::palette_for(preset), Typography::DEFAULT)
+    } else {
+        let mut errors = Vec::new();
+        let custom = crate::theme_load::discover(&mut errors)
+            .into_iter()
+            .chain(crate::theme_load::bundled().iter().cloned())
+            .find(|t| t.slug == slug);
+        match custom {
+            Some(t) => (t.palette, t.typography),
+            None => {
+                // A saved theme that no longer exists falls back to auto,
+                // as the app does; a theme named on the command line is an
+                // error.
+                if theme.is_some() {
+                    return Err(format!("unknown theme: {slug} (see `rmdv theme list`)"));
+                }
+                return Ok(None);
+            }
+        }
+    };
+    let typography = base
+        .scaled(crate::prefs::clamp_font_scale(prefs.font_scale))
+        .with_line_spacing(prefs.line_spacing);
+    Ok(Some(ExportStyle::new(
+        palette.with_soft_syntax(prefs.soft_syntax),
+        typography,
+        prefs.reading_width,
+    )))
+}
+
+/// rmdv's own light and dark defaults (`ThemeMode::System`).
+fn auto_styles() -> (ExportStyle, ExportStyle) {
+    let t = Typography::DEFAULT;
+    (
+        ExportStyle::new(Palette::ONE_LIGHT, t, ReadingWidth::Default),
+        ExportStyle::new(Palette::ONE_DARK, t, ReadingWidth::Default),
+    )
 }
 
 /// Render `src` (Markdown) to a complete HTML document.
@@ -56,7 +139,12 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
     let mut page = String::with_capacity(w.out.len() + 8192);
     page.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     page.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    page.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
+    let scheme = match &opts.style {
+        Some(st) if st.palette.is_dark() => "dark",
+        Some(_) => "light",
+        None => "light dark",
+    };
+    let _ = writeln!(page, "<meta name=\"color-scheme\" content=\"{scheme}\">");
     page.push_str(concat!(
         "<meta name=\"generator\" content=\"rmdv ",
         env!("CARGO_PKG_VERSION"),
@@ -69,11 +157,72 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
     }
     let _ = writeln!(page, "<title>{}</title>", esc(&title));
     page.push_str("<style>\n");
-    page.push_str(&stylesheet());
+    page.push_str(&stylesheet(opts.style.as_ref()));
     page.push_str("</style>\n</head>\n<body>\n<main class=\"rmdv\">\n");
     page.push_str(&w.out);
     page.push_str("</main>\n</body>\n</html>\n");
     page
+}
+
+/// The app's "Export as HTML": write `src` (the open document at `path`)
+/// in `style` to [`app_export_target`] and return where it went.
+pub fn export_document(
+    path: &Path,
+    src: &str,
+    style: ExportStyle,
+    offline: bool,
+) -> Result<PathBuf, String> {
+    let out = app_export_target(path);
+    let html = to_html(
+        src,
+        &ExportOptions {
+            base_dir: path.parent().map(Path::to_path_buf),
+            title: None,
+            fallback_title: path
+                .file_stem()
+                .map(|s| crate::compat::display_file_name(&s.to_string_lossy()).into_owned()),
+            offline,
+            style: Some(style),
+        },
+    );
+    std::fs::write(&out, html).map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
+    Ok(out)
+}
+
+/// Where the app's "Export as HTML" writes: `notes.html` beside the
+/// document, unless that name holds a file rmdv did not export, in which case
+/// `notes (2).html`, `notes (3).html`, … The first free name or earlier rmdv
+/// export wins.
+pub fn app_export_target(input: &Path) -> PathBuf {
+    let first = default_output(input);
+    if !first.exists() || is_rmdv_export(&first) {
+        return first;
+    }
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".to_string());
+    let dir = input.parent().unwrap_or(Path::new("."));
+    for n in 2..1000 {
+        let p = dir.join(format!("{stem} ({n}).html"));
+        if !p.exists() || is_rmdv_export(&p) {
+            return p;
+        }
+    }
+    dir.join(format!("{stem} (rmdv).html"))
+}
+
+/// Whether `path` is a page rmdv exported (its generator tag says so).
+pub fn is_rmdv_export(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(1024);
+    if f.take(1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&head).contains("<meta name=\"generator\" content=\"rmdv ")
 }
 
 /// The output path `rmdv export notes.md` picks: `notes.html` beside it.
@@ -233,7 +382,11 @@ impl Writer<'_> {
         let foldable = fold.is_some() || kind == "details";
         if foldable {
             let open = if fold == Some(true) { "" } else { " open" };
-            let _ = write!(self.out, "<details class=\"callout callout-{class}\"{open}><summary class=\"callout-title\">");
+            let _ = write!(
+                self.out,
+                "<details class=\"callout callout-{class}\" style=\"--c:{}\"{open}><summary class=\"callout-title\">",
+                callout_css_color(kind)
+            );
             self.inlines(&heading);
             self.out
                 .push_str("</summary>\n<div class=\"callout-body\">\n");
@@ -242,7 +395,11 @@ impl Writer<'_> {
             }
             self.out.push_str("</div></details>\n");
         } else {
-            let _ = write!(self.out, "<div class=\"callout callout-{class}\">");
+            let _ = write!(
+                self.out,
+                "<div class=\"callout callout-{class}\" style=\"--c:{}\">",
+                callout_css_color(kind)
+            );
             if kind != "aside" {
                 self.out.push_str("<div class=\"callout-title\">");
                 self.inlines(&heading);
@@ -297,7 +454,10 @@ impl Writer<'_> {
     }
 
     fn diagram(&mut self, kind: &DiagramKind, source: &str) {
-        let palette = Palette::GITHUB_LIGHT;
+        let palette = match &self.opts.style {
+            Some(st) => st.palette,
+            None => auto_styles().0.palette,
+        };
         match render_blocking(kind.clone(), source, &palette, DIAGRAM_FONT) {
             Ok(svg) => {
                 let svg = strip_xml_prolog(&svg);
@@ -510,6 +670,18 @@ fn encode_path(p: &str) -> String {
     s
 }
 
+/// A callout's hue, as the reader draws it (`render::callout_color`).
+fn callout_css_color(kind: &str) -> &'static str {
+    match kind {
+        "tip" | "hint" | "important" | "success" | "check" | "done" => "#2ea043",
+        "warning" | "caution" | "attention" | "question" | "help" | "faq" => "#d9821a",
+        "danger" | "error" | "failure" | "fail" | "missing" | "bug" => "#d73a49",
+        "example" => "#8957e5",
+        "quote" | "cite" | "aside" | "details" => "var(--muted)",
+        _ => "var(--accent)",
+    }
+}
+
 fn css_ident(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -619,7 +791,7 @@ fn palette_vars(p: &Palette) -> String {
         punctuation,
     } = p.syntax;
     format!(
-        "--bg:{};--fg:{};--muted:{};--accent:{};--code-bg:{};--code-border:{};--rule:{};--mark:{};\
+        "--bg:{};--fg:{};--muted:{};--accent:{};--code-bg:{};--code-border:{};--rule:{};--mark:{};--chip:{};\
          --kw:{};--ty:{};--fn:{};--str:{};--num:{};--com:{};--op:{};--const:{};--var:{};--punct:{};",
         css_color(p.bg),
         css_color(p.fg),
@@ -628,7 +800,8 @@ fn palette_vars(p: &Palette) -> String {
         css_color(p.code_bg),
         css_color(p.code_border),
         css_color(p.rule),
-        css_color(p.match_bg),
+        css_color(crate::render::mark_color(p)),
+        css_color(p.chip()),
         css_color(keyword),
         css_color(type_),
         css_color(function),
@@ -642,55 +815,88 @@ fn palette_vars(p: &Palette) -> String {
     )
 }
 
-fn stylesheet() -> String {
+fn type_vars(st: &ExportStyle) -> String {
+    let t = &st.typography;
+    let max = if st.max_width.is_finite() {
+        format!("{:.0}px", st.max_width)
+    } else {
+        "none".to_string()
+    };
     format!(
-        ":root{{{light}}}\n@media (prefers-color-scheme: dark){{:root{{{dark}}}}}\n{BASE_CSS}",
-        light = palette_vars(&Palette::GITHUB_LIGHT),
-        dark = palette_vars(&Palette::GITHUB_DARK),
+        "--body:{:.2}px;--lh:{:.3};--h1:{:.2}px;--h2:{:.2}px;--h3:{:.2}px;--h4:{:.2}px;--h5:{:.2}px;--h6:{:.2}px;--code:{:.2}px;--maxw:{max};",
+        t.body_size,
+        t.line_height,
+        t.h1_size,
+        t.h2_size,
+        t.h3_size,
+        t.h4_size,
+        t.h5_size,
+        t.h6_size,
+        t.code_size,
     )
+}
+
+fn stylesheet(style: Option<&ExportStyle>) -> String {
+    let root = match style {
+        Some(st) => format!(":root{{{}{}}}\n", palette_vars(&st.palette), type_vars(st)),
+        None => {
+            let (light, dark) = auto_styles();
+            format!(
+                ":root{{{}{}}}\n@media (prefers-color-scheme: dark){{:root{{{}}}}}\n",
+                palette_vars(&light.palette),
+                type_vars(&light),
+                palette_vars(&dark.palette),
+            )
+        }
+    };
+    // Diagrams are drawn in the light theme when the page follows the
+    // system, so they keep a light card in dark mode.
+    let diagram_bg = match style {
+        Some(_) => "var(--bg)".to_string(),
+        None => css_color(auto_styles().0.palette.bg),
+    };
+    format!("{root}figure.diagram{{background:{diagram_bg}}}\n{BASE_CSS}")
 }
 
 const BASE_CSS: &str = r#"*{box-sizing:border-box}
 html{background:var(--bg);color:var(--fg)}
-body{margin:0;font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans","PingFang TC","Hiragino Sans","Microsoft JhengHei",Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%}
-.rmdv{max-width:46rem;margin:0 auto;padding:3rem 1.5rem 5rem;overflow-wrap:break-word}
-h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.8em 0 .6em;font-weight:650}
-h1{font-size:2em;margin-top:0}h2{font-size:1.5em;padding-bottom:.25em;border-bottom:1px solid var(--rule)}
-h3{font-size:1.25em}h4{font-size:1.05em}h5,h6{font-size:.95em;color:var(--muted)}
-p,ul,ol,blockquote,pre,.table,figure,.callout,.math{margin:0 0 1em}
+body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC","Hiragino Sans","Noto Sans SC","Microsoft JhengHei",Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
+.rmdv{max-width:calc(var(--maxw) + 4rem);margin:0 auto;padding:3rem 2rem 5rem;overflow-wrap:break-word}
+h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1em 0 .45em;font-weight:400}
+h1{font-size:var(--h1);margin-top:1.08em}h2{font-size:var(--h2);margin-top:1.1em}h3{font-size:var(--h3)}
+h4{font-size:var(--h4)}h5{font-size:var(--h5)}h6{font-size:var(--h6);color:var(--muted)}
+.rmdv>:first-child{margin-top:0}
+p,ul,ol,blockquote,pre,.table,figure,.callout,.math{margin:0 0 .9em}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-ul,ol{padding-left:1.6em}li{margin:.2em 0}li>ul,li>ol{margin:.2em 0}
-ul.tasks{list-style:none;padding-left:.4em}li.task>input{margin:0 .45em 0 0;vertical-align:-.1em}
-blockquote{padding:0 1em;color:var(--muted);border-left:.25em solid var(--rule)}
-code{font:.88em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code-bg);border:1px solid var(--code-border);border-radius:5px;padding:.1em .35em}
-pre{background:var(--code-bg);border:1px solid var(--code-border);border-radius:8px;padding:.9em 1.1em;overflow:auto}
-pre code{background:none;border:0;padding:0;font-size:.85em}
-hr{border:0;border-top:1px solid var(--rule);margin:2em 0}
+ul,ol{padding-left:1.6em}li{margin:.15em 0}li>ul,li>ol{margin:.15em 0}
+ul.tasks{list-style:none;padding-left:.4em}li.task>input{margin:0 .45em 0 0;vertical-align:-.1em;accent-color:var(--accent)}
+blockquote{padding:0 1em;color:var(--muted);border-left:3px solid var(--rule)}
+code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--code);background:var(--chip);border-radius:3px;padding:.05em .3em}
+pre{background:var(--code-bg);border:1px solid var(--code-border);border-radius:8px;padding:10px 12px;overflow:auto;line-height:1.5}
+pre code{background:none;border:0;padding:0}
+hr{border:0;border-top:1px solid var(--rule);margin:1.6em 0}
 mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 .15em}
+del{color:var(--muted)}
 img{max-width:100%;height:auto;border-radius:6px}
 .table{overflow-x:auto}
-table{border-collapse:collapse;min-width:50%}
+table{border-collapse:collapse;width:100%}
 th,td{border:1px solid var(--rule);padding:.4em .8em;text-align:left;vertical-align:top}
 th{background:var(--code-bg);font-weight:600}
-figure.diagram{margin:0 0 1em;padding:1em;background:#fff;border:1px solid var(--code-border);border-radius:8px;overflow:auto;text-align:center}
+figure.diagram{margin:0 0 .9em;padding:1em;border:1px solid var(--code-border);border-radius:8px;overflow:auto;text-align:center}
 figure.diagram svg{max-width:100%;height:auto}
 .math{overflow-x:auto;text-align:center}.math svg{max-width:100%;height:auto}
-.callout{border:1px solid var(--code-border);border-left:4px solid var(--accent);border-radius:8px;padding:.6em 1em;background:var(--code-bg)}
-.callout-title{font-weight:600;margin-bottom:.3em}
-summary.callout-title{cursor:pointer}
+.callout{--c:var(--accent);border:1px solid color-mix(in srgb,var(--c) 35%,transparent);border-radius:8px;padding:10px 14px;background:color-mix(in srgb,var(--c) 8%,transparent)}
+.callout-title{font-weight:700;color:var(--fg);margin-bottom:.3em}
+summary.callout-title{cursor:pointer}summary.callout-title::marker{color:var(--c)}
 .callout-body>:last-child{margin-bottom:0}
-.callout-warning,.callout-caution,.callout-attention{border-left-color:#d4a72c}
-.callout-danger,.callout-error,.callout-bug,.callout-failure{border-left-color:#cf222e}
-.callout-tip,.callout-success,.callout-check,.callout-done{border-left-color:#1a7f37}
-.callout-important,.callout-example{border-left-color:#8250df}
-.callout-quote,.callout-cite,.callout-aside{border-left-color:var(--rule)}
 .footnote{font-size:.9em;color:var(--muted);display:flex;gap:.6em;border-top:1px solid var(--rule);padding-top:.5em;margin-top:1.5em}
 .footnote+.footnote{border-top:0;margin-top:0}
 .footnote-label{font-weight:600}.footnote>p{margin:0}
 .image-offline{color:var(--muted)}
 .hl-kw{color:var(--kw)}.hl-ty{color:var(--ty)}.hl-fn{color:var(--fn)}.hl-str{color:var(--str)}.hl-num{color:var(--num)}
 .hl-com{color:var(--com);font-style:italic}.hl-op{color:var(--op)}.hl-const{color:var(--const)}.hl-var{color:var(--var)}.hl-punct{color:var(--punct)}
-@media print{html{background:#fff;color:#000}.rmdv{max-width:none;padding:0}pre,figure,.callout{break-inside:avoid}}
+::selection{background:var(--mark)}
+@media print{.rmdv{max-width:none;padding:0}pre,figure,.callout{break-inside:avoid}}
 "#;
 
 #[cfg(test)]
@@ -792,6 +998,56 @@ mod tests {
         assert!(offline.contains("src=\"data:image/png;base64,"));
         assert!(!offline.contains("<img src=\"https://"));
         assert!(offline.contains("Content-Security-Policy"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_theme_style_pins_its_colors_and_sizes() {
+        let t = Typography::DEFAULT.scaled(1.25);
+        let html = to_html(
+            "# T\n",
+            &ExportOptions {
+                style: Some(ExportStyle::new(Palette::DRACULA, t, ReadingWidth::Wide)),
+                ..Default::default()
+            },
+        );
+        assert!(html.contains("content=\"dark\""));
+        assert!(!html.contains("prefers-color-scheme"));
+        assert!(html.contains(&format!("--bg:{}", css_color(Palette::DRACULA.bg))));
+        assert!(html.contains("--body:20.00px"));
+        let auto = export("# T\n");
+        assert!(auto.contains("prefers-color-scheme: dark"));
+        assert!(auto.contains(&format!("--bg:{}", css_color(Palette::ONE_LIGHT.bg))));
+    }
+
+    #[test]
+    fn app_export_never_overwrites_a_foreign_html_file() {
+        let dir = std::env::temp_dir().join(format!("rmdv-export-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("note.md");
+        std::fs::write(&md, "# n\n").unwrap();
+        assert_eq!(app_export_target(&md), dir.join("note.html"));
+        std::fs::write(
+            dir.join("note.html"),
+            to_html("# n\n", &ExportOptions::default()),
+        )
+        .unwrap();
+        assert_eq!(
+            app_export_target(&md),
+            dir.join("note.html"),
+            "an earlier export is replaced"
+        );
+        std::fs::write(dir.join("note.html"), "<html>mine</html>").unwrap();
+        assert_eq!(app_export_target(&md), dir.join("note (2).html"));
+        let style = ExportStyle::new(Palette::NORD, Typography::DEFAULT, ReadingWidth::Default);
+        let out = export_document(&md, "# Exported\n", style, false).unwrap();
+        assert_eq!(out, dir.join("note (2).html"));
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("<title>Exported</title>"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("note.html")).unwrap(),
+            "<html>mine</html>"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

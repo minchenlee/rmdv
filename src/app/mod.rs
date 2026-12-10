@@ -3557,6 +3557,15 @@ impl App {
             ("Show Keyboard Shortcuts  ⌘/", Message::ToggleShortcuts),
             ("Close Tab  ⌘W", Message::TabCloseActive),
             ("Take Screenshot", Message::TakeScreenshot),
+            ("Export as HTML", Message::ExportHtml),
+            (
+                if crate::net::is_offline() {
+                    "Turn Offline Mode Off"
+                } else {
+                    "Turn Offline Mode On"
+                },
+                Message::ToggleOffline,
+            ),
         ];
         if cfg!(target_os = "macos") {
             items.extend([

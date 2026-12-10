@@ -134,13 +134,18 @@ cat notes.md | rmdv --offline export - > notes.html
 ```
 
 `rmdv export` writes one self-contained HTML file: styles inline, no scripts,
-local images embedded, Mermaid / Graphviz / math rendered to inline SVG, and
-light/dark following the reader's system. With `--offline`, remote images
-become links and the page makes no network request.
+local images embedded, Mermaid / Graphviz / math rendered to inline SVG. It
+copies the look of rmdv: the theme you use in rmdv, your font size, line
+spacing and reading width. `--theme <slug>` picks another theme (`rmdv theme
+list`); `--theme auto` follows the reader's light/dark setting. With
+`--offline`, remote images become links and the page makes no network request.
+In the app, **Export as HTML** in the command palette does the same for the
+open document, in the theme on screen, and writes it beside the file.
 
 `--offline` (or `RMDV_OFFLINE=1`) also applies to a running instance: it is
-switched offline before the document is handed over, and stays offline until
-it quits.
+switched offline before the document is handed over. The CLI only turns
+offline mode on; **Turn Offline Mode On / Off** in the command palette switches
+it either way.
 
 Designed for coding agents (Claude Code, Codex, Cursor) to pull rmdv to the relevant section of a file without manual navigation. `rmdv list-sections spec.md | jq` works as a pure stateless command even when rmdv isn't running.
 

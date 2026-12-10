@@ -120,6 +120,10 @@ pub struct ExportArgs {
     /// Page title. Defaults to the first heading, then the file name.
     #[arg(long)]
     pub title: Option<String>,
+    /// Theme to copy (a `rmdv theme list` slug), or `auto` to follow the
+    /// reader's light/dark setting. Defaults to the theme rmdv uses.
+    #[arg(long)]
+    pub theme: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -175,6 +179,7 @@ pub enum Stateless {
         file: PathBuf,
         output: Option<PathBuf>,
         title: Option<String>,
+        theme: Option<String>,
     },
 }
 
@@ -260,6 +265,7 @@ fn to_parsed(cli: Cli) -> ParsedCli {
                 file: e.file,
                 output: e.output,
                 title: e.title,
+                theme: e.theme,
             }),
             Command::Theme { args } => {
                 // `theme set <slug>` drives the running instance via IPC; the
