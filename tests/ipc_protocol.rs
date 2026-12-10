@@ -578,7 +578,9 @@ fn cli_export_is_stateless_with_output_and_title() {
             file,
             output,
             title,
+            theme,
         }) => {
+            assert_eq!(theme, None);
             assert_eq!(file, std::path::PathBuf::from("a.md"));
             assert_eq!(output, Some(std::path::PathBuf::from("out.html")));
             assert_eq!(title.as_deref(), Some("T"));

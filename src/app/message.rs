@@ -19,6 +19,15 @@ pub enum Message {
     OpenVaultSearch,
     Refresh,
     RevealFileInFinder,
+    /// Export the open document as a self-contained HTML file beside it,
+    /// in the current theme.
+    ExportHtml,
+    /// The export worker finished: the written file, or why it failed.
+    ExportHtmlDone(Result<PathBuf, String>),
+    /// Open a file in its default app (an exported page in the browser).
+    OpenWithDefaultApp(PathBuf),
+    /// Turn offline mode on or off (no remote images, no update check).
+    ToggleOffline,
     /// Reveal this path (or its nearest existing folder) in Finder.
     RevealPath(PathBuf),
     /// Close the error card and show what is beneath it.

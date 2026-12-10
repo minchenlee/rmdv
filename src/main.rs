@@ -28,8 +28,15 @@ fn main() -> iced::Result {
             file,
             output,
             title,
+            theme,
         }) => {
-            std::process::exit(run_export(&file, output.as_deref(), title, offline));
+            std::process::exit(run_export(
+                &file,
+                output.as_deref(),
+                title,
+                theme.as_deref(),
+                offline,
+            ));
         }
         ParsedCli::Empty => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -218,9 +225,17 @@ fn run_export(
     file: &std::path::Path,
     output: Option<&std::path::Path>,
     title: Option<String>,
+    theme: Option<&str>,
     offline: bool,
 ) -> i32 {
     use std::io::Write;
+    let (style, auto_look) = match rmdv::export_html::style_for_cli(theme) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("rmdv export: {e}");
+            return 2;
+        }
+    };
     let from_stdin = rmdv::stdin_doc::is_stdin_arg(&file.to_string_lossy());
     let to_stdout = match output {
         Some(o) => rmdv::stdin_doc::is_stdin_arg(&o.to_string_lossy()),
@@ -254,6 +269,8 @@ fn run_export(
             title,
             fallback_title: default_title,
             offline,
+            style,
+            auto_look,
         },
     );
     if to_stdout {

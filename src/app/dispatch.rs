@@ -192,6 +192,76 @@ impl App {
                     Err(error) => self.show_error_toast(error),
                 }
             }
+            Message::ExportHtml => {
+                let Some(path) = self.file.clone() else {
+                    return self.show_toast("No file open".into());
+                };
+                if data_lang_for(Some(path.as_path())).is_some() {
+                    return self.show_toast("Only Markdown documents export to HTML".into());
+                }
+                // Zen edit holds the newest text in the editor.
+                self.sync_editor_to_source();
+                let src = self.source.clone();
+                let style = crate::export_html::ExportStyle {
+                    palette: self.palette,
+                    typography: self.typography,
+                    max_width: self.reading_max_width(),
+                };
+                let offline = crate::net::is_offline();
+                let toast = self.show_toast("Exporting HTML…".into());
+                let work = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            crate::export_html::export_document(&path, &src, style, offline)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    Message::ExportHtmlDone,
+                );
+                Task::batch([toast, work])
+            }
+            Message::ExportHtmlDone(result) => match result {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.show_toast_with_action(
+                        format!("Exported {name}"),
+                        Some(ToastAction {
+                            label: "Open".to_string(),
+                            message: Message::OpenWithDefaultApp(path),
+                        }),
+                    )
+                }
+                Err(error) => self.show_error_toast(format!("Export failed: {error}")),
+            },
+            Message::OpenWithDefaultApp(path) => {
+                if let Err(error) = open::that_detached(&path) {
+                    return self
+                        .show_error_toast(format!("couldn't open {}: {error}", path.display()));
+                }
+                Task::none()
+            }
+            Message::ToggleOffline => {
+                if crate::net::is_offline() {
+                    crate::net::set_online();
+                    // Remote images blocked in any document load again; the
+                    // open one's now, others' when they are shown.
+                    self.image_cache.forget_failures(is_remote_url);
+                    let fetches = self.prime_document_images();
+                    let toast =
+                        self.show_toast("Offline mode off: remote images load again".into());
+                    Task::batch(fetches.into_iter().chain([toast]))
+                } else {
+                    crate::net::set_offline();
+                    self.show_toast(
+                        "Offline mode on: rmdv won't connect to the network until you turn it off"
+                            .into(),
+                    )
+                }
+            }
             Message::CopyFilePath => {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());

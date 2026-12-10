@@ -996,7 +996,7 @@ pub(crate) fn broken_link_color(pal: &Palette) -> iced::Color {
 
 /// Background of `==highlighted==` text: a marker yellow, softer on dark
 /// themes.
-fn mark_color(pal: &Palette) -> iced::Color {
+pub(crate) fn mark_color(pal: &Palette) -> iced::Color {
     let dark = pal.bg.r + pal.bg.g + pal.bg.b < 1.5;
     if dark {
         iced::Color::from_rgba8(0xd4, 0xa0, 0x17, 0.38)
