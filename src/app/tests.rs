@@ -8076,11 +8076,13 @@ fn broken_links_are_found_when_a_document_loads_and_named_in_the_pill() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("there.md"), "# There\n").unwrap();
 
-    let mut app = App::default();
-    app.file = Some(dir.join("here.md"));
-    app.source =
-        "# Here\n\n[ok](there.md) [gone](gone.md) [top](#here) [bad](#nowhere) [web](https://x.y/z)\n"
-            .into();
+    let mut app = App {
+        file: Some(dir.join("here.md")),
+        source:
+            "# Here\n\n[ok](there.md) [gone](gone.md) [top](#here) [bad](#nowhere) [web](https://x.y/z)\n"
+                .into(),
+        ..App::default()
+    };
     app.load_ast_from_source();
 
     let mut broken: Vec<_> = app.broken_links.iter().cloned().collect();
@@ -8103,16 +8105,18 @@ fn broken_links_are_found_when_a_document_loads_and_named_in_the_pill() {
 #[test]
 fn typing_a_link_opener_offers_files_and_enter_inserts_one() {
     use iced::widget::text_editor::{Action, Content, Edit, Motion};
-    let mut app = App::default();
-    app.view_mode = ViewMode::Raw;
-    app.file = Some(PathBuf::from("/w/notes/here.md"));
-    app.workspace_files = vec![
-        PathBuf::from("/w/notes/here.md"),
-        PathBuf::from("/w/notes/Project Plan.md"),
-        PathBuf::from("/w/other.md"),
-    ];
-    app.saved_source = "See ".into();
-    app.editor = Some(Content::with_text("See "));
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/notes/here.md")),
+        workspace_files: vec![
+            PathBuf::from("/w/notes/here.md"),
+            PathBuf::from("/w/notes/Project Plan.md"),
+            PathBuf::from("/w/other.md"),
+        ],
+        saved_source: "See ".into(),
+        editor: Some(Content::with_text("See ")),
+        ..App::default()
+    };
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     assert!(app.link_complete.is_none());
     for c in "[[pro".chars() {
