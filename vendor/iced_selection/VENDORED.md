@@ -35,6 +35,8 @@ later commits add only what rmdv needs to select across reader blocks:
   reader keep a double-click (word) or triple-click (line) drag whole
   when it crosses into another block, and extend a widget's selection
   from its anchor on Shift+click.
+- `Selection::text` copies Unicode math italic letters (`𝑥`, `ℎ`, `𝛼`)
+  as their plain letters, since rmdv shows inline math in them.
 - A double-click selects the word of the grapheme under the pointer (the
   hit's affinity tells which side of the caret it is), not the words on
   both sides of the caret.

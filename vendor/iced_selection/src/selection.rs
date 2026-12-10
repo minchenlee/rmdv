@@ -116,7 +116,7 @@ impl Selection {
             }
         }
 
-        value
+        value.chars().map(plain_math_italic).collect()
     }
 
     /// Returns the currently active [`SelectionEnd`].
@@ -572,5 +572,32 @@ impl Selection {
         let end = SelectionEnd::new(line, index);
 
         self.select_range(SelectionEnd::new(0, 0), end);
+    }
+}
+
+/// Math italic letters (`𝑥`, `ℎ`, `𝛼`), which rmdv shows inline math in,
+/// copy as the plain letters they stand for.
+fn plain_math_italic(c: char) -> char {
+    let back =
+        |from: u32, base: char| char::from_u32(base as u32 + (c as u32 - from));
+    match c as u32 {
+        0x210E => Some('h'),
+        0x1D44E..=0x1D467 => back(0x1D44E, 'a'),
+        0x1D434..=0x1D44D => back(0x1D434, 'A'),
+        0x1D6FC..=0x1D714 => back(0x1D6FC, 'α'),
+        _ => None,
+    }
+    .unwrap_or(c)
+}
+
+#[cfg(test)]
+mod plain_math_tests {
+    #[test]
+    fn math_italic_copies_as_plain_letters() {
+        let s: String = "𝐸 = 𝑚𝑐², ℎ𝜈, ℝ"
+            .chars()
+            .map(super::plain_math_italic)
+            .collect();
+        assert_eq!(s, "E = mc², hν, ℝ");
     }
 }
