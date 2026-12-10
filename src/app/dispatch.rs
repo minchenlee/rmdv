@@ -2823,6 +2823,10 @@ impl App {
                     let files = self.filtered_files();
                     if let Some((p, _, _)) = files.get(self.overlay_selected).cloned() {
                         self.overlay = Overlay::None;
+                        // A pasted folder path opens as the workspace.
+                        if p.is_dir() {
+                            return self.update(Message::OpenFileFinderPath(p));
+                        }
                         return self.open_in_new_tab(p);
                     }
                     Task::none()

@@ -8068,3 +8068,128 @@ fn percent_encoded_links_and_footnote_fragments_resolve() {
         Some(5)
     );
 }
+
+#[test]
+fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
+    let root = full_mindmap_test_dir("pasted-path");
+    let dir = root.join("my notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ob.md");
+    std::fs::write(&file, "# OB\n").unwrap();
+    let abs = file.to_string_lossy().into_owned();
+    let home = Some(root.as_path());
+
+    assert_eq!(pasted_finder_path(&abs, None), Some(file.clone()));
+    assert_eq!(
+        pasted_finder_path(&format!("  {abs}\n"), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("'{abs}'"), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("\"{abs}\""), None),
+        Some(file.clone())
+    );
+    // Shell unescaping is Unix-only: `\\` is the separator on Windows.
+    #[cfg(not(windows))]
+    assert_eq!(
+        pasted_finder_path(&abs.replace(' ', "\\ "), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("file://{}", abs.replace(' ', "%20")), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path("~/my notes/ob.md", home),
+        Some(file.clone())
+    );
+    assert_eq!(pasted_finder_path("~/my notes", home), Some(dir.clone()));
+    assert_eq!(
+        pasted_finder_path(
+            &format!("file://localhost{}", abs.replace(' ', "%20")),
+            None
+        ),
+        Some(file.clone())
+    );
+    // A URL keeps a literal backslash; only a pasted shell path unescapes.
+    assert_eq!(
+        pasted_finder_path(&format!("file://{}", abs.replace(' ', "%5C%20")), None),
+        None
+    );
+    #[cfg(not(windows))]
+    {
+        // Shell-escaped punctuation, as Terminal pastes a dragged file.
+        let paren = dir.join("a (1).md");
+        std::fs::write(&paren, "x").unwrap();
+        let paren_s = paren
+            .to_string_lossy()
+            .replace(' ', "\\ ")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        assert_eq!(pasted_finder_path(&paren_s, None), Some(paren.clone()));
+        // The path as written wins over its unescaped form.
+        let literal = dir.join("x\\ y.md");
+        std::fs::write(&literal, "x").unwrap();
+        std::fs::write(dir.join("x y.md"), "x").unwrap();
+        assert_eq!(
+            pasted_finder_path(&literal.to_string_lossy(), None),
+            Some(literal.clone())
+        );
+        assert_eq!(tilde_path(&file, home), "~/my notes/ob.md");
+    }
+    // On Windows a backslash is a separator, so it is never unescaped.
+    #[cfg(windows)]
+    {
+        assert_eq!(pasted_finder_path(&abs.replace(' ', "\\ "), None), None);
+        assert_eq!(
+            tilde_path(&file, home),
+            format!(
+                "~/{}",
+                std::path::Path::new("my notes").join("ob.md").display()
+            )
+        );
+    }
+    assert_eq!(pasted_finder_path("/", None), None);
+    assert_eq!(pasted_finder_path("~", home), None);
+
+    // Fuzzy queries and missing paths are not paths.
+    assert_eq!(pasted_finder_path("ob", home), None);
+    assert_eq!(pasted_finder_path("my notes/ob.md", home), None);
+    assert_eq!(pasted_finder_path("~/my notes/missing.md", home), None);
+    assert_eq!(pasted_finder_path("~/ob.md", None), None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn file_finder_lists_a_pasted_path_outside_the_workspace_first() {
+    let root = full_mindmap_test_dir("finder-paste");
+    let ws = root.join("ws");
+    let other = root.join("other");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(ws.join("ob.md"), "# In workspace\n").unwrap();
+    let outside = other.join("ob.md");
+    std::fs::write(&outside, "# Outside\n").unwrap();
+
+    let mut app = App {
+        workspace: Some(ws.clone()),
+        workspace_files: vec![ws.join("ob.md")],
+        overlay: Overlay::FileFinder,
+        overlay_query: outside.to_string_lossy().into_owned(),
+        ..App::default()
+    };
+
+    let files = app.filtered_files();
+    assert_eq!(files.first().map(|f| f.0.clone()), Some(outside.clone()));
+
+    // A pasted folder path opens as the workspace on Enter.
+    app.overlay_query = other.to_string_lossy().into_owned();
+    app.overlay_selected = 0;
+    let _ = app.update(Message::OverlayConfirm);
+    assert_eq!(app.workspace, Some(other.clone()));
+    assert_eq!(app.overlay, Overlay::None);
+    let _ = std::fs::remove_dir_all(root);
+}
