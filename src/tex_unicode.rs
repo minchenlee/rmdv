@@ -20,6 +20,7 @@ fn convert(tex: &str, depth: usize) -> String {
         i: 0,
         depth,
         compound: false,
+        open: false,
     };
     p.seq(None)
 }
@@ -31,6 +32,9 @@ struct Parser<'a> {
     /// The atom just read is more than one symbol (a fraction, a root,
     /// a `{group}`): a script after it needs parentheses around it.
     compound: bool,
+    /// The atom just read is a fraction or a root, which runs into
+    /// whatever follows: `\frac{1}{2}3` must not read 1/23.
+    open: bool,
 }
 
 impl Parser<'_> {
@@ -41,8 +45,9 @@ impl Parser<'_> {
     /// Items until `end` (a closing `}`) or the end of the input.
     fn seq(&mut self, end: Option<char>) -> String {
         let mut out = String::new();
-        // Where the last atom starts in `out`, and whether it is compound.
-        let mut last = (0, false);
+        // Where the last atom starts in `out`, whether it is compound,
+        // and whether it is open (a fraction or a root).
+        let mut last = (0, false, false);
         while let Some(c) = self.peek() {
             if Some(c) == end {
                 self.i += 1;
@@ -59,16 +64,28 @@ impl Parser<'_> {
                         out.push(')');
                         last.1 = false;
                     }
+                    last.2 = false;
                     let arg = self.arg();
                     out.push_str(&script(&arg, c == '^'));
                 }
                 _ => {
                     let start = out.len();
                     self.compound = false;
+                    self.open = false;
                     let atom = self.atom();
-                    let compound = self.compound;
+                    let (compound, open) = (self.compound, self.open);
+                    let mut start = start;
+                    if last.2 && atom.trim_start().chars().next().is_some_and(binds) {
+                        // `\frac{1}{2}3` is (1/2)3, not 1/23.
+                        let prev = out.split_off(last.0);
+                        out.push('(');
+                        out.push_str(prev.trim());
+                        out.push(')');
+                        start = out.len();
+                        last.2 = false;
+                    }
                     if !atom.trim().is_empty() {
-                        last = (start, compound);
+                        last = (start, compound, open);
                     }
                     out.push_str(&atom);
                 }
@@ -173,6 +190,7 @@ impl Parser<'_> {
                 let a = self.arg();
                 let b = self.arg();
                 self.compound = true;
+                self.open = true;
                 format!("{}/{}", wrap(&a), wrap(&b))
             }
             "binom" => {
@@ -191,6 +209,7 @@ impl Parser<'_> {
                     None => "√".to_string(),
                 };
                 self.compound = true;
+                self.open = true;
                 format!("{root}{}", wrap(&x))
             }
             "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf"
@@ -243,6 +262,13 @@ impl Parser<'_> {
             },
         }
     }
+}
+
+/// A character that would run into an open atom before it.
+fn binds(c: char) -> bool {
+    c.is_alphanumeric()
+        || is_script(c)
+        || matches!(c, '(' | '[' | '|' | '√' | '∛' | '∜' | '∞' | '∂' | '∇')
 }
 
 /// `a` as one operand of `/` or `√`: in parentheses when it has more
@@ -685,6 +711,13 @@ mod tests {
         // A script on a compound base keeps its reach.
         assert_eq!(u(r"\frac{2}{3}^2"), "(2/3)²");
         assert_eq!(u(r"\sqrt{x}^2"), "(√x)²");
+        // A fraction or root keeps its edge before the next factor.
+        assert_eq!(u(r"\frac{1}{2}3"), "(1/2)3");
+        assert_eq!(u(r"\sqrt{1}2"), "(√1)2");
+        assert_eq!(u(r"\frac{1}{2} x"), "(1/2)x");
+        assert_eq!(u(r"\frac12\frac34"), "(1/2)3/4");
+        assert_eq!(u(r"\frac{1}{2} + x"), "1/2 + x");
+        assert_eq!(u(r"\sqrt{2}/2"), "√2/2");
         assert_eq!(u(r"{a+b}^2"), "(a+b)²");
         assert_eq!(u(r"{x}^2"), "x²");
         assert_eq!(u(r"x^{2^3}"), "x^(2³)");
