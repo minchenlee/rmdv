@@ -561,8 +561,10 @@ pub struct App {
     /// `Message::ScreenshotCaptured` writes the file and replies if a sender
     /// is present.
     /// `rmdv search` replies once its results arrive: the request id and
-    /// sender wait here for `Message::VaultSearchDone`.
-    pub pending_ipc_search: Option<(u64, IpcReplySlot)>,
+    /// sender wait here for `Message::VaultSearchDone`. The third field is
+    /// the `vault_seq` of the search it waits for, bound when that search
+    /// starts; a later search or reopening the page cancels the reply.
+    pub pending_ipc_search: Option<(u64, IpcReplySlot, Option<u64>)>,
     pub pending_screenshot: Option<(
         std::path::PathBuf,
         Option<

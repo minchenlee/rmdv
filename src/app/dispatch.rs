@@ -294,7 +294,11 @@ impl App {
                 self.list_pointer = ListPointer::default();
                 // Bump seq so any in-flight `run` from a prior open is dropped
                 // by the `VaultSearchDone` seq guard instead of repopulating
-                // the freshly-blank page.
+                // the freshly-blank page. An `rmdv search` waiting on that
+                // run will never get it, so answer it now.
+                if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+                    self.cancel_pending_ipc_search();
+                }
                 self.vault_seq += 1;
                 iced::widget::operation::focus(Self::vault_input_id())
             }
@@ -317,7 +321,15 @@ impl App {
                 self.vault_cursor = 0;
                 // A new list under a still pointer is not motion.
                 self.list_pointer.settle();
+                // An `rmdv search` waits for the first run after it; a later
+                // run supersedes the one it was waiting for.
+                if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+                    self.cancel_pending_ipc_search();
+                }
                 self.vault_seq += 1;
+                if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
+                    *bound = Some(self.vault_seq);
+                }
                 self.vault_searched_query = Some(self.vault_query.clone());
                 let seq = self.vault_seq;
                 let files = self.workspace_files.clone();
@@ -344,7 +356,10 @@ impl App {
                     self.vault_file_count = n;
                     self.vault_truncated = r.truncated;
                     self.vault_cursor = 0;
-                    if let Some((id, tx)) = self.pending_ipc_search.take() {
+                    if let Some((id, tx, _)) = self
+                        .pending_ipc_search
+                        .take_if(|(_, _, seq)| *seq == Some(r.seq))
+                    {
                         Self::reply(
                             &tx,
                             crate::ipc::Response::ok_with(

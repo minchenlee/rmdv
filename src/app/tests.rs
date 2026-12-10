@@ -8144,6 +8144,78 @@ fn ipc_search_replies_when_results_arrive() {
     assert!(!ipc_reply(&mut app, search()).ok);
 }
 
+fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate::ipc::Response> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 11,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    rx
+}
+
+#[test]
+fn ipc_search_reply_is_tied_to_its_own_search() {
+    let done = |seq| {
+        Message::VaultSearchDone(crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq,
+        })
+    };
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+
+    // A newer search started by hand cancels the waiting reply instead of
+    // handing it the newer results.
+    let mut rx = start_ipc_search(&mut app);
+    let ipc_seq = app.vault_seq;
+    let _ = app.update(Message::VaultRunSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    let _ = app.update(done(ipc_seq));
+    let _ = app.update(done(app.vault_seq));
+    assert!(app.pending_ipc_search.is_none());
+
+    // Reopening the page drops the in-flight run, so the reply cannot wait
+    // for it.
+    let mut rx = start_ipc_search(&mut app);
+    let _ = app.update(Message::OpenVaultSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn ipc_search_closes_an_open_overlay() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+    let (tx, _rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 12,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert_eq!(app.overlay, Overlay::None);
+}
+
 #[test]
 fn ipc_view_from_full_mindmap_over_document_mindmap_lands_in_reader() {
     let mut app = App::default();

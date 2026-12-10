@@ -150,15 +150,18 @@ impl App {
                 } else {
                     // Reply when the results arrive, so a following
                     // `screenshot` sees them (see `VaultSearchDone`).
-                    if let Some((old_id, old_tx)) = self.pending_ipc_search.take() {
-                        Self::reply(
-                            &old_tx,
-                            Response::err(old_id, "superseded by a newer search"),
-                        );
-                    }
-                    self.pending_ipc_search = Some((id, std::sync::Arc::clone(&tx)));
+                    self.cancel_pending_ipc_search();
+                    self.pending_ipc_search = Some((id, std::sync::Arc::clone(&tx), None));
                     defer_reply = true;
-                    follow_up = Task::done(Message::OpenVaultSearch)
+                    // Results must not sit under the finder, palette or
+                    // image viewer.
+                    let close = if self.overlay == Overlay::None {
+                        Task::none()
+                    } else {
+                        self.update(Message::CloseOverlay)
+                    };
+                    follow_up = close
+                        .chain(Task::done(Message::OpenVaultSearch))
                         .chain(Task::done(Message::VaultQueryChanged(query)))
                         .chain(Task::done(Message::VaultRunSearch));
                     Response::ok(id)
@@ -303,6 +306,17 @@ impl App {
             follow_up = Task::batch([follow_up, raise]);
         }
         follow_up
+    }
+
+    /// Answer a waiting `rmdv search` with an error: its search was
+    /// replaced or dropped, so its results will never arrive.
+    pub(super) fn cancel_pending_ipc_search(&mut self) {
+        if let Some((id, tx, _)) = self.pending_ipc_search.take() {
+            Self::reply(
+                &tx,
+                crate::ipc::Response::err(id, "search cancelled: superseded by another search"),
+            );
+        }
     }
 
     pub(super) fn reply(
