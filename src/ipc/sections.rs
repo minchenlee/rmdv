@@ -88,7 +88,7 @@ pub(crate) fn inline_text(inlines: &[Inline]) -> String {
 
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(s) | Inline::Code(s) => out.push_str(s),
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => out.push_str(s),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 push_inline(x, out);

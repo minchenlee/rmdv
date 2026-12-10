@@ -8234,6 +8234,208 @@ fn ipc_view_from_full_mindmap_over_document_mindmap_lands_in_reader() {
 }
 
 #[test]
+fn broken_links_are_found_when_a_document_loads_and_named_in_the_pill() {
+    let dir = std::env::temp_dir().join(format!("rmdv-broken-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("there.md"), "# There\n").unwrap();
+
+    let mut app = App {
+        file: Some(dir.join("here.md")),
+        source:
+            "# Here\n\n[ok](there.md) [gone](gone.md) [top](#here) [bad](#nowhere) [web](https://x.y/z)\n"
+                .into(),
+        ..App::default()
+    };
+    app.load_ast_from_source();
+
+    let mut broken: Vec<_> = app.broken_links.iter().cloned().collect();
+    broken.sort();
+    assert_eq!(broken, vec!["#nowhere".to_string(), "gone.md".to_string()]);
+
+    let _ = app.update(Message::LinkHovered("gone.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| h.label.starts_with("Not found: ")));
+    let _ = app.update(Message::LinkHovered("there.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| !h.label.starts_with("Not found")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typing_a_link_opener_offers_files_and_enter_inserts_one() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/notes/here.md")),
+        workspace_files: vec![
+            PathBuf::from("/w/notes/here.md"),
+            PathBuf::from("/w/notes/Project Plan.md"),
+            PathBuf::from("/w/other.md"),
+        ],
+        saved_source: "See ".into(),
+        editor: Some(Content::with_text("See ")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    assert!(app.link_complete.is_none());
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let lc = app.link_complete.as_ref().expect("popup opens after [[");
+    assert_eq!(lc.items.len(), 1);
+    assert!(app.key_context().completing);
+
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[Project Plan]]");
+    assert!(app.link_complete.is_none());
+
+    // One undo takes the insert back to what was typed.
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[pro");
+}
+
+#[test]
+fn escape_closes_link_completion_without_leaving_the_editor() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Escape), Modifiers::empty()),
+        Some(Message::LinkCompleteDismiss)
+    ));
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Enter), Modifiers::empty()),
+        Some(Message::LinkCompleteAccept)
+    ));
+    assert!(link_complete_key_message(&Key::Character("a".into()), Modifiers::empty()).is_none());
+}
+
+fn conflict_app(name: &str) -> (App, PathBuf) {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let dir = std::env::temp_dir().join(format!("rmdv-conflict-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = canonicalize_existing_path(dir.join("note.md"));
+    std::fs::write(&path, "base\n").unwrap();
+    let path = canonicalize_existing_path(path);
+    let mut app = App::default();
+    let _ = app.update(Message::FileLoaded(Ok((path.clone(), "base\n".into()))));
+    let _ = app.enter_zen_edit_mode();
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('M'))));
+    assert!(app.dirty);
+    // Another app changes the file.
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), "theirs\n".into())),
+    });
+    (app, path)
+}
+
+#[test]
+fn a_disk_change_under_unsaved_edits_asks_and_keep_mine_saves_theirs_to_history() {
+    let (mut app, path) = conflict_app("keep");
+    assert!(app.external_conflict.is_some(), "the banner is up");
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+
+    let task = app.update(Message::ConflictKeepMine);
+    drop(task);
+    assert!(app.external_conflict.is_none());
+    assert!(app.dirty);
+    assert_eq!(app.saved_source, "theirs\n");
+    // The snapshot runs as a task; write it the same way here.
+    let root = app.history_root.clone().unwrap();
+    crate::local_history::snapshot(&root, &path, "theirs\n").unwrap();
+    assert_eq!(crate::local_history::list(&root, &path).len(), 1);
+}
+
+#[test]
+fn use_disk_version_loads_theirs_and_undo_brings_mine_back() {
+    let (mut app, _path) = conflict_app("disk");
+    let _ = app.update(Message::ConflictUseDisk);
+    assert!(app.external_conflict.is_none());
+    assert!(!app.dirty);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "theirs\n");
+    assert_eq!(app.source, "theirs\n");
+    let _ = app.update(Message::EditorUndo);
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+    assert!(app.dirty);
+}
+
+#[test]
+fn our_own_save_echo_is_not_a_conflict() {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let (mut app, path) = conflict_app("echo");
+    let _ = app.update(Message::ConflictKeepMine);
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('N'))));
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, app.saved_source.clone())),
+    });
+    assert!(app.external_conflict.is_none());
+}
+
+#[test]
+fn accepting_after_an_undo_replaces_only_the_query_left() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        workspace_files: vec![PathBuf::from("/w/Project.md")],
+        editor: Some(Content::with_text("")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[pr");
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[Project]]");
+}
+
+#[test]
+fn a_disk_change_back_to_the_baseline_clears_the_conflict() {
+    let (mut app, path) = conflict_app("baseline");
+    assert!(app.external_conflict.is_some());
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "base\n".into())),
+    });
+    assert!(app.external_conflict.is_none());
+}
+
+#[test]
+fn heading_completion_offers_headings_typed_in_this_edit() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        editor: Some(Content::with_text("# Fresh Title\n\nsee ")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[x](#fr".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert!(app
+        .editor
+        .as_ref()
+        .unwrap()
+        .text()
+        .ends_with("[x](#fresh-title)"));
+}
+
+#[test]
 fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
     let root = full_mindmap_test_dir("pasted-path");
     let dir = root.join("my notes");

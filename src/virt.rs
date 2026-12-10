@@ -62,7 +62,9 @@ fn paragraph_lines(inlines: &[Inline]) -> f32 {
 
 fn inline_chars(i: &Inline) -> f32 {
     match i {
-        Inline::Text(s) | Inline::Code(s) => s.chars().count() as f32,
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => {
+            s.chars().count() as f32
+        }
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             c.iter().map(inline_chars).sum()
         }

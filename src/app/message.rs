@@ -602,6 +602,22 @@ pub enum Message {
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),
+    /// The file changed on disk under unsaved edits: keep the edits.
+    ConflictKeepMine,
+    /// The file changed on disk under unsaved edits: take the disk text.
+    ConflictUseDisk,
+    /// Reveal the open file's local history snapshots.
+    RevealLocalHistory,
+    /// A local history snapshot could not be written.
+    LocalHistoryFailed(String),
+    /// Link completion: move the highlight by this many rows.
+    LinkCompleteMove(i32),
+    /// Link completion: insert the highlighted suggestion.
+    LinkCompleteAccept,
+    /// Link completion: insert suggestion `n` (a click).
+    LinkCompletePick(usize),
+    /// Link completion: close the popup, leaving the text as typed.
+    LinkCompleteDismiss,
     /// Focus the Zen editor (a click in the margin beside it).
     FocusEditor,
     /// A right press in the Zen editor: open its context menu.

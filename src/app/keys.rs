@@ -42,6 +42,40 @@ pub(super) fn editor_key_binding(
     iced::widget::text_editor::Binding::from_key_press(kp)
 }
 
+/// The keys an open link completion owns: ↑/↓ (and ⌃P/⌃N) move, Enter
+/// or Tab inserts, Esc closes.
+pub(super) fn link_complete_key_message(
+    key: &iced::keyboard::Key,
+    mods: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    use iced::keyboard::{key::Named, Key};
+    if mods.command() || mods.alt() || mods.shift() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::ArrowDown) => Some(Message::LinkCompleteMove(1)),
+        Key::Named(Named::ArrowUp) => Some(Message::LinkCompleteMove(-1)),
+        Key::Character("n") if mods.control() => Some(Message::LinkCompleteMove(1)),
+        Key::Character("p") if mods.control() => Some(Message::LinkCompleteMove(-1)),
+        Key::Named(Named::Enter | Named::Tab) if !mods.control() => {
+            Some(Message::LinkCompleteAccept)
+        }
+        Key::Named(Named::Escape) => Some(Message::LinkCompleteDismiss),
+        _ => None,
+    }
+}
+
+/// [`editor_key_binding`] while a link completion is open: the keys the
+/// completion owns do nothing in the editor.
+pub(super) fn editor_key_binding_completing(
+    kp: iced::widget::text_editor::KeyPress,
+) -> Option<iced::widget::text_editor::Binding<Message>> {
+    if link_complete_key_message(&kp.key, kp.modifiers).is_some() {
+        return Some(iced::widget::text_editor::Binding::Custom(Message::Noop));
+    }
+    editor_key_binding(kp)
+}
+
 /// Resolve the reader typography shortcuts. Document Mindmap panels render
 /// through the same typography, so these chords must remain available there.
 pub(super) fn reader_font_size_shortcut(
@@ -557,6 +591,8 @@ pub(super) struct KeyContext {
     pub image_zoom_open: bool,
     pub menu_open: bool,
     pub renaming: bool,
+    /// The editor's link completion popup is open.
+    pub completing: bool,
 }
 
 /// The message for one keyboard event on the surface `context` describes.
@@ -581,6 +617,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         image_zoom_open,
         menu_open,
         renaming,
+        completing,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -639,6 +676,13 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         } else {
             tree_rename_key_message(&key)
         };
+    }
+    // An open link completion takes the keys that steer it; the editor
+    // swallows them meanwhile (`editor_key_binding_completing`).
+    if completing && editing {
+        if let Some(message) = link_complete_key_message(&key, mods) {
+            return if released { Message::Noop } else { message };
+        }
     }
     let cmd = mods.command() || mods.control();
     // Tab chords are physical-key based so alternate

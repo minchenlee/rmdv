@@ -95,7 +95,7 @@ fn plain(inlines: &[Inline]) -> String {
     let mut s = String::new();
     for i in inlines {
         match i {
-            Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
                 s.push_str(&plain(c))
             }
@@ -346,6 +346,15 @@ impl Writer<'_> {
                     first = false;
                     self.out.push_str(&esc(line));
                 }
+            }
+            // Inline math: its Unicode reading, italic, with the TeX kept
+            // as a tooltip.
+            Inline::Math { tex, text } => {
+                self.out.push_str("<em class=\"math\" title=\"");
+                self.out.push_str(&esc(tex));
+                self.out.push_str("\">");
+                self.out.push_str(&esc(text));
+                self.out.push_str("</em>");
             }
             Inline::Code(c) => {
                 let _ = write!(self.out, "<code>{}</code>", esc(c));

@@ -107,7 +107,7 @@ fn inlines_text(inlines: &[Inline]) -> String {
 
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(s) | Inline::Code(s) => out.push_str(s),
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => out.push_str(s),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             c.iter().for_each(|x| push_inline(x, out));
         }

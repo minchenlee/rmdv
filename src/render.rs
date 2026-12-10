@@ -61,6 +61,7 @@ pub fn render<'a>(
     recently_scrolled: bool,
     reading_width: ReadingWidth,
     copied: Option<usize>,
+    broken_links: Option<&'a std::collections::HashSet<String>>,
 ) -> Element<'a, Message> {
     let img_ctx = ImgCtx {
         cache: image_cache,
@@ -70,6 +71,7 @@ pub fn render<'a>(
         recently_scrolled,
         copied,
         toggled: Some(folded),
+        broken_links,
     };
     // Which blocks to materialize: the precomputed fold-aware window (body
     // view; built in `App::update`, never here), or the full fold-aware list
@@ -125,6 +127,7 @@ pub fn render<'a>(
                     is_folded,
                     show_chev,
                     space_above,
+                    broken_links,
                 ),
             )
             .into()
@@ -166,6 +169,7 @@ pub(crate) fn render_heading_with_chevron<'a>(
     folded: bool,
     visible: bool,
     space_above: f32,
+    broken_links: Option<&'a std::collections::HashSet<String>>,
 ) -> Element<'a, Message> {
     let cache = EMPTY_IMG_CACHE.get_or_init(ImageCache::default);
     let dcache = EMPTY_DIAGRAM_CACHE.get_or_init(|| DiagramCache::new(1));
@@ -177,6 +181,7 @@ pub(crate) fn render_heading_with_chevron<'a>(
         recently_scrolled: false,
         copied: None,
         toggled: None,
+        broken_links,
     };
     let head = render_block(b, pal, typ, query, current_in_block, &img);
     let glyph = if folded {
@@ -605,6 +610,9 @@ struct ImgCtx<'a> {
     /// opposite of their default (folded ↔ open). `None` where nothing
     /// can be toggled.
     toggled: Option<&'a std::collections::HashSet<BlockId>>,
+    /// Link urls whose target is missing (see `App::check_links`): drawn
+    /// in the danger color.
+    broken_links: Option<&'a std::collections::HashSet<String>>,
 }
 
 fn render_block<'a>(
@@ -622,6 +630,7 @@ fn render_block<'a>(
         current_in_block,
         pal: *pal,
         recently_scrolled: img.recently_scrolled,
+        broken_links: img.broken_links,
     };
     match b {
         Block::Heading { level, inlines, .. } => {
@@ -854,7 +863,9 @@ const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 
 fn inlines_have_cjk(inlines: &[Inline]) -> bool {
     inlines.iter().any(|i| match i {
-        Inline::Text(t) | Inline::Code(t) => t.chars().any(is_cjk_fallback_char),
+        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
+            t.chars().any(is_cjk_fallback_char)
+        }
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             inlines_have_cjk(c)
         }
@@ -880,6 +891,7 @@ struct HlCtx<'a> {
     current_in_block: Option<usize>,
     pal: Palette,
     recently_scrolled: bool,
+    broken_links: Option<&'a std::collections::HashSet<String>>,
 }
 
 fn inline_spans<'a>(
@@ -913,6 +925,8 @@ struct Style {
     /// `==highlighted==`.
     mark: bool,
     link: Option<String>,
+    /// The link's target is missing.
+    broken: bool,
 }
 
 fn make_span<'a>(
@@ -956,14 +970,28 @@ fn make_span<'a>(
         });
     }
     if let Some(url) = &st.link {
+        let color = if st.broken {
+            broken_link_color(pal)
+        } else {
+            pal.accent
+        };
         s = s
-            .color(pal.accent)
+            .color(color)
             .underline(true)
             .link(Message::OpenLink(url.clone()));
     } else {
         s = s.color(pal.fg);
     }
     s
+}
+
+/// A link whose target is missing: the danger red, softer on dark themes.
+pub(crate) fn broken_link_color(pal: &Palette) -> iced::Color {
+    if pal.is_dark() {
+        iced::Color::from_rgb8(0xf8, 0x71, 0x71)
+    } else {
+        iced::Color::from_rgb8(0xd7, 0x3a, 0x49)
+    }
 }
 
 /// Background of `==highlighted==` text: a marker yellow, softer on dark
@@ -1115,6 +1143,12 @@ fn push_span<'a>(
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
         Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
+        // Inline math: its Unicode reading, in italics like typeset math.
+        Inline::Math { text, .. } => {
+            let mut child = st.clone();
+            child.italic = true;
+            push_text_with_hl(text.as_str(), pal, size, &child, false, out, ctx)
+        }
         Inline::Emph(c) => {
             for x in c {
                 let mut child = st.clone();
@@ -1147,6 +1181,7 @@ fn push_span<'a>(
             for x in children {
                 let mut child = st.clone();
                 child.link = Some(url.clone());
+                child.broken = ctx.broken_links.is_some_and(|b| b.contains(url));
                 push_span(x, out, pal, size, child, ctx);
             }
         }
@@ -1313,7 +1348,7 @@ fn inline_to_plain(v: &[Inline]) -> String {
     let mut s = String::new();
     fn go(i: &Inline, s: &mut String) {
         match i {
-            Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
             Inline::Emph(c)
             | Inline::Strong(c)
             | Inline::Strike(c)

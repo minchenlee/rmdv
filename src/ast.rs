@@ -75,6 +75,12 @@ pub enum Inline {
     /// `==marked==` text (Obsidian, Bear, Typora). Last, so the other
     /// variants keep the discriminants block ids are hashed from.
     Highlight(Vec<Inline>),
+    /// Inline math (`$…$`): its TeX, and the Unicode reading shown
+    /// ([`crate::tex_unicode`]). After `Highlight` for the same reason.
+    Math {
+        tex: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

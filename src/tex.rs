@@ -145,7 +145,7 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
     use std::mem::discriminant;
     discriminant(i).hash(h);
     match i {
-        Inline::Text(s) | Inline::Code(s) => s.hash(h),
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => s.hash(h),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 fmt_inline(x, h);
@@ -1421,7 +1421,7 @@ fn inline_to_string(v: &[Inline]) -> String {
 
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
-        Inline::Text(t) | Inline::Code(t) => s.push_str(t),
+        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 stringify_inline(x, s);
