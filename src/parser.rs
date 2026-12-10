@@ -1420,7 +1420,8 @@ fn stringify_inline(i: &Inline, s: &mut String) {
     }
 }
 
-fn slugify(s: &str) -> String {
+/// The heading id rmdv gives a heading's text (also used by HTML export).
+pub fn slugify(s: &str) -> String {
     s.chars()
         .filter_map(|c| {
             if c.is_alphanumeric() {

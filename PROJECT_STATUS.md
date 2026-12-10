@@ -21,7 +21,9 @@ manual evidence before mutation.
   (v0.11.0, last verified 2026-12-05) is archived in
   [`docs/status-history/2026-12-05-v0.11.0-project-status.md`](docs/status-history/2026-12-05-v0.11.0-project-status.md).
 - Site version strings (`site/index.html`, `site/llms.txt`,
-  `site/sitemap.xml`) say v0.12.0 on `main`; the owner deploys the site by hand.
+  `site/sitemap.xml`) say v0.12.0 on `main` (#111, `f2a203f`). The site was
+  deployed from `f2a203f` with local `wrangler deploy` on 2026-12-07 (version
+  `b22aa9e5`); rmdv.mclee.dev, `llms.txt` and `sitemap.xml` show v0.12.0.
 
 ## Live workstreams
 
@@ -52,9 +54,8 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Owner deploys the site with the v0.12.0 version strings.
-2. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
-3. Pick the next ready P2 item (`MDV-003` or `MDV-002`).
+1. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
+2. Pick the next ready P2 item (`MDV-003` or `MDV-002`).
 
 ## Verification state
 
@@ -68,7 +69,6 @@ manual evidence before mutation.
 
 ### Not verified / follow-up
 
-- Whether the v0.12.0 website is deployed was not checked.
 - The x86_64, Linux, and Windows installers of recent releases were checked by
   SHA-256 only, not opened.
 - `MDV-044`: the >10,000-item behavior is inferred from source, not tested on

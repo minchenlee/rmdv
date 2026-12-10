@@ -12,9 +12,12 @@
 [package]
 edition = "2024"
 rust-version = "1.88"
-name = "iced_selection"
+name = "rmdv-iced-selection"
 version = "0.5.0"
-authors = ["pml68 <contact@pml68.dev>"]
+authors = [
+    "pml68 <contact@pml68.dev>",
+    "minchenlee",
+]
 build = false
 exclude = [
     ".cargo/config.toml",
@@ -30,8 +33,8 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Text selection for `iced`"
-homepage = "https://sr.ht/~pml68/iced_selection"
+description = "rmdv's fork of iced_selection 0.5 (text selection for `iced`) with cross-widget selection hooks"
+homepage = "https://github.com/minchenlee/rmdv/tree/main/vendor/iced_selection"
 readme = "README.md"
 keywords = [
     "gui",
@@ -42,7 +45,7 @@ keywords = [
 ]
 categories = ["gui"]
 license = "MIT"
-repository = "https://git.sr.ht/~pml68/iced_selection"
+repository = "https://github.com/minchenlee/rmdv"
 
 [package.metadata.docs.rs]
 rustdoc-args = [

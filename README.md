@@ -67,6 +67,19 @@ More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
 
 ## Install
 
+### Homebrew (macOS)
+
+    brew install --cask minchenlee/rmdv/rmdv
+
+This installs `rmdv.app` and the `rmdv` command.
+
+### Cargo
+
+    cargo install rmdv --locked
+
+A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
+library that the app bundles ship).
+
 ### macOS / Linux
 
 Download the latest build from [Releases](https://github.com/minchenlee/rmdv/releases):
@@ -106,10 +119,28 @@ rmdv goto --section "Install/Setup"
 rmdv mode mindmap
 rmdv current                          # prints JSON state
 
+# read Markdown from stdin (a pipe, an agent's output)
+curl -s https://example.com/README.md | rmdv -
+
+# open no network connection: no remote images, no update check
+rmdv --offline untrusted.md
+
 # stateless — no running instance needed
 rmdv list-sections path/to/foo.md     # JSON array of headings
 rmdv --pretty list-sections foo.md
+rmdv export notes.md                  # writes notes.html beside it
+rmdv export notes.md -o - > out.html  # or to stdout
+cat notes.md | rmdv --offline export - > notes.html
 ```
+
+`rmdv export` writes one self-contained HTML file: styles inline, no scripts,
+local images embedded, Mermaid / Graphviz / math rendered to inline SVG, and
+light/dark following the reader's system. With `--offline`, remote images
+become links and the page makes no network request.
+
+`--offline` (or `RMDV_OFFLINE=1`) also applies to a running instance: it is
+switched offline before the document is handed over, and stays offline until
+it quits.
 
 Designed for coding agents (Claude Code, Codex, Cursor) to pull rmdv to the relevant section of a file without manual navigation. `rmdv list-sections spec.md | jq` works as a pure stateless command even when rmdv isn't running.
 
