@@ -547,6 +547,7 @@ mod tests {
             false,
             true,
             0.0,
+            None,
         )
     }
 

@@ -15,6 +15,7 @@ pub mod icon;
 pub mod identity;
 pub mod ipc;
 pub mod keyed_body;
+pub mod link_complete;
 pub mod link_preview;
 pub mod macos_open;
 pub mod macos_quit;

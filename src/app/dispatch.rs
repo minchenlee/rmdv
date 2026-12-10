@@ -2507,6 +2507,14 @@ impl App {
                         self.editor_text = Some(text);
                     }
                 }
+                self.refresh_link_complete();
+                Task::none()
+            }
+            Message::LinkCompleteMove(by) => self.link_complete_move(by),
+            Message::LinkCompleteAccept => self.link_complete_accept(None),
+            Message::LinkCompletePick(i) => self.link_complete_accept(Some(i)),
+            Message::LinkCompleteDismiss => {
+                self.link_complete = None;
                 Task::none()
             }
             Message::FocusEditor => iced::widget::operation::focus(Self::editor_id()),
@@ -3364,6 +3372,7 @@ impl App {
                                 self.workspace_snapshot_show_hidden = self.show_hidden;
                                 self.workspace_truncated = snapshot.listing_truncated;
                                 self.begin_workspace_epoch();
+                                self.check_links();
                             }
                             Err(error) => {
                                 self.error =
@@ -4349,8 +4358,11 @@ impl App {
                 Task::batch([assets, followup])
             }
             Message::LinkHovered(url, source) => {
-                let label =
+                let mut label =
                     link_destination_label(&url, self.file.as_deref(), self.workspace.as_deref());
+                if self.broken_links.contains(&url) {
+                    label = format!("Not found: {label}");
+                }
                 let preview = self.begin_link_preview(&url);
                 self.hovered_link = Some(HoveredLink { url, label, source });
                 preview

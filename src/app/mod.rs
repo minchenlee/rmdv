@@ -139,6 +139,8 @@ mod gestures;
 mod history;
 mod ipc_handler;
 mod lifecycle;
+mod link_check;
+mod link_complete;
 mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
@@ -246,6 +248,11 @@ pub struct App {
     pub workspace_truncated: bool,
     /// `![[image]]` embeds found by walking a workspace, by (root, target).
     wiki_image_cache: HashMap<(PathBuf, String), Option<PathBuf>>,
+    /// Link urls in the document whose target is missing
+    /// ([`App::check_links`]).
+    broken_links: HashSet<String>,
+    /// The editor's open link completion popup ([`link_complete`]).
+    link_complete: Option<link_complete::LinkComplete>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
     /// workspace_files walk. Toggled by `Message::ToggleHidden` (⌘⇧.).
     /// `.git`/node_modules/target are always filtered regardless.
@@ -709,6 +716,8 @@ impl Default for App {
             workspace_snapshot_show_hidden: show_hidden,
             workspace_truncated: false,
             wiki_image_cache: HashMap::new(),
+            broken_links: HashSet::new(),
+            link_complete: None,
             show_hidden,
             expanded: HashSet::new(),
             sidebar_open: false,
@@ -1544,6 +1553,7 @@ impl App {
         self.workspace_truncated = snapshot.listing_truncated;
         self.begin_workspace_epoch();
         self.workspace = Some(path);
+        self.check_links();
     }
 
     fn begin_workspace_epoch(&mut self) {
@@ -2965,6 +2975,7 @@ impl App {
             self.outline_sections.clear();
             self.ast_identity.clear();
             self.ast_identity_file = None;
+            self.broken_links.clear();
             self.rebuild_virt_here();
             return;
         }
@@ -2990,6 +3001,7 @@ impl App {
         self.block_lines = block_lines;
         self.ast = blocks;
         self.outline_sections = outline;
+        self.check_links();
         // New AST → new display list/prefix sums. Ids carried over by
         // `carry_block_ids` keep their measured heights.
         self.rebuild_virt_here();
@@ -3398,6 +3410,7 @@ impl App {
                         recently_scrolled,
                         crate::render::ReadingWidth::Fill,
                         self.copy_flash.map(|(_, key)| key),
+                        Some(&self.broken_links),
                     ));
                     if truncated {
                         col = col.push(
@@ -3705,6 +3718,7 @@ impl App {
             image_zoom_open: self.overlay == Overlay::ImageZoom,
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
+            completing: self.link_complete.is_some(),
         }
     }
 
@@ -4066,7 +4080,11 @@ impl App {
                         // as text by the editor. Keep ⌘C/⌘X/⌘V/⌘A/⌘Z/⌘Y for
                         // standard editor bindings — those have explicit
                         // handlers upstream that we want to preserve.
-                        .key_binding(editor_key_binding)
+                        .key_binding(if self.link_complete.is_some() {
+                            editor_key_binding_completing
+                        } else {
+                            editor_key_binding
+                        })
                         .font(editor_font())
                         .size(self.typography.code_size)
                         .line_height(iced::widget::text::LineHeight::Relative(EDITOR_LINE_HEIGHT))
@@ -4155,6 +4173,7 @@ impl App {
                         recently_scrolled,
                         crate::render::ReadingWidth::Fill,
                         self.copy_flash.map(|(_, key)| key),
+                        Some(&self.broken_links),
                     )
                 }
             } else {
@@ -4175,6 +4194,7 @@ impl App {
                     recently_scrolled,
                     crate::render::ReadingWidth::Fill,
                     self.copy_flash.map(|(_, key)| key),
+                    Some(&self.broken_links),
                 )
             };
             if self.view_mode == ViewMode::Raw || self.view_mode == ViewMode::Mindmap {
@@ -4549,6 +4569,14 @@ impl App {
             kb_button_layer,
             link_pill_layer,
             link_preview_layer,
+            self.link_complete_layer(
+                pal,
+                if sidebar_visible {
+                    self.sidebar_width
+                } else {
+                    0.0
+                },
+            ),
             peek_layer,
             overlay_layer
         ]

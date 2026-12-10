@@ -8068,3 +8068,79 @@ fn percent_encoded_links_and_footnote_fragments_resolve() {
         Some(5)
     );
 }
+
+#[test]
+fn broken_links_are_found_when_a_document_loads_and_named_in_the_pill() {
+    let dir = std::env::temp_dir().join(format!("rmdv-broken-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("there.md"), "# There\n").unwrap();
+
+    let mut app = App::default();
+    app.file = Some(dir.join("here.md"));
+    app.source =
+        "# Here\n\n[ok](there.md) [gone](gone.md) [top](#here) [bad](#nowhere) [web](https://x.y/z)\n"
+            .into();
+    app.load_ast_from_source();
+
+    let mut broken: Vec<_> = app.broken_links.iter().cloned().collect();
+    broken.sort();
+    assert_eq!(broken, vec!["#nowhere".to_string(), "gone.md".to_string()]);
+
+    let _ = app.update(Message::LinkHovered("gone.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| h.label.starts_with("Not found: ")));
+    let _ = app.update(Message::LinkHovered("there.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| !h.label.starts_with("Not found")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typing_a_link_opener_offers_files_and_enter_inserts_one() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App::default();
+    app.view_mode = ViewMode::Raw;
+    app.file = Some(PathBuf::from("/w/notes/here.md"));
+    app.workspace_files = vec![
+        PathBuf::from("/w/notes/here.md"),
+        PathBuf::from("/w/notes/Project Plan.md"),
+        PathBuf::from("/w/other.md"),
+    ];
+    app.saved_source = "See ".into();
+    app.editor = Some(Content::with_text("See "));
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    assert!(app.link_complete.is_none());
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let lc = app.link_complete.as_ref().expect("popup opens after [[");
+    assert_eq!(lc.items.len(), 1);
+    assert!(app.key_context().completing);
+
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[Project Plan]]");
+    assert!(app.link_complete.is_none());
+
+    // One undo takes the insert back to what was typed.
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[pro");
+}
+
+#[test]
+fn escape_closes_link_completion_without_leaving_the_editor() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Escape), Modifiers::empty()),
+        Some(Message::LinkCompleteDismiss)
+    ));
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Enter), Modifiers::empty()),
+        Some(Message::LinkCompleteAccept)
+    ));
+    assert!(link_complete_key_message(&Key::Character("a".into()), Modifiers::empty()).is_none());
+}

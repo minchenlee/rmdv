@@ -602,6 +602,14 @@ pub enum Message {
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),
+    /// Link completion: move the highlight by this many rows.
+    LinkCompleteMove(i32),
+    /// Link completion: insert the highlighted suggestion.
+    LinkCompleteAccept,
+    /// Link completion: insert suggestion `n` (a click).
+    LinkCompletePick(usize),
+    /// Link completion: close the popup, leaving the text as typed.
+    LinkCompleteDismiss,
     /// Focus the Zen editor (a click in the margin beside it).
     FocusEditor,
     /// A right press in the Zen editor: open its context menu.
