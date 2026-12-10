@@ -87,6 +87,20 @@ impl ImageCache {
         }
     }
 
+    /// Drop every `Failed` entry whose key `pred` accepts, so it is fetched
+    /// again the next time a document shows it (offline mode turned off).
+    pub fn forget_failures(&mut self, pred: impl Fn(&str) -> bool) {
+        let failed: Vec<String> = self
+            .map
+            .iter()
+            .filter(|(k, v)| matches!(v, ImageState::Failed) && pred(k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in failed {
+            self.remove(&key);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }

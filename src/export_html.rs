@@ -35,8 +35,43 @@ pub struct ExportOptions {
     /// Never reference a remote resource: remote images become links.
     pub offline: bool,
     /// The rmdv look to copy. `None` follows the reader's system light/dark
-    /// setting with rmdv's default themes.
+    /// setting with rmdv's default themes, in `auto_look`'s reading settings.
     pub style: Option<ExportStyle>,
+    /// Reading settings for a page that follows the system theme.
+    pub auto_look: AutoLook,
+}
+
+/// The reading settings a system-following (`auto`) export keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoLook {
+    pub font_scale: f32,
+    pub line_spacing: crate::theme::LineSpacing,
+    pub reading_width: ReadingWidth,
+    pub soft_syntax: bool,
+}
+
+impl Default for AutoLook {
+    fn default() -> Self {
+        AutoLook {
+            font_scale: 1.0,
+            line_spacing: crate::theme::LineSpacing::Default,
+            reading_width: ReadingWidth::Default,
+            soft_syntax: false,
+        }
+    }
+}
+
+impl AutoLook {
+    fn style(&self, palette: Palette) -> ExportStyle {
+        let typography = Typography::DEFAULT
+            .scaled(self.font_scale)
+            .with_line_spacing(self.line_spacing);
+        ExportStyle::new(
+            palette.with_soft_syntax(self.soft_syntax),
+            typography,
+            self.reading_width,
+        )
+    }
 }
 
 /// The theme, type sizes and column width an export copies from rmdv.
@@ -65,19 +100,26 @@ impl ExportStyle {
 
 /// How `rmdv export` picks its look: `auto` follows the reader's system,
 /// any other value names a theme; `None` uses the theme saved in rmdv's
-/// settings (or `auto` when none is saved), with the saved font size, line
-/// spacing and reading width. `Err` names an unknown theme.
-pub fn style_for_cli(theme: Option<&str>) -> Result<Option<ExportStyle>, String> {
+/// settings (or `auto` when none is saved). Either way the saved font size,
+/// line spacing, reading width and soft syntax colors are kept. `Err` names
+/// an unknown theme.
+pub fn style_for_cli(theme: Option<&str>) -> Result<(Option<ExportStyle>, AutoLook), String> {
     let prefs = crate::prefs::load();
+    let look = AutoLook {
+        font_scale: crate::prefs::clamp_font_scale(prefs.font_scale),
+        line_spacing: prefs.line_spacing,
+        reading_width: prefs.reading_width,
+        soft_syntax: prefs.soft_syntax,
+    };
     let slug = match theme {
         Some(t) => t.to_string(),
         None => match prefs.theme.clone() {
             Some(t) => t,
-            None => return Ok(None),
+            None => return Ok((None, look)),
         },
     };
     if slug.eq_ignore_ascii_case("auto") {
-        return Ok(None);
+        return Ok((None, look));
     }
     let (palette, base) = if let Some(preset) = crate::theme::preset_by_slug(&slug) {
         (crate::theme::palette_for(preset), Typography::DEFAULT)
@@ -96,26 +138,28 @@ pub fn style_for_cli(theme: Option<&str>) -> Result<Option<ExportStyle>, String>
                 if theme.is_some() {
                     return Err(format!("unknown theme: {slug} (see `rmdv theme list`)"));
                 }
-                return Ok(None);
+                return Ok((None, look));
             }
         }
     };
     let typography = base
-        .scaled(crate::prefs::clamp_font_scale(prefs.font_scale))
-        .with_line_spacing(prefs.line_spacing);
-    Ok(Some(ExportStyle::new(
-        palette.with_soft_syntax(prefs.soft_syntax),
-        typography,
-        prefs.reading_width,
-    )))
+        .scaled(look.font_scale)
+        .with_line_spacing(look.line_spacing);
+    Ok((
+        Some(ExportStyle::new(
+            palette.with_soft_syntax(look.soft_syntax),
+            typography,
+            look.reading_width,
+        )),
+        look,
+    ))
 }
 
 /// rmdv's own light and dark defaults (`ThemeMode::System`).
-fn auto_styles() -> (ExportStyle, ExportStyle) {
-    let t = Typography::DEFAULT;
+fn auto_styles(look: &AutoLook) -> (ExportStyle, ExportStyle) {
     (
-        ExportStyle::new(Palette::ONE_LIGHT, t, ReadingWidth::Default),
-        ExportStyle::new(Palette::ONE_DARK, t, ReadingWidth::Default),
+        look.style(Palette::ONE_LIGHT),
+        look.style(Palette::ONE_DARK),
     )
 }
 
@@ -157,7 +201,7 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
     }
     let _ = writeln!(page, "<title>{}</title>", esc(&title));
     page.push_str("<style>\n");
-    page.push_str(&stylesheet(opts.style.as_ref()));
+    page.push_str(&stylesheet(opts.style.as_ref(), &opts.auto_look));
     page.push_str("</style>\n</head>\n<body>\n<main class=\"rmdv\">\n");
     page.push_str(&w.out);
     page.push_str("</main>\n</body>\n</html>\n");
@@ -183,6 +227,7 @@ pub fn export_document(
                 .map(|s| crate::compat::display_file_name(&s.to_string_lossy()).into_owned()),
             offline,
             style: Some(style),
+            auto_look: AutoLook::default(),
         },
     );
     std::fs::write(&out, html).map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
@@ -456,7 +501,7 @@ impl Writer<'_> {
     fn diagram(&mut self, kind: &DiagramKind, source: &str) {
         let palette = match &self.opts.style {
             Some(st) => st.palette,
-            None => auto_styles().0.palette,
+            None => auto_styles(&self.opts.auto_look).0.palette,
         };
         match render_blocking(kind.clone(), source, &palette, DIAGRAM_FONT) {
             Ok(svg) => {
@@ -836,11 +881,11 @@ fn type_vars(st: &ExportStyle) -> String {
     )
 }
 
-fn stylesheet(style: Option<&ExportStyle>) -> String {
+fn stylesheet(style: Option<&ExportStyle>, look: &AutoLook) -> String {
     let root = match style {
         Some(st) => format!(":root{{{}{}}}\n", palette_vars(&st.palette), type_vars(st)),
         None => {
-            let (light, dark) = auto_styles();
+            let (light, dark) = auto_styles(look);
             format!(
                 ":root{{{}{}}}\n@media (prefers-color-scheme: dark){{:root{{{}}}}}\n",
                 palette_vars(&light.palette),
@@ -853,7 +898,7 @@ fn stylesheet(style: Option<&ExportStyle>) -> String {
     // system, so they keep a light card in dark mode.
     let diagram_bg = match style {
         Some(_) => "var(--bg)".to_string(),
-        None => css_color(auto_styles().0.palette.bg),
+        None => css_color(auto_styles(look).0.palette.bg),
     };
     format!("{root}figure.diagram{{background:{diagram_bg}}}\n{BASE_CSS}")
 }
@@ -1017,6 +1062,21 @@ mod tests {
         assert!(html.contains("--body:20.00px"));
         let auto = export("# T\n");
         assert!(auto.contains("prefers-color-scheme: dark"));
+        let scaled = to_html(
+            "# T\n",
+            &ExportOptions {
+                auto_look: AutoLook {
+                    font_scale: 1.25,
+                    ..AutoLook::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(scaled.contains("prefers-color-scheme: dark"));
+        assert!(
+            scaled.contains("--body:20.00px"),
+            "auto keeps the font size"
+        );
         assert!(auto.contains(&format!("--bg:{}", css_color(Palette::ONE_LIGHT.bg))));
     }
 

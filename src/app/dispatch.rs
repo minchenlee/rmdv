@@ -247,16 +247,9 @@ impl App {
             Message::ToggleOffline => {
                 if crate::net::is_offline() {
                     crate::net::set_online();
-                    // Remote images that were blocked load now.
-                    let mut urls = Vec::new();
-                    for (_id, block) in &self.ast {
-                        collect_image_urls(block, &mut urls);
-                    }
-                    for url in urls.iter().filter(|u| is_remote_url(u)) {
-                        if matches!(self.image_cache.get(url), Some(ImageState::Failed)) {
-                            self.image_cache.remove(url);
-                        }
-                    }
+                    // Remote images blocked in any document load again; the
+                    // open one's now, others' when they are shown.
+                    self.image_cache.forget_failures(is_remote_url);
                     let fetches = self.prime_document_images();
                     let toast =
                         self.show_toast("Offline mode off: remote images load again".into());

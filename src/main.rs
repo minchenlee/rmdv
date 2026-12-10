@@ -229,7 +229,7 @@ fn run_export(
     offline: bool,
 ) -> i32 {
     use std::io::Write;
-    let style = match rmdv::export_html::style_for_cli(theme) {
+    let (style, auto_look) = match rmdv::export_html::style_for_cli(theme) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("rmdv export: {e}");
@@ -270,6 +270,7 @@ fn run_export(
             fallback_title: default_title,
             offline,
             style,
+            auto_look,
         },
     );
     if to_stdout {
