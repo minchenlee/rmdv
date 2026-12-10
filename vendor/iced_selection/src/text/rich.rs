@@ -327,9 +327,17 @@ impl<Link> State<Link> {
         point: Point,
         bounds: core::Rectangle,
     ) -> Option<(usize, usize)> {
-        self.hit_grapheme(point, bounds).map(|(line, index, after)| {
-            (line, if after { index.saturating_sub(1) } else { index })
-        })
+        self.hit_grapheme(point, bounds)
+            .map(|(line, index, after)| {
+                (
+                    line,
+                    if after {
+                        index.saturating_sub(1)
+                    } else {
+                        index
+                    },
+                )
+            })
     }
 
     /// The caret position nearest to `point` (line, grapheme index), and
@@ -498,7 +506,9 @@ impl<Link> State<Link> {
             Dragging::Word if forward => {
                 crate::word::next_end_of_word(text, at.index)
             }
-            Dragging::Word => crate::word::previous_start_of_word(text, at.index),
+            Dragging::Word => {
+                crate::word::previous_start_of_word(text, at.index)
+            }
             Dragging::Line if forward => {
                 unicode_segmentation::UnicodeSegmentation::graphemes(text, true)
                     .count()
@@ -672,8 +682,7 @@ where
                 && Some(index) == state.hovered_link;
             // With a hover fill, a hovered link is tinted; without one it
             // gets an underline, as upstream draws it.
-            let hover_underline =
-                is_hovered_link && style.link_hover.is_none();
+            let hover_underline = is_hovered_link && style.link_hover.is_none();
 
             if span.highlight.is_some()
                 || span.underline
