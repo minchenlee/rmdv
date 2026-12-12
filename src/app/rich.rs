@@ -1267,8 +1267,11 @@ impl App {
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
-        // A reload moves the text the link field pointed at.
-        rd.link = None;
+        // A reload or file switch moves the text the link field pointed at;
+        // an in-place reparse of unchanged text (autosave / ⌘S) keeps it open.
+        if fresh_rows {
+            rd.link = None;
+        }
         // Align the reader's parse with the document's blocks by offset.
         let fm = self.source.len() - parser::strip_frontmatter(&self.source).len();
         let node_offsets = rd.doc.offsets();
@@ -6077,8 +6080,23 @@ fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, 
         list = list.push(iced::widget::mouse_area(item).on_enter(Message::RichLangHover(idx)));
     }
     let list_h = (n.min(8) as f32) * context_menu::MENU_ITEM_H;
-    let list = iced::widget::scrollable(list).height(Length::Fixed(list_h));
-    let card = container(iced::widget::column![input, list].spacing(4))
+    let list_body: Element<'_, Message> = if n > 8 {
+        iced::widget::scrollable(container(list).padding(Padding {
+            right: 10.0,
+            ..Padding::ZERO
+        }))
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::new()
+                .width(4)
+                .scroller_width(4),
+        ))
+        .style(move |_, status| view::sleek_scrollable_style(status, pal, true))
+        .height(Length::Fixed(list_h))
+        .into()
+    } else {
+        list.into()
+    };
+    let card = container(iced::widget::column![input, list_body].spacing(4))
         .padding(context_menu::MENU_PAD)
         .width(Length::Fixed(context_menu::MENU_WIDTH))
         .style(move |_| view::floating_menu_panel_style(pal));
@@ -6099,29 +6117,41 @@ fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, 
         .into()
 }
 
-const SLASH_MENU_W: f32 = 252.0;
+const SLASH_MENU_W: f32 = 256.0;
 
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
     use iced::widget::button;
     let items = slash.filtered();
     let selected_idx = slash.selected;
     let anchor = slash.anchor;
-    let visible_n = items.len().min(10);
-    let list_h = (visible_n as f32) * context_menu::MENU_ITEM_H;
-    let est_h = list_h + 2.0 * context_menu::MENU_PAD;
+    let full_list_h = (items.len() as f32) * context_menu::MENU_ITEM_H;
+    let full_est_h = full_list_h + 2.0 * context_menu::MENU_PAD;
     iced::widget::responsive(move |window| {
+        let max_card_h = (window.height - 16.0).max(context_menu::MENU_ITEM_H * 4.0);
+        let needs_scroll = full_est_h > max_card_h;
+        let est_h = full_est_h.min(max_card_h);
+        let list_h = (est_h - 2.0 * context_menu::MENU_PAD).max(context_menu::MENU_ITEM_H);
         let mut col = iced::widget::column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
             let selected = idx == selected_idx;
+            let badge_color = if selected {
+                pal.accent_fg
+            } else {
+                pal.floating_menu_muted()
+            };
+            let hint_color = if selected {
+                iced::Color {
+                    a: 0.78,
+                    ..pal.accent_fg
+                }
+            } else {
+                pal.floating_menu_muted()
+            };
             let badge = container(
                 text(kind.badge())
                     .size(11)
                     .font(iced::Font::MONOSPACE)
-                    .color(if selected {
-                        pal.accent
-                    } else {
-                        pal.floating_menu_muted()
-                    }),
+                    .color(badge_color),
             )
             .width(Length::Fixed(24.0))
             .align_x(iced::Alignment::Center);
@@ -6137,7 +6167,7 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
                     text(kind.md_hint())
                         .size(11)
                         .font(iced::Font::MONOSPACE)
-                        .color(pal.floating_menu_muted()),
+                        .color(hint_color),
                 );
             }
             let item = button(item_row)
@@ -6148,10 +6178,19 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
                 .on_press(Message::RichSlashSelect(kind));
             col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
-        let body: Element<'_, Message> = if items.len() > 10 {
-            iced::widget::scrollable(col)
-                .height(Length::Fixed(list_h))
-                .into()
+        let body: Element<'_, Message> = if needs_scroll {
+            iced::widget::scrollable(container(col).padding(Padding {
+                right: 10.0,
+                ..Padding::ZERO
+            }))
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(4)
+                    .scroller_width(4),
+            ))
+            .style(move |_, status| view::sleek_scrollable_style(status, pal, true))
+            .height(Length::Fixed(list_h))
+            .into()
         } else {
             col.into()
         };

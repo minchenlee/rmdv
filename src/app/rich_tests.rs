@@ -7150,3 +7150,64 @@ fn rich_ux_placeholder_only_shows_while_editing() {
     // Editing pixels differ from reading pixels because caret + placeholder render.
     assert_ne!(reading_px, editing_px);
 }
+
+#[test]
+fn rich_ux_autosave_keeps_cmd_k_link_card_open() {
+    let dir = std::env::temp_dir().join(format!("rmdv-rich-ux-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "Hello world\n").expect("write");
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(Ok((
+        path.clone(),
+        "Hello world\n".to_string(),
+    ))));
+    let mut h = H::with(app);
+    // Make an edit so autosave is pending.
+    let k = row_with(&h.app, "Hello");
+    h.click_row(k, 400.0);
+    h.type_text("!");
+    assert!(h.app.dirty);
+    let gen = h.app.rich.autosave_gen;
+    // Open ⌘K link card and type half a URL.
+    select_in(&mut h, "world", 6, 11);
+    h.key(cmd("k", key::Code::KeyK));
+    let _ = h.app.update(Message::RichLinkInput("https://ex".into()));
+    assert_eq!(h.app.rich_link_field(), Some("https://ex"));
+    // Autosave fires while the link card is open: the card must stay open.
+    let _ = h.app.update(Message::RichAutosave(gen));
+    assert_eq!(
+        h.app.rich_link_field(),
+        Some("https://ex"),
+        "autosave must not close an open ⌘K link card"
+    );
+    // Completing and submitting the URL still applies the link.
+    let _ = h
+        .app
+        .update(Message::RichLinkInput("https://example.com".into()));
+    let _ = h.app.update(Message::RichLinkSubmit);
+    assert!(h.app.rich_link_field().is_none());
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Hello [world](https://example.com)!\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rich_ux_slash_menu_renders_in_normal_and_compact_windows() {
+    let mut app = App::rich_for_test("Top\n");
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
+    let k = row_with(&h.app, "Top");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    assert!(h.app.rich_slash_items().is_some());
+    // Normal window (800 px tall): fits all 13 items without needing a scrollbar.
+    let _ = h.pixels_at_size(Size::new(1000.0, 800.0), mouse::Cursor::Unavailable);
+    // Compact window (300 px tall): activates sleek scrollbar with right gutter.
+    let _ = h.pixels_at_size(Size::new(1000.0, 300.0), mouse::Cursor::Unavailable);
+}
