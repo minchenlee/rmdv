@@ -7,7 +7,7 @@ use super::group3::tree_fixture;
 use super::*;
 
 fn prefs_path(app: &App) -> PathBuf {
-    app.quick_slots_persistence_path
+    app.prefs_persistence_path
         .clone()
         .expect("the test prefs path")
 }

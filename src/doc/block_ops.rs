@@ -1119,10 +1119,8 @@ impl Document {
             for n in &self.nodes[ia..=ib] {
                 if let Some(rich) = n.rich() {
                     lines.extend(rich.text().split('\n').map(ToString::to_string));
-                } else if let Some(cl) = self.format.code_lines(n) {
-                    lines.extend(cl);
                 } else {
-                    return None;
+                    lines.extend(self.format.code_lines(n)?);
                 }
             }
             let target_path = strip_outer_list_path(&self.nodes[ia].path);

@@ -4,7 +4,14 @@
 
 use std::cmp::Ordering;
 
+use iced_widget::graphics::text::cosmic_text;
 use iced_widget::{graphics::text::Paragraph, text_input::Value};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// The font family rmdv sets inline math in. Its math italic letters
+/// (`𝑥`, `ℎ`, `𝛼`) copy as the plain letters they stand for; the same
+/// letters in any other span copy as written.
+pub const MATH_FAMILY: &str = "Latin Modern Math";
 
 /// The direction of a selection.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -87,31 +94,30 @@ impl Selection {
             .enumerate()
             .take(lines_total)
         {
-            let text = Value::new(line.text());
-            let length = text.len();
-
-            if idx == 0 {
-                if lines_total == 1 {
-                    value.push_str(
-                        &text
-                            .select(
-                                start.index.min(length),
-                                end.index.min(length),
-                            )
-                            .to_string(),
-                    );
-                } else {
-                    value.push_str(
-                        &text
-                            .select(start.index.min(length), length)
-                            .to_string(),
-                    );
-                    value.push_str(line.ending().as_str());
-                }
-            } else if idx == lines_total - 1 {
-                value.push_str(&text.until(end.index.min(length)).to_string());
+            let from = if idx == 0 { start.index } else { 0 };
+            let to = if idx == lines_total - 1 {
+                end.index
             } else {
-                value.push_str(&text.to_string());
+                usize::MAX
+            };
+            let attrs = line.attrs_list();
+            for (_, (at, grapheme)) in line
+                .text()
+                .grapheme_indices(true)
+                .enumerate()
+                .filter(|(i, _)| (from..to).contains(i))
+            {
+                let math = matches!(
+                    attrs.get_span(at).family,
+                    cosmic_text::Family::Name(name) if name == MATH_FAMILY
+                );
+                if math {
+                    value.extend(grapheme.chars().map(plain_math_italic));
+                } else {
+                    value.push_str(grapheme);
+                }
+            }
+            if idx < lines_total - 1 {
                 value.push_str(line.ending().as_str());
             }
         }
@@ -572,5 +578,63 @@ impl Selection {
         let end = SelectionEnd::new(line, index);
 
         self.select_range(SelectionEnd::new(0, 0), end);
+    }
+}
+
+/// A math italic letter as the plain letter it stands for.
+fn plain_math_italic(c: char) -> char {
+    let back =
+        |from: u32, base: char| char::from_u32(base as u32 + (c as u32 - from));
+    match c as u32 {
+        0x210E => Some('h'),
+        0x1D44E..=0x1D467 => back(0x1D44E, 'a'),
+        0x1D434..=0x1D44D => back(0x1D434, 'A'),
+        0x1D6FC..=0x1D714 => back(0x1D6FC, 'α'),
+        _ => None,
+    }
+    .unwrap_or(c)
+}
+
+#[cfg(test)]
+mod plain_math_tests {
+    use super::{MATH_FAMILY, Selection, SelectionEnd};
+    use iced_widget::core::text::{self, Paragraph as _, Span};
+    use iced_widget::core::{Font, Pixels, Size, alignment};
+    use iced_widget::graphics::text::Paragraph;
+
+    #[test]
+    fn only_math_spans_copy_as_plain_letters() {
+        let spans: [Span<'_, (), Font>; 3] = [
+            Span::new("code 𝑥 then "),
+            Span::new("𝐸 = 𝑚𝑐²").font(Font::with_name(MATH_FAMILY)),
+            Span::new(" end"),
+        ];
+        let paragraph = Paragraph::with_spans(text::Text {
+            content: &spans[..],
+            bounds: Size::new(1000.0, 100.0),
+            size: Pixels(16.0),
+            line_height: text::LineHeight::default(),
+            font: Font::default(),
+            align_x: text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        });
+        let mut selection = Selection::new();
+        selection
+            .select_range(SelectionEnd::new(0, 0), SelectionEnd::new(0, 99));
+        assert_eq!(selection.text(&paragraph), "code 𝑥 then E = mc² end");
+        selection
+            .select_range(SelectionEnd::new(0, 12), SelectionEnd::new(0, 13));
+        assert_eq!(selection.text(&paragraph), "E");
+    }
+
+    #[test]
+    fn math_italic_copies_as_plain_letters() {
+        let s: String = "𝐸 = 𝑚𝑐², ℎ𝜈, ℝ"
+            .chars()
+            .map(super::plain_math_italic)
+            .collect();
+        assert_eq!(s, "E = mc², hν, ℝ");
     }
 }

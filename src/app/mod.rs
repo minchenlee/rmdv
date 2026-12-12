@@ -25,8 +25,11 @@ use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
 
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
-const QUICK_SLOTS_RAIL_GAP: f32 = 10.0;
-const QUICK_SLOTS_RAIL_REVEAL_DELAY_MS: u64 = 500;
+/// Viewports below the reader viewport whose diagrams are rendered ahead;
+/// one viewport above is always included (MDV-034).
+const DIAGRAM_LOOKAHEAD_SCREENS: f32 = 2.0;
+/// Document diagram renders running at once (MDV-034).
+const MAX_DIAGRAM_RENDERS_IN_FLIGHT: usize = 4;
 /// In-document search runs on every keystroke below this source size and is
 /// debounced above it, where one search no longer fits inside a frame.
 const SEARCH_DEBOUNCE_MIN_BYTES: usize = 1024 * 1024;
@@ -127,6 +130,7 @@ fn editor_font() -> iced::Font {
 }
 
 mod autosave;
+mod conflict;
 mod context_menu;
 mod dispatch;
 mod editor_menu;
@@ -137,6 +141,9 @@ mod gestures;
 mod history;
 mod ipc_handler;
 mod lifecycle;
+mod link_check;
+mod link_complete;
+mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
 mod list_menus;
@@ -151,12 +158,14 @@ mod rich;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
-mod slots;
+mod smooth_scroll;
+mod tabs;
 mod toolbar;
 mod tree_menu;
 mod tree_ops;
 mod types;
 mod view;
+mod wiki;
 mod zoom_raster;
 use context_menu::*;
 use full_mindmap_state::*;
@@ -190,13 +199,10 @@ use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
 use zoom_raster::*;
 
-fn quick_slots_rail_left_offset(sidebar_open: bool, sidebar_width: f32, full_mindmap: bool) -> f32 {
-    if sidebar_open && !full_mindmap {
-        sidebar_width + QUICK_SLOTS_RAIL_GAP
-    } else {
-        QUICK_SLOTS_RAIL_GAP
-    }
-}
+/// Where an IPC handler leaves its reply sender until the reply is ready.
+pub type IpcReplySlot = std::sync::Arc<
+    std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+>;
 
 pub struct App {
     pub file: Option<PathBuf>,
@@ -248,6 +254,17 @@ pub struct App {
     pub workspace_snapshot_show_hidden: bool,
     /// True when the bounded workspace index stopped at its entry/file budget.
     pub workspace_truncated: bool,
+    /// `![[image]]` embeds found by walking a workspace, by (root, target).
+    wiki_image_cache: HashMap<(PathBuf, String), Option<PathBuf>>,
+    /// Link urls in the document whose target is missing
+    /// ([`App::check_links`]).
+    broken_links: HashSet<String>,
+    /// The editor's open link completion popup ([`link_complete`]).
+    link_complete: Option<link_complete::LinkComplete>,
+    /// The disk text that changed under unsaved edits ([`conflict`]).
+    external_conflict: Option<conflict::ExternalConflict>,
+    /// Where local history snapshots go (`None`: kept nowhere).
+    history_root: Option<PathBuf>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
     /// workspace_files walk. Toggled by `Message::ToggleHidden` (⌘⇧.).
     /// `.git`/node_modules/target are always filtered regardless.
@@ -336,6 +353,8 @@ pub struct App {
     pub full_mindmap_request_seq: u64,
     pub tree_viewport: Option<iced::widget::scrollable::Viewport>,
     pub outline_viewport: Option<iced::widget::scrollable::Viewport>,
+    /// The tab list's last scroll position, to keep the active tab in view.
+    pub tab_list_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Latest window size, tracked via `window::resize_events` for ⌘⌥W
     /// fraction-of-window panel sizing. `None` until the first resize event.
     pub window_size: Option<iced::Size>,
@@ -366,6 +385,8 @@ pub struct App {
     pub last_scroll_at: Option<std::time::Instant>,
     /// The reader scrollbar's fade in and out, and its hover.
     pub reader_scroller: ScrollerFade,
+    /// What is left of an eased keyboard scroll or jump.
+    smooth_scroll: smooth_scroll::SmoothScroll,
     /// The copy number and block key ([`crate::render::copy_key`]) of the
     /// block copy button that copied last, while it shows a check.
     pub copy_flash: Option<(u64, usize)>,
@@ -375,8 +396,20 @@ pub struct App {
     pub reader_autoscroll: Option<f32>,
     pub sidebar_width: f32,
     pub sidebar_drag: Option<f32>,
-    pub(crate) hl_cache: crate::highlight::HlCache,
+    /// Shared with the worker that prepares large documents (MDV-032).
+    pub(crate) hl_cache: std::sync::Arc<std::sync::Mutex<crate::highlight::HlCache>>,
+    /// Bumped whenever the reader's AST is replaced; a prepared document
+    /// from an older generation is dropped (MDV-032).
+    pub(crate) prepare_generation: u64,
+    /// Document diagram renders dispatched and not yet landed (MDV-034).
+    pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
+    /// The mind-map panel target whose diagrams were last primed.
+    pub(crate) diagram_panel_primed: Option<BlockId>,
     pub(crate) height_cache: crate::virt::HeightCache,
+    /// `(id, content key)` of each block of the last parse, and the file it
+    /// came from: the next parse of the same file carries ids over (MDV-033).
+    pub(crate) ast_identity: Vec<(BlockId, u64)>,
+    pub(crate) ast_identity_file: Option<PathBuf>,
     pub toast: Option<Toast>,
     pub toast_seq: u64,
     refresh_seq: u64,
@@ -420,6 +453,8 @@ pub struct App {
     /// Bumped on every peek enter and leave; a hide delay that started under
     /// an older generation does nothing.
     sidebar_peek_generation: u64,
+    /// The peek is sliding back out: it still draws, but takes no input.
+    sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
@@ -466,7 +501,7 @@ pub struct App {
     /// pinch stream; see [`crate::zoom_viewer`].
     pub image_zoom_request: crate::mindmap::ZoomRequest,
     pub image_zoom_pinch_log: f64,
-    /// Pinch and ⌘+scroll over the reader, collected into font steps.
+    /// Pinch over the reader, collected into font steps.
     pub(crate) reader_zoom: gestures::ZoomAccumulator,
     /// The latest reader zoom flush that changed the font; its trailing
     /// [`Message::ReaderZoomSave`] writes prefs.
@@ -495,11 +530,6 @@ pub struct App {
     /// shown node id. Recomputed when `mindmap_panel_shown` changes; cleared by
     /// `invalidate_mindmap_layout`.
     mindmap_data_panel: std::cell::RefCell<Option<(crate::ast::BlockId, String)>>,
-    /// Last `(root, file) -> relative path` answer for the active Quick Slot.
-    /// The scroll checkpoint and the slot rail ask for the same pair on every
-    /// event, and each fresh answer costs two `canonicalize` calls. Cleared
-    /// whenever a file (re)loads.
-    quick_slot_relative_memo: std::cell::RefCell<Option<(PathBuf, PathBuf, Option<String>)>>,
     /// Bumped whenever `workspace_files` is replaced; keys `file_finder_memo`.
     workspace_files_rev: u64,
     /// Bumped whenever a new workspace snapshot replaces the tree; lazy
@@ -544,6 +574,11 @@ pub struct App {
     /// the file is written; the palette command stashes `None` (toast only).
     /// `Message::ScreenshotCaptured` writes the file and replies if a sender
     /// is present.
+    /// `rmdv search` replies once its results arrive: the request id and
+    /// sender wait here for `Message::VaultSearchDone`. The third field is
+    /// the `vault_seq` of the search it waits for, bound when that search
+    /// starts; a later search or reopening the page cancels the reply.
+    pub pending_ipc_search: Option<(u64, IpcReplySlot, Option<u64>)>,
     pub pending_screenshot: Option<(
         std::path::PathBuf,
         Option<
@@ -564,18 +599,29 @@ pub struct App {
     pub(crate) nav_anchor: Option<usize>,
     /// User preferences (persisted to `~/.config/rmdv/prefs.json`).
     pub prefs: crate::prefs::Prefs,
-    /// The global Quick Slot bank: nine slots for every workspace, each
-    /// naming the workspace root it was assigned in. Persisted into
-    /// `prefs.json` as `global_quick_slots`.
-    pub quick_slots: crate::quick_slots::WorkspaceSlots,
+    /// The open tabs (#90), one list for every workspace. Persisted into
+    /// `prefs.json` as `tabs`.
+    pub tabs: crate::tabs::Tabs,
     /// What the app pushed to the native menu bar last (MDV-048 P8).
     menu_pushed: menu_bar::MenuPushed,
-    /// A slot from another workspace waits for that workspace to open
-    /// (MDV-048 P8b); it is then activated as a slot of this workspace.
-    pending_quick_slot_switch: Option<PendingQuickSlotSwitch>,
-    quick_slots_undo: Option<crate::quick_slots::ClearUndo>,
-    /// Open "replace slot?" confirmation; it owns the keyboard while set.
-    quick_slot_replace: Option<QuickSlotReplace>,
+    /// A tab from another workspace waits for that workspace to open; it
+    /// is then activated.
+    pending_tab_switch: Option<PendingTabSwitch>,
+    /// A left press on a tab row, until the button goes up.
+    tab_press: Option<TabPress>,
+    /// The tab row under the pointer, for its hover fill.
+    tab_hovered: Option<usize>,
+    /// The tab list's height while its divider is dragged or after; none
+    /// is the default.
+    tab_list_height: Option<f32>,
+    tab_split_drag: Option<TabSplitDrag>,
+    /// The pointer is over the line under the tab list, and its last window
+    /// y there.
+    tab_split_hovered: bool,
+    tab_split_pointer_y: Option<f32>,
+    /// The tree or ⌘P asked for this file in a new tab; the next
+    /// open of it inserts a tab instead of replacing the active one.
+    pending_new_tab: Option<PathBuf>,
     /// Open "save before closing?" confirmation; it owns the keyboard while
     /// set.
     close_confirm: Option<CloseConfirm>,
@@ -589,27 +635,33 @@ pub struct App {
     recent: crate::recent::Recent,
     /// Where the recent list is stored; tests use a private file.
     recent_store: Option<PathBuf>,
-    pub quick_slots_modifier_held: bool,
-    quick_slots_rail_revealed: bool,
-    /// The toolbar's Quick Slots button pinned the rail as a popover.
-    quick_slots_pinned: bool,
-    quick_slots_modifier_generation: u64,
-    quick_slots_persist_generation: u64,
-    quick_slots_persist_pending: bool,
-    quick_slot_activation_generation: u64,
-    pending_quick_slot_restore: Option<PendingQuickSlotRestore>,
-    quick_slot_preview_restore_guard: Option<PendingQuickSlotRestore>,
-    quick_slot_body_restore: Option<f32>,
+    /// The primary modifier (⌘ on macOS, Ctrl elsewhere) is held: a click
+    /// in the file tree opens a new tab, a web link opens behind rmdv.
+    pub primary_modifier_held: bool,
+    tabs_persist_generation: u64,
+    tabs_persist_pending: bool,
+    tab_activation_generation: u64,
+    pending_tab_restore: Option<PendingTabRestore>,
+    /// A reader position (0–1) that waits for the reader's first viewport
+    /// report after a tab switch or a Back/Forward stop.
+    body_restore: Option<f32>,
     /// Back and Forward navigation history.
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
     hovered_link: Option<HoveredLink>,
+    /// The loaded preview of a hovered link, by its URL as written.
+    link_preview: Option<(String, crate::link_preview::LinkPreview)>,
+    /// Where the pointer was when the preview opened: the card stays there
+    /// while the pointer moves along the link.
+    link_preview_at: Option<iced::Point>,
+    /// Counts link hovers; a preview loaded for an older one is dropped.
+    link_preview_token: u64,
     /// Links handed to the OS, with whether they open in the background.
     /// Tests record them here instead of launching a browser.
     #[cfg(test)]
     pub(super) external_opens: Vec<(String, bool)>,
-    quick_slot_preview_restore: Option<f32>,
-    quick_slots_persistence_path: Option<PathBuf>,
+    /// Where tests save preferences instead of the user's file.
+    prefs_persistence_path: Option<PathBuf>,
     watcher_generation: u64,
     pending_watcher_reload: Option<PendingWatcherReload>,
     /// A downloaded + verified update awaiting user-initiated install. Drives
@@ -627,10 +679,10 @@ pub struct App {
 }
 
 #[cfg(test)]
-fn test_quick_slots_persistence_path() -> PathBuf {
+fn test_prefs_persistence_path() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     std::env::temp_dir().join(format!(
-        "rmdv-app-quick-slots-test-{}-{}.json",
+        "rmdv-app-prefs-test-{}-{}.json",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
@@ -647,10 +699,11 @@ impl Default for App {
         let prefs = crate::prefs::load();
         #[cfg(test)]
         let prefs = crate::prefs::Prefs::default();
+        let tab_list_height_pref = prefs.tab_list_height;
         let glass_capable = crate::macos_vibrancy::launch_transparent(prefs.glass);
         let font_scale = crate::prefs::clamp_font_scale(prefs.font_scale);
         let (show_hidden, mindmap_autocenter) = (prefs.show_hidden, prefs.mindmap_autocenter);
-        let mut app = Self {
+        let app = Self {
             file: None,
             source: String::new(),
             source_words: 0,
@@ -681,6 +734,20 @@ impl Default for App {
             workspace_tree: None,
             workspace_snapshot_show_hidden: show_hidden,
             workspace_truncated: false,
+            wiki_image_cache: HashMap::new(),
+            broken_links: HashSet::new(),
+            link_complete: None,
+            external_conflict: None,
+            history_root: {
+                #[cfg(test)]
+                {
+                    Some(test_prefs_persistence_path().with_extension("history"))
+                }
+                #[cfg(not(test))]
+                {
+                    crate::local_history::default_root()
+                }
+            },
             show_hidden,
             expanded: HashSet::new(),
             sidebar_open: false,
@@ -718,6 +785,7 @@ impl Default for App {
             full_mindmap_request_seq: 0,
             tree_viewport: None,
             outline_viewport: None,
+            tab_list_viewport: None,
             outline_spy_block: None,
             outline_hold: None,
             outline_hovered: false,
@@ -734,13 +802,19 @@ impl Default for App {
             last_body_range: std::cell::Cell::new((0, 0)),
             last_scroll_at: None,
             reader_scroller: ScrollerFade::default(),
+            smooth_scroll: smooth_scroll::SmoothScroll::default(),
             copy_flash: None,
             copy_flash_seq: 0,
             reader_autoscroll: None,
             sidebar_width: crate::prefs::clamp_sidebar_width(prefs.sidebar_width),
             sidebar_drag: None,
-            hl_cache: crate::highlight::HlCache::default(),
+            hl_cache: Default::default(),
+            prepare_generation: 0,
+            diagrams_in_flight: HashSet::new(),
+            diagram_panel_primed: None,
             height_cache: crate::virt::HeightCache::default(),
+            ast_identity: Vec::new(),
+            ast_identity_file: None,
             toast: None,
             toast_seq: 0,
             refresh_seq: 0,
@@ -766,6 +840,7 @@ impl Default for App {
             sidebar_peek: false,
             sidebar_peek_hovered: false,
             sidebar_peek_generation: 0,
+            sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
             edit_history: crate::history::SnapshotStack::default(),
@@ -797,7 +872,6 @@ impl Default for App {
             mindmap_layout: std::cell::RefCell::new(None),
             mindmap_layout_generation: std::cell::Cell::new(0),
             mindmap_data_panel: std::cell::RefCell::new(None),
-            quick_slot_relative_memo: std::cell::RefCell::new(None),
             workspace_files_rev: 0,
             workspace_epoch: 0,
             sidebar_folder_scans: HashSet::new(),
@@ -810,15 +884,23 @@ impl Default for App {
             pending_ipc_file_open: None,
             queued_snap: None,
             queued_goto: None,
+            pending_ipc_search: None,
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
             nav_anchor: None,
-            quick_slots: prefs.global_quick_slots.clone().unwrap_or_default(),
+            // `App::new` restores the saved tabs; a bare default (tests)
+            // starts without any.
+            tabs: crate::tabs::Tabs::default(),
             prefs,
             menu_pushed: menu_bar::MenuPushed::default(),
-            pending_quick_slot_switch: None,
-            quick_slots_undo: None,
-            quick_slot_replace: None,
+            pending_tab_switch: None,
+            tab_press: None,
+            tab_hovered: None,
+            tab_list_height: tab_list_height_pref,
+            tab_split_drag: None,
+            tab_split_hovered: false,
+            tab_split_pointer_y: None,
+            pending_new_tab: None,
             close_confirm: None,
             close_after_save: None,
             window_closing: false,
@@ -840,28 +922,26 @@ impl Default for App {
                 }
                 #[cfg(test)]
                 {
-                    Some(test_quick_slots_persistence_path().with_extension("recent.json"))
+                    Some(test_prefs_persistence_path().with_extension("recent.json"))
                 }
             },
-            quick_slots_modifier_held: false,
-            quick_slots_rail_revealed: false,
-            quick_slots_pinned: false,
-            quick_slots_modifier_generation: 0,
-            quick_slots_persist_generation: 0,
-            quick_slots_persist_pending: false,
-            quick_slot_activation_generation: 0,
-            pending_quick_slot_restore: None,
-            quick_slot_preview_restore_guard: None,
-            quick_slot_body_restore: None,
+            primary_modifier_held: false,
+            tabs_persist_generation: 0,
+            tabs_persist_pending: false,
+            tab_activation_generation: 0,
+            pending_tab_restore: None,
+            body_restore: None,
             history: NavHistory::default(),
             hovered_link: None,
+            link_preview: None,
+            link_preview_at: None,
+            link_preview_token: 0,
             #[cfg(test)]
             external_opens: Vec::new(),
-            quick_slot_preview_restore: None,
-            quick_slots_persistence_path: {
+            prefs_persistence_path: {
                 #[cfg(test)]
                 {
-                    Some(test_quick_slots_persistence_path())
+                    Some(test_prefs_persistence_path())
                 }
                 #[cfg(not(test))]
                 {
@@ -876,9 +956,6 @@ impl Default for App {
             glass_window: None,
             glass_applied: None,
         };
-        // Launch seeds the global Quick Slot bank once from the most
-        // recently opened workspace that has slots.
-        app.seed_global_quick_slots();
         app
     }
 }
@@ -1037,26 +1114,11 @@ impl App {
     /// Write `prefs` to the isolated test path when one is set, otherwise to
     /// the user's config.
     fn save_prefs(&self) {
-        if let Some(path) = self.quick_slots_persistence_path.as_deref() {
+        if let Some(path) = self.prefs_persistence_path.as_deref() {
             crate::prefs::save_to(path, &self.prefs);
         } else {
             crate::prefs::save(&self.prefs);
         }
-    }
-
-    /// The Quick Slots rail may show: no overlay, vault page, find bar, or
-    /// unsaved Zen edit takes the keys. The bank is global, so it shows with
-    /// no workspace open too (a slot opens its own workspace); only
-    /// assigning needs one.
-    fn quick_slots_rail_allowed(&self) -> bool {
-        quick_slots_rail_visible(
-            true,
-            self.overlay != Overlay::None,
-            self.vault_open,
-            self.search_open,
-            self.view_mode == ViewMode::Raw && self.editor.is_some(),
-            self.dirty,
-        )
     }
 
     /// Remember the sidebar width for the next launch; one write per drag.
@@ -1101,10 +1163,7 @@ impl App {
     }
 
     fn begin_watcher_reload(&mut self, path: PathBuf) -> Option<PendingWatcherReload> {
-        if self.file.as_ref() != Some(&path)
-            || self.pending_quick_slot_restore.is_some()
-            || self.quick_slot_preview_restore_guard.is_some()
-        {
+        if self.file.as_ref() != Some(&path) || self.pending_tab_restore.is_some() {
             return None;
         }
         self.watcher_generation = self.watcher_generation.wrapping_add(1);
@@ -1120,8 +1179,7 @@ impl App {
         self.watcher_generation == request.generation
             && self.pending_watcher_reload.as_ref() == Some(request)
             && self.file.as_ref() == Some(&request.path)
-            && self.pending_quick_slot_restore.is_none()
-            && self.quick_slot_preview_restore_guard.is_none()
+            && self.pending_tab_restore.is_none()
     }
 
     /// Return the current source in an Arc so read-only Full Mindmap parsing
@@ -1152,6 +1210,9 @@ impl App {
         }
         if is_pdf_path(self.file.as_deref()) {
             return self.show_toast("PDFs are view-only".into());
+        }
+        if is_csv_path(self.file.as_deref()) {
+            return self.show_toast("CSV files are view-only".into());
         }
         // Zen edits the source: WYSIWYG edits still in the debounce first.
         self.rich_settle_now();
@@ -1266,10 +1327,13 @@ impl App {
 
     fn bump_file_refresh_generation(&mut self) {
         self.file_refresh_generation = self.file_refresh_generation.wrapping_add(1);
+        // Any newer file intent (open, tab switch, refresh, save, edit) also
+        // outdates a document still being prepared (MDV-032).
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
     }
 
-    /// A Quick Slot read is the newest file intent: older generic loads and an
-    /// in-flight refresh must not land after it and override the slot.
+    /// A tab switch's read is the newest file intent: older generic loads and an
+    /// in-flight refresh must not land after it and override the tab.
     fn supersede_file_loads(&mut self) {
         self.cancel_refresh_tracking();
         self.bump_file_refresh_generation();
@@ -1280,8 +1344,8 @@ impl App {
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
             return blocked;
         }
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         Task::batch([checkpoint, self.begin_generic_file_load(path)])
     }
 
@@ -1304,8 +1368,13 @@ impl App {
     /// byte-budgeted `image_cache` through `Message::ImageFetched`.
     fn prime_document_images(&mut self) -> Vec<Task<Message>> {
         let mut fetches: Vec<Task<Message>> = Vec::new();
+        let mut urls = Vec::new();
         for (_id, block) in &self.ast {
-            if let Block::Image { url, .. } = block {
+            collect_image_urls(block, &mut urls);
+        }
+        for url in urls {
+            {
+                let url = &url;
                 if is_remote_url(url) {
                     if !self.image_cache.contains_key(url) {
                         self.image_cache.insert(url.clone(), ImageState::Loading);
@@ -1340,14 +1409,69 @@ impl App {
     }
 
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
-        self.quick_slot_relative_memo.replace(None);
-        let pending_candidate = self.pending_quick_slot_restore.clone();
-        let pending_slot_restore = pending_candidate.clone().filter(|pending| {
-            self.quick_slot_restore_is_current(pending)
-                && pending.slot.resolve().is_some_and(|target| target == path)
-        });
-        if pending_candidate.is_some() && pending_slot_restore.is_none() {
-            self.invalidate_pending_quick_slot_restore();
+        // MDV-032: a large file is parsed and highlighted on a worker; the
+        // open document stays on screen until it is ready.
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES
+            && data_lang_for(Some(path.as_path())).is_none()
+        {
+            self.prepare_generation = self.prepare_generation.wrapping_add(1);
+            let generation = self.prepare_generation;
+            let hl = self.hl_cache.clone();
+            let is_tex = is_tex_path(Some(path.as_path()));
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
+                        (path, src, prepared)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |result| Message::DocumentPrepared {
+                    generation,
+                    result: std::sync::Arc::new(result),
+                },
+            );
+        }
+        self.apply_loaded_file_now(path, src, None)
+    }
+
+    /// The prepared document of `apply_loaded_file`'s worker, when it is
+    /// still the latest one asked for.
+    pub(super) fn accept_prepared_document(
+        &mut self,
+        generation: u64,
+        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+    ) -> Task<Message> {
+        if generation != self.prepare_generation {
+            return Task::none();
+        }
+        if self.dirty_after_autosave() {
+            // Typed into the old document while the new one was parsed.
+            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        }
+        let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
+        match result {
+            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Err(error) => {
+                self.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    fn apply_loaded_file_now(
+        &mut self,
+        path: PathBuf,
+        src: String,
+        prepared: Option<crate::prepare::Prepared>,
+    ) -> Task<Message> {
+        let pending_candidate = self.pending_tab_restore.clone();
+        let pending_tab_restore = pending_candidate
+            .clone()
+            .filter(|pending| self.tab_restore_is_current(pending) && pending.tab.path == path);
+        if pending_candidate.is_some() && pending_tab_restore.is_none() {
+            self.invalidate_pending_tab_restore();
         }
         let switching_file = self.file.as_deref() != Some(path.as_path());
         // Read the stop being left before any state below changes.
@@ -1364,12 +1488,6 @@ impl App {
         });
         self.bump_file_refresh_generation();
         self.remember_recent_file(&path);
-        if switching_file && pending_slot_restore.is_none() {
-            // Manual/file-finder navigation leaves the old slot checkpointed
-            // but unslotted; only an explicit Quick Slot activation may make
-            // the new file active.
-            self.clear_active_quick_slot();
-        }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_zen_edit_mode(false);
         }
@@ -1378,6 +1496,13 @@ impl App {
                 self.set_workspace(parent, false);
             }
         }
+        // Ordinary navigation shows the file in the active tab (or a new
+        // tab after ⌘-click); a tab switch already points at it. A reload of
+        // the open file (live reload, ⌘R) leaves the tabs as they are.
+        let reload = self.file.as_deref() == Some(path.as_path());
+        if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
+            self.show_file_in_tab(&path);
+        }
         // Opening a DIFFERENT file: the body scrollable's offset gets clamped
         // by iced on the next layout, but if the new content fits the viewport
         // no scroll notification ever fires — the stale viewport would poison
@@ -1385,20 +1510,33 @@ impl App {
         if self.file.as_deref() != Some(path.as_path()) {
             self.body_viewport = None;
         }
+        // A reload of the same file keeps the block at the top of the
+        // viewport where it is, even when blocks above it changed (MDV-033).
+        let anchor = if switching_file {
+            None
+        } else {
+            self.reader_scroll_anchor()
+        };
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
         self.dirty = false;
+        self.external_conflict = None;
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
         self.is_data_doc = data_lang_for(self.file.as_deref()).is_some();
         self.reader_select_all = false;
-        self.mindmap_collapsed.clear();
+        if switching_file {
+            self.mindmap_collapsed.clear();
+        }
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
-        self.load_ast_from_source();
+        self.load_ast_with(prepared);
+        let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
+        // A glide belongs to the document it started in.
+        self.smooth_scroll.stop();
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
@@ -1428,11 +1566,12 @@ impl App {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(keep_place);
         fetches.push(nav_task);
-        let slot_restore = pending_slot_restore.map_or_else(Task::none, |pending| {
-            self.apply_quick_slot_restore_after_file(&path, pending.slot)
+        let tab_restore = pending_tab_restore.map_or_else(Task::none, |pending| {
+            self.apply_tab_restore_after_file(&path, pending.tab)
         });
-        fetches.push(slot_restore);
+        fetches.push(tab_restore);
         if let Some(entry) = history_restore {
             fetches.push(self.restore_history_after_file(entry));
         }
@@ -1445,20 +1584,14 @@ impl App {
 
     fn replace_workspace_snapshot(&mut self, path: PathBuf, snapshot: tree::WorkspaceSnapshot) {
         let path = canonicalize_existing_path(path);
-        let root_changed = self.quick_slots_workspace_root().is_some_and(|current| {
-            crate::quick_slots::workspace_key(current) != crate::quick_slots::workspace_key(&path)
-        });
-        if root_changed {
-            self.invalidate_pending_quick_slot_restore();
-        }
         let workspace_changed = self.workspace.as_ref().is_some_and(|current| {
-            crate::quick_slots::workspace_key(current) != crate::quick_slots::workspace_key(&path)
+            crate::tabs::workspace_key(current) != crate::tabs::workspace_key(&path)
         });
         if workspace_changed {
             self.clear_history();
         }
-        let _ = self.checkpoint_active_quick_slot();
-        self.persist_quick_slots_now();
+        let _ = self.checkpoint_active_tab();
+        self.persist_tabs_now();
         self.workspace_files = snapshot.files;
         self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -1468,7 +1601,7 @@ impl App {
         self.workspace_truncated = snapshot.listing_truncated;
         self.begin_workspace_epoch();
         self.workspace = Some(path);
-        self.seed_global_quick_slots_from_workspace();
+        self.check_links();
     }
 
     fn begin_workspace_epoch(&mut self) {
@@ -1815,7 +1948,7 @@ impl App {
     }
 
     /// Open Folder: open `path` as the workspace. Outside Full Mindmap it
-    /// shows the sidebar when `open_sidebar` is set; a Quick Slot switch
+    /// shows the sidebar when `open_sidebar` is set; a tab switch
     /// keeps the sidebar as it is.
     pub(super) fn open_workspace(&mut self, path: PathBuf, open_sidebar: bool) -> Task<Message> {
         self.cancel_refresh_tracking();
@@ -2168,6 +2301,52 @@ impl App {
         top >= offset - 1.0 && top < offset + self.body_viewport_h()
     }
 
+    /// Whether the tab list is on screen: in the docked left panel or in
+    /// the peek that slides out over the page.
+    pub(super) fn tab_list_shown(&self) -> bool {
+        let docked = self.full_mindmap.is_none() && self.sidebar_open && self.workspace.is_some();
+        !self.tabs.is_empty() && (docked || (self.sidebar_peek && self.sidebar_peek_allowed()))
+    }
+
+    /// The most the tab list may take: its set height, or ten rows.
+    pub(super) fn tab_list_max_height(&self) -> f32 {
+        self.clamp_tab_list_height(self.tab_list_height.unwrap_or(view::TAB_LIST_MAX_H))
+    }
+
+    /// The height the tab list shows now: its rows, up to its maximum.
+    fn tab_list_shown_height(&self) -> f32 {
+        let rows = self.tabs.len() as f32 * view::TAB_ROW_PITCH + view::TAB_LIST_PAD_Y;
+        rows.min(self.tab_list_max_height())
+    }
+
+    /// One row at least; at most what leaves the file tree some room.
+    fn clamp_tab_list_height(&self, height: f32) -> f32 {
+        let min = view::TAB_ROW_H + view::TAB_LIST_PAD_Y;
+        let max = self
+            .window_size
+            .map_or(f32::MAX, |size| size.height - view::TAB_SPLIT_TREE_MIN)
+            .max(min);
+        if height.is_finite() {
+            height.clamp(min, max)
+        } else {
+            min
+        }
+    }
+
+    /// Scroll the tab list just enough to show the active tab's row.
+    fn scroll_tab_list_to_active(&self) -> Task<Message> {
+        if self.tabs.is_empty() {
+            return Task::none();
+        }
+        edge_scroll(
+            iced::widget::Id::new(view::TAB_LIST_SCROLL_ID),
+            self.tab_list_viewport.as_ref(),
+            self.tabs.active,
+            self.tabs.len(),
+            view::TAB_ROW_PITCH,
+        )
+    }
+
     fn scroll_outline_to_cursor(&self) -> Task<Message> {
         const ROW_H: f32 = SIDEBAR_ROW_H;
         let total = self.outline_sections.len();
@@ -2235,16 +2414,8 @@ impl App {
             app.error = Some(format!("theme load: {}", errs.join("; ")));
         }
         app.restore_saved_theme();
-        let task = match initial {
-            Some(p) => {
-                if p.is_dir() {
-                    Task::done(Message::OpenWorkspace(p))
-                } else {
-                    app.begin_generic_file_load(p)
-                }
-            }
-            None => Task::none(),
-        };
+        // The saved tabs come back, with the active tab's file (#90).
+        let task = app.restore_tabs_on_launch(initial);
         // Background update check on launch. A failed/absent manifest is a
         // silent no-op (maps to DismissUpdate, which clears nothing).
         let update_check = Task::perform(crate::update::check_and_download(), |res| match res {
@@ -2504,6 +2675,51 @@ impl App {
             .unwrap_or(1000.0)
     }
 
+    /// The block at the top of the reader viewport and how far into it the
+    /// viewport starts. None at the very top or before the first layout.
+    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
+        self.body_viewport.as_ref()?;
+        let offset = self.body_offset();
+        if offset <= 0.0 {
+            return None;
+        }
+        let dpos = self.virt_window.display_pos_at(offset)?;
+        let idx = *self.virt_window.display.get(dpos)?;
+        let (id, _) = self.ast.get(idx)?;
+        Some((*id, offset - self.virt_window.block_top(dpos), offset))
+    }
+
+    /// Scroll so the anchor block sits where it sat before a reparse. No-op
+    /// when it is gone, hidden under a fold, or did not move.
+    fn restore_reader_scroll_anchor(
+        &mut self,
+        anchor: Option<(BlockId, f32, f32)>,
+    ) -> Task<Message> {
+        let Some((id, within, old_offset)) = anchor else {
+            return Task::none();
+        };
+        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
+            return Task::none();
+        };
+        let Some(dpos) = self.virt_window.display_pos(idx) else {
+            return Task::none();
+        };
+        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
+        if (offset - old_offset).abs() <= 1.0 {
+            return Task::none();
+        }
+        let vh = self.body_viewport_h();
+        self.virt_window
+            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
+        iced::widget::operation::scroll_to(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset {
+                x: 0.0,
+                y: offset + self.body_top_pad(),
+            },
+        )
+    }
+
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2640,6 +2856,46 @@ impl App {
         self.measure_window_heights()
     }
 
+    /// Scrolls the reader by `dy`: eased when smooth scrolling is on.
+    fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
+        // The keyboard takes over from a trackpad flick still coasting.
+        crate::native_swipe::cut_momentum();
+        if self.prefs.smooth_scroll {
+            self.smooth_scroll.add(dy);
+            return Task::none();
+        }
+        iced::widget::operation::scroll_by(
+            Self::scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+        )
+    }
+
+    /// Scrolls the reader to the absolute offset `y`: a jump glides the
+    /// last stretch when smooth scrolling is on, after cutting close to a
+    /// far target.
+    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+        crate::native_swipe::cut_momentum();
+        let cut_to = |y: f32| {
+            iced::widget::operation::scroll_to(
+                Self::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+            )
+        };
+        let Some(viewport) = self
+            .body_viewport
+            .as_ref()
+            .filter(|_| self.prefs.smooth_scroll)
+        else {
+            self.smooth_scroll.stop();
+            return cut_to(y);
+        };
+        let current = viewport.absolute_offset().y;
+        let view_h = viewport.bounds().height;
+        let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
+        self.smooth_scroll.slide(glide, view_h);
+        cut.map_or_else(Task::none, cut_to)
+    }
+
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
         let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
             return Task::none();
@@ -2647,10 +2903,10 @@ impl App {
         self.scroll_to_block_top(idx)
     }
 
-    /// Shows the Reader with the heading at `idx` at the top. Any other
-    /// block is a no-op.
+    /// Shows the Reader with the block at `idx` at the top: a heading, or
+    /// the block a `#^footnote` / `#^block-id` link names.
     fn scroll_to_block_top(&mut self, idx: usize) -> Task<Message> {
-        let Some((id, Block::Heading { .. })) = self.ast.get(idx) else {
+        let Some((id, _)) = self.ast.get(idx) else {
             return Task::none();
         };
         let id = *id;
@@ -2676,7 +2932,7 @@ impl App {
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
         let lang = data_lang_for(self.file.as_deref())?;
         let code = prettify_data(lang, &self.source);
-        let spans = self.hl_cache.highlight(lang, &code);
+        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
         let block = Block::CodeBlock {
             lang: Some(lang.to_string()),
             code,
@@ -2802,12 +3058,20 @@ impl App {
     /// Shared by `reparse_source` (post-edit) and the `FileLoaded` handler so a
     /// `.tex` file can't render correctly on load then revert to markdown on edit.
     fn load_ast_from_source(&mut self) {
+        self.load_ast_with(None);
+    }
+
+    /// `load_ast_from_source`, installing `prepared` when a worker already
+    /// parsed `self.source` (MDV-032) instead of parsing it here.
+    fn load_ast_with(&mut self, prepared: Option<crate::prepare::Prepared>) {
+        // Anything still preparing an older text is stale now.
+        self.prepare_generation = self.prepare_generation.wrapping_add(1);
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        self.source_words = self.source.split_whitespace().count();
-        self.source_chars = self.source.chars().count();
         if let Some(ast) = self.synthesize_data_ast() {
+            self.source_words = self.source.split_whitespace().count();
+            self.source_chars = self.source.chars().count();
             self.ast = ast;
             // Data docs are one synthesized block at line 1; reset block_lines
             // and the outline so a stale map from a prior file can't misroute
@@ -2815,44 +3079,79 @@ impl App {
             self.block_lines = vec![1];
             self.outline_sections.clear();
             self.rich_after_parse(&[]);
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
+            self.broken_links.clear();
             self.rebuild_virt_here();
             return;
         }
-        let is_tex = is_tex_path(self.file.as_deref());
-        let (mut parsed, block_offsets) = if is_tex {
-            crate::tex::parse(&self.source)
+        let prepared = prepared.unwrap_or_else(|| {
+            crate::prepare::prepare(
+                &self.source,
+                is_tex_path(self.file.as_deref()),
+                &self.hl_cache,
+            )
+        });
+        let crate::prepare::Prepared {
+            mut blocks,
+            keys,
+            block_offsets,
+            block_lines,
+            outline,
+            words,
+            chars,
+        } = prepared;
+        self.source_words = words;
+        self.source_chars = chars;
+        let rich_owns = self.rich.enabled
+            && self.editor.is_none()
+            && self.file.is_some()
+            && !is_tex_path(self.file.as_deref())
+            && !is_pdf_path(self.file.as_deref())
+            && !is_csv_path(self.file.as_deref())
+            && !self.is_data_doc;
+        if !rich_owns {
+            self.carry_block_ids(&mut blocks, keys);
         } else {
-            parser::parse(&self.source)
-        };
-        for (_id, b) in parsed.iter_mut() {
-            if let Block::CodeBlock {
-                lang: Some(l),
-                code,
-                spans,
-            } = b
-            {
-                if spans.is_empty() {
-                    *spans = self.hl_cache.highlight(l, code);
-                }
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
+        }
+        self.resolve_wiki_urls(&mut blocks);
+        self.block_lines = block_lines;
+        self.ast = blocks;
+        self.outline_sections = outline;
+        self.check_links();
+        // WYSIWYG: keys `ast` by node ids, aligns groups by offset.
+        self.rich_after_parse(&block_offsets);
+        // New AST → new display list/prefix sums. Ids carried over by
+        // `carry_block_ids` (or WYSIWYG node ids) keep their measured heights.
+        self.rebuild_virt_here();
+    }
+
+    /// MDV-033: give each block of a reparse of the same file the id of the
+    /// block it continues, so heights, folds and widget state survive an
+    /// insert or delete above them. A block whose text changed keeps its id
+    /// but loses its measured height. State for ids that are gone is pruned.
+    fn carry_block_ids(&mut self, parsed: &mut [(BlockId, Block)], keys: Vec<u64>) {
+        let same_file = self.ast_identity_file.is_some() && self.ast_identity_file == self.file;
+        if same_file {
+            let old = std::mem::take(&mut self.ast_identity);
+            for j in crate::identity::carry_ids(&old, parsed, &keys) {
+                self.height_cache.remove(parsed[j].0);
             }
         }
-        let table = crate::ipc::lines::build_byte_to_line(&self.source);
-        self.block_lines = block_offsets
-            .iter()
-            .map(|&b| table.line_for_byte(b as usize))
-            .collect();
-        self.ast = parsed;
-        // Reuse the parse + byte-to-line table from above instead of letting
-        // list_sections_for re-run both on the same source. Valid only while
-        // the span-fill loop above never adds/removes blocks:
-        debug_assert!(self.ast.len() == block_offsets.len());
-        self.outline_sections =
-            crate::ipc::sections::list_sections_from_ast(&self.ast, &block_offsets, &table);
-        // WYSIWYG: keys `ast` by node ids, fixes lines for frontmatter.
-        self.rich_after_parse(&block_offsets);
-        // New AST → new display list/prefix sums. BlockIds are content-hashed,
-        // so measured heights survive for unchanged blocks across reparses.
-        self.rebuild_virt_here();
+        let ids: HashSet<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
+        self.height_cache.retain(&ids);
+        // Callout fold keys are content hashes, kept while the callout is.
+        let mut callouts = Vec::new();
+        for (_, b) in parsed.iter() {
+            crate::render::collect_callout_keys(b, &mut callouts);
+        }
+        self.folded
+            .retain(|id| ids.contains(id) || callouts.contains(id));
+        self.mindmap_collapsed.retain(|id| ids.contains(id));
+        self.ast_identity = parsed.iter().map(|(id, _)| *id).zip(keys).collect();
+        self.ast_identity_file = self.file.clone();
     }
 
     /// Evict oldest fetched images once the cache exceeds its byte budget.
@@ -2863,13 +3162,18 @@ impl App {
         if self.image_cache.cost_bytes() <= IMAGE_CACHE_BYTE_BUDGET {
             return;
         }
-        let mut keep: HashSet<String> = self
-            .ast
+        let mut urls = Vec::new();
+        for (_, b) in &self.ast {
+            collect_image_urls(b, &mut urls);
+        }
+        let mut keep: HashSet<String> = urls
             .iter()
-            .filter_map(|(_, b)| match b {
-                Block::Image { url, .. } if is_remote_url(url) => Some(url.clone()),
-                Block::Image { url, .. } => local_image_key(url, self.file.as_deref()),
-                _ => None,
+            .filter_map(|url| {
+                if is_remote_url(url) {
+                    Some(url.clone())
+                } else {
+                    local_image_key(url, self.file.as_deref())
+                }
             })
             .chain(self.zoom_url.clone())
             .collect();
@@ -2885,11 +3189,62 @@ impl App {
             .trim(IMAGE_CACHE_BYTE_BUDGET, |k| keep.contains(k));
     }
 
-    /// Walk the current AST and dispatch a background render for every
-    /// `Block::Diagram` whose `(hash, theme_id)` is not yet in the cache.
-    /// Inserts `Pending` placeholders so the render path doesn't re-dispatch
-    /// the same hash on every redraw. Returns a `Task::batch` of in-flight
-    /// render futures.
+    /// Indices into `self.ast` of the blocks near the reader viewport: one
+    /// viewport above it to two below (MDV-034), nearest the viewport first.
+    fn diagram_band_blocks(&self) -> Vec<usize> {
+        let display = &self.virt_window.display;
+        if display.is_empty() {
+            return Vec::new();
+        }
+        let mut offset = self.body_offset();
+        let mut vh = self.body_viewport_h().max(400.0);
+        // A short document is rendered whole and never measured, so its
+        // prefix is all estimates: map the real scroll position onto it in
+        // proportion. A windowed document's prefix is measured near the
+        // viewport and needs no mapping.
+        if !self.virt_window.active {
+            let real = self
+                .body_viewport
+                .as_ref()
+                .map(|v| v.content_bounds().height)
+                .unwrap_or(0.0);
+            let estimated = self.virt_window.total_height();
+            if real > 1.0 && estimated > 1.0 {
+                let scale = estimated / real;
+                offset *= scale;
+                vh *= scale;
+            }
+        }
+        let lo = (offset - vh).max(0.0);
+        let hi = offset + vh * (1.0 + DIAGRAM_LOOKAHEAD_SCREENS);
+        let first = self.virt_window.display_pos_at(lo).unwrap_or(0);
+        let last = self
+            .virt_window
+            .display_pos_at(hi)
+            .unwrap_or(display.len() - 1);
+        let at = self.virt_window.display_pos_at(offset).unwrap_or(first);
+        // Viewport downwards, then upwards from just above it.
+        (at..=last)
+            .chain((first..at).rev())
+            .filter_map(|dpos| display.get(dpos).copied())
+            .collect()
+    }
+
+    /// The heading whose slice the document mind map's panel shows, when
+    /// that panel is on screen.
+    pub(super) fn diagram_panel_target(&self) -> Option<BlockId> {
+        (self.view_mode == ViewMode::Mindmap && self.mindmap_panel_open && !self.is_data_doc)
+            .then_some(self.mindmap_panel_shown)
+            .flatten()
+    }
+
+    /// Dispatch background renders for diagrams near the viewport whose
+    /// `(hash, theme_id)` is not cached yet, at most
+    /// `MAX_DIAGRAM_RENDERS_IN_FLIGHT` at a time (MDV-034). Diagrams in the
+    /// band also get their LRU recency bumped, so the ones on screen are never
+    /// the ones evicted. Inserts `Pending` placeholders so the render path
+    /// doesn't re-dispatch the same hash on every redraw. Called on load, on
+    /// scroll, and when a render lands.
     fn prime_diagram_cache(&mut self) -> Task<Message> {
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
@@ -2903,13 +3258,11 @@ impl App {
         // table cells, so walk the tree rather than just the top level.
         fn collect_diagrams<'a>(
             b: &'a Block,
-            out: &mut Vec<(u64, crate::ast::DiagramKind, String)>,
+            out: &mut Vec<(u64, &'a crate::ast::DiagramKind, &'a String)>,
         ) {
             match b {
-                Block::Diagram { hash, kind, source } => {
-                    out.push((*hash, kind.clone(), source.clone()))
-                }
-                Block::Blockquote(blocks) => {
+                Block::Diagram { hash, kind, source } => out.push((*hash, kind, source)),
+                Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
                     for inner in blocks {
                         collect_diagrams(inner, out);
                     }
@@ -2924,20 +3277,37 @@ impl App {
                 _ => {}
             }
         }
-        let mut found: Vec<(u64, crate::ast::DiagramKind, String)> = Vec::new();
-        for (_id, b) in &self.ast {
-            collect_diagrams(b, &mut found);
+        // The mind-map panel's slice first when it is on screen, then the
+        // reader band.
+        let mut band: Vec<usize> = self
+            .diagram_panel_target()
+            .and_then(|target| self.mindmap_panel_range(target))
+            .map(|(start, end, _)| (start..end).collect())
+            .unwrap_or_default();
+        band.extend(self.diagram_band_blocks());
+        let mut found: Vec<(u64, &crate::ast::DiagramKind, &String)> = Vec::new();
+        for i in band {
+            if let Some((_id, b)) = self.ast.get(i) {
+                collect_diagrams(b, &mut found);
+            }
         }
+        let mut slots = MAX_DIAGRAM_RENDERS_IN_FLIGHT.saturating_sub(self.diagrams_in_flight.len());
         for (hash, kind, source) in found {
             if !seen.insert(hash) {
                 continue;
             }
-            if self.diagram_cache.peek(&(hash, theme_id)).is_some() {
+            // `get`, not `peek`: being near the viewport is a use.
+            if self.diagram_cache.get(&(hash, theme_id)).is_some() {
                 continue;
             }
-            pending_inserts.push((hash, kind, source));
+            if slots == 0 {
+                continue;
+            }
+            slots -= 1;
+            pending_inserts.push((hash, kind.clone(), source.clone()));
         }
         for (hash, kind, source) in pending_inserts {
+            self.diagrams_in_flight.insert((hash, theme_id));
             self.diagram_cache
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();
@@ -2991,7 +3361,6 @@ impl App {
 
     fn open_overlay(&mut self, kind: Overlay) {
         self.overlay = kind;
-        self.quick_slots_pinned = false;
         self.overlay_query.clear();
         self.overlay_selected = 0;
         self.overlay_viewport = None;
@@ -3162,6 +3531,7 @@ impl App {
                         recently_scrolled,
                         crate::render::ReadingWidth::Fill,
                         self.copy_flash.map(|(_, key)| key),
+                        Some(&self.broken_links),
                     ));
                     if truncated {
                         col = col.push(
@@ -3229,6 +3599,10 @@ impl App {
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
             ("Reveal File in Finder  ⌘⌥R", Message::RevealFileInFinder),
+            (
+                "Show Local History of This File",
+                Message::RevealLocalHistory,
+            ),
             ("Copy Focused File Path  ⌘⌥C", Message::CopyFilePath),
             ("Find File in Workspace…  ⌘P", Message::OpenFileFinder),
             ("Go Back  ⌘[", Message::HistoryGo(HistoryDir::Back)),
@@ -3257,6 +3631,8 @@ impl App {
                 Message::SetToolbarMode(self.prefs.toolbar.toggled()),
             ),
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
+            ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
+            ("Toggle Link Previews", Message::ToggleLinkPreviews),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
             ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
             ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
@@ -3280,8 +3656,17 @@ impl App {
                 Message::ToggleAutoFocusOnNav,
             ),
             ("Show Keyboard Shortcuts  ⌘/", Message::ToggleShortcuts),
-            ("Clear All Quick Slots", Message::QuickSlotClearAll),
+            ("Close Tab  ⌘W", Message::TabCloseActive),
             ("Take Screenshot", Message::TakeScreenshot),
+            ("Export as HTML", Message::ExportHtml),
+            (
+                if crate::net::is_offline() {
+                    "Turn Offline Mode Off"
+                } else {
+                    "Turn Offline Mode On"
+                },
+                Message::ToggleOffline,
+            ),
         ];
         if cfg!(target_os = "macos") {
             items.extend([
@@ -3341,6 +3726,15 @@ impl App {
             })
             .collect();
         scored.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        // A pasted path that exists (inside the workspace or not) is the
+        // first row, so Enter opens it.
+        let home = dirs::home_dir();
+        if let Some(p) = pasted_finder_path(&self.overlay_query, home.as_deref()) {
+            let p = canonicalize_existing_path(p);
+            scored.retain(|(q, _, _)| q != &p);
+            let label = tilde_path(&p, home.as_deref());
+            scored.insert(0, (p, label, i32::MAX));
+        }
         scored.truncate(FILE_FINDER_RESULT_CAP);
         self.file_finder_memo.replace(Some(FileFinderMemo {
             query: self.overlay_query.clone(),
@@ -3477,7 +3871,7 @@ impl App {
             mindmap: self.view_mode == ViewMode::Mindmap && !full_mindmap,
             vault_open,
             full_mindmap,
-            quick_slots_allowed: quick_slots_shortcuts_enabled(
+            tabs_allowed: tab_shortcuts_enabled(
                 overlay_open,
                 vault_open,
                 focused,
@@ -3485,13 +3879,11 @@ impl App {
                 self.dirty,
             ),
             settings_open: self.settings_open,
-            slot_replace_open: self.quick_slot_replace.is_some(),
             select_all: self.reader_select_all,
             close_confirm_open: self.close_confirm.is_some(),
             image_zoom_open: self.overlay == Overlay::ImageZoom,
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
-            slots_popover: self.quick_slots_pinned && self.quick_slots_rail_allowed(),
             rich_editing: false,
             rich_reading: false,
             rich_link_open: self.rich_shown()
@@ -3499,6 +3891,7 @@ impl App {
             rich_lang_open: self.rich_shown() && self.rich.lang.is_some(),
             rich_src_open: self.rich_shown() && self.rich.src.is_some(),
             rich_selection_or_caret: false,
+            completing: self.link_complete.is_some(),
         }
     }
 
@@ -3556,6 +3949,34 @@ impl App {
         } else {
             iced::Subscription::none()
         };
+        // While a glide runs: a step each frame, and a wheel or a press
+        // that hands the reader back to the pointer. Idle otherwise.
+        let glide = if self.smooth_scroll.is_active() {
+            iced::Subscription::batch([
+                iced::window::frames().map(Message::SmoothScrollFrame),
+                iced::event::listen_with(|ev, _status, _id| match ev {
+                    iced::Event::Mouse(
+                        iced::mouse::Event::WheelScrolled { .. }
+                        | iced::mouse::Event::ButtonPressed(_),
+                    ) => Some(Message::SmoothScrollStop),
+                    _ => None,
+                }),
+            ])
+        } else {
+            iced::Subscription::none()
+        };
+        let tab_press = if self.tab_press.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_press_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
+        let tab_split = if self.tab_split_drag.is_some() {
+            iced::event::listen_with(|ev, _status, _id| tab_split_drag_message(&ev))
+        } else if self.tab_split_hovered {
+            iced::event::listen_with(|ev, _status, _id| tab_split_hover_message(&ev))
+        } else {
+            iced::Subscription::none()
+        };
         let drag = if self.sidebar_drag.is_some() && !full_mindmap {
             iced::event::listen_with(|ev, _status, _id| sidebar_drag_message(&ev))
         } else {
@@ -3605,7 +4026,7 @@ impl App {
                 crate::native_swipe::Swipe::Forward => HistoryDir::Forward,
             })
         });
-        let macos_open = crate::macos_open::subscription().map(Message::OpenFileFinderPath);
+        let macos_open = crate::macos_open::subscription().map(Message::OpenExternalPath);
         let macos_quit = crate::macos_quit::subscription().map(|()| Message::QuitRequested);
         let native_menu = crate::native_menu::subscription().map(Message::NativeMenu);
         let close_requests = iced::window::close_requests().map(Message::WindowCloseRequested);
@@ -3637,7 +4058,10 @@ impl App {
             keys,
             scroller,
             reader_autoscroll,
+            glide,
             drag,
+            tab_press,
+            tab_split,
             mind_drag,
             full_mind_drag,
             window_events,
@@ -3829,7 +4253,11 @@ impl App {
                         // as text by the editor. Keep ⌘C/⌘X/⌘V/⌘A/⌘Z/⌘Y for
                         // standard editor bindings — those have explicit
                         // handlers upstream that we want to preserve.
-                        .key_binding(editor_key_binding)
+                        .key_binding(if self.link_complete.is_some() {
+                            editor_key_binding_completing
+                        } else {
+                            editor_key_binding
+                        })
                         .font(editor_font())
                         .size(self.typography.code_size)
                         .line_height(iced::widget::text::LineHeight::Relative(EDITOR_LINE_HEIGHT))
@@ -3921,6 +4349,7 @@ impl App {
                         recently_scrolled,
                         crate::render::ReadingWidth::Fill,
                         self.copy_flash.map(|(_, key)| key),
+                        Some(&self.broken_links),
                     )
                 }
             } else {
@@ -3941,6 +4370,7 @@ impl App {
                     recently_scrolled,
                     crate::render::ReadingWidth::Fill,
                     self.copy_flash.map(|(_, key)| key),
+                    Some(&self.broken_links),
                 )
             };
             if self.view_mode == ViewMode::Raw
@@ -3984,8 +4414,7 @@ impl App {
                 .on_scroll(Message::BodyScrolled)
                 .direction(reader_scroll_direction(self.reader_scroller.hovered))
                 .style(move |_, status| reader_scrollable_style(status, pal, scroller_alpha));
-                // ⌘+wheel changes the font size; the gate keeps it from
-                // also scrolling the reader. It also arms a swipe (macOS).
+                // The gate arms a two-finger swipe (macOS).
                 let gate = Gate::Reader {
                     swipe: self.reader_swipe_probe(),
                 };
@@ -4264,25 +4693,26 @@ impl App {
         } else {
             Space::new().into()
         };
-        let quick_slots_layer: Element<'_, Message> = if quick_slots_rail_visible(
-            self.quick_slots_rail_revealed || self.quick_slots_pinned,
-            self.overlay != Overlay::None,
-            self.vault_open,
-            self.search_open,
-            self.view_mode == ViewMode::Raw && self.editor.is_some(),
-            self.dirty,
+        // A link's preview opens beside the pointer; without a known
+        // pointer or window size it sits above the link pill.
+        let link_preview_layer: Element<'_, Message> = match (
+            self.shown_link_preview(),
+            self.link_preview_at,
+            self.window_size,
         ) {
-            quick_slots_rail(
-                self,
+            (Some(preview), Some(at), Some(window)) => {
+                link_preview_layer(preview, link_preview_place(at, window), pal)
+            }
+            (Some(preview), _, _) => link_preview_layer(
+                preview,
+                PreviewPlace {
+                    left: 12.0,
+                    top: None,
+                    bottom: Some(48.0),
+                },
                 pal,
-                quick_slots_rail_left_offset(
-                    self.sidebar_open && self.workspace.is_some(),
-                    self.sidebar_width,
-                    full_mindmap,
-                ),
-            )
-        } else {
-            Space::new().into()
+            ),
+            _ => Space::new().into(),
         };
         let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
             Some(link) => link_pill(
@@ -4300,13 +4730,16 @@ impl App {
         // layer is always built, so its band keeps its state (a held button)
         // across rebuilds.
         let peek_allowed = self.sidebar_peek_allowed();
-        let peek: Element<'_, Message> = if self.sidebar_peek && peek_allowed {
+        let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
+        let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
             sidebar_peek_view(self)
         } else {
             Space::new().into()
         };
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
+            .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![
@@ -4314,15 +4747,20 @@ impl App {
             footer_layer,
             kb_button_layer,
             link_pill_layer,
-            quick_slots_layer,
+            link_preview_layer,
+            self.conflict_layer(pal),
+            self.link_complete_layer(
+                pal,
+                if sidebar_visible {
+                    self.sidebar_width
+                } else {
+                    0.0
+                },
+            ),
             peek_layer,
             overlay_layer
         ]
         .into();
-        let slot_replace_layer: Element<'_, Message> = match &self.quick_slot_replace {
-            Some(pending) => quick_slot_replace_overlay(pending, pal),
-            None => Space::new().into(),
-        };
         let close_confirm_layer: Element<'_, Message> = if self.close_confirm.is_some() {
             close_confirm_overlay(self.file.as_deref(), pal)
         } else {
@@ -4356,7 +4794,6 @@ impl App {
         };
         let root = iced::widget::stack![
             base,
-            slot_replace_layer,
             close_confirm_layer,
             progress_layer,
             toast_layer,
@@ -4394,8 +4831,10 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
     items
         .iter()
         .map(|i| match i {
-            Inline::Text(t) | Inline::Code(t) => t.len(),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => inline_text_bytes(c),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => t.len(),
+            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+                inline_text_bytes(c)
+            }
             Inline::Link { children, url } => inline_text_bytes(children).saturating_add(url.len()),
         })
         .sum()
@@ -4422,6 +4861,27 @@ fn block_text_bytes(block: &Block) -> usize {
             .saturating_add(link.as_ref().map_or(0, String::len)),
         Block::Diagram { source, .. } => source.len(),
         Block::Rule => 0,
+        Block::Callout { title, blocks, .. } => blocks
+            .iter()
+            .map(block_text_bytes)
+            .sum::<usize>()
+            .saturating_add(inline_text_bytes(title)),
+    }
+}
+
+/// Every image url in `block`, including images nested in quotes,
+/// callouts and list items.
+fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
+    match block {
+        Block::Image { url, .. } => out.push(url.clone()),
+        Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
+            blocks.iter().for_each(|b| collect_image_urls(b, out))
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| i.blocks.iter())
+            .for_each(|b| collect_image_urls(b, out)),
+        _ => {}
     }
 }
 
@@ -4434,7 +4894,7 @@ fn diagram_hash_present(blocks: &[(crate::ast::BlockId, Block)], hash: u64) -> b
 fn block_contains_diagram_hash(block: &Block, hash: u64) -> bool {
     match block {
         Block::Diagram { hash: h, .. } => *h == hash,
-        Block::Blockquote(blocks) => blocks
+        Block::Blockquote(blocks) | Block::Callout { blocks, .. } => blocks
             .iter()
             .any(|block| block_contains_diagram_hash(block, hash)),
         Block::List { items, .. } => items.iter().any(|item| {

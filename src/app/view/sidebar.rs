@@ -1,4 +1,4 @@
-//! Sidebar: file tree, outline, tab strip, and the drag handles for the sidebar and Mindmap panels.
+//! Sidebar: open tabs, file tree, outline, tab strip, and the drag handles for the sidebar and Mindmap panels.
 
 use super::*;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
@@ -110,7 +110,12 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         SidebarTab::Outline => sidebar_outline_body(app, pal, recently_scrolled),
     };
 
-    container(column![header, body])
+    // The open tabs (#90) sit above the Files and Outline body.
+    let mut panel = column![header];
+    if let Some(tabs) = tab_list(app, pal) {
+        panel = panel.push(tabs);
+    }
+    container(panel.push(body))
         .width(Length::Fixed(app.sidebar_width))
         .height(Length::Fill)
         .style(move |_| container::Style {
@@ -584,7 +589,10 @@ pub(in crate::app) fn tree_row_width(node: tree::RowNode<'_>, depth: usize) -> f
     let indent = TREE_INDENT * depth as f32;
     let chevron = 14.0;
     let leaf = 13.0 + 4.0 + 7.0; // icon + gap before + gap after
-    let label = node.name().chars().count() as f32 * CHAR_ADVANCE;
+    let label = crate::compat::display_file_name(&node.name())
+        .chars()
+        .count() as f32
+        * CHAR_ADVANCE;
     let padding_h = 16.0; // button padding 8 each side
     indent + chevron + leaf + label + padding_h
 }
@@ -662,7 +670,7 @@ pub(in crate::app) fn tree_row<'a>(
             Message::TreeRenameCancel,
         )
         .into(),
-        None => text(node.name().into_owned())
+        None => text(crate::compat::display_file_name(&node.name()).into_owned())
             .size(13)
             .color(label_color)
             .font(label_font)

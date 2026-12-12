@@ -15,6 +15,8 @@ pub enum SettingsRow {
     LineSpacing,
     Toolbar,
     ReadingWidth,
+    SmoothScroll,
+    LinkPreviews,
     Footer,
     HiddenFiles,
     MindmapAutocenter,
@@ -39,6 +41,8 @@ impl SettingsRow {
             LineSpacing,
             Toolbar,
             ReadingWidth,
+            SmoothScroll,
+            LinkPreviews,
             Footer,
             HiddenFiles,
             MindmapAutocenter,
@@ -126,6 +130,8 @@ impl App {
                 Message::SetReadingWidth(crate::theme::ReadingWidth::Default)
             }
             SettingsRow::Toolbar => Message::SetToolbarMode(self.prefs.toolbar.toggled()),
+            SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
+            SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
             SettingsRow::Footer => Message::ToggleFooter,
             SettingsRow::HiddenFiles => Message::ToggleHidden,
             SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -188,6 +194,12 @@ impl App {
                 (next != self.prefs.toolbar).then_some(Message::SetToolbarMode(next))
             }
             SettingsRow::SoftSyntax => switch(self.prefs.soft_syntax, Message::ToggleSoftSyntax),
+            SettingsRow::SmoothScroll => {
+                switch(self.prefs.smooth_scroll, Message::ToggleSmoothScroll)
+            }
+            SettingsRow::LinkPreviews => {
+                switch(self.prefs.link_previews, Message::ToggleLinkPreviews)
+            }
             SettingsRow::Footer => switch(self.show_footer, Message::ToggleFooter),
             SettingsRow::HiddenFiles => switch(self.show_hidden, Message::ToggleHidden),
             SettingsRow::MindmapAutocenter => {
@@ -294,8 +306,8 @@ impl App {
         if let Err(error) = spawned {
             return self.show_error_toast(format!("Couldn't restart rmdv: {error}"));
         }
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.persist_quick_slots_now();
+        let checkpoint = self.checkpoint_active_tab();
+        self.persist_tabs_now();
         Task::batch([
             checkpoint,
             iced::window::latest().and_then(iced::window::close),
@@ -304,7 +316,7 @@ impl App {
 
     pub(super) fn reveal_prefs_file(&mut self) -> Task<Message> {
         let path = self
-            .quick_slots_persistence_path
+            .prefs_persistence_path
             .clone()
             .or_else(crate::prefs::store_path);
         let Some(path) = path else {

@@ -9,20 +9,38 @@ impl App {
     /// when the hidden-file snapshot is stale, `exit_full_mindmap` completes
     /// through `FullMindmapWorkspaceLoaded` and consumes the same pending open
     /// there.
+    /// An IPC open of `path` would need a new tab, and every tab is taken.
+    fn ipc_open_has_no_tab_room(&self, path: &std::path::Path) -> bool {
+        let path = canonicalize_existing_path(path.to_path_buf());
+        !self.tabs.is_empty()
+            && self.file.as_deref() != Some(path.as_path())
+            && self.tabs.position_of(&path).is_none()
+            && self.tabs_full()
+    }
+
     pub(super) fn begin_ipc_file_open(
         &mut self,
         path: PathBuf,
         nav: Option<PendingNav>,
     ) -> Task<Message> {
-        // An IPC/file-finder navigation supersedes any in-flight slot load;
-        // its completion must not later reopen the older slot target.
+        // An IPC/file-finder navigation supersedes any in-flight tab load;
+        // its completion must not later reopen the older tab target.
         let path = canonicalize_existing_path(path);
+        // Another file opens in a new tab, as a launch with a file does;
+        // a file that has a tab shows that tab (#90).
+        if !self.tabs.is_empty() && self.file.as_deref() != Some(path.as_path()) {
+            // No room for its tab: refuse rather than overwrite a tab.
+            if self.ipc_open_has_no_tab_room(&path) {
+                return self.tabs_full_toast();
+            }
+            self.pending_new_tab = Some(path.clone());
+        }
         // Capture the outgoing reading context before IPC navigation changes
         // the visible file (or asks Full Mindmap to relinquish its preview).
-        // `checkpoint_active_quick_slot` mutates the in-memory slot
+        // `checkpoint_active_tab` mutates the in-memory tab
         // synchronously; the returned task only debounces persistence.
-        let checkpoint = self.checkpoint_active_quick_slot();
-        self.invalidate_pending_quick_slot_restore();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
         if self.full_mindmap.is_none() {
             self.pending_nav = nav;
             return Task::batch([checkpoint, self.begin_generic_file_load(path)]);
@@ -80,8 +98,14 @@ impl App {
                     "line": current_line_estimate(self),
                     "mode": mode,
                     "folder": self.workspace.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "full_mindmap": self.full_mindmap.is_some(),
+                    "offline": crate::net::is_offline(),
                 });
                 Response::ok_with(id, body)
+            }
+            Cmd::Offline => {
+                crate::net::set_offline();
+                Response::ok(id)
             }
             Cmd::Focus => {
                 follow_up = iced::window::latest().and_then(|wid| iced::window::gain_focus(wid));
@@ -96,9 +120,63 @@ impl App {
                     Response::ok(id)
                 }
             }
-            Cmd::Mode { mode, focus } => {
-                let is_pdf = is_pdf_path(self.file.as_deref());
+            Cmd::Mode { mode, focus }
+                if self.full_mindmap.is_some() || mode == Mode::FullMindmap =>
+            {
+                nav_focus = Some(focus);
                 match mode {
+                    Mode::FullMindmap if self.full_mindmap.is_some() => Response::ok(id),
+                    Mode::FullMindmap if self.workspace.is_none() => {
+                        Response::err(id, "Full Mindmap needs an open folder")
+                    }
+                    Mode::FullMindmap => {
+                        follow_up = Task::done(Message::ToggleFullMindmap);
+                        Response::ok(id)
+                    }
+                    // `view` leaves Full Mindmap for the document it shows,
+                    // in the reader even if document Mindmap was under it.
+                    Mode::View => {
+                        if self.view_mode == ViewMode::Mindmap {
+                            self.view_mode = ViewMode::Rendered;
+                        }
+                        follow_up = Task::done(Message::ExitFullMindmap);
+                        Response::ok(id)
+                    }
+                    Mode::Edit | Mode::Mindmap => {
+                        Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                    }
+                }
+            }
+            Cmd::Search { query } => {
+                if self.workspace.is_none() {
+                    Response::err(id, "search needs an open folder")
+                } else if self.full_mindmap.is_some() {
+                    Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                } else {
+                    // Reply when the results arrive, so a following
+                    // `screenshot` sees them (see `VaultSearchDone`).
+                    self.cancel_pending_ipc_search();
+                    self.pending_ipc_search = Some((id, std::sync::Arc::clone(&tx), None));
+                    defer_reply = true;
+                    // Results must not sit under the finder, palette or
+                    // image viewer.
+                    let close = if self.overlay == Overlay::None {
+                        Task::none()
+                    } else {
+                        self.update(Message::CloseOverlay)
+                    };
+                    follow_up = close
+                        .chain(Task::done(Message::OpenVaultSearch))
+                        .chain(Task::done(Message::VaultQueryChanged(query)))
+                        .chain(Task::done(Message::VaultRunSearch));
+                    Response::ok(id)
+                }
+            }
+            Cmd::Mode { mode, focus } => {
+                let is_pdf = is_view_only_path(self.file.as_deref());
+                match mode {
+                    // Handled by the arm above.
+                    Mode::FullMindmap => {}
                     Mode::View => {
                         if self.view_mode == ViewMode::Raw {
                             follow_up = self.exit_zen_edit_mode();
@@ -133,6 +211,8 @@ impl App {
             Cmd::Reveal { file, focus } => {
                 if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     follow_up = self.begin_ipc_file_open(std::path::PathBuf::from(file), None);
                     nav_focus = Some(focus);
@@ -147,6 +227,8 @@ impl App {
             } => {
                 if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
+                } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
+                    Response::err(id, self.tabs_full_message())
                 } else {
                     let path = std::path::PathBuf::from(file);
                     follow_up = self.begin_ipc_file_open(
@@ -167,7 +249,14 @@ impl App {
                 focus,
             } => {
                 nav_focus = Some(focus);
-                apply_goto(self, id, line, section)
+                let resp = apply_goto(self, id, line, section);
+                if resp.ok {
+                    // The landing runs on the next message (see
+                    // `queued_snap`); send one now so the jump does not
+                    // wait for the pointer to move.
+                    follow_up = Task::done(Message::Noop);
+                }
+                resp
             }
             Cmd::Screenshot { path } => {
                 // Capture is async: stash the path + sender, fire the
@@ -222,6 +311,17 @@ impl App {
             follow_up = Task::batch([follow_up, raise]);
         }
         follow_up
+    }
+
+    /// Answer a waiting `rmdv search` with an error: its search was
+    /// replaced or dropped, so its results will never arrive.
+    pub(super) fn cancel_pending_ipc_search(&mut self) {
+        if let Some((id, tx, _)) = self.pending_ipc_search.take() {
+            Self::reply(
+                &tx,
+                crate::ipc::Response::err(id, "search cancelled: superseded by another search"),
+            );
+        }
     }
 
     pub(super) fn reply(
@@ -287,7 +387,6 @@ pub(super) fn apply_goto(
         return Response::err(id, "could not locate block");
     };
     let block_top = app.virt_window.block_top(dpos);
-    let block_h = app.virt_window.block_height(dpos);
     // Body estimate + the scrollable's vertical content padding.
     let top_pad = app.body_top_pad();
     let estimated_h = app.virt_window.total_height() + top_pad + BODY_BOTTOM_PAD;
@@ -302,12 +401,21 @@ pub(super) fn apply_goto(
         })
         .unwrap_or((estimated_h, 0.0));
     let max_scroll = (content_h - view_h).max(1.0);
-    let target = top_pad + block_top + block_h * 0.5 - view_h * 0.38;
+    // The target lands at the top of the view, as an outline click does
+    // (MDV-042: centering it left the previous block filling the top, so
+    // the jump read as stopping one block short).
+    let target = goto_estimate_offset(top_pad, block_top);
     let rel = (target / max_scroll).clamp(0.0, 1.0);
     app.queued_snap = Some(rel);
     app.queued_goto = app.ast.get(idx).map(|(bid, _)| *bid);
     app.nav_anchor = Some(idx);
     crate::ipc::Response::ok(id)
+}
+
+/// Body scroll offset that puts a block whose estimated top is `block_top`
+/// at the top of the view.
+pub(super) fn goto_estimate_offset(top_pad: f32, block_top: f32) -> f32 {
+    (top_pad + block_top).max(0.0)
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {

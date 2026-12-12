@@ -8,6 +8,9 @@ pub enum Message {
     /// File-finder activation. Full Mindmap Mode intercepts this narrow path
     /// so fallback opens retain its async dirty-file safety contract.
     OpenFileFinderPath(PathBuf),
+    /// A file or folder from outside rmdv: Finder, a drop on the window. A
+    /// file opens in a new tab once tabs exist (#90).
+    OpenExternalPath(PathBuf),
     OpenWorkspace(PathBuf),
     OpenFolderPicker,
     OpenFileFinder,
@@ -16,6 +19,15 @@ pub enum Message {
     OpenVaultSearch,
     Refresh,
     RevealFileInFinder,
+    /// Export the open document as a self-contained HTML file beside it,
+    /// in the current theme.
+    ExportHtml,
+    /// The export worker finished: the written file, or why it failed.
+    ExportHtmlDone(Result<PathBuf, String>),
+    /// Open a file in its default app (an exported page in the browser).
+    OpenWithDefaultApp(PathBuf),
+    /// Turn offline mode on or off (no remote images, no update check).
+    ToggleOffline,
     /// Reveal this path (or its nearest existing folder) in Finder.
     RevealPath(PathBuf),
     /// Close the error card and show what is beneath it.
@@ -56,46 +68,33 @@ pub enum Message {
     /// A shortcut-sheet row click: close the sheet, then run the row's
     /// action.
     ShortcutSheetRun(Box<Message>),
-    /// Activate the slot addressed by its zero-based rail index.
-    /// Pin (true) or close (false) the Quick Slots popover, the toolbar's
-    /// pointer entry to the rail.
-    QuickSlotsPopover(bool),
-    QuickSlotActivate(usize),
-    /// Assign the current reading context to the slot. A slot that holds a
-    /// different file asks for confirmation first.
-    QuickSlotAssign(usize),
-    /// Put this workspace file in the first free Quick Slot; with every slot
-    /// full, ask to replace the last one.
-    QuickSlotAssignPath(PathBuf),
-    /// A right press on the chip of Quick Slot `index`: open its context
-    /// menu.
-    QuickSlotContextMenu(usize),
-    /// Replace the slot named by the open confirmation.
-    QuickSlotReplaceConfirm,
-    /// Close the replace confirmation and keep the slot.
-    QuickSlotReplaceCancel,
-    QuickSlotClear(usize),
-    QuickSlotClearAll,
-    QuickSlotUndo,
-    QuickSlotClose,
-    QuickSlotCloseWindow,
-    QuickSlotCycle(i8),
-    /// Primary modifier press/release controls the transient rail.
-    QuickSlotsModifier(bool),
-    /// Delayed reveal for the transient rail; the generation ignores a
-    /// modifier release or a newer press that superseded this timer.
-    QuickSlotsModifierReveal(u64),
-    /// Debounced persistence generation for ordinary scrolling checkpoints.
-    QuickSlotsPersist(u64),
+    /// Switch to tab `index` (a tab row click, ⌘1–9).
+    TabActivate(usize),
+    /// Close tab `index` (its × button, a middle click).
+    TabClose(usize),
+    /// ⌘W: close the active tab; with one tab, close the window.
+    TabCloseActive,
+    /// ⌘⇧W: close the window.
+    CloseWindowFromKeys,
+    /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
+    TabCycle(i8),
+    /// A file from the tree or ⌘P: open it in a new tab, or show its tab.
+    OpenInNewTab(PathBuf),
+    /// The primary modifier (⌘ on macOS, Ctrl elsewhere) was pressed or
+    /// released.
+    PrimaryModifier(bool),
+    /// Debounced persistence generation for tab position checkpoints.
+    TabsPersist(u64),
     /// Go Back or Forward in navigation history (⌘[ ⌘], the mouse side
     /// buttons, the toolbar chevrons, the palette).
     HistoryGo(HistoryDir),
-    /// Internal handoff after entering/exiting Full Mindmap for a slot.
-    QuickSlotRestorePending,
-    /// Identity-bearing file read for a non-Full-Mindmap slot activation.
-    QuickSlotFileLoaded {
+    /// Internal handoff after a Full Mindmap exit that a tab switch waited
+    /// for.
+    TabRestorePending,
+    /// Identity-bearing file read for a tab switch.
+    TabFileLoaded {
+        generation: u64,
         index: usize,
-        slot: crate::quick_slots::QuickSlot,
         result: Result<(PathBuf, String), String>,
     },
     CloseOverlay,
@@ -147,6 +146,12 @@ pub enum Message {
     OverlayHover(usize),
     OverlayDescend,
     FileLoaded(Result<(PathBuf, String), String>),
+    /// A large file parsed and highlighted on a worker (MDV-032); applied
+    /// only while `generation` is still the latest.
+    DocumentPrepared {
+        generation: u64,
+        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+    },
     FileLoadCompleted {
         generation: u64,
         result: Result<(PathBuf, String), String>,
@@ -169,7 +174,7 @@ pub enum Message {
     FileChanged(PathBuf),
     /// Identity-bearing completion for a file watcher reload. A watcher read
     /// must not share the generic navigation completion path: an explicit
-    /// slot/manual open may own the reader by the time it finishes.
+    /// tab/manual open may own the reader by the time it finishes.
     FileChangedLoaded {
         request: PendingWatcherReload,
         result: Result<(PathBuf, String), String>,
@@ -186,6 +191,13 @@ pub enum Message {
     LinkHovered(String, u64),
     /// The pointer left that link of that widget.
     LinkLeft(String, u64),
+    /// The pointer rested on a link long enough: load its preview if this
+    /// hover (by token) is still the current one.
+    LinkPreviewDue(u64),
+    /// A link preview loaded (or could not be): token, URL, preview.
+    LinkPreviewReady(u64, String, Option<crate::link_preview::LinkPreview>),
+    /// Settings → Link previews.
+    ToggleLinkPreviews,
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),
@@ -239,7 +251,21 @@ pub enum Message {
     TreeRenameCancel,
     /// Move this file or folder to the system Trash.
     TreeTrash(PathBuf),
+    /// Scroll the reader by this many pixels; eased when smooth scrolling
+    /// is on.
     ScrollBy(f32),
+    /// Space / Page Down (1) or Shift-Space / Page Up (-1): a page of the
+    /// reader's height.
+    ScrollPage(f32),
+    /// Scroll the reader to this absolute offset; eased when smooth
+    /// scrolling is on. Jumps (outline, goto, find) land with this.
+    GlideBodyTo(f32),
+    /// A frame of an eased scroll.
+    SmoothScrollFrame(std::time::Instant),
+    /// The pointer took over (a wheel or a press): end the eased scroll.
+    SmoothScrollStop,
+    /// Settings → Smooth scrolling.
+    ToggleSmoothScroll,
     /// A reader selection drag is past the top (negative) or bottom edge
     /// of the viewport by this many pixels per tick, or back inside.
     ReaderAutoScroll(Option<f32>),
@@ -258,6 +284,33 @@ pub enum Message {
     FindStepClicked(bool),
     TreeScrolled(iced::widget::scrollable::Viewport),
     OutlineScrolled(iced::widget::scrollable::Viewport),
+    /// ⌘⌥↑ / ⌘⌥↓: move the active tab one place up or down the list.
+    TabMove(i8),
+    /// A left press on tab row N: a click shows it, a drag moves it.
+    TabPress(usize),
+    /// The pointer entered tab row N; a tab being dragged moves there.
+    TabEnter(usize),
+    /// The pointer left tab row N.
+    TabExit(usize),
+    /// The left button went up (anywhere) after a [`Message::TabPress`].
+    TabRelease,
+    /// The window lost focus during a tab press: it ends, showing nothing.
+    TabPressCancel,
+    /// The pointer entered or left the line between the tab list and the
+    /// file tree.
+    TabSplitHover(bool),
+    /// The pointer's window y while it is over that line, so a drag can
+    /// start from where it was pressed.
+    TabSplitPointer(f32),
+    /// A press on the line between the tab list and the file tree.
+    TabSplitDragStart,
+    /// The pointer's window y during that drag.
+    TabSplitDragMove(f32),
+    TabSplitDragEnd,
+    /// A double click on that line: the tab list's default height.
+    TabSplitReset,
+    /// The tab list in the left panel scrolled (#90).
+    TabListScrolled(iced::widget::scrollable::Viewport),
     OverlayScrolled(iced::widget::scrollable::Viewport),
     VaultScrolled(iced::widget::scrollable::Viewport),
     BodyScrolled(iced::widget::scrollable::Viewport),
@@ -310,7 +363,7 @@ pub enum Message {
     FontSizeUp,
     FontSizeDown,
     FontSizeReset,
-    /// Pinch or ⌘+scroll over the reader: this many font steps (a fraction
+    /// Pinch over the reader: this many font steps (a fraction
     /// of a step adds up). The font changes on the next
     /// [`Message::ReaderZoomFlush`].
     ReaderZoomBy(f32),
@@ -405,6 +458,8 @@ pub enum Message {
     /// The hide delay after the pointer left the sidebar peek ran out; the
     /// number is the peek generation that started it.
     SidebarPeekHideAfter(u64),
+    /// The peek's slide back out finished (for that peek generation).
+    SidebarPeekRetracted(u64),
     /// A toolbar segment: show this view.
     ToolbarView(ToolbarView),
     /// A click on a native menu bar item, by its tag (MDV-048 P8).
@@ -558,9 +613,28 @@ pub enum Message {
     FoldChordCancel,
     FoldToLevel(u8),
     ToggleFold(crate::ast::BlockId),
+    /// Fold or unfold a foldable callout or `<details>` block (its
+    /// [`crate::render::callout_key`]).
+    ToggleCallout(crate::ast::BlockId),
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),
+    /// The file changed on disk under unsaved edits: keep the edits.
+    ConflictKeepMine,
+    /// The file changed on disk under unsaved edits: take the disk text.
+    ConflictUseDisk,
+    /// Reveal the open file's local history snapshots.
+    RevealLocalHistory,
+    /// A local history snapshot could not be written.
+    LocalHistoryFailed(String),
+    /// Link completion: move the highlight by this many rows.
+    LinkCompleteMove(i32),
+    /// Link completion: insert the highlighted suggestion.
+    LinkCompleteAccept,
+    /// Link completion: insert suggestion `n` (a click).
+    LinkCompletePick(usize),
+    /// Link completion: close the popup, leaving the text as typed.
+    LinkCompleteDismiss,
     /// Focus the Zen editor (a click in the margin beside it).
     FocusEditor,
     /// A right press in the Zen editor: open its context menu.

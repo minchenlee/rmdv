@@ -24,7 +24,13 @@ pub(super) fn right_press(app: &mut App, ui: &mut PointerUi, at: Point) -> Vec<M
 
 /// Right press the tree row that shows `name`.
 pub(super) fn right_press_row(app: &mut App, ui: &mut PointerUi, name: &str) -> Vec<Message> {
-    let row = ui.text_bounds(app, name).expect("the tree row shows");
+    // The last match in the sidebar: a tab row above the tree, and the
+    // toolbar's file name, can name the same file.
+    let row = ui
+        .all_text_bounds(app, name)
+        .into_iter()
+        .rfind(|row| row.x < app.sidebar_width)
+        .expect("the tree row shows");
     assert!(row.x < app.sidebar_width, "{name} is a sidebar row");
     right_press(app, ui, center(row))
 }
@@ -113,10 +119,13 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
             "Reveal in Finder",
             "Copy Path",
             "Copy Relative Path",
-            "Add to Quick Slot",
+            "Open in Current Tab",
         ]
     );
-    assert_eq!(menu_line(&app, "Open").2, runs(Message::Open(beta.clone())));
+    assert_eq!(
+        menu_line(&app, "Open").2,
+        runs(Message::OpenInNewTab(beta.clone()))
+    );
     assert_eq!(
         menu_line(&app, "Reveal in Finder").2,
         runs(Message::RevealPath(beta.clone()))
@@ -130,8 +139,8 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
         runs(Message::CopyPath("beta.md".into()))
     );
     assert_eq!(
-        menu_line(&app, "Add to Quick Slot").2,
-        runs(Message::QuickSlotAssignPath(beta.clone()))
+        menu_line(&app, "Open in Current Tab").2,
+        runs(Message::Open(beta.clone()))
     );
     // Beta is not the focused file: ⌘⌥R / ⌘⌥C would act on something else.
     assert_eq!(menu_line(&app, "Reveal in Finder").1, None);
@@ -143,7 +152,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
     assert!(app.context_menu.is_none());
     let outputs = ready_outputs(task);
     assert!(
-        matches!(outputs.as_slice(), [Message::Open(path)] if *path == beta),
+        matches!(outputs.as_slice(), [Message::OpenInNewTab(path)] if *path == beta),
         "{outputs:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -185,10 +194,7 @@ fn right_clicking_a_folder_row_offers_folder_actions() {
     );
     let labels = labels(&app);
     assert!(!labels.iter().any(|l| l == "Open"), "{labels:?}");
-    assert!(
-        !labels.iter().any(|l| l == "Add to Quick Slot"),
-        "{labels:?}"
-    );
+    assert!(!labels.iter().any(|l| l == "Open in New Tab"), "{labels:?}");
     assert_eq!(
         menu_line(&app, "Reveal in Finder").2,
         runs(Message::RevealPath(sub.clone()))
@@ -242,86 +248,30 @@ fn copy_path_copies_the_text_and_says_so() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn slot(app: &App, index: usize) -> Option<&str> {
-    app.quick_slots
-        .occupied(index)
-        .map(|slot| slot.relative_path.as_str())
-}
-
-fn occupy(app: &mut App, index: usize, relative_path: &str) {
-    assert!(app.quick_slots.set(
-        index,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: relative_path.into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    ));
-}
-
 #[test]
-fn add_to_quick_slot_takes_the_first_free_slot() {
-    let (mut app, dir) = tree_fixture("menu-slot-free");
-    occupy(&mut app, 0, "alpha.md");
-
-    let _ = app.update(Message::QuickSlotAssignPath(
-        dir.join("sub").join("gamma.md"),
-    ));
-
-    assert_eq!(slot(&app, 1), Some("sub/gamma.md"));
-    assert_eq!(slot(&app, 0), Some("alpha.md"));
-    assert!(app.file.is_none(), "the file does not open");
-    assert_eq!(app.quick_slots.active, None, "no open file, no active slot");
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("Quick Slot 2 assigned")
-    );
-
-    // A file already in a slot stays where it is.
-    let _ = app.update(Message::QuickSlotAssignPath(dir.join("alpha.md")));
-    assert_eq!(slot(&app, 0), Some("alpha.md"));
-    assert_eq!(slot(&app, 2), None);
-    assert_eq!(
-        app.toast.as_ref().map(|toast| toast.text.as_str()),
-        Some("alpha.md is already in Quick Slot 1")
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn add_to_quick_slot_with_every_slot_full_asks_to_replace_the_last() {
-    let (mut app, dir) = tree_fixture("menu-slot-full");
-    for index in 0..crate::quick_slots::SLOT_COUNT {
-        occupy(&mut app, index, &format!("other-{index}.md"));
-    }
-    let beta = dir.join("beta.md");
-
-    let _ = app.update(Message::QuickSlotAssignPath(beta.clone()));
-
-    let last = crate::quick_slots::SLOT_COUNT - 1;
-    let pending = app
-        .quick_slot_replace
-        .clone()
-        .expect("a full bank asks before replacing");
-    assert_eq!(pending.index, last);
-    assert_eq!(pending.incoming, "beta.md");
-    assert_eq!(slot(&app, last), Some("other-8.md"));
-
-    let _ = app.update(Message::QuickSlotReplaceConfirm);
-    assert_eq!(slot(&app, last), Some("beta.md"));
-    assert!(app.file.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn add_to_quick_slot_for_the_open_file_keeps_its_place_and_activates() {
-    let (mut app, dir) = tree_fixture("menu-slot-open");
+fn open_in_new_tab_from_the_tree_adds_a_tab_after_the_active_one() {
+    let (mut app, dir) = tree_fixture("menu-tab-new");
     let alpha = dir.join("alpha.md");
+    let beta = dir.join("beta.md");
     let _ = app.update(Message::FileLoaded(Ok((alpha.clone(), "# Alpha\n".into()))));
+    assert_eq!(app.tabs.len(), 1, "the open file is the first tab");
 
-    let _ = app.update(Message::QuickSlotAssignPath(alpha));
+    let _ = app.update(Message::OpenInNewTab(beta.clone()));
+    let _ = app.update(Message::FileLoaded(Ok((beta.clone(), "# Beta\n".into()))));
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.tabs.active, 1, "the new tab is active");
+    assert_eq!(
+        app.tabs.get(0).map(|t| t.path.as_path()),
+        Some(alpha.as_path())
+    );
+    assert_eq!(
+        app.tabs.get(1).map(|t| t.path.as_path()),
+        Some(beta.as_path())
+    );
 
-    assert_eq!(slot(&app, 0), Some("alpha.md"));
-    assert_eq!(app.quick_slots.active, Some(0), "the open file's slot");
+    // A file that already has a tab activates that tab instead.
+    let _ = app.update(Message::OpenInNewTab(alpha.clone()));
+    assert_eq!(app.tabs.len(), 2, "no duplicate tab");
+    assert_eq!(app.tabs.active, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -44,7 +44,10 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
         .map(str::to_owned);
     let mut entries = Vec::new();
     if !is_dir {
-        entries.push(MenuEntry::item("Open", Message::Open(path.to_path_buf())));
+        entries.push(MenuEntry::item(
+            "Open",
+            Message::OpenInNewTab(path.to_path_buf()),
+        ));
     }
     entries.push(
         MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf()))
@@ -56,8 +59,8 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
     entries.push(copy("Copy Relative Path", relative));
     if !is_dir {
         entries.push(MenuEntry::item(
-            "Add to Quick Slot",
-            Message::QuickSlotAssignPath(path.to_path_buf()),
+            "Open in Current Tab",
+            Message::Open(path.to_path_buf()),
         ));
     }
     // New items go inside a folder, or next to a file.

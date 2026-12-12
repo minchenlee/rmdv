@@ -14,12 +14,95 @@ pub(super) fn canonicalize_existing_path(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
+/// A path pasted into the file finder (⌘P): absolute, `~/…`, or a
+/// `file://` URL, optionally wrapped in quotes or shell-escaped
+/// (`a\ \(1\).md`, as Terminal pastes a dragged file). The path as
+/// written wins; the unescaped form is tried only when it does not exist.
+/// Returns a path only when it exists, so fuzzy queries are unaffected.
+pub(super) fn pasted_finder_path(query: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    let mut s = query.trim();
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            s = &s[1..s.len() - 1];
+        }
+    }
+    if let Some(rest) = s.strip_prefix("file://") {
+        // `file://localhost/x` and `file:///x` both name `/x`.
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = crate::compat::percent_decoded(rest);
+        // `file:///C:/x` names `C:/x` on Windows.
+        let b = decoded.as_bytes();
+        let path = if b.len() > 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &decoded[1..]
+        } else {
+            &decoded[..]
+        };
+        return existing_pasted_path(path, home);
+    }
+    existing_pasted_path(s, home).or_else(|| {
+        // Terminal backslash-escapes spaces and punctuation in a dragged
+        // path. Windows paths use `\\` as the separator, so not there.
+        if cfg!(windows) || !s.contains('\\') {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        existing_pasted_path(&out, home)
+    })
+}
+
+fn existing_pasted_path(s: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    // A bare `/` or `~` is a fuzzy query, not a request to open a root.
+    if s == "/" || s == "~" {
+        return None;
+    }
+    let path = if let Some(rest) = s.strip_prefix("~/") {
+        home?.join(rest)
+    } else if std::path::Path::new(s).is_absolute() {
+        PathBuf::from(s)
+    } else {
+        return None;
+    };
+    path.exists().then_some(path)
+}
+
+/// `path` with the home folder written as `~`, for display.
+pub(super) fn tilde_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
 /// PDFs are extracted to markdown for viewing only; their source isn't editable
 /// text, so edit mode (⌘E / `ViewMode::Raw`) is disabled for them.
 pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
     path.and_then(|p| p.extension())
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// `.csv` files: shown as a table converted to Markdown, so view-only.
+pub(super) fn is_csv_path(path: Option<&std::path::Path>) -> bool {
+    path.and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+}
+
+/// Files whose shown text is converted from another format (PDF, CSV), so
+/// edit mode would save the conversion over the original.
+pub(super) fn is_view_only_path(path: Option<&std::path::Path>) -> bool {
+    is_pdf_path(path) || is_csv_path(path)
 }
 
 pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static str> {
@@ -65,6 +148,7 @@ pub(super) fn link_destination_label(
                     None => path.display().to_string(),
                 },
             };
+            label = crate::compat::display_path(&label);
             if let Some(fragment) = fragment {
                 label.push('#');
                 label.push_str(fragment);
@@ -156,7 +240,23 @@ pub fn slugify(title: &str) -> String {
 /// GitHub-style slug of each heading title. `is_tex` selects the LaTeX parser
 /// so `.tex` documents' `\section{}` headings are seen.
 pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32> {
-    let want = slugify(fragment);
+    let fragment = crate::compat::percent_decoded(fragment);
+    // `#^label`: a footnote definition (`[^label]:`) or an Obsidian block
+    // id (a line ending in ` ^label`).
+    if let Some(label) = fragment.strip_prefix('^') {
+        let def = format!("[^{label}]:");
+        let block = format!(" ^{label}");
+        return src
+            .lines()
+            .position(|l| {
+                let t = l.trim();
+                t.starts_with(&def) || t.ends_with(&block)
+            })
+            .map(|i| i as u32 + 1);
+    }
+    let want = slugify(&fragment);
+    // A heading's own text (`#Some Heading`, as wikilinks write it) works
+    // as well as its slug.
     crate::ipc::sections::list_sections_for(src, is_tex)
         .into_iter()
         .find(|s| slugify(&s.title) == want)
@@ -164,6 +264,21 @@ pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32>
 }
 
 pub fn resolve_image_path(url: &str, current_file: Option<&std::path::Path>) -> Option<PathBuf> {
+    // An unresolved `[[wikilink]]` (see `App::resolve_wiki_urls`): the
+    // note it names, beside the current file.
+    if let Some(target) = url.strip_prefix(crate::compat::WIKI_SCHEME) {
+        let base = current_file.and_then(|f| f.parent())?;
+        let p = base.join(target);
+        return Some(if p.extension().is_some() {
+            p
+        } else {
+            p.with_extension("md")
+        });
+    }
+    // Link destinations are URLs: `Page%20Name.md` names `Page Name.md`
+    // (Notion, Apple Notes and most exporters write them so).
+    let decoded = crate::compat::percent_decoded(url);
+    let url = decoded.as_ref();
     let p = std::path::Path::new(url);
     if p.is_absolute() {
         return Some(p.to_path_buf());

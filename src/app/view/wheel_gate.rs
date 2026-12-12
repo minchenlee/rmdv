@@ -5,9 +5,8 @@
 //! `event::listen` subscription cannot stop that. [`WheelGate`] wraps the
 //! scrollable (or the editor) and sees each wheel event first:
 //!
-//! - [`Gate::Reader`]: ⌘+wheel changes the reader font size and does not
-//!   also scroll the reader. On macOS the gate also tells the swipe bridge
-//!   (`crate::native_swipe`) whether the pointer is over the reader and
+//! - [`Gate::Reader`]: takes no wheel event. On macOS the gate tells the
+//!   swipe bridge (`crate::native_swipe`) whether the pointer is over the reader and
 //!   over nothing that scrolls horizontally ([`HScrollProbe`]).
 //! - [`Gate::EditorScroll`]: a trackpad (pixel) scroll moves the editor by
 //!   the finger distance. Iced's `text_editor` turns `y` pixels into `y / 4`
@@ -20,10 +19,34 @@ use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell}
 use iced::keyboard;
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
+/// The pointer's last position over the reader, in window coordinates, as
+/// `f32` bits (x high, y low); all ones while none is known. The link
+/// preview card opens beside it. One window, so one slot; written only by
+/// the reader's gate, without a message per pointer move.
+static READER_POINTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn store_reader_pointer(at: Option<Point>) {
+    let bits = at.map_or(u64::MAX, |p| {
+        (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())
+    });
+    READER_POINTER.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where the pointer last was over the reader, if it is there.
+pub(in crate::app) fn reader_pointer() -> Option<Point> {
+    let bits = READER_POINTER.load(std::sync::atomic::Ordering::Relaxed);
+    (bits != u64::MAX).then(|| {
+        Point::new(
+            f32::from_bits((bits >> 32) as u32),
+            f32::from_bits(bits as u32),
+        )
+    })
+}
+
 /// What the gate does with the wheel events it takes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app) enum Gate {
-    /// ⌘+wheel publishes [`Message::ReaderZoomBy`]. With `swipe` (macOS,
+    /// The wheel scrolls the reader. With `swipe` (macOS,
     /// a swipe armed), the pointer position tells the swipe bridge whether
     /// a two-finger swipe may start there.
     Reader { swipe: bool },
@@ -51,13 +74,9 @@ impl WheelGate<'_> {
     /// the message to publish if there is one.
     fn take_wheel(&self, state: &mut State, delta: mouse::ScrollDelta) -> Option<Option<Message>> {
         match self.gate {
-            Gate::Reader { .. } => {
-                if !state.modifiers.command() {
-                    return None;
-                }
-                let steps = crate::app::gestures::wheel_zoom_steps(delta);
-                (steps != 0.0).then_some(Some(Message::ReaderZoomBy(steps)))
-            }
+            // The reader's wheel always scrolls; ⌘+wheel no longer changes
+            // the font size (pinch and ⌘+ / ⌘− still do).
+            Gate::Reader { .. } => None,
             Gate::EditorScroll { line_height } => match delta {
                 // A mouse wheel keeps the editor's own speed.
                 mouse::ScrollDelta::Lines { .. } => None,
@@ -303,6 +322,15 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for WheelGate<'a> {
     ) {
         if self.gate == (Gate::Reader { swipe: true }) {
             self.sync_swipe_pointer(tree, event, layout, cursor, renderer);
+        }
+        if let Gate::Reader { .. } = self.gate {
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    store_reader_pointer(cursor.position_over(layout.bounds()));
+                }
+                Event::Mouse(mouse::Event::CursorLeft) => store_reader_pointer(None),
+                _ => {}
+            }
         }
         let state = tree.state.downcast_mut::<State>();
         match event {

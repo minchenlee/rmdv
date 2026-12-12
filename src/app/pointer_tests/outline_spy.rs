@@ -104,6 +104,8 @@ fn the_outline_list_follows_the_marked_section() {
 #[test]
 fn the_outline_list_stays_put_while_the_pointer_is_over_it() {
     let (mut app, dir) = fixture("hover", 80);
+    // Each press lands at once: this is about the outline, not the easing.
+    app.prefs.smooth_scroll = false;
     let mut ui = PointerUi::new();
     let row = ui.text_bounds(&app, "Section 3").expect("outline row");
     assert!(row.x < app.sidebar_width, "the sidebar row");

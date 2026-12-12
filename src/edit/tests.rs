@@ -95,6 +95,8 @@ fn flatten(inlines: &[Inline], st: &InlineStyle, out: &mut Vec<(String, InlineSt
                 },
                 out,
             ),
+            Inline::Highlight(c) => flatten(c, st, out),
+            Inline::Math { shown, .. } => out.push((shown.clone(), st.clone())),
         }
     }
 }
@@ -270,6 +272,7 @@ impl Model {
             (0, 0),
             false,
             crate::render::ReadingWidth::Fill,
+            None,
             None,
         ))
         .inspect(|_| {
@@ -1219,6 +1222,7 @@ fn rich_edit_reader_side_by_side_screenshots() {
         (0, 0),
         false,
         crate::render::ReadingWidth::Fill,
+        None,
         None,
     );
     let page: Element<'_, ReaderMessage> = iced::widget::container(

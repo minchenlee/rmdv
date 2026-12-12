@@ -1724,8 +1724,8 @@ impl Document {
             None => true,
         });
         let mut nodes = Vec::new();
-        for i in ia..=ib {
-            let node = &self.nodes[i];
+        for (offset, node) in self.nodes[ia..=ib].iter().enumerate() {
+            let i = ia + offset;
             match text_node(node) {
                 Some((_, r)) if !range_of(i, r.len()).is_empty() => {
                     let mut rich = r.clone();
@@ -2051,8 +2051,8 @@ impl Document {
         let (ia, ib) = (self.index_of(a.node)?, self.index_of(b.node)?);
         let mut nodes = Vec::new();
         let mut changed = false;
-        for i in ia..=ib {
-            let node = &self.nodes[i];
+        for (offset, node) in self.nodes[ia..=ib].iter().enumerate() {
+            let i = ia + offset;
             match text_node(node) {
                 Some((_, r)) => {
                     let from = if i == ia { a.byte } else { 0 };

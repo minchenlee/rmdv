@@ -92,6 +92,9 @@ fn is_newer(remote: &str, current: &str) -> bool {
 /// and verification errors propagate as `Err` (callers should treat a failed
 /// check as a silent no-op).
 pub async fn check_and_download() -> Result<Option<ReadyUpdate>> {
+    if crate::net::is_offline() {
+        return Ok(None);
+    }
     let Some(key) = platform_key() else {
         return Ok(None);
     };

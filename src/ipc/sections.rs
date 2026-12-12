@@ -88,8 +88,8 @@ pub(crate) fn inline_text(inlines: &[Inline]) -> String {
 
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(s) | Inline::Code(s) => out.push_str(s),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => out.push_str(s),
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 push_inline(x, out);
             }
@@ -105,6 +105,21 @@ fn push_inline(i: &Inline, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_lines_count_the_front_matter() {
+        // MDV-042: lines were counted from the end of the front matter, so
+        // `goto --line` and `--section` landed above the heading.
+        let md = "---\ntitle: x\ntags: [a]\n---\n# Guide\n\nIntro.\n\n## Install\n\nRun it.\n";
+        let lines: Vec<(String, u32)> = list_sections(md)
+            .into_iter()
+            .map(|s| (s.title, s.line))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![("Guide".to_string(), 5), ("Install".to_string(), 9)]
+        );
+    }
 
     #[test]
     fn from_ast_matches_from_source() {

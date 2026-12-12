@@ -3,309 +3,10 @@ use super::*;
 use crate::ast::{Block, DiagramKind, ListItem};
 
 #[test]
-fn quick_slot_physical_digits_and_arrows_are_layout_safe() {
-    use iced::keyboard::key::{Code, Physical};
-
-    assert_eq!(
-        quick_slot_digit_index(Physical::Code(Code::Digit1)),
-        Some(0)
-    );
-    assert_eq!(
-        quick_slot_digit_index(Physical::Code(Code::Digit9)),
-        Some(8)
-    );
-    assert_eq!(quick_slot_digit_index(Physical::Code(Code::Digit0)), None);
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::ArrowUp)),
-        Some(-1)
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::ArrowDown)),
-        Some(1)
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::BracketLeft)),
-        None
-    );
-    assert_eq!(
-        quick_slot_cycle_delta(Physical::Code(Code::BracketRight)),
-        None
-    );
-    assert_eq!(quick_slot_cycle_delta(Physical::Code(Code::Slash)), None);
-}
-
-#[test]
-fn quick_slot_primary_modifier_matches_platform_command() {
-    use iced::keyboard::Modifiers;
-
-    assert!(quick_slots_primary_modifier(Modifiers::COMMAND));
-    #[cfg(target_os = "macos")]
-    assert!(!quick_slots_primary_modifier(Modifiers::CTRL));
-    #[cfg(not(target_os = "macos"))]
-    assert!(!quick_slots_primary_modifier(Modifiers::LOGO));
-}
-
-#[test]
-fn clean_zen_quick_slot_shortcuts_and_rail_yield_to_editor() {
-    assert!(quick_slots_shortcuts_enabled(
-        false, false, false, true, false
-    ));
-    assert!(!quick_slots_shortcuts_enabled(
-        false, false, false, true, true
-    ));
-    assert!(!quick_slots_shortcuts_enabled(
-        true, false, false, false, false
-    ));
-    assert!(!quick_slots_shortcuts_enabled(
-        false, true, false, false, false
-    ));
-    assert!(!quick_slots_shortcuts_enabled(
-        false, false, true, false, false
-    ));
-    assert!(quick_slots_shortcuts_enabled(
-        false, false, false, false, false
-    ));
-
-    assert!(quick_slots_rail_visible(
-        true, false, false, false, true, false
-    ));
-    assert!(!quick_slots_rail_visible(
-        true, false, false, false, true, true
-    ));
-    assert!(!quick_slots_rail_visible(
-        true, true, false, false, false, false
-    ));
-    assert!(quick_slots_rail_visible(
-        true, false, false, false, false, false
-    ));
-}
-
-#[test]
-fn clean_zen_quick_slot_arrows_yield_to_editor_native_motion() {
-    use iced::keyboard::{key::Code, key::Physical, Modifiers};
-
-    let command = Modifiers::COMMAND;
-    // Clean Zen keeps the rail and explicit slot digits available while
-    // editor-native arrows continue to own document/line motion.
-    let quick_slots_allowed = true;
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowUp),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowDown),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::ArrowLeft),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_some_and(|message| matches!(message, Message::QuickSlotActivate(0))));
-    // Extra modifiers beyond the assign chord do nothing.
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | Modifiers::SHIFT | Modifiers::ALT,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | QUICK_SLOT_ASSIGN_EXTRA,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_some_and(|message| matches!(message, Message::QuickSlotAssign(0))));
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::KeyN),
-        command,
-        quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(matches!(
-        quick_slot_physical_message(
-            Physical::Code(Code::KeyW),
-            command,
-            quick_slots_allowed,
-            true,
-            true,
-        ),
-        Some(Message::QuickSlotClose)
-    ));
-    assert!(matches!(
-        quick_slot_physical_message(
-            Physical::Code(Code::KeyW),
-            command | Modifiers::SHIFT,
-            quick_slots_allowed,
-            true,
-            true,
-        ),
-        Some(Message::QuickSlotCloseWindow)
-    ));
-
-    // A dirty Zen buffer keeps editor-native digit chords intact too;
-    // slot actions must not steal them or emit a toast.
-    let dirty_quick_slots_allowed = false;
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command,
-        dirty_quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-    assert!(quick_slot_physical_message(
-        Physical::Code(Code::Digit1),
-        command | QUICK_SLOT_ASSIGN_EXTRA,
-        dirty_quick_slots_allowed,
-        true,
-        true,
-    )
-    .is_none());
-}
-
-#[test]
-fn quick_slot_navigation_and_new_tab_remain_available_outside_editor() {
-    use iced::keyboard::{key::Code, key::Physical, Modifiers};
-
-    let command = Modifiers::COMMAND;
-    for _surface in ["rendered", "document-mindmap", "full-mindmap"] {
-        assert!(matches!(
-            quick_slot_physical_message(Physical::Code(Code::ArrowUp), command, true, false, true,),
-            Some(Message::QuickSlotCycle(-1))
-        ));
-        assert!(matches!(
-            quick_slot_physical_message(
-                Physical::Code(Code::ArrowDown),
-                command,
-                true,
-                false,
-                true,
-            ),
-            Some(Message::QuickSlotCycle(1))
-        ));
-        assert!(matches!(
-            quick_slot_physical_message(
-                Physical::Code(Code::Digit9),
-                command | QUICK_SLOT_ASSIGN_EXTRA,
-                true,
-                false,
-                true,
-            ),
-            Some(Message::QuickSlotAssign(8))
-        ));
-        assert!(matches!(
-            quick_slot_physical_message(Physical::Code(Code::Digit9), command, true, false, true,),
-            Some(Message::QuickSlotActivate(8))
-        ));
-        // ⌘N no longer assigns and has no other binding.
-        assert!(quick_slot_physical_message(
-            Physical::Code(Code::KeyN),
-            command,
-            true,
-            false,
-            true,
-        )
-        .is_none());
-        assert!(quick_slot_physical_message(
-            Physical::Code(Code::ArrowLeft),
-            command,
-            true,
-            false,
-            true,
-        )
-        .is_none());
-    }
-}
-
-#[test]
-fn quick_slots_rail_offsets_around_sidebar_and_full_mindmap() {
-    assert_eq!(
-        quick_slots_rail_left_offset(true, SIDEBAR_WIDTH, false),
-        SIDEBAR_WIDTH + QUICK_SLOTS_RAIL_GAP
-    );
-    assert_eq!(
-        quick_slots_rail_left_offset(true, SIDEBAR_WIDTH + 95.0, false),
-        SIDEBAR_WIDTH + 95.0 + QUICK_SLOTS_RAIL_GAP
-    );
-    assert_eq!(
-        quick_slots_rail_left_offset(false, SIDEBAR_WIDTH, false),
-        QUICK_SLOTS_RAIL_GAP
-    );
-    assert_eq!(
-        quick_slots_rail_left_offset(true, SIDEBAR_WIDTH, true),
-        QUICK_SLOTS_RAIL_GAP
-    );
-}
-
-#[test]
-fn window_unfocused_clears_quick_slots_modifier() {
-    let mut app = App::default();
-    app.quick_slots_modifier_held = true;
-    app.quick_slots_rail_revealed = true;
-    let generation = app.quick_slots_modifier_generation;
-    let _ = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
-    assert!(!app.quick_slots_modifier_held);
-    assert!(!app.quick_slots_rail_revealed);
-    assert_ne!(app.quick_slots_modifier_generation, generation);
-}
-
-#[test]
-fn quick_slots_modifier_rail_reveal_is_delayed_and_cancelable() {
-    let mut app = App::default();
-    let initial_generation = app.quick_slots_modifier_generation;
-
-    let _ = app.update(Message::QuickSlotsModifier(true));
-    assert!(app.quick_slots_modifier_held);
-    assert!(!app.quick_slots_rail_revealed);
-    let generation = app.quick_slots_modifier_generation;
-    assert_ne!(generation, initial_generation);
-
-    // Duplicate platform events must not restart the reveal timer.
-    let _ = app.update(Message::QuickSlotsModifier(true));
-    assert_eq!(app.quick_slots_modifier_generation, generation);
-
-    let _ = app.update(Message::QuickSlotsModifierReveal(generation));
-    assert!(app.quick_slots_rail_revealed);
-
-    let _ = app.update(Message::QuickSlotsModifier(false));
-    assert!(!app.quick_slots_modifier_held);
-    assert!(!app.quick_slots_rail_revealed);
-    assert_ne!(app.quick_slots_modifier_generation, generation);
-
-    // A stale timer from the prior press cannot bring the rail back.
-    let _ = app.update(Message::QuickSlotsModifierReveal(generation));
-    assert!(!app.quick_slots_rail_revealed);
-}
-
-#[test]
-fn app_tests_use_isolated_quick_slot_persistence() {
+fn app_tests_use_isolated_prefs_persistence() {
     let app = App::default();
     let isolated = app
-        .quick_slots_persistence_path
+        .prefs_persistence_path
         .as_ref()
         .expect("tests must inject an isolated persistence path");
     assert!(isolated.starts_with(std::env::temp_dir()));
@@ -313,292 +14,6 @@ fn app_tests_use_isolated_quick_slot_persistence() {
         Some(isolated.clone()),
         crate::prefs::production_store_path_for_tests()
     );
-}
-
-fn quick_slot_restore_test_app(label: &str) -> (App, PathBuf, PathBuf) {
-    let root = full_mindmap_test_dir(label);
-    let old_file = root.join("old.md");
-    let new_file = root.join("new.md");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(&old_file, "# Old\n").unwrap();
-    std::fs::write(&new_file, "# New\n").unwrap();
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
-    (app, old_file, new_file)
-}
-
-#[test]
-fn quick_slot_activation_rejects_older_generic_load_and_refresh() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("slot-supersedes");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    let other = old_file.with_file_name("other.md");
-    let _ = app.load_file_unless_dirty(other.clone());
-    let generic_generation = app.file_refresh_generation;
-    let _ = app.update(Message::Refresh);
-    let refresh_request = app
-        .pending_refresh_file
-        .clone()
-        .expect("refresh should own the current file");
-
-    let _ = app.update(Message::QuickSlotActivate(0));
-    assert_ne!(app.file_refresh_generation, refresh_request.generation);
-
-    let _ = app.update(Message::FileLoadCompleted {
-        generation: generic_generation,
-        result: Ok((other, "stale generic load".into())),
-    });
-    let _ = app.update(Message::RefreshFileLoaded {
-        request: refresh_request,
-        result: Ok((old_file.clone(), "stale refresh".into())),
-    });
-    assert_eq!(app.file.as_deref(), Some(old_file.as_path()));
-    assert_eq!(app.source, "# Old\n");
-
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let root = app.workspace.take().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-fn quick_slot_test_cleanup(mut app: App) {
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let root = app.workspace.take().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-fn quick_slot_assign_test_app(name: &str) -> App {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app(name);
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app
-}
-
-fn slot_path(app: &App, index: usize) -> Option<&str> {
-    app.quick_slots
-        .occupied(index)
-        .map(|slot| slot.relative_path.as_str())
-}
-
-fn occupy_slot(app: &mut App, index: usize, relative_path: &str) {
-    assert!(app.quick_slots.set(
-        index,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: relative_path.into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    ));
-}
-
-#[test]
-fn assign_to_occupied_slot_waits_for_replace_confirmation() {
-    let mut app = quick_slot_assign_test_app("assign-occupied-confirm");
-    occupy_slot(&mut app, 2, "new.md");
-
-    let _ = app.update(Message::QuickSlotAssign(2));
-
-    let pending = app
-        .quick_slot_replace
-        .clone()
-        .expect("occupied slot asks before replacing");
-    assert_eq!(pending.index, 2);
-    assert_eq!(pending.current, "new.md");
-    assert_eq!(pending.incoming, "old.md");
-    assert_eq!(slot_path(&app, 2), Some("new.md"));
-
-    let _ = app.update(Message::QuickSlotReplaceConfirm);
-
-    assert!(app.quick_slot_replace.is_none());
-    assert_eq!(slot_path(&app, 2), Some("old.md"));
-    assert_eq!(app.quick_slots.active, Some(2));
-    quick_slot_test_cleanup(app);
-}
-
-#[test]
-fn cancel_replace_keeps_occupied_slot() {
-    let mut app = quick_slot_assign_test_app("assign-occupied-cancel");
-    occupy_slot(&mut app, 0, "new.md");
-
-    let _ = app.update(Message::QuickSlotAssign(0));
-    assert!(app.quick_slot_replace.is_some());
-    let _ = app.update(Message::QuickSlotReplaceCancel);
-
-    assert!(app.quick_slot_replace.is_none());
-    assert_eq!(slot_path(&app, 0), Some("new.md"));
-    assert_eq!(app.quick_slots.active, None);
-    quick_slot_test_cleanup(app);
-}
-
-#[test]
-fn replace_modal_keys_map_escape_and_enter_and_swallow_the_rest() {
-    use iced::keyboard::{key::Named, Key};
-
-    assert!(matches!(
-        quick_slot_replace_key_message(&Key::Named(Named::Escape)),
-        Message::QuickSlotReplaceCancel
-    ));
-    assert!(matches!(
-        quick_slot_replace_key_message(&Key::Named(Named::Enter)),
-        Message::QuickSlotReplaceConfirm
-    ));
-    assert!(matches!(
-        quick_slot_replace_key_message(&Key::Character("p".into())),
-        Message::Noop
-    ));
-    assert!(matches!(
-        quick_slot_replace_key_message(&Key::Named(Named::ArrowDown)),
-        Message::Noop
-    ));
-}
-
-#[test]
-fn escape_key_through_modal_mapping_cancels_replace() {
-    use iced::keyboard::{key::Named, Key};
-
-    let mut app = quick_slot_assign_test_app("assign-occupied-escape");
-    occupy_slot(&mut app, 4, "new.md");
-    let _ = app.update(Message::QuickSlotAssign(4));
-    let _ = app.update(quick_slot_replace_key_message(&Key::Named(Named::Escape)));
-
-    assert!(app.quick_slot_replace.is_none());
-    assert_eq!(slot_path(&app, 4), Some("new.md"));
-    quick_slot_test_cleanup(app);
-}
-
-#[test]
-fn assign_to_empty_slot_skips_confirmation() {
-    let mut app = quick_slot_assign_test_app("assign-empty");
-
-    let _ = app.update(Message::QuickSlotAssign(1));
-
-    assert!(app.quick_slot_replace.is_none());
-    assert_eq!(slot_path(&app, 1), Some("old.md"));
-    assert_eq!(app.quick_slots.active, Some(1));
-    quick_slot_test_cleanup(app);
-}
-
-#[test]
-fn assign_same_file_skips_confirmation() {
-    let mut app = quick_slot_assign_test_app("assign-same-file");
-    app.view_mode = ViewMode::Mindmap;
-    // A legacy CurDir segment still names the same file.
-    app.quick_slots.slots[0] = Some(crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "./old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    });
-
-    let _ = app.update(Message::QuickSlotAssign(0));
-
-    assert!(app.quick_slot_replace.is_none());
-    let slot = app.quick_slots.occupied(0).expect("slot stays assigned");
-    assert_eq!(
-        slot.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(app.quick_slots.active, Some(0));
-    quick_slot_test_cleanup(app);
-}
-
-#[test]
-fn dirty_assign_keeps_unsaved_edits_toast_without_modal() {
-    let mut app = quick_slot_assign_test_app("assign-dirty");
-    occupy_slot(&mut app, 0, "new.md");
-    app.dirty = true;
-
-    let _ = app.update(Message::QuickSlotAssign(0));
-
-    assert!(app.quick_slot_replace.is_none());
-    assert_eq!(slot_path(&app, 0), Some("new.md"));
-    quick_slot_test_cleanup(app);
-}
-
-fn deferred_full_preview_restore_for_workspace(
-    opened_root: PathBuf,
-    canonical_root: &std::path::Path,
-) -> (App, PathBuf, PendingQuickSlotRestore) {
-    let folder = canonical_root.join("notes");
-    let file = folder.join("note.md");
-    let canonical_root = std::fs::canonicalize(canonical_root).unwrap();
-    let folder = std::fs::canonicalize(folder).unwrap();
-    let file = std::fs::canonicalize(file).unwrap();
-
-    let mut app = App::default();
-    app.set_workspace(opened_root, false);
-    app.file = Some(file.clone());
-    app.source = "# Note\n\nPreview body\n".into();
-    app.saved_source = app.source.clone();
-    let mut full = App::new_full_mindmap_state();
-    full.expanded.insert(folder.clone());
-    app.full_mindmap = Some(full);
-
-    let _folder_task = app.begin_full_mindmap_folder_load(folder.clone());
-    let folder_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_folder_loads.get(&folder).cloned())
-        .expect("deferred folder should own a materialization request");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "notes/note.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot);
-    let _ = app.begin_quick_slot_activation(0);
-    let _ = app.update(Message::QuickSlotRestorePending);
-    let snapshot = tree::load_expanded_folder(&folder, false).unwrap();
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: folder_request,
-        result: Ok((folder, snapshot)),
-    });
-    let guard = app
-        .quick_slot_preview_restore_guard
-        .clone()
-        .expect("deferred Full Mindmap restore should remain guarded");
-    assert_eq!(app.workspace.as_deref(), Some(canonical_root.as_path()));
-    assert_eq!(app.quick_slot_preview_restore, Some(0.75));
-    (app, file, guard)
-}
-
-#[test]
-fn dotdot_workspace_open_uses_canonical_full_preview_identity() {
-    let root = full_mindmap_test_dir("workspace-dotdot-alias");
-    let folder = root.join("notes");
-    let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
-    let opened = root
-        .join("..")
-        .join(root.file_name().expect("workspace name"));
-    let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(opened, &root);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
-    assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -622,195 +37,11 @@ fn directory_open_event_opens_workspace_without_error_card() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[cfg(unix)]
-#[test]
-fn symlink_workspace_open_uses_canonical_full_preview_identity() {
-    use std::os::unix::fs::symlink;
-
-    let root = full_mindmap_test_dir("workspace-symlink-real");
-    let alias = full_mindmap_test_dir("workspace-symlink-alias");
-    let folder = root.join("notes");
-    let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
-    symlink(&root, &alias).unwrap();
-
-    let (mut app, file, _guard) = deferred_full_preview_restore_for_workspace(alias.clone(), &root);
-    let request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("canonical preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request,
-        result: Ok(parsed),
-    });
-    assert_eq!(app.take_current_quick_slot_preview_restore(), Some(0.75));
-    let _ = std::fs::remove_file(alias);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn clearing_during_inflight_slot_restore_drops_stale_completion() {
-    let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("stale-clear");
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, old_slot.clone());
-    let _load = app.begin_quick_slot_activation(0);
-    let _ = app.clear_quick_slot(0);
-    let old_path =
-        crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md").unwrap();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: old_slot,
-        result: Ok((old_path, "# stale\n".into())),
-    });
-    assert_eq!(app.file, None);
-    assert!(app.quick_slots.occupied(0).is_none());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn overwriting_during_inflight_slot_restore_drops_stale_completion() {
-    let (mut app, _old_file, new_file) = quick_slot_restore_test_app("stale-overwrite");
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, old_slot.clone());
-    let _load = app.begin_quick_slot_activation(0);
-    app.file = Some(new_file.clone());
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
-    let _ = app.assign_quick_slot(0);
-    // Slot 0 holds another file, so the overwrite waits for confirmation.
-    let _ = app.update(Message::QuickSlotReplaceConfirm);
-    let old_path =
-        crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md").unwrap();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: old_slot,
-        result: Ok((old_path, "# stale\n".into())),
-    });
-    assert_eq!(app.file, Some(new_file));
-    assert_eq!(
-        app.quick_slots
-            .occupied(0)
-            .map(|slot| slot.relative_path.as_str()),
-        Some("new.md")
-    );
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn stale_watcher_completion_cannot_supersede_pending_slot_restore() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("watcher-slot-race");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    let _ = app.update(Message::FileChanged(old_file.clone()));
-    let watcher = app
-        .pending_watcher_reload
-        .clone()
-        .expect("watcher should own the old reload");
-
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot);
-    let _ = app.begin_quick_slot_activation(0);
-    assert!(app.pending_quick_slot_restore.is_some());
-    let _ = app.update(Message::FileChangedLoaded {
-        request: watcher,
-        result: Ok((old_file.clone(), "# Stale watcher\n".into())),
-    });
-
-    assert_eq!(app.file, Some(old_file));
-    assert_eq!(app.source, "# Old\n");
-    assert_eq!(app.quick_slots.active, Some(0));
-    assert!(app.pending_quick_slot_restore.is_some());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn slot_completion_wins_over_pending_watcher_reload() {
-    let (mut app, old_file, new_file) = quick_slot_restore_test_app("watcher-slot-order");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    let _ = app.update(Message::FileChanged(old_file.clone()));
-    let watcher = app
-        .pending_watcher_reload
-        .clone()
-        .expect("watcher should own the old reload");
-
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot.clone());
-    let _ = app.begin_quick_slot_activation(0);
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((new_file.clone(), "# New\n".into())),
-    });
-    let _ = app.update(Message::FileChangedLoaded {
-        request: watcher,
-        result: Ok((old_file, "# Stale watcher\n".into())),
-    });
-
-    assert_eq!(app.file, Some(new_file));
-    assert_eq!(app.source, "# New\n");
-    assert_eq!(app.quick_slots.active, Some(0));
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn same_current_watcher_reload_applies_without_changing_slot_identity() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("watcher-same-file");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    app.quick_slots.active = Some(0);
-    let _ = app.update(Message::FileChanged(old_file.clone()));
-    let watcher = app
-        .pending_watcher_reload
-        .clone()
-        .expect("watcher should own same-file reload");
-    let _ = app.update(Message::FileChangedLoaded {
-        request: watcher,
-        result: Ok((old_file.clone(), "# Reloaded\n".into())),
-    });
-
-    assert_eq!(app.file, Some(old_file));
-    assert_eq!(app.source, "# Reloaded\n");
-    assert_eq!(app.quick_slots.active, Some(0));
-    assert!(app.pending_watcher_reload.is_none());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
 #[test]
 fn close_window_blocks_dirty_reader_and_full_mindmap() {
     let mut app = App::default();
     app.dirty = true;
-    let _ = app.update(Message::QuickSlotCloseWindow);
+    let _ = app.update(Message::CloseWindowFromKeys);
     assert!(app
         .toast
         .as_ref()
@@ -819,717 +50,11 @@ fn close_window_blocks_dirty_reader_and_full_mindmap() {
     let mut full = App::default();
     full.full_mindmap = Some(App::new_full_mindmap_state());
     full.dirty = true;
-    let _ = full.update(Message::QuickSlotCloseWindow);
+    let _ = full.update(Message::CloseWindowFromKeys);
     assert!(full
         .toast
         .as_ref()
         .is_some_and(|toast| toast.text.contains("unsaved")));
-}
-
-#[test]
-fn clean_close_window_persists_active_slot_before_close_task() {
-    let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("close-persist");
-    let root = app.workspace.clone().unwrap();
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    app.quick_slots.active = Some(0);
-    let _ = app.close_quick_slot_window();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored.global_quick_slots.clone().unwrap_or_default().active,
-        Some(0)
-    );
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn full_preview_restore_guard_rejects_overwrite() {
-    let (mut app, _old_file, _new_file) = quick_slot_restore_test_app("stale-preview");
-    let root = app.workspace.clone().unwrap();
-    let old_slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, old_slot.clone());
-    app.quick_slots.active = Some(0);
-    app.quick_slot_activation_generation = 1;
-    app.quick_slot_preview_restore_guard = Some(PendingQuickSlotRestore {
-        generation: 1,
-        index: 0,
-        slot: old_slot,
-        root_key: crate::quick_slots::workspace_key(&root),
-    });
-    app.quick_slot_preview_restore = Some(0.75);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    assert_eq!(app.take_current_quick_slot_preview_restore(), None);
-    assert_eq!(app.quick_slot_preview_restore_guard, None);
-    assert_eq!(app.quick_slot_preview_restore, None);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn deferred_full_preview_source_reparse_preserves_current_slot_restore() {
-    let root = full_mindmap_test_dir("deferred-preview-restore");
-    let folder = root.join("notes");
-    let file = folder.join("note.md");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(&file, "# Note\n\nPreview body\n").unwrap();
-    let root = std::fs::canonicalize(root).unwrap();
-    let folder = std::fs::canonicalize(folder).unwrap();
-    let file = std::fs::canonicalize(file).unwrap();
-
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Note\n\nPreview body\n".into();
-    app.saved_source = app.source.clone();
-    let mut full = App::new_full_mindmap_state();
-    full.expanded.insert(folder.clone());
-    app.full_mindmap = Some(full);
-
-    let _folder_task = app.begin_full_mindmap_folder_load(folder.clone());
-    let folder_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_folder_loads.get(&folder).cloned())
-        .expect("deferred folder should own a materialization request");
-
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "notes/note.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.75,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
-    let _ = app.begin_quick_slot_activation(0);
-    let _ = app.update(Message::QuickSlotRestorePending);
-    let guarded = app
-        .quick_slot_preview_restore_guard
-        .clone()
-        .expect("Quick Slot restore should be guarded before materialization");
-    assert_eq!(app.quick_slot_preview_restore, Some(0.75));
-
-    let snapshot = tree::load_expanded_folder(&folder, false).unwrap();
-    let _ = app.update(Message::FullMindmapFolderLoaded {
-        request: folder_request,
-        result: Ok((folder.clone(), snapshot)),
-    });
-    // The deferred folder completion reparses the already-open source. The
-    // current slot's position and identity guard must survive that handoff.
-    assert_eq!(app.quick_slot_preview_restore, Some(0.75));
-    assert_eq!(app.quick_slot_preview_restore_guard, Some(guarded.clone()));
-
-    let preview_request = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_preview.clone())
-        .expect("source reparse should own a preview request");
-    let parsed = parse_full_mindmap_preview_blocking(file.clone(), app.source.clone());
-    let _ = app.update(Message::FullMindmapPreviewParsed {
-        request: preview_request,
-        result: Ok(parsed),
-    });
-    assert_eq!(
-        app.take_current_quick_slot_preview_restore(),
-        Some(0.75),
-        "current identity may consume the preserved restore value"
-    );
-
-    // A changed slot identity must not consume the same saved value.
-    app.quick_slot_preview_restore_guard = Some(guarded);
-    app.quick_slot_preview_restore = Some(0.75);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "notes/other.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    assert_eq!(app.take_current_quick_slot_preview_restore(), None);
-    assert_eq!(app.quick_slot_preview_restore, None);
-
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn quick_slot_context_never_persists_raw_zen_mode() {
-    let root = full_mindmap_test_dir("quick-slot-context");
-    let file = root.join("notes.md");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(&file, "# Notes\n").unwrap();
-
-    let mut app = App::default();
-    app.set_workspace(root.clone(), false);
-    app.file = Some(file.clone());
-    app.source = "# Notes\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Raw;
-    let (_, context) = app.current_quick_slot_context().expect("context");
-    assert_eq!(context.mode, crate::quick_slots::SlotMode::Rendered);
-    assert_eq!(context.body_position, 0.0);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn clean_zen_activation_leaves_editor_and_restores_active_reader_slot() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-activate");
-    let old_file = std::fs::canonicalize(old_file).unwrap();
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    let pending = app
-        .pending_quick_slot_restore
-        .clone()
-        .expect("clean Zen activation should own a restore");
-    assert!(app.quick_slot_restore_is_current(&pending));
-    assert_eq!(
-        crate::quick_slots::resolve_path(app.workspace.as_deref().unwrap(), "old.md"),
-        Some(old_file.clone())
-    );
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file, "# Old\n".into())),
-    });
-
-    assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert!(app.editor.is_none());
-    assert!(!app.dirty);
-    assert_eq!(app.quick_slots.active, Some(0));
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn clean_zen_full_mindmap_activation_does_not_revive_editor_on_exit() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-full-mindmap");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.5,
-            ..Default::default()
-        },
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    assert!(app.full_mindmap.is_some());
-    assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert!(app.editor.is_none());
-    assert!(app.zen_restore.is_none());
-    assert_eq!(app.quick_slots.occupied(0), Some(&slot));
-    assert_eq!(
-        app.prefs
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
-
-    let _ = app.update(Message::QuickSlotRestorePending);
-    let _ = app.exit_full_mindmap(false);
-    assert!(app.full_mindmap.is_none());
-    assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert!(app.editor.is_none());
-    assert!(app.zen_restore.is_none());
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn clean_zen_document_mindmap_activation_preserves_slot_context_in_bank_and_prefs() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("clean-zen-document-mindmap");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
-            body_position: 0.75,
-            mindmap_panel_open: true,
-            ..Default::default()
-        },
-    };
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.view_mode = ViewMode::Raw;
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        app.source.as_str(),
-    ));
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    assert_eq!(app.quick_slots.occupied(0), Some(&slot));
-    assert_eq!(
-        app.prefs
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored
-            .global_quick_slots
-            .clone()
-            .unwrap_or_default()
-            .occupied(0),
-        Some(&slot)
-    );
-
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot: slot.clone(),
-        result: Ok((old_file, "# Old\n".into())),
-    });
-    assert_eq!(app.view_mode, ViewMode::Mindmap);
-    assert!(app.editor.is_none());
-    assert_eq!(app.quick_slots.occupied(0), Some(&slot));
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn document_mindmap_slot_activation_from_full_mindmap_exits_navigator() {
-    let (mut app, old_file, new_file) =
-        quick_slot_restore_test_app("document-mindmap-from-full-mindmap");
-    let root = app.workspace.clone().unwrap();
-    let parent = root.join("parent");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::write(parent.join("child.md"), "# Child\n").unwrap();
-    let old_file = std::fs::canonicalize(old_file).unwrap();
-    let new_file = std::fs::canonicalize(new_file).unwrap();
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    let mut full = full_workspace_state(&root);
-    full.selected = Some(WorkspaceNodeId::Folder(parent));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::DocumentMindmap,
-                mindmap_panel_open: true,
-                ..Default::default()
-            },
-        },
-    );
-    // Selecting the parent folder clears the current active marker while
-    // keeping both bookmarks available in the bank.
-    app.quick_slots.active = None;
-
-    let _ = app.begin_quick_slot_activation(0);
-    assert!(
-        app.full_mindmap.is_none(),
-        "switching to a document slot must leave Full Mindmap"
-    );
-    let slot = app.quick_slots.occupied(0).unwrap().clone();
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file.clone(), "# Old\n".into())),
-    });
-
-    assert_eq!(app.file, Some(old_file));
-    assert_eq!(app.view_mode, ViewMode::Mindmap);
-    assert!(app.full_mindmap.is_none());
-    assert!(app.editor.is_none());
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn selecting_full_mindmap_parent_does_not_rewrite_document_slot_mode() {
-    let (mut app, old_file, _new_file) =
-        quick_slot_restore_test_app("full-mindmap-parent-keeps-document-slot");
-    let root = app.workspace.clone().unwrap();
-    let parent = root.join("parent");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::write(parent.join("child.md"), "# Child\n").unwrap();
-    let old_file = std::fs::canonicalize(old_file).unwrap();
-
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
-            mindmap_panel_open: true,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    let mut full = full_workspace_state(&root);
-    full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
-    app.full_mindmap = Some(full);
-
-    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::Folder(
-        parent,
-    )));
-
-    assert_eq!(app.quick_slots.occupied(0), Some(&slot));
-    assert_eq!(app.quick_slots.active, None);
-    let _ = app.begin_quick_slot_activation(0);
-    assert!(app.full_mindmap.is_none());
-    let _ = app.update(Message::QuickSlotFileLoaded {
-        index: 0,
-        slot,
-        result: Ok((old_file.clone(), "# Old\n".into())),
-    });
-    assert_eq!(app.file, Some(old_file));
-    assert_eq!(app.view_mode, ViewMode::Mindmap);
-    assert!(app.full_mindmap.is_none());
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn switching_quick_slots_checkpoints_outgoing_context_before_restore() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("switch-checkpoints-outgoing");
-    let outgoing = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    let incoming = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "new.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(7));
-    app.mindmap_panel_open = true;
-    app.quick_slots.set(0, outgoing);
-    app.quick_slots.set(1, incoming);
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(1);
-    let checkpointed = app.quick_slots.occupied(0).expect("outgoing slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(checkpointed.context.mindmap_selection, Some(7));
-    assert!(checkpointed.context.mindmap_panel_open);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let stored_bank = stored.global_quick_slots.clone().unwrap_or_default();
-    let persisted = stored_bank.occupied(0).expect("persisted outgoing slot");
-    assert_eq!(
-        persisted.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(persisted.context.mindmap_selection, Some(7));
-    assert!(persisted.context.mindmap_panel_open);
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn picker_file_navigation_checkpoints_active_slot_before_load() {
-    let (mut app, old_file, new_file) = quick_slot_restore_test_app("picker-checkpoints-outgoing");
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(17));
-    app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::PickerOpenFile(new_file.clone()));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(checkpointed.context.mindmap_selection, Some(17));
-    assert!(checkpointed.context.mindmap_panel_open);
-    // Complete the asynchronous picker read: manual navigation must clear
-    // the active marker in memory and in the persisted workspace bank.
-    let _ = app.update(Message::FileLoaded(Ok((new_file, "# New\n".into()))));
-    assert_eq!(app.quick_slots.active, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let persisted = stored.global_quick_slots.clone().unwrap_or_default();
-    assert_eq!(persisted.active, None);
-    assert_eq!(
-        persisted.occupied(0).map(|slot| slot.context.mode),
-        Some(crate::quick_slots::SlotMode::DocumentMindmap)
-    );
-    assert_eq!(
-        persisted
-            .occupied(0)
-            .and_then(|slot| slot.context.mindmap_selection),
-        Some(17)
-    );
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn ipc_file_navigation_checkpoints_active_slot_before_load() {
-    let (mut app, old_file, new_file) = quick_slot_restore_test_app("ipc-checkpoints-outgoing");
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.mindmap_selected = Some(crate::ast::BlockId(23));
-    app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::Ipc(
-        crate::ipc::Request {
-            id: 17,
-            cmd: crate::ipc::Cmd::Open {
-                file: new_file.to_string_lossy().into_owned(),
-                line: Some(8),
-                section: Some("Target".into()),
-                focus: crate::ipc::FocusBehavior::Suppress,
-            },
-        },
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-    ));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(checkpointed.context.mindmap_selection, Some(23));
-    assert!(checkpointed.context.mindmap_panel_open);
-    assert_eq!(app.pending_nav.as_ref().and_then(|nav| nav.line), Some(8));
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn active_full_mindmap_slot_reactivates_after_manual_navigation() {
-    let (mut app, _old_file, new_file) =
-        quick_slot_restore_test_app("active-full-mindmap-manual-nav");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::FullMindmap,
-            preview_position: 0.6,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Rendered;
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    let pending = app
-        .pending_quick_slot_restore
-        .clone()
-        .expect("manual navigation must not suppress Full Mindmap restore");
-    assert_eq!(pending.slot, slot);
-    assert!(app.full_mindmap.is_some());
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn active_rendered_slot_reactivates_after_manual_navigation() {
-    let (mut app, _old_file, new_file) = quick_slot_restore_test_app("active-rendered-manual-nav");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext::default(),
-    };
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.file = Some(new_file);
-    app.source = "# New\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Rendered;
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    let pending = app
-        .pending_quick_slot_restore
-        .clone()
-        .expect("manual navigation must not suppress Rendered restore");
-    assert_eq!(pending.slot, slot);
-    assert_eq!(app.quick_slots.active, Some(0));
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn active_document_mindmap_slot_reactivates_when_mode_differs() {
-    let (mut app, old_file, _new_file) =
-        quick_slot_restore_test_app("active-document-mindmap-mode-mismatch");
-    let slot = crate::quick_slots::QuickSlot {
-        root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-        relative_path: "old.md".into(),
-        context: crate::quick_slots::SlotContext {
-            mode: crate::quick_slots::SlotMode::DocumentMindmap,
-            ..Default::default()
-        },
-    };
-    app.quick_slots.set(0, slot.clone());
-    app.quick_slots.active = Some(0);
-    app.file = Some(old_file);
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Rendered;
-    app.dirty = false;
-
-    let _ = app.begin_quick_slot_activation(0);
-    let pending = app
-        .pending_quick_slot_restore
-        .clone()
-        .expect("mode mismatch must restore Document Mindmap");
-    assert_eq!(pending.slot, slot);
-    let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn full_mindmap_activation_of_content_slots_exits_to_saved_content_mode() {
-    for (label, mode) in [
-        ("rendered", crate::quick_slots::SlotMode::Rendered),
-        (
-            "document-mindmap",
-            crate::quick_slots::SlotMode::DocumentMindmap,
-        ),
-    ] {
-        let (mut app, old_file, new_file) =
-            quick_slot_restore_test_app(&format!("full-to-content-{label}"));
-        let slot = crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "new.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode,
-                ..Default::default()
-            },
-        };
-        let mut full = App::new_full_mindmap_state();
-        full.selected = Some(WorkspaceNodeId::File(old_file));
-        app.full_mindmap = Some(full);
-        app.quick_slots.set(0, slot.clone());
-
-        let _ = app.begin_quick_slot_activation(0);
-
-        assert!(
-            app.full_mindmap.is_none(),
-            "content slots must leave Full Mindmap before loading"
-        );
-        assert_eq!(app.quick_slots.active, Some(0));
-        assert_eq!(
-            app.pending_quick_slot_restore
-                .as_ref()
-                .map(|pending| pending.slot.context.mode),
-            Some(mode)
-        );
-        assert!(new_file.is_file());
-        let _ = std::fs::remove_file(app.quick_slots_persistence_path.clone().unwrap());
-        let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-    }
 }
 
 #[test]
@@ -2660,7 +1185,7 @@ fn fold_level_shortcut_accepts_document_depths_zero_through_six() {
 fn command_palette_switches_the_toolbar_mode() {
     use crate::prefs::ToolbarMode;
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let saved = |path: &Path| crate::prefs::load_from(path);
     let toolbar_command = |app: &App| {
         app.command_items()
@@ -2769,11 +1294,11 @@ fn mindmap_preserves_reader_font_chords_and_guards_obscured_surfaces() {
 }
 
 #[test]
-fn quick_slot_shortcut_hints_stay_within_four_key_caps() {
-    for (keys, _) in QUICK_SLOT_SHORTCUT_HINTS {
+fn tab_shortcut_hints_stay_within_four_key_caps() {
+    for (keys, _) in TAB_SHORTCUT_HINTS {
         assert!(
             key_cap_labels(keys).len() <= 4,
-            "Quick Slot shortcut hint `{keys}` exceeds the four-key-cap limit"
+            "Tab shortcut hint `{keys}` exceeds the four-key-cap limit"
         );
     }
 }
@@ -2787,18 +1312,8 @@ fn key_caps_keep_a_digit_range_in_one_cap() {
 }
 
 #[test]
-fn quick_slot_shortcut_hints_name_the_assign_chord() {
-    assert!(QUICK_SLOT_SHORTCUT_HINTS
-        .iter()
-        .any(|(keys, _)| *keys == QUICK_SLOT_ASSIGN_HINT));
-    assert!(!QUICK_SLOT_SHORTCUT_HINTS
-        .iter()
-        .any(|(keys, _)| keys.contains("⌘N")));
-}
-
-#[test]
-fn quick_slot_shortcut_hints_include_close_active_slot() {
-    assert!(QUICK_SLOT_SHORTCUT_HINTS.contains(&("⌘W", "Close active slot")));
+fn tab_shortcut_hints_include_close_tab() {
+    assert!(TAB_SHORTCUT_HINTS.contains(&("⌘W", "Close tab")));
 }
 
 #[test]
@@ -3979,207 +2494,6 @@ fn full_mindmap_standard_picker_file_waits_for_parent_index_before_opening() {
 }
 
 #[test]
-fn full_mindmap_picker_file_checkpoints_active_preview_before_index() {
-    let (mut app, old_file, new_file) =
-        quick_slot_restore_test_app("picker-checkpoints-full-mindmap");
-    let root = app.workspace.clone().expect("workspace root");
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::PickerOpenFile(new_file.clone()));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(checkpointed.relative_path, "old.md");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
-    assert_eq!(
-        checkpointed.context.preview_position, 0.0,
-        "a viewport-less preview checkpoints its normalized relative position"
-    );
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.selected.clone()),
-        Some(WorkspaceNodeId::File(old_file.clone()))
-    );
-    let pending = app
-        .full_mindmap
-        .as_ref()
-        .and_then(|full| full.pending_workspace_load.as_ref())
-        .expect("picker should wait for parent indexing");
-    assert_eq!(pending.path, root);
-    assert_eq!(pending.open_after.as_ref(), Some(&new_file));
-
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn full_mindmap_workspace_navigation_checkpoints_active_preview_before_index() {
-    let (mut app, old_file, _new_file) =
-        quick_slot_restore_test_app("workspace-checkpoints-full-mindmap");
-    let root = app.workspace.clone().expect("workspace root");
-    let next_root = root.with_file_name(format!(
-        "{}-next",
-        root.file_name().expect("workspace name").to_string_lossy()
-    ));
-    std::fs::create_dir_all(&next_root).unwrap();
-    std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
-
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(old_file.clone()));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.5,
-                ..Default::default()
-            },
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::OpenWorkspace(next_root.clone()));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(checkpointed.relative_path, "old.md");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
-    assert_eq!(checkpointed.context.preview_position, 0.0);
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.selected.clone()),
-        Some(WorkspaceNodeId::File(old_file))
-    );
-    assert_eq!(
-        app.full_mindmap
-            .as_ref()
-            .and_then(|full| full.pending_workspace_load.as_ref())
-            .map(|pending| pending.path.as_path()),
-        Some(next_root.as_path())
-    );
-
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-    let _ = std::fs::remove_dir_all(next_root);
-}
-
-#[test]
-fn full_mindmap_toggle_folder_checkpoints_and_clears_active_slot() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("toggle-folder-checkpoint");
-    let root = app.workspace.clone().expect("workspace root");
-    let folder = root.join("notes");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("note.md"), "# Note\n").unwrap();
-    let mut full = full_workspace_state(&root);
-    full.selected = Some(WorkspaceNodeId::File(old_file));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
-        folder,
-    )));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("slot remains stored");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
-    assert_eq!(checkpointed.context.preview_position, 0.0);
-    assert_eq!(app.quick_slots.active, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    let persisted = stored.global_quick_slots.clone().unwrap_or_default();
-    assert_eq!(persisted.active, None);
-    assert_eq!(persisted.occupied(0), Some(checkpointed));
-
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
-fn full_mindmap_deselect_checkpoints_and_clears_active_slot() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("deselect-checkpoint");
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(old_file));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.5,
-                ..Default::default()
-            },
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::FullMindmapDeselect);
-
-    let checkpointed = app.quick_slots.occupied(0).expect("slot remains stored");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
-    assert_eq!(checkpointed.context.preview_position, 0.0);
-    assert_eq!(app.quick_slots.active, None);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().selected, None);
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let stored = crate::prefs::load_from(&isolated);
-    assert_eq!(
-        stored.global_quick_slots.clone().unwrap_or_default().active,
-        None
-    );
-
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
 fn full_mindmap_enter_makes_selected_folder_the_new_root() {
     let dir = full_mindmap_test_dir("keyboard-root");
     let parent = dir.join("parent");
@@ -4889,44 +3203,6 @@ fn document_mindmap_root_left_returns_and_focuses_current_file() {
 }
 
 #[test]
-fn document_mindmap_root_left_checkpoints_active_slot_before_full_mindmap() {
-    let (mut app, old_file, _new_file) =
-        quick_slot_restore_test_app("document-root-left-checkpoint");
-    app.file = Some(old_file.clone());
-    app.source = "# Old\n".into();
-    app.saved_source = app.source.clone();
-    app.view_mode = ViewMode::Mindmap;
-    app.load_ast_from_source();
-    app.mindmap_selected = Some(crate::ast::BlockId(31));
-    app.mindmap_panel_open = true;
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext::default(),
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::MindmapNavigate(MindmapDir::Left));
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::DocumentMindmap
-    );
-    assert_eq!(checkpointed.context.mindmap_selection, Some(31));
-    assert!(checkpointed.context.mindmap_panel_open);
-    assert!(app.full_mindmap.is_some());
-
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
-}
-
-#[test]
 fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     let dir = full_mindmap_test_dir("document-root-left-deselect");
     let file = dir.join("guide.md");
@@ -5393,44 +3669,6 @@ fn full_mindmap_return_to_files_refreshes_stale_hidden_sidebar_off_thread() {
     assert!(app.workspace_snapshot_show_hidden);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn full_mindmap_return_to_files_checkpoints_active_preview_before_exit() {
-    let (mut app, old_file, _new_file) = quick_slot_restore_test_app("return-files-checkpoint");
-    let mut full = App::new_full_mindmap_state();
-    full.selected = Some(WorkspaceNodeId::File(old_file));
-    app.full_mindmap = Some(full);
-    app.quick_slots.set(
-        0,
-        crate::quick_slots::QuickSlot {
-            root: crate::quick_slots::workspace_key(app.workspace.as_deref().unwrap()),
-            relative_path: "old.md".into(),
-            context: crate::quick_slots::SlotContext {
-                mode: crate::quick_slots::SlotMode::FullMindmap,
-                preview_position: 0.75,
-                ..Default::default()
-            },
-        },
-    );
-    app.quick_slots.active = Some(0);
-    app.dirty = false;
-
-    let _ = app.update(Message::FullMindmapReturnToFiles);
-
-    let checkpointed = app.quick_slots.occupied(0).expect("active slot");
-    assert_eq!(
-        checkpointed.context.mode,
-        crate::quick_slots::SlotMode::FullMindmap
-    );
-    assert_eq!(checkpointed.context.preview_position, 0.0);
-    assert!(app.full_mindmap.is_none());
-    assert!(app.sidebar_open);
-    assert_eq!(app.sidebar_tab, SidebarTab::Files);
-
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
-    let _ = std::fs::remove_file(isolated);
-    let _ = std::fs::remove_dir_all(app.workspace.take().unwrap());
 }
 
 #[test]
@@ -8128,7 +6366,7 @@ fn file_finder_results_follow_query_and_workspace_reindex() {
 #[test]
 fn chosen_theme_is_saved_and_restored_on_next_launch() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::Nord));
     let saved = crate::prefs::load_from(&isolated);
     assert_eq!(
@@ -8153,7 +6391,7 @@ fn chosen_custom_theme_is_saved_and_restored_on_next_launch() {
         .clone();
     let mut app = App::default();
     app.custom_themes = crate::theme_load::bundled().clone();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetCustomTheme(custom.slug.clone()));
     let saved = crate::prefs::load_from(&isolated);
     assert_eq!(saved.theme.as_deref(), Some(custom.slug.as_str()));
@@ -8170,7 +6408,7 @@ fn chosen_custom_theme_is_saved_and_restored_on_next_launch() {
 #[test]
 fn cycled_theme_is_saved() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::ToggleTheme);
     let saved = crate::prefs::load_from(&isolated);
     assert_eq!(saved.theme, Some(app.theme_id.slug()));
@@ -8605,7 +6843,7 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
 #[test]
 fn soft_syntax_option_follows_theme_changes_and_turns_off_cleanly() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::Nord));
     let nord = theme::palette_for(ThemePreset::Nord);
     assert_eq!(app.palette, nord);
@@ -8626,7 +6864,7 @@ fn soft_syntax_option_follows_theme_changes_and_turns_off_cleanly() {
 #[test]
 fn window_glass_modes_paint_one_tint_per_panel_and_sync_the_blur_view() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::OneDark));
     let pal = theme::palette_for(ThemePreset::OneDark);
     // Start from an opaque launch with glass off.
@@ -8749,7 +6987,7 @@ fn settings_cursor_moves_within_the_visible_rows() {
 #[test]
 fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     let mut app = App::default();
-    let isolated = app.quick_slots_persistence_path.clone().unwrap();
+    let isolated = app.prefs_persistence_path.clone().unwrap();
     let _ = app.update(Message::SetTheme(ThemePreset::OneDark));
     let _ = app.update(Message::OpenSettings);
     let saved = |path: &Path| crate::prefs::load_from(path);
@@ -9811,4 +8049,524 @@ fn full_mindmap_show_more_skips_verification_hidden_first_item() {
         "selection lands on the first visible new item, not the parent"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn percent_encoded_links_and_footnote_fragments_resolve() {
+    let file = std::path::Path::new("/w/Page 1a2b.md");
+    assert_eq!(
+        resolve_image_path("Page%201a2b/Child%20Page.md", Some(file)),
+        Some(std::path::PathBuf::from("/w/Page 1a2b/Child Page.md"))
+    );
+    assert_eq!(
+        resolve_image_path("wiki:Other", Some(file)),
+        Some(std::path::PathBuf::from("/w/Other.md"))
+    );
+    let src = "# Title\n\nText[^n].\n\n## 中文 標題\n\n[^n]: Note.\n";
+    assert_eq!(line_for_fragment(src, "^n", false), Some(7));
+    assert_eq!(
+        line_for_fragment(src, "%E4%B8%AD%E6%96%87-%E6%A8%99%E9%A1%8C", false),
+        Some(5)
+    );
+}
+
+fn ipc_reply(app: &mut App, cmd: crate::ipc::Cmd) -> crate::ipc::Response {
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request { id: 7, cmd },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    rx.try_recv().unwrap().expect("IPC reply")
+}
+
+#[test]
+fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
+    use crate::ipc::{Cmd, FocusBehavior, Mode};
+    let mode = |mode| Cmd::Mode {
+        mode,
+        focus: FocusBehavior::Suppress,
+    };
+    let mut app = App::default();
+    assert!(!ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Edit)).ok);
+    assert!(!ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
+    assert!(app.full_mindmap.is_some());
+    assert_ne!(app.view_mode, ViewMode::Raw);
+    assert!(ipc_reply(&mut app, mode(Mode::View)).ok);
+    let current = ipc_reply(&mut app, Cmd::Current);
+    assert_eq!(
+        current.result.unwrap()["full_mindmap"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn ipc_search_replies_when_results_arrive() {
+    let mut app = App::default();
+    let search = || crate::ipc::Cmd::Search {
+        query: "retry".into(),
+    };
+    assert!(!ipc_reply(&mut app, search()).ok);
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+
+    let (tx, mut rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 9,
+            cmd: search(),
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert!(rx.try_recv().unwrap().is_none(), "no reply before results");
+    // The follow-up opens the page and runs the query; drive it.
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    assert!(app.vault_open);
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq: app.vault_seq,
+        },
+    ));
+    let reply = rx.try_recv().unwrap().expect("reply after results");
+    assert!(reply.ok);
+    assert_eq!(reply.result.unwrap()["matches"], serde_json::json!(0));
+
+    // Inside Full Mindmap the search page would be hidden: refuse.
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    assert!(!ipc_reply(&mut app, search()).ok);
+}
+
+fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate::ipc::Response> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 11,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    let _ = app.update(Message::OpenVaultSearch);
+    let _ = app.update(Message::VaultQueryChanged("retry".into()));
+    let _ = app.update(Message::VaultRunSearch);
+    rx
+}
+
+#[test]
+fn ipc_search_reply_is_tied_to_its_own_search() {
+    let done = |seq| {
+        Message::VaultSearchDone(crate::vault_search::VaultResults {
+            hits: Vec::new(),
+            truncated: false,
+            seq,
+        })
+    };
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+
+    // A newer search started by hand cancels the waiting reply instead of
+    // handing it the newer results.
+    let mut rx = start_ipc_search(&mut app);
+    let ipc_seq = app.vault_seq;
+    let _ = app.update(Message::VaultRunSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    let _ = app.update(done(ipc_seq));
+    let _ = app.update(done(app.vault_seq));
+    assert!(app.pending_ipc_search.is_none());
+
+    // Reopening the page drops the in-flight run, so the reply cannot wait
+    // for it.
+    let mut rx = start_ipc_search(&mut app);
+    let _ = app.update(Message::OpenVaultSearch);
+    let reply = rx.try_recv().unwrap().expect("cancelled at once");
+    assert!(!reply.ok);
+    assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn ipc_search_closes_an_open_overlay() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        overlay: Overlay::FileFinder,
+        ..App::default()
+    };
+    let (tx, _rx) = futures::channel::oneshot::channel();
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 12,
+            cmd: crate::ipc::Cmd::Search {
+                query: "retry".into(),
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
+    ));
+    assert_eq!(app.overlay, Overlay::None);
+}
+
+#[test]
+fn ipc_view_from_full_mindmap_over_document_mindmap_lands_in_reader() {
+    let mut app = App::default();
+    app.workspace = Some(std::path::PathBuf::from("/workspace"));
+    app.view_mode = ViewMode::Mindmap;
+    app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
+    let reply = ipc_reply(
+        &mut app,
+        crate::ipc::Cmd::Mode {
+            mode: crate::ipc::Mode::View,
+            focus: crate::ipc::FocusBehavior::Suppress,
+        },
+    );
+    assert!(reply.ok);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+}
+
+#[test]
+fn broken_links_are_found_when_a_document_loads_and_named_in_the_pill() {
+    let dir = std::env::temp_dir().join(format!("rmdv-broken-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("there.md"), "# There\n").unwrap();
+
+    let mut app = App {
+        file: Some(dir.join("here.md")),
+        source:
+            "# Here\n\n[ok](there.md) [gone](gone.md) [top](#here) [bad](#nowhere) [web](https://x.y/z)\n"
+                .into(),
+        ..App::default()
+    };
+    app.load_ast_from_source();
+
+    let mut broken: Vec<_> = app.broken_links.iter().cloned().collect();
+    broken.sort();
+    assert_eq!(broken, vec!["#nowhere".to_string(), "gone.md".to_string()]);
+
+    let _ = app.update(Message::LinkHovered("gone.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| h.label.starts_with("Not found: ")));
+    let _ = app.update(Message::LinkHovered("there.md".into(), 0));
+    assert!(app
+        .hovered_link
+        .as_ref()
+        .is_some_and(|h| !h.label.starts_with("Not found")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typing_a_link_opener_offers_files_and_enter_inserts_one() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/notes/here.md")),
+        workspace_files: vec![
+            PathBuf::from("/w/notes/here.md"),
+            PathBuf::from("/w/notes/Project Plan.md"),
+            PathBuf::from("/w/other.md"),
+        ],
+        saved_source: "See ".into(),
+        editor: Some(Content::with_text("See ")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    assert!(app.link_complete.is_none());
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let lc = app.link_complete.as_ref().expect("popup opens after [[");
+    assert_eq!(lc.items.len(), 1);
+    assert!(app.key_context().completing);
+
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[Project Plan]]");
+    assert!(app.link_complete.is_none());
+
+    // One undo takes the insert back to what was typed.
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "See [[pro");
+}
+
+#[test]
+fn escape_closes_link_completion_without_leaving_the_editor() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Escape), Modifiers::empty()),
+        Some(Message::LinkCompleteDismiss)
+    ));
+    assert!(matches!(
+        link_complete_key_message(&Key::Named(Named::Enter), Modifiers::empty()),
+        Some(Message::LinkCompleteAccept)
+    ));
+    assert!(link_complete_key_message(&Key::Character("a".into()), Modifiers::empty()).is_none());
+}
+
+fn conflict_app(name: &str) -> (App, PathBuf) {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let dir = std::env::temp_dir().join(format!("rmdv-conflict-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = canonicalize_existing_path(dir.join("note.md"));
+    std::fs::write(&path, "base\n").unwrap();
+    let path = canonicalize_existing_path(path);
+    let mut app = App::default();
+    let _ = app.update(Message::FileLoaded(Ok((path.clone(), "base\n".into()))));
+    let _ = app.enter_zen_edit_mode();
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('M'))));
+    assert!(app.dirty);
+    // Another app changes the file.
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), "theirs\n".into())),
+    });
+    (app, path)
+}
+
+#[test]
+fn a_disk_change_under_unsaved_edits_asks_and_keep_mine_saves_theirs_to_history() {
+    let (mut app, path) = conflict_app("keep");
+    assert!(app.external_conflict.is_some(), "the banner is up");
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+
+    let task = app.update(Message::ConflictKeepMine);
+    drop(task);
+    assert!(app.external_conflict.is_none());
+    assert!(app.dirty);
+    assert_eq!(app.saved_source, "theirs\n");
+    // The snapshot runs as a task; write it the same way here.
+    let root = app.history_root.clone().unwrap();
+    crate::local_history::snapshot(&root, &path, "theirs\n").unwrap();
+    assert_eq!(crate::local_history::list(&root, &path).len(), 1);
+}
+
+#[test]
+fn use_disk_version_loads_theirs_and_undo_brings_mine_back() {
+    let (mut app, _path) = conflict_app("disk");
+    let _ = app.update(Message::ConflictUseDisk);
+    assert!(app.external_conflict.is_none());
+    assert!(!app.dirty);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "theirs\n");
+    assert_eq!(app.source, "theirs\n");
+    let _ = app.update(Message::EditorUndo);
+    assert!(app.editor.as_ref().unwrap().text().contains('M'));
+    assert!(app.dirty);
+}
+
+#[test]
+fn our_own_save_echo_is_not_a_conflict() {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    let (mut app, path) = conflict_app("echo");
+    let _ = app.update(Message::ConflictKeepMine);
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('N'))));
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, app.saved_source.clone())),
+    });
+    assert!(app.external_conflict.is_none());
+}
+
+#[test]
+fn accepting_after_an_undo_replaces_only_the_query_left() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        workspace_files: vec![PathBuf::from("/w/Project.md")],
+        editor: Some(Content::with_text("")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[[pro".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::EditorUndo);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[pr");
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert_eq!(app.editor.as_ref().unwrap().text(), "[[Project]]");
+}
+
+#[test]
+fn a_disk_change_back_to_the_baseline_clears_the_conflict() {
+    let (mut app, path) = conflict_app("baseline");
+    assert!(app.external_conflict.is_some());
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "base\n".into())),
+    });
+    assert!(app.external_conflict.is_none());
+}
+
+#[test]
+fn heading_completion_offers_headings_typed_in_this_edit() {
+    use iced::widget::text_editor::{Action, Content, Edit, Motion};
+    let mut app = App {
+        view_mode: ViewMode::Raw,
+        file: Some(PathBuf::from("/w/here.md")),
+        editor: Some(Content::with_text("# Fresh Title\n\nsee ")),
+        ..App::default()
+    };
+    let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
+    for c in "[x](#fr".chars() {
+        let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+    }
+    let _ = app.update(Message::LinkCompleteAccept);
+    assert!(app
+        .editor
+        .as_ref()
+        .unwrap()
+        .text()
+        .ends_with("[x](#fresh-title)"));
+}
+
+#[test]
+fn pasted_finder_path_accepts_absolute_tilde_quoted_and_file_urls() {
+    let root = full_mindmap_test_dir("pasted-path");
+    let dir = root.join("my notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ob.md");
+    std::fs::write(&file, "# OB\n").unwrap();
+    let abs = file.to_string_lossy().into_owned();
+    let home = Some(root.as_path());
+
+    assert_eq!(pasted_finder_path(&abs, None), Some(file.clone()));
+    assert_eq!(
+        pasted_finder_path(&format!("  {abs}\n"), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("'{abs}'"), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("\"{abs}\""), None),
+        Some(file.clone())
+    );
+    // Shell unescaping is Unix-only: `\\` is the separator on Windows.
+    #[cfg(not(windows))]
+    assert_eq!(
+        pasted_finder_path(&abs.replace(' ', "\\ "), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path(&format!("file://{}", abs.replace(' ', "%20")), None),
+        Some(file.clone())
+    );
+    assert_eq!(
+        pasted_finder_path("~/my notes/ob.md", home),
+        Some(file.clone())
+    );
+    assert_eq!(pasted_finder_path("~/my notes", home), Some(dir.clone()));
+    assert_eq!(
+        pasted_finder_path(
+            &format!("file://localhost{}", abs.replace(' ', "%20")),
+            None
+        ),
+        Some(file.clone())
+    );
+    // A URL keeps a literal backslash; only a pasted shell path unescapes.
+    assert_eq!(
+        pasted_finder_path(&format!("file://{}", abs.replace(' ', "%5C%20")), None),
+        None
+    );
+    #[cfg(not(windows))]
+    {
+        // Shell-escaped punctuation, as Terminal pastes a dragged file.
+        let paren = dir.join("a (1).md");
+        std::fs::write(&paren, "x").unwrap();
+        let paren_s = paren
+            .to_string_lossy()
+            .replace(' ', "\\ ")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        assert_eq!(pasted_finder_path(&paren_s, None), Some(paren.clone()));
+        // The path as written wins over its unescaped form.
+        let literal = dir.join("x\\ y.md");
+        std::fs::write(&literal, "x").unwrap();
+        std::fs::write(dir.join("x y.md"), "x").unwrap();
+        assert_eq!(
+            pasted_finder_path(&literal.to_string_lossy(), None),
+            Some(literal.clone())
+        );
+        assert_eq!(tilde_path(&file, home), "~/my notes/ob.md");
+    }
+    // On Windows a backslash is a separator, so it is never unescaped.
+    #[cfg(windows)]
+    {
+        assert_eq!(pasted_finder_path(&abs.replace(' ', "\\ "), None), None);
+        assert_eq!(
+            tilde_path(&file, home),
+            format!(
+                "~/{}",
+                std::path::Path::new("my notes").join("ob.md").display()
+            )
+        );
+    }
+    assert_eq!(pasted_finder_path("/", None), None);
+    assert_eq!(pasted_finder_path("~", home), None);
+
+    // Fuzzy queries and missing paths are not paths.
+    assert_eq!(pasted_finder_path("ob", home), None);
+    assert_eq!(pasted_finder_path("my notes/ob.md", home), None);
+    assert_eq!(pasted_finder_path("~/my notes/missing.md", home), None);
+    assert_eq!(pasted_finder_path("~/ob.md", None), None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn file_finder_lists_a_pasted_path_outside_the_workspace_first() {
+    let root = full_mindmap_test_dir("finder-paste");
+    let ws = root.join("ws");
+    let other = root.join("other");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(ws.join("ob.md"), "# In workspace\n").unwrap();
+    let outside = other.join("ob.md");
+    std::fs::write(&outside, "# Outside\n").unwrap();
+
+    let mut app = App {
+        workspace: Some(ws.clone()),
+        workspace_files: vec![ws.join("ob.md")],
+        overlay: Overlay::FileFinder,
+        overlay_query: outside.to_string_lossy().into_owned(),
+        ..App::default()
+    };
+
+    let files = app.filtered_files();
+    assert_eq!(files.first().map(|f| f.0.clone()), Some(outside.clone()));
+
+    // A pasted folder path opens as the workspace on Enter.
+    app.overlay_query = other.to_string_lossy().into_owned();
+    app.overlay_selected = 0;
+    let _ = app.update(Message::OverlayConfirm);
+    assert_eq!(app.workspace, Some(other.clone()));
+    assert_eq!(app.overlay, Overlay::None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn command_palette_offers_html_export_and_offline_mode() {
+    let app = App::default();
+    let labels: Vec<&str> = app.command_items().into_iter().map(|(l, _)| l).collect();
+    assert!(labels.contains(&"Export as HTML"));
+    assert!(labels
+        .iter()
+        .any(|l| *l == "Turn Offline Mode On" || *l == "Turn Offline Mode Off"));
 }

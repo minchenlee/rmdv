@@ -27,6 +27,24 @@ fn parse_1mb(c: &mut Criterion) {
     });
 }
 
+/// Parse + highlight + outline + content keys, as the reader installs a
+/// document (MDV-032). A fresh span cache per iteration: every code block is
+/// highlighted, as on first open.
+fn prepare_1mb(c: &mut Criterion) {
+    let src = generate_doc(10_000);
+    c.bench_function("prepare_10k_lines_cold_highlight", |b| {
+        b.iter(|| {
+            let hl = std::sync::Mutex::new(rmdv::highlight::HlCache::default());
+            black_box(rmdv::prepare::prepare(black_box(&src), false, &hl));
+        });
+    });
+    let warm = std::sync::Mutex::new(rmdv::highlight::HlCache::default());
+    let _ = rmdv::prepare::prepare(&src, false, &warm);
+    c.bench_function("prepare_10k_lines_warm_highlight", |b| {
+        b.iter(|| black_box(rmdv::prepare::prepare(black_box(&src), false, &warm)));
+    });
+}
+
 fn generate_doc(lines: usize) -> String {
     let mut s = String::with_capacity(lines * 80);
     for i in 0..lines {
@@ -41,5 +59,5 @@ fn generate_doc(lines: usize) -> String {
     s
 }
 
-criterion_group!(benches, font_load, parse_1mb);
+criterion_group!(benches, font_load, parse_1mb, prepare_1mb);
 criterion_main!(benches);

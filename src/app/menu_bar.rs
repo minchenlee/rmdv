@@ -56,7 +56,7 @@ impl MenuPushed {
 impl Message {
     /// Pointer hover and scroll reports, which arrive at pointer or frame
     /// rate and change nothing the menu bar shows (its enabled and checked
-    /// items, slot titles, and recent list): `update` skips the menu
+    /// items, tab titles, and recent list): `update` skips the menu
     /// computation for them.
     pub(super) fn leaves_menu_unchanged(&self) -> bool {
         matches!(
@@ -65,6 +65,9 @@ impl Message {
                 | Message::VaultHover(_)
                 | Message::OverlayHover(_)
                 | Message::LinkHovered(..)
+                | Message::LinkPreviewDue(_)
+                | Message::LinkPreviewReady(..)
+                | Message::SmoothScrollFrame(_)
                 | Message::OutlineHovered(_)
                 | Message::ReaderScrollbarHover(_)
                 | Message::HeadingHoverEnter(_)
@@ -73,6 +76,11 @@ impl Message {
                 | Message::ReaderAutoScrollTick
                 | Message::TreeScrolled(_)
                 | Message::OutlineScrolled(_)
+                | Message::TabListScrolled(_)
+                | Message::TabExit(_)
+                | Message::TabSplitDragMove(_)
+                | Message::TabSplitPointer(_)
+                | Message::TabSplitHover(_)
                 | Message::OverlayScrolled(_)
                 | Message::VaultScrolled(_)
                 | Message::BodyScrolled(_)
@@ -91,7 +99,7 @@ pub(super) enum MenuCommand {
     OpenFolder,
     FindFile,
     Save,
-    CloseSlot,
+    CloseTab,
     CloseWindow,
     Refresh,
     RevealInFinder,
@@ -119,9 +127,11 @@ pub(super) enum MenuCommand {
     CommandPalette,
     Back,
     Forward,
-    QuickSlot(u8),
-    NextSlot,
-    PreviousSlot,
+    Tab(u8),
+    NextTab,
+    PreviousTab,
+    MoveTabUp,
+    MoveTabDown,
     KeyboardShortcuts,
     Website,
 }
@@ -145,8 +155,11 @@ pub(super) struct CommandSpec {
     pub keyed: Option<fn(&Message) -> bool>,
 }
 
-const SLOT_TITLES: [&str; crate::quick_slots::SLOT_COUNT] = [
-    "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Slot 7", "Slot 8", "Slot 9",
+/// Tabs 1 to 9 have a menu item (and ⌘1–9).
+pub(super) const TAB_SHORTCUTS: usize = 9;
+
+const TAB_TITLES: [&str; TAB_SHORTCUTS] = [
+    "Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5", "Tab 6", "Tab 7", "Tab 8", "Tab 9",
 ];
 
 const NO_MODS: Mods = Mods {
@@ -156,18 +169,25 @@ const NO_MODS: Mods = Mods {
     control: false,
 };
 
-const CMD: Mods = Mods {
+const CMD_OPT: Mods = Mods {
     command: true,
+    option: true,
+    ..NO_MODS
+};
+
+const CMD_SHIFT: Mods = Mods {
+    command: true,
+    shift: true,
     ..NO_MODS
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 48] = [
+    pub(super) const ALL: [MenuCommand; 50] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
         MenuCommand::Save,
-        MenuCommand::CloseSlot,
+        MenuCommand::CloseTab,
         MenuCommand::CloseWindow,
         MenuCommand::Refresh,
         MenuCommand::RevealInFinder,
@@ -198,17 +218,19 @@ impl MenuCommand {
         MenuCommand::CommandPalette,
         MenuCommand::Back,
         MenuCommand::Forward,
-        MenuCommand::QuickSlot(0),
-        MenuCommand::QuickSlot(1),
-        MenuCommand::QuickSlot(2),
-        MenuCommand::QuickSlot(3),
-        MenuCommand::QuickSlot(4),
-        MenuCommand::QuickSlot(5),
-        MenuCommand::QuickSlot(6),
-        MenuCommand::QuickSlot(7),
-        MenuCommand::QuickSlot(8),
-        MenuCommand::NextSlot,
-        MenuCommand::PreviousSlot,
+        MenuCommand::Tab(0),
+        MenuCommand::Tab(1),
+        MenuCommand::Tab(2),
+        MenuCommand::Tab(3),
+        MenuCommand::Tab(4),
+        MenuCommand::Tab(5),
+        MenuCommand::Tab(6),
+        MenuCommand::Tab(7),
+        MenuCommand::Tab(8),
+        MenuCommand::NextTab,
+        MenuCommand::PreviousTab,
+        MenuCommand::MoveTabUp,
+        MenuCommand::MoveTabDown,
         MenuCommand::KeyboardShortcuts,
         MenuCommand::Website,
     ];
@@ -257,11 +279,11 @@ impl MenuCommand {
             C::Save => keyed(own("Save"), Shortcut::cmd('s'), |m| {
                 matches!(m, Message::SaveFile)
             }),
-            C::CloseSlot => keyed(own("Close Slot"), Shortcut::cmd('w'), |m| {
-                matches!(m, Message::QuickSlotClose)
+            C::CloseTab => keyed(own("Close Tab"), Shortcut::cmd('w'), |m| {
+                matches!(m, Message::TabCloseActive)
             }),
             C::CloseWindow => keyed(own("Close Window"), Shortcut::cmd_shift('w'), |m| {
-                matches!(m, Message::QuickSlotCloseWindow)
+                matches!(m, Message::CloseWindowFromKeys)
             }),
             C::Refresh => keyed(p("Refresh File / Folder"), Shortcut::cmd('r'), |m| {
                 matches!(m, Message::Refresh)
@@ -337,31 +359,43 @@ impl MenuCommand {
             C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']'), |m| {
                 matches!(m, Message::HistoryGo(HistoryDir::Forward))
             }),
-            C::QuickSlot(index) => {
-                let index = usize::from(index).min(crate::quick_slots::SLOT_COUNT - 1);
+            C::Tab(index) => {
+                let index = usize::from(index).min(TAB_SHORTCUTS - 1);
                 let digit = char::from_digit(index as u32 + 1, 10).unwrap_or('1');
                 CommandSpec {
-                    title: own(SLOT_TITLES[index]),
+                    title: own(TAB_TITLES[index]),
                     shortcut: Some(Shortcut::cmd(digit)),
                     keyed: Some(match index {
-                        0 => |m| matches!(m, Message::QuickSlotActivate(0)),
-                        1 => |m| matches!(m, Message::QuickSlotActivate(1)),
-                        2 => |m| matches!(m, Message::QuickSlotActivate(2)),
-                        3 => |m| matches!(m, Message::QuickSlotActivate(3)),
-                        4 => |m| matches!(m, Message::QuickSlotActivate(4)),
-                        5 => |m| matches!(m, Message::QuickSlotActivate(5)),
-                        6 => |m| matches!(m, Message::QuickSlotActivate(6)),
-                        7 => |m| matches!(m, Message::QuickSlotActivate(7)),
-                        _ => |m| matches!(m, Message::QuickSlotActivate(8)),
+                        0 => |m| matches!(m, Message::TabActivate(0)),
+                        1 => |m| matches!(m, Message::TabActivate(1)),
+                        2 => |m| matches!(m, Message::TabActivate(2)),
+                        3 => |m| matches!(m, Message::TabActivate(3)),
+                        4 => |m| matches!(m, Message::TabActivate(4)),
+                        5 => |m| matches!(m, Message::TabActivate(5)),
+                        6 => |m| matches!(m, Message::TabActivate(6)),
+                        7 => |m| matches!(m, Message::TabActivate(7)),
+                        _ => |m| matches!(m, Message::TabActivate(8)),
                     }),
                 }
             }
-            C::NextSlot => keyed(own("Next Slot"), Shortcut::with(Key::Down, CMD), |m| {
-                matches!(m, Message::QuickSlotCycle(1))
+            C::NextTab => keyed(
+                own("Next Tab"),
+                Shortcut::with(Key::Char(']'), CMD_SHIFT),
+                |m| matches!(m, Message::TabCycle(1)),
+            ),
+            C::PreviousTab => keyed(
+                own("Previous Tab"),
+                Shortcut::with(Key::Char('['), CMD_SHIFT),
+                |m| matches!(m, Message::TabCycle(-1)),
+            ),
+            C::MoveTabUp => keyed(own("Move Tab Up"), Shortcut::with(Key::Up, CMD_OPT), |m| {
+                matches!(m, Message::TabMove(-1))
             }),
-            C::PreviousSlot => keyed(own("Previous Slot"), Shortcut::with(Key::Up, CMD), |m| {
-                matches!(m, Message::QuickSlotCycle(-1))
-            }),
+            C::MoveTabDown => keyed(
+                own("Move Tab Down"),
+                Shortcut::with(Key::Down, CMD_OPT),
+                |m| matches!(m, Message::TabMove(1)),
+            ),
             C::KeyboardShortcuts => keyed(p("Show Keyboard Shortcuts"), Shortcut::cmd('/'), |m| {
                 matches!(m, Message::ToggleShortcuts)
             }),
@@ -525,7 +559,7 @@ impl App {
                 Entry::Separator,
                 item(C::Save),
                 Entry::Separator,
-                item(C::CloseSlot),
+                item(C::CloseTab),
                 item(C::CloseWindow),
                 Entry::Separator,
                 item(C::Refresh),
@@ -578,8 +612,8 @@ impl App {
                 native("Enter Full Screen", None, Native::ToggleFullScreen),
             ],
         );
-        let slots = (0..crate::quick_slots::SLOT_COUNT as u8)
-            .map(|index| item(C::QuickSlot(index)))
+        let tabs = (0..TAB_SHORTCUTS as u8)
+            .map(|index| item(C::Tab(index)))
             .collect();
         let go = menu(
             "Go",
@@ -588,9 +622,11 @@ impl App {
                 item(C::Back),
                 item(C::Forward),
                 Entry::Separator,
-                Entry::Submenu(menu("Quick Slots", Role::Plain, slots)),
-                item(C::NextSlot),
-                item(C::PreviousSlot),
+                Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
+                item(C::NextTab),
+                item(C::PreviousTab),
+                item(C::MoveTabUp),
+                item(C::MoveTabDown),
             ],
         );
         // Minimize has no ⌘M: ⌘M is Mind Map.
@@ -667,9 +703,10 @@ impl App {
                 C::Save => self.dirty,
                 C::Back => self.can_go(HistoryDir::Back),
                 C::Forward => self.can_go(HistoryDir::Forward),
-                C::QuickSlot(index) => self.quick_slots.occupied(usize::from(index)).is_some(),
-                C::NextSlot | C::PreviousSlot => (0..crate::quick_slots::SLOT_COUNT)
-                    .any(|index| self.quick_slots.occupied(index).is_some()),
+                C::Tab(index) => usize::from(index) < self.tabs.len(),
+                C::NextTab | C::PreviousTab => self.tabs.len() > 1,
+                C::MoveTabUp => self.tabs.active > 0 && !self.tabs.is_empty(),
+                C::MoveTabDown => self.tabs.active + 1 < self.tabs.len(),
                 _ => true,
             };
             return enabled.then(|| match command {
@@ -680,11 +717,7 @@ impl App {
         }
         // Items without a key of their own wait, as keys do, while a menu
         // or a modal card is open.
-        if context.menu_open
-            || context.slot_replace_open
-            || context.close_confirm_open
-            || context.renaming
-        {
+        if context.menu_open || context.close_confirm_open || context.renaming {
             return None;
         }
         let palette_allowed =
@@ -807,32 +840,29 @@ impl App {
             C::AlwaysShowToolbar => self.prefs.toolbar == crate::prefs::ToolbarMode::Always,
             C::ToggleFooter => self.show_footer,
             C::ShowHidden => self.show_hidden,
-            C::QuickSlot(index) => self.quick_slots.active == Some(usize::from(index)),
+            C::Tab(index) => {
+                usize::from(index) < self.tabs.len() && self.tabs.active == usize::from(index)
+            }
             _ => false,
         }
     }
 
-    /// The Quick Slot titles now, by tag: a slot names its file, and the
-    /// workspace folder when it is from another workspace ("b.md — notes").
+    /// The tab titles now, by tag: a tab item names its file ("Tab 2:
+    /// b.md").
     pub(super) fn menu_titles(&self) -> Vec<(u32, String)> {
-        (0..crate::quick_slots::SLOT_COUNT as u8)
+        (0..TAB_SHORTCUTS as u8)
             .map(|index| {
-                let base = SLOT_TITLES[usize::from(index)];
-                let title = match self.quick_slots.occupied(usize::from(index)) {
-                    Some(slot) if self.quick_slot_in_workspace(slot) => {
-                        format!("{base}: {}", slot.file_name())
-                    }
-                    Some(slot) => {
-                        format!("{base}: {} — {}", slot.file_name(), slot.workspace_name())
-                    }
+                let base = TAB_TITLES[usize::from(index)];
+                let title = match self.tabs.get(usize::from(index)) {
+                    Some(tab) => format!("{base}: {}", tab.title()),
                     None => base.to_string(),
                 };
-                (MenuCommand::QuickSlot(index).tag(), title)
+                (MenuCommand::Tab(index).tag(), title)
             })
             .collect()
     }
 
-    /// Push the item state, the slot titles, and the recent list to the
+    /// Push the item state, the tab titles, and the recent list to the
     /// menu bar, each only when it changed. AppKit reads them when it
     /// shows a menu; nothing is rebuilt here.
     pub(super) fn sync_native_menu(&mut self) {
@@ -1085,7 +1115,7 @@ mod tests {
         );
         assert_eq!(find_menu(&menus, "Services").role, Role::Services);
         assert_eq!(find_menu(&menus, "Open Recent").role, Role::Recent);
-        // ⌘M stays Mind Map and ⌘W stays Close Slot.
+        // ⌘M stays Mind Map and ⌘W stays Close Tab.
         let window = find_menu(&menus, "Window");
         assert_eq!(window.role, Role::Windows);
         assert_eq!(
@@ -1098,7 +1128,7 @@ mod tests {
             &Action::Native(Native::BringAllToFront)
         );
         let file = find_menu(&menus, "File");
-        assert_eq!(item(file, "Close Slot").0, &Some(Shortcut::cmd('w')));
+        assert_eq!(item(file, "Close Tab").0, &Some(Shortcut::cmd('w')));
         let view = find_menu(&menus, "View");
         assert_eq!(item(view, "Mind Map").0, &Some(Shortcut::cmd('m')));
         assert_eq!(
@@ -1106,7 +1136,7 @@ mod tests {
             (&None, &Action::Native(Native::ToggleFullScreen))
         );
         assert_eq!(find_menu(&menus, "Help").role, Role::Help);
-        assert_eq!(find_menu(&menus, "Quick Slots").entries.len(), 9);
+        assert_eq!(find_menu(&menus, "Tabs").entries.len(), 9);
     }
 
     /// A native item's key equivalent is permanent: AppKit takes the key
@@ -1242,16 +1272,18 @@ mod tests {
                 }
                 let Some(click) = click else {
                     // Enabled-only refinements: Save needs edits, Back and
-                    // Forward a history, a slot a file.
+                    // Forward a history, a tab item its tab.
                     assert!(
                         matches!(
                             command,
                             MenuCommand::Save
                                 | MenuCommand::Back
                                 | MenuCommand::Forward
-                                | MenuCommand::QuickSlot(_)
-                                | MenuCommand::NextSlot
-                                | MenuCommand::PreviousSlot
+                                | MenuCommand::Tab(_)
+                                | MenuCommand::NextTab
+                                | MenuCommand::PreviousTab
+                                | MenuCommand::MoveTabUp
+                                | MenuCommand::MoveTabDown
                         ),
                         "{surface}: {command:?} is disabled but the key runs {key:?}"
                     );
@@ -1509,33 +1541,29 @@ mod tests {
     }
 
     #[test]
-    fn slot_titles_name_their_files() {
+    fn tab_titles_name_their_files() {
         let mut app = reader_app();
-        app.quick_slots.slots[1] = Some(crate::quick_slots::QuickSlot {
-            root: app
-                .workspace
-                .as_deref()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            relative_path: "notes/b.md".into(),
-            context: Default::default(),
-        });
-        app.quick_slots.active = Some(1);
+        // The open a.md is the first tab.
+        let root = app.workspace.clone();
+        app.tabs.open_after_active(crate::tabs::Tab::new(
+            "/tmp/menu-bar-ws/notes/b.md".into(),
+            root.as_deref(),
+        ));
         let titles = app.menu_titles();
         let title = |index: u8| {
             titles
                 .iter()
-                .find(|(tag, _)| *tag == MenuCommand::QuickSlot(index).tag())
+                .find(|(tag, _)| *tag == MenuCommand::Tab(index).tag())
                 .map(|(_, title)| title.as_str())
         };
-        assert_eq!(title(0), Some("Slot 1"));
-        assert_eq!(title(1), Some("Slot 2: b.md"));
-        assert_eq!(titles.len(), crate::quick_slots::SLOT_COUNT);
+        assert_eq!(title(0), Some("Tab 1: a.md"));
+        assert_eq!(title(1), Some("Tab 2: b.md"));
+        assert_eq!(title(2), Some("Tab 3"));
+        assert_eq!(titles.len(), TAB_SHORTCUTS);
         let state = app.menu_state();
-        assert!(state.is_checked(MenuCommand::QuickSlot(1).tag()));
-        assert!(state.is_enabled(MenuCommand::QuickSlot(1).tag()));
-        assert!(!state.is_enabled(MenuCommand::QuickSlot(0).tag()));
+        assert!(state.is_checked(MenuCommand::Tab(1).tag()));
+        assert!(state.is_enabled(MenuCommand::Tab(1).tag()));
+        assert!(!state.is_enabled(MenuCommand::Tab(2).tag()));
     }
 
     #[test]
@@ -1553,18 +1581,10 @@ mod tests {
         assert_eq!(app.menu_pushed.pushes, [1, 1, 1], "nothing changed");
         let _ = app.update(Message::ToggleSidebar);
         assert_eq!(app.menu_pushed.pushes, [2, 1, 1], "only the state changed");
-        app.quick_slots.slots[0] = Some(crate::quick_slots::QuickSlot {
-            root: app
-                .workspace
-                .as_deref()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            relative_path: "a.md".into(),
-            context: Default::default(),
-        });
+        app.tabs
+            .open_after_active(crate::tabs::Tab::new("/tmp/menu-bar-ws/z.md".into(), None));
         let _ = app.update(Message::Noop);
-        assert_eq!(app.menu_pushed.pushes[1], 2, "a slot title changed");
+        assert_eq!(app.menu_pushed.pushes[1], 2, "a tab title changed");
         app.recent
             .paths
             .insert(0, PathBuf::from("/tmp/menu-bar-ws/z.md"));

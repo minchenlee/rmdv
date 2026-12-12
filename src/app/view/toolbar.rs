@@ -1,7 +1,7 @@
 //! The top toolbar: sidebar toggle, file name with its dirty dot, the
 //! Read / Edit / Mind Map / Full Mindmap switch (icons), Full Mindmap's
-//! parent folder and panel toggle while it shows, and Save, Find, Quick
-//! Slots, Command Palette, Settings.
+//! parent folder and panel toggle while it shows, and Save, Find, Command
+//! Palette, Settings.
 //! Every action here also has a keyboard shortcut; the toolbar is the pointer
 //! path to it.
 
@@ -96,8 +96,8 @@ pub(in crate::app) fn toolbar<'a>(
             let label = file
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("?")
-                .to_string();
+                .map(|n| crate::compat::display_file_name(n).into_owned())
+                .unwrap_or_else(|| "?".to_string());
             container(
                 text(label)
                     .size(12.5)
@@ -126,7 +126,7 @@ pub(in crate::app) fn toolbar<'a>(
     };
 
     // Right: the view switch, Full Mindmap's parent folder and panel toggle
-    // or the document mind map's panel toggle, then Save, Find, Quick Slots,
+    // or the document mind map's panel toggle, then Save, Find,
     // Command Palette, and Settings.
     let current = if full_mindmap {
         Some(ToolbarView::FullMindmap)
@@ -288,22 +288,6 @@ pub(in crate::app) fn toolbar<'a>(
             ),
             "Find",
             Some("⌘F"),
-            Position::Bottom,
-            pal,
-        ))
-        .push(action_tip(
-            // The pointer entry to the Quick Slots rail that ⌘ shows.
-            container(tool_button(
-                ic::LIST_ORDERED,
-                // Pinned only while allowed (`App::update` unpins it).
-                app.quick_slots_rail_allowed()
-                    .then_some(Message::QuickSlotsPopover(!app.quick_slots_pinned)),
-                app.quick_slots_pinned,
-                pal,
-            ))
-            .id(iced::widget::Id::new("toolbar-quick-slots")),
-            "Quick Slots",
-            Some("⌘1–9"),
             Position::Bottom,
             pal,
         ))

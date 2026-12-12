@@ -179,6 +179,7 @@ pub fn is_markdown_path(p: &Path) -> bool {
             | Some("yaml")
             | Some("yml")
             | Some("toml")
+            | Some("csv")
     )
 }
 

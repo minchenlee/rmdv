@@ -271,7 +271,7 @@ impl App {
         self.close_window_now(pending.window)
     }
 
-    /// Close the window now: keep the Quick Slot reading position, then
+    /// Close the window now: keep the active tab's reading position, then
     /// close. The last window closing ends the app.
     pub(super) fn close_window_now(&mut self, window: Option<iced::window::Id>) -> Task<Message> {
         self.close_confirm = None;
@@ -280,12 +280,12 @@ impl App {
         // A close cannot wait for the settle timer or ask the window, so it
         // saves the latest frame with the last known state.
         self.save_window_frame(self.window_fullscreen, self.window_maximized);
-        let checkpoint = self.checkpoint_active_quick_slot();
-        // The checkpoint mutates the in-memory slot synchronously. Persist it
+        let checkpoint = self.checkpoint_active_tab();
+        // The checkpoint mutates the in-memory tab synchronously. Persist it
         // before returning the close task so the debounce cannot lose the
         // latest reading position when the process exits immediately.
-        self.persist_quick_slots_now();
-        self.invalidate_pending_quick_slot_restore();
+        self.persist_tabs_now();
+        self.invalidate_pending_tab_restore();
         let close = match window {
             Some(id) => iced::window::close(id),
             None => iced::window::latest().and_then(iced::window::close),

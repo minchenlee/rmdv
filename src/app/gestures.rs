@@ -1,5 +1,5 @@
 //! Pointer gestures that the reader and the editor turn into discrete steps
-//! (MDV-048 P5): pinch and ⌘+scroll change the reader font size by the
+//! (MDV-048 P5): pinch changes the reader font size by the
 //! keyboard's ⌘+ and ⌘− steps, and a trackpad scrolls the editor by the
 //! finger distance.
 //!
@@ -12,10 +12,6 @@ use super::{App, Message};
 use iced::Task;
 use std::time::{Duration, Instant};
 
-/// Trackpad scroll distance, in logical pixels, for one font step.
-pub(crate) const WHEEL_PX_PER_STEP: f32 = 60.0;
-/// Mouse wheel notches for one font step.
-pub(crate) const WHEEL_LINES_PER_STEP: f32 = 1.0;
 /// Pinch magnification for one font step. A step scales the font by 1.1,
 /// and a magnification of 0.1 makes a native view 10 % larger.
 pub(crate) const PINCH_PER_STEP: f32 = 0.1;
@@ -27,7 +23,7 @@ pub(crate) const FLUSH_DELAY: Duration = Duration::from_millis(60);
 /// not a jump to the limit.
 pub(crate) const MAX_STEPS_PER_FLUSH: i32 = 2;
 
-/// Collects pinch and ⌘+scroll deltas, in font steps, until a flush.
+/// Collects pinch deltas, in font steps, until a flush.
 #[derive(Debug, Default)]
 pub(crate) struct ZoomAccumulator {
     /// Font steps collected and not applied yet; a fraction stays between
@@ -82,16 +78,6 @@ impl ZoomAccumulator {
     #[cfg(test)]
     pub(crate) fn flush_scheduled(&self) -> bool {
         self.flush_scheduled
-    }
-}
-
-/// Font steps for one ⌘+wheel event: scrolling up (away from the user, or
-/// two fingers moving down with natural scrolling) makes the font larger,
-/// as it zooms the mind map in.
-pub(crate) fn wheel_zoom_steps(delta: iced::mouse::ScrollDelta) -> f32 {
-    match delta {
-        iced::mouse::ScrollDelta::Lines { y, .. } => y / WHEEL_LINES_PER_STEP,
-        iced::mouse::ScrollDelta::Pixels { y, .. } => y / WHEEL_PX_PER_STEP,
     }
 }
 
@@ -179,7 +165,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::mouse::ScrollDelta;
 
     fn ms(start: Instant, millis: u64) -> Instant {
         start + Duration::from_millis(millis)
@@ -274,27 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_and_pinch_deltas_convert_to_font_steps() {
-        assert_eq!(
-            wheel_zoom_steps(ScrollDelta::Pixels {
-                x: 0.0,
-                y: WHEEL_PX_PER_STEP
-            }),
-            1.0
-        );
-        assert_eq!(
-            wheel_zoom_steps(ScrollDelta::Pixels {
-                x: 40.0,
-                y: -WHEEL_PX_PER_STEP / 2.0
-            }),
-            -0.5,
-            "only the vertical scroll zooms"
-        );
-        assert_eq!(wheel_zoom_steps(ScrollDelta::Lines { x: 0.0, y: 1.0 }), 1.0);
-        assert_eq!(
-            wheel_zoom_steps(ScrollDelta::Lines { x: 0.0, y: -2.0 }),
-            -2.0
-        );
+    fn pinch_deltas_convert_to_font_steps() {
         assert!((pinch_zoom_steps(0.05) - 0.5).abs() < 1e-6);
         assert!((pinch_zoom_steps(-0.2) + 2.0).abs() < 1e-6);
     }

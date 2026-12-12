@@ -238,6 +238,15 @@ fn push_block_text(b: &Block, out: &mut String) {
             out.push('\n');
         }
         Block::Rule => {}
+        Block::Callout { title, blocks, .. } => {
+            for i in title {
+                push_inline_text(i, out);
+            }
+            out.push('\n');
+            for x in blocks {
+                push_block_text(x, out);
+            }
+        }
     }
 }
 
@@ -249,8 +258,8 @@ fn push_list_item(it: &ListItem, out: &mut String) {
 
 fn push_inline_text(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(t) | Inline::Code(t) => out.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => out.push_str(t),
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             for x in c {
                 push_inline_text(x, out);
             }

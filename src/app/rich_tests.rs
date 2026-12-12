@@ -972,11 +972,23 @@ fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
     h.type_text("M");
     let _ = h.app.update(Message::ToggleViewMode);
     assert!(h.app.dirty);
-    let seq = h.app.toast_seq;
-    let _ = h.app.update(Message::FileChanged(path));
-    assert_ne!(
-        h.app.toast_seq, seq,
-        "the Zen user is told, as with the flag off"
+    let _ = h.app.update(Message::FileChanged(path.clone()));
+    let request = h
+        .app
+        .pending_watcher_reload
+        .clone()
+        .expect("Zen starts a watcher reload for the conflict banner, as with the flag off");
+    let _ = h.app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, "External.\n".into())),
+    });
+    assert!(
+        h.app.external_conflict.is_some(),
+        "the Zen user gets the conflict banner, as with the flag off"
+    );
+    assert!(
+        rd(&h.app).disk.is_none(),
+        "the WYSIWYG conflict bar stays closed while Zen owns the conflict"
     );
 }
 
@@ -3240,7 +3252,7 @@ fn rich_block_ops_app_option_arrows_in_lists_and_key_routing() {
     // 1. Verify `app::keys::key_message` never intercepts ⌥↑/⌥↓ while rich_editing is active.
     let ctx = KeyContext {
         rich_editing: true,
-        quick_slots_allowed: true,
+        tabs_allowed: true,
         ..KeyContext::default()
     };
     assert!(matches!(
@@ -3814,10 +3826,10 @@ fn rich_cmd_k_link_vs_fold_all_states() {
         h.key(named(key::Named::Escape, key::Code::Escape));
         h.key(named(key::Named::Escape, key::Code::Escape));
 
-        // Toolbar button toggle (`ToggleSidebar`, `QuickSlotsPopover`) keeps selection + Cmd+K opens link.
+        // Toolbar button toggle (`ToggleSidebar`, `ToggleTheme`) keeps selection + Cmd+K opens link.
         select_in(&mut h, "docs", 4, 8);
         let _ = h.app.update(Message::ToggleSidebar);
-        let _ = h.app.update(Message::QuickSlotsPopover(true));
+        let _ = h.app.update(Message::ToggleTheme);
         h.key(cmd("k", key::Code::KeyK));
         assert!(
             h.app.rich_link_field().is_some(),

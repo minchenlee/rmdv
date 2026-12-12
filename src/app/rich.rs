@@ -1212,6 +1212,7 @@ impl App {
         let Some(path) = self.file.clone().filter(|_| {
             !is_tex_path(self.file.as_deref())
                 && !is_pdf_path(self.file.as_deref())
+                && !is_csv_path(self.file.as_deref())
                 && !self.is_data_doc
         }) else {
             self.rich.doc = None;
@@ -1273,7 +1274,7 @@ impl App {
             rd.link = None;
         }
         // Align the reader's parse with the document's blocks by offset.
-        let fm = self.source.len() - parser::strip_frontmatter(&self.source).len();
+        // `offsets` from `parser::parse` already include YAML frontmatter bytes.
         let node_offsets = rd.doc.offsets();
         let blocks = rd.doc.top_level_blocks();
         let starts: Vec<usize> = blocks.iter().map(|r| node_offsets[r.start]).collect();
@@ -1281,7 +1282,7 @@ impl App {
         let mut rel = Vec::with_capacity(offsets.len());
         let mut abs = Vec::with_capacity(offsets.len());
         for (k, &o) in offsets.iter().enumerate() {
-            let at = fm + o as usize;
+            let at = o as usize;
             let b = starts.partition_point(|&s| s <= at).saturating_sub(1);
             counts[b] += 1;
             rel.push(at.saturating_sub(starts[b]));
@@ -1378,6 +1379,7 @@ impl App {
                 recently_scrolled,
                 crate::render::ReadingWidth::Fill,
                 self.copy_flash.map(|(_, key)| key),
+                Some(&self.broken_links),
             );
             let el = match src {
                 Some(s) => {
@@ -2228,16 +2230,21 @@ impl App {
     fn rich_action(&mut self, action: Action) -> Task<Message> {
         if let Action::HoverLink(url) = action {
             const SURFACE_LINK_SOURCE: u64 = u64::MAX;
-            match url {
+            return match url {
                 Some(u) => {
                     let u = u.to_string();
-                    let label =
+                    let mut label =
                         link_destination_label(&u, self.file.as_deref(), self.workspace.as_deref());
+                    if self.broken_links.contains(&u) {
+                        label = format!("Not found: {label}");
+                    }
+                    let preview = self.begin_link_preview(&u);
                     self.hovered_link = Some(HoveredLink {
                         url: u,
                         label,
                         source: SURFACE_LINK_SOURCE,
                     });
+                    preview
                 }
                 None => {
                     if self
@@ -2247,9 +2254,9 @@ impl App {
                     {
                         self.hovered_link = None;
                     }
+                    Task::none()
                 }
-            }
-            return Task::none();
+            };
         }
         if matches!(action, Action::PasteImage) {
             return self.rich_paste_image();
@@ -2314,18 +2321,23 @@ impl App {
         // closes it (decision row 114).
         if let Action::Press { at, clicks, .. } = action {
             let open = self.rich.src.as_ref().map(|s| s.node);
+            let embed_node = self
+                .rich
+                .doc
+                .as_ref()
+                .and_then(|rd| rd.view.embed_at(at).map(NodeId));
+            if open.is_some() && embed_node == open {
+                return Task::none();
+            }
             let hit = self.rich.doc.as_ref().and_then(|rd| {
-                let key = rd.view.embed_at(at)?;
-                match rd.doc.node(NodeId(key))?.kind() {
-                    Kind::Diagram { .. } if clicks == 1 => Some(NodeId(key)),
-                    Kind::Opaque if clicks == 2 => Some(NodeId(key)),
+                let node = embed_node?;
+                match rd.doc.node(node)?.kind() {
+                    Kind::Diagram { .. } if clicks == 1 => Some(node),
+                    Kind::Opaque if clicks == 2 => Some(node),
                     _ => None,
                 }
             });
             if let Some(node) = hit {
-                if open == Some(node) {
-                    return Task::none();
-                }
                 return self.rich_open_src(node);
             }
             if open.is_some() {
@@ -3562,7 +3574,8 @@ impl App {
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
-                let (entries, rels) = derive_block(rd, b, &mut self.hl_cache);
+                let (entries, rels) =
+                    derive_block(rd, b, &mut crate::prepare::lock(&self.hl_cache));
                 let g = rd.groups[b];
                 embeds_stale |= entries.len() != old
                     || rd.doc.nodes()[g.start..g.start + g.nodes].iter().any(|n| {
@@ -3606,7 +3619,7 @@ impl App {
                 let kept = (!hit).then(|| old.remove(&rd.groups[b].first)).flatten();
                 let (e, rl) = match kept {
                     Some(x) => x,
-                    None => derive_block(rd, b, &mut self.hl_cache),
+                    None => derive_block(rd, b, &mut crate::prepare::lock(&self.hl_cache)),
                 };
                 rd.groups[b].entries = e.len();
                 new_ast.extend(e);
@@ -5426,10 +5439,8 @@ impl App {
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
         app.rich.enabled = true;
-        let _ = app.update(Message::FileLoaded(Ok((
-            PathBuf::from("/tmp/rich-test.md"),
-            source.to_string(),
-        ))));
+        let _ =
+            app.apply_loaded_file_now(PathBuf::from("/tmp/rich-test.md"), source.to_string(), None);
         app
     }
 

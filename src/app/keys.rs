@@ -1,5 +1,4 @@
-//! Pure keyboard classification: editor bindings, reader and Quick Slot
-//! chords, and the surface predicates that decide which shortcuts apply.
+//! Pure keyboard classification: editor bindings, reader and tab chords, and the surface predicates that decide which shortcuts apply.
 
 use super::Message;
 
@@ -41,6 +40,40 @@ pub(super) fn editor_key_binding(
     }
 
     iced::widget::text_editor::Binding::from_key_press(kp)
+}
+
+/// The keys an open link completion owns: ↑/↓ (and ⌃P/⌃N) move, Enter
+/// or Tab inserts, Esc closes.
+pub(super) fn link_complete_key_message(
+    key: &iced::keyboard::Key,
+    mods: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    use iced::keyboard::{key::Named, Key};
+    if mods.command() || mods.alt() || mods.shift() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::ArrowDown) => Some(Message::LinkCompleteMove(1)),
+        Key::Named(Named::ArrowUp) => Some(Message::LinkCompleteMove(-1)),
+        Key::Character("n") if mods.control() => Some(Message::LinkCompleteMove(1)),
+        Key::Character("p") if mods.control() => Some(Message::LinkCompleteMove(-1)),
+        Key::Named(Named::Enter | Named::Tab) if !mods.control() => {
+            Some(Message::LinkCompleteAccept)
+        }
+        Key::Named(Named::Escape) => Some(Message::LinkCompleteDismiss),
+        _ => None,
+    }
+}
+
+/// [`editor_key_binding`] while a link completion is open: the keys the
+/// completion owns do nothing in the editor.
+pub(super) fn editor_key_binding_completing(
+    kp: iced::widget::text_editor::KeyPress,
+) -> Option<iced::widget::text_editor::Binding<Message>> {
+    if link_complete_key_message(&kp.key, kp.modifiers).is_some() {
+        return Some(iced::widget::text_editor::Binding::Custom(Message::Noop));
+    }
+    editor_key_binding(kp)
 }
 
 /// Resolve the reader typography shortcuts. Document Mindmap panels render
@@ -145,7 +178,7 @@ pub(super) fn is_primary_modifier_key(key: &iced::keyboard::Key) -> bool {
     )
 }
 
-pub(super) fn quick_slots_primary_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
+pub(super) fn primary_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
     #[cfg(target_os = "macos")]
     {
         modifiers.command()
@@ -154,57 +187,6 @@ pub(super) fn quick_slots_primary_modifier(modifiers: iced::keyboard::Modifiers)
     {
         modifiers.control()
     }
-}
-
-/// Modifier added to the primary key (⌘ on macOS, Ctrl elsewhere) that turns
-/// a slot digit from "activate" into "assign the current file". Change the
-/// assign chord here and in `QUICK_SLOT_ASSIGN_HINT` only.
-pub(super) const QUICK_SLOT_ASSIGN_EXTRA: iced::keyboard::Modifiers =
-    iced::keyboard::Modifiers::ALT;
-
-/// Shortcut-sheet label for the assign chord.
-pub(super) const QUICK_SLOT_ASSIGN_HINT: &str = "⌥⌘1–9";
-
-/// True when the non-primary modifiers are exactly the assign chord.
-pub(super) fn quick_slot_assign_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
-    modifiers.shift() == QUICK_SLOT_ASSIGN_EXTRA.shift()
-        && modifiers.alt() == QUICK_SLOT_ASSIGN_EXTRA.alt()
-}
-
-/// True when no extra modifier is held, so a slot digit activates.
-fn quick_slot_activate_modifier(modifiers: iced::keyboard::Modifiers) -> bool {
-    !modifiers.shift() && !modifiers.alt()
-}
-
-/// The digit-chord action for slot `index`, or `None` for other modifiers.
-fn quick_slot_digit_message(index: usize, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
-    if quick_slot_activate_modifier(modifiers) {
-        Some(Message::QuickSlotActivate(index))
-    } else if quick_slot_assign_modifier(modifiers) {
-        Some(Message::QuickSlotAssign(index))
-    } else {
-        None
-    }
-}
-
-/// Keys while the replace-slot confirmation is open: Esc cancels, Enter
-/// replaces, and every other key is swallowed.
-pub(super) fn quick_slot_replace_key_message(key: &iced::keyboard::Key) -> Message {
-    use iced::keyboard::{key::Named, Key};
-    match key {
-        Key::Named(Named::Escape) => Message::QuickSlotReplaceCancel,
-        Key::Named(Named::Enter) => Message::QuickSlotReplaceConfirm,
-        _ => Message::Noop,
-    }
-}
-
-/// Esc closes the Quick Slots popover while it shows.
-pub(super) fn quick_slots_popover_key_message(
-    key: &iced::keyboard::Key,
-    shown: bool,
-) -> Option<Message> {
-    use iced::keyboard::{key::Named, Key};
-    (shown && matches!(key, Key::Named(Named::Escape))).then_some(Message::QuickSlotsPopover(false))
 }
 
 /// Keys while a context menu is open: Up and Down move the highlight,
@@ -250,7 +232,7 @@ pub(super) fn close_confirm_key_message(
     }
 }
 
-pub(super) fn quick_slot_digit_index(physical: iced::keyboard::key::Physical) -> Option<usize> {
+pub(super) fn tab_digit_index(physical: iced::keyboard::key::Physical) -> Option<usize> {
     use iced::keyboard::key::{Code, Physical};
     let Physical::Code(code) = physical else {
         return None;
@@ -269,14 +251,62 @@ pub(super) fn quick_slot_digit_index(physical: iced::keyboard::key::Physical) ->
     })
 }
 
-pub(super) fn quick_slot_cycle_delta(physical: iced::keyboard::key::Physical) -> Option<i8> {
+pub(super) fn tab_cycle_delta(physical: iced::keyboard::key::Physical) -> Option<i8> {
     use iced::keyboard::key::{Code, Physical};
     let Physical::Code(code) = physical else {
         return None;
     };
     match code {
-        Code::ArrowUp => Some(-1),
-        Code::ArrowDown => Some(1),
+        Code::BracketLeft => Some(-1),
+        Code::BracketRight => Some(1),
+        _ => None,
+    }
+}
+
+/// ⌘⌥↑ moves the active tab up the list, ⌘⌥↓ down.
+fn tab_move_delta(physical: iced::keyboard::key::Physical) -> Option<i8> {
+    use iced::keyboard::key::{Code, Physical};
+    match physical {
+        Physical::Code(Code::ArrowUp) => Some(-1),
+        Physical::Code(Code::ArrowDown) => Some(1),
+        _ => None,
+    }
+}
+
+/// While a tab row is pressed: the left release ends the press wherever
+/// the pointer is, and the window losing focus cancels it, so a tab never
+/// stays stuck to the pointer.
+pub(super) fn tab_press_message(event: &iced::Event) -> Option<Message> {
+    use iced::mouse::{Button, Event};
+    match event {
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left)) => Some(Message::TabRelease),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::TabPressCancel),
+        _ => None,
+    }
+}
+
+/// While the line between the tab list and the file tree is dragged:
+/// pointer moves set the list's height, and a release (or the next press,
+/// or the window losing focus) ends the drag.
+pub(super) fn tab_split_drag_message(event: &iced::Event) -> Option<Message> {
+    use iced::mouse::{Button, Event};
+    match event {
+        iced::Event::Mouse(Event::CursorMoved { position }) => {
+            Some(Message::TabSplitDragMove(position.y))
+        }
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left) | Event::ButtonPressed(_))
+        | iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::TabSplitDragEnd),
+        _ => None,
+    }
+}
+
+/// While the pointer is over that line: its window y, so a press there
+/// anchors the drag where the pointer is.
+pub(super) fn tab_split_hover_message(event: &iced::Event) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::TabSplitPointer(position.y))
+        }
         _ => None,
     }
 }
@@ -353,7 +383,9 @@ pub(super) fn reader_font_shortcuts_enabled(
     !full_mindmap && !fold_chord && (!document_mindmap || (!overlay_open && !search_open))
 }
 
-pub(super) fn quick_slots_shortcuts_enabled(
+/// Tab chords apply unless an overlay, the vault page, a focused field, or
+/// an unsaved Zen edit takes the keys.
+pub(super) fn tab_shortcuts_enabled(
     overlay_open: bool,
     vault_open: bool,
     search_open: bool,
@@ -363,66 +395,45 @@ pub(super) fn quick_slots_shortcuts_enabled(
     !overlay_open && !vault_open && !search_open && (!editing || !dirty)
 }
 
-pub(super) fn quick_slots_rail_visible(
-    rail_revealed: bool,
-    overlay_open: bool,
-    vault_open: bool,
-    search_open: bool,
-    editing: bool,
-    dirty: bool,
-) -> bool {
-    rail_revealed && !overlay_open && !vault_open && !search_open && (!editing || !dirty)
-}
-
-/// Resolve the physical Quick Slot chord after the surrounding surfaces have
-/// been classified. Zen keeps Command+W/Command+Shift+W close semantics and
-/// clean-buffer slot activation/assignment, while directional slot chords
-/// yield to editor-native arrows/line motion.
-pub(super) fn quick_slot_physical_message(
+/// Resolve the physical tab chord after the surrounding surfaces have been
+/// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
+/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
+/// and clean-buffer ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
+pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
-    quick_slots_allowed: bool,
-    editing: bool,
+    tabs_allowed: bool,
     surface_allowed: bool,
 ) -> Option<Message> {
     use iced::keyboard::key::{Code, Physical};
 
-    if !surface_allowed || !quick_slots_primary_modifier(modifiers) {
+    if !surface_allowed || !primary_modifier(modifiers) {
         return None;
     }
-    if let Some(index) = quick_slot_digit_index(physical) {
-        if !quick_slots_allowed {
-            return None;
-        }
-        return quick_slot_digit_message(index, modifiers);
-    }
-    if editing {
-        return match physical {
-            Physical::Code(Code::KeyW) if !modifiers.alt() => Some(if modifiers.shift() {
-                Message::QuickSlotCloseWindow
-            } else {
-                Message::QuickSlotClose
-            }),
-            _ => None,
-        };
-    }
-    if !quick_slots_allowed {
-        return None;
-    }
-    if !modifiers.shift() && !modifiers.alt() {
-        if let Some(delta) = quick_slot_cycle_delta(physical) {
-            return Some(Message::QuickSlotCycle(delta));
-        }
+    let plain = !modifiers.shift() && !modifiers.alt();
+    if let Some(index) = tab_digit_index(physical) {
+        return (tabs_allowed && plain).then_some(Message::TabActivate(index));
     }
     if let Physical::Code(Code::KeyW) = physical {
-        if modifiers.shift() {
-            return Some(Message::QuickSlotCloseWindow);
+        if modifiers.alt() {
+            return None;
         }
-        if !modifiers.alt() {
-            return Some(Message::QuickSlotClose);
-        }
+        return Some(if modifiers.shift() {
+            Message::CloseWindowFromKeys
+        } else {
+            Message::TabCloseActive
+        });
     }
-    None
+    if !tabs_allowed {
+        return None;
+    }
+    if modifiers.alt() && !modifiers.shift() {
+        return tab_move_delta(physical).map(Message::TabMove);
+    }
+    if !modifiers.shift() || modifiers.alt() {
+        return None;
+    }
+    tab_cycle_delta(physical).map(Message::TabCycle)
 }
 
 pub(super) fn fold_level_shortcut(key: &iced::keyboard::Key) -> Option<Message> {
@@ -442,6 +453,7 @@ fn physical_latin(code: iced::keyboard::key::Code) -> Option<char> {
         Code::Slash => '/',
         Code::Minus => '-',
         Code::Equal => '=',
+        Code::Backslash => '\\',
         _ => return None,
     })
 }
@@ -574,15 +586,13 @@ pub(super) struct KeyContext {
     pub mindmap: bool,
     pub vault_open: bool,
     pub full_mindmap: bool,
-    pub quick_slots_allowed: bool,
+    pub tabs_allowed: bool,
     pub settings_open: bool,
-    pub slot_replace_open: bool,
     pub select_all: bool,
     pub close_confirm_open: bool,
     pub image_zoom_open: bool,
     pub menu_open: bool,
     pub renaming: bool,
-    pub slots_popover: bool,
     /// The WYSIWYG surface has a caret or a block selection (MDV-051).
     pub rich_editing: bool,
     /// The WYSIWYG surface is shown without a caret.
@@ -595,6 +605,8 @@ pub(super) struct KeyContext {
     pub rich_src_open: bool,
     /// The WYSIWYG document or surface holds any active selection or caret.
     pub rich_selection_or_caret: bool,
+    /// The editor's link completion popup is open.
+    pub completing: bool,
 }
 
 impl KeyContext {
@@ -605,7 +617,6 @@ impl KeyContext {
         self.focused
             || self.overlay_open
             || self.menu_open
-            || self.slot_replace_open
             || self.close_confirm_open
             || self.renaming
             || self.settings_open
@@ -702,28 +713,27 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         mindmap,
         vault_open,
         full_mindmap,
-        quick_slots_allowed,
+        tabs_allowed,
         settings_open,
-        slot_replace_open,
         select_all,
         close_confirm_open,
         image_zoom_open,
         menu_open,
         renaming,
-        slots_popover,
         rich_editing,
         rich_reading,
         rich_link_open,
         rich_lang_open,
         rich_src_open,
         rich_selection_or_caret,
+        completing,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
         return Message::Noop;
     }
     if let iced::Event::Keyboard(KEv::ModifiersChanged(modifiers)) = ev {
-        return Message::QuickSlotsModifier(quick_slots_primary_modifier(modifiers));
+        return Message::PrimaryModifier(primary_modifier(modifiers));
     }
     let (key, modified_key, physical, mods, released) = match ev {
         iced::Event::Keyboard(KEv::KeyPressed {
@@ -743,7 +753,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         _ => return Message::Noop,
     };
     if is_primary_modifier_key(&key) {
-        return Message::QuickSlotsModifier(!released);
+        return Message::PrimaryModifier(!released);
     }
     // An open context menu owns the keyboard, as a native menu
     // does while it tracks.
@@ -752,15 +762,6 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Message::Noop
         } else {
             context_menu_key_message(&key)
-        };
-    }
-    // The replace-slot confirmation owns the keyboard: nothing
-    // reaches the surfaces underneath it.
-    if slot_replace_open {
-        return if released {
-            Message::Noop
-        } else {
-            quick_slot_replace_key_message(&key)
         };
     }
     // A non-Latin input source reports e.g. "ㄖ" for the B key;
@@ -817,30 +818,28 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             _ => Message::Noop,
         };
     }
+    // An open link completion takes the keys that steer it; the editor
+    // swallows them meanwhile (`editor_key_binding_completing`).
+    if completing && editing {
+        if let Some(message) = link_complete_key_message(&key, mods) {
+            return if released { Message::Noop } else { message };
+        }
+    }
     let cmd = mods.command() || mods.control();
-    // Quick Slot chords are physical-key based so alternate
+    // Tab chords are physical-key based so alternate
     // layouts cannot turn a digit/arrow into a different action.
     // Never steal overlay/editor/vault input.
     if !released {
         // A pending ⌘K fold chord owns the next key, so ⌘K then
-        // ⌘1 still folds instead of activating slot 1.
+        // ⌘1 still folds instead of showing tab 1.
         let surface_allowed =
             !overlay_open && !vault_open && !settings_open && !focused && !fold_chord;
-        if let Some(message) = quick_slot_physical_message(
-            physical,
-            mods,
-            quick_slots_allowed,
-            editing || rich_editing,
-            surface_allowed,
-        ) {
+        if let Some(message) = tab_physical_message(physical, mods, tabs_allowed, surface_allowed) {
             return message;
         }
     }
     if released {
         return Message::Noop;
-    }
-    if let Some(message) = quick_slots_popover_key_message(&key, slots_popover) {
-        return message;
     }
     if is_settings_key(&key, mods) && !overlay_open {
         return Message::ToggleSettings;
@@ -874,7 +873,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             return match c.as_str() {
                 "p" if cmd && mods.shift() => Message::OpenCommandPalette,
                 "P" if cmd => Message::OpenCommandPalette,
-                "b" if cmd => Message::ToggleSidebar,
+                "b" | "\\" if cmd => Message::ToggleSidebar,
                 "t" if cmd => Message::ToggleTheme,
                 "." if cmd && mods.shift() => Message::ToggleHidden,
                 ">" if cmd => Message::ToggleHidden,
@@ -1006,7 +1005,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
                 return Message::FoldChordStart
             }
             "o" if cmd => return Message::OpenFolderPicker,
-            "b" if cmd => return Message::ToggleSidebar,
+            // ⌘\ shows and hides the left panel (tabs and files), as ⌘B.
+            "b" | "\\" if cmd => return Message::ToggleSidebar,
             // ⌘⇧. — toggle hidden files. Match both '.' and '>'
             // since shift+. produces '>' on many layouts.
             "." if cmd && mods.shift() => return Message::ToggleHidden,
@@ -1138,10 +1138,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
         Key::Named(Named::ArrowDown) => Some(Message::ScrollBy(40.0)),
         Key::Named(Named::ArrowUp) => Some(Message::ScrollBy(-40.0)),
-        Key::Named(Named::Space) if mods.shift() => Some(Message::ScrollBy(-400.0)),
-        Key::Named(Named::Space) => Some(Message::ScrollBy(400.0)),
-        Key::Named(Named::PageDown) => Some(Message::ScrollBy(400.0)),
-        Key::Named(Named::PageUp) => Some(Message::ScrollBy(-400.0)),
+        Key::Named(Named::Space) if mods.shift() => Some(Message::ScrollPage(-1.0)),
+        Key::Named(Named::Space) => Some(Message::ScrollPage(1.0)),
+        Key::Named(Named::PageDown) => Some(Message::ScrollPage(1.0)),
+        Key::Named(Named::PageUp) => Some(Message::ScrollPage(-1.0)),
         Key::Named(Named::Home) => Some(Message::ScrollToTop),
         Key::Named(Named::End) => Some(Message::ScrollToBottom),
         Key::Character(c) => match c.as_str() {

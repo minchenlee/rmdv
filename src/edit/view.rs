@@ -2076,16 +2076,17 @@ impl Inner {
         }
         let (a, b) = self.selection()?;
         let mut out = String::new();
-        for i in a.row..=b.row {
+        for (offset, row) in self.rows[a.row..=b.row].iter().enumerate() {
+            let i = a.row + offset;
             if i > a.row {
                 out.push('\n');
             }
-            match &self.rows[i].spec.content {
+            match &row.spec.content {
                 RowContent::Text { text, .. } => {
                     let from = if i == a.row { a.byte } else { 0 };
                     let to = if i == b.row { b.byte } else { text.len() };
                     let (from, to) = (from.min(text.len()), to.min(text.len()));
-                    match self.rows[i].spec.table_cols() {
+                    match row.spec.table_cols() {
                         // A table: a line a table row, its cells
                         // tab-separated.
                         Some(cols) => {

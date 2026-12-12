@@ -39,7 +39,7 @@ fn request_goto_line_round_trip() {
 
 #[test]
 fn request_mode_round_trip() {
-    for m in [Mode::View, Mode::Edit, Mode::Mindmap] {
+    for m in [Mode::View, Mode::Edit, Mode::Mindmap, Mode::FullMindmap] {
         let req = Request {
             id: 9,
             cmd: Cmd::Mode {
@@ -530,4 +530,99 @@ async fn silent_connection_does_not_block_other_clients() {
     assert!(resp.ok);
     drop(silent);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn full_mindmap_mode_and_search_on_the_wire() {
+    let mode = serde_json::to_value(Mode::FullMindmap).unwrap();
+    assert_eq!(mode, serde_json::json!("full-mindmap"));
+    let req = Request {
+        id: 3,
+        cmd: Cmd::Search {
+            query: "retry".into(),
+        },
+    };
+    let s = serde_json::to_string(&req).unwrap();
+    assert_eq!(serde_json::from_str::<Request>(&s).unwrap(), req);
+}
+
+#[test]
+fn cli_full_mindmap_mode_and_search_subcommands() {
+    let ParsedCli::Request(r) = parse_from(["rmdv", "mode", "full-mindmap"]).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        r.cmd,
+        Cmd::Mode {
+            mode: Mode::FullMindmap,
+            ..
+        }
+    ));
+    let ParsedCli::Request(r) = parse_from(["rmdv", "search", "retry policy"]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        r.cmd,
+        Cmd::Search {
+            query: "retry policy".into()
+        }
+    );
+}
+
+#[test]
+fn cli_export_is_stateless_with_output_and_title() {
+    use rmdv::cli::Stateless;
+    let p = parse_from(["rmdv", "export", "a.md", "-o", "out.html", "--title", "T"]).unwrap();
+    match p {
+        ParsedCli::Stateless(Stateless::Export {
+            file,
+            output,
+            title,
+            theme,
+        }) => {
+            assert_eq!(theme, None);
+            assert_eq!(file, std::path::PathBuf::from("a.md"));
+            assert_eq!(output, Some(std::path::PathBuf::from("out.html")));
+            assert_eq!(title.as_deref(), Some("T"));
+        }
+        other => panic!("expected stateless Export, got {other:?}"),
+    }
+}
+
+#[test]
+fn cli_offline_is_a_global_flag() {
+    use rmdv::cli::parse_with_flags;
+    for argv in [
+        vec!["rmdv", "--offline", "a.md"],
+        vec!["rmdv", "a.md", "--offline"],
+        vec!["rmdv", "export", "a.md", "--offline"],
+        vec!["rmdv", "--offline", "open", "a.md"],
+    ] {
+        let (_, flags) = parse_with_flags(argv.clone()).unwrap();
+        assert!(flags.offline, "{argv:?}");
+    }
+    let (_, flags) = parse_with_flags(["rmdv", "a.md"]).unwrap();
+    assert!(!flags.offline);
+}
+
+#[test]
+fn cli_dash_target_opens_stdin_marker() {
+    let p = parse_from(["rmdv", "-"]).unwrap();
+    let ParsedCli::Request(r) = p else { panic!() };
+    match r.cmd {
+        Cmd::Open { file, .. } => assert_eq!(file, "-"),
+        other => panic!("expected Open, got {other:?}"),
+    }
+}
+
+#[test]
+fn offline_cmd_round_trips() {
+    let req = Request {
+        id: 3,
+        cmd: Cmd::Offline,
+    };
+    let s = serde_json::to_string(&req).unwrap();
+    assert_eq!(s, r#"{"id":3,"cmd":"offline"}"#);
+    let back: Request = serde_json::from_str(&s).unwrap();
+    assert_eq!(back, req);
 }

@@ -39,6 +39,14 @@ pub fn estimate_height(b: &Block) -> f32 {
         Block::List { items, .. } => items.iter().map(estimate_item).sum::<f32>(),
         Block::Table { headers: _, rows } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
         Block::Rule => 12.0,
+        Block::Callout { blocks, fold, .. } => {
+            let head = LINE_PX + BLOCK_GAP_PX;
+            if *fold == Some(true) {
+                head
+            } else {
+                head + blocks.iter().map(estimate_height).sum::<f32>()
+            }
+        }
     }
 }
 
@@ -54,8 +62,12 @@ fn paragraph_lines(inlines: &[Inline]) -> f32 {
 
 fn inline_chars(i: &Inline) -> f32 {
     match i {
-        Inline::Text(s) | Inline::Code(s) => s.chars().count() as f32,
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => c.iter().map(inline_chars).sum(),
+        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => {
+            s.chars().count() as f32
+        }
+        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+            c.iter().map(inline_chars).sum()
+        }
         Inline::Link { children, .. } => children.iter().map(inline_chars).sum(),
     }
 }
@@ -92,6 +104,10 @@ impl HeightCache {
 
     pub fn set_measured(&mut self, id: BlockId, h: f32) {
         self.measured.insert(id, h);
+    }
+
+    pub fn remove(&mut self, id: BlockId) {
+        self.measured.remove(&id);
     }
 
     pub fn retain(&mut self, ids: &HashSet<BlockId>) {

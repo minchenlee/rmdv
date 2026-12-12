@@ -140,11 +140,11 @@ pub(in crate::app) fn file_finder_overlay<'a>(
             let path_clone = p.clone();
             let parent = std::path::Path::new(&rel)
                 .parent()
-                .map(|x| x.to_string_lossy().into_owned())
+                .map(|x| crate::compat::display_path(&x.to_string_lossy()))
                 .unwrap_or_default();
             let name = std::path::Path::new(&rel)
                 .file_name()
-                .map(|x| x.to_string_lossy().into_owned())
+                .map(|x| crate::compat::display_file_name(&x.to_string_lossy()).into_owned())
                 .unwrap_or_else(|| rel.clone());
             let inner = irow![
                 text(name).size(13).color(pal.fg),
@@ -198,13 +198,15 @@ pub(in crate::app) fn file_finder_more_label(total: usize) -> Option<String> {
     Some(format!("{hidden}{plus} more — keep typing to narrow"))
 }
 
-pub(in crate::app) const QUICK_SLOT_SHORTCUT_HINTS: &[(&str, &str)] = &[
-    ("⌘1–9", "Activate slots 1 to 9"),
-    (QUICK_SLOT_ASSIGN_HINT, "Assign current file to slot"),
-    ("⌘↑", "Previous slot (outside Zen)"),
-    ("⌘↓", "Next slot (outside Zen)"),
-    ("⌘W", "Close active slot"),
+pub(in crate::app) const TAB_SHORTCUT_HINTS: &[(&str, &str)] = &[
+    ("⌘1–9", "Show tab 1 to 9"),
+    ("⌘⇧[", "Previous tab"),
+    ("⌘⇧]", "Next tab"),
+    ("⌘⌥↑", "Move tab up (or drag it)"),
+    ("⌘⌥↓", "Move tab down"),
+    ("⌘W", "Close tab"),
     ("⌘⇧W", "Close window"),
+    ("⌘\\", "Show / hide tabs and files"),
 ];
 
 /// One shortcut-sheet row: the keys, what they do, and the action a click
@@ -318,8 +320,8 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             ],
         ),
         (
-            "Quick Slots",
-            QUICK_SLOT_SHORTCUT_HINTS
+            "Tabs",
+            TAB_SHORTCUT_HINTS
                 .iter()
                 .map(|&(keys, label)| sheet_row(keys, label))
                 .collect(),
@@ -348,13 +350,13 @@ pub(in crate::app) const SHORTCUTS_CLOSE_ID: &str = "shortcuts-close";
 pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message> {
     let mut groups = shortcut_sheet_groups().into_iter();
     let mut next = || groups.next().expect("seven sheet groups");
-    let (general, file, navigation, view, edit, mindmap, slots) =
+    let (general, file, navigation, view, edit, mindmap, tabs) =
         (next(), next(), next(), next(), next(), next(), next());
 
     // Three balanced columns so the sheet is compact and nothing clips:
-    // General + File + Quick Slots | Navigation + Edit | View + Mindmap.
+    // General + File + Tabs | Navigation + Edit | View + Mindmap.
     let columns = [
-        vec![general, file, slots],
+        vec![general, file, tabs],
         vec![navigation, edit],
         vec![view, mindmap],
     ];
@@ -874,84 +876,6 @@ pub(in crate::app) fn overlay_frame<'a>(
         .center_y(Length::Fill);
 
     iced::widget::stack![scrim, centered].into()
-}
-
-/// "Replace Quick Slot N?" confirmation. Esc or a backdrop click cancels;
-/// Enter or the primary button replaces.
-pub(in crate::app) fn quick_slot_replace_overlay<'a>(
-    pending: &QuickSlotReplace,
-    pal: Palette,
-) -> Element<'a, Message> {
-    let slot = pending.index + 1;
-    let file_name = |relative: &str| {
-        std::path::Path::new(relative)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| relative.to_owned())
-    };
-    let mut title_font = iced::Font::with_name("Inter");
-    title_font.weight = iced::font::Weight::Semibold;
-    let title = text(format!("Replace Quick Slot {slot}?"))
-        .size(15)
-        .font(title_font)
-        .color(pal.fg);
-    // A slot of another workspace names it, as the rail tooltip does.
-    let current = match pending.current_workspace.as_deref() {
-        Some(workspace) => format!("{} — {workspace}", file_name(&pending.current)),
-        None => file_name(&pending.current),
-    };
-    let body = text(format!(
-        "Slot {slot} holds {current}. Replace it with {}?",
-        file_name(&pending.incoming)
-    ))
-    .size(13)
-    .color(pal.muted);
-    let cancel = button(text("Cancel").size(13).color(pal.fg))
-        .padding(Padding::from([8, 14]))
-        .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                button::Status::Pressed => Some(Background::Color(pal.active())),
-                _ => None,
-            },
-            text_color: pal.fg,
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::PILL.into(),
-            },
-            ..Default::default()
-        })
-        .on_press(Message::QuickSlotReplaceCancel);
-    let replace = primary_button("Replace", pal).on_press(Message::QuickSlotReplaceConfirm);
-    let actions = irow![
-        hint_pills(&[("Esc", "cancel"), ("Enter", "replace")], pal),
-        Space::new().width(Length::Fill),
-        cancel,
-        replace,
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
-    let card = container(column![title, body, Space::new().height(8), actions].spacing(8))
-        .padding(Padding::from([20, 22]))
-        .max_width(440.0)
-        .style(move |_| container::Style {
-            background: Some(pal.popover().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: theme::radius::LG.into(),
-            },
-            shadow: theme::shadow::DIALOG,
-            ..Default::default()
-        });
-    let scrim = modal_scrim(Message::QuickSlotReplaceCancel);
-    let centered = container(iced::widget::opaque(card))
-        .padding(Padding::from([40, 40]))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
-    stack![scrim, centered].into()
 }
 
 /// "Save changes before closing?" confirmation for the red close button and

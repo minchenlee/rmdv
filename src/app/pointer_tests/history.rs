@@ -44,10 +44,22 @@ pub(super) fn run(app: &mut App, ui: &mut PointerUi, task: Task<Message>) {
     let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return;
     };
+    // A file read still owed to the app gets more time than the 200 ms
+    // that drops idle timers: on a loaded CI runner the read itself can take
+    // longer, and dropping it loses the open.
+    let mut waited_on_read = Duration::ZERO;
     loop {
         let next = runtime.block_on(async {
             tokio::time::timeout(Duration::from_millis(200), stream.next()).await
         });
+        let read_owed = app
+            .generic_load
+            .as_ref()
+            .is_some_and(|(generation, _)| *generation == app.file_refresh_generation);
+        if next.is_err() && read_owed && waited_on_read < Duration::from_secs(5) {
+            waited_on_read += Duration::from_millis(200);
+            continue;
+        }
         match next {
             // A toast's expiry timer runs on the wall clock; a slow machine
             // would clear the toast before the test reads it.
@@ -85,9 +97,32 @@ fn open(app: &mut App, ui: &mut PointerUi, path: &Path) {
     settle(app, ui);
 }
 
+/// Runs the frames of an eased scroll until it lands, as the window's
+/// frame clock would.
+pub(super) fn finish_glide(app: &mut App, ui: &mut PointerUi) {
+    let start = std::time::Instant::now();
+    for frame in 1..=240u64 {
+        if !app.smooth_scroll.is_active() {
+            return;
+        }
+        let now = start + Duration::from_millis(16 * frame);
+        send(app, ui, Message::SmoothScrollFrame(now));
+        let (messages, _) = ui.send(
+            app,
+            READER,
+            vec![Event::Window(iced::window::Event::RedrawRequested(now))],
+        );
+        for message in messages {
+            send(app, ui, message);
+        }
+    }
+    panic!("the glide did not land within 240 frames");
+}
+
 /// A few frames: the reader reports its viewport and a pending scroll
 /// restore lands, as it does after the runtime redraws.
 pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
+    finish_glide(app, ui);
     for _ in 0..4 {
         let (messages, _) = ui.send(
             app,
@@ -102,7 +137,7 @@ pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
     }
 }
 
-fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
+pub(super) fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
     for _ in 0..steps {
         let messages = ui.wheel(app, READER);
         for message in messages {
@@ -112,7 +147,7 @@ fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
     settle(app, ui);
 }
 
-fn offset(app: &App) -> f32 {
+pub(super) fn offset(app: &App) -> f32 {
     app.body_viewport
         .as_ref()
         .map_or(0.0, |viewport| viewport.absolute_offset().y)
@@ -345,7 +380,7 @@ fn a_fragment_link_is_a_stop_that_back_returns_from() {
 }
 
 #[test]
-fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
+fn a_link_to_another_file_and_a_tab_switch_are_stops() {
     let (mut app, dir) = fixture("sources");
     let mut ui = PointerUi::new();
     let (a, b, c) = (dir.join("a.md"), dir.join("b.md"), dir.join("c.md"));
@@ -357,24 +392,26 @@ fn a_link_to_another_file_and_a_quick_slot_open_are_stops() {
         Some(b.as_path()),
         "the link opens b.md"
     );
-    // Assign c.md to slot 1 from c.md, return to b.md, and open the slot.
-    open(&mut app, &mut ui, &c);
-    send(&mut app, &mut ui, Message::QuickSlotAssign(0));
-    back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()));
-    send(&mut app, &mut ui, Message::QuickSlotActivate(0));
+    // c.md opens in a second tab; the first tab (b.md) comes back.
+    send(&mut app, &mut ui, Message::OpenInNewTab(c.clone()));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.file.as_deref(), Some(c.as_path()));
+    assert_eq!(app.tabs.len(), 2);
+    send(&mut app, &mut ui, Message::TabActivate(0));
     settle(&mut app, &mut ui);
     assert_eq!(
         app.file.as_deref(),
-        Some(c.as_path()),
-        "the slot opens c.md"
+        Some(b.as_path()),
+        "the first tab shows b.md"
     );
     back(&mut app, &mut ui);
     assert_eq!(
         app.file.as_deref(),
-        Some(b.as_path()),
-        "Back leaves the slot"
+        Some(c.as_path()),
+        "Back leaves the tab switch"
     );
+    back(&mut app, &mut ui);
+    assert_eq!(app.file.as_deref(), Some(b.as_path()), "then the new tab");
     back(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(a.as_path()), "and then the link");
     let _ = std::fs::remove_dir_all(&dir);
@@ -500,23 +537,10 @@ fn back_waits_while_a_modal_is_open() {
     assert_eq!(app.overlay, Overlay::Command, "and stays open");
     send(&mut app, &mut ui, Message::CloseOverlay);
 
-    // Slot 1 holds b.md; assigning a.md to it asks first.
-    send(&mut app, &mut ui, Message::QuickSlotAssign(0));
-    open(&mut app, &mut ui, &a);
-    send(&mut app, &mut ui, Message::QuickSlotAssign(0));
-    assert!(app.quick_slot_replace.is_some(), "the replace confirmation");
     back(&mut app, &mut ui);
     assert_eq!(
         app.file.as_deref(),
         Some(a.as_path()),
-        "it owns the pointer"
-    );
-    send(&mut app, &mut ui, Message::QuickSlotReplaceCancel);
-
-    back(&mut app, &mut ui);
-    assert_eq!(
-        app.file.as_deref(),
-        Some(b.as_path()),
         "no modal: Back works"
     );
     let _ = std::fs::remove_dir_all(&dir);

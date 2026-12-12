@@ -451,12 +451,39 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     &clip,
                 );
                 if shell.is_event_captured() {
-                    // A child took a press: the child (code text, table)
-                    // has the pointer now, and the document goes back to
-                    // the reading state (spec 6.1: editing is exactly a
-                    // caret, and keys must not be stranded).
+                    // A child took a press: track double-clicks on embedded
+                    // rows (e.g. HTML/opaque blocks whose rendered text is
+                    // selectable) so a double-click still opens their source
+                    // editor, while single presses leave the surface unfocused
+                    // (spec 6.1).
                     if is_press {
                         let s = tree.state.downcast_mut::<State>();
+                        if matches!(
+                            event,
+                            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                        ) {
+                            if let Some(p) = cursor.position_over(bounds) {
+                                let click = mouse::Click::new(p, mouse::Button::Left, s.last_click);
+                                let clicks = match click.kind() {
+                                    mouse::click::Kind::Single => 1,
+                                    mouse::click::Kind::Double => 2,
+                                    mouse::click::Kind::Triple => 3,
+                                };
+                                s.last_click = Some(click);
+                                if clicks == 2 {
+                                    publish(
+                                        shell,
+                                        Action::Press {
+                                            at: local(p),
+                                            clicks: 2,
+                                            command: s.modifiers.command(),
+                                            shift: s.modifiers.shift(),
+                                        },
+                                    );
+                                    return;
+                                }
+                            }
+                        }
                         s.focused = false;
                         if editing {
                             shell.publish((self.on_action)(Action::Escape));

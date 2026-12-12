@@ -43,6 +43,19 @@ pub enum Block {
         hash: u64,
     },
     Rule,
+    /// A boxed aside: an Obsidian/GitHub callout (`> [!note] Title`), a
+    /// Notion `<aside>`, an HTML `<details>` toggle, or a footnote
+    /// definition (`kind == "footnote"`, `title` = its label).
+    Callout {
+        /// Lowercase callout type (`note`, `warning`, …), `aside`,
+        /// `details`, or `footnote`.
+        kind: String,
+        title: Vec<Inline>,
+        blocks: Vec<Block>,
+        /// `Some(true)` starts folded, `Some(false)` foldable and open,
+        /// `None` not foldable.
+        fold: Option<bool>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -59,7 +72,22 @@ pub enum Inline {
     Emph(Vec<Inline>),
     Strong(Vec<Inline>),
     Strike(Vec<Inline>),
-    Link { url: String, children: Vec<Inline> },
+    Link {
+        url: String,
+        children: Vec<Inline>,
+    },
+    /// `==marked==` text (Obsidian, Bear, Typora). Last, so the other
+    /// variants keep the discriminants block ids are hashed from.
+    Highlight(Vec<Inline>),
+    /// Inline math (`$…$`): its TeX, its plain Unicode reading for
+    /// search and copying, and the reading set in math italic that the
+    /// reader shows in the math font ([`crate::tex_unicode`]). After
+    /// `Highlight` for the same reason.
+    Math {
+        tex: String,
+        text: String,
+        shown: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

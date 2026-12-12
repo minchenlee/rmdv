@@ -6,6 +6,9 @@ pub enum Mode {
     View,
     Edit,
     Mindmap,
+    /// Full Mindmap Mode: the open folder as one mindmap (⌘⇧M).
+    #[serde(rename = "full-mindmap")]
+    FullMindmap,
 }
 
 /// Per-call window focus behavior for navigation commands.
@@ -71,6 +74,10 @@ pub enum Cmd {
     Screenshot {
         path: String,
     },
+    /// Open the folder search page and run this query (⌘⇧F).
+    Search {
+        query: String,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -82,6 +89,9 @@ pub enum Cmd {
     DemoBanner {
         version: String,
     },
+    /// Turn offline mode on for the running instance (one way: it stays on
+    /// until the app quits). `rmdv --offline` sends it before its open.
+    Offline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

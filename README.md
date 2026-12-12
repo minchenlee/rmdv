@@ -48,14 +48,18 @@ machine-readable IPC control interface.
 - Zen source mode (`⌘E`): the raw Markdown, saved with `⌘S`. Start rmdv with
   `RMDV_WYSIWYG=0` to turn editing in place off
 - 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
-- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌥⌘1–9` assigns
-  the current file to a Quick Slot (it asks before replacing another file) and
-  `⌘↑`/`⌘↓` cycles slots outside
-  Zen, while Zen keeps Command arrows for native document motion; heading fold
-  is `⌘K 0–6`
+- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
+  cycle tabs; heading fold is `⌘K 0–6`
+- Tabs down the left panel, shared by every workspace: a file tree click opens
+  the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab,
+  drag a tab or press `⌘⌥↑`/`⌘⌥↓` to reorder;
+  rmdv reopens the last tabs at their reading positions. With the panel
+  hidden, move the pointer to the left window edge and it slides out over the
+  page; `⌘\` shows or hides it
 - Auto-update: checks GitHub releases, SHA-256 verifies; signed + notarized on macOS
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
+- Reads notes exported from Notion, Obsidian, Bear, Typora and Apple Notes: callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
 
 ## Screenshots
 
@@ -73,6 +77,19 @@ machine-readable IPC control interface.
 More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
 
 ## Install
+
+### Homebrew (macOS)
+
+    brew install --cask minchenlee/rmdv/rmdv
+
+This installs `rmdv.app` and the `rmdv` command.
+
+### Cargo
+
+    cargo install rmdv --locked
+
+A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
+library that the app bundles ship).
 
 ### macOS / Linux
 
@@ -113,10 +130,33 @@ rmdv goto --section "Install/Setup"
 rmdv mode mindmap
 rmdv current                          # prints JSON state
 
+# read Markdown from stdin (a pipe, an agent's output)
+curl -s https://example.com/README.md | rmdv -
+
+# open no network connection: no remote images, no update check
+rmdv --offline untrusted.md
+
 # stateless — no running instance needed
 rmdv list-sections path/to/foo.md     # JSON array of headings
 rmdv --pretty list-sections foo.md
+rmdv export notes.md                  # writes notes.html beside it
+rmdv export notes.md -o - > out.html  # or to stdout
+cat notes.md | rmdv --offline export - > notes.html
 ```
+
+`rmdv export` writes one self-contained HTML file: styles inline, no scripts,
+local images embedded, Mermaid / Graphviz / math rendered to inline SVG. It
+copies the look of rmdv: the theme you use in rmdv, your font size, line
+spacing and reading width. `--theme <slug>` picks another theme (`rmdv theme
+list`); `--theme auto` follows the reader's light/dark setting. With
+`--offline`, remote images become links and the page makes no network request.
+In the app, **Export as HTML** in the command palette does the same for the
+open document, in the theme on screen, and writes it beside the file.
+
+`--offline` (or `RMDV_OFFLINE=1`) also applies to a running instance: it is
+switched offline before the document is handed over. The CLI only turns
+offline mode on; **Turn Offline Mode On / Off** in the command palette switches
+it either way.
 
 Designed for coding agents (Claude Code, Codex, Cursor) to pull rmdv to the relevant section of a file without manual navigation. `rmdv list-sections spec.md | jq` works as a pure stateless command even when rmdv isn't running.
 
@@ -139,8 +179,9 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `=` / `−` | Mindmap zoom in / out | | `0` | Reset mindmap zoom |
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
-| `⌘1–9` | Activate Quick Slot 1–9 | | `⌥⌘1–9` | Assign file to Quick Slot 1–9 |
-| `⌘↑` / `⌘↓` | Previous / next slot (outside Zen) | | `⌘W` | Close active slot |
+| `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
+| `⌘W` | Close tab | | `⌘⌥↑` / `⌘⌥↓` | Move tab up / down (or drag it) |
+| `⌘\` | Show / hide tabs and files | | | |
 | `⌘⇧W` | Close window | | `Esc` | Exit Full Mindmap / close overlay |
 
 ## Historical performance benchmark

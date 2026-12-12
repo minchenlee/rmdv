@@ -9,7 +9,7 @@ use std::path::PathBuf;
     about = "Lightweight beautiful markdown viewer"
 )]
 pub struct Cli {
-    /// File or directory to open (bare form).
+    /// File or directory to open (bare form). `-` reads Markdown from stdin.
     pub target: Option<PathBuf>,
     /// Source line to scroll to (only meaningful with a file target or `goto`).
     #[arg(long)]
@@ -29,6 +29,10 @@ pub struct Cli {
     /// Do not raise the window on this nav call (overrides `auto_focus_on_nav`).
     #[arg(long)]
     pub no_focus: bool,
+    /// Open no network connection: remote images are not fetched and the
+    /// update check is skipped. Also set by `RMDV_OFFLINE=1`.
+    #[arg(long, global = true)]
+    pub offline: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -38,6 +42,8 @@ pub enum CliMode {
     View,
     Edit,
     Mindmap,
+    /// Full Mindmap Mode (the open folder as one mindmap).
+    FullMindmap,
 }
 
 impl From<CliMode> for Mode {
@@ -46,6 +52,7 @@ impl From<CliMode> for Mode {
             CliMode::View => Mode::View,
             CliMode::Edit => Mode::Edit,
             CliMode::Mindmap => Mode::Mindmap,
+            CliMode::FullMindmap => Mode::FullMindmap,
         }
     }
 }
@@ -70,6 +77,8 @@ pub enum Command {
     Current,
     /// Capture the window to a PNG file. Blocks until the file is written.
     Screenshot { path: PathBuf },
+    /// Search the open folder and show the results page.
+    Search { query: String },
     /// Resize the window to an explicit logical width x height.
     Resize { width: u32, height: u32 },
     /// Show the update banner with a fake version (demos/screenshots).
@@ -77,6 +86,9 @@ pub enum Command {
     /// List headings of a markdown file as JSON. Stateless — does not require a
     /// running rmdv instance.
     ListSections { file: PathBuf },
+    /// Export a Markdown file (or `-` for stdin) as one self-contained HTML
+    /// file. Stateless — does not require a running rmdv instance.
+    Export(ExportArgs),
     /// Theme subcommand (existing).
     Theme {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -95,6 +107,23 @@ pub struct OpenArgs {
     pub focus: bool,
     #[arg(long)]
     pub no_focus: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// Markdown file to export, or `-` to read stdin.
+    pub file: PathBuf,
+    /// Output path. Defaults to the input with an `.html` extension, or to
+    /// stdout when reading stdin. `-` writes to stdout.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Page title. Defaults to the first heading, then the file name.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Theme to copy (a `rmdv theme list` slug), or `auto` to follow the
+    /// reader's light/dark setting. Defaults to the theme rmdv uses.
+    #[arg(long)]
+    pub theme: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -142,7 +171,23 @@ pub enum ParsedCli {
 
 #[derive(Debug)]
 pub enum Stateless {
-    ListSections { file: PathBuf, pretty: bool },
+    ListSections {
+        file: PathBuf,
+        pretty: bool,
+    },
+    Export {
+        file: PathBuf,
+        output: Option<PathBuf>,
+        title: Option<String>,
+        theme: Option<String>,
+    },
+}
+
+/// Flags that change how the process runs rather than what it asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GlobalFlags {
+    /// `--offline`: open no network connection.
+    pub offline: bool,
 }
 
 /// Map paired `--focus` / `--no-focus` flags to a [`FocusBehavior`].
@@ -162,8 +207,20 @@ where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString> + Clone,
 {
+    parse_with_flags(argv).map(|(parsed, _)| parsed)
+}
+
+/// Like [`parse_from`], also returning the process-level [`GlobalFlags`].
+pub fn parse_with_flags<I, S>(argv: I) -> Result<(ParsedCli, GlobalFlags), clap::Error>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString> + Clone,
+{
     let cli = Cli::try_parse_from(argv)?;
-    Ok(to_parsed(cli))
+    let flags = GlobalFlags {
+        offline: cli.offline,
+    };
+    Ok((to_parsed(cli), flags))
 }
 
 fn to_parsed(cli: Cli) -> ParsedCli {
@@ -198,10 +255,17 @@ fn to_parsed(cli: Cli) -> ParsedCli {
                 path: path_to_string(path),
             }),
             Command::Resize { width, height } => req(Cmd::Resize { width, height }),
+            Command::Search { query } => req(Cmd::Search { query }),
             Command::DemoBanner { version } => req(Cmd::DemoBanner { version }),
             Command::ListSections { file } => ParsedCli::Stateless(Stateless::ListSections {
                 file,
                 pretty: cli.pretty,
+            }),
+            Command::Export(e) => ParsedCli::Stateless(Stateless::Export {
+                file: e.file,
+                output: e.output,
+                title: e.title,
+                theme: e.theme,
             }),
             Command::Theme { args } => {
                 // `theme set <slug>` drives the running instance via IPC; the
