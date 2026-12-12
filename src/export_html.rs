@@ -326,7 +326,11 @@ impl Writer<'_> {
                 }
                 self.out.push_str("</blockquote>\n");
             }
-            Block::List { ordered, items } => self.list(*ordered, items),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => self.list(*ordered, *start, items),
             Block::Table { headers, rows } => {
                 self.out
                     .push_str("<div class=\"table\"><table>\n<thead><tr>");
@@ -369,14 +373,17 @@ impl Writer<'_> {
         }
     }
 
-    fn list(&mut self, ordered: bool, items: &[ListItem]) {
+    fn list(&mut self, ordered: bool, start: u64, items: &[ListItem]) {
         let tag = if ordered { "ol" } else { "ul" };
         let tasks = items.iter().any(|i| i.task.is_some());
-        if tasks {
-            let _ = writeln!(self.out, "<{tag} class=\"tasks\">");
-        } else {
-            let _ = writeln!(self.out, "<{tag}>");
+        let _ = write!(self.out, "<{tag}");
+        if ordered && start != 1 {
+            let _ = write!(self.out, " start=\"{start}\"");
         }
+        if tasks {
+            self.out.push_str(" class=\"tasks\"");
+        }
+        self.out.push_str(">\n");
         for item in items {
             match item.task {
                 Some(done) => {

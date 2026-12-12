@@ -275,7 +275,7 @@ impl App {
             self.vault_open = false;
             return Task::none();
         }
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !tab.path.is_file() {
@@ -376,7 +376,7 @@ impl App {
                     self.invalidate_pending_tab_restore();
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     self.invalidate_pending_tab_restore();
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
@@ -497,7 +497,7 @@ impl App {
             return Task::none();
         }
         let closing_active = index == self.tabs.active;
-        if closing_active && self.dirty {
+        if closing_active && self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         // Waiting switches follow their tab; one for the closed tab ends.
@@ -537,7 +537,7 @@ impl App {
     }
 
     pub(super) fn close_window_from_keys(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         self.close_window_now(None)

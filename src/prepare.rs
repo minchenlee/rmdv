@@ -19,6 +19,8 @@ pub struct Prepared {
     pub blocks: Vec<(BlockId, Block)>,
     /// Content key of each block, in order (see `identity::content_key`).
     pub keys: Vec<u64>,
+    /// 0-based source byte offset of each block (whole source, front matter included).
+    pub block_offsets: Vec<u32>,
     /// 1-based source line of each block.
     pub block_lines: Vec<u32>,
     pub outline: Vec<crate::ipc::sections::Section>,
@@ -61,6 +63,7 @@ pub fn prepare(source: &str, is_tex: bool, hl: &Mutex<HlCache>) -> Prepared {
     Prepared {
         blocks,
         keys,
+        block_offsets: offsets,
         block_lines,
         outline,
         words: source.split_whitespace().count(),

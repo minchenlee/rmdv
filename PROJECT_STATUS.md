@@ -27,7 +27,7 @@ manual evidence before mutation.
 
 ## Live workstreams
 
-- `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`, head `9701889`).
+- `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`).
   M1–M5 implemented, plus the owner's M5 trial feedback. Not in v0.12.0. M5
   waits for an owner trial on a Mac and the gate-3 keystroke timing there.
   Open owner decision: the label of the ⌘E "Edit" button (it opens Zen source
