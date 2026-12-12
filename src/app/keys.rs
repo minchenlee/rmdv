@@ -659,7 +659,13 @@ fn rich_editing_key_message(
     if is_sidebar_key(key, physical, mods) {
         return Message::ToggleSidebar;
     }
+    if is_shortcuts_key(key, physical, mods) {
+        return Message::ToggleShortcuts;
+    }
     if let Some(message) = reader_font_size_shortcut(modified_key, mods) {
+        return message;
+    }
+    if let Some(message) = reading_width_key_message(key, physical, mods) {
         return message;
     }
     let Key::Character(c) = key else {

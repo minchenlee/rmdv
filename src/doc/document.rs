@@ -1063,6 +1063,10 @@ impl Document {
             self.pending = None;
             return self.replace_with_rule(i, EditKind::InputRule, now);
         }
+        if fired.block == Some(BlockChange::Code) {
+            self.pending = None;
+            return self.replace_with_code(i, "", fired.rich.text(), EditKind::InputRule, now);
+        }
         let id = node.id;
         let mut new = with_rich(node, fired.rich);
         if let Some(to) = fired.block {
@@ -1098,6 +1102,37 @@ impl Document {
         let change = self.apply_at(tx, now);
         self.pending = pending;
         Some(change)
+    }
+
+    fn replace_with_code(
+        &mut self,
+        i: usize,
+        lang: &str,
+        body: &str,
+        kind: EditKind,
+        now: Instant,
+    ) -> Option<Change> {
+        let orig = self.nodes.get(i)?.clone();
+        let lines: Vec<String> = if body.is_empty() {
+            Vec::new()
+        } else {
+            body.split('\n').map(str::to_string).collect()
+        };
+        let mut code_node = self.format.make_code(
+            orig.id,
+            &lines,
+            orig.path.clone(),
+            orig.syntax.crlf,
+            orig.syntax.no_eol,
+        )?;
+        if !lang.is_empty() {
+            if let Kind::Code { lang: l, .. } = &mut code_node.kind {
+                *l = lang.to_string();
+            }
+        }
+        code_node.gap = orig.gap;
+        let tx = self.build(i..i + 1, vec![code_node], self.caret_at(orig.id, 0), kind);
+        Some(self.apply_at(tx, now))
     }
 
     /// Gives `node` (at index `i`, or new next to it) another block shape.
@@ -1160,7 +1195,7 @@ impl Document {
                     key: self.ids.key(),
                 });
             }
-            Some(BlockChange::Rule) => {}
+            Some(BlockChange::Rule) | Some(BlockChange::Code) => {}
             None => {
                 *role = Role::Paragraph;
                 // The innermost item (with its list) or quote goes. An
@@ -1346,6 +1381,23 @@ impl Document {
         let node = self.nodes[i].clone();
         let (role, rich) = text_node(&node)?;
         let at = floor_boundary(rich.text(), at);
+        if role == Role::Paragraph
+            && at == rich.len()
+            && !rich.is_empty()
+            && rich.all(0..at, |m| !m.code)
+        {
+            if let Some(lang) = parse_fence_opener(rich.text()) {
+                let lower = lang.to_ascii_lowercase();
+                if !matches!(lower.as_str(), "mermaid" | "dot" | "graphviz") {
+                    self.pending = None;
+                    let c = self.replace_with_code(i, &lang, "", EditKind::InputRule, now)?;
+                    return Some(match change {
+                        Some(p) => p.then(c),
+                        None => c,
+                    });
+                }
+            }
+        }
         let nested = node
             .path
             .iter()
@@ -2162,4 +2214,21 @@ impl Document {
         let tx = self.build(start..end, nodes, after, kind);
         self.apply_at(tx, Instant::now())
     }
+}
+
+/// If `text` is a fenced-code opener (` ``` ` or ` ```lang `, including full-width
+/// backticks `｀｀｀`), returns the trimmed language string (possibly empty).
+pub fn parse_fence_opener(text: &str) -> Option<String> {
+    let norm: String = text.chars().map(input_rules::halfwidth).collect();
+    let rest = norm.strip_prefix("```")?;
+    if rest.contains('`') || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// True when `text` is a display-math opener (`$$`, including full-width `＄＄`).
+pub fn is_math_opener(text: &str) -> bool {
+    let norm: String = text.chars().map(input_rules::halfwidth).collect();
+    norm == "$$"
 }

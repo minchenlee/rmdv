@@ -64,6 +64,7 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
                         || (matches!(to, BlockChange::Heading(_))
                             && matches!(*role, Role::Heading(_))
                             && rich.all(0..caret, |m| !m.code)))
+                        && (to != BlockChange::Code || rich.all(0..caret, |m| !m.code))
                         && (!node.is_item()
                             || (to == BlockChange::Task && node.syntax.task.is_none()));
                     let norm: String = head.iter().map(|h| h.1).collect();

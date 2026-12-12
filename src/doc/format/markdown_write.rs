@@ -50,6 +50,10 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
         to: BlockChange::Ordered,
     },
     InputRule::Block {
+        trigger: "1) ",
+        to: BlockChange::Ordered,
+    },
+    InputRule::Block {
         trigger: "[] ",
         to: BlockChange::Task,
     },
@@ -60,6 +64,10 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
     InputRule::Block {
         trigger: "> ",
         to: BlockChange::Quote,
+    },
+    InputRule::Block {
+        trigger: "``` ",
+        to: BlockChange::Code,
     },
     InputRule::Block {
         trigger: "---",

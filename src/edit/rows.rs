@@ -112,6 +112,46 @@ impl BlockKind {
         }
     }
 
+    /// Compact typographic badge shown on the left of slash and turn-into items.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "T",
+            BlockKind::Heading(1) => "H1",
+            BlockKind::Heading(2) => "H2",
+            BlockKind::Heading(3) => "H3",
+            BlockKind::Heading(_) => "H",
+            BlockKind::BulletList => "•",
+            BlockKind::OrderedList => "1.",
+            BlockKind::TaskList => "☐",
+            BlockKind::Quote => "❝",
+            BlockKind::Code => "</>",
+            BlockKind::Divider => "—",
+            BlockKind::Table => "⊞",
+            BlockKind::Math => "∑",
+            BlockKind::Mermaid => "◇",
+        }
+    }
+
+    /// Subtle Markdown trigger hint shown on the right of slash and turn-into items.
+    pub const fn md_hint(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "",
+            BlockKind::Heading(1) => "#",
+            BlockKind::Heading(2) => "##",
+            BlockKind::Heading(3) => "###",
+            BlockKind::Heading(_) => "#",
+            BlockKind::BulletList => "-",
+            BlockKind::OrderedList => "1.",
+            BlockKind::TaskList => "[]",
+            BlockKind::Quote => ">",
+            BlockKind::Code => "```",
+            BlockKind::Divider => "---",
+            BlockKind::Table => "| |",
+            BlockKind::Math => "$$",
+            BlockKind::Mermaid => "```mermaid",
+        }
+    }
+
     fn aliases(self) -> &'static [&'static str] {
         match self {
             BlockKind::Paragraph => &["text", "paragraph", "body", "p", "內文", "段落"],

@@ -627,6 +627,12 @@ pub enum Message {
     RichLinkSubmit,
     /// Esc in the ⌘K link field: close it, nothing changes.
     RichLinkCancel,
+    /// Open the URL currently shown in the ⌘K link field.
+    RichLinkOpen,
+    /// Remove the link edited by the ⌘K link field.
+    RichLinkRemove,
+    /// Copy the text of the code block holding the caret.
+    RichCodeCopy,
     /// The language button of the code block with the caret: open its menu.
     RichLangOpen,
     /// The language menu's filter text changed.

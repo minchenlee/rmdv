@@ -1959,6 +1959,18 @@ impl Document {
             return self.paste_block_nodes(sel, pasted);
         }
 
+        // Smart URL paste: pasting a single http(s) URL onto selected text in a
+        // text block wraps the selection as a link instead of replacing the text.
+        if !sel.is_collapsed()
+            && sel.anchor.node == sel.head.node
+            && self
+                .node(sel.anchor.node)
+                .is_some_and(|n| n.rich().is_some())
+            && is_pasteable_url(norm.as_ref())
+        {
+            return self.set_link(norm.trim());
+        }
+
         let parsed = self.format.parse(&norm, &mut self.ids);
         let has_block = !parsed.prefix.is_empty()
             || parsed.nodes.len() > 1
@@ -2334,4 +2346,20 @@ fn code_slice(node: &mut Node, from: Option<usize>, to: Option<usize>) -> bool {
         }
     }
     true
+}
+
+/// True when `s` (trimmed) is a single-line `http://` or `https://` URL
+/// without whitespace, suitable for smart URL paste onto selected text.
+pub fn is_pasteable_url(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some(rest) = t
+        .strip_prefix("https://")
+        .or_else(|| t.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !rest.is_empty() && !rest.starts_with('/')
 }

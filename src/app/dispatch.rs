@@ -4431,6 +4431,9 @@ impl App {
             | Message::RichLinkInput(_)
             | Message::RichLinkSubmit
             | Message::RichLinkCancel
+            | Message::RichLinkOpen
+            | Message::RichLinkRemove
+            | Message::RichCodeCopy
             | Message::RichLangOpen
             | Message::RichLangInput(_)
             | Message::RichLangMove(_)

@@ -869,6 +869,49 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Exits table `id` into a new empty paragraph below it (used by `⌘Enter`),
+    /// leaving all table rows intact.
+    pub fn exit_table(&mut self, id: NodeId) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let _ = node.table()?;
+        let crlf = node.syntax.crlf;
+        let no_eol = node.syntax.no_eol;
+        let orig_gap = std::mem::take(&mut node.gap);
+        if no_eol {
+            node.syntax.no_eol = false;
+            node.dirty = true;
+        }
+        let para_id = self.ids.node();
+        let para = Node {
+            id: para_id,
+            path: node.path.clone(),
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: orig_gap,
+            dirty: true,
+            syntax: Syntax {
+                crlf,
+                no_eol,
+                ..Syntax::default()
+            },
+        };
+        let tx = self.build(
+            i..i + 1,
+            vec![node, para],
+            Some(Selection::caret(Pos {
+                node: para_id,
+                byte: 0,
+            })),
+            EditKind::Structure,
+        );
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     /// Deletes table column `col`. Deleting the last remaining column deletes
     /// the table.
     pub fn delete_col(&mut self, id: NodeId, col: usize) -> Option<Change> {

@@ -102,8 +102,18 @@ fn same_level_kind(a: &Level, b: &Level) -> bool {
 pub enum Edit {
     Insert(String),
     Enter,
+    /// `⌘Enter`: toggle task checkbox on a task item, or exit a code block / table.
+    CmdEnter,
     Backspace,
     Delete,
+    /// `⌥⌫` (or `Ctrl+Backspace` off macOS): delete to previous word boundary.
+    DeleteWordBack,
+    /// `⌥⌦` (or `Ctrl+Delete` off macOS): delete to next word boundary.
+    DeleteWordForward,
+    /// `⌘⌫`: delete to start of visual line.
+    DeleteLineBack,
+    /// `⌘⌦` / `Ctrl+K`: delete to end of visual line.
+    DeleteLineForward,
     ToggleMark(Mark),
     Undo,
     Redo,
@@ -188,11 +198,13 @@ pub enum Motion {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// A press of the left button; `clicks` is 1, 2 or 3. `command` is
-    /// true with ⌘ held (⌘-click opens a link while editing).
+    /// true with ⌘ held (⌘-click opens a link while editing). `shift`
+    /// extends the current selection on single-click while editing.
     Press {
         at: Point,
         clicks: u8,
         command: bool,
+        shift: bool,
     },
     Drag(Point),
     Scroll(f32),
@@ -246,6 +258,9 @@ pub enum Action {
         from: usize,
         before: usize,
     },
+    /// Pointer entered or left a link on a text row; the owner updates the
+    /// bottom-left link preview pill.
+    HoverLink(Option<Arc<str>>),
 }
 
 impl Action {
@@ -577,6 +592,44 @@ impl Inner {
                 ))
             }
         }
+    }
+
+    /// The full row or column rectangle of `grip` in table row `i`, in
+    /// widget coordinates, for painting the subtle hover tint.
+    pub fn table_grip_tint_rect(&self, i: usize, grip: TableGrip) -> Option<Rectangle> {
+        let (at, grid) = self.table_frame(i)?;
+        let total_w: f32 = grid.cols.iter().sum();
+        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
+        let total_h = grid.rows.iter().sum::<f32>() + rules;
+        match grip {
+            TableGrip::Row(r) => {
+                let h = *grid.rows.get(r)?;
+                let y =
+                    at.y + grid.rows[..r].iter().sum::<f32>() + r as f32 * text_layout::TABLE_RULE;
+                Some(Rectangle::new(Point::new(at.x, y), Size::new(total_w, h)))
+            }
+            TableGrip::Col(c) => {
+                let w = *grid.cols.get(c)?;
+                let x = at.x + grid.cols[..c].iter().sum::<f32>();
+                Some(Rectangle::new(Point::new(x, at.y), Size::new(w, total_h)))
+            }
+        }
+    }
+
+    /// The full cell rectangle holding the caret inside table row `i`,
+    /// in widget coordinates.
+    pub fn active_table_cell_rect(&self, i: usize) -> Option<Rectangle> {
+        let caret = self.caret.filter(|c| c.row == i)?;
+        let (at, grid) = self.table_frame(i)?;
+        let shaped = self.rows[i].shaped.as_ref()?;
+        let cell = shaped.cell_at(caret.byte)?;
+        let x = at.x + grid.cols[..cell.col].iter().sum::<f32>();
+        let y = at.y
+            + grid.rows[..cell.row].iter().sum::<f32>()
+            + cell.row as f32 * text_layout::TABLE_RULE;
+        let w = *grid.cols.get(cell.col)?;
+        let h = *grid.rows.get(cell.row)?;
+        Some(Rectangle::new(Point::new(x, y), Size::new(w, h)))
     }
 
     /// The table cell beside or under widget-local point `p`: its table,
@@ -1665,6 +1718,24 @@ impl Inner {
         local.x >= x0 && local.x < x0 + text_layout::ITEM_MARKER_W && local.y >= 0.0 && local.y < lh
     }
 
+    /// Link URL under widget-local point `p`, if the pointer sits over a link glyph.
+    pub fn link_under(&self, p: Point) -> Option<Arc<str>> {
+        let (i, local) = self.locate(p)?;
+        if !self.is_text(i) || local.y < 0.0 || local.y >= self.rows[i].height {
+            return None;
+        }
+        self.link_at(i, local)
+    }
+
+    /// Row key whose task checkbox is under widget-local point `p`, if any.
+    pub fn task_box_under(&self, p: Point) -> Option<RowKey> {
+        let (i, local) = self.locate(p)?;
+        if !self.is_text(i) {
+            return None;
+        }
+        self.on_task_box(i, local).then(|| self.rows[i].spec.key)
+    }
+
     fn set_caret_pos(&mut self, pos: Option<Pos>, anchor: Option<Pos>) {
         self.caret = pos;
         self.caret_aff = ct::Affinity::Before;
@@ -1691,6 +1762,7 @@ impl Inner {
                 ..
             } | Action::Scroll(_)
                 | Action::ScrollTo(_)
+                | Action::HoverLink(_)
         ) {
             self.want_x = None;
         }
@@ -1700,9 +1772,10 @@ impl Inner {
                 at,
                 clicks,
                 command,
+                shift,
             } => {
                 follow = false;
-                self.press(fs, at, clicks, command)
+                self.press(fs, at, clicks, command, shift)
             }
             Action::Drag(at) => {
                 self.drag(fs, at);
@@ -1850,7 +1923,10 @@ impl Inner {
                 follow = false;
                 Some(Request::ToggleFold(key))
             }
-            Action::TableAddColumn(_) | Action::TableGrip { .. } | Action::TableMoveRow { .. } => {
+            Action::TableAddColumn(_)
+            | Action::TableGrip { .. }
+            | Action::TableMoveRow { .. }
+            | Action::HoverLink(_) => {
                 follow = false;
                 None
             }
@@ -1868,6 +1944,7 @@ impl Inner {
         at: Point,
         clicks: u8,
         command: bool,
+        shift: bool,
     ) -> Option<Request> {
         let (i, local) = self.locate(at)?;
         self.origin = None;
@@ -1896,7 +1973,12 @@ impl Inner {
                         return Some(Request::OpenLink(url));
                     }
                 }
-                self.set_caret_aff(pos, aff, None);
+                if shift && self.caret.is_some() {
+                    let anchor = self.anchor.or(self.caret);
+                    self.set_caret_aff(pos, aff, anchor);
+                } else {
+                    self.set_caret_aff(pos, aff, None);
+                }
             }
             2 => {
                 self.granularity = Granularity::Word;
@@ -2531,6 +2613,68 @@ impl View {
         } else {
             to
         };
+        (to != byte).then_some(TextPos {
+            key: pos.key,
+            byte: to,
+        })
+    }
+
+    /// Position reached by a word or line motion (`WordLeft`, `WordRight`,
+    /// `LineStart`, `LineEnd`) within `pos.key`, clamped to the current table
+    /// cell when `pos.key` is a table row. Returns `None` if already at the edge.
+    pub fn motion_step(&self, pos: TextPos, motion: Motion) -> Option<TextPos> {
+        let mut inner = self.0.borrow_mut();
+        let row = inner.find(pos.key)?;
+        if !inner.rows[row].spec.is_text() {
+            return None;
+        }
+        let byte = inner.clamp_byte(row, pos.byte);
+        let len = inner.rows[row].spec.text_str().len();
+        let ct_motion = match motion {
+            Motion::WordLeft => ct::Motion::PreviousWord,
+            Motion::WordRight => ct::Motion::NextWord,
+            Motion::LineStart => ct::Motion::Home,
+            Motion::LineEnd => ct::Motion::End,
+            _ => return None,
+        };
+        let forward = matches!(motion, Motion::WordRight | Motion::LineEnd);
+        if (forward && byte >= len) || (!forward && byte == 0) {
+            return None;
+        }
+        let mut fs = font_system().write().expect("font system");
+        inner.shape(fs.raw(), row);
+        let cell_bounds = inner.rows[row]
+            .shaped
+            .as_ref()
+            .and_then(|s| s.cell_at(byte))
+            .map(|c| (c.start, c.start + c.len));
+        let aff = if inner.caret == Some(Pos { row, byte }) {
+            inner.caret_aff
+        } else {
+            ct::Affinity::Before
+        };
+        let (mut to, _) = inner.motion_in(fs.raw(), Pos { row, byte }, aff, ct_motion);
+        if let Some((c_start, c_end)) = cell_bounds {
+            to = to.clamp(c_start, c_end);
+        }
+        // Fallback if cosmic-text stayed put inside a word/punctuation span.
+        if to == byte {
+            let (lo, hi) = cell_bounds.unwrap_or((0, len));
+            let text = inner.rows[row].spec.text_str();
+            to = match motion {
+                Motion::LineStart => lo,
+                Motion::LineEnd => hi,
+                Motion::WordLeft if byte > lo => text[lo..byte]
+                    .char_indices()
+                    .next_back()
+                    .map_or(lo, |(i, _)| lo + i),
+                Motion::WordRight if byte < hi => text[byte..hi]
+                    .chars()
+                    .next()
+                    .map_or(hi, |c| byte + c.len_utf8()),
+                _ => byte,
+            };
+        }
         (to != byte).then_some(TextPos {
             key: pos.key,
             byte: to,

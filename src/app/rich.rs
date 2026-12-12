@@ -144,11 +144,22 @@ impl SrcEditor {
 /// Time from the last key in a source editor to the preview's redraw.
 const SRC_PREVIEW_DELAY: Duration = Duration::from_millis(200);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ActiveMarks {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+    link: bool,
+}
+
 #[derive(Clone, Debug)]
 struct SelectionToolbar {
     anchor: iced::Rectangle,
     inline_enabled: bool,
     turn_into_open: bool,
+    active: ActiveMarks,
+    block_kind: Option<edit::BlockKind>,
 }
 
 #[derive(Clone, Debug)]
@@ -1406,16 +1417,19 @@ impl App {
         } else if let Some(sel_bar) = &self.rich.sel_bar {
             surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
         }
-        // The language button of the code block with the caret.
+        // The action bar (Copy + Language) of the code block with the caret.
         if self.rich.lang.is_none() && rd.link.is_none() {
             if let Some((node, bx)) = self.rich_caret_code() {
                 let info = match rd.doc.node(node).map(|n| n.kind()) {
                     Some(Kind::Code { lang, .. }) => lang.as_str(),
                     _ => "",
                 };
+                let copied = self
+                    .copy_flash
+                    .is_some_and(|(_, key)| key == node.get() as usize);
                 surface = iced::widget::stack![
                     surface,
-                    code_lang_button(lang_label(info), bx, rd.view.size().height, pal)
+                    code_action_bar(lang_label(info), copied, bx, rd.view.size().height, pal)
                 ]
                 .into();
             }
@@ -1455,6 +1469,41 @@ impl App {
                 Some(Task::none())
             }
             Message::RichLinkSubmit => Some(self.rich_submit_link()),
+            Message::RichLinkOpen => {
+                let url = self.rich_close_link().map(|l| l.url.trim().to_string());
+                if let Some(url) = url.filter(|u| !u.is_empty()) {
+                    self.rich_settle_now();
+                    Some(Task::done(Message::OpenLink(url)))
+                } else {
+                    Some(Task::none())
+                }
+            }
+            Message::RichLinkRemove => {
+                let Some(link) = self.rich_close_link() else {
+                    return Some(Task::none());
+                };
+                Some(self.rich_edit(Edit::SetLink(None), link.target))
+            }
+            Message::RichCodeCopy => {
+                let Some((node, _)) = self.rich_caret_code() else {
+                    return Some(Task::none());
+                };
+                let code = self
+                    .rich
+                    .doc
+                    .as_ref()
+                    .and_then(|rd| match rd.doc.node(node)?.kind() {
+                        Kind::Code { text, .. } => Some(text.clone()),
+                        _ => None,
+                    });
+                let Some(source) = code else {
+                    return Some(Task::none());
+                };
+                Some(Task::done(Message::CopyBlockSource(
+                    source,
+                    node.get() as usize,
+                )))
+            }
             Message::RichLangOpen => Some(self.rich_open_lang()),
             Message::RichSrcAction(a) => Some(self.rich_src_action(a.clone())),
             Message::RichSrcFlush(g) => {
@@ -1656,10 +1705,24 @@ impl App {
             self.rich.sel_bar = None;
             return;
         };
+        let inline_enabled = !rd.view.selection_crosses_embed();
+        let (active, block_kind) = match rd.view.target() {
+            Some(Target::Range { start, end }) => (
+                if inline_enabled {
+                    selection_active_marks(&rd.doc, start, end)
+                } else {
+                    ActiveMarks::default()
+                },
+                selection_block_kind(&rd.doc, start, end),
+            ),
+            _ => (ActiveMarks::default(), None),
+        };
         self.rich.sel_bar = Some(SelectionToolbar {
             anchor,
-            inline_enabled: !rd.view.selection_crosses_embed(),
+            inline_enabled,
             turn_into_open: false,
+            active,
+            block_kind,
         });
     }
 
@@ -2160,6 +2223,31 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        if let Action::HoverLink(url) = action {
+            const SURFACE_LINK_SOURCE: u64 = u64::MAX;
+            match url {
+                Some(u) => {
+                    let u = u.to_string();
+                    let label =
+                        link_destination_label(&u, self.file.as_deref(), self.workspace.as_deref());
+                    self.hovered_link = Some(HoveredLink {
+                        url: u,
+                        label,
+                        source: SURFACE_LINK_SOURCE,
+                    });
+                }
+                None => {
+                    if self
+                        .hovered_link
+                        .as_ref()
+                        .is_some_and(|h| h.source == SURFACE_LINK_SOURCE)
+                    {
+                        self.hovered_link = None;
+                    }
+                }
+            }
+            return Task::none();
+        }
         if matches!(action, Action::PasteImage) {
             return self.rich_paste_image();
         }
@@ -2247,7 +2335,7 @@ impl App {
                 return Task::batch([close, self.rich_action(action)]);
             }
         }
-        // Intercept `/` menu keys (↑↓, Enter, Esc) before `View::apply`.
+        // Intercept `/` menu keys (↑↓, Enter, Tab, Esc) before `View::apply`.
         if let Some(sm) = self.rich.slash.as_mut() {
             match &action {
                 Action::Escape => {
@@ -2274,7 +2362,7 @@ impl App {
                     }
                     return Task::none();
                 }
-                Action::Edit(Edit::Enter) => {
+                Action::Edit(Edit::Enter | Edit::Indent) => {
                     let sm = self.rich.slash.take().unwrap();
                     let matches = sm.filtered();
                     if let Some(&kind) = matches.get(sm.selected) {
@@ -2289,6 +2377,38 @@ impl App {
                     self.rich.slash = None;
                 }
                 _ => {}
+            }
+        }
+        // Typing `$$`, `` ```mermaid ``, or `` ```dot ``/`` ```graphviz `` + Enter
+        // turns the paragraph into a live-preview math/diagram block and opens its editor.
+        if matches!(action, Action::Edit(Edit::Enter)) {
+            let rich_block_src: Option<String> = self.rich.doc.as_ref().and_then(|rd| {
+                let Target::Caret(c) = rd.view.target()? else {
+                    return None;
+                };
+                let n = rd.doc.node(NodeId(c.key))?;
+                if n.role() != Some(Role::Paragraph) {
+                    return None;
+                }
+                let rich = n.rich()?;
+                if c.byte != rich.len() || rich.is_empty() || !rich.all(0..rich.len(), |m| !m.code)
+                {
+                    return None;
+                }
+                let t = rich.text();
+                if doc::is_math_opener(t) {
+                    return Some("$$\nE = mc^2\n$$".to_string());
+                }
+                if let Some(lang) = doc::parse_fence_opener(t) {
+                    let lower = lang.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "mermaid" | "dot" | "graphviz") {
+                        return Some(format!("```{lower}\n```"));
+                    }
+                }
+                None
+            });
+            if let Some(source) = rich_block_src {
+                return self.rich_replace_with_src_block(&source);
             }
         }
         let kbd_selecting = matches!(
@@ -2630,6 +2750,36 @@ impl App {
             Task::batch([prime, open])
         };
         Task::batch([task, next])
+    }
+
+    /// Replaces the caret's paragraph with `source` (math or diagram) and
+    /// opens its live source editor with the sample text selected.
+    fn rich_replace_with_src_block(&mut self, source: &str) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
+        };
+        let Some(caret) = rd.view.caret() else {
+            return Task::none();
+        };
+        let node = NodeId(caret.key);
+        let Some(i) = rd.doc.nodes().iter().position(|n| n.id() == node) else {
+            return Task::none();
+        };
+        let Some(change) = rd.doc.replace_with_source(node, source) else {
+            rd.show_selection();
+            return Task::none();
+        };
+        let Some(new) = rd.doc.nodes().get(i).map(|n| n.id()) else {
+            return Task::none();
+        };
+        let task = self.rich_apply_change(change);
+        let prime = self.prime_diagram_cache();
+        let open = self.rich_open_src(new);
+        if let Some(src) = self.rich.src.as_mut() {
+            src.content
+                .perform(iced::widget::text_editor::Action::SelectAll);
+        }
+        Task::batch([task, prime, open])
     }
 
     /// The code row with the caret: its node and its code box (surface
@@ -4034,10 +4184,17 @@ fn table_edit(
         |row: usize| (0..cols).all(|col| t.cell(CellPos { row, col }).is_none_or(|c| c.is_empty()));
     let doc = &mut rd.doc;
     match edit {
+        Edit::Paste(s) if !local.is_empty() && doc::is_pasteable_url(s) => doc.set_link(s.trim()),
         Edit::Insert(s) | Edit::Paste(s) => {
             doc.edit_cell(id, cell, local, &s.replace(['\t', '\n', '\r'], " "))
         }
-        Edit::Backspace | Edit::Delete | Edit::Cut => {
+        Edit::Backspace
+        | Edit::Delete
+        | Edit::DeleteWordBack
+        | Edit::DeleteWordForward
+        | Edit::DeleteLineBack
+        | Edit::DeleteLineForward
+        | Edit::Cut => {
             if !local.is_empty() {
                 return doc.edit_cell(id, cell, local, "");
             }
@@ -4048,8 +4205,10 @@ fn table_edit(
             // ⌫ at the start of an empty body row deletes the row, as ⌫
             // removes an empty list item; the caret goes to the end of
             // the row above (Min, 2026-12-05).
-            if matches!(edit, Edit::Backspace)
-                && cell.row >= 1
+            if matches!(
+                edit,
+                Edit::Backspace | Edit::DeleteWordBack | Edit::DeleteLineBack
+            ) && cell.row >= 1
                 && cell.col == 0
                 && local.start == 0
                 && row_empty(cell.row)
@@ -4061,7 +4220,7 @@ fn table_edit(
                 let end = t.cell(up).map_or(0, |c| c.len());
                 return rd.doc.delete_row_then(id, cell.row, Some((up, end)));
             }
-            let to = rd.view.grapheme_step(p, matches!(edit, Edit::Delete))?;
+            let to = delete_target(&rd.view, p, edit)?;
             if to.key != p.key || to.byte < start || to.byte > start + len {
                 return None;
             }
@@ -4079,6 +4238,7 @@ fn table_edit(
             }
             None
         }
+        Edit::CmdEnter => doc.exit_table(id),
         Edit::Enter if cell.row + 1 < rows => {
             to_cell(doc, k + cols, true);
             None
@@ -4092,6 +4252,25 @@ fn table_edit(
         Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),
         _ => None,
     }
+}
+
+fn delete_target(view: &View, p: TextPos, edit: &Edit) -> Option<TextPos> {
+    match edit {
+        Edit::Backspace => view.grapheme_step(p, false),
+        Edit::Delete => view.grapheme_step(p, true),
+        Edit::DeleteWordBack => view.motion_step(p, edit::Motion::WordLeft),
+        Edit::DeleteWordForward => view.motion_step(p, edit::Motion::WordRight),
+        Edit::DeleteLineBack => view.motion_step(p, edit::Motion::LineStart),
+        Edit::DeleteLineForward => view.motion_step(p, edit::Motion::LineEnd),
+        _ => None,
+    }
+}
+
+fn is_forward_delete(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::Delete | Edit::DeleteWordForward | Edit::DeleteLineForward
+    )
 }
 
 /// An edit of `range` inside code node `id` (`caret`: the range is a
@@ -4111,6 +4290,7 @@ fn code_edit(
     let doc = &mut rd.doc;
     match edit {
         Edit::Insert(s) | Edit::Paste(s) => doc.edit_block_text(id, range, s),
+        Edit::CmdEnter => doc.exit_code_block(id, false),
         Edit::Enter | Edit::LineBreak => {
             // A second Enter on the empty last line leaves the block and
             // drops that line.
@@ -4124,7 +4304,13 @@ fn code_edit(
                 doc.edit_block_text(id, range, "\n")
             }
         }
-        Edit::Backspace | Edit::Delete | Edit::Cut => {
+        Edit::Backspace
+        | Edit::Delete
+        | Edit::DeleteWordBack
+        | Edit::DeleteWordForward
+        | Edit::DeleteLineBack
+        | Edit::DeleteLineForward
+        | Edit::Cut => {
             if !range.is_empty() {
                 return doc.edit_block_text(id, range, "");
             }
@@ -4132,8 +4318,8 @@ fn code_edit(
             if matches!(edit, Edit::Cut) {
                 return None;
             }
-            let forward = matches!(edit, Edit::Delete);
-            match rd.view.grapheme_step(p, forward) {
+            let forward = is_forward_delete(edit);
+            match delete_target(&rd.view, p, edit) {
                 Some(to) => {
                     let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
                     rd.doc.edit_block_text(id, a..b, "")
@@ -4155,15 +4341,31 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         Edit::Insert(s) => rd.doc.insert_text(s),
         Edit::Paste(s) => paste(rd, s),
         Edit::Enter => rd.doc.split(),
-        Edit::Backspace | Edit::Delete | Edit::Cut => {
+        Edit::CmdEnter => {
+            let id = caret
+                .map(|c| NodeId(c.key))
+                .or_else(|| rd.doc.selection().map(|s| s.head.node))?;
+            if rd.doc.node(id).is_some_and(|n| n.syntax.task.is_some()) {
+                rd.doc.toggle_task(Some(id))
+            } else {
+                None
+            }
+        }
+        Edit::Backspace
+        | Edit::Delete
+        | Edit::DeleteWordBack
+        | Edit::DeleteWordForward
+        | Edit::DeleteLineBack
+        | Edit::DeleteLineForward
+        | Edit::Cut => {
             let Some(p) = caret else {
                 return rd.doc.delete(None);
             };
             if matches!(edit, Edit::Cut) {
                 return None;
             }
-            let forward = matches!(edit, Edit::Delete);
-            match rd.view.grapheme_step(p, forward) {
+            let forward = is_forward_delete(edit);
+            match delete_target(&rd.view, p, edit) {
                 Some(to) => rd.doc.delete(Some(pos(to))),
                 None if forward => rd.doc.join_forward(),
                 None => rd.doc.join_backward(),
@@ -4418,7 +4620,13 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
     let i = rd.doc.index_of(NodeId(key))?;
     let gap = rd.doc.nodes()[i].gap().to_string();
     match edit {
-        Edit::Backspace | Edit::Delete | Edit::Cut => {
+        Edit::Backspace
+        | Edit::Delete
+        | Edit::DeleteWordBack
+        | Edit::DeleteWordForward
+        | Edit::DeleteLineBack
+        | Edit::DeleteLineForward
+        | Edit::Cut => {
             // The caret goes to the end of the text before, else the start
             // of the text after.
             let nodes = rd.doc.nodes();
@@ -4430,7 +4638,7 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
                 node: n.id(),
                 byte: 0,
             });
-            let caret = if matches!(edit, Edit::Delete) {
+            let caret = if is_forward_delete(edit) {
                 after.or(before)
             } else {
                 before.or(after)
@@ -4497,7 +4705,15 @@ fn range_with_embeds(
 ) -> Option<Change> {
     if !matches!(
         edit,
-        Edit::Backspace | Edit::Delete | Edit::Cut | Edit::Insert(_) | Edit::Paste(_)
+        Edit::Backspace
+            | Edit::Delete
+            | Edit::DeleteWordBack
+            | Edit::DeleteWordForward
+            | Edit::DeleteLineBack
+            | Edit::DeleteLineForward
+            | Edit::Cut
+            | Edit::Insert(_)
+            | Edit::Paste(_)
     ) {
         return None;
     }
@@ -5253,37 +5469,204 @@ impl App {
     pub(super) fn rich_sel_bar_gen(&self) -> u64 {
         self.rich.sel_bar_gen
     }
+
+    /// Active marks & block kind reported by the open selection toolbar, for tests.
+    #[cfg(test)]
+    pub(super) fn rich_selection_toolbar_state(
+        &self,
+    ) -> Option<(bool, bool, bool, bool, bool, Option<edit::BlockKind>)> {
+        self.rich.sel_bar.as_ref().map(|sb| {
+            (
+                sb.active.bold,
+                sb.active.italic,
+                sb.active.strike,
+                sb.active.code,
+                sb.active.link,
+                sb.block_kind,
+            )
+        })
+    }
+}
+
+/// Computes which inline marks are uniformly active across the selection.
+fn selection_active_marks(doc: &Document, start: TextPos, end: TextPos) -> ActiveMarks {
+    let Some(ia) = doc.index_of(NodeId(start.key)) else {
+        return ActiveMarks::default();
+    };
+    let Some(ib) = doc.index_of(NodeId(end.key)) else {
+        return ActiveMarks::default();
+    };
+    let (ia, ib, start, end) = if ia <= ib {
+        (ia, ib, start, end)
+    } else {
+        (ib, ia, end, start)
+    };
+    let mut seen = false;
+    let mut acc = ActiveMarks {
+        bold: true,
+        italic: true,
+        strike: true,
+        code: true,
+        link: true,
+    };
+    let check_rich =
+        |rich: &doc::Rich, from: usize, to: usize, seen: &mut bool, acc: &mut ActiveMarks| {
+            let len = rich.len();
+            let a = rich.text().floor_char_boundary(from.min(len));
+            let b = rich.text().floor_char_boundary(to.min(len));
+            if a >= b {
+                return;
+            }
+            *seen = true;
+            acc.bold &= rich.all(a..b, |m| m.bold);
+            acc.italic &= rich.all(a..b, |m| m.italic);
+            acc.strike &= rich.all(a..b, |m| m.strike);
+            acc.code &= rich.all(a..b, |m| m.code);
+            acc.link &= rich.all(a..b, |m| m.link.is_some());
+        };
+    if ia == ib {
+        let node = &doc.nodes()[ia];
+        let lo = start.byte.min(end.byte);
+        let hi = start.byte.max(end.byte);
+        match node.kind() {
+            Kind::Text { rich, .. } => check_rich(rich, lo, hi, &mut seen, &mut acc),
+            Kind::Table(t) => {
+                if let Some((k, c_start, c_len)) = table_cell_of(t, lo) {
+                    if hi <= c_start + c_len {
+                        let cols = t.cols().max(1);
+                        let cell = CellPos {
+                            row: k / cols,
+                            col: k % cols,
+                        };
+                        if let Some(rich) = t.cell(cell) {
+                            check_rich(rich, lo - c_start, hi - c_start, &mut seen, &mut acc);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    } else {
+        for i in ia..=ib {
+            let Some(rich) = doc.nodes()[i].rich() else {
+                continue;
+            };
+            let from = if i == ia { start.byte } else { 0 };
+            let to = if i == ib { end.byte } else { rich.len() };
+            check_rich(rich, from, to, &mut seen, &mut acc);
+        }
+    }
+    if seen {
+        acc
+    } else {
+        ActiveMarks::default()
+    }
+}
+
+/// Convertible block kind of node `n`, if it maps cleanly to one.
+fn node_block_kind(n: &doc::Node) -> Option<edit::BlockKind> {
+    match n.kind() {
+        Kind::Code { .. } => Some(edit::BlockKind::Code),
+        Kind::Text { role, .. } => {
+            if n.syntax.task.is_some() {
+                return Some(edit::BlockKind::TaskList);
+            }
+            match n.path().last() {
+                Some(Container::Item { .. }) => {
+                    let ordered = n
+                        .path()
+                        .iter()
+                        .rev()
+                        .find_map(|c| match c {
+                            Container::List { ordered, .. } => Some(*ordered),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+                    Some(if ordered {
+                        edit::BlockKind::OrderedList
+                    } else {
+                        edit::BlockKind::BulletList
+                    })
+                }
+                Some(Container::Quote { .. }) => Some(edit::BlockKind::Quote),
+                _ => match role {
+                    Role::Paragraph => Some(edit::BlockKind::Paragraph),
+                    Role::Heading(l) => Some(edit::BlockKind::Heading(*l)),
+                },
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Uniform block kind across a selection, or `None` when spanning mixed kinds.
+fn selection_block_kind(doc: &Document, start: TextPos, end: TextPos) -> Option<edit::BlockKind> {
+    let ia = doc.index_of(NodeId(start.key))?;
+    let ib = doc.index_of(NodeId(end.key))?;
+    let (lo, hi) = (ia.min(ib), ia.max(ib));
+    let first = node_block_kind(&doc.nodes()[lo])?;
+    if (lo + 1..=hi).all(|i| node_block_kind(&doc.nodes()[i]) == Some(first)) {
+        Some(first)
+    } else {
+        None
+    }
 }
 
 /// Floating selection toolbar dimensions.
 pub(super) const SEL_TOOLBAR_H: f32 = context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
-pub(super) const SEL_TURN_INTO_W: f32 = 180.0;
+pub(super) const SEL_TURN_INTO_W: f32 = 216.0;
 
 fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_, Message> {
     use iced::widget::button;
     let anchor = sb.anchor;
     let inline_enabled = sb.inline_enabled;
     let turn_into_open = sb.turn_into_open;
+    let active = sb.active;
+    let block_kind = sb.block_kind;
+    let bold_font = iced::Font {
+        weight: iced::font::Weight::Bold,
+        ..iced::Font::DEFAULT
+    };
+    let italic_font = iced::Font {
+        style: iced::font::Style::Italic,
+        ..iced::Font::DEFAULT
+    };
     iced::widget::responsive(move |window| {
         let mut row = iced::widget::row![]
             .spacing(2)
             .align_y(iced::Alignment::Center);
-        for (label, op) in [
-            ("B", RichSelectionOp::Bold),
-            ("I", RichSelectionOp::Italic),
-            ("S", RichSelectionOp::Strike),
-            ("</>", RichSelectionOp::Code),
-            ("Link", RichSelectionOp::Link),
+        for (label, op, is_active, font) in [
+            ("B", RichSelectionOp::Bold, active.bold, bold_font),
+            ("I", RichSelectionOp::Italic, active.italic, italic_font),
+            (
+                "S",
+                RichSelectionOp::Strike,
+                active.strike,
+                iced::Font::DEFAULT,
+            ),
+            (
+                "</>",
+                RichSelectionOp::Code,
+                active.code,
+                iced::Font::MONOSPACE,
+            ),
+            (
+                "Link",
+                RichSelectionOp::Link,
+                active.link,
+                iced::Font::DEFAULT,
+            ),
         ] {
             let cell = button(
                 text(label)
                     .size(view::MENU_LABEL_SIZE)
+                    .font(font)
                     .wrapping(iced::widget::text::Wrapping::None),
             )
             .padding(Padding::from([3, 8]))
             .height(Length::Fixed(context_menu::MENU_ITEM_H))
             .style(move |_, status| {
-                view::floating_menu_hover_button_style(inline_enabled, false, status, pal)
+                view::floating_menu_hover_button_style(inline_enabled, is_active, status, pal)
             })
             .on_press_maybe(inline_enabled.then_some(Message::RichSelectionOp(op)));
             row = row.push(cell);
@@ -5294,8 +5677,12 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
                 ..Default::default()
             }
         });
+        let turn_label = match block_kind {
+            Some(k) => format!("{} ▾", k.label()),
+            None => "Turn into ▾".to_string(),
+        };
         let turn_btn = button(
-            text("Turn into ▾")
+            text(turn_label)
                 .size(view::MENU_LABEL_SIZE)
                 .wrapping(iced::widget::text::Wrapping::None),
         )
@@ -5321,18 +5708,46 @@ fn selection_toolbar_overlay(sb: &SelectionToolbar, pal: Palette) -> Element<'_,
         if turn_into_open {
             let mut drop_col = iced::widget::column![].width(Length::Fill);
             for &kind in &edit::BlockKind::CONVERTIBLE {
-                let item = button(
-                    text(kind.label())
-                        .size(view::MENU_LABEL_SIZE)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .padding(view::MENU_ITEM_PADDING)
-                .width(Length::Fill)
-                .height(Length::Fixed(context_menu::MENU_ITEM_H))
-                .style(move |_, status| {
-                    view::floating_menu_hover_button_style(true, false, status, pal)
-                })
-                .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
+                let is_current = block_kind == Some(kind);
+                let badge: Element<'_, Message> = if is_current {
+                    container(crate::icon::glyph(crate::icon::ic::CHECK, 12.0, pal.accent))
+                        .width(Length::Fixed(24.0))
+                        .align_x(iced::Alignment::Center)
+                        .into()
+                } else {
+                    container(
+                        text(kind.badge())
+                            .size(11)
+                            .font(iced::Font::MONOSPACE)
+                            .color(pal.floating_menu_muted()),
+                    )
+                    .width(Length::Fixed(24.0))
+                    .align_x(iced::Alignment::Center)
+                    .into()
+                };
+                let label = text(kind.label())
+                    .size(view::MENU_LABEL_SIZE)
+                    .wrapping(iced::widget::text::Wrapping::None);
+                let mut item_row = iced::widget::row![badge, label]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center)
+                    .width(Length::Fill);
+                if !kind.md_hint().is_empty() {
+                    item_row = item_row.push(Space::new().width(Length::Fill)).push(
+                        text(kind.md_hint())
+                            .size(11)
+                            .font(iced::Font::MONOSPACE)
+                            .color(pal.floating_menu_muted()),
+                    );
+                }
+                let item = button(item_row)
+                    .padding(view::MENU_ITEM_PADDING)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(context_menu::MENU_ITEM_H))
+                    .style(move |_, status| {
+                        view::floating_menu_hover_button_style(true, false, status, pal)
+                    })
+                    .on_press(Message::RichSelectionOp(RichSelectionOp::TurnInto(kind)));
                 drop_col = drop_col.push(item);
             }
             let drop_card = iced::widget::opaque(
@@ -5548,15 +5963,45 @@ fn clamped_pin<'a>(
     })
 }
 
-/// The language button at the top right of the code box `bx`.
-fn code_lang_button(
+/// The Copy + Language action bar at the top right of the code box `bx`.
+fn code_action_bar(
     label: String,
+    copied: bool,
     bx: iced::Rectangle,
     height: f32,
     pal: Palette,
 ) -> Element<'static, Message> {
     use iced::widget::button;
-    let b = button(
+    let copy_icon = if copied {
+        crate::icon::ic::CHECK
+    } else {
+        crate::icon::ic::COPY
+    };
+    let copy_label = if copied { "Copied" } else { "Copy" };
+    let copy_btn = button(
+        iced::widget::row![
+            crate::icon::glyph(
+                copy_icon,
+                12.0,
+                if copied {
+                    pal.accent
+                } else {
+                    pal.floating_menu_muted()
+                }
+            ),
+            text(copy_label)
+                .size(12)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center),
+    )
+    .padding(Padding::from([2, 7]))
+    .style(move |_, status| {
+        view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
+    })
+    .on_press(Message::RichCodeCopy);
+    let lang_btn = button(
         text(label)
             .size(view::MENU_LABEL_SIZE)
             .wrapping(iced::widget::text::Wrapping::None),
@@ -5566,7 +6011,13 @@ fn code_lang_button(
         view::floating_menu_item_style(true, matches!(status, button::Status::Hovered), pal)
     })
     .on_press(Message::RichLangOpen);
-    let row = container(iced::widget::opaque(b))
+    let controls = iced::widget::row![
+        iced::widget::opaque(copy_btn),
+        iced::widget::opaque(lang_btn),
+    ]
+    .spacing(4)
+    .align_y(iced::Alignment::Center);
+    let row = container(controls)
         .width(Length::Fixed((bx.width - 8.0).max(0.0)))
         .align_x(iced::Alignment::End);
     iced::widget::pin(row)
@@ -5648,36 +6099,67 @@ fn lang_menu_overlay(menu: &LangMenu, height: f32, pal: Palette) -> Element<'_, 
         .into()
 }
 
+const SLASH_MENU_W: f32 = 252.0;
+
 fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
     use iced::widget::button;
     let items = slash.filtered();
     let selected_idx = slash.selected;
     let anchor = slash.anchor;
-    let est_h = (items.len() as f32) * context_menu::MENU_ITEM_H + 2.0 * context_menu::MENU_PAD;
+    let visible_n = items.len().min(10);
+    let list_h = (visible_n as f32) * context_menu::MENU_ITEM_H;
+    let est_h = list_h + 2.0 * context_menu::MENU_PAD;
     iced::widget::responsive(move |window| {
         let mut col = iced::widget::column![].width(Length::Fill);
         for (idx, &kind) in items.iter().enumerate() {
             let selected = idx == selected_idx;
-            let item = button(
-                text(kind.label())
-                    .size(view::MENU_LABEL_SIZE)
-                    .wrapping(iced::widget::text::Wrapping::None),
+            let badge = container(
+                text(kind.badge())
+                    .size(11)
+                    .font(iced::Font::MONOSPACE)
+                    .color(if selected {
+                        pal.accent
+                    } else {
+                        pal.floating_menu_muted()
+                    }),
             )
-            .padding(view::MENU_ITEM_PADDING)
-            .width(Length::Fill)
-            .height(Length::Fixed(context_menu::MENU_ITEM_H))
-            .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
-            .on_press(Message::RichSlashSelect(kind));
+            .width(Length::Fixed(24.0))
+            .align_x(iced::Alignment::Center);
+            let label = text(kind.label())
+                .size(view::MENU_LABEL_SIZE)
+                .wrapping(iced::widget::text::Wrapping::None);
+            let mut item_row = iced::widget::row![badge, label]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .width(Length::Fill);
+            if !kind.md_hint().is_empty() {
+                item_row = item_row.push(Space::new().width(Length::Fill)).push(
+                    text(kind.md_hint())
+                        .size(11)
+                        .font(iced::Font::MONOSPACE)
+                        .color(pal.floating_menu_muted()),
+                );
+            }
+            let item = button(item_row)
+                .padding(view::MENU_ITEM_PADDING)
+                .width(Length::Fill)
+                .height(Length::Fixed(context_menu::MENU_ITEM_H))
+                .style(move |_, _| view::floating_menu_item_style(true, selected, pal))
+                .on_press(Message::RichSlashSelect(kind));
             col = col.push(iced::widget::mouse_area(item).on_enter(Message::RichSlashHover(idx)));
         }
-        let card = container(col)
+        let body: Element<'_, Message> = if items.len() > 10 {
+            iced::widget::scrollable(col)
+                .height(Length::Fixed(list_h))
+                .into()
+        } else {
+            col.into()
+        };
+        let card = container(body)
             .padding(context_menu::MENU_PAD)
-            .width(Length::Fixed(context_menu::MENU_WIDTH))
+            .width(Length::Fixed(SLASH_MENU_W))
             .style(move |_| view::floating_menu_panel_style(pal));
-        let left = (anchor.x - 4.0).clamp(
-            8.0,
-            (window.width - context_menu::MENU_WIDTH - 8.0).max(8.0),
-        );
+        let left = (anchor.x - 4.0).clamp(8.0, (window.width - SLASH_MENU_W - 8.0).max(8.0));
         let below = anchor.y + anchor.height + 4.0;
         let top = if below + est_h > window.height - 8.0 && anchor.y - est_h - 4.0 >= 8.0 {
             anchor.y - est_h - 4.0
@@ -5693,56 +6175,92 @@ fn slash_menu_overlay(slash: &SlashMenu, pal: Palette) -> Element<'_, Message> {
 }
 
 /// Width of the ⌘K link field.
-const LINK_FIELD_W: f32 = 360.0;
+const LINK_FIELD_W: f32 = 380.0;
+const LINK_FIELD_EST_H: f32 = 72.0;
 
-/// The ⌘K link field, below the caret where it opened. Enter applies the
-/// URL, an empty URL removes the link, Esc closes it.
+/// The ⌘K link field, clamped to the viewport and flipping above the caret
+/// near the bottom edge. Enter applies, Esc cancels; existing links also
+/// offer one-click Open and Remove buttons.
 fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
-    use iced::widget::text_input;
-    let input = text_input("Paste or type a link", &link.url)
-        .id(App::rich_link_input_id())
-        .on_input(Message::RichLinkInput)
-        .on_submit(Message::RichLinkSubmit)
-        .padding(Padding::from([6, 10]))
-        .size(view::MENU_LABEL_SIZE)
-        .style(move |_, _| text_input::Style {
-            background: pal.field().into(),
-            border: iced::Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: crate::theme::radius::XS.into(),
-            },
-            icon: pal.muted,
-            placeholder: pal.subtle,
-            value: pal.floating_menu_fg(),
-            selection: pal.selection,
-        });
-    let hint = if link.had {
-        "Enter to apply · empty to remove · Esc to cancel"
-    } else {
-        "Enter to apply · Esc to cancel"
-    };
-    let card = container(
-        iced::widget::column![
-            input,
-            text(hint)
-                .size(view::MENU_HINT_SIZE)
-                .color(pal.floating_menu_muted())
-        ]
-        .spacing(6),
-    )
-    .padding(8)
-    .width(Length::Fixed(LINK_FIELD_W))
-    .style(move |_| view::floating_menu_panel_style(pal));
-    let a = link.anchor;
-    container(card)
-        .padding(Padding {
-            top: a.y + a.height + 6.0,
-            left: (a.x - 8.0).max(8.0),
-            right: 0.0,
-            bottom: 0.0,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    use iced::widget::{button, text_input};
+    let anchor = link.anchor;
+    let url = link.url.clone();
+    let had = link.had;
+    iced::widget::responsive(move |window| {
+        let can_open = !url.trim().is_empty();
+        let input = text_input("Paste or type a link", &url)
+            .id(App::rich_link_input_id())
+            .on_input(Message::RichLinkInput)
+            .on_submit(Message::RichLinkSubmit)
+            .padding(Padding::from([6, 10]))
+            .size(view::MENU_LABEL_SIZE)
+            .width(Length::Fill)
+            .style(move |_, _| text_input::Style {
+                background: pal.field().into(),
+                border: iced::Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: crate::theme::radius::XS.into(),
+                },
+                icon: pal.muted,
+                placeholder: pal.subtle,
+                value: pal.floating_menu_fg(),
+                selection: pal.selection,
+            });
+        let mut input_row = iced::widget::row![input]
+            .spacing(4)
+            .align_y(iced::Alignment::Center);
+        if had {
+            let open_btn = button(
+                text("Open")
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([4, 8]))
+            .style(move |_, status| {
+                view::floating_menu_hover_button_style(can_open, false, status, pal)
+            })
+            .on_press_maybe(can_open.then_some(Message::RichLinkOpen));
+            let remove_btn = button(
+                text("Remove")
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([4, 8]))
+            .style(move |_, status| {
+                view::floating_menu_hover_button_style(true, false, status, pal)
+            })
+            .on_press(Message::RichLinkRemove);
+            input_row = input_row.push(open_btn).push(remove_btn);
+        }
+        let hint = if had {
+            "Enter to apply · empty to remove · Esc to cancel"
+        } else {
+            "Enter to apply · Esc to cancel"
+        };
+        let card = iced::widget::opaque(
+            container(
+                iced::widget::column![
+                    input_row,
+                    text(hint)
+                        .size(view::MENU_HINT_SIZE)
+                        .color(pal.floating_menu_muted())
+                ]
+                .spacing(6),
+            )
+            .padding(8)
+            .width(Length::Fixed(LINK_FIELD_W))
+            .style(move |_| view::floating_menu_panel_style(pal)),
+        );
+        let below = anchor.y + anchor.height + 6.0;
+        let top = if below + LINK_FIELD_EST_H > window.height - 8.0
+            && anchor.y - LINK_FIELD_EST_H - 6.0 >= 8.0
+        {
+            anchor.y - LINK_FIELD_EST_H - 6.0
+        } else {
+            below
+        };
+        clamped_pin(card, (anchor.x - 8.0).max(8.0), top, 8.0)
+    })
+    .into()
 }

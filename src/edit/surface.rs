@@ -116,6 +116,8 @@ pub(crate) struct State {
     hover_row: Option<RowKey>,
     hover_handle: Option<RowKey>,
     hover_chevron: Option<RowKey>,
+    hover_link: Option<std::sync::Arc<str>>,
+    hover_task: Option<RowKey>,
     /// The table whose add-column bar is under the pointer.
     hover_add: Option<RowKey>,
     /// The table cell under the pointer (its grips show) and the grip.
@@ -143,6 +145,8 @@ impl Default for State {
             hover_row: None,
             hover_handle: None,
             hover_chevron: None,
+            hover_link: None,
+            hover_task: None,
             hover_add: None,
             hover_cell: None,
             hover_grip: None,
@@ -504,9 +508,38 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         at: local(p),
                         clicks,
                         command: state.modifiers.command(),
+                        shift: state.modifiers.shift(),
                     },
                 );
                 shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                let mut changed = state.bar_hover
+                    || state.hover_row.is_some()
+                    || state.hover_handle.is_some()
+                    || state.hover_chevron.is_some()
+                    || state.hover_task.is_some()
+                    || state.hover_add.is_some()
+                    || state.hover_cell.is_some()
+                    || state.hover_grip.is_some();
+                state.bar_hover = false;
+                state.hover_row = None;
+                state.hover_handle = None;
+                state.hover_chevron = None;
+                state.hover_task = None;
+                state.hover_add = None;
+                state.hover_cell = None;
+                state.hover_grip = None;
+                if state.hover_link.take().is_some() {
+                    publish(shell, Action::HoverLink(None));
+                    changed = true;
+                }
+                if !state.dragging && state.handle_drag.is_none() {
+                    state.cursor_pos = None;
+                }
+                if changed {
+                    shell.request_redraw();
+                }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if state.bar_hover != on_bar {
@@ -517,7 +550,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 let lp = local(*position);
                 state.cursor_pos =
-                    (bounds.contains(*position) || state.handle_drag.is_some()).then_some(lp);
+                    (bounds.contains(*position) || state.handle_drag.is_some() || state.dragging)
+                        .then_some(lp);
                 if let Some(grab) = state.bar_grab {
                     if let Some(t) = thumb(self.view, bounds) {
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
@@ -547,7 +581,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 } else if state.dragging {
                     publish(shell, Action::Drag(lp));
                 } else {
-                    let (new_row, new_handle, new_chevron, new_add) =
+                    let (new_row, new_handle, new_chevron, new_add, new_link, new_task) =
                         if bounds.contains(*position) && !on_bar {
                             let inner = self.view.0.borrow();
                             let chev = inner.chevron_at(lp);
@@ -560,10 +594,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             // table stays the hovered row.
                             let row = add.or_else(|| inner.gutter_row_at(lp));
                             let handle = if editing { inner.handle_at(lp) } else { None };
-                            (row, handle, chev, add)
+                            let link = inner.link_under(lp);
+                            let task = inner.task_box_under(lp);
+                            (row, handle, chev, add, link, task)
                         } else {
-                            (None, None, None, None)
+                            (None, None, None, None, None, None)
                         };
+                    if state.hover_link != new_link {
+                        state.hover_link = new_link.clone();
+                        publish(shell, Action::HoverLink(new_link));
+                    }
                     let (new_cell, new_grip) = if editing && bounds.contains(*position) && !on_bar {
                         let inner = self.view.0.borrow();
                         (inner.table_cell_at(lp), inner.table_grip_at(lp))
@@ -579,11 +619,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         || state.hover_handle != new_handle
                         || state.hover_chevron != new_chevron
                         || state.hover_add != new_add
+                        || state.hover_task != new_task
                     {
                         state.hover_row = new_row;
                         state.hover_handle = new_handle;
                         state.hover_chevron = new_chevron;
                         state.hover_add = new_add;
+                        state.hover_task = new_task;
                         shell.request_redraw();
                     }
                 }
@@ -734,6 +776,29 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 state.preedit = None;
             }
             Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if state.dragging {
+                    if let Some(lp) = state.cursor_pos {
+                        let max_scroll = self.view.0.borrow().max_scroll();
+                        let cur_scroll = self.view.scroll();
+                        if lp.y < AUTO_SCROLL_EDGE && cur_scroll > 0.0 {
+                            let speed = ((AUTO_SCROLL_EDGE - lp.y) / AUTO_SCROLL_EDGE)
+                                .clamp(0.4, 3.0)
+                                * AUTO_SCROLL_STEP;
+                            publish(shell, Action::Scroll(-speed));
+                            publish(shell, Action::Drag(lp));
+                            shell.request_redraw();
+                        } else if lp.y > bounds.height - AUTO_SCROLL_EDGE && cur_scroll < max_scroll
+                        {
+                            let speed = ((lp.y - (bounds.height - AUTO_SCROLL_EDGE))
+                                / AUTO_SCROLL_EDGE)
+                                .clamp(0.4, 3.0)
+                                * AUTO_SCROLL_STEP;
+                            publish(shell, Action::Scroll(speed));
+                            publish(shell, Action::Drag(lp));
+                            shell.request_redraw();
+                        }
+                    }
+                }
                 if state.handle_drag.as_ref().is_some_and(|d| d.moved) {
                     if let Some(lp) = state.cursor_pos {
                         let slot = self.view.drop_slot_at(lp);
@@ -919,7 +984,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     draw_table_back(renderer, grid, at, &st);
                 }
                 if let Some(marker) = row.spec.marker() {
-                    draw_marker(renderer, marker, at, shaped.line_height, &st, clip);
+                    draw_marker(
+                        renderer,
+                        marker,
+                        at,
+                        shaped.line_height,
+                        &st,
+                        clip,
+                        state.hover_task == Some(row.spec.key),
+                    );
                 }
                 // Search highlights, then chips, then the selection.
                 for (range, current) in inner.highlights(row.spec.key) {
@@ -964,6 +1037,45 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         );
                     }
                 }
+                if self.view.editing()
+                    && state.preedit.is_none()
+                    && inner.caret == Some(Pos { row: i, byte: 0 })
+                    && row.spec.text_str().is_empty()
+                    && row.spec.table_cols().is_none()
+                {
+                    if let Some(hint) = empty_row_placeholder(&row.spec) {
+                        use iced::advanced::text::{
+                            Alignment, LineHeight, Shaping, Text, Wrapping,
+                        };
+                        let role = row.spec.role().unwrap_or(super::rows::TextRole::Paragraph);
+                        let m = text_layout::metrics(role, "", &st.typ);
+                        let font = if role == super::rows::TextRole::Code {
+                            iced::Font::MONOSPACE
+                        } else {
+                            iced::Font::DEFAULT
+                        };
+                        let color = Color {
+                            a: 0.45,
+                            ..st.muted
+                        };
+                        renderer.fill_text(
+                            Text {
+                                content: hint.to_string(),
+                                bounds: Size::new(inner.row_width(i), shaped.line_height),
+                                size: iced::Pixels(m.font_size),
+                                line_height: LineHeight::Absolute(iced::Pixels(shaped.line_height)),
+                                font,
+                                align_x: Alignment::Default,
+                                align_y: iced::alignment::Vertical::Top,
+                                shaping: Shaping::Auto,
+                                wrapping: Wrapping::None,
+                            },
+                            Point::new(at.x + 2.0, at.y),
+                            color,
+                            clip,
+                        );
+                    }
+                }
                 renderer.fill_raw(Raw {
                     buffer: std::sync::Arc::downgrade(&shaped.buffer),
                     position: at,
@@ -980,6 +1092,30 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 if let Some(grid) = &shaped.grid {
                     draw_table_front(renderer, grid, at, &st);
+                    if self.view.editing() {
+                        if let Some(cell_r) = inner.active_table_cell_rect(i) {
+                            let win_cell = cell_r + Vector::new(bounds.x, bounds.y);
+                            renderer.fill_quad(
+                                renderer::Quad {
+                                    bounds: win_cell,
+                                    border: iced::Border {
+                                        color: Color {
+                                            a: 0.55,
+                                            ..st.accent
+                                        },
+                                        width: 1.5,
+                                        radius: 2.0.into(),
+                                    },
+                                    snap: true,
+                                    ..renderer::Quad::default()
+                                },
+                                Color {
+                                    a: 0.06,
+                                    ..st.accent
+                                },
+                            );
+                        }
+                    }
                 }
                 for d in &shaped.decos {
                     let (Deco::Underline(r) | Deco::Strike(r)) = d else {
@@ -1155,6 +1291,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 // The grips of the hovered cell's row and column; over a
                 // grip, its row or column tinted.
+                if let Some((key, grip)) = state.hover_grip {
+                    if let Some(tint_r) = inner
+                        .find(key)
+                        .and_then(|i| inner.table_grip_tint_rect(i, grip))
+                    {
+                        let win_tint = tint_r + Vector::new(bounds.x, bounds.y);
+                        quad(
+                            renderer,
+                            win_tint,
+                            2.0,
+                            Color {
+                                a: 0.12,
+                                ..st.accent
+                            },
+                        );
+                    }
+                }
                 if let Some((key, row, col)) = state.hover_cell {
                     if let Some(i) = inner.find(key) {
                         for grip in [TableGrip::Row(row), TableGrip::Col(col)] {
@@ -1250,6 +1403,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             return mouse::Interaction::default();
         }
         if state.hover_chevron.is_some()
+            || state.hover_task.is_some()
+            || (state.hover_link.is_some() && (!self.view.editing() || state.modifiers.command()))
             || (self.view.editing() && (state.hover_add.is_some() || state.hover_grip.is_some()))
         {
             return mouse::Interaction::Pointer;
@@ -1440,6 +1595,33 @@ fn table_size(grid: &text_layout::TableGrid) -> Size {
     )
 }
 
+fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {
+    use super::rows::TextRole;
+    match spec.role()? {
+        TextRole::Heading(1) => Some("Heading 1"),
+        TextRole::Heading(2) => Some("Heading 2"),
+        TextRole::Heading(3) => Some("Heading 3"),
+        TextRole::Heading(4) => Some("Heading 4"),
+        TextRole::Heading(5) => Some("Heading 5"),
+        TextRole::Heading(_) => Some("Heading 6"),
+        TextRole::Code => Some("Write code…"),
+        TextRole::Table { .. } => None,
+        TextRole::Paragraph => {
+            if matches!(spec.marker(), Some(Marker::Task(_))) {
+                Some("To-do")
+            } else if spec.marker().is_some() {
+                Some("List item")
+            } else if matches!(spec.levels.last(), Some(Level::Quote)) {
+                Some("Quote")
+            } else if spec.levels.is_empty() {
+                Some("Type '/' for commands…")
+            } else {
+                None
+            }
+        }
+    }
+}
+
 fn draw_marker(
     renderer: &mut iced::Renderer,
     marker: Marker,
@@ -1447,6 +1629,7 @@ fn draw_marker(
     line: f32,
     st: &text_layout::SurfaceStyle,
     clip: Rectangle,
+    hovered: bool,
 ) {
     use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
     use iced::advanced::Renderer as _;
@@ -1460,7 +1643,11 @@ fn draw_marker(
                 renderer::Quad {
                     bounds: r,
                     border: iced::Border {
-                        color: if checked { st.accent } else { st.muted },
+                        color: if checked || hovered {
+                            st.accent
+                        } else {
+                            st.muted
+                        },
                         width: 1.5,
                         radius: crate::theme::radius::XS.into(),
                     },
@@ -1468,6 +1655,11 @@ fn draw_marker(
                 },
                 if checked {
                     st.accent
+                } else if hovered {
+                    Color {
+                        a: 0.14,
+                        ..st.accent
+                    }
                 } else {
                     Color::TRANSPARENT
                 },

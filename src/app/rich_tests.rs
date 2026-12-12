@@ -6811,3 +6811,342 @@ fn rich_blocks_app_table_row_grip_drag_moves_the_row() {
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.markdown(), TABLE);
 }
+
+#[test]
+fn rich_ux_word_and_line_deletion() {
+    use crate::edit::{Action, Edit};
+    let mut h = H::new("alpha beta gamma\n");
+    let k = row_with(&h.app, "alpha");
+    h.click_row(k, 400.0);
+    // Delete previous word ("gamma").
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteWordBack)));
+    assert_eq!(rd(&h.app).view.row_text(k), "alpha beta ");
+    // Delete to line start.
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteLineBack)));
+    assert_eq!(rd(&h.app).view.row_text(k), "");
+    // Undo twice restores original text.
+    h.key(cmd("z", key::Code::KeyZ));
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "alpha beta gamma\n");
+
+    // Forward word & line delete from byte 0.
+    h.click_row(k, 1.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteWordForward)));
+    assert_eq!(rd(&h.app).view.row_text(k), " beta gamma");
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteLineForward)));
+    assert_eq!(rd(&h.app).view.row_text(k), "");
+
+    // Inside a table cell, DeleteWordBack stays clamped to the active cell.
+    let mut h = H::new("| left | one two |\n|---|---|\n| a | b |\n");
+    let tk = table_key(&h.app);
+    // Click second header cell near its end.
+    let tr = h.row_rect(tk);
+    h.click(Point::new(tr.x + tr.width - 10.0, tr.y + 16.0));
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteWordBack)));
+    let row_t = rd(&h.app).view.row_text(tk);
+    assert!(row_t.starts_with("left\tone "), "got table row: {row_t:?}");
+    // Deleting again removes "one " but must not delete into "left".
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(Edit::DeleteLineBack)));
+    let row_t2 = rd(&h.app).view.row_text(tk);
+    assert!(
+        row_t2.starts_with("left\t\t"),
+        "must stay clamped in cell: {row_t2:?}"
+    );
+}
+
+#[test]
+fn rich_ux_shift_click_extends_selection() {
+    let mut h = H::new("hello world again\n");
+    let k = row_with(&h.app, "hello");
+    let r = h.row_rect(k);
+    // Single click near start of row.
+    h.click(Point::new(r.x + 2.0, r.y + r.height * 0.5));
+    assert!(rd(&h.app).view.selection_text().is_none());
+    // Shift+Click further right extends the selection.
+    let end = Point::new(r.x + 110.0, r.y + r.height * 0.5);
+    h.send(
+        end,
+        vec![
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
+            Event::Mouse(mouse::Event::CursorMoved { position: end }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    let sel = rd(&h.app)
+        .view
+        .selection_text()
+        .expect("Shift+Click must extend selection");
+    assert!(sel.starts_with("hello"), "got selection: {sel:?}");
+}
+
+#[test]
+fn rich_ux_link_and_task_hover_feedback() {
+    let mut h = H::new("Visit [rmdv](https://example.com/docs) today.\n\n- [ ] ship it\n");
+    let k_link = row_with(&h.app, "Visit");
+    let r = h.row_rect(k_link);
+    // Sweep across the link text to hit the link glyph.
+    let mut hit_link = false;
+    for dx in (30..120).step_by(6) {
+        let p = Point::new(r.x + dx as f32, r.y + r.height * 0.5);
+        h.send(
+            p,
+            vec![Event::Mouse(mouse::Event::CursorMoved { position: p })],
+        );
+        if h.app
+            .hovered_link
+            .as_ref()
+            .is_some_and(|hl| hl.url == "https://example.com/docs")
+        {
+            hit_link = true;
+            break;
+        }
+    }
+    assert!(
+        hit_link,
+        "hovering link must populate hovered_link preview pill"
+    );
+    // Moving off the link clears hovered_link.
+    let off = Point::new(r.x + 2.0, r.y + r.height * 0.5);
+    h.send(
+        off,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: off })],
+    );
+    assert!(
+        h.app.hovered_link.is_none(),
+        "leaving link must clear hovered_link"
+    );
+}
+
+#[test]
+fn rich_ux_smart_url_paste_wraps_selection_as_link() {
+    let mut h = H::new("Read rmdv now.\n");
+    select_in(&mut h, "rmdv", 5, 9);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            "https://github.com/minchenlee/rmdv".into(),
+        ))));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Read [rmdv](https://github.com/minchenlee/rmdv) now.\n"
+    );
+    // One undo restores the plain text.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "Read rmdv now.\n");
+
+    // Collapsed caret pastes URL as plain text.
+    let k = row_with(&h.app, "Read");
+    h.click_row(k, 400.0);
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            " https://example.com".into(),
+        ))));
+    assert!(rd(&h.app).doc.markdown().contains("https://example.com"));
+}
+
+#[test]
+fn rich_ux_fence_math_and_slash_tab_rules() {
+    // 1. ``` + Space creates an empty code block.
+    let mut h = H::new("Intro\n");
+    let k = row_with(&h.app, "Intro");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("``` ");
+    assert!(
+        rd(&h.app).doc.markdown().contains("```\n```"),
+        "``` + space must create a fenced code block: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 2. ```rust + Enter creates a rust code block (and full-width ｀｀｀ works too).
+    let mut h = H::new("Intro\n");
+    let k = row_with(&h.app, "Intro");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("```rust");
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        rd(&h.app).doc.markdown().contains("```rust\n```"),
+        "```rust + Enter must create a rust code block: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // 3. $$ + Enter creates a math block and opens its inline source editor.
+    let mut h = H::new("Intro\n");
+    let k = row_with(&h.app, "Intro");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("$$");
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        h.app.rich.src.is_some(),
+        "$$ + Enter must open math source editor"
+    );
+    assert!(rd(&h.app).doc.markdown().contains("$$"));
+
+    // 4. ```mermaid + Enter creates a mermaid diagram and opens its source editor.
+    let mut h = H::new("Intro\n");
+    let k = row_with(&h.app, "Intro");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("```mermaid");
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        h.app.rich.src.is_some(),
+        "```mermaid + Enter must open diagram source editor"
+    );
+    assert!(rd(&h.app).doc.markdown().contains("```mermaid"));
+
+    // 5. `1) ` triggers an ordered list; `/h2` + Tab converts to H2.
+    let mut h = H::new("Top\n");
+    let k = row_with(&h.app, "Top");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.type_text("1) first");
+    assert!(
+        rd(&h.app).doc.markdown().contains("1. first"),
+        "1) must trigger ordered list: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    let mut h = H::new("Top\n");
+    let k = row_with(&h.app, "Top");
+    h.click_row(k, 200.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    h.key(ch("/", key::Code::Slash));
+    h.type_text("h2");
+    h.key(named(key::Named::Tab, key::Code::Tab));
+    assert!(h.app.rich_slash_items().is_none());
+    assert_eq!(
+        rd(&h.app).doc.nodes().last().and_then(|n| n.role()),
+        Some(crate::doc::Role::Heading(2))
+    );
+}
+
+#[test]
+fn rich_ux_cmd_enter_and_duplicate_shortcuts() {
+    use crate::edit::{Action, Edit};
+
+    // 1. Cmd+Enter toggles task checkbox.
+    let mut h = H::new("- [ ] buy milk\n");
+    let k = row_with(&h.app, "buy milk");
+    h.click_row(k, 60.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::CmdEnter)));
+    assert_eq!(rd(&h.app).doc.markdown(), "- [x] buy milk\n");
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::CmdEnter)));
+    assert_eq!(rd(&h.app).doc.markdown(), "- [ ] buy milk\n");
+
+    // 2. Cmd+Enter inside a code block exits to a new paragraph below without dropping code.
+    let mut h = H::new("```rust\nlet x = 1;\n```\n");
+    let k = row_with(&h.app, "let x = 1;");
+    h.click_row(k, 40.0);
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::CmdEnter)));
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.contains("let x = 1;"), "code must stay intact: {md}");
+    assert_eq!(
+        rd(&h.app).doc.nodes().last().and_then(|n| n.role()),
+        Some(crate::doc::Role::Paragraph)
+    );
+
+    // 3. Cmd+Enter inside a table exits to a new paragraph below without dropping any row.
+    let mut h = H::new(TABLE);
+    let tk = table_key(&h.app);
+    let tr = h.row_rect(tk);
+    h.click(Point::new(tr.x + 12.0, tr.y + 12.0));
+    let _ = h.app.update(Message::Rich(Action::Edit(Edit::CmdEnter)));
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        md.contains("| e | f |"),
+        "table rows must remain intact: {md}"
+    );
+    assert_eq!(
+        rd(&h.app).doc.nodes().last().and_then(|n| n.role()),
+        Some(crate::doc::Role::Paragraph)
+    );
+
+    // 4. Cmd+D duplicates the current block.
+    let mut h = H::new("Repeat me\n");
+    let k = row_with(&h.app, "Repeat me");
+    h.click_row(k, 30.0);
+    h.key(cmd("d", key::Code::KeyD));
+    assert_eq!(rd(&h.app).doc.markdown(), "Repeat me\n\nRepeat me\n");
+}
+
+#[test]
+fn rich_ux_toolbar_active_marks_link_and_code_copy() {
+    use crate::edit::BlockKind;
+
+    // 1. Selection toolbar detects active marks & current block kind.
+    let mut h = H::new("## ***important*** plain\n");
+    select_in(&mut h, "important", 0, 9);
+    let gen = h.app.rich_sel_bar_gen();
+    let _ = h.app.update(Message::RichSelectionToolbarShow(gen));
+    let state = h
+        .app
+        .rich_selection_toolbar_state()
+        .expect("toolbar must be open");
+    assert_eq!(
+        state,
+        (true, true, false, false, false, Some(BlockKind::Heading(2)))
+    );
+    // Open Turn-into dropdown and verify view builds cleanly.
+    let _ = h.app.update(Message::RichSelectionOp(
+        crate::app::message::RichSelectionOp::ToggleTurnInto,
+    ));
+    let _ = h.raw(Point::ORIGIN, vec![]);
+
+    // 2. Link popover Remove button unlinks the link.
+    let mut h = H::new("See [docs](https://example.com) here.\n");
+    let k = row_with(&h.app, "docs");
+    let r = h.row_rect(k);
+    h.click(Point::new(r.x + 2.0, r.y + r.height * 0.5));
+    select_in(&mut h, "docs", 4, 8);
+    h.key(cmd("k", key::Code::KeyK));
+    assert_eq!(h.app.rich_link_field(), Some("https://example.com"));
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    let _ = h.app.update(Message::RichLinkRemove);
+    assert!(h.app.rich_link_field().is_none());
+    assert_eq!(rd(&h.app).doc.markdown(), "See docs here.\n");
+
+    // 3. RichCodeCopy emits CopyBlockSource with the code block's text.
+    let mut h = H::new("```rust\nfn main() {}\n```\n");
+    let k = row_with(&h.app, "fn main()");
+    h.click_row(k, 20.0);
+    let _ = h.raw(Point::ORIGIN, vec![]);
+    let task = h.app.update(Message::RichCodeCopy);
+    let msgs = outputs(task);
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Message::CopyBlockSource(s, _) if s == "fn main() {}")),
+        "RichCodeCopy must emit CopyBlockSource: {msgs:?}"
+    );
+}
+
+#[test]
+fn rich_ux_placeholder_only_shows_while_editing() {
+    let mut app = App::rich_for_test("\n");
+    app.pin_dark_theme_for_test();
+    let mut h = H::with(app);
+    // Reading state: empty document has no placeholder text.
+    let reading_px = h.pixels_with_cursor(mouse::Cursor::Unavailable);
+    // Enter editing mode by clicking the empty row.
+    let k = rd(&h.app).view.keys()[0];
+    h.click_row(k, 10.0);
+    let editing_px = h.pixels_with_cursor(mouse::Cursor::Unavailable);
+    // Editing pixels differ from reading pixels because caret + placeholder render.
+    assert_ne!(reading_px, editing_px);
+}

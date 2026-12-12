@@ -51,6 +51,8 @@ pub enum BlockChange {
     Quote,
     /// A horizontal rule (thematic break).
     Rule,
+    /// A fenced code block (triggered by `` ``` `` + Space).
+    Code,
 }
 
 /// Typed syntax that turns into structure (spec 6.4). Triggers are ASCII;
