@@ -25,14 +25,14 @@ pub(crate) const HANDLE_H: f32 = 20.0;
 pub(crate) const HANDLE_GAP: f32 = 4.0;
 /// Heading fold chevron hit square matching `crate::render::FOLD_CHEVRON_HIT`.
 pub(crate) const FOLD_CHEVRON_HIT: f32 = 24.0;
-/// A table's add-column bar (Min's design, 2026-12-05): its width and its
-/// gap to the table's right edge. There is no bar below a table: blocks are
-/// `BLOCK_GAP` apart, so it would cover the next block; Tab in the last cell
-/// and Enter in the last row add a row.
+/// A table's add-column bar: its width and its gap to the table's right edge.
 pub(crate) const TABLE_ADD_W: f32 = 16.0;
 pub(crate) const TABLE_ADD_GAP: f32 = 6.0;
-/// A table column grip: a pill in the top edge of the header cell.
-pub(crate) const TABLE_COL_GRIP: Size = Size::new(24.0, 10.0);
+/// A table's add-row bar: a thin strip below the table shown while editing.
+pub(crate) const TABLE_ADD_ROW_H: f32 = 14.0;
+pub(crate) const TABLE_ADD_ROW_GAP: f32 = 3.0;
+/// A table column grip: a pill straddling the top edge of the header cell.
+pub(crate) const TABLE_COL_GRIP: Size = Size::new(26.0, 10.0);
 
 /// A row or column grip of a table (Min, 2026-12-05): a click opens that
 /// row's or column's menu. The header row has none: a table needs it.
@@ -247,6 +247,9 @@ pub enum Action {
     /// A table's add-column bar clicked: a column after the last. The owner
     /// edits the table; the view does nothing.
     TableAddColumn(RowKey),
+    /// A table's add-row bar clicked: a row after the last. The owner edits
+    /// the table; the view does nothing.
+    TableAddRow(RowKey),
     /// A table's row or column grip clicked: the owner opens its menu.
     TableGrip {
         key: RowKey,
@@ -564,6 +567,28 @@ impl Inner {
         ))
     }
 
+    /// The add-row bar below table row `i` in widget coordinates.
+    pub fn table_add_row_rect(&self, i: usize) -> Option<Rectangle> {
+        let row = self.rows.get(i)?;
+        let grid = row.shaped.as_ref()?.grid.as_ref()?;
+        let w: f32 = grid.cols.iter().sum();
+        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
+        let h = grid.rows.iter().sum::<f32>() + rules;
+        Some(Rectangle::new(
+            Point::new(self.row_x(i), row.top - self.scroll + h + TABLE_ADD_ROW_GAP),
+            Size::new(w, TABLE_ADD_ROW_H),
+        ))
+    }
+
+    /// The full outer frame of table row `i` in widget coordinates.
+    pub fn table_bounds_rect(&self, i: usize) -> Option<Rectangle> {
+        let (at, grid) = self.table_frame(i)?;
+        let w: f32 = grid.cols.iter().sum();
+        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
+        let h = grid.rows.iter().sum::<f32>() + rules;
+        Some(Rectangle::new(at, Size::new(w, h)))
+    }
+
     /// The top left of table row `i`'s frame in widget coordinates, and its
     /// grid.
     fn table_frame(&self, i: usize) -> Option<(Point, &text_layout::TableGrid)> {
@@ -573,7 +598,8 @@ impl Inner {
     }
 
     /// The grip of `grip` in table row `i`, in widget coordinates: a row's
-    /// in the gutter beside it, a column's in the top edge of its header.
+    /// in the gutter beside it, a column's straddling the top edge of its
+    /// header so it never covers header text.
     pub fn table_grip_rect(&self, i: usize, grip: TableGrip) -> Option<Rectangle> {
         let (at, grid) = self.table_frame(i)?;
         match grip {
@@ -593,7 +619,10 @@ impl Inner {
                 let w = *grid.cols.get(c)?;
                 let x = at.x + grid.cols[..c].iter().sum::<f32>();
                 Some(Rectangle::new(
-                    Point::new(x + (w - TABLE_COL_GRIP.width) * 0.5, at.y + 1.0),
+                    Point::new(
+                        x + (w - TABLE_COL_GRIP.width) * 0.5,
+                        at.y - TABLE_COL_GRIP.height * 0.5,
+                    ),
                     TABLE_COL_GRIP,
                 ))
             }
@@ -640,23 +669,39 @@ impl Inner {
 
     /// The table cell beside or under widget-local point `p`: its table,
     /// row and column. Left of the table (the row grips) counts as its
-    /// first column.
+    /// first column, and the thin band straddling the top edge (column grips)
+    /// counts as its header row so moving onto a grip never flickers.
     pub fn table_cell_at(&self, p: Point) -> Option<(RowKey, usize, usize)> {
         let doc_y = p.y + self.scroll;
-        let i = self.row_at(doc_y)?;
+        let top_pad = TABLE_COL_GRIP.height * 0.5 + 1.0;
+        let i = self
+            .row_at(doc_y)
+            .filter(|&i| self.table_frame(i).is_some())
+            .or_else(|| {
+                self.row_at(doc_y + top_pad).filter(|&i| {
+                    self.table_frame(i)
+                        .is_some_and(|(at, _)| p.y >= at.y - top_pad && p.y < at.y)
+                })
+            })?;
         let (at, grid) = self.table_frame(i)?;
         let w: f32 = grid.cols.iter().sum();
         if p.x < at.x - HANDLE_GAP - HANDLE_W - 4.0 || p.x > at.x + w {
             return None;
         }
         let mut y = at.y;
-        let mut row = None;
-        for (r, h) in grid.rows.iter().enumerate() {
-            if p.y >= y && p.y < y + h + text_layout::TABLE_RULE {
-                row = Some(r);
-                break;
+        let mut row = if p.y >= at.y - top_pad && p.y < at.y {
+            Some(0)
+        } else {
+            None
+        };
+        if row.is_none() {
+            for (r, h) in grid.rows.iter().enumerate() {
+                if p.y >= y && p.y < y + h + text_layout::TABLE_RULE {
+                    row = Some(r);
+                    break;
+                }
+                y += h + text_layout::TABLE_RULE;
             }
-            y += h + text_layout::TABLE_RULE;
         }
         let row = row?;
         let mut x = at.x;
@@ -735,6 +780,24 @@ impl Inner {
                 break;
             }
             if self.table_add_rect(i).is_some_and(|r| r.contains(p)) {
+                return Some(row.spec.key);
+            }
+        }
+        None
+    }
+
+    /// The table whose bottom add-row bar is under widget-local point `p`.
+    pub fn table_add_row_at(&self, p: Point) -> Option<RowKey> {
+        let doc_y = p.y + self.scroll;
+        let margin = TABLE_ADD_ROW_GAP + TABLE_ADD_ROW_H + 2.0;
+        let start = self
+            .rows
+            .partition_point(|r| r.top + r.height + margin < doc_y);
+        for (i, row) in self.rows.iter().enumerate().skip(start) {
+            if row.top > doc_y {
+                break;
+            }
+            if self.table_add_row_rect(i).is_some_and(|r| r.contains(p)) {
                 return Some(row.spec.key);
             }
         }
@@ -1951,6 +2014,7 @@ impl Inner {
                 Some(Request::ToggleFold(key))
             }
             Action::TableAddColumn(_)
+            | Action::TableAddRow(_)
             | Action::TableGrip { .. }
             | Action::TableMoveRow { .. }
             | Action::TableMoveCol { .. }
@@ -2791,6 +2855,12 @@ impl View {
     pub fn row_table_add_rect(&self, key: RowKey) -> Option<Rectangle> {
         let inner = self.0.borrow();
         inner.table_add_rect(inner.find(key)?)
+    }
+
+    /// The bottom add-row bar of table row `key`, in widget coordinates.
+    pub fn row_table_add_row_rect(&self, key: RowKey) -> Option<Rectangle> {
+        let inner = self.0.borrow();
+        inner.table_add_row_rect(inner.find(key)?)
     }
 
     pub fn row_chevron_rect(&self, key: RowKey) -> Option<Rectangle> {

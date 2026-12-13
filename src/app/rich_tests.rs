@@ -7405,3 +7405,186 @@ fn rich_ux_keyboard_delete_divider_math_and_code_blocks() {
         .update(Message::Rich(Action::Edit(crate::edit::Edit::DeleteUnit)));
     assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
 }
+
+#[test]
+fn rich_ux_table_add_row_bar_and_grip_menu_ops() {
+    let src = "Intro.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter.\n";
+    let mut h = H::new(src);
+    let tk = table_key(&h.app);
+    // Reading mode: clicking the bottom add-row bar area does not mutate.
+    let add_row_r = rd(&h.app)
+        .view
+        .row_table_add_row_rect(tk)
+        .expect("bottom add-row bar");
+    h.click(add_row_r.center() + h.origin);
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+
+    // Enter editing on the table, then click the bottom add-row bar.
+    let r = h.row_rect(tk);
+    h.click(Point::new(r.x + 12.0, r.y + 12.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let add_row_r = rd(&h.app)
+        .view
+        .row_table_add_row_rect(tk)
+        .expect("bottom add-row bar");
+    h.click(add_row_r.center() + h.origin);
+    h.type_text("3");
+    assert!(
+        rd(&h.app).doc.markdown().contains("| 3 |  |"),
+        "bottom add-row bar appends a row and focuses col 0: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+
+    // Row grip menu: Duplicate row & Clear row.
+    let dup = table_grip_item(&mut h, crate::edit::TableGrip::Row(1), "Duplicate row")
+        .expect("Duplicate row menu item");
+    let _ = h.app.update(dup);
+    assert_eq!(
+        rd(&h.app).doc.markdown().matches("| 1 | 2 |").count(),
+        2,
+        "Duplicate row clones row 1 below it: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    let clr = table_grip_item(&mut h, crate::edit::TableGrip::Row(2), "Clear row")
+        .expect("Clear row menu item");
+    let _ = h.app.update(clr);
+    assert_eq!(
+        rd(&h.app).doc.markdown().matches("| 1 | 2 |").count(),
+        1,
+        "Clear row empties all cells in row 2"
+    );
+
+    // Column grip menu: Align right, Duplicate column, Clear column, TSV export.
+    let align_r = table_grip_item(&mut h, crate::edit::TableGrip::Col(1), "Align right")
+        .expect("Align right menu item");
+    let _ = h.app.update(align_r);
+    assert!(
+        rd(&h.app).doc.markdown().contains("---:"),
+        "Align right updates GFM delimiter: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    // Re-opening column grip menu marks the active alignment with ✓.
+    assert!(
+        table_grip_item(&mut h, crate::edit::TableGrip::Col(1), "✓ Align right").is_some(),
+        "active alignment is checked in the column grip menu"
+    );
+    let dup_c = table_grip_item(&mut h, crate::edit::TableGrip::Col(0), "Duplicate column")
+        .expect("Duplicate column menu item");
+    let _ = h.app.update(dup_c);
+    assert!(
+        rd(&h.app).doc.markdown().contains("| A | A | B |"),
+        "Duplicate column clones column 0 to its right: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    let clr_c = table_grip_item(&mut h, crate::edit::TableGrip::Col(1), "Clear column")
+        .expect("Clear column menu item");
+    let _ = h.app.update(clr_c);
+    assert!(
+        rd(&h.app).doc.markdown().contains("| A |  | B |"),
+        "Clear column empties header & body cells in column 1: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    let tsv = rd(&h.app).doc.table_to_tsv(NodeId(tk)).expect("tsv");
+    assert!(tsv.starts_with("A\t\tB\n1\t\t2\n"), "TSV export: {tsv:?}");
+}
+
+#[test]
+fn rich_ux_table_keyboard_flow_tsv_paste_and_deletion() {
+    let src = "Above\n\n| K | V |\n|---|---|\n| r1 | v1 |\n| r2 | v2 |\n\nBelow\n";
+    let mut h = H::new(src);
+    let tk = table_key(&h.app);
+    // Put caret in row 2 (`r2`) and move it up with ⌥↑, then back down with ⌥↓.
+    let r2_byte = rd(&h.app).view.row_text(tk).find("r2").expect("r2 cell");
+    rd(&h.app).view.set_caret(Some(TextPos {
+        key: tk,
+        byte: r2_byte,
+    }));
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::MoveUnitUp)));
+    let after_up = rd(&h.app).doc.markdown();
+    assert!(
+        after_up.find("| r2 | v2 |").unwrap() < after_up.find("| r1 | v1 |").unwrap(),
+        "⌥↑ inside a table moves the active body row up: {after_up:?}"
+    );
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::MoveUnitDown)));
+    let after_down = rd(&h.app).doc.markdown();
+    assert!(
+        after_down.find("| r1 | v1 |").unwrap() < after_down.find("| r2 | v2 |").unwrap(),
+        "⌥↓ inside a table moves the active body row down: {after_down:?}"
+    );
+
+    // Shift+Enter moves up one row in the same column.
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::LineBreak)));
+    assert_eq!(
+        rd(&h.app).doc.table_selection().map(|ts| ts.cell),
+        Some(crate::doc::CellPos { row: 1, col: 0 }),
+        "Shift+Enter moves caret up one row in the same column"
+    );
+
+    // ⌘D inside a table duplicates the active row.
+    let _ = h.app.update(Message::Rich(Action::Edit(
+        crate::edit::Edit::DuplicateUnit,
+    )));
+    assert_eq!(
+        rd(&h.app).doc.markdown().matches("| r1 | v1 |").count(),
+        2,
+        "⌘D inside a table duplicates the active row: {:?}",
+        rd(&h.app).doc.markdown()
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+
+    // TSV paste from a spreadsheet expands missing columns & rows in one undo step.
+    let before_paste = rd(&h.app).doc.markdown();
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::Paste(
+            "P1\tQ1\tR1\nP2\tQ2\tR2\n".into(),
+        ))));
+    let pasted = rd(&h.app).doc.markdown();
+    assert!(
+        pasted.contains("| P1 | Q1 | R1 |") && pasted.contains("| P2 | Q2 | R2 |"),
+        "TSV paste expands grid across cells, rows, and columns: {pasted:?}"
+    );
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), before_paste);
+
+    // Keyboard deletion: Backspace from Below selects a non-empty table,
+    // Enter enters cell (0,0), and a second Backspace deletes the table.
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(tk)),
+        "first Backspace after non-empty table selects the table"
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(
+        rd(&h.app).doc.table_selection().map(|ts| ts.cell),
+        Some(crate::doc::CellPos { row: 0, col: 0 }),
+        "Enter on a block-selected table enters cell (0, 0)"
+    );
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+
+    // Empty table: Backspace from Below deletes it directly, and Backspace
+    // at (0, 0) inside an empty table deletes it directly.
+    let mut h = H::new("Above\n\n|  |  |\n|---|---|\n|  |  |\n\nBelow\n");
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+
+    let mut h = H::new("Above\n\n|  |  |\n|---|---|\n|  |  |\n\nBelow\n");
+    let etk = table_key(&h.app);
+    rd(&h.app)
+        .view
+        .set_caret(Some(TextPos { key: etk, byte: 0 }));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+}

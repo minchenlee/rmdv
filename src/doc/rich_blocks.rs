@@ -859,6 +859,301 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Sets the GFM column alignment (`Left`, `Center`, `Right`, `None`) for
+    /// column `col` of table `id`, touching only the delimiter row on disk.
+    pub fn set_col_align(&mut self, id: NodeId, col: usize, align: Alignment) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let (cols, old_rows_len) = {
+            let t = node.table()?;
+            (t.cols(), t.rows.len())
+        };
+        if col >= cols {
+            return None;
+        }
+        if node.table()?.align.get(col).copied() == Some(align) {
+            return None;
+        }
+        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        if table.align.len() < cols {
+            table.align.resize(cols, Alignment::None);
+        }
+        table.align[col] = align;
+        if let Some(ts) = node.syntax.table.as_mut() {
+            ts.delim_dirty = true;
+        }
+        node.dirty = true;
+        let after_table = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .or_else(|| Some(TableSelection::caret(id, CellPos { row: 0, col }, 0)));
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = after_table;
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Duplicates row `row` (`0` = header, `1..` = body) of table `id`
+    /// immediately below it, placing the caret at the new row in the active
+    /// column.
+    pub fn duplicate_row(&mut self, id: NodeId, row: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let (cols, old_rows_len) = {
+            let t = node.table()?;
+            (t.cols(), t.rows.len())
+        };
+        if cols == 0 || row > old_rows_len {
+            return None;
+        }
+        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let cloned = if row == 0 {
+            table.head.clone()
+        } else {
+            table.rows[row - 1].clone()
+        };
+        let insert_bidx = row;
+        table.rows.insert(insert_bidx, cloned);
+        if let Some(ts) = node.syntax.table.as_mut() {
+            ts.body_lines.insert(insert_bidx, (String::new(), true));
+        }
+        let target_row = 1 + insert_bidx;
+        let col = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.col.min(cols - 1));
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(
+            id,
+            CellPos {
+                row: target_row,
+                col,
+            },
+            0,
+        ));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Duplicates column `col` of table `id` immediately to its right (header,
+    /// alignment, and every body cell) in one undo step.
+    pub fn duplicate_col(&mut self, id: NodeId, col: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let cols = node.table()?.cols();
+        if col >= cols {
+            return None;
+        }
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let align = table.align.get(col).copied().unwrap_or(Alignment::None);
+        table.align.insert(col + 1, align);
+        let head = table.head[col].clone();
+        table.head.insert(col + 1, head);
+        for row in &mut table.rows {
+            let cell = row.get(col).cloned().unwrap_or_default();
+            row.insert((col + 1).min(row.len()), cell);
+        }
+        let rows_len = table.rows.len();
+        let row_count = table.row_count();
+        mark_table_all_dirty(&mut node.syntax, rows_len);
+        node.dirty = true;
+        let row = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.row.min(row_count.saturating_sub(1)));
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col: col + 1 }, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Clears every cell in row `row` (`0` = header, `1..` = body) of table
+    /// `id`. Returns `None` if the row is already completely empty.
+    pub fn clear_row(&mut self, id: NodeId, row: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let (cols, old_rows_len) = {
+            let t = node.table()?;
+            (t.cols(), t.rows.len())
+        };
+        if cols == 0 || row > old_rows_len {
+            return None;
+        }
+        let any_non_empty = {
+            let t = node.table()?;
+            let cells = if row == 0 { &t.head } else { &t.rows[row - 1] };
+            cells.iter().any(|c| !c.is_empty())
+        };
+        if !any_non_empty {
+            return None;
+        }
+        ensure_table_syntax(&mut node.syntax, old_rows_len);
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let cells = if row == 0 {
+            &mut table.head
+        } else {
+            &mut table.rows[row - 1]
+        };
+        for c in cells {
+            *c = Rich::default();
+        }
+        if let Some(ts) = node.syntax.table.as_mut() {
+            if row == 0 {
+                ts.head_dirty = true;
+            } else if let Some(entry) = ts.body_lines.get_mut(row - 1) {
+                entry.1 = true;
+            }
+        }
+        let col = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.col.min(cols - 1));
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Delete);
+        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col }, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Clears every cell in column `col` (header and body) of table `id`.
+    /// Returns `None` if every cell in that column is already empty.
+    pub fn clear_col(&mut self, id: NodeId, col: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let cols = node.table()?.cols();
+        if col >= cols {
+            return None;
+        }
+        let any_non_empty = {
+            let t = node.table()?;
+            !t.head[col].is_empty()
+                || t.rows
+                    .iter()
+                    .any(|r| r.get(col).is_some_and(|c| !c.is_empty()))
+        };
+        if !any_non_empty {
+            return None;
+        }
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        table.head[col] = Rich::default();
+        for r in &mut table.rows {
+            if let Some(c) = r.get_mut(col) {
+                *c = Rich::default();
+            }
+        }
+        let rows_len = table.rows.len();
+        let row_count = table.row_count();
+        mark_table_all_dirty(&mut node.syntax, rows_len);
+        node.dirty = true;
+        let row = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.row.min(row_count.saturating_sub(1)));
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Delete);
+        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col }, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Pastes a 2D grid of cell strings (e.g. TSV from a spreadsheet or
+    /// multi-line text) starting at `start`, automatically adding any missing
+    /// rows and columns in one atomic undo step.
+    pub fn paste_table_grid(
+        &mut self,
+        id: NodeId,
+        start: CellPos,
+        grid: &[Vec<String>],
+    ) -> Option<Change> {
+        let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        if grid.is_empty() || max_cols == 0 {
+            return None;
+        }
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let need_cols = start.col + max_cols;
+        let need_rows = start.row + grid.len();
+        if table.cols() < need_cols {
+            let add = need_cols - table.cols();
+            table
+                .align
+                .extend(std::iter::repeat_n(Alignment::None, add));
+            table.head.extend(std::iter::repeat_n(Rich::default(), add));
+            for r in &mut table.rows {
+                if r.len() < need_cols {
+                    r.resize_with(need_cols, Rich::default);
+                }
+            }
+        }
+        let cols = table.cols();
+        while table.row_count() < need_rows {
+            table.rows.push(vec![Rich::default(); cols]);
+        }
+        let mut last_cell = start;
+        let mut last_len = 0usize;
+        for (dr, row_vals) in grid.iter().enumerate() {
+            for (dc, val) in row_vals.iter().enumerate() {
+                let target = CellPos {
+                    row: start.row + dr,
+                    col: start.col + dc,
+                };
+                let clean = val.replace(['\r', '\n', '\t'], " ");
+                let mut rich = Rich::default();
+                if !clean.is_empty() {
+                    rich.insert(0, &clean, Marks::default());
+                }
+                last_len = rich.len();
+                last_cell = target;
+                if target.row == 0 {
+                    table.head[target.col] = rich;
+                } else {
+                    table.rows[target.row - 1][target.col] = rich;
+                }
+            }
+        }
+        let rows_len = table.rows.len();
+        mark_table_all_dirty(&mut node.syntax, rows_len);
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(id, last_cell, last_len));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// Exports table `id` as tab-separated plain text (header + body rows),
+    /// ready to paste into spreadsheets.
+    pub fn table_to_tsv(&self, id: NodeId) -> Option<String> {
+        let t = self.node(id)?.table()?;
+        let mut lines = Vec::with_capacity(t.row_count());
+        let join_row = |cells: &[Rich]| -> String {
+            cells
+                .iter()
+                .map(|c| c.text().replace(['\t', '\r', '\n'], " "))
+                .collect::<Vec<_>>()
+                .join("\t")
+        };
+        lines.push(join_row(&t.head));
+        for row in &t.rows {
+            lines.push(join_row(row));
+        }
+        Some(lines.join("\n"))
+    }
+
     /// Drops body row `row` of table `id` and leaves the table: an empty
     /// paragraph after it takes the caret (one undo step). Enter on an empty
     /// last row (Min, 2026-12-05), as Enter on an empty last line leaves a

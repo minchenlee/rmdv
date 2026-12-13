@@ -796,13 +796,21 @@ pub enum RichBlockOp {
     Table(crate::edit::RowKey, (usize, usize), TableOp),
 }
 
-/// The table items of the right-click menu (decision row 113).
+/// The table items of the right-click and row/column grip menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableOp {
     RowAbove,
     RowBelow,
+    DuplicateRow,
+    ClearRow,
     ColumnLeft,
     ColumnRight,
+    DuplicateColumn,
+    ClearColumn,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    CopyTsv,
     DeleteRow,
     DeleteColumn,
     DeleteTable,
@@ -823,8 +831,16 @@ impl TableOp {
         match self {
             TableOp::RowAbove => "Insert row above",
             TableOp::RowBelow => "Insert row below",
+            TableOp::DuplicateRow => "Duplicate row",
+            TableOp::ClearRow => "Clear row",
             TableOp::ColumnLeft => "Insert column left",
             TableOp::ColumnRight => "Insert column right",
+            TableOp::DuplicateColumn => "Duplicate column",
+            TableOp::ClearColumn => "Clear column",
+            TableOp::AlignLeft => "Align left",
+            TableOp::AlignCenter => "Align center",
+            TableOp::AlignRight => "Align right",
+            TableOp::CopyTsv => "Copy table as TSV",
             TableOp::DeleteRow => "Delete row",
             TableOp::DeleteColumn => "Delete column",
             TableOp::DeleteTable => "Delete table",

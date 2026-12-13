@@ -1862,31 +1862,74 @@ impl App {
         let Some(r) = rd.view.row_table_grip_rect(key, grip) else {
             return Task::none();
         };
-        let o = rd.view.surface_origin();
-        let (at, ops) = match grip {
-            edit::TableGrip::Row(row) => (
-                (row, 0),
-                [TableOp::RowAbove, TableOp::RowBelow, TableOp::DeleteRow],
-            ),
-            edit::TableGrip::Col(col) => (
-                (0, col),
-                [
-                    TableOp::ColumnLeft,
-                    TableOp::ColumnRight,
-                    TableOp::DeleteColumn,
-                ],
-            ),
+        let col_align = match grip {
+            edit::TableGrip::Col(col) => rd
+                .doc
+                .node(NodeId(key))
+                .and_then(|n| n.table())
+                .and_then(|t| t.align.get(col).copied()),
+            edit::TableGrip::Row(_) => None,
         };
+        let o = rd.view.surface_origin();
         let menu_at = iced::Point::new(o.x + r.x, o.y + r.y + r.height + 4.0);
         let mut entries = Vec::new();
-        for op in ops {
-            if matches!(op, TableOp::DeleteRow | TableOp::DeleteColumn) {
+        match grip {
+            edit::TableGrip::Row(row) => {
+                let at = (row, 0);
+                let item = |op: TableOp, hint: Option<&'static str>| {
+                    context_menu::MenuEntry::item(
+                        op.label(),
+                        Message::RichBlockOp(RichBlockOp::Table(key, at, op)),
+                    )
+                    .shortcut(hint)
+                };
+                entries.push(item(TableOp::RowAbove, None));
+                entries.push(item(TableOp::RowBelow, None));
+                entries.push(item(TableOp::DuplicateRow, Some("⌘D")));
+                entries.push(item(TableOp::ClearRow, None));
                 entries.push(context_menu::MenuEntry::Separator);
+                entries.push(item(TableOp::DeleteRow, None));
             }
-            entries.push(context_menu::MenuEntry::item(
-                op.label(),
-                Message::RichBlockOp(RichBlockOp::Table(key, at, op)),
-            ));
+            edit::TableGrip::Col(col) => {
+                let at = (0, col);
+                let item = |op: TableOp| {
+                    context_menu::MenuEntry::item(
+                        op.label(),
+                        Message::RichBlockOp(RichBlockOp::Table(key, at, op)),
+                    )
+                };
+                let align_item = |op: TableOp, active: bool| {
+                    let label = if active {
+                        format!("✓ {}", op.label())
+                    } else {
+                        op.label().to_string()
+                    };
+                    context_menu::MenuEntry::item(
+                        label,
+                        Message::RichBlockOp(RichBlockOp::Table(key, at, op)),
+                    )
+                };
+                entries.push(item(TableOp::ColumnLeft));
+                entries.push(item(TableOp::ColumnRight));
+                entries.push(item(TableOp::DuplicateColumn));
+                entries.push(item(TableOp::ClearColumn));
+                entries.push(context_menu::MenuEntry::Separator);
+                entries.push(align_item(
+                    TableOp::AlignLeft,
+                    matches!(col_align, Some(doc::Alignment::Left)),
+                ));
+                entries.push(align_item(
+                    TableOp::AlignCenter,
+                    matches!(col_align, Some(doc::Alignment::Center)),
+                ));
+                entries.push(align_item(
+                    TableOp::AlignRight,
+                    matches!(col_align, Some(doc::Alignment::Right)),
+                ));
+                entries.push(context_menu::MenuEntry::Separator);
+                entries.push(item(TableOp::CopyTsv));
+                entries.push(item(TableOp::DeleteColumn));
+            }
         }
         self.open_context_menu_at(menu_at, entries, None);
         Task::none()
@@ -2055,11 +2098,26 @@ impl App {
             }
             RichBlockOp::Table(key, (row, col), op) => {
                 let id = NodeId(key);
+                if matches!(op, TableOp::CopyTsv) {
+                    if let Some(tsv) = rd.doc.table_to_tsv(id) {
+                        let toast = self.show_toast("Copied table as TSV".to_string());
+                        return Task::batch([toast, iced::clipboard::write(tsv)]);
+                    }
+                    return Task::none();
+                }
                 let change = match op {
                     TableOp::RowAbove => rd.doc.insert_row(id, row),
                     TableOp::RowBelow => rd.doc.insert_row(id, row + 1),
+                    TableOp::DuplicateRow => rd.doc.duplicate_row(id, row),
+                    TableOp::ClearRow => rd.doc.clear_row(id, row),
                     TableOp::ColumnLeft => rd.doc.insert_col(id, col),
                     TableOp::ColumnRight => rd.doc.insert_col(id, col + 1),
+                    TableOp::DuplicateColumn => rd.doc.duplicate_col(id, col),
+                    TableOp::ClearColumn => rd.doc.clear_col(id, col),
+                    TableOp::AlignLeft => rd.doc.set_col_align(id, col, doc::Alignment::Left),
+                    TableOp::AlignCenter => rd.doc.set_col_align(id, col, doc::Alignment::Center),
+                    TableOp::AlignRight => rd.doc.set_col_align(id, col, doc::Alignment::Right),
+                    TableOp::CopyTsv => None,
                     TableOp::DeleteRow => rd.doc.delete_row(id, row),
                     TableOp::DeleteColumn => rd.doc.delete_col(id, col),
                     TableOp::DeleteTable => rd.doc.delete_table(id),
@@ -2070,8 +2128,8 @@ impl App {
                 };
                 // The caret: in the new row or column, else where it was.
                 let (row, col) = match op {
-                    TableOp::RowBelow => (row + 1, col),
-                    TableOp::ColumnRight => (row, col + 1),
+                    TableOp::RowBelow | TableOp::DuplicateRow => (row + 1, col),
+                    TableOp::ColumnRight | TableOp::DuplicateColumn => (row, col + 1),
                     _ => (row, col),
                 };
                 if let Some(Kind::Table(t)) = rd.doc.node(id).map(|n| n.kind()) {
@@ -2306,6 +2364,25 @@ impl App {
                 key,
                 (0, cols.saturating_sub(1)),
                 TableOp::ColumnRight,
+            ));
+        }
+        // A table's bottom add-row bar: appends a body row and focuses col 0.
+        if let Action::TableAddRow(key) = action {
+            let rows =
+                self.rich
+                    .doc
+                    .as_ref()
+                    .and_then(|rd| match rd.doc.node(NodeId(key))?.kind() {
+                        Kind::Table(t) => Some(t.row_count()),
+                        _ => None,
+                    });
+            let Some(rows) = rows else {
+                return Task::none();
+            };
+            return self.rich_block_op(RichBlockOp::Table(
+                key,
+                (rows.saturating_sub(1), 0),
+                TableOp::RowBelow,
             ));
         }
         // Clicking the surface or receiving a text edit cancels an open ⌘K
@@ -3435,6 +3512,17 @@ impl App {
                         }
                         return Task::none();
                     }
+                    if matches!(kind, Kind::Table(_)) {
+                        if let Some(rd) = self.rich.doc.as_mut() {
+                            rd.doc.set_table_selection(Some(TableSelection::caret(
+                                NodeId(key),
+                                CellPos { row: 0, col: 0 },
+                                0,
+                            )));
+                            rd.show_selection();
+                        }
+                        return Task::none();
+                    }
                 }
             }
         }
@@ -3458,17 +3546,59 @@ impl App {
                 doc.set_selection(Some(sel));
             }
         };
+        let table_caret_cell =
+            |doc: &Document, target: &Target| -> Option<(NodeId, CellPos, usize)> {
+                let p = match target {
+                    Target::Caret(p) => *p,
+                    Target::Range { start, end } if start.key == end.key => *start,
+                    _ => return None,
+                };
+                let id = NodeId(p.key);
+                let Kind::Table(t) = doc.node(id)?.kind() else {
+                    return None;
+                };
+                let cols = t.cols().max(1);
+                let (k, _, _) = table_cell_of(t, p.byte)?;
+                Some((
+                    id,
+                    CellPos {
+                        row: k / cols,
+                        col: k % cols,
+                    },
+                    t.row_count(),
+                ))
+            };
         let reveal_after_move = matches!(edit, Edit::MoveUnitUp | Edit::MoveUnitDown);
         let change = match (&edit, &target) {
             (Edit::Undo, _) => rd.doc.undo(),
             (Edit::Redo, _) => rd.doc.redo(),
             (Edit::MoveUnitUp, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.move_unit(-1)
+                if let Some((id, cell, _)) = table_caret_cell(&rd.doc, &target) {
+                    rd.doc
+                        .set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+                    if cell.row >= 2 {
+                        rd.doc.move_row(id, cell.row, cell.row - 1)
+                    } else {
+                        None
+                    }
+                } else {
+                    sync_target(&mut rd.doc, &target);
+                    rd.doc.move_unit(-1)
+                }
             }
             (Edit::MoveUnitDown, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.move_unit(1)
+                if let Some((id, cell, rows)) = table_caret_cell(&rd.doc, &target) {
+                    rd.doc
+                        .set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+                    if cell.row >= 1 && cell.row + 1 < rows {
+                        rd.doc.move_row(id, cell.row, cell.row + 2)
+                    } else {
+                        None
+                    }
+                } else {
+                    sync_target(&mut rd.doc, &target);
+                    rd.doc.move_unit(1)
+                }
             }
             (
                 Edit::MoveUnitTo {
@@ -3488,8 +3618,14 @@ impl App {
                 to_doc_block_kind(*kind).and_then(|k| rd.doc.insert_block(k))
             }
             (Edit::DuplicateUnit, _) => {
-                sync_target(&mut rd.doc, &target);
-                rd.doc.duplicate_unit()
+                if let Some((id, cell, _)) = table_caret_cell(&rd.doc, &target) {
+                    rd.doc
+                        .set_table_selection(Some(TableSelection::caret(id, cell, 0)));
+                    rd.doc.duplicate_row(id, cell.row)
+                } else {
+                    sync_target(&mut rd.doc, &target);
+                    rd.doc.duplicate_unit()
+                }
             }
             (Edit::DeleteUnit, _) => {
                 sync_target(&mut rd.doc, &target);
@@ -4239,9 +4375,14 @@ fn table_edit(
     };
     let row_empty =
         |row: usize| (0..cols).all(|col| t.cell(CellPos { row, col }).is_none_or(|c| c.is_empty()));
+    let table_empty = || (0..rows).all(row_empty);
     let doc = &mut rd.doc;
     match edit {
         Edit::Paste(s) if !local.is_empty() && doc::is_pasteable_url(s) => doc.set_link(s.trim()),
+        Edit::Paste(s) if parse_table_grid(s).is_some() => {
+            let grid = parse_table_grid(s).unwrap_or_default();
+            doc.paste_table_grid(id, cell, &grid)
+        }
         Edit::Insert(s) | Edit::Paste(s) => {
             doc.edit_cell(id, cell, local, &s.replace(['\t', '\n', '\r'], " "))
         }
@@ -4258,6 +4399,17 @@ fn table_edit(
             let p = caret?;
             if matches!(edit, Edit::Cut) {
                 return None;
+            }
+            // ⌫ at (0, 0) of an all-empty table deletes the empty table.
+            if matches!(
+                edit,
+                Edit::Backspace | Edit::DeleteWordBack | Edit::DeleteLineBack
+            ) && cell.row == 0
+                && cell.col == 0
+                && local.start == 0
+                && table_empty()
+            {
+                return rd.doc.delete_table(id);
             }
             // ⌫ at the start of an empty body row deletes the row, as ⌫
             // removes an empty list item; the caret goes to the end of
@@ -4296,6 +4448,11 @@ fn table_edit(
             None
         }
         Edit::CmdEnter => doc.exit_table(id),
+        // Shift+Enter moves up one row in the same column (symmetric with Enter).
+        Edit::LineBreak if cell.row > 0 => {
+            to_cell(doc, k - cols, true);
+            None
+        }
         Edit::Enter if cell.row + 1 < rows => {
             to_cell(doc, k + cols, true);
             None
@@ -4309,6 +4466,23 @@ fn table_edit(
         Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),
         _ => None,
     }
+}
+
+/// Parses clipboard text containing tabs or multiple lines (e.g. copied from
+/// Excel, Google Sheets, or Notion) into a 2D cell grid; single-cell text
+/// returns `None` so normal inline cell paste applies.
+fn parse_table_grid(raw: &str) -> Option<Vec<Vec<String>>> {
+    let trimmed = raw.trim_end_matches(&['\r', '\n'][..]);
+    if !trimmed.contains('\t') && !trimmed.contains('\n') && !trimmed.contains('\r') {
+        return None;
+    }
+    let normalized = trimmed.replace("\r\n", "\n").replace('\r', "\n");
+    let rows: Vec<Vec<String>> = normalized
+        .split('\n')
+        .map(|line| line.split('\t').map(str::to_string).collect())
+        .collect();
+    let multi = rows.len() > 1 || rows.iter().any(|r| r.len() > 1);
+    multi.then_some(rows)
 }
 
 fn delete_target(view: &View, p: TextPos, edit: &Edit) -> Option<TextPos> {
@@ -4452,9 +4626,9 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
 }
 
 /// When Backspace/Delete at the boundary of a text row hits a non-text embed
-/// (`Diagram`/Math, `Image`, `Opaque`) or a non-empty `Code` block, select
-/// that block as `Target::Block` so a second Backspace/Delete removes it
-/// cleanly with the keyboard.
+/// (`Diagram`/Math, `Image`, `Opaque`), a non-empty `Code` block, or a
+/// non-empty `Table`, select that block as `Target::Block` so a second
+/// Backspace/Delete removes it cleanly with the keyboard.
 fn select_adjacent_embed(rd: &mut RichDoc, key: RowKey, forward: bool) {
     let Some(i) = rd.doc.index_of(NodeId(key)) else {
         return;
@@ -4470,7 +4644,11 @@ fn select_adjacent_embed(rd: &mut RichDoc, key: RowKey, forward: bool) {
     let node = &rd.doc.nodes()[adj];
     if matches!(
         node.kind(),
-        Kind::Diagram { .. } | Kind::Image { .. } | Kind::Opaque | Kind::Code { .. }
+        Kind::Diagram { .. }
+            | Kind::Image { .. }
+            | Kind::Opaque
+            | Kind::Code { .. }
+            | Kind::Table(_)
     ) {
         let id = node.id();
         rd.doc

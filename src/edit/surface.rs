@@ -131,6 +131,8 @@ pub(crate) struct State {
     hover_task: Option<RowKey>,
     /// The table whose add-column bar is under the pointer.
     hover_add: Option<RowKey>,
+    /// The table whose bottom add-row bar is under the pointer.
+    hover_add_row: Option<RowKey>,
     /// The table cell under the pointer (its grips show) and the grip.
     hover_cell: Option<(RowKey, usize, usize)>,
     hover_grip: Option<(RowKey, TableGrip)>,
@@ -160,6 +162,7 @@ impl Default for State {
             hover_link: None,
             hover_task: None,
             hover_add: None,
+            hover_add_row: None,
             hover_cell: None,
             hover_grip: None,
             row_drag: None,
@@ -359,13 +362,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         {
             if let Some(p) = cursor.position_over(bounds) {
                 let lp = local(p);
-                let (chev, handle, add) = {
+                let (chev, handle, add, add_row) = {
                     let inner = self.view.0.borrow();
                     (
                         inner.chevron_at(lp),
                         if editing { inner.handle_at(lp) } else { None },
                         if editing {
                             inner.table_add_at(lp)
+                        } else {
+                            None
+                        },
+                        if editing {
+                            inner.table_add_row_at(lp)
                         } else {
                             None
                         },
@@ -407,6 +415,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 if let Some(key) = add {
                     publish(shell, Action::TableAddColumn(key));
+                    shell.capture_event();
+                    return;
+                }
+                if let Some(key) = add_row {
+                    publish(shell, Action::TableAddRow(key));
                     shell.capture_event();
                     return;
                 }
@@ -644,25 +657,37 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 } else if state.dragging {
                     publish(shell, Action::Drag(lp));
                 } else {
-                    let (new_row, new_handle, new_chevron, new_add, new_link, new_task) =
-                        if bounds.contains(*position) && !on_bar {
-                            let inner = self.view.0.borrow();
-                            let chev = inner.chevron_at(lp);
-                            let add = if editing {
-                                inner.table_add_at(lp)
-                            } else {
-                                None
-                            };
-                            // The bar sits outside the table: over it, its
-                            // table stays the hovered row.
-                            let row = add.or_else(|| inner.gutter_row_at(lp));
-                            let handle = if editing { inner.handle_at(lp) } else { None };
-                            let link = inner.link_under(lp);
-                            let task = inner.task_box_under(lp);
-                            (row, handle, chev, add, link, task)
+                    let (
+                        new_row,
+                        new_handle,
+                        new_chevron,
+                        new_add,
+                        new_add_row,
+                        new_link,
+                        new_task,
+                    ) = if bounds.contains(*position) && !on_bar {
+                        let inner = self.view.0.borrow();
+                        let chev = inner.chevron_at(lp);
+                        let add = if editing {
+                            inner.table_add_at(lp)
                         } else {
-                            (None, None, None, None, None, None)
+                            None
                         };
+                        let add_row = if editing {
+                            inner.table_add_row_at(lp)
+                        } else {
+                            None
+                        };
+                        // The add bars sit just outside the table: over either
+                        // of them, its table stays the hovered row.
+                        let row = add.or(add_row).or_else(|| inner.gutter_row_at(lp));
+                        let handle = if editing { inner.handle_at(lp) } else { None };
+                        let link = inner.link_under(lp);
+                        let task = inner.task_box_under(lp);
+                        (row, handle, chev, add, add_row, link, task)
+                    } else {
+                        (None, None, None, None, None, None, None)
+                    };
                     if state.hover_link != new_link {
                         state.hover_link = new_link.clone();
                         publish(shell, Action::HoverLink(new_link.map(|u| (u, *position))));
@@ -682,12 +707,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         || state.hover_handle != new_handle
                         || state.hover_chevron != new_chevron
                         || state.hover_add != new_add
+                        || state.hover_add_row != new_add_row
                         || state.hover_task != new_task
                     {
                         state.hover_row = new_row;
                         state.hover_handle = new_handle;
                         state.hover_chevron = new_chevron;
                         state.hover_add = new_add;
+                        state.hover_add_row = new_add_row;
                         state.hover_task = new_task;
                         shell.request_redraw();
                     }
@@ -1187,14 +1214,31 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 if let Some(grid) = &shaped.grid {
                     draw_table_front(renderer, grid, at, &st);
                     if self.view.editing() {
-                        if let Some(cell_r) = inner.active_table_cell_rect(i) {
+                        if inner.is_block_selected(i) {
+                            if let Some(tbl_r) = inner.table_bounds_rect(i) {
+                                let win_tbl = tbl_r + Vector::new(bounds.x, bounds.y);
+                                renderer.fill_quad(
+                                    renderer::Quad {
+                                        bounds: win_tbl,
+                                        border: iced::Border {
+                                            color: st.accent,
+                                            width: 2.0,
+                                            radius: crate::theme::radius::MD.into(),
+                                        },
+                                        snap: true,
+                                        ..renderer::Quad::default()
+                                    },
+                                    st.embed_tint,
+                                );
+                            }
+                        } else if let Some(cell_r) = inner.active_table_cell_rect(i) {
                             let win_cell = cell_r + Vector::new(bounds.x, bounds.y);
                             renderer.fill_quad(
                                 renderer::Quad {
                                     bounds: win_cell,
                                     border: iced::Border {
                                         color: Color {
-                                            a: 0.55,
+                                            a: 0.65,
                                             ..st.accent
                                         },
                                         width: 1.5,
@@ -1204,7 +1248,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                                     ..renderer::Quad::default()
                                 },
                                 Color {
-                                    a: 0.06,
+                                    a: 0.07,
                                     ..st.accent
                                 },
                             );
@@ -1334,8 +1378,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         }
                     }
                 }
-                // A table's add-column bar: while the pointer is over the
-                // table or the bar, or the caret is in the table.
+                // A table's add-column bar (right) and add-row bar (bottom):
+                // shown while editing when the pointer is over the table/bars
+                // or the caret is inside the table.
                 use iced::advanced::Renderer as _;
                 let caret_row = self.view.caret().map(|c| c.key);
                 let mut shown = vec![state.hover_row, caret_row];
@@ -1343,45 +1388,57 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     shown.pop();
                 }
                 for key in shown.into_iter().flatten() {
-                    let Some(r) = inner.find(key).and_then(|i| inner.table_add_rect(i)) else {
+                    let Some(i) = inner.find(key) else {
                         continue;
                     };
-                    let win = r + Vector::new(bounds.x, bounds.y);
-                    let hot = state.hover_add == Some(key);
-                    renderer.fill_quad(
-                        renderer::Quad {
-                            bounds: win,
-                            border: iced::Border {
-                                color: if hot { st.accent } else { st.table_border },
-                                width: 1.0,
-                                radius: 5.0.into(),
+                    for (rect, hot) in [
+                        (inner.table_add_rect(i), state.hover_add == Some(key)),
+                        (
+                            inner.table_add_row_rect(i),
+                            state.hover_add_row == Some(key),
+                        ),
+                    ] {
+                        let Some(r) = rect else {
+                            continue;
+                        };
+                        let win = r + Vector::new(bounds.x, bounds.y);
+                        renderer.fill_quad(
+                            renderer::Quad {
+                                bounds: win,
+                                border: iced::Border {
+                                    color: if hot { st.accent } else { st.table_border },
+                                    width: 1.0,
+                                    radius: 5.0.into(),
+                                },
+                                snap: true,
+                                ..renderer::Quad::default()
                             },
-                            snap: true,
-                            ..renderer::Quad::default()
-                        },
-                        if hot {
-                            st.embed_tint
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    );
-                    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
-                    renderer.fill_text(
-                        Text {
-                            content: "+".to_string(),
-                            bounds: Size::INFINITE,
-                            size: iced::Pixels(15.0),
-                            line_height: LineHeight::default(),
-                            font: iced::Font::default(),
-                            align_x: Alignment::Center,
-                            align_y: iced::alignment::Vertical::Center,
-                            shaping: Shaping::Basic,
-                            wrapping: Wrapping::None,
-                        },
-                        Point::new(win.center_x(), win.center_y()),
-                        if hot { st.fg } else { st.muted },
-                        clip,
-                    );
+                            if hot {
+                                st.embed_tint
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        );
+                        use iced::advanced::text::{
+                            Alignment, LineHeight, Shaping, Text, Wrapping,
+                        };
+                        renderer.fill_text(
+                            Text {
+                                content: "+".to_string(),
+                                bounds: Size::INFINITE,
+                                size: iced::Pixels(13.0),
+                                line_height: LineHeight::default(),
+                                font: iced::Font::default(),
+                                align_x: Alignment::Center,
+                                align_y: iced::alignment::Vertical::Center,
+                                shaping: Shaping::Basic,
+                                wrapping: Wrapping::None,
+                            },
+                            Point::new(win.center_x(), win.center_y()),
+                            if hot { st.fg } else { st.muted },
+                            clip,
+                        );
+                    }
                 }
                 // The grips of the hovered cell's row and column; over a
                 // grip, its row or column tinted.
@@ -1439,25 +1496,60 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     }
                 }
                 if let Some(drag) = state.row_drag.as_ref().filter(|d| d.moved) {
-                    if let (Some((_, y)), Some(i)) = (drag.slot, inner.find(drag.key)) {
-                        if let Some(r) = inner.table_add_rect(i) {
+                    if let Some(i) = inner.find(drag.key) {
+                        if let Some(src_r) =
+                            inner.table_grip_tint_rect(i, TableGrip::Row(drag.from))
+                        {
+                            quad(
+                                renderer,
+                                src_r + Vector::new(bounds.x, bounds.y),
+                                2.0,
+                                Color {
+                                    a: 0.16,
+                                    ..st.accent
+                                },
+                            );
+                        }
+                        if let (Some((_, y)), Some(r)) = (drag.slot, inner.table_add_rect(i)) {
                             let x = inner.row_x(i);
-                            let w = r.x - super::view::TABLE_ADD_GAP - x;
+                            let w = (r.x - super::view::TABLE_ADD_GAP - x).max(0.0);
                             quad(
                                 renderer,
                                 Rectangle::new(
                                     Point::new(bounds.x + x, bounds.y + y - 1.0),
-                                    Size::new(w.max(0.0), 2.0),
+                                    Size::new(w, 2.0),
                                 ),
                                 1.0,
+                                st.accent,
+                            );
+                            quad(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(bounds.x + x - 3.0, bounds.y + y - 3.0),
+                                    Size::new(6.0, 6.0),
+                                ),
+                                3.0,
                                 st.accent,
                             );
                         }
                     }
                 }
                 if let Some(drag) = state.col_drag.as_ref().filter(|d| d.moved) {
-                    if let (Some((_, x)), Some(i)) = (drag.slot, inner.find(drag.key)) {
-                        if let Some(r) = inner.table_add_rect(i) {
+                    if let Some(i) = inner.find(drag.key) {
+                        if let Some(src_r) =
+                            inner.table_grip_tint_rect(i, TableGrip::Col(drag.from))
+                        {
+                            quad(
+                                renderer,
+                                src_r + Vector::new(bounds.x, bounds.y),
+                                2.0,
+                                Color {
+                                    a: 0.16,
+                                    ..st.accent
+                                },
+                            );
+                        }
+                        if let (Some((_, x)), Some(r)) = (drag.slot, inner.table_add_rect(i)) {
                             quad(
                                 renderer,
                                 Rectangle::new(
@@ -1465,6 +1557,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                                     Size::new(2.0, r.height.max(0.0)),
                                 ),
                                 1.0,
+                                st.accent,
+                            );
+                            quad(
+                                renderer,
+                                Rectangle::new(
+                                    Point::new(bounds.x + x - 3.0, bounds.y + r.y - 3.0),
+                                    Size::new(6.0, 6.0),
+                                ),
+                                3.0,
                                 st.accent,
                             );
                         }
@@ -1515,7 +1616,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if state.hover_chevron.is_some()
             || state.hover_task.is_some()
             || (state.hover_link.is_some() && (!self.view.editing() || state.modifiers.command()))
-            || (self.view.editing() && state.hover_add.is_some())
+            || (self.view.editing() && (state.hover_add.is_some() || state.hover_add_row.is_some()))
         {
             return mouse::Interaction::Pointer;
         }

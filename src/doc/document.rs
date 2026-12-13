@@ -1600,6 +1600,23 @@ impl Document {
                 );
                 Some(self.apply_at(tx, now))
             }
+            Kind::Table(t)
+                if t.head.iter().all(Rich::is_empty)
+                    && t.rows.iter().all(|r| r.iter().all(Rich::is_empty)) =>
+            {
+                let kept = kept_gaps(&*self.format, &self.nodes[prev..prev + 1]);
+                let mut cur = node;
+                if !kept.is_empty() {
+                    cur.gap = kept + &cur.gap;
+                }
+                let tx = self.build(
+                    prev..i + 1,
+                    vec![cur],
+                    self.caret_at(self.nodes[i].id, 0),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
             Kind::Code { text, .. } if node.rich().is_some_and(Rich::is_empty) => {
                 let code_id = self.nodes[prev].id;
                 let code_end = text.len();
@@ -1622,8 +1639,8 @@ impl Document {
     }
 
     /// Delete at the end of a text node: merges the next text node in, removes
-    /// an adjacent Divider or empty code block, or steps into a non-empty code
-    /// block from an empty paragraph.
+    /// an adjacent Divider or empty code/table block, or steps into a non-empty
+    /// code block from an empty paragraph.
     pub fn join_forward(&mut self) -> Option<Change> {
         let now = Instant::now();
         let (i, at) = self.caret_pos()?;
@@ -1654,6 +1671,22 @@ impl Document {
                 Some(self.apply_at(tx, now))
             }
             Kind::Code { text, .. } if text.is_empty() => {
+                let mut cur = self.nodes[i].clone();
+                cur.gap = kept_gaps(&*self.format, &self.nodes[i..i + 1]) + &next_node.gap;
+                cur.syntax.no_eol = next_node.syntax.no_eol;
+                let id = cur.id;
+                let tx = self.build(
+                    i..next + 1,
+                    vec![cur],
+                    self.caret_at(id, at),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            Kind::Table(t)
+                if t.head.iter().all(Rich::is_empty)
+                    && t.rows.iter().all(|r| r.iter().all(Rich::is_empty)) =>
+            {
                 let mut cur = self.nodes[i].clone();
                 cur.gap = kept_gaps(&*self.format, &self.nodes[i..i + 1]) + &next_node.gap;
                 cur.syntax.no_eol = next_node.syntax.no_eol;
