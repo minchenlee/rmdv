@@ -4693,38 +4693,38 @@ impl App {
         } else {
             Space::new().into()
         };
-        // A link's preview opens beside the pointer; without a known
-        // pointer or window size it sits above the link pill.
-        let link_preview_layer: Element<'_, Message> = match (
-            self.shown_link_preview(),
-            self.link_preview_at,
-            self.window_size,
-        ) {
-            (Some(preview), Some(at), Some(window)) => {
-                link_preview_layer(preview, link_preview_place(at, window), pal)
-            }
-            (Some(preview), _, _) => link_preview_layer(
-                preview,
-                PreviewPlace {
-                    left: 12.0,
-                    top: None,
-                    bottom: Some(48.0),
-                },
-                pal,
-            ),
-            _ => Space::new().into(),
+        // A link's preview opens beside the pointer with its destination
+        // integrated at the bottom of the card; without a known pointer or
+        // window size it falls back to the reader's bottom-left edge.
+        let shown_preview = self.shown_link_preview();
+        let preview_dest = self.hovered_link.as_ref().map(|l| l.label.as_str());
+        let reader_left = if sidebar_visible {
+            self.sidebar_width
+        } else {
+            0.0
         };
-        let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
-            Some(link) => link_pill(
-                &link.label,
-                pal,
-                if sidebar_visible {
-                    self.sidebar_width
-                } else {
-                    0.0
-                },
-            ),
-            None => Space::new().into(),
+        let link_preview_layer: Element<'_, Message> =
+            match (shown_preview, self.link_preview_at, self.window_size) {
+                (Some(preview), Some(at), Some(window)) => {
+                    link_preview_layer(preview, preview_dest, link_preview_place(at, window), pal)
+                }
+                (Some(preview), _, _) => link_preview_layer(
+                    preview,
+                    preview_dest,
+                    PreviewPlace {
+                        left: reader_left + 12.0,
+                        top: None,
+                        bottom: Some(14.0),
+                    },
+                    pal,
+                ),
+                _ => Space::new().into(),
+            };
+        // Only show the standalone bottom-left destination pill when no
+        // unified preview card is currently displayed.
+        let link_pill_layer: Element<'_, Message> = match (&self.hovered_link, shown_preview) {
+            (Some(link), None) => link_pill(&link.label, pal, reader_left),
+            _ => Space::new().into(),
         };
         // The hidden sidebar peeks over the content from the left edge. The
         // layer is always built, so its band keeps its state (a held button)

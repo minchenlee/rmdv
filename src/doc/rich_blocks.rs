@@ -820,6 +820,45 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Moves column `from` of table `id` before column `before` (`0..=cols`;
+    /// `before == cols` moves it to the end). Moves the header cell, column
+    /// alignment, and every body row's cell together in one undo step, keeping
+    /// the caret in the moved column.
+    pub fn move_col(&mut self, id: NodeId, from: usize, before: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let cols = node.table()?.cols();
+        if from >= cols || before > cols || before == from || before == from + 1 {
+            return None;
+        }
+        let dst = if before > from { before - 1 } else { before };
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let head = table.head.remove(from);
+        table.head.insert(dst, head);
+        let align = table.align.remove(from);
+        table.align.insert(dst, align);
+        for row in &mut table.rows {
+            if from < row.len() {
+                let cell = row.remove(from);
+                row.insert(dst.min(row.len()), cell);
+            }
+        }
+        let rows_len = table.rows.len();
+        let row_count = table.row_count();
+        mark_table_all_dirty(&mut node.syntax, rows_len);
+        node.dirty = true;
+        let row = self
+            .table_selection
+            .filter(|t| t.node == id)
+            .map_or(0, |t| t.cell.row.min(row_count.saturating_sub(1)));
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(id, CellPos { row, col: dst }, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     /// Drops body row `row` of table `id` and leaves the table: an empty
     /// paragraph after it takes the caret (one undo step). Enter on an empty
     /// last row (Min, 2026-12-05), as Enter on an empty last line leaves a

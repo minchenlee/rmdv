@@ -1563,18 +1563,129 @@ impl Document {
             );
             return Some(self.apply_at(tx, now));
         }
-        self.merge(i.checked_sub(1)?, now)
+        let prev = i.checked_sub(1)?;
+        if let Some(c) = self.merge(prev, now) {
+            return Some(c);
+        }
+        // Backspace at the start of a paragraph right after a Divider (`---`)
+        // or empty code block deletes that block directly; from an empty
+        // paragraph right after a non-empty code block, removes the empty
+        // paragraph and puts the caret at the end of the code block.
+        match &self.nodes[prev].kind {
+            Kind::Rule => {
+                let kept = kept_gaps(&*self.format, &self.nodes[prev..prev + 1]);
+                let mut cur = node;
+                if !kept.is_empty() {
+                    cur.gap = kept + &cur.gap;
+                }
+                let tx = self.build(
+                    prev..i + 1,
+                    vec![cur],
+                    self.caret_at(self.nodes[i].id, 0),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            Kind::Code { text, .. } if text.is_empty() => {
+                let kept = kept_gaps(&*self.format, &self.nodes[prev..prev + 1]);
+                let mut cur = node;
+                if !kept.is_empty() {
+                    cur.gap = kept + &cur.gap;
+                }
+                let tx = self.build(
+                    prev..i + 1,
+                    vec![cur],
+                    self.caret_at(self.nodes[i].id, 0),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            Kind::Code { text, .. } if node.rich().is_some_and(Rich::is_empty) => {
+                let code_id = self.nodes[prev].id;
+                let code_end = text.len();
+                let mut code = self.nodes[prev].clone();
+                code.gap = kept_gaps(&*self.format, &self.nodes[prev..prev + 1]) + &node.gap;
+                code.syntax.no_eol = node.syntax.no_eol;
+                let tx = self.build(
+                    prev..i + 1,
+                    vec![code],
+                    Some(Selection::caret(Pos {
+                        node: code_id,
+                        byte: code_end,
+                    })),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            _ => None,
+        }
     }
 
-    /// Delete at the end of a text node: merges the next text node in.
+    /// Delete at the end of a text node: merges the next text node in, removes
+    /// an adjacent Divider or empty code block, or steps into a non-empty code
+    /// block from an empty paragraph.
     pub fn join_forward(&mut self) -> Option<Change> {
         let now = Instant::now();
         let (i, at) = self.caret_pos()?;
-        let (_, rich) = text_node(&self.nodes[i])?;
-        if at != rich.len() || !self.selection?.is_collapsed() {
+        let (rich_len, cur_empty) = {
+            let (_, rich) = text_node(&self.nodes[i])?;
+            (rich.len(), rich.is_empty())
+        };
+        if at != rich_len || !self.selection?.is_collapsed() {
             return None;
         }
-        self.merge(i, now)
+        if let Some(c) = self.merge(i, now) {
+            return Some(c);
+        }
+        let next = i + 1;
+        let next_node = self.nodes.get(next)?;
+        match &next_node.kind {
+            Kind::Rule => {
+                let mut cur = self.nodes[i].clone();
+                cur.gap = kept_gaps(&*self.format, &self.nodes[i..i + 1]) + &next_node.gap;
+                cur.syntax.no_eol = next_node.syntax.no_eol;
+                let id = cur.id;
+                let tx = self.build(
+                    i..next + 1,
+                    vec![cur],
+                    self.caret_at(id, at),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            Kind::Code { text, .. } if text.is_empty() => {
+                let mut cur = self.nodes[i].clone();
+                cur.gap = kept_gaps(&*self.format, &self.nodes[i..i + 1]) + &next_node.gap;
+                cur.syntax.no_eol = next_node.syntax.no_eol;
+                let id = cur.id;
+                let tx = self.build(
+                    i..next + 1,
+                    vec![cur],
+                    self.caret_at(id, at),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            Kind::Code { .. } if cur_empty => {
+                let code_id = next_node.id;
+                let kept = kept_gaps(&*self.format, &self.nodes[i..i + 1]);
+                let mut code = next_node.clone();
+                if !kept.is_empty() {
+                    code.gap = kept + &code.gap;
+                }
+                let tx = self.build(
+                    i..next + 1,
+                    vec![code],
+                    Some(Selection::caret(Pos {
+                        node: code_id,
+                        byte: 0,
+                    })),
+                    EditKind::Delete,
+                );
+                Some(self.apply_at(tx, now))
+            }
+            _ => None,
+        }
     }
 
     /// Merges node `i + 1` into node `i`; both must be text nodes.

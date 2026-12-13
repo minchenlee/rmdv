@@ -258,9 +258,15 @@ pub enum Action {
         from: usize,
         before: usize,
     },
-    /// Pointer entered or left a link on a text row; the owner updates the
-    /// bottom-left link preview pill.
-    HoverLink(Option<Arc<str>>),
+    /// A table column's grip dragged: column `from` goes before column `before`.
+    TableMoveCol {
+        key: RowKey,
+        from: usize,
+        before: usize,
+    },
+    /// Pointer entered or left a link on a text row, with the pointer's
+    /// window position so the owner can place the hover preview card beside it.
+    HoverLink(Option<(Arc<str>, Point)>),
 }
 
 impl Action {
@@ -687,6 +693,27 @@ impl Inner {
             return Some((n, end));
         }
         best.map(|(r, y, _)| (r, y))
+    }
+
+    /// Where a dragged column of table `key` lands for widget-local x `x`:
+    /// the column it goes before (`0..=cols`) and the x of the vertical drop
+    /// line that shows it, in widget coordinates.
+    pub fn table_col_slot(&self, key: RowKey, x: f32) -> Option<(usize, f32)> {
+        let (at, grid) = self.table_frame(self.find(key)?)?;
+        let n = grid.cols.len();
+        let mut left = at.x;
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (c, &w) in grid.cols.iter().enumerate() {
+            let d = (x - left).abs();
+            if best.is_none_or(|(_, _, bd)| d < bd) {
+                best = Some((c, left, d));
+            }
+            left += w;
+        }
+        if best.is_none_or(|(_, _, bd)| (x - left).abs() < bd) {
+            return Some((n, left));
+        }
+        best.map(|(c, x, _)| (c, x))
     }
 
     /// The table grip under widget-local point `p`.
@@ -1926,6 +1953,7 @@ impl Inner {
             Action::TableAddColumn(_)
             | Action::TableGrip { .. }
             | Action::TableMoveRow { .. }
+            | Action::TableMoveCol { .. }
             | Action::HoverLink(_) => {
                 follow = false;
                 None
@@ -2115,6 +2143,11 @@ impl Inner {
 
     pub fn highlights(&self, key: RowKey) -> &[(Range<usize>, bool)] {
         self.highlights.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Is row `i` itself selected as a whole block (`Target::Block`)?
+    pub fn is_block_selected(&self, i: usize) -> bool {
+        self.block == Some(i)
     }
 
     /// Is embedded row `i` inside the text selection (or block-selected)?
@@ -2418,6 +2451,17 @@ impl View {
         let mut fs = font_system().write().expect("font system");
         if inner.reveal_caret(fs.raw()) {
             inner.layout_pass(fs.raw());
+        }
+    }
+
+    /// Selects row `key` as a whole block (`Target::Block`), clearing any text
+    /// caret or range selection.
+    pub fn set_block(&self, key: RowKey) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(i) = inner.find(key) {
+            inner.set_caret_pos(None, None);
+            inner.block = Some(i);
+            inner.epoch += 1;
         }
     }
 
@@ -2736,6 +2780,11 @@ impl View {
     /// See [`Inner::table_row_slot`].
     pub fn table_row_slot(&self, key: RowKey, y: f32) -> Option<(usize, f32)> {
         self.0.borrow().table_row_slot(key, y)
+    }
+
+    /// See [`Inner::table_col_slot`].
+    pub fn table_col_slot(&self, key: RowKey, x: f32) -> Option<(usize, f32)> {
+        self.0.borrow().table_col_slot(key, x)
     }
 
     /// The add-column bar of table row `key`, in widget coordinates.

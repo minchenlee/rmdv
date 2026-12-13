@@ -2228,17 +2228,19 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
-        if let Action::HoverLink(url) = action {
+        if let Action::HoverLink(hover) = action {
             const SURFACE_LINK_SOURCE: u64 = u64::MAX;
-            return match url {
-                Some(u) => {
+            return match hover {
+                Some((u, at)) => {
                     let u = u.to_string();
                     let mut label =
                         link_destination_label(&u, self.file.as_deref(), self.workspace.as_deref());
                     if self.broken_links.contains(&u) {
                         label = format!("Not found: {label}");
                     }
+                    view::store_reader_pointer(Some(at));
                     let preview = self.begin_link_preview(&u);
+                    self.link_preview_at = Some(at);
                     self.hovered_link = Some(HoveredLink {
                         url: u,
                         label,
@@ -2267,6 +2269,16 @@ impl App {
                 return Task::none();
             };
             return match rd.doc.move_row(NodeId(key), from, before) {
+                Some(change) => self.rich_apply_change(change),
+                None => Task::none(),
+            };
+        }
+        // A dragged column grip: the column moves.
+        if let Action::TableMoveCol { key, from, before } = action {
+            let Some(rd) = self.rich.doc.as_mut() else {
+                return Task::none();
+            };
+            return match rd.doc.move_col(NodeId(key), from, before) {
                 Some(change) => self.rich_apply_change(change),
                 None => Task::none(),
             };
@@ -3401,6 +3413,31 @@ impl App {
         if let Some(frag) = cut_frag {
             self.rich.copied_fragment = Some(frag);
         }
+        if matches!(edit, Edit::Enter) {
+            if let Target::Block(key) = target {
+                if let Some(kind) = self
+                    .rich
+                    .doc
+                    .as_ref()
+                    .and_then(|rd| rd.doc.node(NodeId(key)))
+                    .map(|n| n.kind())
+                {
+                    if matches!(kind, Kind::Diagram { .. } | Kind::Opaque) {
+                        return self.rich_open_src(NodeId(key));
+                    }
+                    if matches!(kind, Kind::Code { .. }) {
+                        if let Some(rd) = self.rich.doc.as_mut() {
+                            rd.doc.set_selection(Some(Selection::caret(Pos {
+                                node: NodeId(key),
+                                byte: 0,
+                            })));
+                            rd.show_selection();
+                        }
+                        return Task::none();
+                    }
+                }
+            }
+        }
         let copied = self.rich.copied_fragment.as_ref();
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
@@ -3536,7 +3573,11 @@ impl App {
             }
         };
         let Some(change) = change else {
-            rd.show_selection();
+            if !(matches!(rd.view.target(), Some(Target::Block(_)))
+                && rd.view.target() != Some(target))
+            {
+                rd.show_selection();
+            }
             return Task::none();
         };
         let task = self.rich_apply_change(change);
@@ -4334,15 +4375,15 @@ fn code_edit(
             if matches!(edit, Edit::Cut) {
                 return None;
             }
-            let forward = is_forward_delete(edit);
             match delete_target(&rd.view, p, edit) {
                 Some(to) => {
                     let (a, b) = (to.byte.min(p.byte), to.byte.max(p.byte));
                     rd.doc.edit_block_text(id, a..b, "")
                 }
-                // Backspace in an empty block makes it an empty paragraph;
-                // at the start of a block with text it does nothing.
-                None if !forward && text.is_empty() => rd.doc.unwrap_code_to_paragraph(id),
+                // Backspace or Delete in an empty code block turns it into an
+                // empty paragraph so another Backspace/Delete removes it; at
+                // the edge of a non-empty code block it does nothing.
+                None if text.is_empty() => rd.doc.unwrap_code_to_paragraph(id),
                 None => None,
             }
         }
@@ -4383,8 +4424,14 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
             let forward = is_forward_delete(edit);
             match delete_target(&rd.view, p, edit) {
                 Some(to) => rd.doc.delete(Some(pos(to))),
-                None if forward => rd.doc.join_forward(),
-                None => rd.doc.join_backward(),
+                None if forward => rd.doc.join_forward().or_else(|| {
+                    select_adjacent_embed(rd, p.key, true);
+                    None
+                }),
+                None => rd.doc.join_backward().or_else(|| {
+                    select_adjacent_embed(rd, p.key, false);
+                    None
+                }),
             }
         }
         Edit::ToggleMark(m) => rd.doc.toggle_mark(mark_kind(*m)),
@@ -4401,6 +4448,34 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         | Edit::DuplicateUnit
         | Edit::DeleteUnit
         | Edit::MoveUnitTo { .. } => None,
+    }
+}
+
+/// When Backspace/Delete at the boundary of a text row hits a non-text embed
+/// (`Diagram`/Math, `Image`, `Opaque`) or a non-empty `Code` block, select
+/// that block as `Target::Block` so a second Backspace/Delete removes it
+/// cleanly with the keyboard.
+fn select_adjacent_embed(rd: &mut RichDoc, key: RowKey, forward: bool) {
+    let Some(i) = rd.doc.index_of(NodeId(key)) else {
+        return;
+    };
+    let adj = if forward {
+        i.checked_add(1).filter(|&j| j < rd.doc.nodes().len())
+    } else {
+        i.checked_sub(1)
+    };
+    let Some(adj) = adj else {
+        return;
+    };
+    let node = &rd.doc.nodes()[adj];
+    if matches!(
+        node.kind(),
+        Kind::Diagram { .. } | Kind::Image { .. } | Kind::Opaque | Kind::Code { .. }
+    ) {
+        let id = node.id();
+        rd.doc
+            .set_selection(Some(Selection::caret(Pos { node: id, byte: 0 })));
+        rd.view.set_block(id.0);
     }
 }
 

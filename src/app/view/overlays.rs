@@ -296,10 +296,12 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "Edit",
             vec![
-                sheet_row("⌘B ⌘I ⌘E ⌘⇧X", "Bold / italic / code / strike"),
-                sheet_row("⌘K /", "Edit link / insert block menu"),
-                sheet_row("⌥↑ ⌥↓ ⌘D", "Move / duplicate block"),
-                sheet_row("⌘↵ ⌥⌫ ⌘⌫", "Toggle task·exit / del word·line"),
+                sheet_row("⌘B ⌘I", "Bold / italic"),
+                sheet_row("⌘E ⌘K", "Inline code / edit link"),
+                sheet_row("⌘⇧X /", "Strike / block menu"),
+                sheet_row("⌥↑ ⌥↓", "Move block up / down"),
+                sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
+                sheet_row("⌥⌫ ⌘⌫", "Delete word / line"),
                 sheet_row("⌘← ⌘→", "Line start / end"),
                 sheet_row("⌘↑ ⌘↓", "Document start / end"),
                 sheet_row("⌘Z ⌘⇧Z", "Undo / redo"),

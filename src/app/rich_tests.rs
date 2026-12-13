@@ -7223,3 +7223,185 @@ fn rich_ux_slash_menu_renders_in_normal_and_compact_windows() {
     // Compact window (300 px tall): activates sleek scrollbar with right gutter.
     let _ = h.pixels_at_size(Size::new(1000.0, 300.0), mouse::Cursor::Unavailable);
 }
+
+#[test]
+fn rich_ux_link_hover_records_pointer_for_preview_card() {
+    let mut h = H::new("See [notes](notes.md) here.\n");
+    let k = row_with(&h.app, "notes");
+    let r = h.row_rect(k);
+    // Scan across the row until the hovered link activates.
+    let mut hit_at = None;
+    for dx in (10..260).step_by(6) {
+        let pt = Point::new(r.x + dx as f32, r.y + r.height * 0.5);
+        h.send(
+            pt,
+            vec![Event::Mouse(mouse::Event::CursorMoved { position: pt })],
+        );
+        if h.app.hovered_link.is_some() {
+            hit_at = Some(pt);
+            break;
+        }
+    }
+    let at = hit_at.expect("hovering over [notes](notes.md) sets hovered_link");
+    assert_eq!(
+        h.app.link_preview_at,
+        Some(at),
+        "WYSIWYG link hover must anchor preview card at the pointer position"
+    );
+}
+
+#[test]
+fn rich_ux_table_column_grip_drag_and_whole_table_drag() {
+    let src =
+        "Intro\n\n| A | B | C |\n| --- | :---: | ---: |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\nOutro\n";
+    let mut h = H::new(src);
+    let tk = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Table(_)));
+    let intro = row_with(&h.app, "Intro");
+    // Place caret inside the table so grips and block handle are active.
+    let tr = h.row_rect(tk);
+    h.click(Point::new(tr.x + 12.0, tr.y + 16.0));
+    assert!(rd(&h.app).doc.table_selection().is_some());
+
+    // 1. Drag column 1 (`B`) left before column 0 (`A`).
+    let col1_grip = rd(&h.app)
+        .view
+        .row_table_grip_rect(tk, crate::edit::TableGrip::Col(1))
+        .expect("col 1 grip");
+    let from = col1_grip.center() + h.origin;
+    let to = Point::new(tr.x + 4.0, from.y);
+    h.send(
+        from,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: from })],
+    );
+    h.send(
+        from,
+        vec![Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))],
+    );
+    h.send(
+        to,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: to })],
+    );
+    h.send(
+        to,
+        vec![Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))],
+    );
+    let md = rd(&h.app).doc.markdown();
+    let header_line = md.lines().find(|l| l.starts_with('|')).unwrap();
+    assert!(
+        header_line.find("B").unwrap() < header_line.find("A").unwrap(),
+        "dragging col 1 before col 0 must move B ahead of A: {md:?}"
+    );
+    assert!(
+        md.contains("| 2 | 1 | 3 |") && md.contains("| 5 | 4 | 6 |"),
+        "body cells must move with their column: {md:?}"
+    );
+    // Undo restores the original column order in one step.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+
+    // 2. Dragging the whole table via its ⋮⋮ handle moves it above Intro and
+    //    keeps editing/table caret active.
+    drag_handle(&mut h, tk, intro);
+    let moved_md = rd(&h.app).doc.markdown();
+    assert!(
+        moved_md.starts_with("| A | B | C |"),
+        "whole table must move above Intro: {moved_md:?}"
+    );
+    assert!(
+        rd(&h.app).doc.table_selection().is_some(),
+        "dragging a table while editing a cell must preserve the table caret"
+    );
+}
+
+#[test]
+fn rich_ux_keyboard_delete_divider_math_and_code_blocks() {
+    // 1. Divider (`---`): Backspace from paragraph after it deletes it directly.
+    let mut h = H::new("Above\n\n---\n\nBelow\n");
+    let k_below = row_with(&h.app, "Below");
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+    // Undo restores the divider; Delete from end of Above also deletes it.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\n---\n\nBelow\n");
+    let _ = k_below;
+    caret_at(&h, "Above", 5);
+    h.key(named(key::Named::Delete, key::Code::Delete));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+
+    // 2. Math (`$$...$$`): first Backspace selects the Math block, second deletes it.
+    let mut h = H::new("Above\n\n$$\nx^2\n$$\n\nBelow\n");
+    let math_key = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Diagram { .. }));
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(math_key)),
+        "first Backspace after Math selects the Math block"
+    );
+    assert!(rd(&h.app).doc.markdown().contains("x^2"));
+    // Pressing Backspace again deletes the selected Math block.
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+    // Undo, then verify Enter on a selected Math block opens its source editor.
+    h.key(cmd("z", key::Code::KeyZ));
+    caret_at(&h, "Above", 5);
+    h.key(named(key::Named::Delete, key::Code::Delete));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(kind_key(&h.app, |k| matches!(
+            k,
+            crate::doc::Kind::Diagram { .. }
+        )))),
+        "Delete before Math selects the Math block"
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert!(
+        h.app.rich_src_state().is_some(),
+        "Enter on a selected Math block opens its source editor"
+    );
+
+    // 3. Code block: empty code block deleted via Backspace/Delete; non-empty
+    //    code block selected by Backspace/Delete from adjacent paragraphs and
+    //    deleted on the second press (Enter enters it), or deleted in one step
+    //    via Edit::DeleteUnit (⌘⇧⌫ on macOS).
+    let mut h = H::new("Above\n\n```rust\n```\n\nBelow\n");
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+
+    let mut h = H::new("Above\n\n```rust\nfn hi() {}\n```\n\nBelow\n");
+    let ck = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
+    caret_at(&h, "Below", 0);
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(ck)),
+        "first Backspace after non-empty code block selects it"
+    );
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+    h.key(cmd("z", key::Code::KeyZ));
+    caret_at(&h, "Above", 5);
+    h.key(named(key::Named::Delete, key::Code::Delete));
+    let ck2 = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
+    assert_eq!(
+        rd(&h.app).view.target(),
+        Some(crate::edit::Target::Block(ck2)),
+        "Delete before non-empty code block selects it"
+    );
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    assert_eq!(
+        rd(&h.app).view.caret(),
+        Some(TextPos { key: ck2, byte: 0 }),
+        "Enter on selected code block enters it"
+    );
+    let _ = h
+        .app
+        .update(Message::Rich(Action::Edit(crate::edit::Edit::DeleteUnit)));
+    assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
+}

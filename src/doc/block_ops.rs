@@ -1040,7 +1040,10 @@ impl Document {
             (unit.range.start..insert_at, out)
         };
 
-        let tx = self.build(range, combined, self.selection, EditKind::Structure);
+        let mut tx = self.build(range, combined, self.selection, EditKind::Structure);
+        if self.table_selection.is_some() {
+            tx.after_table = self.table_selection;
+        }
         Some(self.apply_at(tx, Instant::now()))
     }
 
