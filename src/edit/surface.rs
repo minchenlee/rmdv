@@ -385,6 +385,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     None
                 };
                 match grip {
+                    Some((key, TableGrip::Row(row)))
+                        if tree.state.downcast_ref::<State>().modifiers.shift() =>
+                    {
+                        publish(shell, Action::TableRowGripShift { key, row });
+                        shell.capture_event();
+                        return;
+                    }
                     Some((key, TableGrip::Row(from))) => {
                         let s = tree.state.downcast_mut::<State>();
                         s.focused = true;

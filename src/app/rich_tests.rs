@@ -7588,3 +7588,218 @@ fn rich_ux_table_keyboard_flow_tsv_paste_and_deletion() {
     h.key(named(key::Named::Backspace, key::Code::Backspace));
     assert_eq!(rd(&h.app).doc.markdown(), "Above\n\nBelow\n");
 }
+
+// ---- multi-row selection and the menu key (Min, 2026-12-13) ----
+
+fn shift_arrow(down: bool) -> Event {
+    let (n, c) = if down {
+        (key::Named::ArrowDown, key::Code::ArrowDown)
+    } else {
+        (key::Named::ArrowUp, key::Code::ArrowUp)
+    };
+    press(Key::Named(n), c, Modifiers::SHIFT, None)
+}
+
+fn menu_key() -> Event {
+    press(
+        Key::Named(key::Named::F10),
+        key::Code::F10,
+        Modifiers::SHIFT,
+        None,
+    )
+}
+
+fn menu_labels(h: &H) -> Vec<String> {
+    h.app
+        .context_menu
+        .as_ref()
+        .expect("menu open")
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            context_menu::MenuEntry::Item { label, .. } => Some(label.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rich_blocks_app_table_shift_down_selects_rows_and_backspace_deletes_them() {
+    let mut h = H::new("Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n| g | h |\n");
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(shift_arrow(true));
+    assert_eq!(
+        rd(&h.app).view.selection_text().as_deref(),
+        Some("c\td\ne\tf")
+    );
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| g | h |\n"
+    );
+    // One undo brings both rows back.
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown().lines().count(), 7);
+}
+
+#[test]
+fn rich_blocks_app_table_shift_up_then_down_shrinks_the_rows() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 8 }));
+    h.key(shift_arrow(false));
+    h.key(shift_arrow(false));
+    assert_eq!(
+        rd(&h.app).view.selection_text().as_deref(),
+        Some("a\tb\nc\td\ne\tf")
+    );
+    h.key(shift_arrow(true));
+    assert_eq!(
+        rd(&h.app).view.selection_text().as_deref(),
+        Some("c\td\ne\tf")
+    );
+}
+
+#[test]
+fn rich_blocks_app_table_all_rows_selected_backspace_deletes_the_table() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 0 }));
+    h.key(shift_arrow(true));
+    h.key(shift_arrow(true));
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.starts_with("Intro.") && !md.contains('|'), "{md:?}");
+}
+
+#[test]
+fn rich_blocks_app_table_typing_after_row_selection_drops_it() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(shift_arrow(true));
+    // An arrow drops the row selection; ⌫ then edits text only.
+    h.key(named(key::Named::ArrowRight, key::Code::ArrowRight));
+    assert!(rd(&h.app).selected_table_rows().is_none());
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(rd(&h.app).doc.markdown().lines().count(), 6);
+}
+
+#[test]
+fn rich_blocks_app_table_shift_click_on_row_grips_selects_rows() {
+    let mut h = H::new("Intro.\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n| g | h |\n");
+    let key = table_key(&h.app);
+    let r = h.row_rect(key);
+    h.click(Point::new(r.x + 10.0, r.y + 10.0));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let grip = |h: &H, row| {
+        let g = rd(&h.app)
+            .view
+            .row_table_grip_rect(key, crate::edit::TableGrip::Row(row))
+            .expect("grip");
+        Point::new(g.center_x(), g.center_y()) + h.origin
+    };
+    // A plain click on row 1's grip selects that row and opens its menu.
+    let at = grip(&h, 1);
+    h.send(
+        at,
+        vec![Event::Mouse(mouse::Event::CursorMoved { position: at })],
+    );
+    h.click(at);
+    assert!(h.app.context_menu.is_some());
+    // Esc closes the menu; the row stays selected.
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.context_menu.is_none());
+    assert_eq!(
+        rd(&h.app).selected_table_rows().map(|(_, lo, hi)| (lo, hi)),
+        Some((1, 1))
+    );
+    // ⇧-click on row 2's grip extends to it.
+    let at = grip(&h, 2);
+    h.send(
+        at,
+        vec![
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        ],
+    );
+    h.click(at);
+    h.send(
+        at,
+        vec![Event::Keyboard(keyboard::Event::ModifiersChanged(
+            Modifiers::empty(),
+        ))],
+    );
+    assert!(h.app.context_menu.is_none());
+    assert_eq!(
+        rd(&h.app).selected_table_rows().map(|(_, lo, hi)| (lo, hi)),
+        Some((1, 2))
+    );
+    h.key(named(key::Named::Backspace, key::Code::Backspace));
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.\n\n| a | b |\n|---|---|\n| g | h |\n"
+    );
+}
+
+#[test]
+fn rich_blocks_app_menu_key_opens_the_menu_and_arrows_pick_delete_table() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(menu_key());
+    assert!(menu_labels(&h).iter().any(|l| l == "Delete table"));
+    let highlighted = |h: &H| {
+        let m = h.app.context_menu.as_ref()?;
+        match m.entries.get(m.highlighted?)? {
+            context_menu::MenuEntry::Item { label, .. } => Some(label.to_string()),
+            _ => None,
+        }
+    };
+    for _ in 0..30 {
+        if highlighted(&h).as_deref() == Some("Delete table") {
+            break;
+        }
+        h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    }
+    assert_eq!(highlighted(&h).as_deref(), Some("Delete table"));
+    // Enter is the menu's (the app maps it to ContextMenuActivate); the
+    // chosen item runs as the task that activation returns.
+    let ctx = h.app.key_context();
+    assert!(matches!(
+        key_message(ctx, named(key::Named::Enter, key::Code::Enter), false),
+        Message::ContextMenuActivate
+    ));
+    let task = h.app.update(Message::ContextMenuActivate);
+    for m in outputs(task) {
+        let _ = h.app.update(m);
+    }
+    let md = rd(&h.app).doc.markdown();
+    assert!(md.starts_with("Intro.") && !md.contains('|'), "{md:?}");
+}
+
+#[test]
+fn rich_blocks_app_menu_key_esc_gives_the_caret_back() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(menu_key());
+    assert!(h.app.context_menu.is_some());
+    h.key(named(key::Named::Escape, key::Code::Escape));
+    assert!(h.app.context_menu.is_none());
+    assert_eq!(rd(&h.app).view.caret(), Some(TextPos { key, byte: 4 }));
+    h.type_text("Z");
+    assert_eq!(rd(&h.app).doc.markdown().lines().nth(4), Some("| Zc | d |"));
+}
+
+#[test]
+fn rich_blocks_app_menu_key_offers_deleting_the_selected_rows() {
+    let mut h = H::new(TABLE);
+    let key = table_key(&h.app);
+    rd(&h.app).view.set_caret(Some(TextPos { key, byte: 4 }));
+    h.key(shift_arrow(true));
+    h.key(menu_key());
+    assert!(menu_labels(&h).iter().any(|l| l == "Delete 2 rows"));
+}

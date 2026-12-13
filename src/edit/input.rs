@@ -53,6 +53,19 @@ pub fn key_outcome(
             Named::End => motion(Motion::LineEnd),
             Named::PageUp => motion(Motion::PageUp),
             Named::PageDown => motion(Motion::PageDown),
+            // ⇧F10, the Menu key, and on macOS ⌃↩ open the right-click menu
+            // at the caret (Min, 2026-12-13).
+            Named::F10 if shift && !cmd && !alt => A(Action::KeyMenu),
+            Named::ContextMenu => A(Action::KeyMenu),
+            Named::Enter
+                if cfg!(target_os = "macos")
+                    && modifiers.control()
+                    && !modifiers.logo()
+                    && !shift
+                    && !alt =>
+            {
+                A(Action::KeyMenu)
+            }
             Named::Enter if cmd && !shift && !alt && !modifiers.control() => {
                 A(Action::Edit(Edit::CmdEnter))
             }

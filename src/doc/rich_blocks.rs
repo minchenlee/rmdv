@@ -778,6 +778,36 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    /// Deletes table rows `lo..=hi` (0: the header, whose place the first
+    /// row left takes) in one undo step; all of them: the table. The caret
+    /// goes to the first column of the row now at `lo`, else the last row
+    /// (Min, 2026-12-13: deleting a multi-row selection).
+    pub fn delete_rows(&mut self, id: NodeId, lo: usize, hi: usize) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let mut node = self.nodes[i].clone();
+        let count = node.table()?.row_count();
+        if lo > hi || hi >= count {
+            return None;
+        }
+        if lo == 0 && hi + 1 == count {
+            return self.delete_table(id);
+        }
+        for row in (lo..=hi).rev() {
+            let old_rows_len = node.table()?.rows.len();
+            drop_table_row(&mut node, row, old_rows_len)?;
+        }
+        let left = node.table()?.row_count();
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        let cell = CellPos {
+            row: lo.min(left - 1),
+            col: 0,
+        };
+        tx.after_table = Some(TableSelection::caret(id, cell, 0));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     /// Moves body row `from` of table `id` before row `before` (rows count
     /// from the header, 0; `before` is past the last row to move it to the
     /// end). The header does not move. Both rows keep their recorded lines;

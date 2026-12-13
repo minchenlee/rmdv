@@ -560,6 +560,15 @@ pub(crate) struct RichDoc {
     /// The highlight of each code block edited since the document opened;
     /// the others take their spans from the reader's parse.
     pub(super) code_hl: std::cell::RefCell<HashMap<NodeId, crate::highlight::Incremental>>,
+    /// Whole rows selected in a table (⇧↑/⇧↓ in a cell, a row grip, ⇧-click
+    /// on a row grip): the table, the anchor row and the head row. Kept only
+    /// while the view's selection is still those rows (Min, 2026-12-13).
+    pub(super) table_rows: Option<(NodeId, usize, usize)>,
+    /// The caret or selection a right-click menu took away; it comes back
+    /// when the menu closes without changing the document (Min,
+    /// 2026-12-13: a menu opened from the keyboard must not lose the
+    /// caret on Esc).
+    parked: Option<Target>,
 }
 
 /// The ⌘K link field: what it edits and what is typed in it.
@@ -1114,6 +1123,62 @@ impl RichDoc {
     }
 
     /// The document's selection from the view's (after a caret move).
+    /// The byte span of table row `row` in the table row's text: from the
+    /// start of its first cell to the end of its last.
+    fn table_row_span(t: &doc::Table, row: usize) -> Option<(usize, usize)> {
+        let cols = t.cols().max(1);
+        let starts = table_starts(t);
+        let (s, _) = *starts.get(row * cols)?;
+        let (ls, ll) = *starts.get(row * cols + cols - 1)?;
+        Some((s, ls + ll))
+    }
+
+    /// Selects whole rows `anchor..=head` of table `id` (Min, 2026-12-13).
+    pub(super) fn select_table_rows(&mut self, id: NodeId, anchor: usize, head: usize) {
+        let Some(Kind::Table(t)) = self.doc.node(id).map(|n| n.kind()) else {
+            return;
+        };
+        let (Some((a0, a1)), Some((h0, h1))) = (
+            Self::table_row_span(t, anchor),
+            Self::table_row_span(t, head),
+        ) else {
+            return;
+        };
+        let (from, to) = if head >= anchor { (a0, h1) } else { (a1, h0) };
+        let key = id.get();
+        self.view
+            .set_selection(TextPos { key, byte: from }, TextPos { key, byte: to });
+        self.table_rows = Some((id, anchor, head));
+    }
+
+    /// The selected table rows `(table, lo, hi)`, while the view's selection
+    /// is still exactly those rows.
+    pub(super) fn selected_table_rows(&self) -> Option<(NodeId, usize, usize)> {
+        let (id, a, h) = self.table_rows?;
+        let (lo, hi) = (a.min(h), a.max(h));
+        let Kind::Table(t) = self.doc.node(id)?.kind() else {
+            return None;
+        };
+        let (s, _) = Self::table_row_span(t, lo)?;
+        let (_, e) = Self::table_row_span(t, hi)?;
+        let key = id.get();
+        let want = Target::Range {
+            start: TextPos { key, byte: s },
+            end: TextPos { key, byte: e },
+        };
+        (self.view.target() == Some(want)).then_some((id, lo, hi))
+    }
+
+    /// The table row the caret is in, when it is in table `key`.
+    fn caret_table_row(&self, key: RowKey) -> Option<usize> {
+        let c = self.view.caret().filter(|c| c.key == key)?;
+        let Kind::Table(t) = self.doc.node(NodeId(key))?.kind() else {
+            return None;
+        };
+        let cols = t.cols().max(1);
+        table_cell_of(t, c.byte).map(|(k, _, _)| k / cols)
+    }
+
     fn take_selection(&mut self) {
         // In a table: the caret's cell, the range kept inside it.
         let in_table = match self.view.target() {
@@ -1265,6 +1330,8 @@ impl App {
                 lines_len: usize::MAX,
                 link: None,
                 code_hl: Default::default(),
+                table_rows: None,
+                parked: None,
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
@@ -1854,8 +1921,88 @@ impl App {
         iced::clipboard::write(md)
     }
 
+    /// Multi-row selection in a table (Min, 2026-12-13): ⇧↑/⇧↓ in a cell
+    /// selects whole rows, ⇧-click on a row grip extends them, and ⌫, ⌦ or
+    /// ⌘X deletes them in one step. Other actions drop the row selection.
+    fn rich_table_rows_action(&mut self, action: &Action) -> Option<Task<Message>> {
+        let rd = self.rich.doc.as_mut()?;
+        match action {
+            Action::TableRowGripShift { key, row } => {
+                let id = NodeId(*key);
+                let anchor = match rd.selected_table_rows() {
+                    Some((n, _, _)) if n == id => rd.table_rows.map_or(*row, |(_, a, _)| a),
+                    _ => rd.caret_table_row(*key).unwrap_or(*row),
+                };
+                rd.select_table_rows(id, anchor, *row);
+                Some(Task::none())
+            }
+            Action::Move {
+                motion: motion @ (edit::Motion::Up | edit::Motion::Down),
+                select: true,
+            } => {
+                let key = rd.view.caret()?.key;
+                let id = NodeId(key);
+                let count = match rd.doc.node(id)?.kind() {
+                    Kind::Table(t) => t.row_count(),
+                    _ => return None,
+                };
+                let (anchor, head) = match (rd.selected_table_rows(), rd.table_rows) {
+                    (Some((n, _, _)), Some((_, a, h))) if n == id => (a, h),
+                    _ => {
+                        let r = rd.caret_table_row(key)?;
+                        (r, r)
+                    }
+                };
+                let head = match motion {
+                    edit::Motion::Up => head.saturating_sub(1),
+                    _ => (head + 1).min(count.saturating_sub(1)),
+                };
+                rd.select_table_rows(id, anchor, head);
+                Some(Task::none())
+            }
+            Action::Edit(
+                Edit::Backspace
+                | Edit::Delete
+                | Edit::DeleteWordBack
+                | Edit::DeleteWordForward
+                | Edit::DeleteLineBack
+                | Edit::DeleteLineForward
+                | Edit::Cut,
+            ) => {
+                let (id, lo, hi) = rd.selected_table_rows()?;
+                rd.table_rows = None;
+                let change = rd.doc.delete_rows(id, lo, hi);
+                Some(match change {
+                    Some(c) => self.rich_apply_change(c),
+                    None => Task::none(),
+                })
+            }
+            Action::Copy
+            | Action::RightPress { .. }
+            | Action::KeyMenu
+            | Action::Release
+            | Action::HoverLink(_)
+            | Action::Scroll(_)
+            | Action::ScrollTo(_) => None,
+            _ => {
+                rd.table_rows = None;
+                None
+            }
+        }
+    }
+
     fn rich_open_table_grip_menu(&mut self, key: RowKey, grip: edit::TableGrip) -> Task<Message> {
         self.rich_dismiss_popups();
+        // A row grip selects its row, unless it is in the rows already
+        // selected: ⌫ then deletes them (Min, 2026-12-13).
+        if let (edit::TableGrip::Row(row), Some(rd)) = (grip, self.rich.doc.as_mut()) {
+            let inside = rd
+                .selected_table_rows()
+                .is_some_and(|(n, lo, hi)| n == NodeId(key) && (lo..=hi).contains(&row));
+            if !inside {
+                rd.select_table_rows(NodeId(key), row, row);
+            }
+        }
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
@@ -1876,6 +2023,12 @@ impl App {
         match grip {
             edit::TableGrip::Row(row) => {
                 let at = (row, 0);
+                let rows = self
+                    .rich
+                    .doc
+                    .as_ref()
+                    .and_then(|rd| rd.selected_table_rows())
+                    .filter(|&(n, lo, hi)| n == NodeId(key) && lo < hi && (lo..=hi).contains(&row));
                 let item = |op: TableOp, hint: Option<&'static str>| {
                     context_menu::MenuEntry::item(
                         op.label(),
@@ -1888,7 +2041,16 @@ impl App {
                 entries.push(item(TableOp::DuplicateRow, Some("⌘D")));
                 entries.push(item(TableOp::ClearRow, None));
                 entries.push(context_menu::MenuEntry::Separator);
-                entries.push(item(TableOp::DeleteRow, None));
+                match rows {
+                    Some((_, lo, hi)) => entries.push(
+                        context_menu::MenuEntry::item(
+                            format!("Delete {} rows", hi - lo + 1),
+                            Message::RichBlockOp(RichBlockOp::DeleteRows(key, lo, hi)),
+                        )
+                        .shortcut(Some("⌫")),
+                    ),
+                    None => entries.push(item(TableOp::DeleteRow, Some("⌫"))),
+                }
             }
             edit::TableGrip::Col(col) => {
                 let at = (0, col);
@@ -1990,6 +2152,9 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        let rows = rd
+            .selected_table_rows()
+            .filter(|&(n, lo, hi)| row_key == Some(n.get()) && lo < hi);
         if matches!(
             rd.view.target(),
             Some(Target::Range { .. } | Target::Caret(_))
@@ -2034,6 +2199,16 @@ impl App {
                 .shortcut(Some("⌘A")),
         ];
         let mut entries = entries;
+        if let Some((n, lo, hi)) = rows {
+            entries.push(context_menu::MenuEntry::Separator);
+            entries.push(
+                context_menu::MenuEntry::item(
+                    format!("Delete {} rows", hi - lo + 1),
+                    Message::RichBlockOp(RichBlockOp::DeleteRows(n.get(), lo, hi)),
+                )
+                .shortcut(Some("⌫")),
+            );
+        }
         if let Some(ts) = table {
             let at = (ts.cell.row, ts.cell.col);
             for (k, op) in TableOp::ALL.into_iter().enumerate() {
@@ -2055,6 +2230,8 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        rd.parked = None;
+        rd.table_rows = None;
         match op {
             RichBlockOp::CopyMarkdown(key) => {
                 let md = menu
@@ -2089,6 +2266,16 @@ impl App {
                     byte: 0,
                 })));
                 match rd.doc.duplicate_unit() {
+                    Some(change) => self.rich_apply_change(change),
+                    None => {
+                        rd.show_selection();
+                        Task::none()
+                    }
+                }
+            }
+            RichBlockOp::DeleteRows(key, lo, hi) => {
+                rd.table_rows = None;
+                match rd.doc.delete_rows(NodeId(key), lo, hi) {
                     Some(change) => self.rich_apply_change(change),
                     None => {
                         rd.show_selection();
@@ -2320,6 +2507,19 @@ impl App {
         }
         if matches!(action, Action::PasteImage) {
             return self.rich_paste_image();
+        }
+        // The menu key: the right-click menu opens below the caret.
+        if matches!(action, Action::KeyMenu) {
+            if let Some(rd) = self.rich.doc.as_ref() {
+                if let Some(c) = rd.view.caret_rect() {
+                    let o = rd.view.surface_origin();
+                    self.right_press_at =
+                        Some(iced::Point::new(o.x + c.x, o.y + c.y + c.height + 4.0));
+                }
+            }
+        }
+        if let Some(task) = self.rich_table_rows_action(&action) {
+            return task;
         }
         // A dragged row grip: the row moves (Min, 2026-12-05).
         if let Action::TableMoveRow { key, from, before } = action {
@@ -3932,6 +4132,7 @@ impl App {
         }
         let shown = self.rich_shown();
         let keys_taken = self.key_context_base().layer_owns_keys();
+        let menu_open = self.context_menu.is_some();
         // A caret takes the digits: a pending ⌘K fold chord ends.
         if shown && !keys_taken && self.rich.doc.as_ref().is_some_and(|rd| rd.view.editing()) {
             self.fold_chord_pending = false;
@@ -3954,6 +4155,26 @@ impl App {
         };
         // Not shown, or a layer took the keys: the caret goes,
         // so no key is stranded on the surface (spec 6.1).
+        if shown && keys_taken && menu_open && rd.parked.is_none() {
+            rd.parked = rd.view.target();
+        }
+        if shown && !keys_taken {
+            // The menu closed: its item set a caret of its own, or the
+            // caret and the rows it took come back.
+            if let Some(t) = rd.parked.take() {
+                if !rd.view.editing() {
+                    match t {
+                        Target::Caret(p) => rd.view.set_caret(Some(p)),
+                        Target::Range { start, end } => rd.view.set_selection(start, end),
+                        Target::Block(_) => {}
+                    }
+                    rd.take_selection();
+                    if let Some((id, a, h)) = rd.table_rows {
+                        rd.select_table_rows(id, a, h);
+                    }
+                }
+            }
+        }
         if !shown || keys_taken {
             if rd.view.editing() {
                 rd.view.set_caret(None);

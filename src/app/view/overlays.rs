@@ -302,6 +302,8 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_row("⌥↑ ⌥↓", "Move block up / down"),
                 sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
                 sheet_row("⌥⌫ ⌘⌫", "Delete word / line"),
+                sheet_row("⌃↩ ⇧F10", "Context menu at caret"),
+                sheet_row("⇧↑ ⇧↓", "Select table rows"),
                 sheet_row("⌘← ⌘→", "Line start / end"),
                 sheet_row("⌘↑ ⌘↓", "Document start / end"),
                 sheet_row("⌘Z ⌘⇧Z", "Undo / redo"),

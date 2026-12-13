@@ -250,6 +250,15 @@ pub enum Action {
     /// A table's add-row bar clicked: a row after the last. The owner edits
     /// the table; the view does nothing.
     TableAddRow(RowKey),
+    /// The right-click menu asked for from the keyboard: the owner opens
+    /// it at the caret.
+    KeyMenu,
+    /// ⇧-click on a table row grip: the owner extends the row selection to
+    /// row `row`.
+    TableRowGripShift {
+        key: RowKey,
+        row: usize,
+    },
     /// A table's row or column grip clicked: the owner opens its menu.
     TableGrip {
         key: RowKey,
@@ -1975,6 +1984,14 @@ impl Inner {
                 follow = false;
                 self.selection().and(Some(Request::Release))
             }
+            Action::KeyMenu => {
+                follow = false;
+                let key = self
+                    .caret
+                    .or(self.anchor)
+                    .map(|p| self.rows[p.row].spec.key);
+                Some(Request::RightPress(key))
+            }
             Action::RightPress { at } => {
                 follow = false;
                 let key = self.locate(at).map(|(i, _)| self.rows[i].spec.key);
@@ -2016,6 +2033,7 @@ impl Inner {
             Action::TableAddColumn(_)
             | Action::TableAddRow(_)
             | Action::TableGrip { .. }
+            | Action::TableRowGripShift { .. }
             | Action::TableMoveRow { .. }
             | Action::TableMoveCol { .. }
             | Action::HoverLink(_) => {

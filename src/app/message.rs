@@ -794,6 +794,8 @@ pub enum RichBlockOp {
     /// A table item of the right-click menu, on cell (row, column) of a
     /// table (row 0 is the header).
     Table(crate::edit::RowKey, (usize, usize), TableOp),
+    /// Delete table rows `lo..=hi` (a multi-row selection).
+    DeleteRows(crate::edit::RowKey, usize, usize),
 }
 
 /// The table items of the right-click and row/column grip menus.
