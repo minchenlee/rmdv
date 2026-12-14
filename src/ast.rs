@@ -19,6 +19,10 @@ pub enum Block {
     Blockquote(Vec<Block>),
     List {
         ordered: bool,
+        /// The number of the first item of an ordered list, as written
+        /// (`3.` → 3); 1 for an unordered list. Not serialized when 1.
+        #[serde(skip_serializing_if = "is_one")]
+        start: u64,
         items: Vec<ListItem>,
     },
     Table {
@@ -111,4 +115,8 @@ pub enum HlStyle {
     Constant,
     Variable,
     Punctuation,
+}
+
+fn is_one(n: &u64) -> bool {
+    *n == 1
 }

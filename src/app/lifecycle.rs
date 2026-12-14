@@ -220,11 +220,15 @@ impl App {
         if self.window_closing {
             return Task::none();
         }
-        if self.dirty {
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return held,
+            Ok(commit) => commit,
+        };
+        if self.dirty_after_autosave() {
             self.close_confirm = Some(CloseConfirm { window });
-            return Task::none();
+            return commit;
         }
-        self.close_window_now(window)
+        Task::batch([commit, self.close_window_now(window)])
     }
 
     /// Save, then close once that write succeeds.

@@ -103,7 +103,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
-        Block::List { ordered, items } => {
+        Block::List { ordered, items, .. } => {
             ordered.hash(h);
             for it in items {
                 it.task.hash(h);
@@ -474,7 +474,11 @@ impl<'a> Parser<'a> {
         if seen_item {
             items.push(make_item(item_text, nested));
         }
-        Block::List { ordered, items }
+        Block::List {
+            ordered,
+            start: 1,
+            items,
+        }
     }
 
     // ---- tabular ----
@@ -1501,7 +1505,7 @@ mod tests {
     fn itemize_unordered() {
         let b = blocks("\\begin{itemize}\\item a\\item b\\end{itemize}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(!ordered);
                 assert_eq!(items.len(), 2);
             }
@@ -1513,7 +1517,7 @@ mod tests {
     fn enumerate_ordered() {
         let b = blocks("\\begin{enumerate}\\item a\\item b\\end{enumerate}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(*ordered);
                 assert_eq!(items.len(), 2);
             }

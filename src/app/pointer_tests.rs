@@ -1638,6 +1638,10 @@ mod mindmap_menu;
 
 mod list_menus;
 
+// --- The menu key (⌃↩ / ⇧F10) outside the WYSIWYG surface ------------------
+
+mod key_menu;
+
 // --- P7: reader selection with the pointer ------------------------------------
 
 mod reader_select;

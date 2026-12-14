@@ -34,8 +34,19 @@ machine-readable IPC control interface.
 - In-document search (`⌘F`)
 - Command palette (`⌘⇧P`) and quick file finder (`⌘P`)
 - Live reload: edits in your editor reflect instantly
-- Edit mode (`⌘E`)
-- Zen editing with unsaved-edit protection across navigation
+- Edit in place: click into the text you are reading and type, as in a notes
+  app. Typed Markdown (`# `, `- `, `**bold**`, `` `code` ``) turns into
+  formatting at once; `/` inserts blocks; code, tables, diagrams, math and
+  images are editable too. The file stays plain Markdown, and blocks you did
+  not touch keep their exact bytes. `Esc` leaves the text; until you click in,
+  `j`/`k`/`Space`/`/` scroll and search as before
+- Autosave: one second after you stop typing, when the window loses focus,
+  before another file opens, and on close. If another program (an agent, an
+  editor) changes the file while you have unsaved edits, a bar asks whether to
+  keep yours or load the version on disk; without unsaved edits the file just
+  reloads
+- Zen source mode (`⌘E`): the raw Markdown, saved with `⌘S`. Start rmdv with
+  `RMDV_WYSIWYG=0` to turn editing in place off
 - 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
 - Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
   cycle tabs; heading fold is `⌘K 0–6`
@@ -160,8 +171,8 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `⌘P` | File finder | | `⌘M` | Document Mindmap |
 | `⌘⇧M` | Full Mindmap workspace | | `⌘⌥W` | Cycle Mindmap panel width |
 | `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
-| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle edit mode |
-| `⌘⇧P` | Command palette | | `⌘S` | Save |
+| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle Zen source mode |
+| `⌘⇧P` | Command palette | | `⌘S` | Save now |
 | `⌘O` | Open folder | | `⌘T` | Toggle theme |
 | `⌘B` | Toggle sidebar | | `⌘K 0–6` | Fold headings to level |
 | `⌘F` | Search in document | | `⌘/` | Shortcut cheatsheet |

@@ -296,9 +296,17 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "Edit",
             vec![
-                sheet_row("⌘← ⌘→", "Zen line start / end"),
-                sheet_row("⌘↑ ⌘↓", "Zen document start / end"),
-                sheet_row("⌘Z ⌘⇧Z", "Zen undo / redo"),
+                sheet_row("⌘B ⌘I", "Bold / italic"),
+                sheet_row("⌘E ⌘K", "Inline code / edit link"),
+                sheet_row("⌘⇧X /", "Strike / block menu"),
+                sheet_row("⌥↑ ⌥↓", "Move block up / down"),
+                sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
+                sheet_row("⌥⌫ ⌘⌫", "Delete word / line"),
+                sheet_row("⌃↩ ⇧F10", "Context menu at caret"),
+                sheet_row("⇧↑ ⇧↓", "Select table rows"),
+                sheet_row("⌘← ⌘→", "Line start / end"),
+                sheet_row("⌘↑ ⌘↓", "Document start / end"),
+                sheet_row("⌘Z ⌘⇧Z", "Undo / redo"),
             ],
         ),
         (
@@ -349,26 +357,27 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     let (general, file, navigation, view, edit, mindmap, tabs) =
         (next(), next(), next(), next(), next(), next(), next());
 
-    // Three balanced columns so the sheet is compact and nothing clips:
-    // General + File + Tabs | Navigation + Edit | View + Mindmap.
+    // Three balanced columns (~17–19 rows each) so nothing clips on desktop
+    // windows, wrapped in a sleek scrollable for shorter windows:
+    // General + File + Mindmap | Navigation + Tabs | View + Edit.
     let columns = [
-        vec![general, file, tabs],
-        vec![navigation, edit],
-        vec![view, mindmap],
+        vec![general, file, mindmap],
+        vec![navigation, tabs],
+        vec![view, edit],
     ];
 
-    let mut cols = irow![].spacing(24);
+    let mut cols = irow![].spacing(20);
     for col_groups in columns {
-        let mut col = Column::new().width(Length::Fixed(300.0));
+        let mut col = Column::new().width(Length::Fixed(320.0));
         for (gi, (title, rows)) in col_groups.into_iter().enumerate() {
-            let top = if gi == 0 { 0.0 } else { 16.0 };
+            let top = if gi == 0 { 0.0 } else { 14.0 };
             let mut header_font = iced::Font::with_name("Inter");
             header_font.weight = iced::font::Weight::Semibold;
             col = col.push(
                 container(text(title).size(11).color(pal.muted).font(header_font)).padding(
                     Padding {
                         top,
-                        bottom: 5.0,
+                        bottom: 4.0,
                         left: 2.0,
                         right: 0.0,
                     },
@@ -390,8 +399,21 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         pal,
     ))
     .id(SHORTCUTS_CLOSE_ID);
+    let body = scrollable(
+        container(cols)
+            .padding(Padding::from([28, 32]))
+            .width(Length::Shrink),
+    )
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(4)
+            .margin(3),
+    ))
+    .style(move |_, s| sleek_scrollable_style(s, pal, false));
+
     let card = stack![
-        container(cols).padding(Padding::from([34, 40])),
+        body,
         container(close)
             .width(Length::Fill)
             .padding(Padding::from([6, 6]))
@@ -402,8 +424,8 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     // darkness matches the command palette (`overlay_frame`).
     let panel = container(card)
         .id(SHORTCUTS_SHEET_ID)
-        .max_width(1060.0)
-        .max_height(630.0)
+        .max_width(1080.0)
+        .max_height(680.0)
         .style(move |_| container::Style {
             background: Some(pal.popover().into()),
             border: Border {
@@ -419,21 +441,25 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
 
     // Opaque: a click on the sheet itself must not reach the scrim.
     let centered = container(iced::widget::opaque(panel))
-        .padding(Padding::from([60, 40]))
+        .padding(Padding::from([48, 32]))
         .center_x(Length::Fill)
         .center_y(Length::Fill);
 
     stack![scrim, centered].into()
 }
 
-/// One sheet row, 28 px tall. A row with an action is a button that
+/// Width of the shortcut sheet's key-cap column; wide enough for any rendered
+/// combo with breathing room before the action label.
+const SHEET_KEY_COL_W: f32 = 136.0;
+
+/// One sheet row, ~26 px tall. A row with an action is a button that
 /// closes the sheet and runs it; the others only read.
 fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     let content = irow![
-        container(key_caps(row.keys, pal)).width(Length::Fixed(118.0)),
+        container(key_caps(row.keys, pal)).width(Length::Fixed(SHEET_KEY_COL_W)),
         text(row.label).size(13).color(pal.fg),
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(iced::Alignment::Center);
     let padding = Padding::from([2, 2]);
     match row.action {
@@ -459,34 +485,53 @@ fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     }
 }
 
-/// Split a shortcut string into key-cap labels. Space-separated combos;
-/// within a combo each character gets its own cap, except multi-letter words
-/// (e.g. `Enter`, `Space`) and digit ranges (e.g. `1–9`), which stay whole.
-pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
+fn is_modifier_glyph(c: char) -> bool {
+    matches!(c, '⌘' | '⌥' | '⌃' | '⇧')
+}
+
+/// Split one combo token (e.g. `⇧Space`, `⌥⌘1–9`, `Enter`) into its key-cap
+/// labels, keeping multi-letter words and digit ranges whole even after
+/// leading modifier symbols.
+fn combo_cap_labels(combo: &str) -> Vec<String> {
     let mut caps = Vec::new();
-    for combo in keys.split(' ').filter(|s| !s.is_empty()) {
-        let is_word = combo.chars().count() > 1 && combo.chars().all(|c| c.is_ascii_alphabetic());
-        if is_word {
-            caps.push(combo.to_string());
-            continue;
-        }
-        let chars: Vec<char> = combo.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let range = i + 2 < chars.len()
-                && chars[i].is_ascii_digit()
-                && chars[i + 1] == '–'
-                && chars[i + 2].is_ascii_digit();
-            if range {
-                caps.push(chars[i..i + 3].iter().collect());
-                i += 3;
-            } else {
-                caps.push(chars[i].to_string());
-                i += 1;
-            }
+    let chars: Vec<char> = combo.chars().collect();
+    let mut i = 0;
+    while i < chars.len() && is_modifier_glyph(chars[i]) {
+        caps.push(chars[i].to_string());
+        i += 1;
+    }
+    let rest = &chars[i..];
+    if rest.len() > 1 && rest.iter().all(|c| c.is_ascii_alphabetic()) {
+        caps.push(rest.iter().collect());
+        return caps;
+    }
+    let mut j = 0;
+    while j < rest.len() {
+        let range = j + 2 < rest.len()
+            && rest[j].is_ascii_digit()
+            && rest[j + 1] == '–'
+            && rest[j + 2].is_ascii_digit();
+        if range {
+            caps.push(rest[j..j + 3].iter().collect());
+            j += 3;
+        } else {
+            caps.push(rest[j].to_string());
+            j += 1;
         }
     }
     caps
+}
+
+/// Split a shortcut string into key-cap labels. Space-separated combos;
+/// within a combo each character gets its own cap, except multi-letter words
+/// (e.g. `Enter`, `Space`, `⇧Space`) and digit ranges (e.g. `1–9`), which stay
+/// whole.
+#[cfg(test)]
+pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
+    keys.split(' ')
+        .filter(|s| !s.is_empty())
+        .flat_map(combo_cap_labels)
+        .collect()
 }
 
 /// Render a shortcut string as a row of key caps (see `key_cap_labels`).
@@ -496,9 +541,17 @@ pub(in crate::app) fn key_caps<'a>(keys: &str, pal: Palette) -> Element<'a, Mess
 }
 
 /// The shortcut sheet's key-cap height.
-const SHEET_KEY_CAP: f32 = 24.0;
+const SHEET_KEY_CAP: f32 = 21.0;
 /// The Command Palette's smaller key caps, which fit its 32 px rows.
 const PALETTE_KEY_CAP: f32 = 18.0;
+
+fn modifier_prefix(combo: &str) -> (&str, &str) {
+    let split = combo
+        .char_indices()
+        .find(|&(_, c)| !is_modifier_glyph(c))
+        .map_or(combo.len(), |(idx, _)| idx);
+    combo.split_at(split)
+}
 
 /// [`key_caps`] at a cap height of `cap` px.
 pub(in crate::app) fn key_caps_sized<'a>(
@@ -506,40 +559,84 @@ pub(in crate::app) fn key_caps_sized<'a>(
     pal: Palette,
     cap: f32,
 ) -> Element<'a, Message> {
-    let mut row = irow![].spacing(cap / 6.0).align_y(iced::Alignment::Center);
-    for label in key_cap_labels(keys) {
+    let cap_box = |label: String| {
         let multi = label.chars().count() > 1;
         let cap_text = text(label)
-            .size(cap / 2.0)
+            .size((cap * 0.52).round())
             .color(pal.fg)
             .font(editor_font());
-        // Square for single glyphs; wider but the same height for words.
         let w = if multi {
             Length::Shrink
         } else {
             Length::Fixed(cap)
         };
-        row = row.push(
-            container(cap_text)
-                .width(w)
-                .height(Length::Fixed(cap))
-                .padding(if multi {
-                    Padding::from([0.0, cap / 3.0])
-                } else {
-                    Padding::ZERO
-                })
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::SM.into(),
-                    },
-                    ..Default::default()
-                }),
-        );
+        container(cap_text)
+            .width(w)
+            .height(Length::Fixed(cap))
+            .padding(if multi {
+                Padding::from([0.0, (cap / 3.5).round()])
+            } else {
+                Padding::ZERO
+            })
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(pal.chip().into()),
+                border: Border {
+                    color: pal.border(),
+                    width: 1.0,
+                    radius: theme::radius::SM.into(),
+                },
+                ..Default::default()
+            })
+    };
+
+    let combos: Vec<&str> = keys.split(' ').filter(|s| !s.is_empty()).collect();
+    let gap = (cap / 7.0).max(2.0).round();
+    let mut row = irow![].spacing(gap).align_y(iced::Alignment::Center);
+
+    // Compact paired 2-modifier combos like `⌘⌥[ ⌘⌥]` to `[⌘][⌥][[] / []]`
+    // so they never overflow the key-cap column while preserving the full
+    // semantic string in `SheetRow.keys`.
+    if combos.len() == 2 {
+        let (p0, r0) = modifier_prefix(combos[0]);
+        let (p1, r1) = modifier_prefix(combos[1]);
+        if p0 == p1 && p0.chars().count() >= 2 && !r0.is_empty() && !r1.is_empty() {
+            for label in combo_cap_labels(combos[0]) {
+                row = row.push(cap_box(label));
+            }
+            row = row.push(
+                text("/")
+                    .size((cap * 0.52).round())
+                    .color(pal.subtle)
+                    .font(editor_font()),
+            );
+            for label in combo_cap_labels(r1) {
+                row = row.push(cap_box(label));
+            }
+            return row.into();
+        }
+    }
+
+    for (ci, combo) in combos.iter().enumerate() {
+        // Explicit `/` between two alternatives like `Home / g` renders as a
+        // muted text separator rather than a key-cap box.
+        if *combo == "/" && ci > 0 && ci + 1 < combos.len() {
+            row = row.push(
+                text("/")
+                    .size((cap * 0.52).round())
+                    .color(pal.subtle)
+                    .font(editor_font()),
+            );
+            continue;
+        }
+        if ci > 0 && combos[ci - 1] != "/" {
+            // Subtle breathing gap between distinct combos in the same row.
+            row = row.push(Space::new().width(2.0));
+        }
+        for label in combo_cap_labels(combo) {
+            row = row.push(cap_box(label));
+        }
     }
     row.into()
 }

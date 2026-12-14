@@ -741,7 +741,11 @@ fn render_block<'a>(
                 .into()
             }
         }
-        Block::List { ordered, items } => render_list(*ordered, items, pal, typ, &mut ctx, img),
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => render_list(*ordered, *start, items, pal, typ, &mut ctx, img),
         Block::Table { headers, rows } => render_table(headers, rows, pal, typ, &mut ctx),
         Block::Image { url, alt, link } => {
             let current_file = img.current_file;
@@ -782,7 +786,7 @@ type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 /// monospace CJK run has no matching monospace face, so both become tofu.
 /// Keep CJK runs on the normal reader family for fallback while preserving
 /// the requested style for Latin and other scripts.
-fn is_cjk_fallback_char(c: char) -> bool {
+pub(crate) fn is_cjk_fallback_char(c: char) -> bool {
     matches!(
         c as u32,
         0x1100..=0x11FF // Hangul Jamo
@@ -811,7 +815,7 @@ fn is_cjk_context_char(c: char) -> bool {
 }
 
 /// Visit contiguous CJK/non-CJK runs without splitting a UTF-8 character.
-fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
+pub(crate) fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
     let chars: Vec<(usize, char)> = text_str.char_indices().collect();
     let mut cjk: Vec<bool> = chars
         .iter()
@@ -1200,7 +1204,27 @@ fn push_span<'a>(
 ) {
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
-        Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
+        Inline::Code(t) => {
+            // Gaps beside inline code, the same as the edit surface
+            // (`edit::text_layout`): a figure space on each side, and the
+            // box reaches CODE_INNER_EM into each gap. This applies with
+            // the WYSIWYG flag off too (decision 2026-11-13).
+            use crate::edit::text_layout::{CODE_GAP_EM, CODE_INNER_EM, PAD_SIZE_PER_EM, PAD_STR};
+            let gap = || {
+                span(PAD_STR)
+                    .font(iced::Font::with_name("Inter"))
+                    .size(size * CODE_GAP_EM * PAD_SIZE_PER_EM)
+            };
+            out.push(gap());
+            let start = out.len();
+            push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx);
+            let end = out.len();
+            if end > start {
+                out[start].padding.left = size * CODE_INNER_EM;
+                out[end - 1].padding.right = size * CODE_INNER_EM;
+            }
+            out.push(gap());
+        }
         Inline::Math { text, shown, .. } => push_math(text, shown, pal, size, &st, out, ctx),
         Inline::Emph(c) => {
             for x in c {
@@ -1766,6 +1790,7 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
 
 fn render_list<'a>(
     ordered: bool,
+    start: u64,
     items: &'a [ListItem],
     pal: &Palette,
     typ: &Typography,
@@ -1775,25 +1800,32 @@ fn render_list<'a>(
     let mut col = Column::new().spacing(8);
     for (idx, it) in items.iter().enumerate() {
         let line = typ.body_size * typ.line_height;
+        let marker_w: f32;
         let marker: Element<'a, Message> = match (ordered, it.task) {
-            (_, Some(checked)) => task_checkbox(checked, line, pal),
+            (_, Some(checked)) => {
+                marker_w = crate::edit::text_layout::ITEM_MARKER_W;
+                task_checkbox(checked, line, pal)
+            }
             (ordered, None) => {
                 let bullet = if ordered {
-                    format!("{}.", idx + 1)
+                    format!("{}.", start + idx as u64)
                 } else {
                     "•".to_string()
                 };
+                marker_w =
+                    crate::edit::text_layout::marker_col_width_for_label(&bullet, typ.body_size);
                 text(bullet)
                     .color(pal.accent)
                     .size(typ.body_size)
                     .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .into()
             }
         };
         let inner = it.blocks.iter().fold(Column::new().spacing(6), |c, b| {
             c.push(render_block_inner(b, pal, typ, ctx, img))
         });
-        col = col.push(row![container(marker).width(Length::Fixed(28.0)), inner].spacing(6));
+        col = col.push(row![container(marker).width(Length::Fixed(marker_w)), inner].spacing(6));
     }
     col.into()
 }
@@ -2401,7 +2433,7 @@ impl<'a> From<HoverReveal<'a>> for Element<'a, Message> {
 /// Room the copy button keeps free at the right of a code block's text,
 /// so no line runs under it: the button (25 px) and its 8 px inset, plus
 /// a gap.
-const COPY_BUTTON_CLEARANCE: f32 = 40.0;
+pub(crate) const COPY_BUTTON_CLEARANCE: f32 = 40.0;
 
 /// Which block a copy button belongs to: the address of its source text
 /// in the document. Blocks with the same text stay apart; a reparse moves
@@ -2470,7 +2502,7 @@ impl<'a, Message, Theme, Renderer> AdaptiveTableCell<'a, Message, Theme, Rendere
     fn new(content: Element<'a, Message, Theme, Renderer>) -> Self {
         Self {
             content,
-            padding: Padding::from([11, 16]),
+            padding: Padding::from([TABLE_CELL_PAD.0, TABLE_CELL_PAD.1]),
             clip: true,
         }
     }
@@ -2654,7 +2686,12 @@ where
 /// to fill it, wide tables shrink (widest columns first, never below
 /// `min_column`), and a table whose columns cannot fit at `min_column` keeps
 /// its natural widths so the horizontal scroll takes over.
-fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column: f32) -> Vec<f32> {
+pub(crate) fn fit_table_columns(
+    natural: &[f32],
+    viewport: f32,
+    separators: f32,
+    min_column: f32,
+) -> Vec<f32> {
     let columns = natural.len();
     let available = viewport - separators;
     if columns == 0
@@ -2696,6 +2733,13 @@ fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column
 /// from exposing its intrinsic width. This layout measures every column,
 /// fills the available document width when it can, and grows beyond it only
 /// when the content actually needs more room.
+/// Column width bounds of a table (the WYSIWYG surface lays tables out
+/// the same way).
+pub(crate) const TABLE_MIN_COLUMN: f32 = 128.0;
+pub(crate) const TABLE_MAX_COLUMN: f32 = 320.0;
+/// Cell padding of a table: vertical, horizontal.
+pub(crate) const TABLE_CELL_PAD: (f32, f32) = (11.0, 16.0);
+
 struct AdaptiveTable<'a, Message, Theme, Renderer> {
     columns: usize,
     cells: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -2754,8 +2798,8 @@ struct AdaptiveTableMetrics {
 }
 
 impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
-    const MIN_COLUMN_WIDTH: f32 = 128.0;
-    const MAX_COLUMN_WIDTH: f32 = 320.0;
+    const MIN_COLUMN_WIDTH: f32 = TABLE_MIN_COLUMN;
+    const MAX_COLUMN_WIDTH: f32 = TABLE_MAX_COLUMN;
 
     fn new(
         columns: usize,

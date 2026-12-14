@@ -7,6 +7,8 @@ pub mod compat;
 pub mod config_migrate;
 pub mod data_mindmap;
 pub mod diagram;
+pub mod doc;
+pub mod edit;
 pub mod export_html;
 pub mod fonts;
 pub mod fs_atomic;
