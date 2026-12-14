@@ -21,6 +21,7 @@ use std::sync::{
 };
 
 mod image_cache;
+mod key_menu;
 use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
 

@@ -2612,6 +2612,7 @@ impl App {
             }
             Message::FocusEditor => iced::widget::operation::focus(Self::editor_id()),
             Message::EditorContextMenu => self.open_editor_context_menu(),
+            Message::KeyContextMenu => self.open_key_context_menu(),
             Message::MindmapContextMenu(target) => self.open_mindmap_context_menu(target),
             Message::MindmapCollapseBelow(id) => self.mindmap_collapse_below(id),
             Message::MindmapExpandBelow(id) => self.mindmap_expand_below(id),

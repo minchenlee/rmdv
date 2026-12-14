@@ -849,6 +849,11 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if rich_editing {
         return rich_editing_key_message(&key, &modified_key, physical, mods);
     }
+    // The menu key: the right-click menu of what the keyboard is on. The
+    // Zen editor and the find field keep their keys.
+    if super::key_menu::is_menu_key(&key, mods) && !editing && !focused {
+        return Message::KeyContextMenu;
+    }
     // Any remaining rich caret/selection must still route ⌘K to link edit,
     // never to FoldChordStart.
     if rich_selection_or_caret

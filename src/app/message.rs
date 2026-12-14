@@ -639,6 +639,8 @@ pub enum Message {
     FocusEditor,
     /// A right press in the Zen editor: open its context menu.
     EditorContextMenu,
+    /// ⌃↩, ⇧F10 or the Menu key: the menu of what the keyboard is on.
+    KeyContextMenu,
     /// The editor menu's Cut: copy the selection, then delete it.
     EditorMenuCut,
     /// The editor menu's Copy: copy the selection.
