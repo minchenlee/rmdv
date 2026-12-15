@@ -119,10 +119,10 @@
       "inLanguage": "en",
       "image": "https://rmdv.mclee.dev/assets/og-cover.png",
       "screenshot": [
-        "https://rmdv.mclee.dev/assets/shot-hero.webp",
-        "https://rmdv.mclee.dev/assets/shot-workspace.webp",
+        "https://rmdv.mclee.dev/assets/shot-reader-dark.webp",
+        "https://rmdv.mclee.dev/assets/shot-workspace-dark.webp",
         "https://rmdv.mclee.dev/assets/shot-diagrams.webp",
-        "https://rmdv.mclee.dev/assets/shot-full-mindmap.webp",
+        "https://rmdv.mclee.dev/assets/shot-full-mindmap-dark.webp",
         "https://rmdv.mclee.dev/assets/shot-mindmap.webp",
         "https://rmdv.mclee.dev/assets/shot-search.webp"
       ],
@@ -232,58 +232,238 @@
       <img src="assets/icon-64.png" alt="" width="22" height="22">
       <span>rmdv</span>
     </a>
-    <nav class="top-nav">
-      <a href="#agents">Agents</a>
-      <a href="#workspace">Workspace</a>
-      <a href="#controls">Controls</a>
+    <nav class="top-nav" aria-label="Sections">
+      <a href="#f-read">Read</a>
+      <a href="#f-navigate">Navigate</a>
+      <a href="#f-edit">Edit</a>
+      <a href="#f-drive">Drive</a>
       <a href="#install">Install</a>
       <a href="https://github.com/minchenlee/rmdv" class="gh">GitHub</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch between light and dark theme"><span aria-hidden="true"></span></button>
     </nav>
   </div>
 </header>
 
 <main id="top">
-  <section class="site-hero" aria-labelledby="hero-title">
-    <div class="site-hero-body">
-      <div class="hero-copy">
-        <h1 id="hero-title">Read the whole Markdown workspace.</h1>
-        <p class="hero-lead">
-          Native Mermaid, LaTeX math, and mind maps in a Rust app with no
-          Electron and a ~150&nbsp;ms cold start (<a href="#evidence">historical benchmark</a>).
-          An agent-drivable CLI keeps the right section in view.
-        </p>
-        <div class="cta">
-          <a class="btn primary" id="dl-primary" href="#install">Download for macOS <span class="btn-version" id="dl-version">v0.12.0</span></a>
-          <a class="btn quiet" href="https://github.com/minchenlee/rmdv">Browse the source</a>
-        </div>
-        <!-- Reserved for a future Homebrew line once the tap exists. -->
-        <p class="trust-line">MIT license · macOS builds signed and notarized · by the author of <a href="https://github.com/minchenlee/c9watch">c9watch</a> · <a href="#evidence">benchmarks</a> · also on <a href="#install">Linux</a></p>
-        <!-- AI disclosure (owner-chosen copy, 2026-10-07): plain text under the credibility line. -->
-        <p class="trust-line ai-note"><a href="#made-with-ai">100% made with AI, human-directed, and proud of it</a></p>
-        <button class="palette-hint palette-hint-inline" id="palette-hint" type="button">
-          <span>Run a page command</span><kbd data-key="p">p</kbd>
-        </button>
+  <section class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title">See the shape of your <span class="mark">Markdown</span> folder.</h1>
+    <div class="hero-row">
+      <p class="hero-lead">A native Markdown reader that draws your folder as a map.</p>
+      <div class="cta">
+        <a class="btn primary" id="dl-primary" href="#install">Download for macOS <span class="btn-version" id="dl-version">v0.12.0</span></a>
+        <a class="btn quiet" href="https://github.com/minchenlee/rmdv">Browse the source</a>
       </div>
-      <figure class="hero-capture">
-        <button class="shot-trigger" type="button" aria-label="View full-size rmdv workspace screenshot">
-          <img src="assets/shot-hero-1x.webp"
-               srcset="assets/shot-hero-1x.webp 1588w, assets/shot-hero.webp 3176w"
-               sizes="(max-width: 800px) 100vw, 980px"
-               alt="rmdv showing a service design note with a Mermaid flowchart, display math, and a code block, with the project file tree in the sidebar" width="1588" height="1092">
-        </button>
-        <figcaption><span>ledger-design.md</span><span>One Dark · 100%</span></figcaption>
-      </figure>
     </div>
+    <!-- Reserved for a future Homebrew line once the tap exists. -->
+    <p class="trust-line">MIT license · signed and notarized · macOS and <a href="#install">Linux</a></p>
   </section>
 
-  <section class="chapter" id="agents">
-    <header class="chapter-heading">
-      <h2>Drive the window from a shell script.</h2>
-      <p>Shell scripts, editor extensions, and coding agents can keep the running window on the file and heading a person needs. Each command returns one line of JSON.</p>
-    </header>
-    <div class="agent-layout">
-      <figure class="agent-session">
-        <pre class="code" data-lang="bash"><code><span class="c"># open a spec at the section under discussion</span>
+  <!-- The map of this page. Without JavaScript it is a list of links, and every pane below it is visible. -->
+  <div class="explorer-track" id="map-track">
+  <section class="explorer" id="map" aria-labelledby="map-h">
+    <h2 class="sr-only" id="map-h">What rmdv does, as a map</h2>
+    <div class="map" id="map-graph" tabindex="0" role="group" aria-label="Map of this page. Arrow keys move between nodes. Enter opens the selected node.">
+      <div class="map-stage" id="map-stage">
+        <svg class="map-lines" aria-hidden="true"></svg>
+        <div class="map-col">
+          <a class="node node-root" href="#f-root" data-id="root" data-name="rmdv">rmdv</a>
+        </div>
+        <div class="map-col">
+          <a class="node node-folder" href="#f-read" data-id="read" data-parent="root" data-name="read">read <small>4</small></a>
+          <a class="node node-folder" href="#f-navigate" data-id="navigate" data-parent="root" data-name="navigate">navigate <small>4</small></a>
+          <a class="node node-folder" href="#f-edit" data-id="edit" data-parent="root" data-name="edit">edit <small>1</small></a>
+          <a class="node node-folder" href="#f-drive" data-id="drive" data-parent="root" data-name="drive">drive <small>3</small></a>
+          <a class="node" href="#f-install" data-id="install" data-parent="root" data-name="install.md">install.md</a>
+        </div>
+        <div class="map-col map-leaves">
+          <a class="node" href="#f-markdown" data-id="markdown" data-parent="read" data-name="markdown.md">markdown.md</a>
+          <a class="node" href="#f-diagrams" data-id="diagrams" data-parent="read" data-name="diagrams-math.md">diagrams-math.md</a>
+          <a class="node" href="#f-code" data-id="code" data-parent="read" data-name="code.md">code.md</a>
+          <a class="node" href="#f-formats" data-id="formats" data-parent="read" data-name="more-formats.md">more-formats.md</a>
+          <a class="node" href="#workspace" data-id="fullmap" data-parent="navigate" data-name="full-mindmap.md">full-mindmap.md</a>
+          <a class="node" href="#f-outline" data-id="outline" data-parent="navigate" data-name="outline.md">outline.md</a>
+          <a class="node" href="#f-files" data-id="files" data-parent="navigate" data-name="files-and-tabs.md">files-and-tabs.md</a>
+          <a class="node" href="#f-search" data-id="search" data-parent="navigate" data-name="search.md">search.md</a>
+          <a class="node" href="#f-zen" data-id="zen" data-parent="edit" data-name="edit.md">edit.md</a>
+          <a class="node" href="#f-ways" data-id="ways" data-parent="drive" data-name="pointer-or-keys.md">pointer-or-keys.md</a>
+          <a class="node" href="#controls" data-id="shortcuts" data-parent="drive" data-name="shortcuts.md">shortcuts.md</a>
+          <a class="node" href="#agents" data-id="scripts" data-parent="drive" data-name="scripts.md">scripts.md</a>
+        </div>
+      </div>
+      <p class="map-hint">
+        <span class="hint-pointer">Hover a node to read it</span>
+        <span class="hint-touch">Tap a node to read it</span>
+        <span class="hint-keys"><kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> move</span>
+        <span class="hint-keys"><kbd>=</kbd><kbd>−</kbd><kbd>0</kbd> zoom</span>
+      </p>
+      <button class="tour-toggle" id="tour-toggle" type="button" aria-pressed="true" hidden><span class="tour-icon" aria-hidden="true"></span><span id="tour-label">Pause tour</span></button>
+      <span class="tour-bar" id="tour-bar" aria-hidden="true"></span>
+    </div>
+
+    <div class="panes" id="panes">
+      <article class="pane pane-pic" id="f-root" data-pane="root">
+        <header class="pane-head"><p class="label">rmdv</p><h3>This page is a map</h3><p>rmdv shows a folder like this. Pick a node with the pointer or the arrow keys.</p></header>
+        <figure class="pane-shot">
+          <button class="shot-trigger" type="button" aria-label="View the Full Mindmap screenshot at full size">
+            <img class="shot-dark" src="assets/shot-full-mindmap-dark-1x.webp" srcset="assets/shot-full-mindmap-dark-1x.webp 1200w, assets/shot-full-mindmap-dark.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="Full Mindmap showing the demo folder as a graph, with README.md selected and a read-only preview beside it" width="1200" height="800" loading="lazy" decoding="async">
+            <img class="shot-light" src="assets/shot-full-mindmap-light-1x.webp" srcset="assets/shot-full-mindmap-light-1x.webp 1200w, assets/shot-full-mindmap-light.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="Full Mindmap showing the demo folder as a graph, with README.md selected and a read-only preview beside it" width="1200" height="800" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane" id="f-read" data-pane="read">
+        <header class="pane-head"><p class="label">rmdv / read</p><h3>Read</h3><p>What rmdv renders. All of it is local and native.</p></header>
+        <div class="rows">
+          <a class="row" href="#f-markdown" data-goto="markdown"><span class="row-name">markdown.md</span><span class="row-title">Markdown that reads like a page</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-diagrams" data-goto="diagrams"><span class="row-name">diagrams-math.md</span><span class="row-title">Diagrams and math, no browser</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-code" data-goto="code"><span class="row-name">code.md</span><span class="row-title">Code with real parsers</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-formats" data-goto="formats"><span class="row-name">more-formats.md</span><span class="row-title">More than Markdown</span><span class="arrow" aria-hidden="true">→</span></a>
+        </div>
+      </article>
+
+      <article class="pane pane-pic" id="f-markdown" data-pane="markdown">
+        <header class="pane-head"><p class="label">rmdv / read / markdown.md</p><h3>Markdown that reads like a page</h3><p>Reading typography with rounded tables and adjustable line spacing. Drag to select across paragraphs, headings, lists and quotes, then copy.</p></header>
+        <figure class="pane-shot">
+          <button class="shot-trigger" type="button" aria-label="View the reader screenshot at full size">
+            <img class="shot-dark" src="assets/shot-reader-dark-1x.webp" srcset="assets/shot-reader-dark-1x.webp 1200w, assets/shot-reader-dark.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="rmdv showing a service design note with a Mermaid flowchart and display math, with the project file tree in the sidebar" width="1200" height="800" loading="lazy" decoding="async">
+            <img class="shot-light" src="assets/shot-reader-light-1x.webp" srcset="assets/shot-reader-light-1x.webp 1200w, assets/shot-reader-light.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="rmdv showing a service design note with a Mermaid flowchart and display math, with the project file tree in the sidebar" width="1200" height="800" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane pane-pic" id="f-diagrams" data-pane="diagrams">
+        <header class="pane-head"><p class="label">rmdv / read / diagrams-math.md</p><h3>Diagrams and math, no browser</h3><p>Mermaid and Graphviz DOT render natively. Block LaTeX math uses a pure-Rust layout engine. No JavaScript runtime.</p></header>
+        <figure class="pane-shot pane-shot-framed">
+          <button class="shot-trigger" type="button" aria-label="View the diagrams screenshot at full size">
+            <img src="assets/shot-diagrams-1x.webp" srcset="assets/shot-diagrams-1x.webp 1588w, assets/shot-diagrams.webp 3176w" sizes="(max-width: 900px) 100vw, 640px" alt="A Mermaid flowchart rendered natively inside rmdv" width="1588" height="1092" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane pane-pic" id="f-code" data-pane="code">
+        <header class="pane-head"><p class="label">rmdv / read / code.md</p><h3>Code with real parsers</h3><p>Tree-sitter highlighting for Rust, Python, TypeScript, Go, C, C++, Java, SQL, Bash, and more.</p></header>
+        <figure class="pane-shot pane-shot-framed">
+          <button class="shot-trigger" type="button" aria-label="View the syntax highlighting screenshot at full size">
+            <img src="assets/shot-treesitter-1x.webp" srcset="assets/shot-treesitter-1x.webp 1588w, assets/shot-treesitter.webp 3176w" sizes="(max-width: 900px) 100vw, 640px" alt="Syntax-highlighted Rust and Java code blocks" width="1588" height="1092" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane" id="f-formats" data-pane="formats">
+        <header class="pane-head"><p class="label">rmdv / read / more-formats.md</p><h3>More than Markdown</h3><p>Other things the reader opens.</p></header>
+        <div class="minis">
+          <div class="mini"><h4>Text PDFs</h4><p>Opened as rendered Markdown. Text is extracted locally with PDFium. macOS and Linux.</p></div>
+          <div class="mini"><h4>JSON, YAML, TOML</h4><p>Data files open as a collapsible mind map.</p></div>
+          <div class="mini"><h4>Notes from other apps</h4><p>Reads exports from Notion, Obsidian, Bear, Typora and Apple Notes: callouts, wikilinks, footnotes, highlights, and CSV as tables.</p></div>
+          <div class="mini"><h4>Chinese reading</h4><p>A bundled Noto Sans TC font, taller CJK lines, and squeezed full-width punctuation.</p></div>
+          <div class="mini"><h4>Ten themes</h4><p>One Light and Dark, GitHub Light and Dark, Solarized Light and Dark, Gruvbox, Nord, Dracula, Tokyo Night.</p></div>
+          <div class="mini"><h4>Window glass</h4><p>Optional macOS glass for the sidebar or the whole window.</p></div>
+        </div>
+      </article>
+
+      <article class="pane" id="f-navigate" data-pane="navigate">
+        <header class="pane-head"><p class="label">rmdv / navigate</p><h3>Navigate</h3><p>Ways to move through a folder and a document.</p></header>
+        <div class="rows">
+          <a class="row" href="#workspace" data-goto="fullmap"><span class="row-name">full-mindmap.md</span><span class="row-title">Full Mindmap: the folder as a graph</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-outline" data-goto="outline"><span class="row-name">outline.md</span><span class="row-title">Document Mindmap: one file as a tree</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-files" data-goto="files"><span class="row-name">files-and-tabs.md</span><span class="row-title">File tree, finder, and tabs</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#f-search" data-goto="search"><span class="row-name">search.md</span><span class="row-title">Search the whole folder</span><span class="arrow" aria-hidden="true">→</span></a>
+        </div>
+      </article>
+
+      <article class="pane pane-pic" id="workspace" data-pane="fullmap">
+        <header class="pane-head"><p class="label">rmdv / navigate / full-mindmap.md</p><h3>Full Mindmap: the folder as a graph</h3><p>Folders and files as a map, with a read-only preview beside it. Zoom with the wheel, a pinch, or = and −. This page borrows the idea.</p><p class="pane-keys"><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></p></header>
+        <figure class="pane-shot">
+          <button class="shot-trigger" type="button" aria-label="View the Full Mindmap screenshot at full size">
+            <img class="shot-dark" src="assets/shot-full-mindmap-dark-1x.webp" srcset="assets/shot-full-mindmap-dark-1x.webp 1200w, assets/shot-full-mindmap-dark.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="Full Mindmap showing the demo folder as a graph, with README.md selected and a read-only preview beside it" width="1200" height="800" loading="lazy" decoding="async">
+            <img class="shot-light" src="assets/shot-full-mindmap-light-1x.webp" srcset="assets/shot-full-mindmap-light-1x.webp 1200w, assets/shot-full-mindmap-light.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="Full Mindmap showing the demo folder as a graph, with README.md selected and a read-only preview beside it" width="1200" height="800" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane pane-pic" id="f-outline" data-pane="outline">
+        <header class="pane-head"><p class="label">rmdv / navigate / outline.md</p><h3>Document Mindmap: one file as a tree</h3><p>Any Markdown, JSON, YAML, or TOML document becomes a tree. Fold headings to a level with ⌘K then 0–6.</p><p class="pane-keys"><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></p></header>
+        <figure class="pane-shot pane-shot-framed">
+          <button class="shot-trigger" type="button" aria-label="View the Document Mindmap screenshot at full size">
+            <img src="assets/shot-mindmap-1x.webp" srcset="assets/shot-mindmap-1x.webp 1588w, assets/shot-mindmap.webp 3176w" sizes="(max-width: 900px) 100vw, 640px" alt="A Markdown document shown as a collapsible mind map, one node per heading" width="1588" height="1092" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane pane-pic" id="f-files" data-pane="files">
+        <header class="pane-head"><p class="label">rmdv / navigate / files-and-tabs.md</p><h3>File tree, finder, and tabs</h3><p>Open any folder. No import and no vault. A file tree click opens a tab; tabs sit down the left panel and come back at the next launch.</p><p class="pane-keys"><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></p></header>
+        <figure class="pane-shot">
+          <button class="shot-trigger" type="button" aria-label="View the file tree and tabs screenshot at full size">
+            <img class="shot-dark" src="assets/shot-workspace-dark-1x.webp" srcset="assets/shot-workspace-dark-1x.webp 1200w, assets/shot-workspace-dark.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="rmdv with open tabs and the file tree in the left panel, and a README rendered with a table" width="1200" height="800" loading="lazy" decoding="async">
+            <img class="shot-light" src="assets/shot-workspace-light-1x.webp" srcset="assets/shot-workspace-light-1x.webp 1200w, assets/shot-workspace-light.webp 2400w" sizes="(max-width: 900px) 100vw, 640px" alt="rmdv with open tabs and the file tree in the left panel, and a README rendered with a table" width="1200" height="800" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane pane-pic" id="f-search" data-pane="search">
+        <header class="pane-head"><p class="label">rmdv / navigate / search.md</p><h3>Search the whole folder</h3><p>Full-page results across every file in the workspace. ⌘F searches the current document.</p><p class="pane-keys"><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span></p></header>
+        <figure class="pane-shot pane-shot-framed">
+          <button class="shot-trigger" type="button" aria-label="View the search screenshot at full size">
+            <img src="assets/shot-search-1x.webp" srcset="assets/shot-search-1x.webp 1588w, assets/shot-search.webp 3176w" sizes="(max-width: 900px) 100vw, 640px" alt="Search results across every file in a workspace, shown as a full page" width="1588" height="1092" loading="lazy" decoding="async">
+          </button>
+        </figure>
+      </article>
+
+      <article class="pane" id="f-edit" data-pane="edit">
+        <header class="pane-head"><p class="label">rmdv / edit</p><h3>Edit</h3><p>A reader first. Editing is there when you need it.</p></header>
+        <div class="rows">
+          <a class="row" href="#f-zen" data-goto="zen"><span class="row-name">edit.md</span><span class="row-title">Small edits, in place</span><span class="arrow" aria-hidden="true">→</span></a>
+        </div>
+      </article>
+
+      <article class="pane" id="f-zen" data-pane="zen">
+        <header class="pane-head"><p class="label">rmdv / edit / edit.md</p><h3>Small edits, in place</h3><p>Three things that keep the file and the view in step.</p></header>
+        <div class="minis">
+          <div class="mini"><h4>Zen edit <span class="cap"><kbd data-mod>⌘</kbd><kbd>E</kbd></span></h4><p>A focused editor for text documents. Unsaved edits are protected when you navigate away.</p></div>
+          <div class="mini"><h4>Live reload</h4><p>The view updates when the file changes on disk.</p></div>
+          <div class="mini"><h4>Reveal and copy path</h4><p>Refresh a file or folder, reveal it in Finder, or copy its path.</p></div>
+        </div>
+      </article>
+
+      <article class="pane" id="f-drive" data-pane="drive">
+        <header class="pane-head"><p class="label">rmdv / drive</p><h3>Drive</h3><p>Three ways to control the reader.</p></header>
+        <div class="rows">
+          <a class="row" href="#f-ways" data-goto="ways"><span class="row-name">pointer-or-keys.md</span><span class="row-title">Pointer or keyboard</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#controls" data-goto="shortcuts"><span class="row-name">shortcuts.md</span><span class="row-title">Seven shortcuts</span><span class="arrow" aria-hidden="true">→</span></a>
+          <a class="row" href="#agents" data-goto="scripts"><span class="row-name">scripts.md</span><span class="row-title">Scripts and agents</span><span class="arrow" aria-hidden="true">→</span></a>
+        </div>
+      </article>
+
+      <article class="pane" id="f-ways" data-pane="ways">
+        <header class="pane-head"><p class="label">rmdv / drive / pointer-or-keys.md</p><h3>Pointer or keyboard</h3><p>Every action has both. Five examples, side by side.</p></header>
+        <div class="pairs" role="table" aria-label="Pointer and keyboard ways to do the same thing">
+          <div class="pair pair-head" role="row"><span role="columnheader">To</span><span role="columnheader">With the pointer</span><span role="columnheader">With the keyboard</span></div>
+          <div class="pair" role="row"><span role="cell">Open a file</span><span role="cell">Click it in the file tree</span><span role="cell" class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
+          <div class="pair" role="row"><span role="cell">Switch tabs</span><span role="cell">Click a tab, or drag it to reorder</span><span role="cell" class="cap"><kbd data-mod>⌘</kbd><kbd>1–9</kbd></span></div>
+          <div class="pair" role="row"><span role="cell">Zoom the mind map</span><span role="cell">Mouse wheel or trackpad pinch</span><span role="cell" class="cap"><kbd>=</kbd><kbd>−</kbd><kbd>0</kbd></span></div>
+          <div class="pair" role="row"><span role="cell">Select text</span><span role="cell">Drag across paragraphs</span><span role="cell" class="cap"><kbd data-mod>⌘</kbd><kbd>A</kbd></span></div>
+          <div class="pair" role="row"><span role="cell">Scroll</span><span role="cell">Wheel or trackpad</span><span role="cell" class="cap"><kbd>j</kbd><kbd>k</kbd><kbd>g</kbd><kbd>G</kbd></span></div>
+        </div>
+      </article>
+
+      <article class="pane" id="controls" data-pane="shortcuts">
+        <header class="pane-head"><p class="label">rmdv / drive / shortcuts.md</p><h3>Seven shortcuts cover the reader</h3><p>The table uses the reader's native app bindings and names. Try <kbd data-key="j">j</kbd> and <kbd data-key="k">k</kbd> on this page, or press <kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd> for website shortcuts.</p></header>
+        <div class="command-table" role="list" aria-label="rmdv reader keyboard shortcuts">
+          <div class="command-row" role="listitem" data-app-shortcut="open-file"><span>Find File in Workspace</span><span>fuzzy file finder</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="search-all"><span>Search All Files</span><span>workspace-wide search</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>current document as a tree</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>folder and file workspace graph</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="toggle-zen"><span>Toggle Zen Edit</span><span>focused editor for text documents</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>E</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>press a level after the chord</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">then</span><kbd>0–6</kbd></span></div>
+          <div class="command-row" role="listitem" data-app-shortcut="scroll-document"><span>Scroll Document</span><span>down / up · top / bottom</span><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span></div>
+        </div>
+        <p class="shortcut-note">On Windows and Linux, rmdv uses Ctrl instead of <kbd data-mod>⌘</kbd>. The seven app shortcuts above are shown for reference and are not captured by this website.</p>
+      </article>
+
+      <article class="pane" id="agents" data-pane="scripts">
+        <header class="pane-head"><p class="label">rmdv / drive / scripts.md</p><h3>Scripts and agents</h3><p>Shell scripts, editor extensions, and coding agents can drive the open window. Each command returns one line of JSON.</p></header>
+        <figure class="agent-session">
+          <pre class="code" data-lang="bash"><code><span class="c"># open a spec at the section under discussion</span>
 <span class="p">$</span> rmdv open docs/spec.md --section <span class="s">"API/Authentication"</span>
 <span class="o">{"id":1,"ok":true}</span>
 
@@ -297,106 +477,24 @@
 <span class="o">API</span>
 <span class="o">API/Authentication</span>
 <span class="o">API/Rate limits</span></code></pre>
-        <figcaption>Example session. Commands and response fields are the real CLI; the file, paths, and line number are illustrative. <code>rmdv current</code> prints one line, wrapped here to fit.</figcaption>
-      </figure>
-      <div class="agent-notes">
-        <p><strong>One native instance.</strong> Commands talk to the running app over a local socket.</p>
-        <p><strong>Useful state, not prose.</strong> Machine-readable responses make the interface dependable in scripts.</p>
-        <p><strong>Human stays oriented.</strong> An agent can reveal its source material at the exact section being discussed.</p>
-      </div>
-    </div>
-  </section>
-
-  <section class="chapter" id="workspace">
-    <header class="chapter-heading">
-      <h2>Open any folder as a workspace.</h2>
-      <p>Open existing files where they already live. There is no import step, vault format, or hidden copy.</p>
-    </header>
-    <div class="chapter-body">
-      <figure class="product-capture capture-wide">
-        <button class="shot-trigger" type="button" aria-label="View full-size Full Mindmap workspace screenshot">
-          <img src="assets/shot-full-mindmap-1x.webp" srcset="assets/shot-full-mindmap-1x.webp 1x, assets/shot-full-mindmap.webp 2x" alt="Full Mindmap showing a folder graph, selected Markdown file, and read-only preview" loading="lazy" decoding="async" width="1588" height="1092">
-        </button>
-        <figcaption>Full Mindmap keeps the folder graph and selected document visible together.</figcaption>
-      </figure>
-      <dl class="capability-list">
-        <div data-app-shortcut="open-file"><dt>Browse</dt><dd>A familiar file tree and fuzzy finder for moving between documents.</dd><dd><kbd data-mod>⌘</kbd><kbd>P</kbd></dd></div>
-        <div data-app-shortcut="full-mindmap"><dt>Map</dt><dd>Document mindmaps for structure; Full Mindmap for workspace navigation.</dd><dd><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></dd></div>
-        <div data-app-shortcut="search-all"><dt>Search</dt><dd>Search one document or the whole folder without leaving the reader.</dd><dd><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></dd></div>
-        <div data-app-shortcut="toggle-zen"><dt>Edit</dt><dd>Make a focused change in place, with unsaved work protected across navigation.</dd><dd><kbd data-mod>⌘</kbd><kbd>E</kbd></dd></div>
-      </dl>
-    </div>
-  </section>
-
-  <section class="chapter chapter-stacked" id="rendering">
-    <header class="chapter-heading">
-      <h2>Markdown, code, diagrams, math, and data files.</h2>
-      <p>Markdown, code, diagrams, math, JSON, YAML, TOML, and text PDFs are rendered locally with the same restrained interface around them.</p>
-    </header>
-    <div class="capture-sequence">
-      <figure class="product-capture capture-primary">
-        <button class="shot-trigger" type="button" aria-label="View full-size diagrams screenshot">
-          <img src="assets/shot-diagrams-1x.webp" srcset="assets/shot-diagrams-1x.webp 1x, assets/shot-diagrams.webp 2x" alt="A Mermaid flowchart rendered natively inside rmdv" loading="lazy" decoding="async" width="1588" height="1092">
-        </button>
-        <figcaption><strong>Diagrams and math.</strong> Mermaid and Graphviz DOT render natively; block LaTeX uses a pure-Rust layout engine.</figcaption>
-      </figure>
-      <div class="capture-pair">
-        <figure class="product-capture">
-          <button class="shot-trigger" type="button" aria-label="View full-size syntax screenshot">
-            <img src="assets/shot-treesitter-1x.webp" srcset="assets/shot-treesitter-1x.webp 1x, assets/shot-treesitter.webp 2x" alt="Syntax-highlighted Rust and Java code blocks" loading="lazy" decoding="async" width="1588" height="1092">
-          </button>
-          <figcaption><strong>Real parsers.</strong> Tree-sitter highlighting for Rust, Python, TypeScript, Go, C, Java, SQL, Bash, and more.</figcaption>
+          <figcaption>Example session. Commands and response fields are the real CLI; the file, paths, and line number are illustrative. <code>rmdv current</code> prints one line, wrapped here to fit.</figcaption>
         </figure>
-        <figure class="product-capture">
-          <button class="shot-trigger" type="button" aria-label="View full-size mindmap screenshot">
-            <img src="assets/shot-mindmap-1x.webp" srcset="assets/shot-mindmap-1x.webp 1x, assets/shot-mindmap.webp 2x" alt="A Markdown document shown as a collapsible mind map, one node per heading" loading="lazy" decoding="async" width="1588" height="1092">
-          </button>
-          <figcaption><strong>Structure on demand.</strong> Any Markdown, JSON, YAML, or TOML document can become a navigable tree.</figcaption>
-        </figure>
-      </div>
+      </article>
+
+      <article class="pane" id="f-install" data-pane="install">
+        <header class="pane-head"><p class="label">rmdv / install.md</p><h3>Install</h3><p>macOS and Linux builds, or build from source. Free and MIT-licensed.</p></header>
+        <a class="pane-link" href="#install">Go to install <span class="arrow" aria-hidden="true">↓</span></a>
+      </article>
     </div>
   </section>
+  </div>
 
-  <section class="chapter" id="controls">
-    <header class="chapter-heading">
-      <h2>Seven shortcuts cover the reader.</h2>
-      <p>The table uses the reader's native app bindings and names. Try <kbd data-key="j">j</kbd> and <kbd data-key="k">k</kbd> on this page, or press <kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd> for website shortcuts.</p>
-    </header>
-    <div class="command-table" role="list" aria-label="rmdv reader keyboard shortcuts">
-      <div class="command-row" role="listitem" data-app-shortcut="open-file"><span>Find File in Workspace</span><span>fuzzy file finder</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="search-all"><span>Search All Files</span><span>workspace-wide search</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>current document as a tree</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>folder and file workspace graph</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="toggle-zen"><span>Toggle Zen Edit</span><span>focused editor for text documents</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>E</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>press a level after the chord</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">then</span><kbd>0–6</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="scroll-document"><span>Scroll Document</span><span>down / up · top / bottom</span><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span></div>
-    </div>
-    <p class="shortcut-note">On Windows and Linux, rmdv uses Ctrl instead of <kbd data-mod>⌘</kbd>. The seven app shortcuts above are shown for reference and are not captured by this website.</p>
-  </section>
-
-  <section class="chapter chapter-stacked chapter-stats" id="evidence">
-    <header class="chapter-heading">
-      <h2>About 150 ms to first paint.</h2>
-      <p>The renderer is viewport-aware: only visible blocks become widgets. These historical measurements are evidence, not current guarantees.</p>
-    </header>
-    <div class="measurement-table">
-      <div><strong>~150 ms</strong><span>Cold start to first paint</span></div>
-      <div><strong>8.1 ms</strong><span>Parse a 10,000-line document</span></div>
-    </div>
-    <p class="fine">v0.2.0 on an Apple M2 MacBook Pro, median of five runs; current builds may differ. <a href="https://github.com/minchenlee/rmdv/blob/main/docs/benchmarks.md">Read the methodology.</a></p>
-  </section>
-
-  <section class="chapter" id="faq">
-    <header class="chapter-heading">
-      <h2>Five questions before you install.</h2>
-      <p>The answers a first-time visitor usually needs.</p>
-    </header>
-    <dl class="answer-list">
-      <div><dt>Is rmdv free and open source?</dt><dd>Yes. rmdv is MIT-licensed and free to use, modify, and distribute. The <a href="https://github.com/minchenlee/rmdv">source is public on GitHub</a>.</dd></div>
-      <div><dt>How is rmdv different from Obsidian?</dt><dd>rmdv is a read-focused viewer, not a note-linking knowledge base. It opens folders without vault setup and has no plugin ecosystem.</dd></div>
-      <div><dt>Does rmdv process Markdown locally?</dt><dd>rmdv renders Markdown and diagrams locally. The app may make network requests for update checks and remote images referenced by a document.</dd></div>
-      <div><dt>What is the difference between document Mindmap and Full Mindmap?</dt><dd>Document Mindmap turns the current Markdown, JSON, YAML, or TOML file into a tree. Full Mindmap is a separate workspace navigator for folders and files, with a read-only preview.</dd></div>
-      <div><dt>How do I install it?</dt><dd>Use the macOS disk image, the Linux AppImage, or build from source with Rust 1.80 or newer. After opening a packaged app, use Install CLI from the command palette to expose the rmdv command. Windows builds disable the PDF feature.</dd></div>
+  <section class="facts" id="evidence" aria-labelledby="evidence-h">
+    <h2 class="sr-only" id="evidence-h">Native, fast, and local</h2>
+    <dl>
+      <div><dt>Native</dt><dd>Rust and Iced. No Electron, no webview, no JavaScript runtime.</dd></div>
+      <div><dt>~150 ms</dt><dd>Cold start to first paint. v0.2.0 on an Apple M2, median of five runs; current builds may differ. <a href="https://github.com/minchenlee/rmdv/blob/main/docs/benchmarks.md">Read the methodology.</a></dd></div>
+      <div><dt>Local</dt><dd>Markdown and diagrams render on your machine. The app may make network requests for update checks and remote images.</dd></div>
     </dl>
   </section>
 
@@ -424,19 +522,35 @@ cd rmdv &amp;&amp; cargo build --release</code></pre>
     </div>
   </section>
 
+  <section class="faq" id="faq" aria-labelledby="faq-h">
+    <h2 id="faq-h">Questions</h2>
+    <details><summary>Is rmdv free and open source?</summary><p>Yes. rmdv is MIT-licensed and free to use, modify, and distribute. The <a href="https://github.com/minchenlee/rmdv">source is public on GitHub</a>.</p></details>
+    <details><summary>How is rmdv different from Obsidian?</summary><p>rmdv is a read-focused viewer, not a note-linking knowledge base. It opens folders without vault setup and has no plugin ecosystem.</p></details>
+    <details><summary>Does rmdv process Markdown locally?</summary><p>rmdv renders Markdown and diagrams locally. The app may make network requests for update checks and remote images referenced by a document.</p></details>
+    <details><summary>What is the difference between document Mindmap and Full Mindmap?</summary><p>Document Mindmap turns the current Markdown, JSON, YAML, or TOML file into a tree. Full Mindmap is a separate workspace navigator for folders and files, with a read-only preview.</p></details>
+    <details><summary>How do I install it?</summary><p>Use the macOS disk image, the Linux AppImage, or build from source with Rust 1.80 or newer. After opening a packaged app, use Install CLI from the command palette to expose the rmdv command. Windows builds disable the PDF feature.</p></details>
+  </section>
+
   <footer class="site-footer">
     <div class="footer-wordmark-pane" aria-hidden="true">
-      <div class="footer-terminal-bar"><span>rmdv: native markdown workspace viewer</span><span>[EOF]</span></div>
       <pre id="footer-wordmark" class="footer-wordmark"></pre>
     </div>
     <div class="footer-meta">
       <div class="footer-identity"><strong>rmdv</strong><span>Open the folder. Start reading.</span></div>
+      <button class="palette-hint palette-hint-inline" id="palette-hint" type="button">
+        <span>Run a page command</span><kbd data-key="p">p</kbd>
+      </button>
       <p class="footer-links">MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="https://github.com/minchenlee/rmdv/releases">changelog</a> · built with <a href="https://iced.rs">Iced</a></p>
       <p class="fine footer-note" id="made-with-ai">rmdv is 100% made with AI, using <a href="https://claude.com/claude-code">Claude Code</a> and <a href="https://openai.com/codex/">Codex</a>, with taste checks and final decisions by Min-Chen Lee. That is how it is built, and it is a point of pride, not a caveat. The <a href="https://github.com/minchenlee/rmdv">source is open</a>; judge it on its merits. This page is plain HTML, CSS, and a few KB of JS.</p>
     </div>
   </footer>
 
 </main>
+
+<!-- Where you are in the map, and the way back to it. Shown only when the map is out of view. -->
+<button class="map-chip" id="map-chip" type="button" aria-label="Back to the map" hidden>
+  <svg class="chip-mini" id="chip-mini" viewBox="0 0 64 36" width="64" height="36" aria-hidden="true"></svg><span class="chip-path" id="chip-path">rmdv</span><span class="chip-key"><kbd data-key="m">M</kbd> map</span>
+</button>
 
 <!-- ───────────────────────── command palette -->
 <div class="overlay" id="palette" hidden>
@@ -458,37 +572,42 @@ cd rmdv &amp;&amp; cargo build --release</code></pre>
         <div class="keyrow"><span class="cap"><kbd data-key="k">k</kbd></span><span>scroll up</span></div>
         <div class="keyrow"><span class="cap"><kbd>Space</kbd></span><span>page down</span></div>
         <div class="keyrow"><span class="cap"><kbd>⇧</kbd><kbd>Space</kbd></span><span>page up</span></div>
-      </div>
-      <div class="cheat-col">
-        <h4 class="cheat-h">Navigate</h4>
         <div class="keyrow"><span class="cap"><kbd data-key="g">g</kbd></span><span>go to top</span></div>
         <div class="keyrow"><span class="cap"><kbd data-key="G">G</kbd></span><span>go to bottom</span></div>
-        <h4 class="cheat-h">View</h4>
-        <div class="keyrow"><span class="cap"><kbd data-key="t">t</kbd></span><span>toggle theme</span></div>
       </div>
       <div class="cheat-col">
+        <h4 class="cheat-h">Map</h4>
+        <div class="keyrow"><span class="cap"><kbd>←</kbd><kbd>→</kbd></span><span>parent / child</span></div>
+        <div class="keyrow"><span class="cap"><kbd>↑</kbd><kbd>↓</kbd></span><span>previous / next</span></div>
+        <div class="keyrow"><span class="cap"><kbd>Enter</kbd></span><span>open the node</span></div>
+        <div class="keyrow"><span class="cap"><kbd>=</kbd><kbd>−</kbd><kbd>0</kbd></span><span>zoom</span></div>
+        <div class="keyrow"><span class="cap"><kbd data-key="m">m</kbd></span><span>back to the map</span></div>
+      </div>
+      <div class="cheat-col">
+        <h4 class="cheat-h">View</h4>
+        <div class="keyrow"><span class="cap"><kbd data-key="t">t</kbd></span><span>toggle theme</span></div>
         <h4 class="cheat-h">Help</h4>
         <div class="keyrow"><span class="cap"><kbd data-key="p">p</kbd></span><span>palette</span></div>
         <div class="keyrow"><span class="cap"><kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd></span><span>shortcut sheet</span></div>
         <div class="keyrow"><span class="cap"><kbd>Esc</kbd></span><span>close overlay</span></div>
       </div>
     </div>
-    <p class="fine">The native rmdv app uses the same shortcut.</p>
+    <p class="fine">The native rmdv app uses the same shortcut for this sheet.</p>
   </div>
 </div>
 
 <div id="sr-status" class="sr-only" aria-live="polite"></div>
 
-<!-- ───────────────────────── image lightbox -->
-<div class="lightbox" id="lightbox" hidden>
-  <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close image">×</button>
-  <div class="lightbox-stage" id="lightbox-stage">
-      <img id="lightbox-img" src="assets/shot-hero-1x.webp" alt="">
-  </div>
-  <p class="lightbox-hint">Click image to zoom · Esc to close</p>
+<!-- ───────────────────────── screenshot viewer -->
+<div class="zoom" id="zoom" role="dialog" aria-modal="true" aria-label="Screenshot viewer" hidden>
+  <img class="zoom-img" id="zoom-img" src="assets/shot-reader-dark-1x.webp" alt="" draggable="false">
+  <video class="zoom-img zoom-video" id="zoom-video" muted loop playsinline aria-hidden="true" hidden></video>
+  <button type="button" class="zoom-close" id="zoom-close" aria-label="Close image">×</button>
+  <p class="zoom-hint">Scroll to zoom · drag or arrow keys to pan · Esc to close</p>
 </div>
 
 <script src="app.js" defer></script>
+<script src="map.js" defer></script>
 <script src="ghost.js" defer></script>
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
