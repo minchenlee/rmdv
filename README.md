@@ -69,7 +69,7 @@ More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
 
 ### Homebrew (macOS)
 
-    brew install --cask minchenlee/rmdv/rmdv
+    brew install --cask minchenlee/tap/rmdv
 
 This installs `rmdv.app` and the `rmdv` command.
 
