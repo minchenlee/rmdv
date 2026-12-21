@@ -1,5 +1,11 @@
-//! Window glass (macOS): an AppKit `NSVisualEffectView` behind Iced's Metal
-//! layer, so the blurred desktop shows through translucent panels.
+//! Window glass (macOS): an AppKit glass view behind Iced's Metal layer, so
+//! the desktop shows through translucent panels.
+//!
+//! On macOS 26 and later the view is an `NSGlassEffectView` (Liquid Glass);
+//! earlier systems get the `NSVisualEffectView` sidebar blur. The
+//! `RMDV_GLASS` environment variable picks the material for comparison:
+//! `liquid` (default), `clear` (the clearer Liquid Glass style) or
+//! `frosted` (the pre-26 blur, on any system).
 //!
 //! The user picks which panels are translucent ([`Glass`]) and how strongly
 //! the theme tints them (the opacity). The window must be created transparent
@@ -61,6 +67,34 @@ pub fn next_opacity(opacity: f32) -> f32 {
         .unwrap_or(OPACITY_LEVELS[0])
 }
 
+/// The AppKit material behind the glass panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Material {
+    /// `NSGlassEffectView`, regular style (macOS 26+).
+    Liquid,
+    /// `NSGlassEffectView`, clear style (macOS 26+).
+    LiquidClear,
+    /// `NSVisualEffectView` sidebar blur.
+    Frosted,
+}
+
+impl Material {
+    /// The material for an `RMDV_GLASS` value, given whether the system has
+    /// Liquid Glass. Liquid choices fall back to the blur where it is missing.
+    pub fn pick(env: Option<&str>, liquid_available: bool) -> Self {
+        let wanted = match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("frosted") | Some("classic") | Some("blur") => Material::Frosted,
+            Some("clear") => Material::LiquidClear,
+            _ => Material::Liquid,
+        };
+        if liquid_available {
+            wanted
+        } else {
+            Material::Frosted
+        }
+    }
+}
+
 /// True when the window must be created transparent for the saved glass mode.
 pub fn launch_transparent(glass: Glass) -> bool {
     cfg!(target_os = "macos") && glass != Glass::Off
@@ -85,16 +119,20 @@ mod imp {
 
     use iced::window::raw_window_handle::RawWindowHandle;
     use objc2::rc::Retained;
+    use objc2::runtime::AnyClass;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode,
-        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+        NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindowOrderingMode,
     };
 
+    use super::Material;
+
     thread_local! {
-        /// The installed blur view. AppKit objects live on the main thread.
-        static BLUR: RefCell<Option<Retained<NSVisualEffectView>>> = const { RefCell::new(None) };
+        /// The installed glass view. AppKit objects live on the main thread.
+        static BLUR: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
     }
 
     pub fn show(
@@ -127,7 +165,7 @@ mod imp {
     fn install(
         window: &dyn iced::window::Window,
         mtm: MainThreadMarker,
-    ) -> Result<Retained<NSVisualEffectView>, String> {
+    ) -> Result<Retained<NSView>, String> {
         let handle = window.window_handle().map_err(|e| e.to_string())?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             return Err("not an AppKit window".into());
@@ -138,12 +176,34 @@ mod imp {
         let frame_view = unsafe { content.superview() }.ok_or("content view has no superview")?;
         let ns_window = content.window().ok_or("content view has no window")?;
 
-        // The blur sits beside the content view inside the window frame view,
-        // ordered below it, so the Metal layer composites on top of it.
-        let blur = NSVisualEffectView::initWithFrame(mtm.alloc(), frame_view.bounds());
-        blur.setMaterial(NSVisualEffectMaterial::Sidebar);
-        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        blur.setState(NSVisualEffectState::FollowsWindowActiveState);
+        // The class exists only on macOS 26+, so look it up at run time
+        // instead of linking it.
+        let liquid_available = AnyClass::get(c"NSGlassEffectView").is_some();
+        let env = std::env::var("RMDV_GLASS").ok();
+        let material = Material::pick(env.as_deref(), liquid_available);
+
+        // The glass sits beside the content view inside the window frame
+        // view, ordered below it, so the Metal layer composites on top of it.
+        let bounds = frame_view.bounds();
+        let blur: Retained<NSView> = match material {
+            Material::Liquid | Material::LiquidClear => {
+                let glass = NSGlassEffectView::initWithFrame(mtm.alloc(), bounds);
+                glass.setStyle(if material == Material::LiquidClear {
+                    NSGlassEffectViewStyle::Clear
+                } else {
+                    NSGlassEffectViewStyle::Regular
+                });
+                glass.setCornerRadius(0.0);
+                Retained::into_super(glass)
+            }
+            Material::Frosted => {
+                let blur = NSVisualEffectView::initWithFrame(mtm.alloc(), bounds);
+                blur.setMaterial(NSVisualEffectMaterial::Sidebar);
+                blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+                blur.setState(NSVisualEffectState::FollowsWindowActiveState);
+                Retained::into_super(blur)
+            }
+        };
         blur.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -172,6 +232,16 @@ mod tests {
         assert_eq!(clamp_opacity(0.1), 0.6);
         assert_eq!(clamp_opacity(1.5), 0.9);
         assert_eq!(clamp_opacity(f32::NAN), DEFAULT_OPACITY);
+    }
+
+    #[test]
+    fn material_prefers_liquid_glass_and_falls_back_to_the_blur() {
+        assert_eq!(Material::pick(None, true), Material::Liquid);
+        assert_eq!(Material::pick(Some("clear"), true), Material::LiquidClear);
+        assert_eq!(Material::pick(Some(" Frosted "), true), Material::Frosted);
+        assert_eq!(Material::pick(Some("bogus"), true), Material::Liquid);
+        assert_eq!(Material::pick(None, false), Material::Frosted);
+        assert_eq!(Material::pick(Some("clear"), false), Material::Frosted);
     }
 
     #[test]
