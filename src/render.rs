@@ -1,6 +1,7 @@
 use crate::app::{ImageCache, ImageState, Message, ReaderTarget};
 use crate::ast::{Block, BlockId, Inline, ListItem};
 use crate::diagram::{DiagramCache, DiagramState};
+use crate::icon::ic;
 use crate::keyed_body::{KeyedBody, RowKey};
 use crate::select_scope::TargetMark;
 use crate::theme::{Palette, Typography};
@@ -132,7 +133,9 @@ pub fn render<'a>(
             )
             .into()
         } else {
+            // Inside the anchored container, so measured heights include it.
             container(render_block(b, pal, typ, &hl.query, local, &img_ctx))
+                .padding(Padding::from([crate::virt::block_air(b), 0.0]))
                 .id(block_anchor_id(*id))
                 .into()
         };
@@ -155,6 +158,9 @@ pub fn render<'a>(
         .max_width(reading_max_width(reading_width))
         .into()
 }
+
+/// Line height of code blocks: a little open, so long listings stay legible.
+const CODE_LINE_HEIGHT: f32 = 1.45;
 
 /// Side of the square that a heading's fold chevron answers clicks in.
 const FOLD_CHEVRON_HIT: f32 = 24.0;
@@ -634,7 +640,12 @@ fn render_block<'a>(
     };
     match b {
         Block::Heading { level, inlines, .. } => {
-            let spans = inline_spans(inlines, pal, typ.heading_size(*level), &mut ctx);
+            let heading = Style {
+                heading: true,
+                ..Style::default()
+            };
+            let size = typ.heading_size(*level);
+            let spans = inline_spans_with_style(inlines, pal, size, heading, &mut ctx);
             rich_text_spaced(spans, crate::theme::HEADING_LINE_HEIGHT, TextFills::of(pal))
         }
         Block::Paragraph(inlines) => {
@@ -673,23 +684,27 @@ fn render_block<'a>(
                 );
             }
             // The right padding keeps every line clear of the copy button.
-            let body = container(rich_text_links(out, TextFills::of(&pal_c)))
-                .padding(Padding {
-                    top: 10.0,
-                    right: COPY_BUTTON_CLEARANCE,
-                    bottom: 10.0,
-                    left: 12.0,
-                })
-                .style(move |_| container::Style {
-                    background: Some(pal_c.code_bg.into()),
-                    border: iced::Border {
-                        color: pal_c.code_border,
-                        width: 1.0,
-                        radius: crate::theme::radius::MD.into(),
-                    },
-                    ..Default::default()
-                })
-                .width(Length::Fill);
+            let body = container(rich_text_spaced(
+                out,
+                CODE_LINE_HEIGHT,
+                TextFills::of(&pal_c),
+            ))
+            .padding(Padding {
+                top: 12.0,
+                right: COPY_BUTTON_CLEARANCE,
+                bottom: 12.0,
+                left: 16.0,
+            })
+            .style(move |_| container::Style {
+                background: Some(pal_c.code_bg.into()),
+                border: iced::Border {
+                    color: pal_c.code_border,
+                    width: 1.0,
+                    radius: crate::theme::radius::MD.into(),
+                },
+                ..Default::default()
+            })
+            .width(Length::Fill);
             let copied = img.copied == Some(copy_key(code));
             let copy_btn = copy_button(code, "Copy Code", copied, &pal_c);
             TargetMark::new(
@@ -703,12 +718,16 @@ fn render_block<'a>(
                 c.push(render_block(b, pal, typ, query, current_in_block, img))
             });
             let pal_q = *pal;
-            // The left rule is a 1.5 px layer over the quote's left edge.
+            // The left rule is a 3 px layer over the quote's left edge.
             // A shadow behind a transparent container looks the same on
             // wgpu, but tiny-skia fills the whole shadow rectangle.
-            let rule = container(Space::new().width(1.5).height(Length::Fill)).style(move |_| {
+            let rule = container(Space::new().width(3.0).height(Length::Fill)).style(move |_| {
                 container::Style {
                     background: Some(pal_q.accent.into()),
+                    border: iced::Border {
+                        radius: 1.5.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 }
             });
@@ -772,6 +791,8 @@ fn render_block<'a>(
         }
     }
 }
+
+use iced_selection::selection::FONT_CHANGE;
 
 type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 
@@ -914,13 +935,37 @@ fn inline_spans_with_style<'a>(
     for i in inlines {
         push_span(i, &mut out, pal, size, style.clone(), ctx);
     }
+    mark_font_changes_in_words(&mut out);
     out
+}
+
+/// cosmic-text 0.15 shapes an all-ASCII word in the font its first letter
+/// has, so in `**bold**,` the comma turned bold and in `**re**read` the whole
+/// word did. A word with any non-ASCII character is shaped run by run, so
+/// this puts an invisible [`FONT_CHANGE`] where the font changes inside a
+/// word. It joins the letter before it, so grapheme positions stay the
+/// same, and `Selection::text` leaves it out of copies. Fixed upstream in
+/// cosmic-text 0.16; drop this when Iced moves to it.
+fn mark_font_changes_in_words(spans: &mut [RtSpan<'_>]) {
+    let in_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_graphic());
+    for i in 1..spans.len() {
+        let (before, after) = spans.split_at_mut(i);
+        let (left, right) = (&mut before[i - 1], &after[0]);
+        if left.font != right.font
+            && in_word(left.text.chars().next_back())
+            && in_word(right.text.chars().next())
+        {
+            left.text.to_mut().push(FONT_CHANGE);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 struct Style {
     italic: bool,
     bold: bool,
+    /// Heading text: semibold, so a heading reads as one at any size.
+    heading: bool,
     strike: bool,
     /// `==highlighted==`.
     mark: bool,
@@ -928,6 +973,9 @@ struct Style {
     /// The link's target is missing.
     broken: bool,
 }
+
+/// Corners of search hits and `==highlighted==` text.
+const MARK_RADIUS: f32 = 3.0;
 
 fn make_span<'a>(
     text_str: &'a str,
@@ -941,7 +989,7 @@ fn make_span<'a>(
     let mut font = if let Some(face) = cjk {
         iced::Font::with_name(face.family())
     } else if code {
-        iced::Font::MONOSPACE
+        crate::fonts::MONO
     } else {
         iced::Font::with_name("Inter")
     };
@@ -954,20 +1002,36 @@ fn make_span<'a>(
     }
     if st.bold {
         font.weight = iced::font::Weight::Bold;
+    } else if st.heading && !code {
+        // The bundled CJK faces have no semibold; bold is their nearest.
+        font.weight = if cjk.is_some() {
+            iced::font::Weight::Bold
+        } else {
+            iced::font::Weight::Semibold
+        };
     }
     let mut s = span(text_str).size(size).font(font);
     if st.strike {
         s = s.strikethrough(true);
     }
+    let rounded = iced::Border {
+        radius: MARK_RADIUS.into(),
+        ..Default::default()
+    };
     if let Some(c) = bg {
-        s = s.background(c);
+        s = s.background(c).border(rounded);
     } else if st.mark {
-        s = s.background(mark_color(pal));
+        s = s.background(mark_color(pal)).border(rounded);
     } else if code {
-        s = s.background(pal.chip()).border(iced::Border {
-            radius: crate::theme::radius::XS.into(),
-            ..Default::default()
-        });
+        // The padding only grows the chip: a little air at its ends, and
+        // less than the full line height so chips on two lines stay apart.
+        s = s
+            .background(pal.chip())
+            .padding(Padding::from([-1.5, 2.0]))
+            .border(iced::Border {
+                radius: crate::theme::radius::XS.into(),
+                ..Default::default()
+            });
     }
     if let Some(url) = &st.link {
         let color = if st.broken {
@@ -1072,13 +1136,16 @@ fn push_code_runs<'a>(
     let mut push = |part: &'a str, font: iced::Font| {
         let mut s = span(part).font(font).size(size).color(color);
         if let Some(c) = bg {
-            s = s.background(c);
+            s = s.background(c).border(iced::Border {
+                radius: MARK_RADIUS.into(),
+                ..Default::default()
+            });
         }
         out.push(s);
     };
     for_text_runs(text_str, |run, cjk| {
         if !cjk {
-            push(run, iced::Font::MONOSPACE);
+            push(run, crate::fonts::MONO);
             return;
         }
         // The bundled CJK faces; no platform has a universal CJK mono face
@@ -1267,14 +1334,34 @@ pub fn collect_callout_keys(b: &Block, out: &mut Vec<BlockId>) {
 
 /// The accent of a callout kind (Obsidian's families).
 fn callout_color(kind: &str, pal: &Palette) -> iced::Color {
-    let c = |r: u8, g: u8, b: u8| iced::Color::from_rgb8(r, g, b);
+    let dark = pal.is_dark();
+    let c = |on_light: u32, on_dark: u32| {
+        let rgb = if dark { on_dark } else { on_light };
+        iced::Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    };
+    match callout_glyph(kind) {
+        ic::LIGHTBULB | ic::CHECK => c(0x1a6b32, 0x5fc27e),
+        ic::ALERT | ic::HELP => c(0x855300, 0xe5a84b),
+        ic::ZAP | ic::BUG => c(0xb32738, 0xf7989d),
+        ic::LIST => c(0x6a3cc4, 0xb39af5),
+        ic::QUOTE => pal.muted,
+        _ => c(0x1a5bb5, 0x74aef5),
+    }
+}
+
+/// The icon beside a callout's title. It names the kind without relying on
+/// color alone.
+fn callout_glyph(kind: &str) -> char {
     match kind {
-        "tip" | "hint" | "important" | "success" | "check" | "done" => c(0x2e, 0xa0, 0x43),
-        "warning" | "caution" | "attention" | "question" | "help" | "faq" => c(0xd9, 0x82, 0x1a),
-        "danger" | "error" | "failure" | "fail" | "missing" | "bug" => c(0xd7, 0x3a, 0x49),
-        "example" => c(0x89, 0x57, 0xe5),
-        "quote" | "cite" | "aside" | "details" => pal.muted,
-        _ => pal.accent,
+        "tip" | "hint" | "important" => ic::LIGHTBULB,
+        "success" | "check" | "done" => ic::CHECK,
+        "warning" | "caution" | "attention" => ic::ALERT,
+        "question" | "help" | "faq" => ic::HELP,
+        "danger" | "error" | "failure" | "fail" | "missing" => ic::ZAP,
+        "bug" => ic::BUG,
+        "example" => ic::LIST,
+        "quote" | "cite" | "aside" | "details" => ic::QUOTE,
+        _ => ic::INFO,
     }
 }
 
@@ -1322,7 +1409,7 @@ fn render_callout<'a>(
     } else {
         inline_spans_with_style(
             title,
-            pal,
+            &Palette { fg: accent, ..*pal },
             typ.body_size,
             Style {
                 bold: true,
@@ -1336,7 +1423,7 @@ fn render_callout<'a>(
         "details" => Some("Details".to_string()),
         k => Some(crate::compat::callout_default_title(k)),
     };
-    let mut head = Row::new().spacing(6).align_y(iced::Alignment::Center);
+    let mut head = Row::new().spacing(8).align_y(iced::Alignment::Center);
     if fold.is_some() {
         let glyph = if folded {
             crate::icon::ic::CHEVRON_RIGHT
@@ -1346,6 +1433,14 @@ fn render_callout<'a>(
         head = head.push(crate::icon::glyph(glyph, 14.0, accent));
     }
     let has_title = !title_spans.is_empty() || default_title.is_some();
+    // Asides and `<details>` are plain boxes, not a kind of notice.
+    if has_title && !matches!(kind, "aside" | "details") {
+        head = head.push(crate::icon::glyph(
+            callout_glyph(kind),
+            typ.body_size,
+            accent,
+        ));
+    }
     if !title_spans.is_empty() {
         head = head.push(rich_text_spaced(
             title_spans,
@@ -1358,7 +1453,7 @@ fn render_callout<'a>(
             ..iced::Font::with_name("Inter")
         }));
     }
-    let mut col = Column::new().spacing(8);
+    let mut col = Column::new().spacing(6);
     if has_title || fold.is_some() {
         let head: Element<'a, Message> = if fold.is_some() && img.toggled.is_some() {
             // A layer over the whole row, title text included, takes the
@@ -1378,16 +1473,16 @@ fn render_callout<'a>(
     let pal_c = *pal;
     container(col)
         .padding(Padding {
-            top: 10.0,
-            right: 14.0,
-            bottom: 10.0,
-            left: 14.0,
+            top: 12.0,
+            right: 16.0,
+            bottom: 12.0,
+            left: 16.0,
         })
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(iced::Color { a: 0.08, ..accent }.into()),
+            background: Some(iced::Color { a: 0.07, ..accent }.into()),
             border: iced::Border {
-                color: iced::Color { a: 0.35, ..accent },
+                color: iced::Color { a: 0.22, ..accent },
                 width: 1.0,
                 radius: crate::theme::radius::MD.into(),
             },
@@ -1565,7 +1660,7 @@ fn render_math_block<'a>(
         Some(DiagramState::Err(msg)) => {
             let body = container(
                 text(source)
-                    .font(iced::Font::MONOSPACE)
+                    .font(crate::fonts::MONO)
                     .size(typ.code_size)
                     .color(pal.fg),
             )
@@ -1601,7 +1696,7 @@ fn render_math_block<'a>(
             color.a *= 0.45;
             container(
                 text(source)
-                    .font(iced::Font::MONOSPACE)
+                    .font(crate::fonts::MONO)
                     .size(typ.code_size)
                     .color(color),
             )
@@ -1729,11 +1824,12 @@ fn source_code_block<'a>(
     color.a = (color.a * opacity).clamp(0.0, 1.0);
     container(
         text(source)
-            .font(iced::Font::MONOSPACE)
+            .font(crate::fonts::MONO)
             .size(typ.code_size)
+            .line_height(CODE_LINE_HEIGHT)
             .color(color),
     )
-    .padding(Padding::from([10, 12]))
+    .padding(Padding::from([12, 16]))
     .style(move |_| container::Style {
         background: Some(pal_c.code_bg.into()),
         border: iced::Border {
@@ -1764,6 +1860,20 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
         .into()
 }
 
+/// Space between list items, and between the blocks of one item.
+const LIST_ITEM_GAP: f32 = 5.0;
+
+/// Width of a list's marker column: every item's text starts at the same
+/// x, wide enough for the longest number (`100.`).
+fn list_marker_width(ordered: bool, items: usize, body_size: f32) -> f32 {
+    let digits = if ordered {
+        items.max(1).ilog10() as f32 + 1.0
+    } else {
+        1.0
+    };
+    body_size * (1.0 + 0.62 * digits)
+}
+
 fn render_list<'a>(
     ordered: bool,
     items: &'a [ListItem],
@@ -1772,7 +1882,8 @@ fn render_list<'a>(
     ctx: &mut HlCtx<'_>,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    let mut col = Column::new().spacing(8);
+    let marker_width = list_marker_width(ordered, items.len(), typ.body_size);
+    let mut col = Column::new().spacing(LIST_ITEM_GAP);
     for (idx, it) in items.iter().enumerate() {
         let line = typ.body_size * typ.line_height;
         let marker: Element<'a, Message> = match (ordered, it.task) {
@@ -1784,16 +1895,22 @@ fn render_list<'a>(
                     "•".to_string()
                 };
                 text(bullet)
-                    .color(pal.accent)
+                    .color(pal.muted)
                     .size(typ.body_size)
                     .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
                     .into()
             }
         };
-        let inner = it.blocks.iter().fold(Column::new().spacing(6), |c, b| {
-            c.push(render_block_inner(b, pal, typ, ctx, img))
-        });
-        col = col.push(row![container(marker).width(Length::Fixed(28.0)), inner].spacing(6));
+        let inner = it
+            .blocks
+            .iter()
+            .fold(Column::new().spacing(LIST_ITEM_GAP), |c, b| {
+                c.push(render_block_inner(b, pal, typ, ctx, img))
+            });
+        col = col.push(row![
+            container(marker).width(Length::Fixed(marker_width)),
+            inner
+        ]);
     }
     col.into()
 }
@@ -3154,13 +3271,121 @@ pub(crate) mod draw_log {
 #[cfg(test)]
 mod tests {
     use super::{
-        adaptive_table_cell_width, fit_table_columns, for_text_runs, is_cjk_fallback_char,
-        paragraph_line_height, push_code_runs, push_styled_runs, reading_max_width, ReadingWidth,
-        RtSpan, Style, TableStyle,
+        adaptive_table_cell_width, callout_color, fit_table_columns, for_text_runs, inline_spans,
+        is_cjk_fallback_char, list_marker_width, paragraph_line_height, push_code_runs,
+        push_styled_runs, reading_max_width, Block, HlCtx, ReadingWidth, RtSpan, Style, TableStyle,
+        FONT_CHANGE,
     };
     use crate::theme::{radius, Palette};
     use iced::advanced::layout;
     use iced::{Length, Size};
+
+    fn paragraph_spans(markdown: &str) -> Vec<(String, iced::Font)> {
+        let (blocks, _) = crate::parser::parse(markdown);
+        let Some((_, Block::Paragraph(inlines))) = blocks.first() else {
+            panic!("a paragraph");
+        };
+        let pal = Palette::ONE_LIGHT;
+        let mut ctx = HlCtx {
+            query: "",
+            lower_query: String::new(),
+            counter: 0,
+            current_in_block: None,
+            pal,
+            recently_scrolled: false,
+            broken_links: None,
+        };
+        inline_spans(inlines, &pal, 16.0, &mut ctx)
+            .into_iter()
+            .map(|s| (s.text.into_owned(), s.font.expect("a font")))
+            .collect()
+    }
+
+    /// The font each glyph of `markdown`'s first line is drawn in.
+    fn drawn_weights(markdown: &str) -> Vec<(String, u16)> {
+        use iced::advanced::graphics::text::{font_system, Paragraph};
+        use iced::advanced::text::{self, Paragraph as _, Span};
+        for face in crate::fonts::BUNDLED {
+            font_system()
+                .write()
+                .expect("font system")
+                .load_font(std::borrow::Cow::Borrowed(face));
+        }
+        let spans: Vec<Span<'_, (), iced::Font>> = paragraph_spans(markdown)
+            .into_iter()
+            .map(|(text, font)| Span::new(text).font(font))
+            .collect();
+        let paragraph = Paragraph::with_spans(text::Text {
+            content: &spans[..],
+            bounds: Size::new(1000.0, 100.0),
+            size: iced::Pixels(16.0),
+            line_height: text::LineHeight::default(),
+            font: iced::Font::with_name("Inter"),
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        });
+        let mut system = font_system().write().expect("font system");
+        let line = paragraph.buffer().lines[0].text().to_string();
+        let run = paragraph.buffer().layout_runs().next().expect("a line");
+        run.glyphs
+            .iter()
+            .map(|g| {
+                let weight = system.raw().db().face(g.font_id).expect("a face").weight.0;
+                (line[g.start..g.end].to_string(), weight)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_font_change_inside_a_word_keeps_to_its_letters() {
+        let weights = drawn_weights("**bold**, then **re**read");
+        let of = |c: &str| {
+            let found: Vec<u16> = weights
+                .iter()
+                .filter(|(text, _)| text.starts_with(c))
+                .map(|(_, w)| *w)
+                .collect();
+            found
+        };
+        assert_eq!(of("b"), vec![700]);
+        assert_eq!(of(","), vec![400], "the comma after bold text is regular");
+        assert_eq!(of("r"), vec![700, 400], "only the bold half is bold");
+    }
+
+    #[test]
+    fn plain_text_gets_no_font_change_marks() {
+        let marked = |md: &str| {
+            paragraph_spans(md)
+                .iter()
+                .filter(|(text, _)| text.contains(FONT_CHANGE))
+                .count()
+        };
+        assert_eq!(marked("plain words, one [link](a.md)."), 0);
+        assert_eq!(marked("**bold** then *italic* text"), 0);
+        assert_eq!(marked("`code`, and"), 1);
+    }
+
+    #[test]
+    fn callout_titles_are_readable_on_their_tint_in_every_preset() {
+        use crate::theme::{contrast_ratio, mix, palette_for, ThemePreset};
+        for preset in ThemePreset::ALL {
+            let pal = palette_for(preset);
+            for kind in ["note", "tip", "warning", "danger", "example"] {
+                let color = callout_color(kind, &pal);
+                let ratio = contrast_ratio(color, mix(pal.bg, color, 0.07));
+                assert!(ratio >= 4.5, "{kind} on {preset:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn list_text_starts_clear_of_the_longest_number() {
+        let w = |n| list_marker_width(true, n, 16.0);
+        assert_eq!(w(3), list_marker_width(false, 3, 16.0));
+        assert!(w(3) < w(10) && w(10) < w(100));
+    }
 
     #[test]
     fn table_frame_uses_the_theme_radius_and_palette() {
@@ -3456,7 +3681,7 @@ mod tests {
         assert_eq!(
             faces,
             vec![
-                ("x = ".into(), format!("{:?}", iced::Font::MONOSPACE.family)),
+                ("x = ".into(), "JetBrains Mono".into()),
                 ("阶".into(), crate::fonts::CJK_SC_FAMILY.into()),
                 ("段".into(), crate::fonts::CJK_FAMILY.into()),
             ]

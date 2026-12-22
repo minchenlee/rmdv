@@ -25,7 +25,27 @@ const PARAGRAPH_CHARS_PER_LINE: f32 = 80.0;
 /// zero-risk path while bounding widget-tree size for big ones.
 pub const VIRT_MIN_BLOCKS: usize = 256;
 
+/// Extra space above and below a top-level block that has a frame or a line
+/// of its own, on top of [`BLOCK_GAP_PX`]: boxes need more room between them
+/// than lines of text do.
+pub fn block_air(b: &Block) -> f32 {
+    match b {
+        Block::CodeBlock { .. }
+        | Block::Table { .. }
+        | Block::Diagram { .. }
+        | Block::Image { .. }
+        | Block::Blockquote(_) => 4.0,
+        Block::Callout { kind, .. } if kind != "footnote" => 4.0,
+        Block::Rule => 12.0,
+        _ => 0.0,
+    }
+}
+
 pub fn estimate_height(b: &Block) -> f32 {
+    2.0 * block_air(b) + estimate_content(b)
+}
+
+fn estimate_content(b: &Block) -> f32 {
     match b {
         Block::Heading { level, .. } => {
             // Headings are single-line in rmdv; ignore inline length.
@@ -38,7 +58,7 @@ pub fn estimate_height(b: &Block) -> f32 {
         Block::Blockquote(blocks) => blocks.iter().map(estimate_height).sum::<f32>() + BLOCK_GAP_PX,
         Block::List { items, .. } => items.iter().map(estimate_item).sum::<f32>(),
         Block::Table { headers: _, rows } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
-        Block::Rule => 12.0,
+        Block::Rule => 1.0,
         Block::Callout { blocks, fold, .. } => {
             let head = LINE_PX + BLOCK_GAP_PX;
             if *fold == Some(true) {
@@ -576,7 +596,7 @@ mod tests {
         let h = estimate_height(&heading(1));
         assert_eq!(h, HEADING_PX[0]);
         assert_eq!(estimate_height(&para(160)), 2.0 * LINE_PX);
-        assert_eq!(estimate_height(&Block::Rule), 12.0);
+        assert_eq!(estimate_height(&Block::Rule), 1.0 + 2.0 * 12.0);
     }
 
     #[test]

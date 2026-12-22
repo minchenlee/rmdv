@@ -73,7 +73,7 @@ const contracts = [
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>K</kbd>', 'class="key-then">then</span>', '<kbd>0–6</kbd>'],
     native: [
       '"k" if cmd && !editing => return Message::FoldChordStart',
-      'kbd("Fold to Level (then 0–6)", "⌘K")',
+      'kbd("Fold to Level", "⌘K 0–6"',
     ],
   },
   {

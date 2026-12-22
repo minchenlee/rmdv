@@ -503,6 +503,55 @@ pub(in crate::app) fn hover_row<'a>(
 
 /// Background for a list row: only the keyboard selection is filled, so
 /// hover and selection show as one highlighted row.
+/// The groove a segmented control's options sit in.
+pub(in crate::app) fn segment_track(pal: Palette) -> container::Style {
+    container::Style {
+        background: Some(pal.chip().into()),
+        border: Border {
+            radius: (theme::radius::SM + 2.0).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// One option of a segmented control. The selected one is a raised thumb:
+/// white with a soft shadow on light themes, a lighter step on dark ones.
+pub(in crate::app) fn segment_style(
+    selected: bool,
+    enabled: bool,
+    status: button::Status,
+    pal: Palette,
+) -> button::Style {
+    let hovered = enabled && matches!(status, button::Status::Hovered);
+    let (background, border, shadow) = if selected {
+        (Some(pal.thumb().into()), pal.border(), theme::shadow::THUMB)
+    } else {
+        (
+            hovered.then(|| pal.hover().into()),
+            Color::TRANSPARENT,
+            iced::Shadow::default(),
+        )
+    };
+    button::Style {
+        background,
+        text_color: if selected {
+            pal.fg
+        } else if enabled {
+            pal.muted
+        } else {
+            pal.subtle
+        },
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: theme::radius::SM.into(),
+        },
+        shadow,
+        ..Default::default()
+    }
+}
+
 pub(in crate::app) fn list_row_style(
     selected: bool,
     pal: Palette,

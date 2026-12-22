@@ -7,7 +7,7 @@ use crate::theme::{LineSpacing, ReadingWidth};
 use iced::widget::column;
 
 /// Theme cards per line on the Theme row.
-const THEME_CARDS_PER_LINE: usize = 5;
+const THEME_CARDS_PER_LINE: usize = 4;
 
 /// Full reader-area page. One centered column with section headers and one
 /// row per setting; the row under the keyboard cursor is highlighted.
@@ -20,17 +20,21 @@ pub(in crate::app) fn settings_page<'a>(
     let rows = SettingsRow::visible();
     let mut page = Column::new().spacing(0);
     page = page.push(
-        irow![
-            container(text("Settings").size(22).color(pal.fg)).width(Length::Fill),
-            action_tip(
-                ghost_lu(ic::X, pal).on_press(Message::CloseSettings),
-                "Close Settings",
-                Some("Esc"),
-                iced::widget::tooltip::Position::Bottom,
-                pal,
-            ),
-        ]
-        .align_y(iced::Alignment::Center),
+        container(
+            irow![
+                container(text("Settings").size(24).font(semibold()).color(pal.fg))
+                    .width(Length::Fill),
+                action_tip(
+                    ghost_lu(ic::X, pal).on_press(Message::CloseSettings),
+                    "Close Settings",
+                    Some("Esc"),
+                    iced::widget::tooltip::Position::Bottom,
+                    pal,
+                ),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(Padding::from([0, 14])),
     );
 
     let mut section = None;
@@ -39,7 +43,7 @@ pub(in crate::app) fn settings_page<'a>(
         if section != Some(title) {
             section = Some(title);
             page = page.push(
-                container(text(title.to_uppercase()).size(11).color(pal.muted)).padding(Padding {
+                container(text(title).size(13).font(semibold()).color(pal.fg)).padding(Padding {
                     top: 26.0,
                     right: 14.0,
                     bottom: 6.0,
@@ -144,7 +148,7 @@ fn settings_row<'a>(
             .width(Length::Fill)
             .padding(Padding::from([12, 14]))
             .style(move |_| container::Style {
-                background: cursor.then(|| pal.active().into()),
+                background: cursor.then(|| pal.hover().into()),
                 border: Border {
                     radius: theme::radius::SM.into(),
                     ..Default::default()
@@ -426,6 +430,11 @@ fn theme_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
     .into()
 }
 
+/// Width of the selected theme card's ring, and the room every card keeps
+/// for it.
+const CARD_RING: f32 = 2.0;
+const CARD_INNER_RADIUS: f32 = theme::radius::MD - CARD_RING;
+
 /// A theme swatch: its ground, sidebar strip, accent, and text lines.
 fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'a, Message> {
     let tp = entry.palette();
@@ -451,6 +460,10 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(tp.sidebar.into()),
+                border: Border {
+                    radius: iced::border::top_left(CARD_INNER_RADIUS),
+                    ..Default::default()
+                },
                 ..Default::default()
             }),
         column![
@@ -465,6 +478,10 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
     .width(Length::Fill)
     .style(move |_| container::Style {
         background: Some(tp.bg.into()),
+        border: Border {
+            radius: iced::border::top(CARD_INNER_RADIUS),
+            ..Default::default()
+        },
         ..Default::default()
     });
     let mut label = irow![container(
@@ -485,10 +502,16 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(tp.sidebar.into()),
+            border: Border {
+                radius: iced::border::bottom(CARD_INNER_RADIUS),
+                ..Default::default()
+            },
             ..Default::default()
         });
+    // The ring is drawn under the card's content, so the content keeps
+    // clear of it and rounds its own corners.
     button(column![preview, label])
-        .padding(0)
+        .padding(CARD_RING)
         .width(Length::Fill)
         .on_press(entry.message())
         .style(move |_, status| {
@@ -503,7 +526,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
                 background: Some(tp.bg.into()),
                 border: Border {
                     color: ring,
-                    width: if selected { 2.0 } else { 1.0 },
+                    width: if selected { CARD_RING } else { 1.0 },
                     radius: theme::radius::MD.into(),
                 },
                 ..Default::default()
@@ -598,34 +621,12 @@ fn segmented<'a, const N: usize>(
             button(text(label).size(12.5))
                 .padding(Padding::from([5, 12]))
                 .on_press(press)
-                .style(move |_, status| button::Style {
-                    background: if on {
-                        Some(pal.surface_alt.into())
-                    } else if matches!(status, button::Status::Hovered) {
-                        Some(pal.hover().into())
-                    } else {
-                        None
-                    },
-                    text_color: if on { pal.fg } else { pal.muted },
-                    border: Border {
-                        radius: theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_, status| segment_style(on, true, status, pal)),
         );
     }
     container(modes)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| segment_track(pal))
         .into()
 }
 

@@ -112,12 +112,12 @@ pub(in crate::app) fn file_finder_overlay<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     let input = overlay_query_row(
-        text_input("Find file… (fuzzy)", query)
+        text_input("Find file…", query)
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -147,6 +147,8 @@ pub(in crate::app) fn file_finder_overlay<'a>(
                 .map(|x| crate::compat::display_file_name(&x.to_string_lossy()).into_owned())
                 .unwrap_or_else(|| rel.clone());
             let inner = irow![
+                icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle),
+                Space::new().width(9),
                 text(name).size(13).color(pal.fg),
                 Space::new().width(8),
                 text(parent).size(12).color(pal.subtle),
@@ -180,7 +182,7 @@ pub(in crate::app) fn file_finder_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 600.0, 460.0)
+    overlay_frame(column![input, divider, body].into(), pal, 600.0, 468.0)
 }
 
 /// Line under a capped file-finder list; `None` when every result shows.
@@ -357,19 +359,17 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         vec![view, mindmap],
     ];
 
-    let mut cols = irow![].spacing(24);
+    let mut cols = irow![].spacing(28);
     for col_groups in columns {
-        let mut col = Column::new().width(Length::Fixed(300.0));
+        let mut col = Column::new().width(Length::Fill);
         for (gi, (title, rows)) in col_groups.into_iter().enumerate() {
             let top = if gi == 0 { 0.0 } else { 16.0 };
-            let mut header_font = iced::Font::with_name("Inter");
-            header_font.weight = iced::font::Weight::Semibold;
             col = col.push(
-                container(text(title).size(11).color(pal.muted).font(header_font)).padding(
+                container(text(title).size(12).color(pal.muted).font(semibold())).padding(
                     Padding {
                         top,
                         bottom: 5.0,
-                        left: 2.0,
+                        left: 6.0,
                         right: 0.0,
                     },
                 ),
@@ -391,7 +391,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     ))
     .id(SHORTCUTS_CLOSE_ID);
     let card = stack![
-        container(cols).padding(Padding::from([34, 40])),
+        container(cols).padding(Padding::from([32, 32])),
         container(close)
             .width(Length::Fill)
             .padding(Padding::from([6, 6]))
@@ -402,7 +402,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     // darkness matches the command palette (`overlay_frame`).
     let panel = container(card)
         .id(SHORTCUTS_SHEET_ID)
-        .max_width(1060.0)
+        .max_width(1080.0)
         .max_height(630.0)
         .style(move |_| container::Style {
             background: Some(pal.popover().into()),
@@ -430,12 +430,12 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
 /// closes the sheet and runs it; the others only read.
 fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     let content = irow![
-        container(key_caps(row.keys, pal)).width(Length::Fixed(118.0)),
-        text(row.label).size(13).color(pal.fg),
+        text(row.label).size(13).color(pal.fg).width(Length::Fill),
+        key_caps(row.keys, pal),
     ]
     .spacing(12)
     .align_y(iced::Alignment::Center);
-    let padding = Padding::from([2, 2]);
+    let padding = Padding::from([3, 6]);
     match row.action {
         Some(action) => button(content)
             .padding(padding)
@@ -480,6 +480,10 @@ pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
             if range {
                 caps.push(chars[i..i + 3].iter().collect());
                 i += 3;
+            } else if chars.len() - i > 1 && chars[i..].iter().all(char::is_ascii_alphabetic) {
+                // A named key after its modifiers: ⇧Space.
+                caps.push(chars[i..].iter().collect());
+                i = chars.len();
             } else {
                 caps.push(chars[i].to_string());
                 i += 1;
@@ -496,7 +500,7 @@ pub(in crate::app) fn key_caps<'a>(keys: &str, pal: Palette) -> Element<'a, Mess
 }
 
 /// The shortcut sheet's key-cap height.
-const SHEET_KEY_CAP: f32 = 24.0;
+const SHEET_KEY_CAP: f32 = 20.0;
 /// The Command Palette's smaller key caps, which fit its 32 px rows.
 const PALETTE_KEY_CAP: f32 = 18.0;
 
@@ -506,42 +510,48 @@ pub(in crate::app) fn key_caps_sized<'a>(
     pal: Palette,
     cap: f32,
 ) -> Element<'a, Message> {
-    let mut row = irow![].spacing(cap / 6.0).align_y(iced::Alignment::Center);
-    for label in key_cap_labels(keys) {
-        let multi = label.chars().count() > 1;
-        let cap_text = text(label)
-            .size(cap / 2.0)
-            .color(pal.fg)
-            .font(editor_font());
-        // Square for single glyphs; wider but the same height for words.
-        let w = if multi {
+    // The caps of one combo sit close; the next combo stands apart.
+    let mut combos = irow![].spacing(cap / 3.0).align_y(iced::Alignment::Center);
+    for combo in keys.split(' ').filter(|combo| !combo.is_empty()) {
+        if combo == "/" {
+            combos = combos.push(text("/").size(cap / 2.0).color(pal.subtle));
+            continue;
+        }
+        let mut row = irow![].spacing(2).align_y(iced::Alignment::Center);
+        for label in key_cap_labels(combo) {
+            row = row.push(key_cap(label, pal, cap));
+        }
+        combos = combos.push(row);
+    }
+    combos.into()
+}
+
+/// One key cap: square for single glyphs, wider for words.
+fn key_cap<'a>(label: String, pal: Palette, cap: f32) -> Element<'a, Message> {
+    let multi = label.chars().count() > 1;
+    container(text(label).size(cap * 0.55).color(pal.muted))
+        .width(if multi {
             Length::Shrink
         } else {
             Length::Fixed(cap)
-        };
-        row = row.push(
-            container(cap_text)
-                .width(w)
-                .height(Length::Fixed(cap))
-                .padding(if multi {
-                    Padding::from([0.0, cap / 3.0])
-                } else {
-                    Padding::ZERO
-                })
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::SM.into(),
-                    },
-                    ..Default::default()
-                }),
-        );
-    }
-    row.into()
+        })
+        .height(Length::Fixed(cap))
+        .padding(if multi {
+            Padding::from([0.0, cap / 3.0])
+        } else {
+            Padding::ZERO
+        })
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .style(move |_| container::Style {
+            background: Some(pal.chip().into()),
+            border: Border {
+                radius: theme::radius::XS.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// The clear button's id in the palette and finder query fields.
@@ -575,7 +585,12 @@ fn overlay_query_row<'a>(
     query: &str,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let mut row = irow![field].align_y(iced::Alignment::Center);
+    let mut row = irow![
+        Space::new().width(16),
+        icon::glyph(ic::SEARCH, 14.0, pal.subtle),
+        field,
+    ]
+    .align_y(iced::Alignment::Center);
     if let Some(clear) = query_clear_button(
         query,
         OVERLAY_QUERY_CLEAR_ID,
@@ -598,8 +613,8 @@ pub(in crate::app) fn command_overlay<'a>(
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -651,7 +666,7 @@ pub(in crate::app) fn command_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 560.0, 420.0)
+    overlay_frame(column![input, divider, body].into(), pal, 560.0, 428.0)
 }
 
 pub(in crate::app) fn theme_overlay<'a>(
@@ -666,8 +681,8 @@ pub(in crate::app) fn theme_overlay<'a>(
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -750,7 +765,7 @@ pub(in crate::app) fn theme_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 480.0, 420.0)
+    overlay_frame(column![input, divider, body].into(), pal, 480.0, 428.0)
 }
 
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {
