@@ -35,7 +35,12 @@ The renderer is viewport-aware: only blocks intersecting the visible viewport (p
 
 Block heights use a cheap estimator (line-count × line-height with a per-block-type lookup). Measured-height feedback from the rendered widgets is not yet wired in for v0.2 — the estimate is sufficient for paragraphs/code/tables but can drift on documents with large images or unusual wrap behaviour. Real measurement plumbing is a v0.3 follow-up; today's spacer math is estimate-only.
 
+Since MDV-061 the rows inside one long list, table, or code block are windowed the same way, with measured heights; numbers in [performance.md](performance.md).
+
 ## Reproducing
 
     cargo bench --bench cold_start
+    cargo bench --bench reader_frame              # open, idle, and scroll frames per kind of document
+    cargo bench --bench reader_frame -- list      # only matching documents
+    RMDV_BENCH_FILE=note.md cargo bench --bench reader_frame
     ./target/release/rmdv --benchmark-startup

@@ -5,7 +5,7 @@ use super::*;
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         self.updates = self.updates.wrapping_add(1);
-        if self.updates % SHAPED_RUNS_TRIM_EVERY == 0 {
+        if self.updates.is_multiple_of(SHAPED_RUNS_TRIM_EVERY) {
             crate::fonts::trim_shaped_runs();
         }
         let before = (self.workspace_epoch, self.expanded.len());

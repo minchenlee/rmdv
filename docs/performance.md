@@ -7,6 +7,44 @@ Hardware for all numbers: MacBook Pro (Apple M2), macOS 26.x, `--release` build.
 Status note: commits from 2026-06-10 onward are on `perf/render-path`, not yet
 merged to `main`.
 
+## Long blocks and CJK text (MDV-061, 2026-12-22)
+
+Virtual scrolling worked per block, so one long list, table, code block, or
+JSON file was built, laid out, and walked whole on every frame. Rows inside a
+long top-level block are now windowed too (`src/row_window.rs`): only the rows
+near the viewport exist as widgets. Copy and find still cover every row.
+cosmic-text keeps shaped runs (`shape-run-cache`), because its cache of six
+shaping plans is evicted constantly by text that mixes scripts.
+
+`cargo bench --bench reader_frame`, medians in ms. Measured in a 4-core cloud
+Linux container without LTO, **not** on the M2 used elsewhere in this file, so
+compare only within a row. `scroll` is one wheel event and the frame after it:
+event, update, view, layout, and draw calls, without the GPU.
+
+| Document | Open before | Open after | Scroll p50 before | after | Scroll p95 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short note, 6 KB | 10.5 | 4.9 | 0.35 | 0.25 | 0.46 | 0.28 |
+| Prose, 250 paragraphs | 54.6 | 16.5 | 1.87 | 1.25 | 2.74 | 1.52 |
+| Prose, 1.7 MB | 87.7 | 90.2 | 0.45 | 0.31 | 4.77 | 1.39 |
+| Chinese prose, 2.2 MB | 598 | 85.6 | 0.84 | 0.83 | 160 | 2.75 |
+| List, 354 KB | 619 | 20.9 | 35.6 | 0.47 | 40.3 | 0.55 |
+| Table, 58 KB | 76.8 | 6.5 | 15.0 | 0.48 | 18.0 | 0.71 |
+| Code block, 337 KB | 868 | 145 | 39.5 | 0.61 | 43.0 | 0.71 |
+| JSON file, 95 KB | 209 | 36.6 | 7.88 | 0.34 | 9.09 | 0.41 |
+
+Peak memory of the same benchmark process: list 171 → 33 MB, table 66 → 28 MB,
+code 271 → 54 MB, JSON 140 → 30 MB; prose is unchanged.
+
+In a real window (Xvfb, software rendering, so painting on the CPU is
+included), wheel scrolling a note with a 900-item list, an 800-row table, and
+a 3,000-line code block used 7.5 s of CPU instead of 16.7 s in the list, 5.8
+instead of 9.4 in the table, and 5.3 instead of 9.1 in the code. The process
+held 223 MB instead of 424 MB.
+
+Costs: row heights outside the window are estimates, so the scrollbar thumb
+can shift slightly while a long block is read for the first time. The text in
+view does not move. Jumps are aimed again on every frame of their slide.
+
 ## Memory
 
 ### Arrow-spam footprint spike — `ab1c5de` (2026-06-11)
