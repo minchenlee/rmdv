@@ -161,6 +161,12 @@ pub enum Message {
         generation: u64,
         result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
     },
+    /// Colors of the open document's long code blocks, by block index, worked
+    /// out after its text was shown.
+    CodeColored {
+        generation: u64,
+        spans: Vec<(usize, Vec<crate::ast::HlSpan>)>,
+    },
     FileLoadCompleted {
         generation: u64,
         result: Result<(PathBuf, String), String>,

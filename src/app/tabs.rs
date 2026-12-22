@@ -180,7 +180,7 @@ impl App {
             TabMode::Rendered => ViewMode::Rendered,
         };
         self.editor = None;
-        self.editor_text = None;
+        self.edit_history.clear();
         self.zen_restore = None;
         self.mindmap_selected = tab
             .context

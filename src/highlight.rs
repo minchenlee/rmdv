@@ -166,21 +166,37 @@ pub struct HlCache {
 
 impl HlCache {
     pub fn highlight(&mut self, lang: &str, code: &str) -> Vec<HlSpan> {
+        self.cached(lang, code).unwrap_or_else(|| {
+            let spans = highlight(lang, code);
+            self.keep(lang, code, spans.clone());
+            spans
+        })
+    }
+
+    fn key(lang: &str, code: &str) -> (String, u64) {
         let mut h = DefaultHasher::new();
         code.hash(&mut h);
-        let key = (lang.to_ascii_lowercase(), h.finish());
-        if let Some(v) = self.map.get(&key) {
-            return v.clone();
+        (lang.to_ascii_lowercase(), h.finish())
+    }
+
+    /// Spans worked out before, if they are still kept.
+    pub fn cached(&self, lang: &str, code: &str) -> Option<Vec<HlSpan>> {
+        self.map.get(&Self::key(lang, code)).cloned()
+    }
+
+    /// Keep `spans`, what [`highlight`] made of `code`.
+    pub fn keep(&mut self, lang: &str, code: &str, spans: Vec<HlSpan>) {
+        let key = Self::key(lang, code);
+        if self.map.contains_key(&key) {
+            return;
         }
-        let spans = highlight(&key.0, code);
         if self.map.len() >= CACHE_MAX {
             if let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);
             }
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, spans.clone());
-        spans
+        self.map.insert(key, spans);
     }
 
     pub fn len(&self) -> usize {

@@ -55,6 +55,24 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
 
+/// Adds the bundled faces to the app's fonts. The first use of the font
+/// system scans the system's fonts too, a good part of a cold start, so
+/// `main` calls this on a thread of its own before it does anything else. A
+/// second call returns once the first is done: call it before any text is
+/// laid out.
+pub fn load() {
+    static LOADED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    LOADED.get_or_init(|| {
+        use iced::advanced::graphics::text::{cosmic_text::fontdb::Source, font_system};
+        let mut fonts = font_system().write().unwrap_or_else(|e| e.into_inner());
+        let db = fonts.raw().db_mut();
+        for face in BUNDLED {
+            // Not `iced::Settings::fonts`: iced copies those to the heap.
+            db.load_font_source(Source::Binary(std::sync::Arc::new(face)));
+        }
+    });
+}
+
 /// Forgets text shaped so far. Call it after adding fonts: a run shaped
 /// before could keep a fallback glyph.
 pub fn forget_shaped_runs() {

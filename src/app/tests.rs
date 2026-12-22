@@ -6556,7 +6556,7 @@ fn sidebar_rows_near_builds_only_the_overscanned_viewport() {
 }
 
 #[test]
-fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
+fn undo_and_redo_step_through_edits_and_track_unsaved() {
     use iced::widget::text_editor::{Action, Content, Edit, Motion};
     let text = |app: &App| app.editor.as_ref().unwrap().text();
     let mut app = App::default();
@@ -6566,18 +6566,15 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('c'))));
     assert!(app.dirty);
-    assert_eq!(app.editor_text.as_deref(), Some(text(&app).as_str()));
 
-    // Cursor moves between edits do not change the text, so the cache stays.
+    // Cursor moves between edits are no steps.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Left)));
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Right)));
-    assert!(app.editor_text.is_some());
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('d'))));
     assert_eq!(text(&app), "abcd");
 
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "abc");
-    assert!(app.editor_text.is_none());
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "ab");
     assert!(!app.dirty);
@@ -6585,7 +6582,7 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     assert_eq!(text(&app), "abc");
     assert!(app.dirty);
 
-    // The first edit after a redo reads the replaced editor, not a stale cache.
+    // An edit after a redo takes back only itself.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
     assert_eq!(text(&app), "abcx");
@@ -6760,29 +6757,6 @@ fn undo_and_redo_keep_the_cursor_at_the_restored_edit() {
     assert!(ed(&app).contains("line中 150"));
     assert_eq!(line(&app), 150);
     assert!(app.dirty);
-}
-
-#[test]
-fn restore_editor_text_splices_inserts_deletes_and_replacements() {
-    use iced::widget::text_editor::Content;
-    for (from, to) in [
-        ("abc\ndef\n", "abc\nXdef\n"),
-        ("abc\nXdef\n", "abc\ndef\n"),
-        ("héllo wörld", "héllo wörld!"),
-        ("一二三四", "一二X三四"),
-        ("一二X三四", "一二三四"),
-        ("aaa\nbbb\nccc", "aaa\nccc"),
-        ("same", "same"),
-        ("", "new\ntext"),
-        ("old\ntext", ""),
-        ("crlf\r\nline", "crlf\r\nline2"),
-    ] {
-        let mut ed = Content::with_text(from);
-        restore_editor_text(&mut ed, from, to);
-        assert_eq!(ed.text(), to, "{from:?} -> {to:?}");
-    }
-    assert_eq!(changed_span("一二三", "一X二三"), (3, 3, 4));
-    assert_eq!(changed_span("aa", "aaa"), (2, 2, 3));
 }
 
 #[test]

@@ -150,6 +150,13 @@ pub fn find_in_blocks(blocks: &[(BlockId, Block)], query: &str) -> Matches {
     out
 }
 
+/// CJK text has no case; looking up every character of a long note says so
+/// slowly. U+2E80..U+A000 holds the ideographs, kana, bopomofo and the
+/// full-width stops among them.
+fn is_uncased(ch: char) -> bool {
+    matches!(ch, '\u{2E80}'..='\u{9FFF}')
+}
+
 /// [`count_all_lowered`] that lowercases into a caller-owned buffer. ASCII
 /// text lowercases byte for byte, and can never contain a non-ASCII needle.
 fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String) -> usize {
@@ -162,7 +169,11 @@ fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String
         scratch.make_ascii_lowercase();
     } else {
         for ch in haystack.chars() {
-            scratch.extend(ch.to_lowercase());
+            if is_uncased(ch) {
+                scratch.push(ch);
+            } else {
+                scratch.extend(ch.to_lowercase());
+            }
         }
     }
     let mut count = 0;

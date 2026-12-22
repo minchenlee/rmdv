@@ -8,27 +8,79 @@
 //! RMDV_BENCH_FILE=notes.md cargo bench --bench reader_frame -- file
 //! ```
 //!
-//! - `open`: read result → first laid-out and drawn frame, parse included.
+//! - `open`: read result → first laid-out and drawn frame, parse included;
+//!   then → everything in place, the colors of long code included.
 //! - `idle`: redraw after a message that changes nothing on screen.
 //! - `scroll`: one wheel step, median / p95 over a scroll through the document.
+//! - `resize`: a frame of a window resize, median / p95.
+//! - `find`: a query in the find bar → its results on screen.
+//! - `reload`: the file changed on disk by one word → the new text on screen.
+//! - `edit`: ⌘E → the source editor's first frame.
+//! - `type`: one key in the middle of the source → the letter drawn, median /
+//!   p95. The editor's own state, undo history included, is part of it.
+//! - `heap`: live heap the open document adds, and the peak while it opened;
+//!   then what the source editor adds to it.
+//!
+//! The first line is a cold start: the app's state and first frame in a fresh
+//! process, fonts included, without the window and the GPU.
 
 use iced::advanced::renderer::Headless;
 use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::futures::{FutureExt, StreamExt};
-use iced::{mouse, Event, Font, Pixels, Point, Size};
+use iced::{keyboard, mouse, Event, Font, Pixels, Point, Size};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use rmdv::app::{App, Message};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const SIZE: Size = Size::new(1280.0, 800.0);
 const AT: Point = Point::new(640.0, 400.0);
 const SCROLL_STEPS: usize = 120;
+const TYPED_KEYS: usize = 60;
 /// Stop a measurement early once it has run this long.
 const BUDGET: Duration = Duration::from_secs(6);
 
 /// Passes a frame may take to settle; what is left goes to the next frame.
 const MAX_PASSES: usize = 4;
+
+/// Counts live heap bytes, the same way on every system.
+struct Counting;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    PEAK.fetch_max(LIVE.fetch_add(by, Relaxed) + by, Relaxed);
+}
+
+// SAFETY: every call goes to `System` unchanged; the counters are only read.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        grew(layout.size());
+        System.alloc(layout)
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        grew(layout.size());
+        System.alloc_zeroed(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Relaxed);
+        System.dealloc(ptr, layout)
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        grew(new_size);
+        LIVE.fetch_sub(layout.size(), Relaxed);
+        System.realloc(ptr, layout, new_size)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn mb(bytes: usize) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
 
 struct NoClipboard;
 impl iced::advanced::Clipboard for NoClipboard {
@@ -43,6 +95,7 @@ struct Driver {
     renderer: iced::Renderer,
     cache: Option<Cache>,
     runtime: tokio::runtime::Runtime,
+    size: Size,
     /// Messages the last frame left for this one.
     pending: Vec<Message>,
 }
@@ -60,6 +113,7 @@ impl Driver {
             renderer,
             cache: Some(Cache::default()),
             runtime: tokio::runtime::Runtime::new().expect("tokio runtime"),
+            size: SIZE,
             pending: Vec::new(),
         }
     }
@@ -67,9 +121,26 @@ impl Driver {
     /// Runs `message` and everything it leads to, except timers: tasks still
     /// pending after `patience` are dropped.
     fn dispatch(&mut self, message: Message, patience: Duration) {
+        self.dispatch_seen(message, patience, |_| false);
+    }
+
+    /// [`Self::dispatch`] that also draws a frame as soon as `seen` holds,
+    /// and says how long that took.
+    fn dispatch_seen(
+        &mut self,
+        message: Message,
+        patience: Duration,
+        seen: impl Fn(&App) -> bool,
+    ) -> Option<Duration> {
+        let started = Instant::now();
+        let mut shown = None;
         let mut queue = vec![message];
         while let Some(message) = queue.pop() {
             let task = self.app.update(message);
+            if shown.is_none() && seen(&self.app) {
+                self.frame(&[]);
+                shown = Some(started.elapsed());
+            }
             let Some(mut stream) = iced_runtime::task::into_stream(task) else {
                 continue;
             };
@@ -85,12 +156,13 @@ impl Driver {
                 }
             }
         }
+        shown
     }
 
     fn operate(&mut self, op: Box<dyn Operation>) {
         let mut ui = UserInterface::build(
             self.app.view(),
-            SIZE,
+            self.size,
             self.cache.take().unwrap_or_default(),
             &mut self.renderer,
         );
@@ -110,7 +182,7 @@ impl Driver {
         if !events.is_empty() {
             let mut ui = UserInterface::build(
                 self.app.view(),
-                SIZE,
+                self.size,
                 self.cache.take().unwrap_or_default(),
                 &mut self.renderer,
             );
@@ -135,7 +207,7 @@ impl Driver {
                 .collect();
             let mut ui = UserInterface::build(
                 self.app.view(),
-                SIZE,
+                self.size,
                 self.cache.take().unwrap_or_default(),
                 &mut self.renderer,
             );
@@ -215,6 +287,36 @@ fn sample(n: usize, mut frame: impl FnMut() -> Duration) -> Vec<Duration> {
     out
 }
 
+/// `update` and then a frame, as a message from a key or a file watcher runs.
+fn timed(d: &mut Driver, message: Message, patience: Duration) -> f64 {
+    let t = Instant::now();
+    d.dispatch(message, patience);
+    d.frame(&[]);
+    ms(t.elapsed())
+}
+
+fn key(letter: &str) -> Event {
+    let logical = keyboard::Key::Character(letter.into());
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: logical.clone(),
+        modified_key: logical,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::default(),
+        text: Some(letter.into()),
+        repeat: false,
+    })
+}
+
+fn cold_start() {
+    let t = Instant::now();
+    let mut d = Driver::new();
+    d.frame(&[]);
+    println!("cold start        first frame {:>8.2} ms", ms(t.elapsed()));
+}
+
 fn measure(name: &str, ext: &str, source: &str) {
     let mut d = Driver::new();
     // A first document warms the fonts, so `open` is the document's own cost.
@@ -226,13 +328,19 @@ fn measure(name: &str, ext: &str, source: &str) {
     d.frame(&[]);
 
     let path = std::path::PathBuf::from(format!("/tmp/rmdv-bench-{name}.{ext}"));
-    let t = Instant::now();
-    d.dispatch(
-        Message::FileLoaded(Ok((path, source.to_string()))),
-        Duration::from_secs(30),
-    );
+    let load = |text: String| Message::FileLoaded(Ok((path.clone(), text)));
+    let message = load(source.to_string());
+    let before = LIVE.load(Relaxed) - source.len();
+    PEAK.store(before, Relaxed);
+    let started = Instant::now();
+    let shown = d.dispatch_seen(message, Duration::from_secs(30), |app| {
+        app.file.as_ref() == Some(&path)
+    });
     d.frame(&[]);
-    let open = ms(t.elapsed());
+    let settled = ms(started.elapsed());
+    let open = ms(shown.expect("the document opened"));
+    let held = mb(LIVE.load(Relaxed).saturating_sub(before));
+    let peak = mb(PEAK.load(Relaxed).saturating_sub(before));
 
     let mut idle = sample(60, || d.frame(&[]));
     let wheel = [
@@ -243,11 +351,74 @@ fn measure(name: &str, ext: &str, source: &str) {
     ];
     let mut scroll = sample(SCROLL_STEPS, || d.frame(&wheel));
     println!(
-        "{name:<16} {:>8} KB  open {open:>9.2} ms   idle {:>8.3} ms   scroll {:>8.3} / {:>8.3} ms",
+        "{name:<16} {:>8} KB  open {open:>7.2} / {settled:>7.2} ms   idle {:>8.3} ms   scroll {:>8.3} / {:>8.3} ms",
         source.len() / 1024,
         percentile(&mut idle, 0.5),
         percentile(&mut scroll, 0.5),
         percentile(&mut scroll, 0.95),
+    );
+
+    let mut width = SIZE.width;
+    let mut resize = sample(40, || {
+        width -= 6.0;
+        d.size.width = width;
+        d.frame(&[Event::Window(iced::window::Event::Resized(d.size))])
+    });
+    d.size = SIZE;
+    d.frame(&[]);
+
+    d.dispatch(Message::ToggleSearch, Duration::from_millis(50));
+    d.frame(&[]);
+    // Enter runs a search that typing has only scheduled; no pause is timed.
+    let _ = d.app.update(Message::QueryChanged("section 7".into()));
+    let find = timed(&mut d, Message::NextMatch, Duration::ZERO);
+    d.dispatch(Message::ToggleSearch, Duration::from_millis(50));
+    d.frame(&[]);
+
+    let mut middle = source.len() / 2;
+    while !source.is_char_boundary(middle) {
+        middle += 1;
+    }
+    let middle = source[middle..].find(' ').map_or(middle, |i| middle + i);
+    let changed = format!("{} word{}", &source[..middle], &source[middle..]);
+    let message = load(changed);
+    let reload = timed(&mut d, message, Duration::from_secs(30));
+    println!(
+        "{:<28}  resize {:>7.2} / {:>7.2} ms   find {find:>8.2} ms   reload {reload:>8.2} ms   \
+         heap {held:>6.1} MB, peak {peak:>6.1} MB",
+        "",
+        percentile(&mut resize, 0.5),
+        percentile(&mut resize, 0.95),
+    );
+
+    d.dispatch(load(source.to_string()), Duration::from_secs(30));
+    d.frame(&[]);
+    let before = LIVE.load(Relaxed);
+    let edit = timed(&mut d, Message::ToggleViewMode, Duration::ZERO);
+    let held = mb(LIVE.load(Relaxed).saturating_sub(before));
+    if d.app.editor.is_none() {
+        return;
+    }
+    let line = source[..middle].lines().count();
+    for _ in 0..line / 20 {
+        let _ = d.app.update(Message::EditorAction(
+            iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::PageDown),
+        ));
+    }
+    d.frame(&[]);
+    d.frame(&[]);
+    let mut typed = 0;
+    let mut typing = sample(TYPED_KEYS, || {
+        typed += 1;
+        d.frame(&[key(if typed % 6 == 0 { " " } else { "e" })])
+    });
+    let text = d.app.editor.as_ref().map(|e| e.text()).unwrap_or_default();
+    assert!(text.contains("eeeee "), "the keys reached the editor");
+    println!(
+        "{:<28}  edit {edit:>9.2} ms   type {:>8.3} / {:>8.3} ms   heap {held:>6.1} MB",
+        "",
+        percentile(&mut typing, 0.5),
+        percentile(&mut typing, 0.95),
     );
 }
 
@@ -324,6 +495,7 @@ fn main() {
         ("code-5k", "md", || code(5_000)),
         ("json-2k", "json", || json(2_000)),
     ];
+    cold_start();
     for (name, ext, source) in docs {
         if wanted(name) {
             measure(name, ext, &source());

@@ -1094,7 +1094,7 @@ impl App {
                 self.rebuild_typography();
                 self.prefs.font_scale = self.font_scale;
                 self.save_prefs();
-                self.height_cache.clear();
+                self.height_cache.forget_measured();
                 self.rebuild_virt_here();
                 let preview_measure = self.refresh_full_mindmap_preview_heights();
                 Task::batch([
@@ -1220,9 +1220,7 @@ impl App {
                     ViewMode::Raw => {
                         self.sync_editor_to_source();
                         self.editor = None;
-                        self.editor_text = None;
                         self.edit_history.clear();
-                        self.edit_redo.clear();
                         self.restore_zen_chrome();
                         self.view_mode = ViewMode::Mindmap;
                     }
@@ -2650,22 +2648,10 @@ impl App {
                 }
                 if let Some(ed) = self.editor.as_mut() {
                     if edits {
-                        // Non-edit actions (cursor, selection) leave the text
-                        // alone, so the text read after the last edit is still
-                        // current and saves a whole-document read here.
-                        let prev = self.editor_text.take().unwrap_or_else(|| ed.text());
-                        if self.edit_history.push_if_changed(prev) {
-                            if self.edit_history.len() > 200 {
-                                self.edit_history.drop_oldest();
-                            }
-                            self.edit_redo.clear();
-                        }
-                    }
-                    ed.perform(action);
-                    if edits {
-                        let text = ed.text();
-                        self.dirty = text != self.saved_source;
-                        self.editor_text = Some(text);
+                        self.edit_history.edit(ed, action);
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
+                    } else {
+                        ed.perform(action);
                     }
                 }
                 self.refresh_link_complete();
@@ -2704,13 +2690,9 @@ impl App {
             Message::EditorUndo => {
                 let mut changed = false;
                 if let Some(ed) = self.editor.as_mut() {
-                    if let Some(prev) = self.edit_history.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &prev);
-                        self.edit_redo.push(current);
-                        self.editor_text = None;
-                        self.dirty = prev != self.saved_source;
-                        changed = true;
+                    changed = self.edit_history.undo(ed);
+                    if changed {
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
                     }
                 }
                 if changed {
@@ -2722,13 +2704,9 @@ impl App {
             Message::EditorRedo => {
                 let mut changed = false;
                 if let Some(ed) = self.editor.as_mut() {
-                    if let Some(next) = self.edit_redo.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &next);
-                        self.edit_history.push(current);
-                        self.editor_text = None;
-                        self.dirty = next != self.saved_source;
-                        changed = true;
+                    changed = self.edit_history.redo(ed);
+                    if changed {
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
                     }
                 }
                 if changed {
@@ -3180,6 +3158,16 @@ impl App {
             }
             Message::DocumentPrepared { generation, result } => {
                 self.accept_prepared_document(generation, result)
+            }
+            Message::CodeColored { generation, spans } => {
+                if generation == self.prepare_generation {
+                    for (index, colors) in spans {
+                        if let Some((_, Block::CodeBlock { spans, .. })) = self.ast.get_mut(index) {
+                            *spans = colors;
+                        }
+                    }
+                }
+                Task::none()
             }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
@@ -4019,7 +4007,7 @@ impl App {
                 if bounds_changed {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         full.preview_generation = full.preview_generation.wrapping_add(1);
-                        full.preview_height_cache.clear();
+                        full.preview_height_cache.forget_measured();
                         // A viewport-bounds event is itself a geometry
                         // invalidation; do not let sparse corrections from
                         // the old width/height distort the new prefix.
@@ -4061,14 +4049,22 @@ impl App {
             }
             Message::BodyScrolled(v) => {
                 // A width change reflows text, invalidating measured heights;
-                // a height change alters the window padding. Either way the
+                // any change alters the window padding. Either way the
                 // window must be rebuilt around the (possibly new) offset.
                 let bounds_changed = self
                     .body_viewport
                     .as_ref()
                     .is_some_and(|p| p.bounds().size() != v.bounds().size());
-                if bounds_changed {
-                    self.height_cache.clear();
+                // A wide window can change without the reading column in it.
+                let column = |v: &iced::widget::scrollable::Viewport| {
+                    self.reading_column_width(v.bounds().width)
+                };
+                if self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| column(p) != column(&v))
+                {
+                    self.height_cache.forget_measured();
                 }
                 self.body_viewport = Some(v);
                 let now = std::time::Instant::now();
@@ -4100,6 +4096,16 @@ impl App {
                     }
                 });
                 let offset = self.body_offset();
+                // A jump can unmount the hovered link's block, and a widget
+                // that is gone reports no leave.
+                if self
+                    .hovered_link
+                    .as_ref()
+                    .is_some_and(|h| (offset - h.at_offset).abs() > self.body_viewport_h())
+                {
+                    self.hovered_link = None;
+                    self.link_preview = None;
+                }
                 let anchor = self.nav_anchor.take();
                 if bounds_changed || self.virt_window.needs_rebuild(offset) {
                     // A scroll event during an in-flight nav jump comes from
@@ -4613,7 +4619,12 @@ impl App {
                     label = format!("Not found: {label}");
                 }
                 let preview = self.begin_link_preview(&url);
-                self.hovered_link = Some(HoveredLink { url, label, source });
+                self.hovered_link = Some(HoveredLink {
+                    url,
+                    label,
+                    source,
+                    at_offset: self.body_offset(),
+                });
                 preview
             }
             Message::LinkPreviewDue(token) => self.load_link_preview(token),
