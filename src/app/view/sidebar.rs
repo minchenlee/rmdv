@@ -621,13 +621,6 @@ pub(in crate::app) fn tree_row<'a>(
         Space::new().width(12.0).into()
     };
 
-    let label_color = if is_current {
-        pal.fg
-    } else if is_dir {
-        pal.fg
-    } else {
-        pal.muted
-    };
     let label_weight = if is_dir {
         iced::font::Weight::Medium
     } else {
@@ -663,7 +656,7 @@ pub(in crate::app) fn tree_row<'a>(
         .into(),
         None => text(crate::compat::display_file_name(&node.name()).into_owned())
             .size(13)
-            .color(label_color)
+            .color(pal.fg)
             .font(label_font)
             .wrapping(text::Wrapping::None)
             .into(),

@@ -1558,11 +1558,11 @@ mod group3 {
                 "{label} opens after a sweep-proof delay, got {delay:?}"
             );
         }
-        // Chrome icon buttons keep their instant tooltips.
+        // Chrome icon buttons wait too, as macOS tooltips do.
         assert!(delays
             .iter()
             .filter(|(tip, _)| tip.starts_with("Hide Sidebar") || tip.starts_with("Settings"))
-            .all(|(_, delay)| delay.is_zero()));
+            .all(|(_, delay)| *delay == CHROME_TIP_DELAY));
     }
 }
 
@@ -1657,6 +1657,10 @@ mod sidebar_divider;
 // --- P7: hit targets and button states ----------------------------------------
 
 mod hit_targets;
+
+// --- MDV-062: the app beside the rest of the system ---------------------------
+
+mod native_look;
 
 // --- P7: footer pill, shortcut sheet, palette caps, and clear buttons -----
 

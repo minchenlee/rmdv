@@ -40,7 +40,9 @@ machine-readable IPC control interface.
 - Live reload: edits in your editor reflect instantly
 - Edit mode (`⌘E`)
 - Zen editing with unsaved-edit protection across navigation
-- 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
+- 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
+- Match the system appearance: pick one light and one dark theme, and rmdv
+  switches between them when the system does
 - Keyboard-first: `j`/`k`/`g`/`G`, Space and Home/End scroll the reader; `[`/`]`
   step through headings and `{`/`}` through the files of the folder; `⌘⇧[`/`⌘⇧]`
   cycle tabs; heading fold is `⌘K 0–6`
@@ -64,7 +66,7 @@ machine-readable IPC control interface.
 | ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
 | Document Mindmap (`⌘M`) | Tree-sitter highlighting |
 | ![A deeply nested document with outline and breadcrumb navigation](site/assets/shot-search.webp) | ![The demo vault shown in a light theme](site/assets/shot-themes.webp) |
-| Vault-wide search (`⌘⇧F`) | 10 built-in theme presets |
+| Vault-wide search (`⌘⇧F`) | 12 built-in theme presets |
 | ![A notes document with task lists and tables, updated live](site/assets/shot-livereload.webp) | |
 | Live reload | |
 
@@ -142,8 +144,9 @@ cat notes.md | rmdv --offline export - > notes.html
 local images embedded, Mermaid / Graphviz / math rendered to inline SVG. It
 copies the look of rmdv: the theme you use in rmdv, your font size, line
 spacing and reading width. `--theme <slug>` picks another theme (`rmdv theme
-list`); `--theme auto` follows the reader's light/dark setting. With
-`--offline`, remote images become links and the page makes no network request.
+list`); `--theme auto` follows the reader's light/dark setting with the light and
+dark theme you chose in Settings. With `--offline`, remote images become links
+and the page makes no network request.
 In the app, **Export as HTML** in the command palette does the same for the
 open document, in the theme on screen, and writes it beside the file.
 

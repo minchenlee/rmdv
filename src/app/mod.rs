@@ -141,6 +141,7 @@ fn editor_font() -> iced::Font {
     }
 }
 
+mod appearance;
 mod conflict;
 mod context_menu;
 mod dispatch;
@@ -710,6 +711,12 @@ pub struct App {
     glass_window: Option<iced::window::Id>,
     /// The last (visible, dark) state pushed to the blur view.
     glass_applied: Option<(bool, bool)>,
+    /// The system's appearance settings, as last reported.
+    system: crate::system_look::SystemLook,
+    /// This window has the keyboard; its chrome is quieter while it does not.
+    window_active: bool,
+    /// The last unsaved-edits mark pushed to the window's close button.
+    edited_shown: bool,
 }
 
 #[cfg(test)]
@@ -726,7 +733,12 @@ impl Default for App {
     fn default() -> Self {
         let (reading_log, reading_log_store) = reading::load_reading_log();
         let mode = ThemeMode::System;
-        let preset = theme::resolve_mode(mode);
+        // Tests must not depend on the settings of the machine they run on.
+        #[cfg(not(test))]
+        let system = crate::system_look::current();
+        #[cfg(test)]
+        let system = crate::system_look::SystemLook::default();
+        let preset = theme::system_preset(system.dark);
         // Migrate legacy `mdv` config into `rmdv` before the first read.
         #[cfg(not(test))]
         crate::config_migrate::run();
@@ -1001,6 +1013,9 @@ impl Default for App {
             glass_capable,
             glass_window: None,
             glass_applied: None,
+            system,
+            window_active: true,
+            edited_shown: false,
         };
         app
     }
@@ -1139,9 +1154,13 @@ impl App {
     }
 
     /// Install a theme's palette. Every theme change goes through here so the
-    /// Soft syntax option is never skipped.
+    /// Soft syntax option and the system's accent and contrast are never
+    /// skipped.
     fn apply_palette(&mut self, palette: Palette) {
-        self.palette = palette.with_soft_syntax(self.prefs.soft_syntax);
+        self.palette = palette
+            .with_system_accent(self.system.accent)
+            .with_soft_syntax(self.prefs.soft_syntax)
+            .with_increased_contrast(self.system.increase_contrast);
     }
 
     /// The current theme's palette before the Soft syntax option.
@@ -1173,34 +1192,6 @@ impl App {
             self.prefs.sidebar_width = self.sidebar_width;
             self.save_prefs();
         }
-    }
-
-    /// Remember the active theme so the next launch reopens with it.
-    fn persist_theme(&mut self) {
-        self.prefs.theme = Some(self.theme_id.slug());
-        self.save_prefs();
-    }
-
-    /// Re-apply the theme saved by [`Self::persist_theme`]. Presets win over a
-    /// custom theme with the same slug, matching `rmdv theme <slug>`. An
-    /// unknown slug (e.g. a deleted custom theme) keeps the system default.
-    fn restore_saved_theme(&mut self) {
-        let Some(slug) = self.prefs.theme.clone() else {
-            return;
-        };
-        if let Some(preset) = theme::preset_by_slug(&slug) {
-            self.theme_preset = preset;
-            self.apply_palette(theme::palette_for(preset));
-            self.theme_id = theme::ThemeId::Preset(preset);
-        } else if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-            let (palette, typography) = (t.palette, t.typography);
-            self.apply_palette(palette);
-            self.set_typography_base(typography);
-            self.theme_id = theme::ThemeId::Custom(slug);
-        } else {
-            return;
-        }
-        self.refresh_diagram_theme_id();
     }
 
     fn invalidate_pending_watcher_reload(&mut self) {
@@ -2457,6 +2448,7 @@ impl App {
         crate::macos_open::install();
         // ⌘Q with unsaved edits asks first, as the red close button does.
         crate::macos_quit::install();
+        crate::system_look::install();
         let mut app = Self::default();
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
@@ -2560,7 +2552,7 @@ impl App {
     /// The glass mode in effect: the saved mode, or off when the window was
     /// not created transparent.
     pub fn glass(&self) -> Glass {
-        if self.glass_capable {
+        if self.glass_capable && !self.system.reduce_transparency {
             self.prefs.glass
         } else {
             Glass::Off
@@ -2637,7 +2629,7 @@ impl App {
                 pal.sidebar.a = self.glass_opacity();
             }
         }
-        pal
+        self.window_chrome(pal)
     }
 
     /// The ground behind the sidebar and the reader panel's rounded corner.
@@ -2870,7 +2862,7 @@ impl App {
     fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
         // The keyboard takes over from a trackpad flick still coasting.
         crate::native_swipe::cut_momentum();
-        if self.prefs.smooth_scroll {
+        if self.glides() {
             self.smooth_scroll.add(dy);
             return Task::none();
         }
@@ -2891,11 +2883,7 @@ impl App {
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
             )
         };
-        let Some(viewport) = self
-            .body_viewport
-            .as_ref()
-            .filter(|_| self.prefs.smooth_scroll)
-        else {
+        let Some(viewport) = self.body_viewport.as_ref().filter(|_| self.glides()) else {
             self.smooth_scroll.stop();
             return cut_to(y);
         };
@@ -4029,9 +4017,8 @@ impl App {
                 Some(Message::WindowOpened(id, size, position))
             }
             iced::window::Event::Moved(position) => Some(Message::WindowMoved(id, position)),
-            iced::window::Event::Focused | iced::window::Event::Rescaled(_) => {
-                Some(Message::RefreshWindowMode(id))
-            }
+            iced::window::Event::Focused => Some(Message::WindowFocused(id)),
+            iced::window::Event::Rescaled(_) => Some(Message::RefreshWindowMode(id)),
             iced::window::Event::Resized(size) => Some(Message::WindowResized(id, size)),
             _ => None,
         });
@@ -4045,6 +4032,7 @@ impl App {
         iced::Subscription::batch([
             dnd,
             mouse_history,
+            crate::system_look::subscription().map(|()| Message::SystemLookChanged),
             select_all_clear,
             watcher,
             theme_watcher,
@@ -4115,13 +4103,13 @@ impl App {
         let reader_top_pad = self.body_top_pad();
         let reader: Element<'_, Message> = if self.settings_open {
             // Drawn over whatever view is open, which stays untouched below.
-            settings_page(self, pal, reader_fill)
+            arrow_cursor(settings_page(self, pal, reader_fill))
         } else if full_mindmap {
             self.full_mindmap_view(pal, recently_scrolled)
         } else if self.vault_open {
             // Workspace-level page — renders before the file/welcome checks so
             // it works with no document open.
-            vault_search_page(self, pal, reader_fill)
+            arrow_cursor(vault_search_page(self, pal, reader_fill))
         } else if let Some(err) = &self.error {
             let mut actions =
                 irow![secondary_button("Dismiss", pal).on_press(Message::DismissError)]
@@ -4135,7 +4123,7 @@ impl App {
             }
             actions = actions
                 .push(primary_button("Open Folder", pal).on_press(Message::OpenFolderPicker));
-            centered_card(
+            arrow_cursor(centered_card(
                 column![
                     text("Couldn't open file").size(20).color(pal.fg),
                     text(err.clone()).color(pal.muted).size(13),
@@ -4146,9 +4134,9 @@ impl App {
                 .align_x(iced::Alignment::Center)
                 .into(),
                 pal,
-            )
+            ))
         } else if self.file.is_none() {
-            welcome_view(&self.recent, pal)
+            arrow_cursor(welcome_view(&self.recent, pal))
         } else {
             // Results still belong to the previous query while a debounced
             // search is pending, so don't mark any hit as current.
@@ -4474,13 +4462,13 @@ impl App {
         };
         let reader_with_search: Element<'_, Message> = if find_bar_open {
             column![
-                search_bar_view(
+                arrow_cursor(search_bar_view(
                     &self.query,
                     &self.matches,
                     self.match_idx,
                     self.search_pending,
                     pal,
-                ),
+                )),
                 reader,
             ]
             .into()
@@ -4557,7 +4545,7 @@ impl App {
                     reader_panel.into()
                 };
                 irow![
-                    sidebar_view(self, self.chrome_palette()),
+                    arrow_cursor(sidebar_view(self, self.chrome_palette())),
                     sidebar_resize_handle(self.chrome_palette()),
                     reader_panel,
                 ]
@@ -4666,20 +4654,12 @@ impl App {
             } else {
                 KEYBOARD_BUTTON_BOTTOM_PAD
             };
-            container(iced::widget::tooltip(
+            container(action_tip(
                 ghost_lu(ic::KEYBOARD, pal).on_press(Message::ToggleShortcuts),
-                container(text("Keyboard shortcuts  ⌘/").size(12).color(pal.fg))
-                    .padding(Padding::from([4, 8]))
-                    .style(move |_| container::Style {
-                        background: Some(pal.popover().into()),
-                        border: Border {
-                            color: pal.border(),
-                            width: 1.0,
-                            radius: theme::radius::SM.into(),
-                        },
-                        ..Default::default()
-                    }),
+                "Keyboard Shortcuts",
+                Some("⌘/"),
                 iced::widget::tooltip::Position::Left,
+                pal,
             ))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -4734,33 +4714,40 @@ impl App {
         let peek_allowed = self.sidebar_peek_allowed();
         let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
         let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
-            sidebar_peek_view(self)
+            arrow_cursor(sidebar_peek_view(self))
         } else {
             Space::new().into()
         };
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
-            .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .slide(
+                self.sidebar_peek && peek_allowed,
+                if self.system.reduce_motion {
+                    0.0
+                } else {
+                    self.sidebar_width
+                },
+            )
             .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![
             Element::from(main),
-            footer_layer,
-            kb_button_layer,
+            arrow_cursor(footer_layer),
+            arrow_cursor(kb_button_layer),
             link_pill_layer,
             link_preview_layer,
-            self.conflict_layer(pal),
-            self.link_complete_layer(
+            arrow_cursor(self.conflict_layer(pal)),
+            arrow_cursor(self.link_complete_layer(
                 pal,
                 if sidebar_visible {
                     self.sidebar_width
                 } else {
                     0.0
                 },
-            ),
+            )),
             peek_layer,
-            overlay_layer
+            arrow_cursor(overlay_layer)
         ]
         .into();
         let close_confirm_layer: Element<'_, Message> = if self.close_confirm.is_some() {
@@ -4796,11 +4783,11 @@ impl App {
         };
         let root = iced::widget::stack![
             base,
-            close_confirm_layer,
-            progress_layer,
-            toast_layer,
-            update_layer,
-            menu_layer,
+            arrow_cursor(close_confirm_layer),
+            arrow_cursor(progress_layer),
+            arrow_cursor(toast_layer),
+            arrow_cursor(update_layer),
+            arrow_cursor(menu_layer),
             drop_layer
         ];
         // The picker's double-click: presses are reported only while the

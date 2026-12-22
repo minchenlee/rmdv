@@ -7,6 +7,7 @@ use std::ffi::OsString;
 /// One row of the Settings page, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRow {
+    MatchSystem,
     Theme,
     SoftSyntax,
     Glass,
@@ -32,7 +33,7 @@ impl SettingsRow {
     /// the CLI row needs a platform with a managed CLI path.
     pub fn visible() -> Vec<SettingsRow> {
         use SettingsRow::*;
-        let mut rows = vec![Theme, SoftSyntax];
+        let mut rows = vec![MatchSystem, Theme, SoftSyntax];
         if cfg!(target_os = "macos") {
             rows.extend([Glass, GlassOpacity]);
         }
@@ -122,6 +123,7 @@ impl App {
     pub(super) fn settings_activate(&mut self) -> Task<Message> {
         let message = match self.settings_row() {
             SettingsRow::Theme | SettingsRow::GlassOpacity => return Task::none(),
+            SettingsRow::MatchSystem => Message::ToggleMatchSystem,
             SettingsRow::SoftSyntax => Message::ToggleSoftSyntax,
             SettingsRow::Glass => Message::SetGlass(self.prefs.glass.next()),
             SettingsRow::FontSize => Message::FontSizeReset,
@@ -152,7 +154,13 @@ impl App {
         let switch = |on: bool, toggle: Message| (on != forward).then_some(toggle);
         let message = match self.settings_row() {
             SettingsRow::Theme => {
-                let entries = self.theme_entries();
+                // While matching the system, the arrows walk the themes of
+                // its mode now; a card of the other kind takes a click.
+                let entries: Vec<ThemeEntry> = self
+                    .theme_entries()
+                    .into_iter()
+                    .filter(|e| self.theme_card_message(e).shows_a_theme())
+                    .collect();
                 let current = entries
                     .iter()
                     .position(|e| e.matches_current(&self.theme_id))
@@ -193,6 +201,7 @@ impl App {
                 };
                 (next != self.prefs.toolbar).then_some(Message::SetToolbarMode(next))
             }
+            SettingsRow::MatchSystem => switch(self.follows_system(), Message::ToggleMatchSystem),
             SettingsRow::SoftSyntax => switch(self.prefs.soft_syntax, Message::ToggleSoftSyntax),
             SettingsRow::SmoothScroll => {
                 switch(self.prefs.smooth_scroll, Message::ToggleSmoothScroll)
@@ -333,6 +342,11 @@ impl App {
 }
 
 impl Message {
+    /// A theme pick that shows at once.
+    fn shows_a_theme(&self) -> bool {
+        matches!(self, Message::SetTheme(_) | Message::SetCustomTheme(_))
+    }
+
     /// Messages that show another view (a file, folder, or mode). They close
     /// the Settings page first so their result is visible.
     pub(super) fn leaves_settings(&self) -> bool {

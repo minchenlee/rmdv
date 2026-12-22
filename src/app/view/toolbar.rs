@@ -48,6 +48,7 @@ pub(in crate::app) fn toolbar<'a>(
     pal: Palette,
     look: ToolbarLook,
 ) -> Element<'a, Message> {
+    let pal = app.window_chrome(pal);
     let full_mindmap = app.full_mindmap.is_some();
     let has_file = app.file.is_some();
     let sidebar_visible = !full_mindmap && app.sidebar_open && app.workspace.is_some();
@@ -334,7 +335,7 @@ pub(in crate::app) fn toolbar<'a>(
     // Its blank space moves the window, as the titlebar it replaces does.
     // Opaque: where no drag area takes the press (a native title bar), a
     // press on blank space still must not reach the editor under it.
-    let bar = iced::widget::opaque(window_drag_area(bar));
+    let bar = arrow_cursor(iced::widget::opaque(window_drag_area(bar)));
     if look.hairline {
         column![
             bar,

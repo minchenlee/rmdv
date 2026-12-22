@@ -88,6 +88,9 @@ impl App {
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
         }
+        if let Some(edited) = self.sync_document_edited() {
+            task = Task::batch([task, edited]);
+        }
         // The document mind map's panel shows a slice the reader band may
         // not cover; whatever changed what it shows, its diagrams render
         // (MDV-034).
@@ -1135,7 +1138,7 @@ impl App {
                 iced::window::latest().and_then(iced::window::drag)
             }
             Message::WindowTitlebarDoubleClick if !self.window_fullscreen => {
-                iced::window::latest().and_then(iced::window::toggle_maximize)
+                self.titlebar_double_click(crate::system_look::titlebar_double_click())
             }
             Message::WindowDrag | Message::WindowTitlebarDoubleClick => Task::none(),
             Message::MindmapNativePinch(delta) => {
@@ -2447,7 +2450,15 @@ impl App {
                 Task::none()
             }
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
+            Message::WindowFocused(id) => {
+                self.window_active = true;
+                self.dispatch_message(Message::RefreshWindowMode(id))
+            }
+            Message::SystemLookChanged => self.set_system_look(crate::system_look::current()),
+            Message::ToggleMatchSystem => self.toggle_match_system(),
+            Message::SetSystemTheme(slug) => self.set_system_theme(slug),
             Message::WindowUnfocused(id) => {
+                self.window_active = false;
                 self.context_menu = None;
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.

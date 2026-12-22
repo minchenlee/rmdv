@@ -76,6 +76,12 @@ impl ThemeEntry {
             ThemeEntry::Custom(_, n, _) => n,
         }
     }
+    pub fn id(&self) -> theme::ThemeId {
+        match self {
+            ThemeEntry::Preset(p) => theme::ThemeId::Preset(*p),
+            ThemeEntry::Custom(s, _, _) => theme::ThemeId::Custom(s.clone()),
+        }
+    }
     pub fn message(&self) -> Message {
         match self {
             ThemeEntry::Preset(p) => Message::SetTheme(*p),
