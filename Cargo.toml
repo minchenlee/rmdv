@@ -63,6 +63,9 @@ iced_math = "0.5"
 # rmdv's fork of iced_selection (vendor/iced_selection, see VENDORED.md).
 # Renamed so it can be published next to rmdv: crates.io ignores [patch].
 iced_selection = { package = "rmdv-iced-selection", version = "0.5.0", path = "vendor/iced_selection" }
+# The version iced_graphics uses. Listed only to turn on the shaped-run cache:
+# shaping goes run by run, and CJK text is one run per character.
+cosmic-text = { version = "0.15", features = ["shape-run-cache"] }
 lru = "0.12"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
@@ -105,6 +108,10 @@ iced_runtime = "0.14"
 
 [[bench]]
 name = "cold_start"
+harness = false
+
+[[bench]]
+name = "reader_frame"
 harness = false
 
 # AppKit menus need the main thread, so this test runs its own `main`.

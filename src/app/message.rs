@@ -337,6 +337,9 @@ pub enum Message {
     /// viewport hasn't moved since (a nav jump in between would make the
     /// compensation fight the landing).
     BlockHeightsMeasured(Vec<(crate::ast::BlockId, f32)>, f32),
+    /// Rows of a long block above the reader's viewport turned out this much
+    /// taller than estimated: scroll along, so the text in view stays put.
+    ReaderRowsShifted(f32),
     ToastExpire(u64),
     /// Install the CLI symlink from the packaged app.
     InstallCli,

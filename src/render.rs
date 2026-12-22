@@ -2,6 +2,7 @@ use crate::app::{ImageCache, ImageState, Message, ReaderTarget};
 use crate::ast::{Block, BlockId, Inline, ListItem};
 use crate::diagram::{DiagramCache, DiagramState};
 use crate::keyed_body::{KeyedBody, RowKey};
+use crate::row_window::{Band, RowColumn};
 use crate::select_scope::TargetMark;
 use crate::theme::{Palette, Typography};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -11,7 +12,7 @@ use iced::widget::{
     text, tooltip, Column, Row, Space,
 };
 use iced::{Background, Element, Event, Length, Padding, Rectangle, Size, Vector};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -72,6 +73,9 @@ pub fn render<'a>(
         copied,
         toggled: Some(folded),
         broken_links,
+        long: Some(LongRows {
+            in_reader: virt.is_some() && keyed_widget_reuse,
+        }),
     };
     // Which blocks to materialize: the precomputed fold-aware window (body
     // view; built in `App::update`, never here), or the full fold-aware list
@@ -182,6 +186,7 @@ pub(crate) fn render_heading_with_chevron<'a>(
         copied: None,
         toggled: None,
         broken_links,
+        long: None,
     };
     let head = render_block(b, pal, typ, query, current_in_block, &img);
     let glyph = if folded {
@@ -247,7 +252,7 @@ pub fn data_view<'a>(
                 .color(color)
                 .font(iced::Font::with_name("JetBrains Mono"))
                 .size(typ.code_size)
-                .line_height(iced::widget::text::LineHeight::Relative(1.55)),
+                .line_height(iced::widget::text::LineHeight::Relative(DATA_LINE_HEIGHT)),
         );
     }
     container(rich_text_links(out, TextFills::of(pal)))
@@ -255,6 +260,69 @@ pub fn data_view<'a>(
         .width(Length::Fill)
         .into()
 }
+
+/// Colored pieces of a data file, in order and covering all of its text.
+pub type DataColors = Rc<[(std::ops::Range<usize>, iced::Color)]>;
+
+pub fn data_colors(code: &str, pal: &Palette) -> DataColors {
+    colorize_data(detect_data_lang(code), code, pal).into()
+}
+
+/// [`data_view`] of an open data file, whose colors are worked out once. A
+/// long file lays out only the lines near the viewport. `blocks` is the
+/// document: one code block that holds `code`.
+pub fn data_document<'a>(
+    blocks: &'a [(BlockId, Block)],
+    code: &'a str,
+    colors: DataColors,
+    pal: &Palette,
+    typ: &Typography,
+) -> Element<'a, Message> {
+    let (pal, typ) = (*pal, *typ);
+    let part = move |part: std::ops::Range<usize>| -> Element<'a, Message> {
+        let first = colors.partition_point(|(range, _)| range.end <= part.start);
+        let spans = colors[first..]
+            .iter()
+            .take_while(|(range, _)| range.start < part.end)
+            .map(|(range, color)| {
+                let range = range.start.max(part.start)..range.end.min(part.end);
+                span(&code[range])
+                    .color(*color)
+                    .font(iced::Font::with_name("JetBrains Mono"))
+                    .size(typ.code_size)
+                    .line_height(iced::widget::text::LineHeight::Relative(DATA_LINE_HEIGHT))
+            })
+            .collect();
+        rich_text_links(spans, TextFills::of(&pal))
+    };
+    let body = match code_rows(code) {
+        None => part(0..code.len()),
+        Some(rows) => {
+            let heights = rows.clone();
+            let column = RowColumn::new(
+                rows.len() - 1,
+                source_of(code.as_bytes()),
+                metrics_of(&typ),
+                move |row, width| {
+                    let text = &code[code_row(&heights, row)];
+                    code_height(text, typ.code_size, DATA_LINE_HEIGHT, width)
+                },
+                move |row| part(code_row(&rows, row)),
+            )
+            .in_reader(true);
+            // Selecting across rows needs the reader's selection scope.
+            let block = crate::select_scope::BlockMark::new(0, column);
+            let folded = std::collections::HashSet::new();
+            crate::select_scope::SelectScope::new(blocks, &folded, block).into()
+        }
+    };
+    container(body)
+        .padding(Padding::from([28, 32]))
+        .width(Length::Fill)
+        .into()
+}
+
+const DATA_LINE_HEIGHT: f32 = 1.55;
 
 /// Owned-string variant of `data_view` for callers that compute the code on the
 /// fly (mindmap data-doc leaf panel) and need a `'static` element. Spans own
@@ -270,7 +338,7 @@ pub fn data_view_owned(code: String, pal: &Palette, typ: &Typography) -> Element
                 .color(color)
                 .font(iced::Font::with_name("JetBrains Mono"))
                 .size(typ.code_size)
-                .line_height(iced::widget::text::LineHeight::Relative(1.55)),
+                .line_height(iced::widget::text::LineHeight::Relative(DATA_LINE_HEIGHT)),
         );
     }
     container(rich_text_links(out, TextFills::of(pal)))
@@ -613,6 +681,132 @@ struct ImgCtx<'a> {
     /// Link urls whose target is missing (see `App::check_links`): drawn
     /// in the danger color.
     broken_links: Option<&'a std::collections::HashSet<String>>,
+    /// How a very long block at the top level of the document is laid out;
+    /// `None` inside another block, where every row is.
+    long: Option<LongRows>,
+}
+
+/// See [`crate::row_window`].
+#[derive(Clone, Copy)]
+struct LongRows {
+    /// Whether the rows scroll with the reader's own scrollable.
+    in_reader: bool,
+}
+
+/// Lists and tables with more rows than this lay out only the rows near the
+/// viewport, as does code with more lines than [`LONG_CODE_LINES`].
+const LONG_ROWS: usize = 48;
+const LONG_CODE_LINES: usize = 128;
+/// Long code is laid out this many lines at a time.
+const CODE_ROW_LINES: usize = 16;
+
+/// Advance of the bundled monospace face, in em.
+const MONO_ADVANCE: f32 = 0.6;
+/// Line height of text that sets none, as in code and table cells.
+const DEFAULT_LINE_HEIGHT: f32 = 1.3;
+
+/// Identifies borrowed content by its place in the document's AST.
+fn source_of<T>(items: &[T]) -> (usize, usize) {
+    (items.as_ptr() as usize, items.len())
+}
+
+/// Hash of the sizes that row heights depend on.
+fn metrics_of(typ: &Typography) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    for v in [typ.body_size, typ.line_height, typ.code_size] {
+        v.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Visual lines that `units` of text take in a column `available` wide.
+fn wrapped_lines(units: f32, available: f32) -> f32 {
+    (units / available.max(1.0)).ceil().max(1.0)
+}
+
+/// Rough width of inline text, in em: a CJK character is one em wide, a
+/// Latin one about half.
+fn inline_ems(inlines: &[Inline]) -> f32 {
+    inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Text(t) | Inline::Math { text: t, .. } => text_ems(t, 0.49),
+            Inline::Code(t) => text_ems(t, MONO_ADVANCE),
+            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+                inline_ems(c)
+            }
+            Inline::Link { children, .. } => inline_ems(children),
+        })
+        .sum()
+}
+
+fn text_ems(t: &str, latin: f32) -> f32 {
+    if t.is_ascii() {
+        return t.len() as f32 * latin;
+    }
+    t.chars()
+        .map(|c| if is_cjk_fallback_char(c) { 1.0 } else { latin })
+        .sum()
+}
+
+/// What a row built on its own needs to mark search hits as it would when
+/// built after the rows above it.
+#[derive(Clone)]
+struct RowSearch {
+    query: Rc<str>,
+    lower: Rc<str>,
+    current: Option<usize>,
+    /// Hits in the block before each row; empty without a query.
+    before: Rc<[usize]>,
+}
+
+impl RowSearch {
+    /// `hits` counts one row's matches of the lowercase query.
+    fn new(ctx: &HlCtx<'_>, rows: usize, hits: impl Fn(usize, &str) -> usize) -> Self {
+        let mut before = Vec::new();
+        if !ctx.query.is_empty() {
+            let mut seen = ctx.counter;
+            for row in 0..rows {
+                before.push(seen);
+                seen += hits(row, &ctx.lower_query);
+            }
+        }
+        Self {
+            query: ctx.query.into(),
+            lower: ctx.lower_query.as_str().into(),
+            current: ctx.current_in_block,
+            before: before.into(),
+        }
+    }
+
+    fn ctx<'s>(&'s self, row: usize, pal: &Palette, img: &ImgCtx<'s>) -> HlCtx<'s> {
+        HlCtx {
+            query: &self.query,
+            lower_query: self.lower.to_string(),
+            counter: self.before.get(row).copied().unwrap_or(0),
+            current_in_block: self.current,
+            pal: *pal,
+            recently_scrolled: img.recently_scrolled,
+            broken_links: img.broken_links,
+        }
+    }
+}
+
+/// Search hits that [`push_span`] counts in `inlines`.
+fn inline_hits(inlines: &[Inline], lower: &str) -> usize {
+    inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
+                t.to_lowercase().matches(lower).count()
+            }
+            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+                inline_hits(c, lower)
+            }
+            Inline::Link { children, .. } => inline_hits(children, lower),
+        })
+        .sum()
 }
 
 fn render_block<'a>(
@@ -632,6 +826,9 @@ fn render_block<'a>(
         recently_scrolled: img.recently_scrolled,
         broken_links: img.broken_links,
     };
+    let long = img.long;
+    // Blocks inside this one are laid out whole.
+    let img = &ImgCtx { long: None, ..*img };
     match b {
         Block::Heading { level, inlines, .. } => {
             let spans = inline_spans(inlines, pal, typ.heading_size(*level), &mut ctx);
@@ -647,33 +844,16 @@ fn render_block<'a>(
         }
         Block::CodeBlock { code, spans, .. } => {
             let pal_c = *pal;
-            let mut out: Vec<RtSpan<'a>> = Vec::new();
-            let mut cursor = 0usize;
-            for s in spans {
-                if s.range.start < cursor || s.range.end > code.len() {
-                    continue;
+            let text = match long.zip(code_rows(code)) {
+                Some((long, rows)) => long_code(code, spans, rows, pal, typ, &ctx, img, long),
+                None => {
+                    let mut out: Vec<RtSpan<'a>> = Vec::new();
+                    push_code_part(code, spans, 0..code.len(), pal, typ, &mut out, &mut ctx);
+                    rich_text_links(out, TextFills::of(&pal_c))
                 }
-                if s.range.start > cursor {
-                    let slice = &code[cursor..s.range.start];
-                    push_code_with_hl(slice, pal_c.fg, pal, typ.code_size, &mut out, &mut ctx);
-                }
-                let color = style_color(s.style, pal);
-                let slice = &code[s.range.start..s.range.end];
-                push_code_with_hl(slice, color, pal, typ.code_size, &mut out, &mut ctx);
-                cursor = s.range.end;
-            }
-            if cursor < code.len() {
-                push_code_with_hl(
-                    &code[cursor..],
-                    pal_c.fg,
-                    pal,
-                    typ.code_size,
-                    &mut out,
-                    &mut ctx,
-                );
-            }
+            };
             // The right padding keeps every line clear of the copy button.
-            let body = container(rich_text_links(out, TextFills::of(&pal_c)))
+            let body = container(text)
                 .padding(Padding {
                     top: 10.0,
                     right: COPY_BUTTON_CLEARANCE,
@@ -741,8 +921,14 @@ fn render_block<'a>(
                 .into()
             }
         }
-        Block::List { ordered, items } => render_list(*ordered, items, pal, typ, &mut ctx, img),
-        Block::Table { headers, rows } => render_table(headers, rows, pal, typ, &mut ctx),
+        Block::List { ordered, items } => match long.filter(|_| items.len() > LONG_ROWS) {
+            Some(long) => long_list(*ordered, items, pal, typ, &ctx, img, long),
+            None => render_list(*ordered, items, pal, typ, &mut ctx, img),
+        },
+        Block::Table { headers, rows } => match long.filter(|_| rows.len() > LONG_ROWS) {
+            Some(long) => long_table(headers, rows, pal, typ, &ctx, img, long),
+            None => render_table(headers, rows, pal, typ, &mut ctx),
+        },
         Block::Image { url, alt, link } => {
             let current_file = img.current_file;
             TargetMark::new(
@@ -771,6 +957,139 @@ fn render_block<'a>(
                 .into()
         }
     }
+}
+
+/// Spans of the part of a code block in `part`. `spans` are ascending and
+/// disjoint (see `highlight`).
+fn push_code_part<'a>(
+    code: &'a str,
+    spans: &[crate::ast::HlSpan],
+    part: std::ops::Range<usize>,
+    pal: &Palette,
+    typ: &Typography,
+    out: &mut Vec<RtSpan<'a>>,
+    ctx: &mut HlCtx<'_>,
+) {
+    let size = typ.code_size;
+    let mut cursor = part.start;
+    let first = spans.partition_point(|s| s.range.end <= part.start);
+    for s in &spans[first..] {
+        if s.range.start >= part.end {
+            break;
+        }
+        let (start, end) = (s.range.start.max(part.start), s.range.end.min(part.end));
+        if start < cursor {
+            continue;
+        }
+        if start > cursor {
+            push_code_with_hl(&code[cursor..start], pal.fg, pal, size, out, ctx);
+        }
+        let color = style_color(s.style, pal);
+        push_code_with_hl(&code[start..end], color, pal, size, out, ctx);
+        cursor = end;
+    }
+    if cursor < part.end {
+        push_code_with_hl(&code[cursor..part.end], pal.fg, pal, size, out, ctx);
+    }
+}
+
+/// Where the rows of long code start, [`CODE_ROW_LINES`] lines apart, and
+/// its end; `None` for code short enough to lay out whole.
+fn code_rows(code: &str) -> Option<Rc<[usize]>> {
+    if code.len() <= LONG_CODE_LINES {
+        return None;
+    }
+    let mut lines = 1;
+    let mut starts = vec![0];
+    for (i, _) in code.match_indices('\n') {
+        // A trailing line break does not start a row of its own.
+        if i + 1 == code.len() {
+            break;
+        }
+        if lines % CODE_ROW_LINES == 0 {
+            starts.push(i + 1);
+        }
+        lines += 1;
+    }
+    starts.push(code.len());
+    (lines > LONG_CODE_LINES).then(|| starts.into())
+}
+
+/// The text of row `row`: without the line break that ends it, which the
+/// next row's position stands for.
+fn code_row(rows: &[usize], row: usize) -> std::ops::Range<usize> {
+    let last = row + 2 == rows.len();
+    rows[row]..if last {
+        rows[row + 1]
+    } else {
+        rows[row + 1] - 1
+    }
+}
+
+/// Height of `text` in the monospace face, wrapped to `width`.
+fn code_height(text: &str, size: f32, line_height: f32, width: f32) -> f32 {
+    let lines: f32 = text
+        .lines()
+        .map(|l| wrapped_lines(text_ems(l, MONO_ADVANCE) * size, width))
+        .sum();
+    lines.max(1.0) * size * line_height
+}
+
+#[allow(clippy::too_many_arguments)]
+fn long_code<'a>(
+    code: &'a str,
+    spans: &'a [crate::ast::HlSpan],
+    rows: Rc<[usize]>,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &HlCtx<'_>,
+    img: &ImgCtx<'a>,
+    long: LongRows,
+) -> Element<'a, Message> {
+    let (pal, typ, img) = (*pal, *typ, *img);
+    let count = rows.len() - 1;
+    let search = RowSearch::new(ctx, count, |row, lower| {
+        // Hits are found within each highlighted piece, as when drawn.
+        let mut counting = HlCtx {
+            query: ctx.query,
+            lower_query: lower.to_string(),
+            counter: 0,
+            current_in_block: None,
+            pal,
+            recently_scrolled: false,
+            broken_links: None,
+        };
+        let part = code_row(&rows, row);
+        push_code_part(
+            code,
+            spans,
+            part,
+            &pal,
+            &typ,
+            &mut Vec::new(),
+            &mut counting,
+        );
+        counting.counter
+    });
+    let heights = rows.clone();
+    RowColumn::new(
+        count,
+        source_of(code.as_bytes()),
+        metrics_of(&typ),
+        move |row, width| {
+            let text = &code[code_row(&heights, row)];
+            code_height(text, typ.code_size, DEFAULT_LINE_HEIGHT, width)
+        },
+        move |row| {
+            let mut ctx = search.ctx(row, &pal, &img);
+            let mut out = Vec::new();
+            let part = code_row(&rows, row);
+            push_code_part(code, spans, part, &pal, &typ, &mut out, &mut ctx);
+            rich_text_links(out, TextFills::of(&pal))
+        },
+    )
+    .in_reader(long.in_reader)
+    .into()
 }
 
 type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
@@ -1772,30 +2091,109 @@ fn render_list<'a>(
     ctx: &mut HlCtx<'_>,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    let mut col = Column::new().spacing(8);
-    for (idx, it) in items.iter().enumerate() {
-        let line = typ.body_size * typ.line_height;
-        let marker: Element<'a, Message> = match (ordered, it.task) {
-            (_, Some(checked)) => task_checkbox(checked, line, pal),
-            (ordered, None) => {
-                let bullet = if ordered {
-                    format!("{}.", idx + 1)
-                } else {
-                    "•".to_string()
-                };
-                text(bullet)
-                    .color(pal.accent)
-                    .size(typ.body_size)
-                    .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
-                    .into()
-            }
-        };
-        let inner = it.blocks.iter().fold(Column::new().spacing(6), |c, b| {
+    items
+        .iter()
+        .enumerate()
+        .fold(Column::new().spacing(LIST_GAP), |col, (idx, it)| {
+            col.push(list_item(ordered, idx, it, pal, typ, ctx, img))
+        })
+        .into()
+}
+
+/// Space between list items.
+const LIST_GAP: f32 = 8.0;
+/// Width of an item's marker, and the gap between it and the item's text.
+const LIST_MARKER: f32 = 28.0;
+const LIST_MARKER_GAP: f32 = 6.0;
+/// Space between the blocks of one item.
+const ITEM_GAP: f32 = 6.0;
+
+fn list_item<'a>(
+    ordered: bool,
+    idx: usize,
+    it: &'a ListItem,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
+) -> Element<'a, Message> {
+    let line = typ.body_size * typ.line_height;
+    let marker: Element<'a, Message> = match (ordered, it.task) {
+        (_, Some(checked)) => task_checkbox(checked, line, pal),
+        (ordered, None) => {
+            let bullet = if ordered {
+                format!("{}.", idx + 1)
+            } else {
+                "•".to_string()
+            };
+            text(bullet)
+                .color(pal.accent)
+                .size(typ.body_size)
+                .line_height(iced::widget::text::LineHeight::Relative(typ.line_height))
+                .into()
+        }
+    };
+    let inner = it
+        .blocks
+        .iter()
+        .fold(Column::new().spacing(ITEM_GAP), |c, b| {
             c.push(render_block_inner(b, pal, typ, ctx, img))
         });
-        col = col.push(row![container(marker).width(Length::Fixed(28.0)), inner].spacing(6));
-    }
-    col.into()
+    row![container(marker).width(Length::Fixed(LIST_MARKER)), inner]
+        .spacing(LIST_MARKER_GAP)
+        .into()
+}
+
+fn long_list<'a>(
+    ordered: bool,
+    items: &'a [ListItem],
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &HlCtx<'_>,
+    img: &ImgCtx<'a>,
+    long: LongRows,
+) -> Element<'a, Message> {
+    let (pal, typ, img) = (*pal, *typ, *img);
+    let search = RowSearch::new(ctx, items.len(), |row, lower| {
+        // Only an item's own paragraphs share the list's hit count.
+        items[row]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(inlines) => inline_hits(inlines, lower),
+                _ => 0,
+            })
+            .sum()
+    });
+    RowColumn::new(
+        items.len(),
+        source_of(items),
+        metrics_of(&typ),
+        move |row, width| {
+            let width = width - LIST_MARKER - LIST_MARKER_GAP;
+            let blocks = &items[row].blocks;
+            let text: f32 = blocks
+                .iter()
+                .map(|b| match b {
+                    Block::Paragraph(inlines) => {
+                        wrapped_lines(inline_ems(inlines) * typ.body_size, width)
+                            * typ.body_size
+                            * paragraph_line_height(inlines, typ.line_height)
+                    }
+                    _ => crate::virt::estimate_height(b),
+                })
+                .sum();
+            let gaps = blocks.len().saturating_sub(1) as f32 * ITEM_GAP;
+            (text + gaps).max(typ.body_size * typ.line_height)
+        },
+        move |row| {
+            let mut ctx = search.ctx(row, &pal, &img);
+            list_item(ordered, row, &items[row], &pal, &typ, &mut ctx, &img)
+        },
+    )
+    .spacing(LIST_GAP)
+    .in_reader(long.in_reader)
+    .into()
 }
 
 /// Side of a task item's checkbox.
@@ -1859,52 +2257,71 @@ fn render_table<'a>(
     typ: &Typography,
     ctx: &mut HlCtx<'_>,
 ) -> Element<'a, Message> {
-    let cols = headers
-        .len()
-        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
-        .max(1);
-    let pal_t = *pal;
-
-    let make_cell = |content: Element<'a, Message>| -> Element<'a, Message> {
-        AdaptiveTableCell::new(content).into()
-    };
-
-    let mut cells = Vec::with_capacity((rows.len() + 1) * cols);
-    for column_index in 0..cols {
-        let content: Element<'a, Message> = if let Some(cell) = headers.get(column_index) {
-            let spans = inline_spans_with_style(
-                cell,
-                pal,
-                typ.body_size,
-                Style {
-                    bold: true,
-                    ..Style::default()
-                },
-                ctx,
-            );
-            rich_text_links(spans, TextFills::of(pal))
-        } else {
-            text("").into()
-        };
-        cells.push(make_cell(content));
-    }
-
-    for row_cells in rows {
-        for column_index in 0..cols {
-            let content: Element<'a, Message> = if let Some(cell) = row_cells.get(column_index) {
-                let spans = inline_spans(cell, pal, typ.body_size, ctx);
-                rich_text_links(spans, TextFills::of(pal))
-            } else {
-                text("").into()
-            };
-            cells.push(make_cell(content));
+    let columns = table_columns(headers, rows);
+    let mut cells = Vec::with_capacity((rows.len() + 1) * columns);
+    for row in 0..=rows.len() {
+        for column in 0..columns {
+            cells.push(table_cell(headers, rows, row, column, pal, typ, ctx));
         }
     }
-
     let viewport = Rc::new(Cell::new(0.0_f32));
-    let table = AdaptiveTable::new(cols, cells, pal_t, viewport.clone()).width(Length::Shrink);
-    let recently_scrolled = ctx.recently_scrolled;
+    let table = AdaptiveTable::new(columns, cells, *pal, viewport.clone()).width(Length::Shrink);
+    table_scroller(table, viewport, None, pal, ctx.recently_scrolled)
+}
 
+fn table_columns(headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> usize {
+    headers
+        .len()
+        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+        .max(1)
+}
+
+/// The cells of table row `row`; row 0 is the header.
+fn table_row<'a>(
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+    row: usize,
+) -> &'a [Vec<Inline>] {
+    if row == 0 {
+        headers
+    } else {
+        &rows[row - 1]
+    }
+}
+
+fn table_cell<'a>(
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+    row: usize,
+    column: usize,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+) -> Element<'a, Message> {
+    let content: Element<'a, Message> = match table_row(headers, rows, row).get(column) {
+        Some(cell) => {
+            let style = Style {
+                bold: row == 0,
+                ..Style::default()
+            };
+            let spans = inline_spans_with_style(cell, pal, typ.body_size, style, ctx);
+            rich_text_links(spans, TextFills::of(pal))
+        }
+        None => text("").into(),
+    };
+    AdaptiveTableCell::new(content).into()
+}
+
+/// Puts a table in its horizontal scrollable. `viewport` receives the width
+/// the table may take, `band` the reader's viewport.
+fn table_scroller<'a>(
+    table: impl Into<Element<'a, Message>>,
+    viewport: Rc<Cell<f32>>,
+    band: Option<Rc<Cell<Option<Band>>>>,
+    pal: &Palette,
+    recently_scrolled: bool,
+) -> Element<'a, Message> {
+    let pal_t = *pal;
     let scroller = scrollable(table)
         .width(Length::Fill)
         .height(Length::Shrink)
@@ -1922,10 +2339,414 @@ fn render_table<'a>(
     TableViewport {
         content: scroller.into(),
         viewport,
+        band,
         edges: (false, false),
         shade: crate::theme::shadow::OVERFLOW_EDGE,
     }
     .into()
+}
+
+/// Cells per column that a long table measures to size its columns: the
+/// ones that look widest.
+const MEASURED_CELLS: usize = 12;
+
+#[allow(clippy::too_many_arguments)]
+fn long_table<'a>(
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &HlCtx<'_>,
+    img: &ImgCtx<'a>,
+    long: LongRows,
+) -> Element<'a, Message> {
+    let (pal, typ, img) = (*pal, *typ, *img);
+    let columns = table_columns(headers, rows);
+    let count = rows.len() + 1;
+    let search = RowSearch::new(ctx, count, |row, lower| {
+        table_row(headers, rows, row)
+            .iter()
+            .map(|cell| inline_hits(cell, lower))
+            .sum()
+    });
+    let style = TableStyle::from_palette(&pal);
+    let viewport = Rc::new(Cell::new(0.0_f32));
+    let band = Rc::new(Cell::new(None));
+    let widths: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let row_widths = widths.clone();
+    let cell_widths = widths.clone();
+    let measuring = search.clone();
+    let list = RowColumn::new(
+        count,
+        source_of(rows),
+        metrics_of(&typ),
+        move |row, _| {
+            let widths = row_widths.borrow();
+            let lines = table_row(headers, rows, row)
+                .iter()
+                .zip(widths.iter())
+                .map(|(cell, width)| {
+                    let text = width - TABLE_CELL_PADDING.x();
+                    wrapped_lines(inline_ems(cell) * typ.body_size, text)
+                })
+                .fold(1.0, f32::max);
+            lines * typ.body_size * DEFAULT_LINE_HEIGHT + TABLE_CELL_PADDING.y()
+        },
+        move |row| {
+            let mut ctx = search.ctx(row, &pal, &img);
+            let cells = (0..columns)
+                .map(|column| table_cell(headers, rows, row, column, &pal, &typ, &mut ctx))
+                .collect();
+            Element::new(LongTableRow {
+                cells,
+                widths: cell_widths.clone(),
+            })
+        },
+    )
+    .spacing(style.row_rule)
+    .in_reader(long.in_reader)
+    .band(band.clone());
+
+    let table = LongTable {
+        columns,
+        source: source_of(rows),
+        metrics: metrics_of(&typ),
+        style,
+        viewport: viewport.clone(),
+        widths,
+        widest: Box::new(move |column| {
+            let mut wide: Vec<(f32, usize)> = (1..count)
+                .filter_map(|row| Some((inline_ems(rows[row - 1].get(column)?), row)))
+                .collect();
+            let top = MEASURED_CELLS.min(wide.len());
+            if top < wide.len() {
+                wide.select_nth_unstable_by(top, |a, b| b.0.total_cmp(&a.0));
+            }
+            std::iter::once(0)
+                .chain(wide[..top].iter().map(|(_, row)| *row))
+                .map(|row| {
+                    let mut ctx = measuring.ctx(row, &pal, &img);
+                    table_cell(headers, rows, row, column, &pal, &typ, &mut ctx)
+                })
+                .collect()
+        }),
+        rows: list.into(),
+    };
+    table_scroller(
+        Element::new(table),
+        viewport,
+        Some(band),
+        &pal,
+        ctx.recently_scrolled,
+    )
+}
+
+/// One row of a [`LongTable`]: its cells at the table's column widths.
+struct LongTableRow<'a> {
+    cells: Vec<Element<'a, Message>>,
+    widths: Rc<RefCell<Vec<f32>>>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for LongTableRow<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.cells.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.cells);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let widths = self.widths.borrow();
+        let (mut x, mut height) = (0.0, 0.0_f32);
+        let cells = self
+            .cells
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(widths.iter())
+            .map(|((cell, state), width)| {
+                let node = cell
+                    .as_widget_mut()
+                    .layout(state, renderer, &cell_limits(*width))
+                    .move_to((x, 0.0));
+                x += width;
+                height = height.max(node.size().height);
+                node
+            })
+            .collect();
+        layout::Node::with_children(Size::new(limits.max().width, height), cells)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        for ((cell, state), layout) in self
+            .cells
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            cell.as_widget_mut().update(
+                state, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((cell, state), layout) in self.cells.iter().zip(&tree.children).zip(layout.children())
+        {
+            cell.as_widget()
+                .draw(state, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.cells
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .map(|((cell, state), layout)| {
+                cell.as_widget()
+                    .mouse_interaction(state, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        for ((cell, state), layout) in self
+            .cells
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            cell.as_widget_mut()
+                .operate(state, layout, renderer, operation);
+        }
+    }
+}
+
+/// An [`AdaptiveTable`] that lays out only the rows near the viewport. Its
+/// columns are sized from the cells that look widest instead of from all.
+struct LongTable<'a> {
+    columns: usize,
+    source: (usize, usize),
+    metrics: u64,
+    style: TableStyle,
+    viewport: Rc<Cell<f32>>,
+    /// Column widths, shared with the rows.
+    widths: Rc<RefCell<Vec<f32>>>,
+    /// The cells to size a column from.
+    #[allow(clippy::type_complexity)]
+    widest: Box<dyn Fn(usize) -> Vec<Element<'a, Message>> + 'a>,
+    /// A [`RowColumn`] of [`LongTableRow`]s.
+    rows: Element<'a, Message>,
+}
+
+#[derive(Default)]
+struct LongTableState {
+    source: (usize, usize),
+    metrics: u64,
+    natural: Vec<f32>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for LongTable<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LongTableState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(LongTableState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.rows)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.rows));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let state = tree.state.downcast_mut::<LongTableState>();
+        if state.natural.len() != self.columns
+            || state.source != self.source
+            || state.metrics != self.metrics
+        {
+            let measure =
+                layout::Limits::new(Size::ZERO, Size::new(limits.max().width, f32::INFINITY))
+                    .width(Length::Shrink);
+            state.natural = (0..self.columns)
+                .map(|column| {
+                    (self.widest)(column)
+                        .iter_mut()
+                        .map(|cell| {
+                            let mut tree = Tree::new(&*cell);
+                            cell.as_widget_mut()
+                                .layout(&mut tree, renderer, &measure)
+                                .size()
+                                .width
+                        })
+                        .fold(MIN_COLUMN_WIDTH, f32::max)
+                        .min(MAX_COLUMN_WIDTH)
+                })
+                .collect();
+            state.source = self.source;
+            state.metrics = self.metrics;
+        }
+        let widths = fit_table_columns(&state.natural, self.viewport.get(), 0.0, MIN_COLUMN_WIDTH);
+        let width = widths.iter().sum();
+        *self.widths.borrow_mut() = widths;
+        let rows = self.rows.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY)),
+        );
+        layout::Node::with_children(rows.size(), vec![rows])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let rows = only_child(layout);
+        // Rows that are laid out; only those can be in view.
+        let shown: Vec<Rectangle> = rows.children().map(|row| row.bounds()).collect();
+        self.style.draw_body(renderer, bounds);
+        if let Some(header) = shown.first().filter(|row| row.y <= bounds.y) {
+            self.style.draw_header(renderer, bounds, header.height, 2);
+        }
+        self.rows.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            rows,
+            cursor,
+            viewport,
+        );
+        for row in &shown {
+            let bottom = row.y + row.height;
+            if bottom + self.style.row_rule < bounds.y + bounds.height {
+                self.style.draw_rule(renderer, bounds, bottom);
+            }
+        }
+        self.style.draw_frame(renderer, bounds);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.rows.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            only_child(layout),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.rows.as_widget().mouse_interaction(
+            &tree.children[0],
+            only_child(layout),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.rows.as_widget_mut().operate(
+            &mut tree.children[0],
+            only_child(layout),
+            renderer,
+            operation,
+        );
+    }
+}
+
+fn only_child(layout: Layout<'_>) -> Layout<'_> {
+    layout.children().next().expect("one child")
 }
 
 /// Wraps the table's horizontal scrollable and publishes the width it is
@@ -1935,6 +2756,9 @@ fn render_table<'a>(
 struct TableViewport<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     viewport: Rc<Cell<f32>>,
+    /// Receives the reader's viewport in table coordinates, for a table that
+    /// lays out only part of its rows: `scrollable` hides that one too.
+    band: Option<Rc<Cell<Option<Band>>>>,
     /// Whether more of the table lies past the left and right edges.
     edges: (bool, bool),
     shade: iced::Color,
@@ -2094,6 +2918,10 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Some(band) = &self.band {
+            let top = viewport.y - layout.bounds().y;
+            band.set(Some((top, top + viewport.height)));
+        }
         self.content.as_widget_mut().update(
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
@@ -2470,10 +3298,24 @@ impl<'a, Message, Theme, Renderer> AdaptiveTableCell<'a, Message, Theme, Rendere
     fn new(content: Element<'a, Message, Theme, Renderer>) -> Self {
         Self {
             content,
-            padding: Padding::from([11, 16]),
+            padding: TABLE_CELL_PADDING,
             clip: true,
         }
     }
+}
+
+const TABLE_CELL_PADDING: Padding = Padding {
+    top: 11.0,
+    right: 16.0,
+    bottom: 11.0,
+    left: 16.0,
+};
+
+/// Limits of a table cell in a column `width` wide.
+fn cell_limits(width: f32) -> layout::Limits {
+    layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY))
+        .width(Length::Fixed(width))
+        .height(Length::Shrink)
 }
 
 fn adaptive_table_cell_width(limits: &layout::Limits) -> Length {
@@ -2734,6 +3576,79 @@ impl TableStyle {
         }
     }
 
+    /// The body fill, which carries the frame's rounded corners.
+    fn draw_body(&self, renderer: &mut impl renderer::Renderer, bounds: Rectangle) {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: iced::Border {
+                    radius: self.radius.into(),
+                    ..Default::default()
+                },
+                snap: true,
+                ..Default::default()
+            },
+            Background::Color(self.body_bg),
+        );
+    }
+
+    fn draw_header(
+        &self,
+        renderer: &mut impl renderer::Renderer,
+        bounds: Rectangle,
+        height: f32,
+        rows: usize,
+    ) {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle { height, ..bounds },
+                border: iced::Border {
+                    radius: self.header_radius(rows),
+                    ..Default::default()
+                },
+                snap: true,
+                ..Default::default()
+            },
+            Background::Color(self.header_bg),
+        );
+    }
+
+    /// The rule below a row that ends at `y`. Rules stop inside the frame
+    /// stroke. They sit at least a header height away from the top and bottom
+    /// edges, so the rounded corners never cut them.
+    fn draw_rule(&self, renderer: &mut impl renderer::Renderer, bounds: Rectangle, y: f32) {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle {
+                    x: bounds.x + self.border_width,
+                    y,
+                    width: (bounds.width - 2.0 * self.border_width).max(0.0),
+                    height: self.row_rule,
+                },
+                snap: true,
+                ..Default::default()
+            },
+            self.border,
+        );
+    }
+
+    /// The frame stroke. It goes last, above the fills and rules.
+    fn draw_frame(&self, renderer: &mut impl renderer::Renderer, bounds: Rectangle) {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: iced::Border {
+                    color: self.border,
+                    width: self.border_width,
+                    radius: self.radius.into(),
+                },
+                snap: true,
+                ..Default::default()
+            },
+            Background::Color(iced::Color::TRANSPARENT),
+        );
+    }
+
     /// Corners of the header fill. It follows the frame's top corners, and
     /// also its bottom corners when the header is the only row, so no fill
     /// shows outside the rounded frame.
@@ -2753,10 +3668,10 @@ struct AdaptiveTableMetrics {
     rows: Vec<f32>,
 }
 
-impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
-    const MIN_COLUMN_WIDTH: f32 = 128.0;
-    const MAX_COLUMN_WIDTH: f32 = 320.0;
+const MIN_COLUMN_WIDTH: f32 = 128.0;
+const MAX_COLUMN_WIDTH: f32 = 320.0;
 
+impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
     fn new(
         columns: usize,
         cells: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -2839,13 +3754,11 @@ where
                 .as_widget_mut()
                 .layout(state, renderer, &measure_limits);
             column_widths[column] =
-                column_widths[column].max(node.size().width.min(Self::MAX_COLUMN_WIDTH));
+                column_widths[column].max(node.size().width.min(MAX_COLUMN_WIDTH));
         }
 
         for width in &mut column_widths {
-            *width = width
-                .max(Self::MIN_COLUMN_WIDTH)
-                .min(Self::MAX_COLUMN_WIDTH);
+            *width = width.max(MIN_COLUMN_WIDTH).min(MAX_COLUMN_WIDTH);
         }
 
         let separators_width = self.style.column_rule * columns.saturating_sub(1) as f32;
@@ -2859,7 +3772,7 @@ where
             &column_widths,
             viewport_width,
             separators_width,
-            Self::MIN_COLUMN_WIDTH,
+            MIN_COLUMN_WIDTH,
         );
 
         // Second pass: lay out every cell against its shared column width.
@@ -2873,10 +3786,9 @@ where
             let row = index / columns;
             let column = index % columns;
             let width = column_widths[column];
-            let cell_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY))
-                .width(Length::Fixed(width))
-                .height(Length::Shrink);
-            let node = cell.as_widget_mut().layout(state, renderer, &cell_limits);
+            let node = cell
+                .as_widget_mut()
+                .layout(state, renderer, &cell_limits(width));
             row_heights[row] = row_heights[row].max(node.size().height);
             cells[index] = node;
         }
@@ -2948,38 +3860,12 @@ where
         let table = &self.style;
         let row_count = metrics.rows.len();
 
-        // The body fill carries the frame's rounded corners. Row surfaces are
-        // drawn independently from cell content, so the header fill stays
-        // continuous even when a row's tallest cell is taller than its
-        // neighbors.
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds,
-                border: iced::Border {
-                    radius: table.radius.into(),
-                    ..Default::default()
-                },
-                snap: true,
-                ..Default::default()
-            },
-            Background::Color(table.body_bg),
-        );
+        // Row surfaces are drawn independently from cell content, so the
+        // header fill stays continuous even when a row's tallest cell is
+        // taller than its neighbors.
+        table.draw_body(renderer, bounds);
         if let Some(header) = metrics.rows.first().copied() {
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: Rectangle {
-                        height: header,
-                        ..bounds
-                    },
-                    border: iced::Border {
-                        radius: table.header_radius(row_count),
-                        ..Default::default()
-                    },
-                    snap: true,
-                    ..Default::default()
-                },
-                Background::Color(table.header_bg),
-            );
+            table.draw_header(renderer, bounds, header, row_count);
         }
 
         for ((cell, state), layout) in self.cells.iter().zip(&tree.children).zip(layout.children())
@@ -2988,9 +3874,6 @@ where
                 .draw(state, renderer, theme, style, layout, cursor, viewport);
         }
 
-        // Row rules stop inside the frame stroke. They sit at least a header
-        // height away from the top and bottom edges, so the rounded corners
-        // never cut them.
         let mut y = bounds.y;
         for height in metrics
             .rows
@@ -2999,36 +3882,10 @@ where
             .take(row_count.saturating_sub(1))
         {
             y += height;
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: Rectangle {
-                        x: bounds.x + table.border_width,
-                        y,
-                        width: (bounds.width - 2.0 * table.border_width).max(0.0),
-                        height: table.row_rule,
-                    },
-                    snap: true,
-                    ..Default::default()
-                },
-                table.border,
-            );
+            table.draw_rule(renderer, bounds, y);
             y += table.row_rule;
         }
-
-        // The frame stroke goes last so it sits above the fills and rules.
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds,
-                border: iced::Border {
-                    color: table.border,
-                    width: table.border_width,
-                    radius: table.radius.into(),
-                },
-                snap: true,
-                ..Default::default()
-            },
-            Background::Color(iced::Color::TRANSPARENT),
-        );
+        table.draw_frame(renderer, bounds);
     }
 
     fn mouse_interaction(
@@ -3153,14 +4010,48 @@ pub(crate) mod draw_log {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        adaptive_table_cell_width, fit_table_columns, for_text_runs, is_cjk_fallback_char,
-        paragraph_line_height, push_code_runs, push_styled_runs, reading_max_width, ReadingWidth,
-        RtSpan, Style, TableStyle,
-    };
+    use super::*;
     use crate::theme::{radius, Palette};
     use iced::advanced::layout;
     use iced::{Length, Size};
+
+    #[test]
+    fn counting_hits_agrees_with_drawing_them() {
+        let source = "A **bold a** and *an `a a`* [a link](x.md) ==mark a== ~~a~~ 甲 a\n";
+        let (blocks, _) = crate::parser::parse(source);
+        let Block::Paragraph(inlines) = &blocks[0].1 else {
+            panic!("a paragraph");
+        };
+        let pal = crate::theme::palette_for(crate::theme::ThemePreset::OneDark);
+        let mut ctx = HlCtx {
+            query: "A",
+            lower_query: "a".into(),
+            counter: 0,
+            current_in_block: None,
+            pal,
+            recently_scrolled: false,
+            broken_links: None,
+        };
+        let _ = inline_spans(inlines, &pal, 16.0, &mut ctx);
+        assert!(ctx.counter > 8);
+        assert_eq!(inline_hits(inlines, "a"), ctx.counter);
+    }
+
+    #[test]
+    fn code_rows_put_every_line_in_one_row() {
+        for lines in [LONG_CODE_LINES + 1, 160, 161] {
+            for end in ["", "\n"] {
+                let code = vec!["let x = 1;"; lines].join("\n") + end;
+                let rows = code_rows(&code).expect("long");
+                let parts: Vec<&str> = (0..rows.len() - 1)
+                    .map(|row| &code[code_row(&rows, row)])
+                    .collect();
+                assert_eq!(parts.join("\n"), code);
+                assert_eq!(parts.len(), lines.div_ceil(CODE_ROW_LINES));
+            }
+        }
+        assert!(code_rows(&"x\n".repeat(LONG_CODE_LINES)).is_none());
+    }
 
     #[test]
     fn table_frame_uses_the_theme_radius_and_palette() {

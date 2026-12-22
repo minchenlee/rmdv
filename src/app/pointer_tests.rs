@@ -64,7 +64,7 @@ impl Operation for Find<'_> {
 /// Registers the bundled Lucide font once, as `main` does, so toolbar
 /// icons measure as they draw. Without it a glyph falls back to whatever
 /// system font covers its private-use code point, or to nothing.
-fn load_icon_font() {
+pub(super) fn load_icon_font() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let fonts = iced::advanced::graphics::text::font_system();
@@ -72,6 +72,8 @@ fn load_icon_font() {
         fonts.load_font(std::borrow::Cow::Borrowed(include_bytes!(
             "../assets/fonts/lucide.ttf"
         )));
+        drop(fonts);
+        crate::fonts::forget_shaped_runs();
     });
 }
 

@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
+        self.updates = self.updates.wrapping_add(1);
+        if self.updates % SHAPED_RUNS_TRIM_EVERY == 0 {
+            crate::fonts::trim_shaped_runs();
+        }
         let before = (self.workspace_epoch, self.expanded.len());
         if self.settings_open && msg.leaves_settings() {
             self.settings_open = false;
@@ -4339,6 +4343,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ReaderRowsShifted(dy) => iced::widget::operation::scroll_by(
+                Self::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+            ),
             Message::FullMindmapPreviewBlockHeightsMeasured {
                 path,
                 namespace,

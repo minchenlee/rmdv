@@ -10,6 +10,7 @@
 //! materialized.
 
 use crate::ast::{Block, BlockId, Inline, ListItem};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const LINE_PX: f32 = 24.0;
@@ -60,7 +61,7 @@ fn paragraph_lines(inlines: &[Inline]) -> f32 {
     (chars / PARAGRAPH_CHARS_PER_LINE).ceil().max(1.0)
 }
 
-fn inline_chars(i: &Inline) -> f32 {
+pub(crate) fn inline_chars(i: &Inline) -> f32 {
     match i {
         Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => {
             s.chars().count() as f32
@@ -75,6 +76,9 @@ fn inline_chars(i: &Inline) -> f32 {
 #[derive(Default, Clone)]
 pub struct HeightCache {
     measured: HashMap<BlockId, f32>,
+    /// Estimates made so far. A window rebuild asks for every block of the
+    /// document, and an estimate walks the block's whole text.
+    estimated: RefCell<HashMap<BlockId, f32>>,
 }
 
 /// The immutable, estimate-based shape of a document. Large previews build
@@ -88,11 +92,13 @@ pub struct VirtShape {
 
 impl HeightCache {
     pub fn get(&self, id: BlockId, b: &Block) -> f32 {
-        // Estimating walks the block's text, so only do it on a cache miss.
-        self.measured
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| estimate_height(b))
+        self.measured.get(&id).copied().unwrap_or_else(|| {
+            *self
+                .estimated
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| estimate_height(b))
+        })
     }
 
     /// Whether this block has a layout measurement for the current viewport
@@ -108,14 +114,17 @@ impl HeightCache {
 
     pub fn remove(&mut self, id: BlockId) {
         self.measured.remove(&id);
+        self.estimated.get_mut().remove(&id);
     }
 
     pub fn retain(&mut self, ids: &HashSet<BlockId>) {
         self.measured.retain(|k, _| ids.contains(k));
+        self.estimated.get_mut().retain(|k, _| ids.contains(k));
     }
 
     pub fn clear(&mut self) {
         self.measured.clear();
+        self.estimated.get_mut().clear();
     }
 }
 

@@ -55,9 +55,18 @@ pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
         }
     }
     // Innermost / most specific capture wins: shorter ranges first at any start,
-    // then earlier starts overall. The renderer's cursor walk drops anything that
-    // overlaps a span already claimed.
+    // then earlier starts overall. Anything that overlaps a span already claimed
+    // is dropped, so the spans are ascending and disjoint and a reader of part of
+    // the code can start at any of them.
     out.sort_by_key(|s| (s.range.start, s.range.end - s.range.start));
+    let mut claimed = 0;
+    out.retain(|s| {
+        let free = s.range.start >= claimed;
+        if free {
+            claimed = s.range.end;
+        }
+        free
+    });
     out
 }
 
@@ -198,6 +207,14 @@ fn capture_to_style(name: &str) -> HlStyle {
 
 #[cfg(test)]
 mod ts_smoke {
+    #[test]
+    fn spans_are_ascending_and_disjoint() {
+        let code = "/// Doc\nfn f<'a>(x: &'a str) -> String { format!(\"{x}\\n\") } // end";
+        let spans = super::highlight("rust", code);
+        assert!(spans.len() > 5);
+        assert!(spans.windows(2).all(|w| w[0].range.end <= w[1].range.start));
+    }
+
     #[test]
     fn new_grammars_emit_spans() {
         for (lang, code) in [

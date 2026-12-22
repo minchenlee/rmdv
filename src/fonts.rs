@@ -55,6 +55,23 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
 
+/// Forgets text shaped so far. Call it after adding fonts: a run shaped
+/// before could keep a fallback glyph.
+pub fn forget_shaped_runs() {
+    use iced::advanced::graphics::text;
+    if let Ok(mut fonts) = text::font_system().write() {
+        fonts.raw().shape_run_cache = text::cosmic_text::ShapeRunCache::default();
+    }
+}
+
+/// Drops shaped runs that nothing asked for since the call before last, so
+/// the cache holds what was read lately, not every document of the session.
+pub fn trim_shaped_runs() {
+    if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
+        fonts.raw().shape_run_cache.trim(2);
+    }
+}
+
 /// The family inline math is set in.
 pub const MATH_FAMILY: &str = iced_selection::selection::MATH_FAMILY;
 
