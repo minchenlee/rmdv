@@ -93,11 +93,16 @@
     const row = document.querySelector(`.install-row[data-os="${os}"]`);
     row.classList.add('yours');
     row.parentElement.prepend(row);
-    // Safari does not say which chip a Mac has; Chromium browsers do.
-    if (os === 'mac' && navigator.userAgentData?.getHighEntropyValues) {
-      navigator.userAgentData.getHighEntropyValues(['architecture'])
-        .then((v) => { if (v.architecture === 'x86') offer('mac-intel'); })
-        .catch(() => {});
+    // Safari and Firefox do not say which chip a Mac has; Chromium browsers do.
+    // While the chip is unknown, the Intel build is offered beside the button.
+    if (os === 'mac') {
+      const chipUnknown = () => { $('#dl-intel').hidden = false; };
+      const hints = navigator.userAgentData?.getHighEntropyValues?.(['architecture']);
+      if (!hints) chipUnknown();
+      else hints.then((v) => {
+        if (v.architecture === 'x86') offer('mac-intel');
+        else if (v.architecture !== 'arm') chipUnknown();
+      }).catch(chipUnknown);
     }
   }
 
