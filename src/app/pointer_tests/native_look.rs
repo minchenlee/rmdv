@@ -159,16 +159,24 @@ fn increase_contrast_applies_at_once_and_to_later_themes() {
 
 #[test]
 fn chrome_is_quiet_while_another_window_is_active() {
-    let mut app = App::default();
-    let id = iced::window::Id::unique();
-    let active = app.chrome_palette();
-    let _ = app.update(Message::WindowUnfocused(id));
-    let inactive = app.chrome_palette();
-    assert_ne!(inactive.tree_selected_bg, active.tree_selected_bg);
-    assert_ne!(inactive.muted, active.muted);
-    assert_eq!(app.view_palette(), app.palette, "the document stays");
-    let _ = app.update(Message::WindowFocused(id));
-    assert_eq!(app.chrome_palette(), active);
+    // The glass is on by default on a Mac and tints both palettes.
+    for glass in [Glass::Off, Glass::Sidebar, Glass::Window] {
+        let mut app = App {
+            glass_capable: true,
+            ..App::default()
+        };
+        app.prefs.glass = glass;
+        let id = iced::window::Id::unique();
+        let active = app.chrome_palette();
+        let document = app.view_palette();
+        let _ = app.update(Message::WindowUnfocused(id));
+        let inactive = app.chrome_palette();
+        assert_ne!(inactive.tree_selected_bg, active.tree_selected_bg);
+        assert_ne!(inactive.muted, active.muted);
+        assert_eq!(app.view_palette(), document, "the document stays");
+        let _ = app.update(Message::WindowFocused(id));
+        assert_eq!(app.chrome_palette(), active);
+    }
 }
 
 #[test]
