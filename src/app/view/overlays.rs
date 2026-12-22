@@ -1,6 +1,7 @@
 //! Modal overlays: folder picker, file finder, command palette, themes, and the shortcuts sheet.
 
 use super::*;
+use crate::app::reading::JumpRow;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
 // import and iced's exported macro.
 use iced::widget::column;
@@ -109,6 +110,7 @@ pub(in crate::app) fn file_finder_overlay<'a>(
     query: &'a str,
     files: Vec<(PathBuf, String, i32)>,
     selected: usize,
+    progress: impl Fn(&Path) -> Option<f32>,
     pal: Palette,
 ) -> Element<'a, Message> {
     let input = overlay_query_row(
@@ -146,12 +148,19 @@ pub(in crate::app) fn file_finder_overlay<'a>(
                 .file_name()
                 .map(|x| crate::compat::display_file_name(&x.to_string_lossy()).into_owned())
                 .unwrap_or_else(|| rel.clone());
-            let inner = irow![
+            let mut inner = irow![
                 text(name).size(13).color(pal.fg),
                 Space::new().width(8),
                 text(parent).size(12).color(pal.subtle),
             ]
             .align_y(iced::Alignment::Center);
+            // A file left partway opens there; say how far in that is.
+            if let Some(position) = progress(&p) {
+                let percent = (position * 100.0).round().clamp(1.0, 99.0);
+                inner = inner
+                    .push(Space::new().width(Length::Fill))
+                    .push(text(format!("{percent}% read")).size(12).color(pal.subtle));
+            }
             let row = button(inner)
                 .padding(Padding::from([7, 12]))
                 .width(Length::Fill)
@@ -205,6 +214,7 @@ pub(in crate::app) const TAB_SHORTCUT_HINTS: &[(&str, &str)] = &[
     ("⌘⌥↑", "Move tab up (or drag it)"),
     ("⌘⌥↓", "Move tab down"),
     ("⌘W", "Close tab"),
+    ("⌘⇧T", "Reopen closed tab"),
     ("⌘⇧W", "Close window"),
     ("⌘\\", "Show / hide tabs and files"),
 ];
@@ -264,6 +274,10 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             "Navigation",
             vec![
                 sheet_row("⌘[ ⌘]", "Go Back / Forward"),
+                sheet_action("⌘⇧O", "Go to Heading", Message::OpenHeadingList),
+                sheet_row("[ ]", "Previous / next heading"),
+                sheet_row("{ }", "Previous / next file in folder"),
+                sheet_action("f", "Follow Link", Message::OpenLinkList),
                 sheet_action("⌘F", "Find in Document", Message::ToggleSearch),
                 sheet_action("⌘⇧F", "Search All Files", Message::OpenVaultSearch),
                 sheet_row("⌘A ⌘C", "Copy Whole Document"),
@@ -276,7 +290,7 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_row("j k", "Scroll down / up"),
                 sheet_row("Space ⇧Space", "Page down / up"),
                 sheet_row("↑ ↓", "Move outline / tree selection"),
-                sheet_row("← →", "Files / Outline tab"),
+                sheet_row("← →", "Move keys to Files / Outline"),
                 sheet_row("Enter", "Jump to selection"),
             ],
         ),
@@ -652,6 +666,114 @@ pub(in crate::app) fn command_overlay<'a>(
         });
 
     overlay_frame(column![input, divider, body].into(), pal, 560.0, 420.0)
+}
+
+/// A row's height in the Go to Heading and Follow Link lists.
+pub(in crate::app) const JUMP_ROW_H: f32 = 32.0;
+/// Rows drawn above and below the visible ones.
+const JUMP_ROW_MARGIN: usize = 6;
+/// Rows drawn: the panel shows 11, and a long document has thousands.
+const JUMP_ROWS_DRAWN: usize = 11 + 2 * JUMP_ROW_MARGIN;
+
+/// The headings (⌘⇧O) or the links (`f`) of the open document. Only the
+/// rows near the visible ones are built.
+pub(in crate::app) fn jump_overlay<'a>(
+    headings: bool,
+    query: &'a str,
+    rows: Vec<&'a JumpRow>,
+    selected: usize,
+    viewport: Option<&iced::widget::scrollable::Viewport>,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let (placeholder, empty) = match (headings, query.is_empty()) {
+        (true, true) => ("Go to heading…", "No headings in this document"),
+        (false, true) => ("Follow link…", "No links in this document"),
+        (true, false) => ("Go to heading…", "No matches"),
+        (false, false) => ("Follow link…", "No matches"),
+    };
+    let input = overlay_query_row(
+        text_input(placeholder, query)
+            .id(App::overlay_input_id())
+            .on_input(Message::OverlayQueryChanged)
+            .on_submit(Message::OverlayConfirm)
+            .padding(Padding::from([10, 14]))
+            .size(14)
+            .style(move |_, _| iced::widget::text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: pal.muted,
+                placeholder: pal.subtle,
+                value: pal.fg,
+                selection: pal.selection,
+            }),
+        query,
+        pal,
+    );
+
+    let total = rows.len();
+    // Before the list reports a viewport, it opens at the selected row.
+    let top_row = viewport.map_or(selected.saturating_sub(JUMP_ROWS_DRAWN / 2), |v| {
+        (v.absolute_offset().y / JUMP_ROW_H) as usize
+    });
+    let first = top_row
+        .saturating_sub(JUMP_ROW_MARGIN)
+        .min(total.saturating_sub(JUMP_ROWS_DRAWN));
+    let last = (first + JUMP_ROWS_DRAWN).min(total);
+    let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
+    if rows.is_empty() {
+        list = list.push(container(text(empty).color(pal.subtle).size(13)).padding(14));
+    }
+    list = list.push(Space::new().height(first as f32 * JUMP_ROW_H));
+    for (i, row) in rows.into_iter().enumerate().take(last).skip(first) {
+        let is_sel = i == selected;
+        // A query lists the best match first, so nesting says nothing.
+        let indent = if query.is_empty() { row.indent } else { 0 };
+        let one_line = |label: &'a str, size: u32, color: Color| {
+            text(label)
+                .size(size)
+                .color(color)
+                .wrapping(iced::widget::text::Wrapping::None)
+        };
+        let mut content = irow![
+            Space::new().width(TREE_INDENT * f32::from(indent)),
+            container(one_line(&row.label, 13, pal.fg))
+                .width(Length::FillPortion(3))
+                .clip(true),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if !row.detail.is_empty() {
+            content = content.push(
+                container(one_line(&row.detail, 12, pal.subtle))
+                    .width(Length::FillPortion(2))
+                    .clip(true),
+            );
+        }
+        let row = button(content)
+            .padding(Padding::from([7, 12]))
+            .width(Length::Fill)
+            .height(Length::Fixed(JUMP_ROW_H))
+            .style(list_row_style(is_sel, pal))
+            .on_press(Message::OverlayPick(i));
+        list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
+    }
+    list = list.push(Space::new().height((total - last) as f32 * JUMP_ROW_H));
+
+    let body = scrollable(list)
+        .id(App::overlay_scroll_id())
+        .on_scroll(Message::OverlayScrolled)
+        .height(Length::Fill)
+        .direction(slim_scroll_direction())
+        .style(move |_, status| sleek_scrollable_style(status, pal, true));
+
+    let divider = container(Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.rule.into()),
+            ..Default::default()
+        });
+
+    overlay_frame(column![input, divider, body].into(), pal, 600.0, 420.0)
 }
 
 pub(in crate::app) fn theme_overlay<'a>(

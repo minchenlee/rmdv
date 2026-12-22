@@ -47,7 +47,7 @@ fn goto(app: &mut App, ui: &mut PointerUi, line: Option<u32>, section: Option<&s
 
 /// Window bounds of the block that holds source `line`, as drawn: the
 /// operation reports content bounds before the reader's scroll.
-fn block_bounds(app: &App, ui: &mut PointerUi, line: u32) -> Option<Rectangle> {
+pub(super) fn block_bounds(app: &App, ui: &mut PointerUi, line: u32) -> Option<Rectangle> {
     let idx = crate::ipc::lines::block_for_line(line, &app.block_lines)?;
     let (id, _) = app.ast.get(idx)?;
     ui.find(

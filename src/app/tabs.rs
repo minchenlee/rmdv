@@ -133,6 +133,9 @@ impl App {
         };
         if unknown {
             context.body_position = tab.context.body_position;
+        } else {
+            self.reading_log
+                .set_position(&tab.path, context.body_position);
         }
         if tab.context == context {
             return Task::none();
@@ -519,7 +522,9 @@ impl App {
                 pending.index -= 1;
             }
         }
-        self.tabs.close(index);
+        if let Some(tab) = self.tabs.close(index) {
+            self.remember_closed_tab(index, tab);
+        }
         self.persist_tabs_now();
         if !closing_active || self.tabs.is_empty() {
             return Task::none();

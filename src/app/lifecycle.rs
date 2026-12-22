@@ -281,6 +281,7 @@ impl App {
         // before returning the close task so the debounce cannot lose the
         // latest reading position when the process exits immediately.
         self.persist_tabs_now();
+        self.persist_reading_log();
         self.invalidate_pending_tab_restore();
         let close = match window {
             Some(id) => iced::window::close(id),
