@@ -508,7 +508,7 @@ pub(in crate::app) fn segment_track(pal: Palette) -> container::Style {
     container::Style {
         background: Some(pal.chip().into()),
         border: Border {
-            radius: (theme::radius::SM + 2.0).into(),
+            radius: theme::radius::TRACK.into(),
             ..Default::default()
         },
         ..Default::default()

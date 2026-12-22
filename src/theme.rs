@@ -875,10 +875,14 @@ impl ReadingWidth {
 /// 6 / 10 / 16 plus a glyph-sized step, a table step, and fully rounded ends.
 /// Call sites name a step, so a visual pass retunes radii here in one place.
 pub mod radius {
+    /// Highlighted text: search hits and `==marks==`.
+    pub const MARK: f32 = 3.0;
     /// Inline code, keycaps, and other glyph-sized chips.
     pub const XS: f32 = 4.0;
     /// Controls and list rows.
     pub const SM: f32 = 6.0;
+    /// Segmented-control tracks: `SM` segments plus their 2 px inset.
+    pub const TRACK: f32 = 8.0;
     /// Code blocks, toasts, popovers, and floating islands.
     pub const MD: f32 = 10.0;
     /// Markdown table frames: a little softer than code blocks.

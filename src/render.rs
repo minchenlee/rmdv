@@ -725,7 +725,7 @@ fn render_block<'a>(
                 container::Style {
                     background: Some(pal_q.accent.into()),
                     border: iced::Border {
-                        radius: 1.5.into(),
+                        radius: crate::theme::radius::PILL.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -974,9 +974,6 @@ struct Style {
     broken: bool,
 }
 
-/// Corners of search hits and `==highlighted==` text.
-const MARK_RADIUS: f32 = 3.0;
-
 fn make_span<'a>(
     text_str: &'a str,
     pal: &Palette,
@@ -1015,7 +1012,7 @@ fn make_span<'a>(
         s = s.strikethrough(true);
     }
     let rounded = iced::Border {
-        radius: MARK_RADIUS.into(),
+        radius: crate::theme::radius::MARK.into(),
         ..Default::default()
     };
     if let Some(c) = bg {
@@ -1137,7 +1134,7 @@ fn push_code_runs<'a>(
         let mut s = span(part).font(font).size(size).color(color);
         if let Some(c) = bg {
             s = s.background(c).border(iced::Border {
-                radius: MARK_RADIUS.into(),
+                radius: crate::theme::radius::MARK.into(),
                 ..Default::default()
             });
         }
