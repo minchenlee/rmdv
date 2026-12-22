@@ -24,6 +24,10 @@ mod image_cache;
 use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
 
+/// Messages between two trims of the shaped-run cache: a few screens of
+/// scrolling.
+const SHAPED_RUNS_TRIM_EVERY: u32 = 256;
+
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
 /// Viewports below the reader viewport whose diagrams are rendered ahead;
 /// one viewport above is always included (MDV-034).
@@ -417,6 +421,9 @@ pub struct App {
     pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
     /// The mind-map panel target whose diagrams were last primed.
     pub(crate) diagram_panel_primed: Option<BlockId>,
+    /// Messages handled, for work done every so many of them.
+    updates: u32,
+    data_colors: std::cell::RefCell<Option<(u64, Palette, crate::render::DataColors)>>,
     pub(crate) height_cache: crate::virt::HeightCache,
     /// `(id, content key)` of each block of the last parse, and the file it
     /// came from: the next parse of the same file carries ids over (MDV-033).
@@ -834,6 +841,8 @@ impl Default for App {
             prepare_generation: 0,
             diagrams_in_flight: HashSet::new(),
             diagram_panel_primed: None,
+            updates: 0,
+            data_colors: std::cell::RefCell::default(),
             height_cache: crate::virt::HeightCache::default(),
             ast_identity: Vec::new(),
             ast_identity_file: None,
@@ -2806,7 +2815,10 @@ impl App {
         // Use real laid-out widget bounds via the scroll operation rather than
         // height estimates, which diverge from the actual layout (code blocks,
         // images, diagrams, math) and left the match offscreen.
-        scroll_block_to_center(id)
+        scroll_to_jump(Jump {
+            block: id,
+            landing: Landing::Center,
+        })
     }
 
     /// Remove fold state on every heading whose collapsed range hides the block
@@ -2856,7 +2868,7 @@ impl App {
     /// Scrolls the reader to the absolute offset `y`: a jump glides the
     /// last stretch when smooth scrolling is on, after cutting close to a
     /// far target.
-    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+    fn glide_body_to(&mut self, y: f32, jump: Jump) -> Task<Message> {
         crate::native_swipe::cut_momentum();
         let cut_to = |y: f32| {
             iced::widget::operation::scroll_to(
@@ -2875,7 +2887,7 @@ impl App {
         let current = viewport.absolute_offset().y;
         let view_h = viewport.bounds().height;
         let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
-        self.smooth_scroll.slide(glide, view_h);
+        self.smooth_scroll.slide(glide, view_h, jump);
         cut.map_or_else(Task::none, cut_to)
     }
 
@@ -2909,7 +2921,10 @@ impl App {
         self.unfold_to_reveal(idx);
         self.rebuild_virt_around_block(idx);
         self.nav_anchor = Some(idx);
-        scroll_block_to_top(id)
+        scroll_to_jump(Jump {
+            block: id,
+            landing: Landing::Top,
+        })
     }
 
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
@@ -3023,6 +3038,22 @@ impl App {
 
     /// The rendered reader is the visible surface: not the editor, a
     /// Mindmap, or a full-page view drawn over it.
+    /// Colors of the open data file, kept until its text or the palette
+    /// changes.
+    fn data_colors(&self, code: &str, pal: &Palette) -> crate::render::DataColors {
+        let mut kept = self.data_colors.borrow_mut();
+        match kept.as_ref() {
+            Some((load, palette, colors)) if *load == self.prepare_generation && palette == pal => {
+                colors.clone()
+            }
+            _ => {
+                let colors = crate::render::data_colors(code, pal);
+                *kept = Some((self.prepare_generation, *pal, colors.clone()));
+                colors
+            }
+        }
+    }
+
     fn reader_shows_document(&self) -> bool {
         self.view_mode == ViewMode::Rendered
             && self.full_mindmap.is_none()
@@ -4043,6 +4074,7 @@ impl App {
                 if let Ok(mut guard) = fs.write() {
                     guard.raw().db_mut().load_system_fonts();
                 }
+                crate::fonts::forget_shaped_runs();
                 if std::env::var_os("RMDV_BENCH_STARTUP").is_some() {
                     if let Some(d) = crate::bench::since_process_start() {
                         eprintln!("startup: fonts_loaded={:?}", d);
@@ -4273,8 +4305,14 @@ impl App {
                     .into()
                 }
             } else if self.is_data_doc {
-                if let Some((_, Block::CodeBlock { code, spans, .. })) = self.ast.first() {
-                    crate::render::data_view(code, spans, &pal, &self.typography)
+                if let Some((_, Block::CodeBlock { code, .. })) = self.ast.first() {
+                    crate::render::data_document(
+                        &self.ast,
+                        code,
+                        self.data_colors(code, &pal),
+                        &pal,
+                        &self.typography,
+                    )
                 } else {
                     crate::render::render(
                         &self.ast,
@@ -4905,6 +4943,8 @@ fn reveal_target(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+#[cfg(test)]
+mod long_block_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]

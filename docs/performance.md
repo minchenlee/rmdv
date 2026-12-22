@@ -7,6 +7,62 @@ Hardware for all numbers: MacBook Pro (Apple M2), macOS 26.x, `--release` build.
 Status note: commits from 2026-06-10 onward are on `perf/render-path`, not yet
 merged to `main`.
 
+## Long blocks and CJK text (MDV-061, 2026-12-22)
+
+Virtual scrolling worked per block, so one long list, table, code block, or
+JSON file was built, laid out, and walked whole on every frame. Rows inside a
+long top-level block are now windowed too (`src/row_window.rs`): only the rows
+near the viewport exist as widgets. Copy and find still cover every row.
+cosmic-text keeps shaped runs (`shape-run-cache`), because its cache of six
+shaping plans is evicted constantly by text that mixes scripts.
+
+`cargo bench --bench reader_frame`, medians in ms. Measured in a 4-core cloud
+Linux container without LTO, **not** on the M2 used elsewhere in this file, so
+compare only within a row. `scroll` is one wheel event and the frame after it:
+event, update, the scroll corrections that follow, view, layout, and draw
+calls, without the GPU. Middle of two full runs (five for Chinese and code).
+
+| Document | Open before | Open after | Scroll p50 before | after | Scroll p95 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short note, 6 KB | 11.3 | 5.2 | 0.38 | 0.25 | 0.53 | 0.39 |
+| Prose, 250 paragraphs | 51.4 | 23.2 | 1.90 | 1.42 | 3.40 | 2.22 |
+| Prose, 1.7 MB | 100 | 110 | 0.45 | 0.32 | 6.85 | 2.11 |
+| Chinese prose, 2.2 MB | 648 | 95 | 0.84 | 0.87 | 131 | 3.8 |
+| List, 354 KB | 638 | 27 | 39.1 | 0.48 | 44.2 | 0.61 |
+| Table, 58 KB | 100 | 7.6 | 16.4 | 0.49 | 19.7 | 0.64 |
+| Code block, 337 KB | 975 | 165 | 39.4 | 0.57 | 50.0 | 0.74 |
+| JSON file, 95 KB | 235 | 40 | 9.15 | 0.38 | 10.7 | 0.50 |
+
+Peak memory of the same benchmark process: list 171 → 33 MB, table 66 → 28 MB,
+code 271 → 54 MB, JSON 140 → 30 MB; prose is unchanged.
+
+In a real window (Xvfb, software rendering, so painting on the CPU is
+included), wheel scrolling a note with a 900-item list, an 800-row table, and
+a 3,000-line code block used 7.5 s of CPU instead of 16.7 s in the list, 5.8
+instead of 9.4 in the table, and 5.3 instead of 9.1 in the code. The process
+held 223 MB instead of 424 MB.
+
+On a MacBook Air (Apple M2, 16 GB, macOS 26.7.3, release build with LTO), same
+benchmark, middle of two runs, in ms:
+
+| Document | Open before | after | Scroll p50 before | after | Scroll p95 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short note, 6 KB | 19.3 | 9.2 | 0.145 | 0.084 | 0.153 | 0.091 |
+| Prose, 250 paragraphs | 68.6 | 15.8 | 0.72 | 0.37 | 1.37 | 0.67 |
+| Prose, 1.7 MB | 45.4 | 37.1 | 0.185 | 0.104 | 4.31 | 0.68 |
+| Chinese prose, 2.2 MB | 68.3 | 39.6 | 0.216 | 0.231 | 8.92 | 1.56 |
+| List, 354 KB | 592 | 17.4 | 10.4 | 0.142 | 10.9 | 0.150 |
+| Table, 58 KB | 102 | 10.2 | 5.28 | 0.137 | 5.88 | 0.142 |
+| Code block, 337 KB | 2047 | 85.3 | 17.6 | 0.195 | 18.7 | 0.211 |
+| JSON file, 95 KB | 272 | 23.2 | 6.84 | 0.148 | 7.49 | 0.156 |
+
+In a window on that Mac, 20 jumps through the mixed note took 3–5 s of CPU
+instead of 17–22 s, and the process held about 150 MB instead of 295 MB.
+
+Costs: row heights outside the window are estimates, so the scrollbar thumb
+can shift slightly while a long block is read for the first time. The text in
+view does not move. Jumps are aimed again on every frame of their slide.
+
 ## Memory
 
 ### Arrow-spam footprint spike — `ab1c5de` (2026-06-11)

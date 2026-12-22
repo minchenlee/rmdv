@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
+        self.updates = self.updates.wrapping_add(1);
+        if self.updates.is_multiple_of(SHAPED_RUNS_TRIM_EVERY) {
+            crate::fonts::trim_shaped_runs();
+        }
         let before = (self.workspace_epoch, self.expanded.len());
         if self.settings_open && msg.leaves_settings() {
             self.settings_open = false;
@@ -165,7 +169,10 @@ impl App {
                 // this op re-lands it from real laid-out bounds (the block is
                 // materialized — apply_goto rebuilt the window around it).
                 // Like an outline click, the target lands at the top.
-                tasks.push(scroll_block_to_top(id));
+                tasks.push(scroll_to_jump(Jump {
+                    block: id,
+                    landing: Landing::Top,
+                }));
             }
             tasks.push(Task::done(msg));
             return Task::batch(tasks);
@@ -3759,7 +3766,17 @@ impl App {
                 let page = smooth_scroll::page_distance(self.body_viewport_h());
                 self.scroll_body_by(page * direction.signum())
             }
-            Message::GlideBodyTo(y) => self.glide_body_to(y),
+            Message::GlideBodyTo(y, jump) => self.glide_body_to(y, jump),
+            Message::JumpAimed(jump, remaining) => {
+                let left = self.smooth_scroll.aim(jump, remaining);
+                if left == 0.0 {
+                    return Task::none();
+                }
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: left },
+                )
+            }
             Message::SmoothScrollFrame(now) => {
                 if !self.reader_shows_document() {
                     self.smooth_scroll.stop();
@@ -3769,14 +3786,19 @@ impl App {
                     let max = (v.content_bounds().height - v.bounds().height).max(0.0);
                     self.smooth_scroll.stop_at_edge(v.absolute_offset().y, max);
                 }
+                let jump = self.smooth_scroll.jump();
                 let dy = self.smooth_scroll.step(now);
                 if dy == 0.0 {
                     return Task::none();
                 }
-                iced::widget::operation::scroll_by(
+                let step = iced::widget::operation::scroll_by(
                     Self::scroll_id(),
                     iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-                )
+                );
+                match jump {
+                    Some(jump) => step.chain(aim_jump(jump)),
+                    None => step,
+                }
             }
             Message::SmoothScrollStop => {
                 self.smooth_scroll.stop();
@@ -4386,6 +4408,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ReaderRowsShifted(dy) => iced::widget::operation::scroll_by(
+                Self::scroll_id(),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+            ),
             Message::FullMindmapPreviewBlockHeightsMeasured {
                 path,
                 namespace,

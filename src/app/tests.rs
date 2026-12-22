@@ -7461,15 +7461,16 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
 
 /// Drives the reader view of a loaded document headlessly, the way the
 /// event loop does: one batch of events per cursor position.
-struct ReaderUi<'a> {
-    ui: iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
-    renderer: iced::Renderer,
+pub(super) struct ReaderUi<'a> {
+    pub(super) ui:
+        iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
+    pub(super) renderer: iced::Renderer,
     clipboard: ReaderClipboard,
-    messages: Vec<Message>,
+    pub(super) messages: Vec<Message>,
 }
 
 #[derive(Default)]
-struct ReaderClipboard(Option<String>);
+pub(super) struct ReaderClipboard(Option<String>);
 
 impl iced::advanced::Clipboard for ReaderClipboard {
     fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
@@ -7480,7 +7481,7 @@ impl iced::advanced::Clipboard for ReaderClipboard {
     }
 }
 
-fn reader_app(source: &str) -> App {
+pub(super) fn reader_app(source: &str) -> App {
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
@@ -7492,7 +7493,7 @@ fn reader_app(source: &str) -> App {
 const READER_SIZE: iced::Size = iced::Size::new(1280.0, 800.0);
 
 impl<'a> ReaderUi<'a> {
-    fn new(app: &'a App) -> Self {
+    pub(super) fn new(app: &'a App) -> Self {
         use iced::advanced::renderer::Headless;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             iced::Font::DEFAULT,
@@ -7514,7 +7515,7 @@ impl<'a> ReaderUi<'a> {
         }
     }
 
-    fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
+    pub(super) fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
         let _ = self.ui.update(
             &events,
             iced::mouse::Cursor::Available(at),
@@ -7524,18 +7525,18 @@ impl<'a> ReaderUi<'a> {
         );
     }
 
-    fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
+    pub(super) fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
         self.send(at, vec![iced::Event::Mouse(event)]);
     }
 
-    fn click(&mut self, at: iced::Point) {
+    pub(super) fn click(&mut self, at: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(at, Event::CursorMoved { position: at });
         self.mouse(at, Event::ButtonPressed(Button::Left));
         self.mouse(at, Event::ButtonReleased(Button::Left));
     }
 
-    fn drag(&mut self, from: iced::Point, to: iced::Point) {
+    pub(super) fn drag(&mut self, from: iced::Point, to: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(from, Event::CursorMoved { position: from });
         self.mouse(from, Event::ButtonPressed(Button::Left));
@@ -7549,7 +7550,7 @@ impl<'a> ReaderUi<'a> {
 
     /// Presses ⌘ and a key whose character is `key` on the physical C key,
     /// then returns the clipboard.
-    fn cmd_c_as(&mut self, key: &str) -> String {
+    pub(super) fn cmd_c_as(&mut self, key: &str) -> String {
         use iced::keyboard::{self, Key, Modifiers};
         let k = Key::Character(key.into());
         let at = iced::Point::ORIGIN;
@@ -7571,12 +7572,12 @@ impl<'a> ReaderUi<'a> {
         self.clipboard.0.clone().unwrap_or_default()
     }
 
-    fn cmd_c(&mut self) -> String {
+    pub(super) fn cmd_c(&mut self) -> String {
         self.cmd_c_as("c")
     }
 
     /// Layout bounds of every selectable reader text widget, top to bottom.
-    fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
+    pub(super) fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
         struct Collect(Vec<iced::Rectangle>);
         impl iced::advanced::widget::Operation for Collect {
             fn traverse(
@@ -7604,7 +7605,7 @@ impl<'a> ReaderUi<'a> {
         op.0
     }
 
-    fn shot(&mut self) -> Vec<u8> {
+    pub(super) fn shot(&mut self) -> Vec<u8> {
         self.ui.draw(
             &mut self.renderer,
             &iced::Theme::Light,
@@ -7628,7 +7629,7 @@ fn on_first_line(r: iced::Rectangle, fx: f32) -> iced::Point {
 }
 
 /// Pixels that differ between two screenshots inside a horizontal band.
-fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
+pub(super) fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
     let w = READER_SIZE.width as usize;
     let (top, bottom) = (top.max(0.0) as usize, bottom as usize);
     (top..bottom)

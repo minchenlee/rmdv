@@ -4934,6 +4934,7 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "clap",
+ "cosmic-text",
  "criterion",
  "dark-light",
  "dirs 5.0.1",

@@ -38,6 +38,7 @@ pub mod prepare;
 pub mod reading_log;
 pub mod recent;
 pub mod render;
+pub mod row_window;
 pub mod search;
 pub mod select_scope;
 pub mod selectable;
