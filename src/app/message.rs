@@ -251,7 +251,10 @@ pub enum Message {
     ScrollPage(f32),
     /// Scroll the reader to this absolute offset; eased when smooth
     /// scrolling is on. Jumps (outline, goto, find) land with this.
-    GlideBodyTo(f32),
+    GlideBodyTo(f32, super::scroll_tasks::Jump),
+    /// How far a sliding jump still has to go, measured from the laid-out
+    /// page.
+    JumpAimed(super::scroll_tasks::Jump, f32),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.

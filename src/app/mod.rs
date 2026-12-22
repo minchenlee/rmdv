@@ -2759,7 +2759,10 @@ impl App {
         // Use real laid-out widget bounds via the scroll operation rather than
         // height estimates, which diverge from the actual layout (code blocks,
         // images, diagrams, math) and left the match offscreen.
-        scroll_block_to_center(id)
+        scroll_to_jump(Jump {
+            block: id,
+            landing: Landing::Center,
+        })
     }
 
     /// Remove fold state on every heading whose collapsed range hides the block
@@ -2809,7 +2812,7 @@ impl App {
     /// Scrolls the reader to the absolute offset `y`: a jump glides the
     /// last stretch when smooth scrolling is on, after cutting close to a
     /// far target.
-    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+    fn glide_body_to(&mut self, y: f32, jump: Jump) -> Task<Message> {
         crate::native_swipe::cut_momentum();
         let cut_to = |y: f32| {
             iced::widget::operation::scroll_to(
@@ -2828,7 +2831,7 @@ impl App {
         let current = viewport.absolute_offset().y;
         let view_h = viewport.bounds().height;
         let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
-        self.smooth_scroll.slide(glide, view_h);
+        self.smooth_scroll.slide(glide, view_h, jump);
         cut.map_or_else(Task::none, cut_to)
     }
 
@@ -2858,7 +2861,10 @@ impl App {
         self.unfold_to_reveal(idx);
         self.rebuild_virt_around_block(idx);
         self.nav_anchor = Some(idx);
-        scroll_block_to_top(id)
+        scroll_to_jump(Jump {
+            block: id,
+            landing: Landing::Top,
+        })
     }
 
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {

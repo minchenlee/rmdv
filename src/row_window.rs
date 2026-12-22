@@ -362,7 +362,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for RowColumn<'_> {
         let state = tree.state.downcast_ref::<State>();
         let extra = ask.wanted.unwrap_or_default();
         let extra = extra.start..extra.end.min(self.count);
-        let mut detached = |row: usize, operation: &mut dyn Operation| {
+        let detached = |row: usize, operation: &mut dyn Operation| {
             let mut built = (self.build)(row);
             let mut child = Tree::new(&built);
             let limits = layout::Limits::new(Size::ZERO, Size::new(state.width, f32::INFINITY));

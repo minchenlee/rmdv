@@ -44,72 +44,48 @@ pub(super) fn edge_scroll(
     )
 }
 
-pub(super) fn scroll_block_to_top(id: crate::ast::BlockId) -> Task<Message> {
-    struct ScrollBlockToTop {
-        body_id: iced::widget::Id,
-        target_id: iced::widget::Id,
-        content_top: Option<f32>,
-        target_top: Option<f32>,
-    }
-
-    impl iced::advanced::widget::Operation<Message> for ScrollBlockToTop {
-        fn traverse(
-            &mut self,
-            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
-        ) {
-            operate(self);
-        }
-
-        fn scrollable(
-            &mut self,
-            id: Option<&iced::widget::Id>,
-            _bounds: iced::Rectangle,
-            content_bounds: iced::Rectangle,
-            _translation: iced::Vector,
-            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
-        ) {
-            if id == Some(&self.body_id) {
-                self.content_top = Some(content_bounds.y);
-            }
-        }
-
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if id == Some(&self.target_id) {
-                if let Some(content_top) = self.content_top {
-                    self.target_top = Some((bounds.y - content_top).max(0.0));
-                }
-            }
-        }
-
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            self.target_top
-                .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::GlideBodyTo(y))
-                })
-        }
-    }
-
-    iced::advanced::widget::operate(ScrollBlockToTop {
-        body_id: App::scroll_id(),
-        target_id: crate::render::block_anchor_id(id),
-        content_top: None,
-        target_top: None,
-    })
+/// Where a jump puts its block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Landing {
+    /// At the top of the reader: headings and link targets.
+    Top,
+    /// Slightly above center, so the context around a match shows.
+    Center,
 }
 
-/// Scroll the body so the given block lands slightly above center, using real
-/// laid-out widget bounds (not height estimates). Used by find/highlight nav so
-/// the matched word is always actually visible.
-pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
-    struct ScrollBlockToCenter {
-        body_id: iced::widget::Id,
+/// The block a jump goes to, and where it lands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jump {
+    pub(super) block: crate::ast::BlockId,
+    pub(super) landing: Landing,
+}
+
+/// Scroll the body to a jump's block, using real laid-out widget bounds (not
+/// height estimates).
+pub(super) fn scroll_to_jump(jump: Jump) -> Task<Message> {
+    locate_jump(jump, |jump, y, _| Message::GlideBodyTo(y, jump))
+}
+
+/// Measures how far a sliding jump still has to go. Rows of a long block are
+/// laid out as the reader nears them, which moves the target when their
+/// heights were estimated wrong.
+pub(super) fn aim_jump(jump: Jump) -> Task<Message> {
+    locate_jump(jump, |jump, y, offset| Message::JumpAimed(jump, y - offset))
+}
+
+/// Finds a jump's block and hands `found` the jump, the body offset that
+/// lands it, and the current body offset.
+fn locate_jump(jump: Jump, found: fn(Jump, f32, f32) -> Message) -> Task<Message> {
+    struct Locate {
+        jump: Jump,
+        found: fn(Jump, f32, f32) -> Message,
         target_id: iced::widget::Id,
-        content_top: Option<f32>,
-        view_h: f32,
+        /// Content top, view height, and scroll offset of the body.
+        body: Option<(f32, f32, f32)>,
         target_y: Option<f32>,
     }
 
-    impl iced::advanced::widget::Operation<Message> for ScrollBlockToCenter {
+    impl iced::advanced::widget::Operation<Message> for Locate {
         fn traverse(
             &mut self,
             operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
@@ -122,39 +98,44 @@ pub(super) fn scroll_block_to_center(id: crate::ast::BlockId) -> Task<Message> {
             id: Option<&iced::widget::Id>,
             bounds: iced::Rectangle,
             content_bounds: iced::Rectangle,
-            _translation: iced::Vector,
+            translation: iced::Vector,
             _state: &mut dyn iced::advanced::widget::operation::Scrollable,
         ) {
-            if id == Some(&self.body_id) {
-                self.content_top = Some(content_bounds.y);
-                self.view_h = bounds.height;
+            if id == Some(&App::scroll_id()) {
+                self.body = Some((content_bounds.y, bounds.height, translation.y));
             }
         }
 
         fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if id == Some(&self.target_id) {
-                if let Some(content_top) = self.content_top {
-                    let block_top = bounds.y - content_top;
-                    // Place block slightly above center so following context shows.
-                    let y = block_top + bounds.height * 0.5 - self.view_h * 0.38;
-                    self.target_y = Some(y.max(0.0));
-                }
+            if id != Some(&self.target_id) {
+                return;
+            }
+            if let Some((content_top, view_h, _)) = self.body {
+                let top = bounds.y - content_top;
+                let y = match self.jump.landing {
+                    Landing::Top => top,
+                    Landing::Center => top + bounds.height * 0.5 - view_h * 0.38,
+                };
+                self.target_y = Some(y.max(0.0));
             }
         }
 
         fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            self.target_y
-                .map_or(iced::advanced::widget::operation::Outcome::None, |y| {
-                    iced::advanced::widget::operation::Outcome::Some(Message::GlideBodyTo(y))
-                })
+            use iced::advanced::widget::operation::Outcome;
+            match (self.target_y, self.body) {
+                (Some(y), Some((_, _, offset))) => {
+                    Outcome::Some((self.found)(self.jump, y, offset))
+                }
+                _ => Outcome::None,
+            }
         }
     }
 
-    iced::advanced::widget::operate(ScrollBlockToCenter {
-        body_id: App::scroll_id(),
-        target_id: crate::render::block_anchor_id(id),
-        content_top: None,
-        view_h: 0.0,
+    iced::advanced::widget::operate(Locate {
+        jump,
+        found,
+        target_id: crate::render::block_anchor_id(jump.block),
+        body: None,
         target_y: None,
     })
 }
