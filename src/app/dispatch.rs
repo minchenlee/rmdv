@@ -574,8 +574,11 @@ impl App {
                 Task::none()
             }
             Message::OverlayQueryClear => {
-                let _ = self.update(Message::OverlayQueryChanged(String::new()));
-                iced::widget::operation::focus(Self::overlay_input_id())
+                let to_top = self.update(Message::OverlayQueryChanged(String::new()));
+                Task::batch([
+                    to_top,
+                    iced::widget::operation::focus(Self::overlay_input_id()),
+                ])
             }
             Message::VaultQueryClear => {
                 let _ = self.update(Message::VaultQueryChanged(String::new()));
@@ -2914,7 +2917,11 @@ impl App {
                 self.overlay_selected = 0;
                 // A new list under a still pointer is not motion.
                 self.list_pointer.settle();
-                Task::none()
+                // The first row is selected, so a scrolled list shows it.
+                iced::widget::operation::scroll_to(
+                    Self::overlay_scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                )
             }
             Message::OverlayMove(d) => {
                 let len = match self.overlay {

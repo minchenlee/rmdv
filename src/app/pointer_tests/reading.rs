@@ -487,5 +487,20 @@ fn a_long_heading_list_builds_only_the_rows_near_the_selected_one() {
     assert_eq!(app.overlay_selected, 1500);
     assert!(ui.overlay_text_bounds(&app, "Heading 1500").is_some());
     assert!(ui.overlay_text_bounds(&app, "Heading 0").is_none());
+
+    // Typing selects the best match, so the list goes back to its top. So
+    // does clearing the query.
+    for message in [
+        Message::OverlayQueryChanged("heading".into()),
+        Message::OverlayQueryClear,
+    ] {
+        send(&mut app, &mut ui, message);
+        settle(&mut app, &mut ui);
+        assert_eq!(app.overlay_selected, 0);
+        let shown = ui.overlay_text_bounds(&app, &app.filtered_jumps()[0].label.clone());
+        assert!(shown.is_some(), "the selected row is on screen");
+        send(&mut app, &mut ui, Message::OverlayMove(1500));
+        settle(&mut app, &mut ui);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
