@@ -1131,6 +1131,13 @@ fn is_cjk_context_char(c: char) -> bool {
 
 /// Visit contiguous CJK/non-CJK runs without splitting a UTF-8 character.
 fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
+    // Most text: no character needs a second look.
+    if text_str.is_ascii() {
+        if !text_str.is_empty() {
+            visit(text_str, false);
+        }
+        return;
+    }
     let chars: Vec<(usize, char)> = text_str.char_indices().collect();
     let mut cjk: Vec<bool> = chars
         .iter()
@@ -1183,7 +1190,7 @@ const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 fn inlines_have_cjk(inlines: &[Inline]) -> bool {
     inlines.iter().any(|i| match i {
         Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
-            t.chars().any(is_cjk_fallback_char)
+            !t.is_ascii() && t.chars().any(is_cjk_fallback_char)
         }
         Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
             inlines_have_cjk(c)
