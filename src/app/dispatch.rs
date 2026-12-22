@@ -4086,8 +4086,8 @@ impl App {
                     .body_viewport
                     .as_ref()
                     .map_or(0.0, |v| v.content_bounds().height);
-                let unmeasured = content_h != self.measured_content_h;
-                self.measured_content_h = content_h;
+                let unmeasured = self.measured_content_h.is_some_and(|h| h != content_h);
+                self.measured_content_h = Some(content_h);
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
@@ -4134,6 +4134,9 @@ impl App {
                     let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                     let spy = self.update_outline_spy(jumping);
                     let diagrams = self.prime_diagram_cache();
+                    if self.virt_window.active {
+                        self.measured_content_h = None;
+                    }
                     return Task::batch([
                         checkpoint,
                         hold,

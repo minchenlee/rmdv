@@ -47,15 +47,14 @@ impl App {
     /// The source line drawn at `top`.
     fn line_of(&self, top: &TopLine) -> Option<u32> {
         let (_, block) = self.ast.get(top.block)?;
-        let row = top.row.map(|(row, _)| row);
         let into = match block {
             Block::CodeBlock { code, .. } if self.is_data_doc => {
-                let line = crate::spot::source_line(block, code, row, top.text, top.line);
+                let line = crate::spot::source_line(block, code, top.row, top.text, top.line);
                 crate::spot::same_content_line(code, &self.source, line)
             }
             _ => {
                 let source = self.block_source(top.block);
-                crate::spot::source_line(block, source, row, top.text, top.line)
+                crate::spot::source_line(block, source, top.row, top.text, top.line)
             }
         };
         Some(self.block_lines.get(top.block)? + into as u32)
@@ -138,7 +137,7 @@ impl App {
         if self.view_mode != ViewMode::Rendered {
             return None;
         }
-        let viewport = self.body_viewport.as_ref()?;
+        self.body_viewport.as_ref()?;
         let offset = self.body_offset();
         if offset <= 0.0 {
             return None;
@@ -160,11 +159,9 @@ impl App {
         }
         let dpos = self.virt_window.display_pos_at(offset)?;
         let idx = *self.virt_window.display.get(dpos)?;
-        let read = self.top_line.filter(|top| {
-            top.block == idx && (top.offset - viewport.absolute_offset().y).abs() < 1.0
-        });
-        let (row, within) = match read.and_then(|top| top.row) {
-            Some((row, within)) => (Some(row as u32), within),
+        let cut = self.top_line_now().and_then(|top| top.cut);
+        let (row, within) = match cut.filter(|(block, ..)| *block == idx) {
+            Some((_, row, within)) => (Some(row as u32), within),
             None => {
                 let top = self.virt_window.block_top(dpos);
                 let height = self.virt_window.block_height(dpos) + crate::virt::BLOCK_GAP_PX;
@@ -177,6 +174,12 @@ impl App {
             row,
             within: within.clamp(0.0, WITHIN_MAX),
         })
+    }
+
+    /// The top line, if it was read where the reader is now.
+    fn top_line_now(&self) -> Option<TopLine> {
+        let y = self.body_viewport.as_ref()?.absolute_offset().y;
+        self.top_line.filter(|top| (top.offset - y).abs() < 1.0)
     }
 
     pub(super) fn position_now(&self) -> Position {
@@ -263,8 +266,8 @@ impl App {
             .filter(|_| self.body_offset() > 0.0 && self.reader_shows_document())
             .and_then(|dpos| self.virt_window.display.get(dpos).copied())
             .map(|block| {
-                let row = self.place_now().and_then(|place| place.row);
-                (block, row.map_or(0, |row| row as usize))
+                let read = self.top_line_now().filter(|top| top.block == block);
+                (block, read.and_then(|top| top.row).unwrap_or(0))
             });
     }
 

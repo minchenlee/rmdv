@@ -308,9 +308,11 @@ fn locate_jump(jump: Jump, found: fn(Jump, f32, f32) -> Message) -> Task<Message
 pub struct TopLine {
     /// The block, by its index in the document.
     pub(super) block: usize,
-    /// The row there, and how far into it the top line is, in a block that
-    /// lays out its rows on their own.
-    pub(super) row: Option<(usize, f32)>,
+    /// The row it is in, in a block that lays out its rows on their own.
+    pub(super) row: Option<usize>,
+    /// The block and row the view's top edge cuts, and how far into the row
+    /// it does. A row that only shows a sliver holds no text line to name.
+    pub(super) cut: Option<(usize, usize, f32)>,
     /// The first text line that shows: which text of the row (of the block,
     /// without rows), and which line of that text.
     pub(super) text: usize,
@@ -337,7 +339,7 @@ pub(super) fn read_top_line(
         view: Option<(f32, f32)>,
         block: Option<usize>,
         row: Option<usize>,
-        row_at_top: Option<(usize, usize, f32)>,
+        cut: Option<(usize, usize, f32)>,
         texts: usize,
         top: Option<TopLine>,
     }
@@ -385,7 +387,7 @@ pub(super) fn read_top_line(
                 self.texts = 0;
                 if let Some(block) = self.block.filter(|_| bounds.y <= view_top) {
                     let within = (view_top - bounds.y) / bounds.height.max(1.0);
-                    self.row_at_top = Some((block, *row, within));
+                    self.cut = Some((block, *row, within));
                 }
             } else if let Some(text) = state.downcast_ref::<TextState>() {
                 let index = self.texts;
@@ -399,13 +401,10 @@ pub(super) fn read_top_line(
                 let lines = text.end().line;
                 let shows = |line: &usize| bounds.y + text.line_extent(*line).1 > view_top + SLIVER;
                 let line = (0..=lines).find(shows).unwrap_or(lines);
-                let row = self.row.map(|row| match self.row_at_top {
-                    Some((b, at_top, within)) if (b, at_top) == (block, row) => (row, within),
-                    _ => (row, 0.0),
-                });
                 self.top = Some(TopLine {
                     block,
-                    row,
+                    row: self.row,
+                    cut: self.cut,
                     text: index,
                     line,
                     offset,
@@ -423,7 +422,7 @@ pub(super) fn read_top_line(
         view: None,
         block: None,
         row: None,
-        row_at_top: None,
+        cut: None,
         texts: 0,
         top: None,
     })

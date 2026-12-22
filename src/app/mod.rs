@@ -674,8 +674,9 @@ pub struct App {
     body_restore: Option<crate::reading_log::Position>,
     /// The reader's top line, as last read off the page.
     top_line: Option<TopLine>,
-    /// The content height the measured block heights belong to.
-    measured_content_h: f32,
+    /// The content height the measured block heights belong to; `None` while
+    /// a pass over a new window of blocks is under way, which brings its own.
+    measured_content_h: Option<f32>,
     /// The app itself scrolled the reader; the next report is no sign that
     /// the reader moved on from a jump.
     reader_scroll_expected: bool,
@@ -978,7 +979,7 @@ impl Default for App {
             pending_tab_restore: None,
             body_restore: None,
             top_line: None,
-            measured_content_h: 0.0,
+            measured_content_h: Some(0.0),
             reader_scroll_expected: false,
             search_from: None,
             last_file_viewport: None,

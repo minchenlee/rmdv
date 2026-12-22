@@ -370,6 +370,29 @@ fn a_wheel_after_a_jump_moves_the_page_as_far_as_ever() {
 }
 
 #[test]
+fn a_row_with_only_a_sliver_showing_keeps_the_page_in_place() {
+    let (source, _) = doc("list");
+    let (mut app, mut ui, dir) = opened("sliver", "doc.md", &source);
+    goto_line(&mut app, &mut ui, 205);
+    // Row by row, every few pixels of what the top edge can cut.
+    for step in 0..12 {
+        send(&mut app, &mut ui, Message::ReaderRowsShifted(3.0));
+        send(&mut app, &mut ui, Message::SmoothScrollStop);
+        settle(&mut app, &mut ui);
+        rest(&mut app, &mut ui);
+        let (was, line) = top_mark(&app, &mut ui);
+        open(&mut app, &mut ui, &dir.join("other.md"));
+        open(&mut app, &mut ui, &dir.join("doc.md"));
+        let y = y_of(&app, &mut ui, &line).expect("still shown");
+        assert!(
+            (y - was).abs() <= 1.0,
+            "{step}: {line} was at {was}, is at {y}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_search_starts_at_the_line_being_read() {
     let (mut app, mut ui, dir) = opened("from-here", "doc.md", &chapters(1));
     goto_line(&mut app, &mut ui, 121);
