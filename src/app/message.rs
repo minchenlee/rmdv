@@ -79,6 +79,18 @@ pub enum Message {
     TabClose(usize),
     /// ⌘W: close the active tab; with one tab, close the window.
     TabCloseActive,
+    /// ⌘⇧T: open the tab closed last again.
+    TabReopenClosed,
+    /// ⌘⇧O: pick a heading of the open document.
+    OpenHeadingList,
+    /// `f`: pick a link of the open document.
+    OpenLinkList,
+    /// `]` / `[`: the next (1) or previous (-1) heading.
+    HeadingStep(i8),
+    /// `}` / `{`: the next (1) or previous (-1) file of the folder.
+    FileStep(i8),
+    /// A press in the reader: it takes the keys the sidebar had.
+    ReaderPressed,
     /// ⌘⇧W: close the window.
     CloseWindowFromKeys,
     /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
@@ -220,6 +232,9 @@ pub enum Message {
     },
     TreeMove(isize),
     TreeActivate,
+    /// Space (1) or Shift-Space (-1) while the tree has the keys: a page of
+    /// the reader when the tree cursor is on the open file, else as Enter.
+    TreeSpace(f32),
     OutlineMove(isize),
     OutlineActivate,
     /// The pointer entered (true) or left (false) the outline list.
@@ -311,6 +326,10 @@ pub enum Message {
     OverlayScrolled(iced::widget::scrollable::Viewport),
     VaultScrolled(iced::widget::scrollable::Viewport),
     BodyScrolled(iced::widget::scrollable::Viewport),
+    /// The reader's layout right after another file was installed. The
+    /// scrollable reports a viewport only when it changes, so a file as tall
+    /// as the last one would otherwise leave the app without one.
+    ReaderLaidOut(ReaderLayout),
     TableScrolled,
     ScrollerTick,
     /// The pointer entered (`true`) or left the reader scrollbar's strip

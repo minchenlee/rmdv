@@ -32,12 +32,17 @@ machine-readable IPC control interface.
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
 - Vault-wide search (`⌘⇧F`): full-page results as you type, best note first. Words match in any order, `"quotes"` keep a phrase together, and a typo finds the closest word
 - In-document search (`⌘F`)
-- Command palette (`⌘⇧P`) and quick file finder (`⌘P`)
+- Command palette (`⌘⇧P`) and quick file finder (`⌘P`), which lists the files
+  you read last first: `⌘P` `Enter` goes back to the previous one
+- Every file opens where you left it, also after its tab was closed; `⌘⇧T`
+  reopens closed tabs
+- Go to a heading (`⌘⇧O`) or follow a link (`f`) by typing part of its text
 - Live reload: edits in your editor reflect instantly
 - Edit mode (`⌘E`)
 - Zen editing with unsaved-edit protection across navigation
 - 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
-- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
+- Keyboard-first: `j`/`k`/`g`/`G`, Space and Home/End scroll the reader; `[`/`]`
+  step through headings and `{`/`}` through the files of the folder; `⌘⇧[`/`⌘⇧]`
   cycle tabs; heading fold is `⌘K 0–6`
 - Tabs down the left panel, shared by every workspace: a file tree click opens
   the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab,
@@ -168,6 +173,9 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `=` / `−` | Mindmap zoom in / out | | `0` | Reset mindmap zoom |
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
+| `[` / `]` | Previous / next heading | | `{` / `}` | Previous / next file in folder |
+| `⌘⇧O` | Go to heading | | `f` | Follow a link |
+| `/` | Search in document | | `⌘⇧T` | Reopen closed tab |
 | `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
 | `⌘W` | Close tab | | `⌘⌥↑` / `⌘⌥↓` | Move tab up / down (or drag it) |
 | `⌘\` | Show / hide tabs and files | | | |

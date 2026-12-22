@@ -25,6 +25,8 @@ impl App {
         // shown again has the keys again.
         if !self.file_tree_shown() {
             self.tree_rename = None;
+        }
+        if !self.sidebar_open {
             self.reader_keys = false;
         }
         // A confirmation card owns the keyboard; its Esc and Enter must not
@@ -623,8 +625,11 @@ impl App {
                 Task::none()
             }
             Message::OverlayQueryClear => {
-                let _ = self.update(Message::OverlayQueryChanged(String::new()));
-                iced::widget::operation::focus(Self::overlay_input_id())
+                let to_top = self.update(Message::OverlayQueryChanged(String::new()));
+                Task::batch([
+                    to_top,
+                    iced::widget::operation::focus(Self::overlay_input_id()),
+                ])
             }
             Message::VaultQueryClear => {
                 let _ = self.update(Message::VaultQueryChanged(String::new()));
@@ -2963,7 +2968,11 @@ impl App {
                 self.overlay_selected = 0;
                 // A new list under a still pointer is not motion.
                 self.list_pointer.settle();
-                Task::none()
+                // The first row is selected, so a scrolled list shows it.
+                iced::widget::operation::scroll_to(
+                    Self::overlay_scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                )
             }
             Message::OverlayMove(d) => {
                 let len = match self.overlay {
@@ -2974,6 +2983,7 @@ impl App {
                     Overlay::FolderPicker => {
                         self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0)
                     }
+                    Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
                     Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
                 };
                 if len == 0 {
@@ -3038,6 +3048,7 @@ impl App {
                     }
                     Task::none()
                 }
+                Overlay::Headings | Overlay::Links => self.confirm_jump(),
                 Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => Task::none(),
             },
             Message::OverlayDescend => {
@@ -3516,7 +3527,7 @@ impl App {
             }
             Message::SetSidebarTab(tab) => {
                 self.sidebar_tab = tab;
-                // ← on the Files tab gives the arrow keys back to the tree.
+                // ← and → give the arrow keys back to the sidebar.
                 self.reader_keys = false;
                 Task::none()
             }
@@ -3626,10 +3637,13 @@ impl App {
                 if double {
                     if !is_dir {
                         self.reader_keys = true;
+                        self.tree_opening = None;
                     }
                     return Task::none();
                 }
                 self.reader_keys = false;
+                self.tree_opening =
+                    (!is_dir && self.file.as_ref() != Some(&path)).then(|| path.clone());
                 if let Some(root) = &self.workspace_tree {
                     let rows = tree::flatten_with_files(
                         root,
@@ -3668,9 +3682,32 @@ impl App {
                     Task::none()
                 } else {
                     let p = r.node.path().to_path_buf();
+                    // Enter opens the file to read it, as a double click.
+                    self.reader_keys = true;
                     self.open_in_new_tab(p)
                 }
             }
+            Message::TreeSpace(dir) => {
+                let on_open_file = self.workspace_tree.as_ref().is_some_and(|root| {
+                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded)
+                        .get(self.tree_cursor)
+                        .is_some_and(|row| Some(row.node.path()) == self.file.as_deref())
+                });
+                if on_open_file && self.reader_shows_document() {
+                    self.update(Message::ScrollPage(dir))
+                } else {
+                    self.update(Message::TreeActivate)
+                }
+            }
+            Message::ReaderPressed => {
+                self.reader_keys = true;
+                Task::none()
+            }
+            Message::TabReopenClosed => self.reopen_closed_tab(),
+            Message::OpenHeadingList => self.open_heading_list(),
+            Message::OpenLinkList => self.open_link_list(),
+            Message::HeadingStep(dir) => self.step_heading(dir),
+            Message::FileStep(dir) => self.step_file(dir),
             Message::OutlineMove(d) => {
                 let len = self.outline_sections.len();
                 if len == 0 {
@@ -3989,6 +4026,16 @@ impl App {
                     self.prime_full_mindmap_preview_assets(),
                     self.measure_full_mindmap_preview_heights(),
                 ])
+            }
+            Message::ReaderLaidOut(layout) => {
+                let unreported = self
+                    .last_file_viewport
+                    .filter(|_| self.body_viewport.is_none())
+                    .filter(|viewport| layout.matches(viewport));
+                match unreported {
+                    Some(viewport) => self.update(Message::BodyScrolled(viewport)),
+                    None => Task::none(),
+                }
             }
             Message::BodyScrolled(v) => {
                 // A width change reflows text, invalidating measured heights;

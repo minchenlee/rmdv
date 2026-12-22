@@ -1677,3 +1677,7 @@ mod glide;
 // --- Folder search: live results, "more", row heights ------------------------
 
 mod vault_search;
+
+// --- Reading without losing your place (MDV-058) -------------------------------
+
+mod reading;
