@@ -250,6 +250,26 @@ fn totals_count_what_the_cap_leaves_out() {
 }
 
 #[test]
+fn hits_behind_more_do_not_crowd_out_files() {
+    // Each file has far more matching places than it shows up front.
+    let text = "needle\n\n\n\n".repeat(40);
+    let files: Vec<(String, &str)> = (0..100)
+        .map(|i| (format!("{i:03}.md"), &text[..]))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&p[..], *t)).collect();
+    let hits = Vault::new("crowd", &files).search("needle").hits;
+    let up_front: Vec<_> = hits.iter().filter(|hit| !hit.more).collect();
+    assert_eq!(up_front.len(), MAX_HITS);
+    assert_eq!(hits.len() - up_front.len(), 396, "whole files only");
+    let mut listed: Vec<_> = hits.iter().map(|hit| &hit.path).collect();
+    listed.dedup();
+    assert_eq!(listed.len(), MAX_HITS.div_ceil(FILE_HITS));
+    for path in listed {
+        assert!(up_front.iter().any(|hit| hit.path == *path));
+    }
+}
+
+#[test]
 fn a_file_changed_on_disk_is_read_again() {
     let vault = Vault::new("stale", &[("a.md", "old words")]);
     let request = vault.request("old");

@@ -22,7 +22,15 @@ const NEAR: usize = 80;
 /// Headings shown for a hit, innermost last.
 const SECTION_LEVELS: usize = 3;
 
-pub fn hits(request: &Request, query: &Query, file: &FileMatch) -> Vec<VaultHit> {
+/// At most `room` hits shown up front, and those behind "more" only if all of
+/// them fit in `more_room`: "Show 5 more" must not stand for 20.
+pub fn hits(
+    request: &Request,
+    query: &Query,
+    file: &FileMatch,
+    room: usize,
+    more_room: usize,
+) -> Vec<VaultHit> {
     let doc = request.corpus.load(&file.path);
     let hit = |line: usize, context: Vec<ContextLine>, section: String, more: bool| VaultHit {
         path: file.path.clone(),
@@ -52,7 +60,14 @@ pub fn hits(request: &Request, query: &Query, file: &FileMatch) -> Vec<VaultHit>
     }
     // First line not on the page yet, counting the hits always shown.
     let mut fresh = 0;
-    pick(&lines)
+    let mut picked = pick(&lines);
+    let more = picked.iter().filter(|(_, more)| *more).count();
+    let up_front = picked.len() - more;
+    if more > more_room || up_front > room {
+        picked.retain(|(_, more)| !more);
+        picked.truncate(room);
+    }
+    picked
         .into_iter()
         .map(|(line, more)| {
             let around = line.saturating_sub(CONTEXT).max(fresh)..=line + CONTEXT;

@@ -90,12 +90,12 @@ are scanned on up to 8 threads without lowercasing them again. Measured on a
 
 | Query | Before | After |
 |---|---|---|
-| `kubernetes` (100 matches) | 437 ms | 21 ms |
-| `token refresh` | 586 ms | 36 ms |
-| `kubrenetes` (typo: second pass over the words) | 542 ms, no results | 129 ms, corrected |
-| `ka` (796,264 matches; before stopped at 200) | 53 ms | 49 ms |
+| `kubernetes` (100 matches) | 578 ms | 22 ms |
+| `token refresh` | 597 ms | 43 ms |
+| `kubrenetes` (typo: second pass over the words) | 575 ms, no results | 163 ms, corrected |
+| `ka` (796,264 matches in every file; before, it stopped at 200) | 78 ms | 115 ms |
 
-The first search on a fresh page reads the files: 57 ms with a warm disk cache.
+The first search on a fresh page reads the files: 66 ms with a warm disk cache.
 The cost is memory while the page is open: about 120 MB for this folder.
 
 ## Parsing & highlighting

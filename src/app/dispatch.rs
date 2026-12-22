@@ -42,6 +42,11 @@ impl App {
         if !self.vault_open && !self.vault_corpus.is_idle() {
             self.vault_corpus.begin(u64::MAX);
             self.vault_corpus = Default::default();
+            // What the stopped search still sends is not a result.
+            self.vault_seq += 1;
+            if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+                self.cancel_pending_ipc_search();
+            }
         }
         if link_page.is_some_and(|page| page != self.link_page()) {
             self.hovered_link = None;

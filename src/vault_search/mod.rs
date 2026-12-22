@@ -74,8 +74,12 @@ pub struct VaultResults {
     pub seq: u64,
 }
 
-/// Hard cap on hits across all files.
+/// Hard cap on the hits shown at first, across all files.
 pub const MAX_HITS: usize = 200;
+
+/// Cap on the hits behind "more", across all files. The best files keep
+/// theirs; past the cap, a file has none.
+const MAX_MORE_HITS: usize = 400;
 
 /// Hits shown for a file before "more".
 pub const FILE_HITS: usize = 3;
@@ -141,20 +145,24 @@ fn search(request: &Request) -> VaultResults {
         }
     }
     let mut hits = Vec::new();
-    let mut shown = 0;
+    let mut listed = 0;
+    let (mut room, mut more_room) = (MAX_HITS, MAX_MORE_HITS);
     for file in &found.files {
-        let room = MAX_HITS - hits.len();
         if room == 0 {
             break;
         }
-        hits.extend(snippet::hits(request, &query, file).into_iter().take(room));
-        shown += 1;
+        let mut file_hits = snippet::hits(request, &query, file, room, more_room);
+        let more = file_hits.iter().filter(|hit| hit.more).count();
+        more_room -= more;
+        room -= file_hits.len() - more;
+        hits.append(&mut file_hits);
+        listed += 1;
     }
     VaultResults {
         hits,
         matches: found.files.iter().map(|file| file.matches.max(1)).sum(),
         files: found.files.len(),
-        truncated: shown < found.files.len(),
+        truncated: listed < found.files.len(),
         corrected,
         seq: request.seq,
     }

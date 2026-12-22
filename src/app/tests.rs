@@ -8193,6 +8193,27 @@ fn ipc_search_reply_is_tied_to_its_own_search() {
 }
 
 #[test]
+fn closing_the_page_answers_a_waiting_ipc_search_with_an_error() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        ..App::default()
+    };
+    let mut rx = start_ipc_search(&mut app);
+    let stopped = app.vault_seq;
+    let _ = app.update(Message::VaultClose);
+    let reply = rx.try_recv().unwrap().expect("answered at once");
+    assert!(!reply.ok);
+    // The stopped run's empty result is not taken for "No matches".
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            seq: stopped,
+            ..Default::default()
+        },
+    ));
+    assert!(app.vault_searched_query.is_none());
+}
+
+#[test]
 fn ipc_search_closes_an_open_overlay() {
     let mut app = App {
         workspace: Some(std::path::PathBuf::from("/workspace")),
