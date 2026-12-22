@@ -46,6 +46,7 @@ pub mod stdin_doc;
 pub mod tabs;
 pub mod terminal;
 pub mod tex;
+pub mod tex_compat;
 pub mod tex_unicode;
 pub mod theme;
 pub mod theme_import;

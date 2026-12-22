@@ -4834,9 +4834,12 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
         .iter()
         .map(|i| match i {
             Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => t.len(),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inline_text_bytes(c)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => inline_text_bytes(c),
+            Inline::Image { url, alt, .. } => url.len().saturating_add(alt.len()),
             Inline::Link { children, url } => inline_text_bytes(children).saturating_add(url.len()),
         })
         .sum()
@@ -4852,12 +4855,12 @@ fn block_text_bytes(block: &Block) -> usize {
             .flat_map(|item| item.blocks.iter())
             .map(block_text_bytes)
             .sum(),
-        Block::Table { headers, rows } => headers
+        Block::Table { headers, rows, .. } => headers
             .iter()
             .chain(rows.iter().flat_map(|row| row.iter()))
             .map(|cells| inline_text_bytes(cells))
             .sum(),
-        Block::Image { url, alt, link } => url
+        Block::Image { url, alt, link, .. } => url
             .len()
             .saturating_add(alt.len())
             .saturating_add(link.as_ref().map_or(0, String::len)),
@@ -4883,6 +4886,9 @@ fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
             .iter()
             .flat_map(|i| i.blocks.iter())
             .for_each(|b| collect_image_urls(b, out)),
+        Block::Table { headers, rows, .. } => {
+            crate::ast::cell_images(headers, rows).for_each(|url| out.push(url.to_string()))
+        }
         _ => {}
     }
 }

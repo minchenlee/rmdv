@@ -58,7 +58,7 @@ fn estimate_content(b: &Block) -> f32 {
         Block::Diagram { .. } => 200.0,
         Block::Blockquote(blocks) => blocks.iter().map(estimate_height).sum::<f32>() + BLOCK_GAP_PX,
         Block::List { items, .. } => items.iter().map(estimate_item).sum::<f32>(),
-        Block::Table { headers: _, rows } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
+        Block::Table { rows, .. } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
         Block::Rule => 1.0,
         Block::Callout { blocks, fold, .. } => {
             let head = LINE_PX + BLOCK_GAP_PX;
@@ -86,9 +86,12 @@ pub(crate) fn inline_chars(i: &Inline) -> f32 {
         Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => {
             s.chars().count() as f32
         }
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-            c.iter().map(inline_chars).sum()
-        }
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => c.iter().map(inline_chars).sum(),
+        Inline::Image { .. } => 0.0,
         Inline::Link { children, .. } => children.iter().map(inline_chars).sum(),
     }
 }

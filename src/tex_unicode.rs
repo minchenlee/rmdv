@@ -222,7 +222,7 @@ impl Parser<'_> {
                 self.open = true;
                 format!("{}/{}", wrap(&a), wrap(&b))
             }
-            "binom" => {
+            "binom" | "dbinom" | "tbinom" => {
                 let a = self.arg();
                 let b = self.arg();
                 self.compound = true;
@@ -241,10 +241,16 @@ impl Parser<'_> {
                 self.open = true;
                 format!("{root}{}", wrap(&x))
             }
-            "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf"
-            | "mathtt" | "boldsymbol" | "bm" | "operatorname" | "mbox" | "hbox" => {
+            "text" | "textrm" | "textit" | "textbf" | "textsf" | "texttt" | "textnormal"
+            | "emph" | "url" | "mathrm" | "mathit" | "mathbf" | "mathsf" | "mathtt"
+            | "mathfrak" | "boldsymbol" | "bm" | "operatorname" | "mbox" | "hbox" | "fbox" => {
+                if name == "operatorname" && self.peek() == Some('*') {
+                    self.i += 1;
+                }
                 self.skip_spaces();
-                if self.peek() == Some('{') && name.starts_with("text") || name == "mbox" {
+                let words = name.starts_with("text")
+                    || matches!(name.as_str(), "emph" | "url" | "mbox" | "hbox" | "fbox");
+                if self.peek() == Some('{') && words {
                     // Text keeps its spaces and backslashes as written.
                     self.i += 1;
                     let mut depth = 0;
@@ -267,7 +273,9 @@ impl Parser<'_> {
                     self.upright_arg()
                 }
             }
-            "mathbb" => self.upright_arg().chars().map(double_struck).collect(),
+            "mathbb" | "mathbbm" | "mathds" => {
+                self.upright_arg().chars().map(double_struck).collect()
+            }
             "mathcal" | "mathscr" => self.upright_arg().chars().map(script_letter).collect(),
             "hat" | "widehat" => accent(&self.arg(), '\u{302}'),
             "bar" | "overline" => accent(&self.arg(), '\u{305}'),
@@ -276,6 +284,60 @@ impl Parser<'_> {
             "dot" => accent(&self.arg(), '\u{307}'),
             "ddot" => accent(&self.arg(), '\u{308}'),
             "underline" => accent(&self.arg(), '\u{332}'),
+            "check" => accent(&self.arg(), '\u{30c}'),
+            "breve" => accent(&self.arg(), '\u{306}'),
+            "acute" => accent(&self.arg(), '\u{301}'),
+            "grave" => accent(&self.arg(), '\u{300}'),
+            "mathring" => accent(&self.arg(), '\u{30a}'),
+            // The words over and under a brace follow it as scripts.
+            "overbrace" | "underbrace" | "boxed" | "mathop" | "mathrel" | "mathbin" | "mathord"
+            | "smash" | "ensuremath" => self.arg(),
+            "overset" | "stackrel" | "underset" => {
+                let mark = self.arg();
+                let base = self.arg();
+                format!("{base}{}", script(&mark, name != "underset"))
+            }
+            "xrightarrow" | "xleftarrow" => {
+                self.optional();
+                let over = self.arg();
+                let arrow = if name == "xrightarrow" { '→' } else { '←' };
+                if over.trim().is_empty() {
+                    return format!(" {arrow} ");
+                }
+                format!(" {arrow}{} ", script(&over, true))
+            }
+            "textcolor" | "href" => {
+                self.upright_arg();
+                self.arg()
+            }
+            "color" | "label" | "vphantom" | "require" | "hspace" => {
+                self.upright_arg();
+                " ".into()
+            }
+            "phantom" | "hphantom" => {
+                self.arg();
+                " ".into()
+            }
+            "tag" => format!("  ({})", self.upright_arg()),
+            "ce" => chemistry(&self.upright_arg()),
+            "abs" => format!("|{}|", self.arg()),
+            "norm" => format!("‖{}‖", self.arg()),
+            "bra" => format!("⟨{}|", self.arg()),
+            "ket" => format!("|{}⟩", self.arg()),
+            "braket" => format!("⟨{}⟩", self.arg()),
+            "not" => {
+                self.skip_spaces();
+                let relation = self.arg();
+                crate::tex_compat::negated(relation.trim())
+                    .map_or_else(|| format!("{relation}\u{338}"), String::from)
+            }
+            "begin" => self.environment(),
+            "end" => {
+                self.upright_arg();
+                String::new()
+            }
+            "hline" | "nonumber" | "notag" | "middle" | "Biggl" | "Biggr" | "biggl" | "biggr"
+            | "scriptstyle" | "scriptscriptstyle" | "rm" | "bf" | "it" => String::new(),
             "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl"
             | "Bigr" | "displaystyle" | "textstyle" | "limits" | "nolimits" => {
                 // `\left.` is an invisible delimiter.
@@ -296,6 +358,142 @@ impl Parser<'_> {
             },
         }
     }
+}
+
+impl Parser<'_> {
+    /// `{name}…\end{name}` after `\begin`: rows on one line, `(a b; c d)`.
+    fn environment(&mut self) -> String {
+        let name = self.upright_arg();
+        let env = name.trim_end_matches(['*', '∗']);
+        if matches!(env, "array" | "alignedat" | "alignat") {
+            // The column letters.
+            self.upright_arg();
+        }
+        let start = self.i;
+        let (mut depth, mut end) = (0, self.s.len());
+        let mut j = start;
+        while j < self.s.len() {
+            if self.s[j] == '\\' {
+                let rest = &self.s[j + 1..];
+                let is =
+                    |w: &str| w.chars().zip(rest).all(|(a, b)| a == *b) && rest.len() >= w.len();
+                if is("begin") {
+                    depth += 1;
+                } else if is("end") {
+                    if depth == 0 {
+                        end = j;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            j += 1;
+        }
+        let rows = split_rows(&self.s[start..end]);
+        self.i = end;
+        if self.i < self.s.len() {
+            // `\end{name}`.
+            self.i += 4;
+            self.upright_arg();
+        }
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|cells| {
+                let cells: Vec<String> = cells
+                    .iter()
+                    .map(|c| tidy(convert(c, self.depth + 1, self.italic).trim()))
+                    .collect();
+                tidy(cells.join(" ").trim())
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+        let body = rows.join("; ");
+        self.compound = true;
+        let (open, close) = match env {
+            "pmatrix" => ("(", ")"),
+            "bmatrix" => ("[", "]"),
+            "Bmatrix" => ("{", "}"),
+            "vmatrix" => ("|", "|"),
+            "Vmatrix" => ("‖", "‖"),
+            "cases" | "dcases" => ("{", ""),
+            "rcases" => ("", "}"),
+            _ => ("", ""),
+        };
+        format!("{open}{body}{close}")
+    }
+}
+
+/// The cells of each row, split at `&` and `\\` outside groups and inner
+/// environments.
+fn split_rows(tex: &[char]) -> Vec<Vec<String>> {
+    let mut rows = vec![vec![String::new()]];
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < tex.len() {
+        let c = tex[i];
+        let rest = &tex[i..];
+        let is = |w: &str| rest.len() >= w.len() && w.chars().zip(rest).all(|(a, b)| a == *b);
+        if is("\\begin") {
+            depth += 1;
+        } else if is("\\end") {
+            depth -= 1;
+        }
+        let row = rows.last_mut().expect("one row is always open");
+        let cell = row.last_mut().expect("one cell is always open");
+        match c {
+            '\\' if depth == 0 && is("\\\\") => {
+                i += 2;
+                // `\\[4pt]`.
+                if tex.get(i) == Some(&'[') && tex.get(i + 1).is_some_and(char::is_ascii_digit) {
+                    i += tex[i..].iter().position(|&c| c == ']').map_or(0, |p| p + 1);
+                }
+                rows.push(vec![String::new()]);
+                continue;
+            }
+            '\\' => {
+                cell.push(c);
+                if let Some(&next) = tex.get(i + 1) {
+                    cell.push(next);
+                }
+                i += 2;
+                continue;
+            }
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '&' if depth == 0 => {
+                row.push(String::new());
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        cell.push(c);
+        i += 1;
+    }
+    rows
+}
+
+/// `H2O` as H₂O: digits after an element or a bracket are subscripts.
+fn chemistry(src: &str) -> String {
+    let mut out = String::new();
+    let mut prev = ' ';
+    for c in src.replace("->", " → ").chars() {
+        match to_sub(c) {
+            Some(sub)
+                if c.is_ascii_digit()
+                    && (prev.is_alphabetic() || ")]₀₁₂₃₄₅₆₇₈₉".contains(prev)) =>
+            {
+                out.push(sub);
+                prev = sub;
+            }
+            _ => {
+                out.push(c);
+                prev = c;
+            }
+        }
+    }
+    out
 }
 
 /// A character that would run into an open atom before it.
@@ -356,12 +554,23 @@ fn script(x: &str, up: bool) -> String {
             return s;
         }
     }
+    if up && x == "∘" {
+        return "°".into();
+    }
     let mark = if up { '^' } else { '_' };
     if x.chars().count() <= 1 {
         format!("{mark}{x}")
     } else {
         format!("{mark}({x})")
     }
+}
+
+/// `x` in Unicode's superscript (`up`) or subscript characters, if it has
+/// one for each of its own.
+pub(crate) fn script_text(x: &str, up: bool) -> Option<String> {
+    let map = if up { to_sup } else { to_sub };
+    let mapped = |c: char| if c == ' ' { Some(c) } else { map(c) };
+    x.chars().map(mapped).collect()
 }
 
 /// Every superscript and subscript character `to_sup`/`to_sub` produce.
@@ -460,7 +669,7 @@ fn to_sub(c: char) -> Option<char> {
 }
 
 /// A Latin letter or lowercase Greek letter in Unicode math italic.
-fn italic(c: char) -> char {
+pub(crate) fn italic(c: char) -> char {
     let shifted = |base: u32, from: char| char::from_u32(base + (c as u32 - from as u32));
     match c {
         'h' => Some('ℎ'),
@@ -470,6 +679,12 @@ fn italic(c: char) -> char {
         _ => None,
     }
     .unwrap_or(c)
+}
+
+/// The math italic letter of a lowercase Greek command (`alpha` → `𝛼`).
+pub(crate) fn italic_greek(name: &str) -> Option<char> {
+    let c = symbol(name)?.chars().next()?;
+    matches!(c, 'α'..='ω').then(|| italic(c))
 }
 
 /// [`italic`] undone.
@@ -714,6 +929,293 @@ fn symbol(name: &str) -> Option<&'static str> {
         "lbrace" => "{",
         "rbrace" => "}",
         "backslash" => "\\",
+        // The rest of the AMS symbols.
+        "allowbreak" | "nobreak" => "",
+        "nobreakspace" | "space" => " ",
+        "And" => "&",
+        "lparen" => "(",
+        "rparen" => ")",
+        "ldotp" => ".",
+        "colon" => ":",
+        "lt" => "<",
+        "gt" => ">",
+        "lbrack" => "[",
+        "rbrack" => "]",
+        "mathsterling" | "pounds" => "£",
+        "yen" => "¥",
+        "S" => "§",
+        "circledR" => "®",
+        "degree" => "°",
+        "P" => "¶",
+        "AA" => "Å",
+        "aa" => "å",
+        "eth" => "ð",
+        "digamma" => "ϝ",
+        "varkappa" => "ϰ",
+        "lq" => "‘",
+        "rq" => "’",
+        "dag" => "†",
+        "ddag" | "ddagger" => "‡",
+        "dotso" | "mathellipsis" => "…",
+        "backprime" => "‵",
+        "C" => "ℂ",
+        "hslash" => "ℏ",
+        "N" => "ℕ",
+        "wp" => "℘",
+        "Q" => "ℚ",
+        "R" => "ℝ",
+        "Z" => "ℤ",
+        "mho" => "℧",
+        "Finv" => "Ⅎ",
+        "beth" => "ℶ",
+        "gimel" => "ℷ",
+        "daleth" => "ℸ",
+        "Game" => "⅁",
+        "updownarrow" => "↕",
+        "nwarrow" => "↖",
+        "nearrow" => "↗",
+        "searrow" => "↘",
+        "swarrow" => "↙",
+        "nleftarrow" => "↚",
+        "nrightarrow" => "↛",
+        "twoheadleftarrow" => "↞",
+        "twoheadrightarrow" => "↠",
+        "leftarrowtail" => "↢",
+        "rightarrowtail" => "↣",
+        "hookleftarrow" => "↩",
+        "looparrowleft" => "↫",
+        "looparrowright" => "↬",
+        "leftrightsquigarrow" => "↭",
+        "nleftrightarrow" => "↮",
+        "Lsh" => "↰",
+        "Rsh" => "↱",
+        "curvearrowleft" => "↶",
+        "curvearrowright" => "↷",
+        "circlearrowleft" => "↺",
+        "circlearrowright" => "↻",
+        "leftharpoonup" => "↼",
+        "leftharpoondown" => "↽",
+        "restriction" | "upharpoonright" => "↾",
+        "upharpoonleft" => "↿",
+        "rightharpoonup" => "⇀",
+        "rightharpoondown" => "⇁",
+        "downharpoonright" => "⇂",
+        "downharpoonleft" => "⇃",
+        "rightleftarrows" => "⇄",
+        "leftrightarrows" => "⇆",
+        "leftleftarrows" => "⇇",
+        "upuparrows" => "⇈",
+        "rightrightarrows" => "⇉",
+        "downdownarrows" => "⇊",
+        "leftrightharpoons" => "⇋",
+        "rightleftharpoons" => "⇌",
+        "nLeftarrow" => "⇍",
+        "nLeftrightarrow" => "⇎",
+        "nRightarrow" => "⇏",
+        "impliedby" => "⇐",
+        "Uparrow" => "⇑",
+        "Downarrow" => "⇓",
+        "Updownarrow" => "⇕",
+        "Lleftarrow" => "⇚",
+        "Rrightarrow" => "⇛",
+        "leadsto" | "rightsquigarrow" => "⇝",
+        "dashleftarrow" => "⇠",
+        "dashrightarrow" => "⇢",
+        "complement" => "∁",
+        "owns" => "∋",
+        "backepsilon" => "∍",
+        "dotplus" => "∔",
+        "smallsetminus" => "∖",
+        "surd" => "√",
+        "varpropto" => "∝",
+        "measuredangle" => "∡",
+        "sphericalangle" => "∢",
+        "shortmid" => "∣",
+        "nshortmid" => "∤",
+        "shortparallel" => "∥",
+        "nparallel" | "nshortparallel" => "∦",
+        "intop" | "smallint" => "∫",
+        "oiint" => "∯",
+        "oiiint" => "∰",
+        "thicksim" => "∼",
+        "backsim" => "∽",
+        "wr" => "≀",
+        "nsim" => "≁",
+        "eqsim" => "≂",
+        "ncong" => "≆",
+        "thickapprox" => "≈",
+        "approxeq" => "≊",
+        "asymp" => "≍",
+        "Bumpeq" => "≎",
+        "bumpeq" => "≏",
+        "Doteq" | "doteqdot" => "≑",
+        "fallingdotseq" => "≒",
+        "risingdotseq" => "≓",
+        "eqqcolon" => "≕",
+        "eqcirc" => "≖",
+        "circeq" => "≗",
+        "triangleq" => "≜",
+        "leqq" => "≦",
+        "geqq" => "≧",
+        "lneqq" | "lvertneqq" => "≨",
+        "gneqq" | "gvertneqq" => "≩",
+        "between" => "≬",
+        "nless" => "≮",
+        "ngtr" => "≯",
+        "nleq" | "nleqq" | "nleqslant" => "≰",
+        "ngeq" | "ngeqslant" => "≱",
+        "lesssim" => "≲",
+        "gtrsim" => "≳",
+        "lessgtr" => "≶",
+        "gtrless" => "≷",
+        "preccurlyeq" => "≼",
+        "succcurlyeq" => "≽",
+        "precsim" => "≾",
+        "succsim" => "≿",
+        "nprec" => "⊀",
+        "nsucc" => "⊁",
+        "nsubseteq" | "nsubseteqq" => "⊈",
+        "nsupseteq" | "nsupseteqq" => "⊉",
+        "varsubsetneq" => "⊊",
+        "supsetneq" | "varsupsetneq" => "⊋",
+        "uplus" => "⊎",
+        "sqsubset" => "⊏",
+        "sqsupset" => "⊐",
+        "sqsubseteq" => "⊑",
+        "sqsupseteq" => "⊒",
+        "sqcap" => "⊓",
+        "sqcup" => "⊔",
+        "oslash" => "⊘",
+        "circledcirc" => "⊚",
+        "circledast" => "⊛",
+        "circleddash" => "⊝",
+        "boxplus" => "⊞",
+        "boxminus" => "⊟",
+        "boxtimes" => "⊠",
+        "boxdot" => "⊡",
+        "dashv" => "⊣",
+        "vDash" => "⊨",
+        "Vdash" => "⊩",
+        "Vvdash" => "⊪",
+        "nvdash" => "⊬",
+        "nvDash" => "⊭",
+        "nVdash" => "⊮",
+        "nVDash" => "⊯",
+        "lhd" | "vartriangleleft" => "⊲",
+        "rhd" | "vartriangleright" => "⊳",
+        "trianglelefteq" | "unlhd" => "⊴",
+        "trianglerighteq" | "unrhd" => "⊵",
+        "origof" => "⊶",
+        "imageof" => "⊷",
+        "multimap" => "⊸",
+        "intercal" => "⊺",
+        "veebar" => "⊻",
+        "barwedge" => "⊼",
+        "bigwedge" => "⋀",
+        "bigvee" => "⋁",
+        "diamond" => "⋄",
+        "cdotp" | "centerdot" => "⋅",
+        "divideontimes" => "⋇",
+        "Join" | "bowtie" => "⋈",
+        "ltimes" => "⋉",
+        "rtimes" => "⋊",
+        "leftthreetimes" => "⋋",
+        "rightthreetimes" => "⋌",
+        "backsimeq" => "⋍",
+        "curlyvee" => "⋎",
+        "curlywedge" => "⋏",
+        "Subset" => "⋐",
+        "Supset" => "⋑",
+        "Cap" | "doublecap" => "⋒",
+        "Cup" | "doublecup" => "⋓",
+        "pitchfork" => "⋔",
+        "lessdot" => "⋖",
+        "gtrdot" => "⋗",
+        "lll" | "llless" => "⋘",
+        "ggg" | "gggtr" => "⋙",
+        "lesseqgtr" => "⋚",
+        "gtreqless" => "⋛",
+        "curlyeqprec" => "⋞",
+        "curlyeqsucc" => "⋟",
+        "npreceq" => "⋠",
+        "nsucceq" => "⋡",
+        "lnsim" => "⋦",
+        "gnsim" => "⋧",
+        "precnsim" => "⋨",
+        "succnsim" => "⋩",
+        "ntriangleleft" => "⋪",
+        "ntriangleright" => "⋫",
+        "ntrianglelefteq" => "⋬",
+        "ntrianglerighteq" => "⋭",
+        "varvdots" => "⋮",
+        "dotsi" | "dotsm" => "⋯",
+        "iddots" => "⋰",
+        "frown" | "smallfrown" => "⌢",
+        "smallsmile" | "smile" => "⌣",
+        "lmoustache" => "⎰",
+        "rmoustache" => "⎱",
+        "circledS" => "Ⓢ",
+        "diagup" => "╱",
+        "diagdown" => "╲",
+        "blacksquare" => "■",
+        "Box" | "square" => "□",
+        "blacktriangle" => "▲",
+        "bigtriangleup" | "vartriangle" => "△",
+        "blacktriangleright" => "▶",
+        "triangleright" => "▹",
+        "blacktriangledown" => "▼",
+        "bigtriangledown" | "triangledown" => "▽",
+        "blacktriangleleft" => "◀",
+        "triangleleft" => "◃",
+        "Diamond" | "lozenge" => "◊",
+        "bigcirc" => "◯",
+        "bigstar" => "★",
+        "spadesuit" => "♠",
+        "heartsuit" => "♡",
+        "diamondsuit" => "♢",
+        "clubsuit" => "♣",
+        "flat" => "♭",
+        "natural" => "♮",
+        "sharp" => "♯",
+        "checkmark" => "✓",
+        "maltese" => "✠",
+        "llbracket" => "⟦",
+        "rrbracket" => "⟧",
+        "lgroup" => "⟮",
+        "rgroup" => "⟯",
+        "longleftrightarrow" => "⟷",
+        "Longleftarrow" => "⟸",
+        "Longleftrightarrow" => "⟺",
+        "longmapsto" => "⟼",
+        "blacklozenge" => "⧫",
+        "bigodot" => "⨀",
+        "biguplus" => "⨄",
+        "bigsqcup" => "⨆",
+        "amalg" => "⨿",
+        "doublebarwedge" => "⩞",
+        "Coloneqq" => "⩴",
+        "leqslant" => "⩽",
+        "geqslant" => "⩾",
+        "lessapprox" => "⪅",
+        "gtrapprox" => "⪆",
+        "lneq" => "⪇",
+        "gneq" => "⪈",
+        "lnapprox" => "⪉",
+        "gnapprox" => "⪊",
+        "lesseqqgtr" => "⪋",
+        "gtreqqless" => "⪌",
+        "eqslantless" => "⪕",
+        "eqslantgtr" => "⪖",
+        "precneqq" => "⪵",
+        "succneqq" => "⪶",
+        "precapprox" => "⪷",
+        "succapprox" => "⪸",
+        "precnapprox" => "⪹",
+        "succnapprox" => "⪺",
+        "subseteqq" => "⫅",
+        "supseteqq" => "⫆",
+        "subsetneqq" => "⫋",
+        "supsetneqq" => "⫌",
         _ => return None,
     })
 }
@@ -750,6 +1252,37 @@ fn tidy(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::to_unicode as u;
+
+    #[test]
+    fn environments_read_on_one_line() {
+        assert_eq!(
+            u(r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
+            "(a b; c d)"
+        );
+        assert_eq!(
+            u(r"\begin{aligned} a &= b \\ c &= d \end{aligned}"),
+            "a = b; c = d"
+        );
+        assert_eq!(
+            u(r"\begin{cases} x & x > 0 \\ 0 & \text{else} \end{cases}"),
+            "{x x > 0; 0 else"
+        );
+        assert_eq!(
+            u(r"\begin{array}{c|c} 1 & 2 \end{array}"),
+            "1 2",
+            "the column letters are not content"
+        );
+    }
+
+    #[test]
+    fn more_commands_read_as_their_symbols() {
+        assert_eq!(u(r"a \not= b"), "a ≠ b");
+        assert_eq!(u(r"\ce{H2O}"), "H₂O");
+        assert_eq!(u(r"90^\circ"), "90°");
+        assert_eq!(u(r"\mathbbm{1}"), "𝟙");
+        assert_eq!(u(r"\norm{x}"), "‖x‖");
+        assert_eq!(u(r"a \xrightarrow{} b"), "a → b");
+    }
 
     #[test]
     fn common_inline_math_reads_naturally() {

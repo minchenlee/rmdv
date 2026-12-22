@@ -1,5 +1,6 @@
-use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use crate::ast::{Align, Block, BlockId, DiagramKind, Inline, InlineTag, ListItem};
+use crate::compat::{Attrs, BlockTag, FILLER};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -9,7 +10,31 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     // block's line matches the file (MDV-042: they were shifted up by the
     // front matter's lines).
     let front_matter = (src.len() - body.len()) as u32;
-    let src = body;
+    let (blocks, offsets) = read_blocks(body);
+    // Inline footnotes, wikilinks, highlights and image embeds (other apps'
+    // syntax).
+    let (blocks, offsets) = inline_footnotes(blocks, offsets);
+    let (blocks, mut offsets) = enrich_blocks(blocks, offsets);
+    if front_matter > 0 {
+        for off in &mut offsets {
+            *off += front_matter;
+        }
+    }
+    let blocks: Vec<(BlockId, Block)> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(pos, b)| (block_id(pos, &b), b))
+        .collect();
+    (blocks, offsets)
+}
+
+/// The blocks of `src`, which has no front matter, and where each starts.
+/// Inline text is still as CommonMark reads it; see [`enrich_blocks`].
+fn read_blocks(src: &str) -> (Vec<Block>, Vec<u32>) {
+    // Comments and TeX delimiters of other apps; same length, like the
+    // dollar signs below.
+    let masked = crate::compat::mask_source(src);
+    let src = masked.as_ref();
     // CommonMark's flanking rules refuse to close `*`/`**` when the closing
     // delimiter sits between CJK punctuation (e.g. `）`) and a CJK letter
     // (e.g. `的`) with no surrounding spaces — common in Chinese/Japanese/Korean
@@ -26,6 +51,7 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     opts.insert(Options::ENABLE_SMART_PUNCTUATION);
     opts.insert(Options::ENABLE_MATH);
     opts.insert(Options::ENABLE_FOOTNOTES);
+    let mut urls = BareUrls::find(&cooked);
     // Same-length rewrite, so no offset mapping is needed (see the function).
     let (cooked, dollar_marker) = mask_currency_dollars(cooked, opts);
     let parser = Parser::new_ext(&cooked, opts).into_offset_iter();
@@ -41,7 +67,14 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
         }
         let before_len = state.blocks.len();
         let take_offset = pending_offset;
-        state.handle(ev, range.start as u32);
+        match urls.link(ev, &range, &cooked, state.may_link()) {
+            Linked::No(ev) => state.handle(ev, range.start as u32),
+            Linked::Parts(parts) => {
+                for (part, at) in parts {
+                    state.push_inline(part, at as u32, true);
+                }
+            }
+        }
         if state.blocks.len() > before_len {
             for _ in before_len..state.blocks.len() {
                 let off = state
@@ -64,28 +97,111 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
             .unwrap_or(0);
         state.offsets.push(off);
     }
-    // Wikilinks, highlights and image embeds (other apps' syntax).
-    let (blocks, offsets) = enrich_blocks(state.blocks, state.offsets);
-    state.blocks = blocks;
-    state.offsets = offsets;
     // Map block offsets from rewritten coordinates back onto the original `src`.
     if !inserts.is_empty() {
         for off in &mut state.offsets {
             *off = map_offset_back(*off, &inserts);
         }
     }
-    if front_matter > 0 {
-        for off in &mut state.offsets {
-            *off += front_matter;
+    (state.blocks, state.offsets)
+}
+
+/// The bare web addresses of a document, linked as its events go by.
+struct BareUrls {
+    ranges: Vec<std::ops::Range<usize>>,
+    /// The first of them that no event has passed yet.
+    next: usize,
+    /// Text of the addresses, kept from before any dollar sign is masked.
+    text: Vec<String>,
+    /// The last address that became a link: events inside it are its own
+    /// characters (`_`, `--`, `&amp;`), which the link already shows.
+    done: std::ops::Range<usize>,
+}
+
+enum Linked<'a> {
+    /// The event has no address in it.
+    No(Event<'a>),
+    /// What the event stands for, with source offsets.
+    Parts(Vec<(Inline, usize)>),
+}
+
+impl BareUrls {
+    fn find(src: &str) -> Self {
+        let ranges = crate::compat::bare_urls(src);
+        Self {
+            text: ranges.iter().map(|r| src[r.clone()].to_string()).collect(),
+            ranges,
+            next: 0,
+            done: 0..0,
         }
     }
-    let blocks: Vec<(BlockId, Block)> = state
-        .blocks
-        .into_iter()
-        .enumerate()
-        .map(|(pos, b)| (block_id(pos, &b), b))
-        .collect();
-    (blocks, state.offsets)
+
+    fn link<'a>(
+        &mut self,
+        ev: Event<'a>,
+        range: &std::ops::Range<usize>,
+        src: &str,
+        may_link: bool,
+    ) -> Linked<'a> {
+        if range.start >= self.done.start && range.end <= self.done.end && !range.is_empty() {
+            return Linked::Parts(Vec::new());
+        }
+        if self.next == self.ranges.len() && range.start >= self.done.end {
+            return Linked::No(ev);
+        }
+        // Only text that reads as its source can be cut at a source offset.
+        let Event::Text(t) = &ev else {
+            return Linked::No(ev);
+        };
+        if src.get(range.clone()) != Some(&**t) || !may_link {
+            return Linked::No(ev);
+        }
+        while self
+            .ranges
+            .get(self.next)
+            .is_some_and(|u| u.start < range.start)
+        {
+            self.next += 1;
+        }
+        let mut parts = Vec::new();
+        let mut at = range.start;
+        if self.done.contains(&at) {
+            at = self.done.end;
+        }
+        let cut = at > range.start;
+        let text = |r: std::ops::Range<usize>| {
+            let s = src[r].replace(DOLLAR_MARKER, "$");
+            Inline::Text(s.replace(FILLER, ""))
+        };
+        while let Some(u) = self.ranges.get(self.next).filter(|u| u.start < range.end) {
+            if at < u.start {
+                parts.push((text(at..u.start), at));
+            }
+            let shown = self.text[self.next].clone();
+            let url = if shown.starts_with("www.") {
+                format!("https://{shown}")
+            } else {
+                shown.clone()
+            };
+            parts.push((
+                Inline::Link {
+                    url,
+                    children: vec![Inline::Text(shown)],
+                },
+                u.start,
+            ));
+            at = u.end;
+            self.done = u.clone();
+            self.next += 1;
+        }
+        if parts.is_empty() && !cut {
+            return Linked::No(ev);
+        }
+        if at < range.end {
+            parts.push((text(at..range.end), at));
+        }
+        Linked::Parts(parts)
+    }
 }
 
 /// Width of the BMP private-use marker in UTF-8.
@@ -491,18 +607,33 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
             lang.hash(h);
             code.hash(h);
         }
-        Block::Image { url, alt, link } => {
+        Block::Image {
+            url,
+            alt,
+            link,
+            width,
+        } => {
             url.hash(h);
             alt.hash(h);
             link.hash(h);
+            if let Some(w) = width {
+                w.hash(h);
+            }
         }
         Block::Blockquote(blocks) => {
             for x in blocks {
                 fmt_block_for_hash(x, h);
             }
         }
-        Block::List { ordered, items } => {
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
             ordered.hash(h);
+            if *start != 1 {
+                start.hash(h);
+            }
             for it in items {
                 it.task.hash(h);
                 for x in &it.blocks {
@@ -510,7 +641,14 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 }
             }
         }
-        Block::Table { headers, rows } => {
+        Block::Table {
+            aligns,
+            headers,
+            rows,
+        } => {
+            if aligns.iter().any(|a| *a != Align::None) {
+                aligns.hash(h);
+            }
             for c in headers {
                 for i in c {
                     fmt_inline(i, h);
@@ -558,6 +696,18 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
                 fmt_inline(x, h);
             }
         }
+        Inline::Tag { tag, children } => {
+            tag.hash(h);
+            for x in children {
+                fmt_inline(x, h);
+            }
+        }
+        Inline::Image {
+            url,
+            alt,
+            link,
+            width,
+        } => (url, alt, link, width).hash(h),
         Inline::Link { url, children } => {
             url.hash(h);
             for x in children {
@@ -596,6 +746,14 @@ enum Frame {
     Emph(Vec<Inline>),
     Strong(Vec<Inline>),
     Strike(Vec<Inline>),
+    /// An inline HTML tag (`<b>`, `<a href>`), open until its closing tag or
+    /// the end of what holds it.
+    Tag {
+        name: String,
+        /// `<a href>`.
+        url: Option<String>,
+        children: Vec<Inline>,
+    },
     Link {
         url: String,
         children: Vec<Inline>,
@@ -609,6 +767,7 @@ enum Frame {
     Blockquote(Vec<Block>),
     List {
         ordered: bool,
+        start: u64,
         items: Vec<ListItem>,
     },
     Item {
@@ -621,6 +780,7 @@ enum Frame {
         code: String,
     },
     Table {
+        aligns: Vec<Align>,
         headers: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
         in_head: bool,
@@ -629,6 +789,17 @@ enum Frame {
     },
     /// A raw HTML block; its text collects until the block ends.
     Html(String),
+    /// An HTML block tag being filled, by HTML or by the Markdown between
+    /// its tags.
+    Element {
+        tag: BlockTag,
+        attrs: Attrs,
+        blocks: Vec<Block>,
+        /// The items of a list, closed so far.
+        items: Vec<ListItem>,
+        /// The rows of a table, closed so far; a row holds only its own.
+        rows: Vec<Vec<HtmlCell>>,
+    },
     /// An `<aside>`, `<details>` or footnote definition being filled.
     Callout {
         kind: String,
@@ -636,6 +807,58 @@ enum Frame {
         blocks: Vec<Block>,
         fold: Option<bool>,
     },
+}
+
+/// One `<td>` or `<th>`.
+struct HtmlCell {
+    head: bool,
+    attrs: Attrs,
+    content: Vec<Inline>,
+}
+
+impl Frame {
+    /// The blocks this frame collects, if it holds blocks.
+    fn blocks_mut(&mut self) -> Option<&mut Vec<Block>> {
+        match self {
+            Frame::Blockquote(blocks)
+            | Frame::Callout { blocks, .. }
+            | Frame::Item { blocks, .. }
+            | Frame::Element { blocks, .. } => Some(blocks),
+            _ => None,
+        }
+    }
+
+    /// Opened by an HTML tag, so only HTML (or the end of the Markdown block
+    /// around it) closes it.
+    fn is_html(&self) -> bool {
+        match self {
+            Frame::Element { .. } => true,
+            Frame::Callout { kind, .. } => kind == "aside" || kind == "details",
+            _ => false,
+        }
+    }
+
+    fn is_tag(&self, tag: BlockTag) -> bool {
+        match self {
+            Frame::Element { tag: t, .. } => {
+                *t == tag || (is_cell(*t) && is_cell(tag)) || (is_list(*t) && is_list(tag))
+            }
+            Frame::Callout { kind, .. } => match tag {
+                BlockTag::Aside => kind == "aside",
+                BlockTag::Details => kind == "details",
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+fn is_cell(tag: BlockTag) -> bool {
+    matches!(tag, BlockTag::Cell | BlockTag::HeadCell)
+}
+
+fn is_list(tag: BlockTag) -> bool {
+    matches!(tag, BlockTag::List | BlockTag::OrderedList)
 }
 
 impl ParseState {
@@ -650,9 +873,10 @@ impl ParseState {
         } else {
             s
         };
-        if let Some(marker) = self.synthetic_marker.filter(|&marker| s.contains(marker)) {
+        let dropped = |c: char| c == FILLER || Some(c) == self.synthetic_marker;
+        if s.contains(dropped) {
             let mut s = s;
-            s.retain(|c| c != marker);
+            s.retain(|c| !dropped(c));
             s
         } else {
             s
@@ -665,39 +889,39 @@ impl ParseState {
             Event::End(tag) => self.end(tag, offset),
             Event::Text(s) => {
                 let s = self.clean_synthetic_marker(s.into_string());
-                self.push_inline(Inline::Text(s), offset, true)
+                let s = self.take_image_size(s);
+                if !s.is_empty() {
+                    self.push_inline(Inline::Text(s), offset, true)
+                }
             }
             Event::Code(s) => {
                 let s = self.clean_synthetic_marker(s.into_string());
                 self.push_inline(Inline::Code(s), offset, true)
             }
-            Event::SoftBreak | Event::HardBreak => {
-                self.push_inline(Inline::Text("\n".into()), offset, false)
-            }
-            // Display math becomes a Math diagram block; inline math becomes
+            Event::SoftBreak | Event::HardBreak => self.push_break(offset),
+            // Display math becomes a Math diagram block, except where only
+            // inline text fits (a table cell, a heading); inline math becomes
             // `Inline::Math`, read as Unicode text in the paragraph. The hash
             // must be computed over the cleaned source so cache keys are stable.
             Event::DisplayMath(s) => {
                 let source = self.clean_synthetic_marker(s.into_string());
-                let mut h = DefaultHasher::new();
-                2u8.hash(&mut h);
-                source.hash(&mut h);
-                self.push_display_math(
-                    Block::Diagram {
-                        kind: DiagramKind::Math,
-                        source,
-                        hash: h.finish(),
-                    },
-                    offset,
-                );
+                if matches!(
+                    self.stack.last(),
+                    None | Some(Frame::Paragraph { .. } | Frame::Item { .. })
+                ) {
+                    self.push_display_math(math_block(source), offset);
+                } else {
+                    self.push_inline(inline_math(source.trim()), offset, true);
+                }
             }
             Event::InlineMath(s) => {
                 let tex = self.clean_synthetic_marker(s.into_string());
-                let text = crate::tex_unicode::to_unicode(&tex);
-                let shown = crate::tex_unicode::to_math_text(&tex);
-                self.push_inline(Inline::Math { tex, text, shown }, offset, true)
+                self.push_inline(inline_math(&tex), offset, true)
             }
-            Event::Rule => self.push_block(Block::Rule),
+            Event::Rule => {
+                self.close_tags(offset);
+                self.push_block(Block::Rule)
+            }
             Event::TaskListMarker(checked) => {
                 if let Some(Frame::Item { task, .. }) = self.stack.last_mut() {
                     *task = Some(checked);
@@ -709,9 +933,8 @@ impl ParseState {
                 }
             }
             Event::InlineHtml(s) => {
-                if let Some(t) = crate::compat::inline_html_text(&s) {
-                    self.push_inline(Inline::Text(t.into()), offset, false)
-                }
+                let s = self.clean_synthetic_marker(s.into_string());
+                self.inline_html(&s, offset)
             }
             Event::FootnoteReference(label) => {
                 let label = label.into_string();
@@ -727,94 +950,458 @@ impl ParseState {
         }
     }
 
-    /// Close the frames a document left open: unclosed `<aside>` and
-    /// `<details>` blocks keep their content.
+    /// Close the frames a document left open: unclosed HTML blocks keep
+    /// their content.
     fn finish(&mut self) {
-        while let Some(frame) = self.stack.pop() {
-            match frame {
-                Frame::Callout {
-                    kind,
-                    title,
-                    blocks,
-                    fold,
-                } => self.push_block(Block::Callout {
-                    kind,
-                    title,
-                    blocks,
-                    fold,
-                }),
-                Frame::Html(html) => self.html_block(&html),
-                _ => {}
+        while let Some(frame) = self.stack.last() {
+            if frame.is_html() {
+                self.close_element();
+            } else if let Some(Frame::Html(html)) = self.stack.pop() {
+                self.html_block(&html);
             }
         }
     }
 
-    /// Show what an HTML block holds: Notion's `<aside>` callouts and
-    /// `<details>` toggles open a callout frame that later blocks fill until
-    /// the closing tag; text between tags is read as Markdown; `<img>`
-    /// becomes an image; every other tag is dropped and its text kept.
+    /// Whether a bare address may become a link here.
+    fn may_link(&self) -> bool {
+        !self.stack.iter().any(|f| {
+            matches!(
+                f,
+                Frame::Link { .. }
+                    | Frame::Image { .. }
+                    | Frame::CodeBlock { .. }
+                    | Frame::Html(_)
+                    | Frame::Tag { url: Some(_), .. }
+            )
+        })
+    }
+
+    /// The link an image is (part of) the content of: a badge.
+    fn link_around(&self) -> Option<String> {
+        self.stack
+            .iter()
+            .rev()
+            .take_while(|frame| {
+                matches!(
+                    frame,
+                    Frame::Emph(_)
+                        | Frame::Strong(_)
+                        | Frame::Strike(_)
+                        | Frame::Link { .. }
+                        | Frame::Tag { .. }
+                )
+            })
+            .find_map(|frame| match frame {
+                Frame::Link { url, .. } => Some(url.clone()),
+                Frame::Tag { url, .. } => url.clone(),
+                _ => None,
+            })
+    }
+
+    /// Place an image: inline in a table cell, as a block elsewhere. The
+    /// text before it in its paragraph becomes a paragraph of its own.
+    fn push_image(
+        &mut self,
+        url: String,
+        alt: String,
+        link: Option<String>,
+        width: Option<u32>,
+        offset: u32,
+    ) {
+        if let Some(Frame::Table { current_cell, .. }) = self
+            .stack
+            .iter_mut()
+            .rfind(|f| matches!(f, Frame::Table { .. }))
+        {
+            current_cell.push(Inline::Image {
+                url,
+                alt,
+                link,
+                width,
+            });
+            return;
+        }
+        if self
+            .stack
+            .iter()
+            .any(|f| matches!(f, Frame::Paragraph { .. }))
+        {
+            self.image_in_paragraph = true;
+            self.flush_paragraph(offset);
+        }
+        let image = Block::Image {
+            url,
+            alt: alt.clone(),
+            link,
+            width,
+        };
+        if self
+            .stack
+            .iter()
+            .any(|frame| matches!(frame, Frame::Heading { .. }))
+        {
+            // A heading keeps the alt text as its title (and anchor), as it
+            // did before images became their own blocks. The image goes
+            // before it, so it takes the heading's place in the source.
+            if !alt.is_empty() {
+                self.push_inline(Inline::Text(alt), offset, false);
+            }
+            self.push_block(image);
+        } else {
+            self.push_block_with_offset(image, offset);
+        }
+    }
+
+    /// The width of the image right before this point, if there is one and
+    /// it has none yet.
+    fn image_before(&mut self) -> Option<&mut Option<u32>> {
+        let width = if matches!(self.stack.last(), Some(Frame::Table { .. })) {
+            let Some(Frame::Table { current_cell, .. }) = self.stack.last_mut() else {
+                return None;
+            };
+            let Some(Inline::Image { width, .. }) = current_cell.last_mut() else {
+                return None;
+            };
+            width
+        } else {
+            match self.stack.last() {
+                Some(
+                    Frame::Paragraph {
+                        inlines: before, ..
+                    }
+                    | Frame::Item {
+                        loose_inlines: before,
+                        ..
+                    },
+                ) if before.is_empty() => {}
+                _ => return None,
+            }
+            let blocks = match self.container() {
+                Some(at) => self.stack[at].blocks_mut()?,
+                None => &mut self.blocks,
+            };
+            match blocks.last_mut() {
+                Some(Block::Image { width, .. }) => width,
+                _ => return None,
+            }
+        };
+        width.is_none().then_some(width)
+    }
+
+    /// Take a size written after an image (`{:height 200, :width 400}`) off
+    /// the start of `s` and give it to the image.
+    fn take_image_size(&mut self, s: String) -> String {
+        if !s.starts_with("{:") {
+            return s;
+        }
+        let Some(end) = s.find('}') else { return s };
+        let Some(w) = crate::compat::trailing_width(&s[..=end]) else {
+            return s;
+        };
+        match self.image_before() {
+            Some(width) => {
+                *width = Some(w);
+                s[end + 1..].to_string()
+            }
+            None => s,
+        }
+    }
+
+    /// A line break, unless nothing comes before it in its paragraph.
+    fn push_break(&mut self, offset: u32) {
+        let first = match self.stack.last() {
+            Some(Frame::Paragraph { inlines, .. }) => inlines.is_empty(),
+            Some(Frame::Item { loose_inlines, .. }) => loose_inlines.is_empty(),
+            _ => false,
+        };
+        if !first {
+            self.push_inline(Inline::Text("\n".into()), offset, false)
+        }
+    }
+
+    /// One tag inside a paragraph, heading or table cell. Tags with no style
+    /// of their own (`<span>`, `<font>`) are dropped and their text kept.
+    fn inline_html(&mut self, html: &str, offset: u32) {
+        if matches!(self.stack.last(), Some(Frame::Image { .. })) {
+            return;
+        }
+        if html.starts_with("<!--") {
+            if let Some(w) = crate::compat::trailing_width(html) {
+                if let Some(width) = self.image_before() {
+                    *width = Some(w);
+                }
+            }
+            return;
+        }
+        let tag = html.trim_start_matches('<').trim_end_matches('>');
+        let name = crate::compat::tag_name(tag);
+        if tag.starts_with('/') {
+            let open = self
+                .stack
+                .iter()
+                .rev()
+                .map_while(|f| match f {
+                    Frame::Tag { name, .. } => Some(name),
+                    _ => None,
+                })
+                .position(|n| *n == name);
+            for _ in 0..open.map_or(0, |n| n + 1) {
+                self.close_tag(offset);
+            }
+            return;
+        }
+        let mut url = None;
+        match &*name {
+            "br" => return self.push_break(offset),
+            "img" => {
+                if let Some((src, alt, width)) = crate::compat::image_tag(tag) {
+                    let link = self.link_around();
+                    self.push_image(src, alt, link, width, offset);
+                }
+                return;
+            }
+            "a" => {
+                url = crate::compat::attr(tag, "href")
+                    .map(|href| crate::compat::decode_entities(&href));
+                if url.is_none() {
+                    return;
+                }
+            }
+            "b" | "strong" | "i" | "em" | "cite" | "var" | "dfn" | "s" | "del" | "strike" | "u"
+            | "ins" | "mark" | "sub" | "sup" | "kbd" | "code" | "tt" | "samp" => {}
+            _ => return,
+        }
+        self.stack.push(Frame::Tag {
+            name,
+            url,
+            children: Vec::new(),
+        });
+    }
+
+    /// Close the inline tags open at the top of the stack.
+    fn close_tags(&mut self, offset: u32) {
+        while matches!(self.stack.last(), Some(Frame::Tag { .. })) {
+            self.close_tag(offset);
+        }
+    }
+
+    fn close_tag(&mut self, offset: u32) {
+        let Some(Frame::Tag {
+            name,
+            url,
+            children,
+        }) = self.stack.pop()
+        else {
+            return;
+        };
+        // Empty, or around an image that already carries the link.
+        if children.is_empty() {
+            return;
+        }
+        let styled = |tag| move |children| Inline::Tag { tag, children };
+        let inline = match &*name {
+            "b" | "strong" => Inline::Strong(children),
+            "i" | "em" | "cite" | "var" | "dfn" => Inline::Emph(children),
+            "s" | "del" | "strike" => Inline::Strike(children),
+            "mark" => Inline::Highlight(children),
+            "u" | "ins" => styled(InlineTag::Underline)(children),
+            "sub" => styled(InlineTag::Sub)(children),
+            "sup" => styled(InlineTag::Sup)(children),
+            "kbd" => styled(InlineTag::Kbd)(children),
+            "a" => Inline::Link {
+                url: url.unwrap_or_default(),
+                children,
+            },
+            _ => Inline::Code(inline_to_string(&children)),
+        };
+        self.push_inline(inline, offset, true);
+    }
+
+    /// Show what an HTML block holds. A block tag opens a frame that later
+    /// blocks fill until its closing tag, which may be in another HTML
+    /// block; text between tags is read as Markdown.
     fn html_block(&mut self, html: &str) {
         use crate::compat::HtmlPiece;
+        // Markers go: the text is parsed again, with its own.
+        let html = self.clean_synthetic_marker(html.to_string());
         let mut text = String::new();
-        for piece in crate::compat::html_pieces(html) {
+        for piece in crate::compat::html_pieces(&html) {
             if !matches!(piece, HtmlPiece::Text(_) | HtmlPiece::Break) {
                 self.push_markdown(&std::mem::take(&mut text));
             }
             match piece {
-                HtmlPiece::Text(t) => text.push_str(&t),
+                HtmlPiece::Text(t) => text.push_str(&markdown_of(&t)),
                 HtmlPiece::Break => text.push_str("\n\n"),
-                HtmlPiece::OpenAside => self.stack.push(Frame::Callout {
-                    kind: "aside".into(),
-                    title: Vec::new(),
-                    blocks: Vec::new(),
-                    fold: None,
-                }),
-                HtmlPiece::OpenDetails(open) => self.stack.push(Frame::Callout {
-                    kind: "details".into(),
-                    title: Vec::new(),
-                    blocks: Vec::new(),
-                    fold: Some(!open),
-                }),
+                HtmlPiece::Open(tag, attrs) => self.open_element(tag, attrs),
+                HtmlPiece::Close(tag) => {
+                    if let Some(open) = self.html_frames(|f| f.is_tag(tag)) {
+                        self.close_elements_to(open);
+                    }
+                }
                 HtmlPiece::Summary(s) => {
                     if let Some(Frame::Callout { title, .. }) = self.stack.last_mut() {
                         *title = inline_markdown(&s);
                     } else {
-                        text.push_str(&s);
+                        text.push_str(&markdown_of(&s));
                         text.push_str("\n\n");
                     }
                 }
-                HtmlPiece::CloseAside | HtmlPiece::CloseDetails => {
-                    let want = if matches!(piece, HtmlPiece::CloseAside) {
-                        "aside"
-                    } else {
-                        "details"
-                    };
-                    if matches!(self.stack.last(), Some(Frame::Callout { kind, .. }) if kind == want)
-                    {
-                        if let Some(Frame::Callout {
-                            kind,
-                            title,
-                            blocks,
-                            fold,
-                        }) = self.stack.pop()
-                        {
-                            self.push_block(Block::Callout {
-                                kind,
-                                title,
-                                blocks,
-                                fold,
-                            });
-                        }
-                    }
-                }
-                HtmlPiece::Image { src, alt } => self.push_block(Block::Image {
-                    url: src,
-                    alt,
-                    link: None,
+                HtmlPiece::Pre { lang, code } => self.push_block(Block::CodeBlock {
+                    lang,
+                    code,
+                    spans: Vec::new(),
                 }),
+                HtmlPiece::Rule => self.push_block(Block::Rule),
+                HtmlPiece::Media(url) => self.push_block(Block::Paragraph(vec![Inline::Link {
+                    children: vec![Inline::Text(url.clone())],
+                    url,
+                }])),
             }
         }
         self.push_markdown(&text);
+    }
+
+    /// The innermost frame that `want` accepts, among the HTML frames at the
+    /// top of the stack.
+    fn html_frames(&self, want: impl Fn(&Frame) -> bool) -> Option<usize> {
+        let mut at = self.stack.len();
+        while at > 0 && self.stack[at - 1].is_html() {
+            at -= 1;
+            if want(&self.stack[at]) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    fn close_elements_to(&mut self, len: usize) {
+        while self.stack.len() > len {
+            self.close_element();
+        }
+    }
+
+    fn open_element(&mut self, tag: BlockTag, attrs: Attrs) {
+        // `</li>`, `</tr>` and `</td>` may be left out: a new item, row or
+        // cell ends the last one.
+        let parent = match tag {
+            BlockTag::Item => self.html_frames(|f| f.is_tag(BlockTag::List)),
+            BlockTag::Row => self.html_frames(|f| f.is_tag(BlockTag::Table)),
+            BlockTag::Cell | BlockTag::HeadCell => {
+                let row = self.html_frames(|f| f.is_tag(BlockTag::Row));
+                let table = self.html_frames(|f| f.is_tag(BlockTag::Table));
+                match (row, table) {
+                    (Some(row), Some(table)) if row > table => Some(row),
+                    (_, Some(table)) => {
+                        self.close_elements_to(table + 1);
+                        self.open_element(BlockTag::Row, Attrs::default());
+                        Some(table + 1)
+                    }
+                    _ => None,
+                }
+            }
+            _ => Some(self.stack.len()),
+        };
+        // An item outside a list, or a cell outside a table: only its text.
+        let Some(parent) = parent else { return };
+        self.close_elements_to(parent + 1);
+        self.stack.push(match tag {
+            BlockTag::Aside | BlockTag::Details => Frame::Callout {
+                kind: if tag == BlockTag::Aside {
+                    "aside".into()
+                } else {
+                    "details".into()
+                },
+                title: Vec::new(),
+                blocks: Vec::new(),
+                fold: (tag == BlockTag::Details).then_some(!attrs.open),
+            },
+            _ => Frame::Element {
+                tag,
+                attrs,
+                blocks: Vec::new(),
+                items: Vec::new(),
+                rows: Vec::new(),
+            },
+        });
+    }
+
+    /// Close the HTML frame at the top of the stack.
+    fn close_element(&mut self) {
+        let (tag, attrs, blocks, items, rows) = match self.stack.pop() {
+            Some(Frame::Element {
+                tag,
+                attrs,
+                blocks,
+                items,
+                rows,
+            }) => (tag, attrs, blocks, items, rows),
+            Some(Frame::Callout {
+                kind,
+                title,
+                blocks,
+                fold,
+            }) => {
+                return self.push_block(Block::Callout {
+                    kind,
+                    title,
+                    blocks,
+                    fold,
+                })
+            }
+            _ => return,
+        };
+        match (tag, self.stack.last_mut()) {
+            (BlockTag::Item, Some(Frame::Element { items, .. })) => {
+                items.push(ListItem { task: None, blocks });
+            }
+            (BlockTag::Cell | BlockTag::HeadCell, Some(Frame::Element { rows, .. })) => {
+                let cell = HtmlCell {
+                    head: tag == BlockTag::HeadCell,
+                    attrs,
+                    content: cell_content(blocks),
+                };
+                match rows.last_mut() {
+                    Some(row) => row.push(cell),
+                    None => rows.push(vec![cell]),
+                }
+            }
+            (BlockTag::Row, Some(Frame::Element { rows: all, .. })) => all.extend(rows),
+            (BlockTag::Quote, _) => self.push_block(Block::Blockquote(blocks)),
+            (BlockTag::Heading(level), _) => {
+                let mut inlines = Vec::new();
+                for b in blocks {
+                    match b {
+                        Block::Paragraph(i) => {
+                            if !inlines.is_empty() {
+                                inlines.push(Inline::Text(" ".into()));
+                            }
+                            inlines.extend(i);
+                        }
+                        other => self.push_block(other),
+                    }
+                }
+                if !inlines.is_empty() {
+                    let id = slugify(&inline_to_string(&inlines));
+                    self.push_block(Block::Heading { level, id, inlines });
+                }
+            }
+            _ => {
+                // Text outside any item or cell, such as a caption.
+                for b in blocks {
+                    self.push_block(b);
+                }
+                if !items.is_empty() {
+                    self.push_block(Block::List {
+                        ordered: tag == BlockTag::OrderedList,
+                        start: attrs.start.unwrap_or(1),
+                        items,
+                    });
+                }
+                if !rows.is_empty() {
+                    self.push_block(html_table(rows, attrs.header_row));
+                }
+            }
+        }
     }
 
     /// Parse `md` on its own and add its blocks where the parse stands.
@@ -822,17 +1409,19 @@ impl ParseState {
         if md.trim().is_empty() {
             return;
         }
-        // Every complete tag was taken out already; a `<` left over (an
-        // unfinished `<div`) is literal. Escaped, it cannot start another
-        // HTML block and send this parse back here forever.
-        let md = md.replace('<', "\\<");
-        let (blocks, _) = parse(&md);
-        for (_, b) in blocks {
+        for b in read_blocks(md).0 {
             self.push_block(b);
         }
     }
 
     fn start(&mut self, tag: Tag<'_>, offset: u32) {
+        // `<b>` left open in a tight list item ends where the next block does.
+        if !matches!(
+            tag,
+            Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+        ) {
+            self.close_tags(offset);
+        }
         match tag {
             Tag::Heading { level, .. } => {
                 self.stack.push(Frame::Heading {
@@ -850,8 +1439,15 @@ impl ParseState {
             Tag::Emphasis => self.stack.push(Frame::Emph(Vec::new())),
             Tag::Strong => self.stack.push(Frame::Strong(Vec::new())),
             Tag::Strikethrough => self.stack.push(Frame::Strike(Vec::new())),
-            Tag::Link { dest_url, .. } => {
-                let url = self.clean_synthetic_marker(dest_url.into_string());
+            Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            } => {
+                let mut url = self.clean_synthetic_marker(dest_url.into_string());
+                if link_type == LinkType::Email {
+                    url.insert_str(0, "mailto:");
+                }
                 self.stack.push(Frame::Link {
                     url,
                     children: Vec::new(),
@@ -860,6 +1456,7 @@ impl ParseState {
             Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote(Vec::new())),
             Tag::List(start) => self.stack.push(Frame::List {
                 ordered: start.is_some(),
+                start: start.unwrap_or(1),
                 items: Vec::new(),
             }),
             Tag::Item => self.stack.push(Frame::Item {
@@ -869,9 +1466,7 @@ impl ParseState {
             }),
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => {
-                        Some(s.into_string())
-                    }
+                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => fence_language(&s),
                     _ => None,
                 };
                 self.stack.push(Frame::CodeBlock {
@@ -881,31 +1476,23 @@ impl ParseState {
             }
             Tag::Image { dest_url, .. } => {
                 let url = self.clean_synthetic_marker(dest_url.into_string());
-                // A badge: the image is (part of) a link's content.
-                let link = self
-                    .stack
-                    .iter()
-                    .rev()
-                    .take_while(|frame| {
-                        matches!(
-                            frame,
-                            Frame::Emph(_)
-                                | Frame::Strong(_)
-                                | Frame::Strike(_)
-                                | Frame::Link { .. }
-                        )
-                    })
-                    .find_map(|frame| match frame {
-                        Frame::Link { url, .. } => Some(url.clone()),
-                        _ => None,
-                    });
+                let link = self.link_around();
                 self.stack.push(Frame::Image {
                     url,
                     alt: String::new(),
                     link,
                 });
             }
-            Tag::Table(_) => self.stack.push(Frame::Table {
+            Tag::Table(aligns) => self.stack.push(Frame::Table {
+                aligns: aligns
+                    .into_iter()
+                    .map(|a| match a {
+                        Alignment::None => Align::None,
+                        Alignment::Left => Align::Left,
+                        Alignment::Center => Align::Center,
+                        Alignment::Right => Align::Right,
+                    })
+                    .collect(),
                 headers: Vec::new(),
                 rows: Vec::new(),
                 in_head: false,
@@ -929,6 +1516,11 @@ impl ParseState {
     }
 
     fn end(&mut self, tag: TagEnd, offset: u32) {
+        self.close_tags(offset);
+        while self.stack.last().is_some_and(|f| f.is_html()) {
+            // The footnote or quote around an unclosed `<details>` ends.
+            self.close_element();
+        }
         match tag {
             TagEnd::TableCell => {
                 if let Some(Frame::Table {
@@ -996,29 +1588,15 @@ impl ParseState {
             Frame::Strong(children) => self.push_inline(Inline::Strong(children), offset, true),
             Frame::Strike(children) => self.push_inline(Inline::Strike(children), offset, true),
             // A link around images only: each image carries the link.
-            Frame::Link { children, .. } if children.is_empty() => {}
+            Frame::Link { children, .. } if is_blank(&children) => {}
             Frame::Link { url, children } => {
                 self.push_inline(Inline::Link { url, children }, offset, true)
             }
+            // Closed by `close_tags` and `close_element`.
+            Frame::Tag { .. } | Frame::Element { .. } => {}
             Frame::Image { url, alt, link } => {
-                if self
-                    .stack
-                    .iter()
-                    .any(|frame| matches!(frame, Frame::Paragraph { .. }))
-                {
-                    self.image_in_paragraph = true;
-                }
-                // A heading keeps the alt text as its title (and anchor),
-                // as it did before images became their own blocks.
-                if !alt.is_empty()
-                    && self
-                        .stack
-                        .iter()
-                        .any(|frame| matches!(frame, Frame::Heading { .. }))
-                {
-                    self.push_inline(Inline::Text(alt.clone()), offset, false);
-                }
-                self.push_block_in_container(Block::Image { url, alt, link });
+                let (alt, width) = crate::compat::split_image_size(&alt);
+                self.push_image(url, alt.to_string(), link, width, offset);
             }
             Frame::Blockquote(blocks) => self.push_block(blockquote_or_callout(blocks)),
             Frame::Html(html) => self.html_block(&html),
@@ -1033,7 +1611,15 @@ impl ParseState {
                 blocks,
                 fold,
             }),
-            Frame::List { ordered, items } => self.push_block(Block::List { ordered, items }),
+            Frame::List {
+                ordered,
+                start,
+                items,
+            } => self.push_block(Block::List {
+                ordered,
+                start,
+                items,
+            }),
             Frame::Item {
                 task,
                 mut blocks,
@@ -1045,8 +1631,9 @@ impl ParseState {
                 if !loose_inlines.is_empty() && !trailing_spaces {
                     blocks.push(Block::Paragraph(loose_inlines));
                 }
+                let item = app_item(ListItem { task, blocks });
                 if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
-                    items.push(ListItem { task, blocks });
+                    items.push(item);
                 }
             }
             Frame::CodeBlock { lang, code } => match lang.as_deref() {
@@ -1070,15 +1657,23 @@ impl ParseState {
                         hash: h.finish(),
                     });
                 }
+                Some("math") => self.push_block(math_block(code)),
                 _ => self.push_block(Block::CodeBlock {
                     lang,
                     code,
                     spans: Vec::new(),
                 }),
             },
-            Frame::Table { headers, rows, .. } => {
-                self.push_block(Block::Table { headers, rows });
-            }
+            Frame::Table {
+                aligns,
+                headers,
+                rows,
+                ..
+            } => self.push_block(Block::Table {
+                aligns,
+                headers,
+                rows,
+            }),
         }
     }
 
@@ -1092,7 +1687,10 @@ impl ParseState {
                 Frame::Heading { inlines, .. }
                 | Frame::Emph(inlines)
                 | Frame::Strong(inlines)
-                | Frame::Strike(inlines) => inlines.push(inl),
+                | Frame::Strike(inlines)
+                | Frame::Tag {
+                    children: inlines, ..
+                } => inlines.push(inl),
                 Frame::Paragraph { inlines, offset } => {
                     if anchors_block_offset && offset.is_none() {
                         *offset = Some(src_offset);
@@ -1116,123 +1714,305 @@ impl ParseState {
         }
     }
 
-    fn push_block(&mut self, b: Block) {
-        match self.stack.last_mut() {
-            Some(Frame::Blockquote(blocks)) | Some(Frame::Callout { blocks, .. }) => blocks.push(b),
-            Some(Frame::Item {
-                blocks,
-                loose_inlines,
-                ..
-            }) => {
-                if !loose_inlines.is_empty() {
-                    blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                }
-                blocks.push(b);
-            }
-            _ => self.blocks.push(b),
-        }
-    }
-
-    /// Push `b` into the nearest open block quote or list item, or the
-    /// document, skipping the inline frames (paragraph, link, emphasis) an
-    /// image sits in.
-    fn push_block_in_container(&mut self, b: Block) {
-        let container = self.stack.iter().rposition(|frame| {
+    /// The innermost open frame that holds blocks.
+    fn container(&self) -> Option<usize> {
+        self.stack.iter().rposition(|frame| {
             matches!(
                 frame,
-                Frame::Blockquote(_) | Frame::Item { .. } | Frame::Callout { .. }
+                Frame::Blockquote(_)
+                    | Frame::Item { .. }
+                    | Frame::Callout { .. }
+                    | Frame::Element { .. }
             )
-        });
-        match container.map(|i| &mut self.stack[i]) {
-            Some(Frame::Blockquote(blocks)) | Some(Frame::Callout { blocks, .. }) => blocks.push(b),
-            Some(Frame::Item {
-                blocks,
-                loose_inlines,
-                ..
-            }) => {
-                // The spaces between badges in a tight item are dropped.
-                let inlines = std::mem::take(loose_inlines);
-                if !inlines.is_empty() && !is_blank(&inlines) {
-                    blocks.push(Block::Paragraph(inlines));
-                }
-                blocks.push(b);
-            }
-            _ => self.blocks.push(b),
-        }
+        })
     }
 
+    /// Add `b` to the innermost block quote, list item or HTML element, or
+    /// to the document, skipping the inline frames (paragraph, link,
+    /// emphasis) an image sits in.
+    fn push_block(&mut self, b: Block) {
+        self.place(b, None)
+    }
+
+    /// Like [`Self::push_block`], for a block whose place in the source is
+    /// not where the open top-level block starts.
     fn push_block_with_offset(&mut self, b: Block, offset: u32) {
-        match self.stack.last_mut() {
-            Some(Frame::Blockquote(blocks)) | Some(Frame::Callout { blocks, .. }) => blocks.push(b),
-            Some(Frame::Item {
-                blocks,
-                loose_inlines,
-                ..
-            }) => {
-                if !loose_inlines.is_empty() {
-                    blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                }
-                blocks.push(b);
+        self.place(b, Some(offset))
+    }
+
+    fn place(&mut self, b: Block, offset: Option<u32>) {
+        let Some(at) = self.container() else {
+            self.blocks.push(b);
+            self.emitted_offsets.extend(offset);
+            return;
+        };
+        let frame = &mut self.stack[at];
+        if let Frame::Item {
+            blocks,
+            loose_inlines,
+            ..
+        } = frame
+        {
+            // The spaces between badges in a tight item are dropped.
+            let inlines = std::mem::take(loose_inlines);
+            if !is_blank(&inlines) {
+                blocks.push(Block::Paragraph(trim_breaks(inlines)));
             }
-            _ => {
-                self.blocks.push(b);
-                self.emitted_offsets.push_back(offset);
-            }
+        }
+        if let Some(blocks) = frame.blocks_mut() {
+            blocks.push(b);
         }
     }
 
     fn push_display_math(&mut self, b: Block, offset: u32) {
-        let paragraph = match self.stack.last_mut() {
-            Some(Frame::Paragraph {
-                inlines,
-                offset: paragraph_offset,
-            }) => Some((std::mem::take(inlines), paragraph_offset.take())),
-            _ => None,
-        };
-
-        if let Some((inlines, paragraph_offset)) = paragraph {
-            if !inlines.is_empty() {
-                self.push_block_before_top_frame(
-                    Block::Paragraph(inlines),
-                    paragraph_offset.unwrap_or(offset),
-                );
-            }
-            self.push_block_before_top_frame(b, offset);
-            return;
-        }
-
-        self.push_block(b);
+        self.flush_paragraph(offset);
+        self.push_block_with_offset(b, offset);
     }
 
-    fn push_block_before_top_frame(&mut self, b: Block, offset: u32) {
-        let end = self.stack.len().saturating_sub(1);
-        let target = (0..end).rev().find(|&i| {
-            matches!(
-                self.stack[i],
-                Frame::Blockquote(_) | Frame::Item { .. } | Frame::Callout { .. }
-            )
-        });
+    /// Emit what the open paragraph holds so far, because a block (an image,
+    /// display math) comes next in it.
+    fn flush_paragraph(&mut self, src_offset: u32) {
+        let Some(Frame::Paragraph { inlines, offset }) = self
+            .stack
+            .iter_mut()
+            .rfind(|f| matches!(f, Frame::Paragraph { .. }))
+        else {
+            return;
+        };
+        let inlines = std::mem::take(inlines);
+        let start = offset.take().unwrap_or(src_offset);
+        if !is_blank(&inlines) {
+            self.push_block_with_offset(Block::Paragraph(trim_breaks(inlines)), start);
+        }
+    }
+}
 
-        match target {
-            Some(i) => match &mut self.stack[i] {
-                Frame::Blockquote(blocks) | Frame::Callout { blocks, .. } => blocks.push(b),
-                Frame::Item {
-                    blocks,
-                    loose_inlines,
-                    ..
-                } => {
-                    if !loose_inlines.is_empty() {
-                        blocks.push(Block::Paragraph(std::mem::take(loose_inlines)));
-                    }
-                    blocks.push(b);
-                }
-                _ => unreachable!(),
-            },
-            None => {
-                self.blocks.push(b);
-                self.emitted_offsets.push_back(offset);
+fn math_block(source: String) -> Block {
+    let mut h = DefaultHasher::new();
+    2u8.hash(&mut h);
+    source.hash(&mut h);
+    Block::Diagram {
+        kind: DiagramKind::Math,
+        source,
+        hash: h.finish(),
+    }
+}
+
+fn inline_math(tex: &str) -> Inline {
+    Inline::Math {
+        text: crate::tex_unicode::to_unicode(tex),
+        shown: crate::tex_unicode::to_math_text(tex),
+        tex: tex.to_string(),
+    }
+}
+
+/// The language of a fence's info string. Pandoc's `{.python .numberLines}`
+/// and Quarto's `{mermaid}` name it in braces; the diagram languages match
+/// in any case.
+fn fence_language(info: &str) -> Option<String> {
+    let info = info.trim();
+    let lang = match info.strip_prefix('{') {
+        Some(attrs) => attrs
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '}'))
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('.'),
+        None => info,
+    };
+    let first = lang.split_whitespace().next()?.to_ascii_lowercase();
+    if matches!(&*first, "mermaid" | "dot" | "graphviz" | "math") {
+        return Some(first);
+    }
+    Some(lang.to_string())
+}
+
+/// A list item as the app that wrote it shows it: task states beyond `[ ]`
+/// and `[x]`, and block properties hidden.
+fn app_item(mut item: ListItem) -> ListItem {
+    if item.task.is_none() {
+        if let Some(Block::Paragraph(first)) = item.blocks.first_mut() {
+            if let Some((checked, text)) = crate::compat::custom_task(first) {
+                item.task = Some(checked);
+                *first = text;
             }
         }
+    }
+    item.blocks = item
+        .blocks
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(inlines) if !inlines.is_empty() => {
+                let inlines = crate::compat::strip_block_properties(inlines);
+                (!inlines.is_empty()).then_some(Block::Paragraph(inlines))
+            }
+            other => Some(other),
+        })
+        .collect();
+    item
+}
+
+/// Drop the line breaks at both ends of a paragraph cut around an image.
+fn trim_breaks(mut v: Vec<Inline>) -> Vec<Inline> {
+    let is_break = |i: Option<&Inline>| matches!(i, Some(Inline::Text(t)) if t == "\n");
+    while is_break(v.last()) {
+        v.pop();
+    }
+    while is_break(v.first()) {
+        v.remove(0);
+    }
+    v
+}
+
+/// Text of an HTML block, ready to be parsed as Markdown: without the
+/// indentation of the tags around it, which would make it a code block. A
+/// line may not start with `<`, or it would start another HTML block and
+/// send the parse back here forever.
+fn markdown_of(text: &str) -> String {
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let shared = text
+        .lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(indent)
+        .min()
+        .unwrap_or(0);
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        let line = if n == 0 {
+            line.trim_start_matches([' ', '\t'])
+        } else {
+            &line[shared.min(indent(line))..]
+        };
+        let body = line.trim_start();
+        if body.starts_with('<') {
+            out.push(FILLER);
+            out.push_str(body);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// The blocks of an HTML cell as one run of text, since a cell holds
+/// inline content only.
+fn cell_content(blocks: Vec<Block>) -> Vec<Inline> {
+    let mut out: Vec<Inline> = Vec::new();
+    for b in blocks {
+        let content = match b {
+            Block::Paragraph(i) => i,
+            Block::Heading { inlines, .. } => vec![Inline::Strong(inlines)],
+            Block::Image {
+                url,
+                alt,
+                link,
+                width,
+            } => vec![Inline::Image {
+                url,
+                alt,
+                link,
+                width,
+            }],
+            Block::CodeBlock { code, .. } => vec![Inline::Code(code.trim_end().to_string())],
+            Block::Diagram {
+                kind: DiagramKind::Math,
+                source,
+                ..
+            } => vec![inline_math(source.trim())],
+            Block::Diagram { source, .. } => vec![Inline::Code(source.trim_end().to_string())],
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
+                let mut lines = Vec::new();
+                for (n, item) in (start..).zip(items) {
+                    if !lines.is_empty() {
+                        lines.push(Inline::Text("\n".into()));
+                    }
+                    lines.push(Inline::Text(match (item.task, ordered) {
+                        (Some(true), _) => "☑ ".into(),
+                        (Some(false), _) => "☐ ".into(),
+                        (None, true) => format!("{n}. "),
+                        (None, false) => "• ".into(),
+                    }));
+                    lines.extend(cell_content(item.blocks));
+                }
+                lines
+            }
+            Block::Blockquote(blocks) | Block::Callout { blocks, .. } => cell_content(blocks),
+            Block::Table { headers, rows, .. } => {
+                let mut lines = Vec::new();
+                for row in std::iter::once(headers).chain(rows) {
+                    if row.iter().all(|c| c.is_empty()) {
+                        continue;
+                    }
+                    if !lines.is_empty() {
+                        lines.push(Inline::Text("\n".into()));
+                    }
+                    for (n, cell) in row.into_iter().enumerate() {
+                        if n > 0 {
+                            lines.push(Inline::Text(" | ".into()));
+                        }
+                        lines.extend(cell);
+                    }
+                }
+                lines
+            }
+            Block::Rule => continue,
+        };
+        if !out.is_empty() && !content.is_empty() {
+            out.push(Inline::Text("\n".into()));
+        }
+        out.extend(content);
+    }
+    out
+}
+
+/// Lay out `<tr>` rows as a table. A cell that spans columns or rows fills
+/// the first of them and leaves the others empty. Without a header row the
+/// headers are blank.
+fn html_table(rows: Vec<Vec<HtmlCell>>, header_row: bool) -> Block {
+    let has_header =
+        header_row || rows.len() > 1 && rows[0].iter().all(|c| c.head) && !rows[0].is_empty();
+    let mut grid: Vec<Vec<Option<Vec<Inline>>>> = Vec::with_capacity(rows.len());
+    let mut aligns: Vec<Align> = Vec::new();
+    let height = rows.len();
+    grid.resize_with(height, Vec::new);
+    for (y, row) in rows.into_iter().enumerate() {
+        let mut x = 0;
+        for cell in row {
+            // Columns taken by a cell that reaches down from above.
+            while grid[y].get(x).is_some_and(|c| c.is_some()) {
+                x += 1;
+            }
+            let (w, h) = (cell.attrs.colspan, cell.attrs.rowspan);
+            for line in &mut grid[y..height.min(y + h)] {
+                if line.len() < x + w {
+                    line.resize(x + w, None);
+                }
+                line[x..x + w].fill(Some(Vec::new()));
+            }
+            grid[y][x] = Some(cell.content);
+            if aligns.len() < x + w {
+                aligns.resize(x + w, Align::None);
+            }
+            if aligns[x] == Align::None && w == 1 {
+                aligns[x] = cell.attrs.align;
+            }
+            x += w;
+        }
+    }
+    let width = aligns.len();
+    let mut rows = grid.into_iter().map(|mut row| {
+        row.resize(width, None);
+        row.into_iter().map(Option::unwrap_or_default).collect()
+    });
+    let headers = if has_header { rows.next() } else { None };
+    Block::Table {
+        headers: headers.unwrap_or_else(|| vec![Vec::new(); width]),
+        rows: rows.collect(),
+        aligns,
     }
 }
 
@@ -1270,19 +2050,90 @@ fn blockquote_or_callout(mut blocks: Vec<Block>) -> Block {
 
 /// Inline content of a one-line Markdown snippet (a `<summary>`).
 fn inline_markdown(md: &str) -> Vec<Inline> {
-    let (blocks, _) = parse(md);
+    let (blocks, _) = read_blocks(&markdown_of(md));
     blocks
         .into_iter()
-        .find_map(|(_, b)| match b {
+        .find_map(|b| match b {
             Block::Paragraph(inlines) | Block::Heading { inlines, .. } => Some(inlines),
             _ => None,
         })
         .unwrap_or_else(|| vec![Inline::Text(md.to_string())])
 }
 
+/// The text of the `^[note]` that `src` shows as footnote `label`.
+pub fn inline_footnote(src: &str, label: &str) -> Option<String> {
+    if !src.contains("^[") || src.contains(&format!("[^{label}]:")) {
+        return None;
+    }
+    let (blocks, _) = read_blocks(strip_frontmatter(src));
+    let known = blocks.len();
+    let (blocks, _) = inline_footnotes(blocks, Vec::new());
+    blocks[known..].iter().find_map(|b| match b {
+        Block::Callout { title, blocks, .. } if inline_to_string(title) == label => {
+            match blocks.as_slice() {
+                [Block::Paragraph(note)] => Some(inline_to_string(note)),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Move every `^[note]` to a footnote at the end of the document, numbered
+/// past the footnotes the document names itself.
+fn inline_footnotes(mut blocks: Vec<Block>, mut offsets: Vec<u32>) -> (Vec<Block>, Vec<u32>) {
+    fn named(b: &Block, out: &mut u64) {
+        if let Block::Callout { kind, title, .. } = b {
+            if kind == "footnote" {
+                *out = (*out).max(inline_to_string(title).parse().unwrap_or(0));
+            }
+        }
+    }
+    fn walk(b: &mut Block, take: &mut impl FnMut(&mut Vec<Inline>)) {
+        match b {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => take(inlines),
+            Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
+                blocks.iter_mut().for_each(|b| walk(b, take))
+            }
+            Block::List { items, .. } => items
+                .iter_mut()
+                .flat_map(|i| &mut i.blocks)
+                .for_each(|b| walk(b, take)),
+            Block::Table { headers, rows, .. } => headers
+                .iter_mut()
+                .chain(rows.iter_mut().flatten())
+                .for_each(take),
+            _ => {}
+        }
+    }
+    // Each note sits at the end, so offsets still ascend.
+    let end = offsets.last().copied().unwrap_or(0);
+    let mut last = 0;
+    blocks.iter().for_each(|b| named(b, &mut last));
+    let mut notes = Vec::new();
+    for b in &mut blocks {
+        walk(b, &mut |inlines| {
+            while let Some(note) =
+                crate::compat::take_inline_footnote(inlines, &(last + 1).to_string())
+            {
+                last += 1;
+                notes.push(Block::Callout {
+                    kind: "footnote".into(),
+                    title: vec![Inline::Text(last.to_string())],
+                    blocks: vec![Block::Paragraph(note)],
+                    fold: None,
+                });
+            }
+        });
+    }
+    offsets.extend(notes.iter().map(|_| end));
+    blocks.extend(notes);
+    (blocks, offsets)
+}
+
 /// Apply [`crate::compat::enrich_inlines`] through the document. An image
-/// embed (`![[pic.png]]`) becomes an image block after its paragraph, with
-/// the paragraph's offset; a paragraph left empty is dropped.
+/// embed (`![[pic.png]]`) becomes an image block where it stands, with the
+/// paragraph's offset; a paragraph left empty is dropped.
 fn enrich_blocks(blocks: Vec<Block>, offsets: Vec<u32>) -> (Vec<Block>, Vec<u32>) {
     let mut out = Vec::with_capacity(blocks.len());
     let mut out_off = Vec::with_capacity(offsets.len());
@@ -1298,35 +2149,51 @@ fn enrich_blocks(blocks: Vec<Block>, offsets: Vec<u32>) -> (Vec<Block>, Vec<u32>
 
 fn enrich_block(b: Block) -> Vec<Block> {
     use crate::compat::enrich_inlines;
-    let mut embeds = Vec::new();
-    let mut out = match b {
+    match b {
         Block::Paragraph(inlines) => {
-            let inlines = crate::compat::strip_block_id(enrich_inlines(inlines, &mut embeds));
-            if embeds.is_empty() || !is_blank(&inlines) {
-                vec![Block::Paragraph(inlines)]
-            } else {
-                Vec::new()
-            }
+            let (blocks, images) = split_images(enrich_inlines(inlines));
+            let mut blocks: Vec<Block> = blocks
+                .into_iter()
+                .map(|b| match b {
+                    Block::Paragraph(i) => Block::Paragraph(crate::compat::strip_block_id(i)),
+                    other => other,
+                })
+                .collect();
+            blocks.extend(images);
+            blocks
         }
-        Block::Heading { level, id, inlines } => vec![Block::Heading {
-            level,
-            id,
-            inlines: enrich_inlines(inlines, &mut embeds),
-        }],
+        Block::Heading { level, id, inlines } => {
+            let mut inlines = enrich_inlines(inlines);
+            let images = take_images(&mut inlines);
+            let mut out = vec![Block::Heading { level, id, inlines }];
+            out.extend(images);
+            out
+        }
         Block::Blockquote(blocks) => vec![Block::Blockquote(enrich_children(blocks))],
         Block::Callout {
             kind,
             title,
             blocks,
             fold,
-        } => vec![Block::Callout {
-            kind,
-            title: enrich_inlines(title, &mut embeds),
-            blocks: enrich_children(blocks),
-            fold,
-        }],
-        Block::List { ordered, items } => vec![Block::List {
+        } => {
+            let mut title = enrich_inlines(title);
+            let images = take_images(&mut title);
+            let mut out = vec![Block::Callout {
+                kind,
+                title,
+                blocks: enrich_children(blocks),
+                fold,
+            }];
+            out.extend(images);
+            out
+        }
+        Block::List {
             ordered,
+            start,
+            items,
+        } => vec![Block::List {
+            ordered,
+            start,
             items: items
                 .into_iter()
                 .map(|it| ListItem {
@@ -1335,22 +2202,97 @@ fn enrich_block(b: Block) -> Vec<Block> {
                 })
                 .collect(),
         }],
-        Block::Table { headers, rows } => {
-            let mut cell = |c: Vec<Inline>| enrich_inlines(c, &mut embeds);
-            let headers = headers.into_iter().map(&mut cell).collect();
-            let rows = rows
+        Block::Table {
+            aligns,
+            headers,
+            rows,
+        } => vec![Block::Table {
+            aligns,
+            headers: headers.into_iter().map(enrich_inlines).collect(),
+            rows: rows
                 .into_iter()
-                .map(|r| r.into_iter().map(&mut cell).collect())
-                .collect();
-            vec![Block::Table { headers, rows }]
-        }
+                .map(|r| r.into_iter().map(enrich_inlines).collect())
+                .collect(),
+        }],
         other => vec![other],
+    }
+}
+
+/// Cut a paragraph at the images in it. The second list holds images from
+/// inside bold or other styled text, which cannot be cut.
+fn split_images(inlines: Vec<Inline>) -> (Vec<Block>, Vec<Block>) {
+    if !inlines.iter().any(has_image) {
+        return (vec![Block::Paragraph(inlines)], Vec::new());
+    }
+    let mut blocks = Vec::new();
+    let mut nested = Vec::new();
+    let mut run = Vec::new();
+    let flush = |run: &mut Vec<Inline>, blocks: &mut Vec<Block>| {
+        let run = std::mem::take(run);
+        if !is_blank(&run) {
+            blocks.push(Block::Paragraph(trim_breaks(run)));
+        }
     };
-    out.extend(embeds.into_iter().map(|(url, alt)| Block::Image {
-        url,
-        alt,
-        link: None,
-    }));
+    for i in inlines {
+        let mut one = vec![i];
+        let images = take_images(&mut one);
+        if one.is_empty() {
+            flush(&mut run, &mut blocks);
+            blocks.extend(images);
+        } else {
+            nested.extend(images);
+            run.extend(one);
+        }
+    }
+    flush(&mut run, &mut blocks);
+    (blocks, nested)
+}
+
+fn has_image(i: &Inline) -> bool {
+    match i {
+        Inline::Image { .. } => true,
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. }
+        | Inline::Link { children: c, .. } => c.iter().any(has_image),
+        _ => false,
+    }
+}
+
+/// Take every image out of `v`, as blocks. Styled text left empty goes too.
+fn take_images(v: &mut Vec<Inline>) -> Vec<Block> {
+    let mut out = Vec::new();
+    if !v.iter().any(has_image) {
+        return out;
+    }
+    v.retain_mut(|i| match i {
+        Inline::Image {
+            url,
+            alt,
+            link,
+            width,
+        } => {
+            out.push(Block::Image {
+                url: std::mem::take(url),
+                alt: std::mem::take(alt),
+                link: link.take(),
+                width: *width,
+            });
+            false
+        }
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. }
+        | Inline::Link { children: c, .. } => {
+            out.extend(take_images(c));
+            !c.is_empty()
+        }
+        _ => true,
+    });
     out
 }
 
@@ -1408,7 +2350,11 @@ fn inline_to_string(v: &[Inline]) -> String {
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
         Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 stringify_inline(x, s);
             }
@@ -1418,6 +2364,7 @@ fn stringify_inline(i: &Inline, s: &mut String) {
                 stringify_inline(x, s);
             }
         }
+        Inline::Image { alt, .. } => s.push_str(alt),
     }
 }
 
@@ -1482,6 +2429,7 @@ mod tests {
                 Inline::Strong(c)
                 | Inline::Strike(c)
                 | Inline::Highlight(c)
+                | Inline::Tag { children: c, .. }
                 | Inline::Link { children: c, .. } => collect_emph(c, out),
                 _ => {}
             }
@@ -1749,13 +2697,20 @@ mod tests {
         let mut out = Vec::new();
         for block in blocks {
             match block {
-                Block::Image { url, alt, link } => {
+                Block::Image { url, alt, link, .. } => {
                     out.push((url.clone(), alt.clone(), link.clone()))
                 }
                 Block::Blockquote(inner) => out.extend(images(inner)),
                 Block::List { items, .. } => {
                     for item in items {
                         out.extend(images(&item.blocks));
+                    }
+                }
+                Block::Table { headers, rows, .. } => {
+                    for i in headers.iter().chain(rows.iter().flatten()).flatten() {
+                        if let Inline::Image { url, alt, link, .. } = i {
+                            out.push((url.clone(), alt.clone(), link.clone()));
+                        }
                     }
                 }
                 _ => {}
@@ -1890,11 +2845,13 @@ mod tests {
                     url: "a.svg".into(),
                     alt: "a".into(),
                     link: Some("u1".into()),
+                    width: None,
                 },
                 Block::Image {
                     url: "b.svg".into(),
                     alt: "b".into(),
                     link: Some("u2".into()),
+                    width: None,
                 },
             ]
         );
@@ -1957,7 +2914,7 @@ mod tests {
             Block::List { items, .. } => items
                 .iter()
                 .any(|it| it.blocks.iter().any(block_has_synthetic_marker)),
-            Block::Table { headers, rows } => {
+            Block::Table { headers, rows, .. } => {
                 headers.iter().flatten().any(inline_has_synthetic_marker)
                     || rows
                         .iter()
@@ -1975,11 +2932,16 @@ mod tests {
             Inline::Math { tex, text, .. } => {
                 has_synthetic_marker(tex) || has_synthetic_marker(text)
             }
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                c.iter().any(inline_has_synthetic_marker)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => c.iter().any(inline_has_synthetic_marker),
             Inline::Link { url, children } => {
                 has_synthetic_marker(url) || children.iter().any(inline_has_synthetic_marker)
+            }
+            Inline::Image { url, alt, .. } => {
+                has_synthetic_marker(url) || has_synthetic_marker(alt)
             }
         }
     }
@@ -2229,7 +3191,10 @@ mod tests {
     #[test]
     fn unfinished_html_tag_does_not_recurse() {
         let b = blocks_of("<div\n");
-        assert_eq!(b, vec![Block::Paragraph(vec![text("<div")])]);
+        assert!(
+            matches!(b.as_slice(), [Block::Paragraph(p)] if inline_to_string(p) == "<div"),
+            "{b:?}"
+        );
         let b = blocks_of("<aside>\n<span\n");
         assert!(
             matches!(&b[0], Block::Callout { blocks, .. } if !blocks.is_empty()),
@@ -2266,7 +3231,8 @@ mod tests {
                 Block::Image {
                     url: "a.png".into(),
                     alt: String::new(),
-                    link: None
+                    link: None,
+                    width: Some(200),
                 },
                 Block::Paragraph(vec![text("Hello")]),
             ]
@@ -2346,7 +3312,8 @@ mod tests {
             Block::Image {
                 url: "wiki:pic.png".into(),
                 alt: "pic.png".into(),
-                link: None
+                link: None,
+                width: None,
             }
         );
         let Block::Table { rows, .. } = &b[2] else {
@@ -2362,5 +3329,107 @@ mod tests {
             b[0],
             Block::Paragraph(vec![Inline::Code("[[x]] ==y==".into())])
         );
+    }
+
+    #[test]
+    fn html_tables_lay_out_spans_and_left_out_closing_tags() {
+        let b = blocks_of(
+            "<table><tr><th colspan=2>AB<th>C\n<tr><td rowspan=2>x<td>1<td>2\n\
+             <tr><td>3<td><ul><li>p<li>q</ul></table>\n",
+        );
+        let [Block::Table { headers, rows, .. }] = b.as_slice() else {
+            panic!("{b:?}")
+        };
+        let row = |r: &[Vec<Inline>]| r.iter().map(|c| inline_to_string(c)).collect::<Vec<_>>();
+        assert_eq!(row(headers), ["AB", "", "C"]);
+        assert_eq!(row(&rows[0]), ["x", "1", "2"]);
+        assert_eq!(row(&rows[1]), ["", "3", "• p\n• q"]);
+    }
+
+    #[test]
+    fn html_left_open_in_a_container_ends_with_it() {
+        let b = blocks_of("> <details>\n> <summary>S</summary>\n> inner\n\nafter <b>bold\n");
+        let [Block::Blockquote(q), Block::Paragraph(p)] = b.as_slice() else {
+            panic!("{b:?}")
+        };
+        assert!(matches!(q.as_slice(), [Block::Callout { kind, .. }] if kind == "details"));
+        assert_eq!(p[1], Inline::Strong(vec![text("bold")]));
+    }
+
+    #[test]
+    fn broken_html_neither_hangs_nor_loses_text() {
+        for src in [
+            "<div",
+            "<div>\n<div <p>a</p>\n",
+            "- <img src=a.png>\n- <?php echo 1 ?>\n",
+            "</td></table></li>\n\ntext\n",
+            "<table><li>a</table>\n",
+            "<li>a\n<td>b\n",
+            "<!DOCTYPE html>\n<html><body>\ntext\n",
+            "<a href=\"x",
+            "<table><tr><td colspan=999999999 rowspan=999999999>a</table>\n",
+        ] {
+            parse(src);
+        }
+        let b = blocks_of("</td></table></li>\n\ntext\n");
+        assert_eq!(b, vec![Block::Paragraph(vec![text("text")])]);
+        let b = blocks_of("<li>a</li>\n");
+        assert_eq!(b, vec![Block::Paragraph(vec![text("a")])]);
+    }
+
+    #[test]
+    fn blocks_cut_out_of_a_paragraph_keep_their_lines() {
+        let src = "one\n![a](a.png)\ntwo https://a.b/c\n\n\\[ x^2 \\]\n\nthree\n";
+        let (blocks, offsets) = parse(src);
+        let lines: Vec<usize> = offsets
+            .iter()
+            .map(|&o| src[..o as usize].matches('\n').count() + 1)
+            .collect();
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert_eq!(lines, [1, 2, 3, 5, 7]);
+    }
+
+    #[test]
+    fn dollar_signs_in_an_address_stay_in_it() {
+        let b = blocks_of("https://a.b/?x=$1&y=$2 and $5\n");
+        let [Block::Paragraph(p)] = b.as_slice() else {
+            panic!("{b:?}")
+        };
+        assert!(
+            matches!(&p[0], Inline::Link { url, .. } if url == "https://a.b/?x=$1&y=$2"),
+            "{p:?}"
+        );
+        assert_eq!(inline_to_string(p), "https://a.b/?x=$1&y=$2 and $5");
+    }
+
+    #[test]
+    fn inline_footnotes_are_numbered_after_named_ones() {
+        let b = blocks_of("A^[one [x] *y*] B[^1] C^[note two]\n\n[^1]: named\n");
+        let labels: Vec<String> = b
+            .iter()
+            .filter_map(|b| match b {
+                Block::Callout { title, .. } => Some(inline_to_string(title)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["1", "2", "3"]);
+        let Block::Paragraph(p) = &b[0] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(inline_to_string(p), "A[2] B[1] C[3]");
+        let src = "A^[one [x] *y*] B[^1] C^[note two]\n\n[^1]: named\n";
+        assert_eq!(inline_footnote(src, "3").as_deref(), Some("note two"));
+        assert_eq!(inline_footnote(src, "1"), None);
+        let b = blocks_of("IDEA = /^[+a]\\s/ and ^[a-z] here\n");
+        assert_eq!(b.len(), 1, "{b:?}");
+    }
+
+    #[test]
+    fn plain_blocks_keep_the_ids_they_had() {
+        // Fold state and scroll anchors are kept by these.
+        let ids = |src: &str| parse(src).0.iter().map(|(id, _)| id.0).collect::<Vec<_>>();
+        assert_eq!(ids("| a |\n|---|\n| b |\n"), [17_836_875_344_060_938_043]);
+        assert_ne!(ids("| a |\n|---|\n| b |\n"), ids("| a |\n|--:|\n| b |\n"));
+        assert_ne!(ids("1. a\n"), ids("2. a\n"));
     }
 }

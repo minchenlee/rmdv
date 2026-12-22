@@ -24,7 +24,7 @@ machine-readable IPC control interface.
 - Workspace browser: open a folder, navigate the file tree sidebar
 - Mermaid diagrams rendered natively, no JS, no browser
 - Graphviz DOT diagrams rendered natively
-- Block LaTeX math (`$$…$$`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
+- Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
 - Mind-map view (`⌘M`): any Markdown, JSON, or YAML document as a collapsible tree
 - Full Mindmap workspace (`⌘⇧M`): navigate folders and files as a bounded, keyboard-first graph
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
@@ -53,7 +53,7 @@ machine-readable IPC control interface.
 - Auto-update: checks GitHub releases, SHA-256 verifies; signed + notarized on macOS
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
-- Reads notes exported from Notion, Obsidian, Bear, Typora and Apple Notes: callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
+- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
 
 ## Screenshots
 

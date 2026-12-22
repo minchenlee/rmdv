@@ -11,7 +11,7 @@
 //! makes no network request at all. The page follows the reader's
 //! light/dark system setting.
 
-use crate::ast::{Block, DiagramKind, HlSpan, HlStyle, Inline, ListItem};
+use crate::ast::{Align, Block, DiagramKind, HlSpan, HlStyle, Inline, InlineTag, ListItem};
 use crate::diagram::render_blocking;
 use crate::theme::{Palette, ReadingWidth, SyntaxPalette, Typography};
 use std::fmt::Write as _;
@@ -289,10 +289,15 @@ fn plain(inlines: &[Inline]) -> String {
     let mut s = String::new();
     for i in inlines {
         match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                s.push_str(&plain(c))
-            }
+            Inline::Text(t)
+            | Inline::Code(t)
+            | Inline::Math { text: t, .. }
+            | Inline::Image { alt: t, .. } => s.push_str(t),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => s.push_str(&plain(c)),
             Inline::Link { children, .. } => s.push_str(&plain(children)),
         }
     }
@@ -326,20 +331,37 @@ impl Writer<'_> {
                 }
                 self.out.push_str("</blockquote>\n");
             }
-            Block::List { ordered, items } => self.list(*ordered, items),
-            Block::Table { headers, rows } => {
-                self.out
-                    .push_str("<div class=\"table\"><table>\n<thead><tr>");
-                for h in headers {
-                    self.out.push_str("<th>");
-                    self.inlines(h);
-                    self.out.push_str("</th>");
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => self.list(*ordered, *start, items),
+            Block::Table {
+                aligns,
+                headers,
+                rows,
+            } => {
+                let align = |column: usize| match aligns.get(column) {
+                    Some(Align::Left) => " style=\"text-align:left\"",
+                    Some(Align::Center) => " style=\"text-align:center\"",
+                    Some(Align::Right) => " style=\"text-align:right\"",
+                    _ => "",
+                };
+                self.out.push_str("<div class=\"table\"><table>\n");
+                if headers.iter().any(|h| !h.is_empty()) {
+                    self.out.push_str("<thead><tr>");
+                    for (column, h) in headers.iter().enumerate() {
+                        let _ = write!(self.out, "<th{}>", align(column));
+                        self.inlines(h);
+                        self.out.push_str("</th>");
+                    }
+                    self.out.push_str("</tr></thead>\n");
                 }
-                self.out.push_str("</tr></thead>\n<tbody>\n");
+                self.out.push_str("<tbody>\n");
                 for row in rows {
                     self.out.push_str("<tr>");
-                    for cell in row {
-                        self.out.push_str("<td>");
+                    for (column, cell) in row.iter().enumerate() {
+                        let _ = write!(self.out, "<td{}>", align(column));
                         self.inlines(cell);
                         self.out.push_str("</td>");
                     }
@@ -347,12 +369,17 @@ impl Writer<'_> {
                 }
                 self.out.push_str("</tbody></table></div>\n");
             }
-            Block::Image { url, alt, link } => {
+            Block::Image {
+                url,
+                alt,
+                link,
+                width,
+            } => {
                 self.out.push_str("<p class=\"image\">");
                 if let Some(link) = link {
                     let _ = write!(self.out, "<a href=\"{}\">", esc(&self.href(link)));
                 }
-                self.image(url, alt);
+                self.image(url, alt, *width);
                 if link.is_some() {
                     self.out.push_str("</a>");
                 }
@@ -369,14 +396,17 @@ impl Writer<'_> {
         }
     }
 
-    fn list(&mut self, ordered: bool, items: &[ListItem]) {
+    fn list(&mut self, ordered: bool, start: u64, items: &[ListItem]) {
         let tag = if ordered { "ol" } else { "ul" };
         let tasks = items.iter().any(|i| i.task.is_some());
-        if tasks {
-            let _ = writeln!(self.out, "<{tag} class=\"tasks\">");
-        } else {
-            let _ = writeln!(self.out, "<{tag}>");
+        let _ = write!(self.out, "<{tag}");
+        if ordered && start != 1 {
+            let _ = write!(self.out, " start=\"{start}\"");
         }
+        if tasks {
+            self.out.push_str(" class=\"tasks\"");
+        }
+        self.out.push_str(">\n");
         for item in items {
             match item.task {
                 Some(done) => {
@@ -568,6 +598,29 @@ impl Writer<'_> {
             Inline::Strong(c) => self.wrap("strong", c),
             Inline::Strike(c) => self.wrap("del", c),
             Inline::Highlight(c) => self.wrap("mark", c),
+            Inline::Tag { tag, children } => self.wrap(
+                match tag {
+                    InlineTag::Underline => "u",
+                    InlineTag::Sub => "sub",
+                    InlineTag::Sup => "sup",
+                    InlineTag::Kbd => "kbd",
+                },
+                children,
+            ),
+            Inline::Image {
+                url,
+                alt,
+                link,
+                width,
+            } => {
+                if let Some(link) = link {
+                    let _ = write!(self.out, "<a href=\"{}\">", esc(&self.href(link)));
+                }
+                self.image(url, alt, *width);
+                if link.is_some() {
+                    self.out.push_str("</a>");
+                }
+            }
             Inline::Link { url, children } => {
                 let href = self.href(url);
                 let _ = write!(self.out, "<a href=\"{}\">", esc(&href));
@@ -610,7 +663,8 @@ impl Writer<'_> {
         url.to_string()
     }
 
-    fn image(&mut self, url: &str, alt: &str) {
+    fn image(&mut self, url: &str, alt: &str, width: Option<u32>) {
+        let size = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
         if is_remote(url) {
             if self.opts.offline {
                 let label = if alt.is_empty() { url } else { alt };
@@ -623,7 +677,7 @@ impl Writer<'_> {
             } else {
                 let _ = write!(
                     self.out,
-                    "<img src=\"{}\" alt=\"{}\" loading=\"lazy\">",
+                    "<img src=\"{}\" alt=\"{}\"{size} loading=\"lazy\">",
                     esc(url),
                     esc(alt)
                 );
@@ -631,16 +685,26 @@ impl Writer<'_> {
             return;
         }
         if url.starts_with("data:") {
-            let _ = write!(self.out, "<img src=\"{}\" alt=\"{}\">", esc(url), esc(alt));
+            let _ = write!(
+                self.out,
+                "<img src=\"{}\" alt=\"{}\"{size}>",
+                esc(url),
+                esc(alt)
+            );
             return;
         }
         match self.embed_local(url) {
             Some(data) => {
-                let _ = write!(self.out, "<img src=\"{data}\" alt=\"{}\">", esc(alt));
+                let _ = write!(self.out, "<img src=\"{data}\" alt=\"{}\"{size}>", esc(alt));
             }
             None => {
                 let src = self.href(url);
-                let _ = write!(self.out, "<img src=\"{}\" alt=\"{}\">", esc(&src), esc(alt));
+                let _ = write!(
+                    self.out,
+                    "<img src=\"{}\" alt=\"{}\"{size}>",
+                    esc(&src),
+                    esc(alt)
+                );
             }
         }
     }
@@ -921,6 +985,7 @@ code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,mon
 pre{background:var(--code-bg);border:1px solid var(--code-border);border-radius:8px;padding:10px 12px;overflow:auto;line-height:1.5}
 pre code{background:none;border:0;padding:0}
 hr{border:0;border-top:1px solid var(--rule);margin:1.6em 0}
+kbd{font:.85em/1.2 "JetBrains Mono",ui-monospace,Menlo,monospace;border:1px solid var(--code-border);border-bottom-width:2px;border-radius:4px;padding:.1em .4em;background:var(--code-bg)}
 mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 .15em}
 del{color:var(--muted)}
 img{max-width:100%;height:auto;border-radius:6px}
@@ -972,6 +1037,25 @@ mod tests {
         assert!(html.contains("<strong>bold</strong>"));
         assert!(!html.contains("<script"));
         assert!(!html.contains("<link"));
+    }
+
+    #[test]
+    fn alignment_sizes_numbers_and_tags_are_kept() {
+        let html = export(
+            "| a | b |\n|:-:|--:|\n| ![x](http://x.y/i.png) | H<sub>2</sub> |\n\n\
+             3. c\n\n![w\\|40](http://x.y/w.png)\n",
+        );
+        for want in [
+            "<th style=\"text-align:center\">a</th>",
+            "<td style=\"text-align:right\">H<sub>2</sub></td>",
+            "<td style=\"text-align:center\"><img src=\"http://x.y/i.png\"",
+            "<ol start=\"3\">",
+            "alt=\"w\" width=\"40\"",
+        ] {
+            assert!(html.contains(want), "{want}\n{html}");
+        }
+        let html = export("<table><tr><td>a</td></tr></table>\n");
+        assert!(!html.contains("<thead>") && html.contains("<td>a</td>"));
     }
 
     #[test]
