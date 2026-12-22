@@ -1308,6 +1308,11 @@ fn key_caps_keep_a_digit_range_in_one_cap() {
     assert_eq!(key_cap_labels("⌘K 0–6"), vec!["⌘", "K", "0–6"]);
     assert_eq!(key_cap_labels("Home / g"), vec!["Home", "/", "g"]);
     assert_eq!(key_cap_labels("⌘⇧W"), vec!["⌘", "⇧", "W"]);
+    assert_eq!(
+        key_cap_labels("Space ⇧Space"),
+        vec!["Space", "⇧", "Space"],
+        "a named key after a modifier stays whole"
+    );
 }
 
 #[test]
