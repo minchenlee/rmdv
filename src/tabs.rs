@@ -163,6 +163,21 @@ impl Tabs {
         Some(index)
     }
 
+    /// Insert `tab` at `index` (the end, when the list got shorter) without
+    /// showing it: the active tab stays the same. Returns its index, or
+    /// `None` when the list is full.
+    pub fn insert_at(&mut self, index: usize, tab: Tab) -> Option<usize> {
+        if self.tabs.len() >= MAX_TABS {
+            return None;
+        }
+        let index = index.min(self.tabs.len());
+        if !self.tabs.is_empty() && index <= self.active {
+            self.active += 1;
+        }
+        self.tabs.insert(index, tab);
+        Some(index)
+    }
+
     /// Put `path` in the active tab, or in a new first tab when there is
     /// none. Its reading context starts over.
     pub fn replace_active(&mut self, path: PathBuf, root: Option<&Path>) {

@@ -42,6 +42,23 @@ a 3,000-line code block used 7.5 s of CPU instead of 16.7 s in the list, 5.8
 instead of 9.4 in the table, and 5.3 instead of 9.1 in the code. The process
 held 223 MB instead of 424 MB.
 
+On a MacBook Air (Apple M2, 16 GB, macOS 26.7.3, release build with LTO), same
+benchmark, middle of two runs, in ms:
+
+| Document | Open before | after | Scroll p50 before | after | Scroll p95 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short note, 6 KB | 19.3 | 9.2 | 0.145 | 0.084 | 0.153 | 0.091 |
+| Prose, 250 paragraphs | 68.6 | 15.8 | 0.72 | 0.37 | 1.37 | 0.67 |
+| Prose, 1.7 MB | 45.4 | 37.1 | 0.185 | 0.104 | 4.31 | 0.68 |
+| Chinese prose, 2.2 MB | 68.3 | 39.6 | 0.216 | 0.231 | 8.92 | 1.56 |
+| List, 354 KB | 592 | 17.4 | 10.4 | 0.142 | 10.9 | 0.150 |
+| Table, 58 KB | 102 | 10.2 | 5.28 | 0.137 | 5.88 | 0.142 |
+| Code block, 337 KB | 2047 | 85.3 | 17.6 | 0.195 | 18.7 | 0.211 |
+| JSON file, 95 KB | 272 | 23.2 | 6.84 | 0.148 | 7.49 | 0.156 |
+
+In a window on that Mac, 20 jumps through the mixed note took 3–5 s of CPU
+instead of 17–22 s, and the process held about 150 MB instead of 295 MB.
+
 Costs: row heights outside the window are estimates, so the scrollbar thumb
 can shift slightly while a long block is read for the first time. The text in
 view does not move. Jumps are aimed again on every frame of their slide.

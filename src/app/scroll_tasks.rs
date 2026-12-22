@@ -44,6 +44,52 @@ pub(super) fn edge_scroll(
     )
 }
 
+/// Measure the reader as it is laid out now; see [`Message::ReaderLaidOut`].
+pub(super) fn measure_reader(body_id: iced::widget::Id) -> Task<Message> {
+    struct MeasureReader {
+        body_id: iced::widget::Id,
+        layout: Option<ReaderLayout>,
+    }
+
+    impl iced::advanced::widget::Operation<Message> for MeasureReader {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+        ) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            content_bounds: iced::Rectangle,
+            translation: iced::Vector,
+            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            if id == Some(&self.body_id) {
+                self.layout = Some(ReaderLayout {
+                    view: bounds.size(),
+                    content: content_bounds.size(),
+                    offset: translation.y,
+                });
+            }
+        }
+
+        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+            self.layout
+                .map_or(iced::advanced::widget::operation::Outcome::None, |layout| {
+                    iced::advanced::widget::operation::Outcome::Some(Message::ReaderLaidOut(layout))
+                })
+        }
+    }
+
+    iced::advanced::widget::operate(MeasureReader {
+        body_id,
+        layout: None,
+    })
+}
+
 /// Where a jump puts its block.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Landing {

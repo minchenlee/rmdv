@@ -35,6 +35,7 @@ pub mod picker;
 pub mod plain_text;
 pub mod prefs;
 pub mod prepare;
+pub mod reading_log;
 pub mod recent;
 pub mod render;
 pub mod row_window;

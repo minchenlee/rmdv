@@ -127,6 +127,8 @@ pub(super) enum MenuCommand {
     CommandPalette,
     Back,
     Forward,
+    GoToHeading,
+    ReopenTab,
     Tab(u8),
     NextTab,
     PreviousTab,
@@ -182,7 +184,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 50] = [
+    pub(super) const ALL: [MenuCommand; 52] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -218,6 +220,8 @@ impl MenuCommand {
         MenuCommand::CommandPalette,
         MenuCommand::Back,
         MenuCommand::Forward,
+        MenuCommand::GoToHeading,
+        MenuCommand::ReopenTab,
         MenuCommand::Tab(0),
         MenuCommand::Tab(1),
         MenuCommand::Tab(2),
@@ -358,6 +362,12 @@ impl MenuCommand {
             }),
             C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']'), |m| {
                 matches!(m, Message::HistoryGo(HistoryDir::Forward))
+            }),
+            C::GoToHeading => keyed(p("Go to Heading…"), Shortcut::cmd_shift('o'), |m| {
+                matches!(m, Message::OpenHeadingList)
+            }),
+            C::ReopenTab => keyed(p("Reopen Closed Tab"), Shortcut::cmd_shift('t'), |m| {
+                matches!(m, Message::TabReopenClosed)
             }),
             C::Tab(index) => {
                 let index = usize::from(index).min(TAB_SHORTCUTS - 1);
@@ -560,6 +570,7 @@ impl App {
                 Entry::Separator,
                 item(C::CloseTab),
                 item(C::CloseWindow),
+                item(C::ReopenTab),
                 Entry::Separator,
                 item(C::Refresh),
                 item(C::RevealInFinder),
@@ -620,6 +631,7 @@ impl App {
             vec![
                 item(C::Back),
                 item(C::Forward),
+                item(C::GoToHeading),
                 Entry::Separator,
                 Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
                 item(C::NextTab),
