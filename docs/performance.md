@@ -19,18 +19,19 @@ shaping plans is evicted constantly by text that mixes scripts.
 `cargo bench --bench reader_frame`, medians in ms. Measured in a 4-core cloud
 Linux container without LTO, **not** on the M2 used elsewhere in this file, so
 compare only within a row. `scroll` is one wheel event and the frame after it:
-event, update, view, layout, and draw calls, without the GPU.
+event, update, the scroll corrections that follow, view, layout, and draw
+calls, without the GPU. Middle of two full runs (five for Chinese and code).
 
 | Document | Open before | Open after | Scroll p50 before | after | Scroll p95 before | after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Short note, 6 KB | 10.5 | 4.9 | 0.35 | 0.25 | 0.46 | 0.28 |
-| Prose, 250 paragraphs | 54.6 | 16.5 | 1.87 | 1.25 | 2.74 | 1.52 |
-| Prose, 1.7 MB | 87.7 | 90.2 | 0.45 | 0.31 | 4.77 | 1.39 |
-| Chinese prose, 2.2 MB | 598 | 85.6 | 0.84 | 0.83 | 160 | 2.75 |
-| List, 354 KB | 619 | 20.9 | 35.6 | 0.47 | 40.3 | 0.55 |
-| Table, 58 KB | 76.8 | 6.5 | 15.0 | 0.48 | 18.0 | 0.71 |
-| Code block, 337 KB | 868 | 145 | 39.5 | 0.61 | 43.0 | 0.71 |
-| JSON file, 95 KB | 209 | 36.6 | 7.88 | 0.34 | 9.09 | 0.41 |
+| Short note, 6 KB | 11.3 | 5.2 | 0.38 | 0.25 | 0.53 | 0.39 |
+| Prose, 250 paragraphs | 51.4 | 23.2 | 1.90 | 1.42 | 3.40 | 2.22 |
+| Prose, 1.7 MB | 100 | 110 | 0.45 | 0.32 | 6.85 | 2.11 |
+| Chinese prose, 2.2 MB | 648 | 95 | 0.84 | 0.87 | 131 | 3.8 |
+| List, 354 KB | 638 | 27 | 39.1 | 0.48 | 44.2 | 0.61 |
+| Table, 58 KB | 100 | 7.6 | 16.4 | 0.49 | 19.7 | 0.64 |
+| Code block, 337 KB | 975 | 165 | 39.4 | 0.57 | 50.0 | 0.74 |
+| JSON file, 95 KB | 235 | 40 | 9.15 | 0.38 | 10.7 | 0.50 |
 
 Peak memory of the same benchmark process: list 171 → 33 MB, table 66 → 28 MB,
 code 271 → 54 MB, JSON 140 → 30 MB; prose is unchanged.

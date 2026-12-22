@@ -13,6 +13,8 @@
 //! - `scroll`: one wheel step, median / p95 over a scroll through the document.
 
 use iced::advanced::renderer::Headless;
+use iced::advanced::widget::operation::{Operation, Outcome};
+use iced::futures::{FutureExt, StreamExt};
 use iced::{mouse, Event, Font, Pixels, Point, Size};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use rmdv::app::{App, Message};
@@ -24,6 +26,9 @@ const AT: Point = Point::new(640.0, 400.0);
 const SCROLL_STEPS: usize = 120;
 /// Stop a measurement early once it has run this long.
 const BUDGET: Duration = Duration::from_secs(6);
+
+/// Passes a frame may take to settle; what is left goes to the next frame.
+const MAX_PASSES: usize = 4;
 
 struct NoClipboard;
 impl iced::advanced::Clipboard for NoClipboard {
@@ -38,6 +43,8 @@ struct Driver {
     renderer: iced::Renderer,
     cache: Option<Cache>,
     runtime: tokio::runtime::Runtime,
+    /// Messages the last frame left for this one.
+    pending: Vec<Message>,
 }
 
 impl Driver {
@@ -53,13 +60,13 @@ impl Driver {
             renderer,
             cache: Some(Cache::default()),
             runtime: tokio::runtime::Runtime::new().expect("tokio runtime"),
+            pending: Vec::new(),
         }
     }
 
     /// Runs `message` and everything it leads to, except timers: tasks still
     /// pending after `patience` are dropped.
     fn dispatch(&mut self, message: Message, patience: Duration) {
-        use iced::futures::StreamExt;
         let mut queue = vec![message];
         while let Some(message) = queue.pop() {
             let task = self.app.update(message);
@@ -73,32 +80,33 @@ impl Driver {
             {
                 match action {
                     iced_runtime::Action::Output(m) => queue.push(m),
-                    iced_runtime::Action::Widget(mut op) => self.operate(op.as_mut()),
+                    iced_runtime::Action::Widget(op) => self.operate(op),
                     _ => {}
                 }
             }
         }
     }
 
-    fn operate(&mut self, op: &mut dyn iced::advanced::widget::Operation) {
+    fn operate(&mut self, op: Box<dyn Operation>) {
         let mut ui = UserInterface::build(
             self.app.view(),
             SIZE,
             self.cache.take().unwrap_or_default(),
             &mut self.renderer,
         );
-        ui.operate(&self.renderer, op);
+        operate(&mut ui, &self.renderer, op);
         self.cache = Some(ui.into_cache());
     }
 
     /// One frame as the event loop runs it: `events` through the widgets that
-    /// are already on screen, their messages through the app, a rebuilt and
-    /// laid-out view if there were any, a redraw event, and the draw. The
+    /// are already on screen, then their messages through the app, a rebuilt
+    /// and laid-out view, the widget operations the app asked for, and a
+    /// redraw event, again while that brings new messages; then the draw. The
     /// view the events go to is built off the clock: the event loop still has
     /// it from the frame before.
     fn frame(&mut self, events: &[Event]) -> Duration {
-        let mut messages = Vec::new();
         let mut spent = Duration::ZERO;
+        let mut messages = std::mem::take(&mut self.pending);
         if !events.is_empty() {
             let mut ui = UserInterface::build(
                 self.app.view(),
@@ -118,36 +126,71 @@ impl Driver {
             spent += started.elapsed();
         }
         let started = Instant::now();
-        for message in messages.drain(..) {
-            let _ = self.app.update(message);
+        for pass in 1..=MAX_PASSES {
+            // Timers inside a task need the runtime; they do not finish here.
+            let _runtime = self.runtime.enter();
+            let tasks: Vec<_> = messages
+                .drain(..)
+                .filter_map(|message| iced_runtime::task::into_stream(self.app.update(message)))
+                .collect();
+            let mut ui = UserInterface::build(
+                self.app.view(),
+                SIZE,
+                self.cache.take().unwrap_or_default(),
+                &mut self.renderer,
+            );
+            for mut task in tasks {
+                while let Some(Some(action)) = task.next().now_or_never() {
+                    match action {
+                        iced_runtime::Action::Output(message) => messages.push(message),
+                        iced_runtime::Action::Widget(op) => {
+                            operate(&mut ui, &self.renderer, op);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let _ = ui.update(
+                &[Event::Window(iced::window::Event::RedrawRequested(started))],
+                mouse::Cursor::Available(AT),
+                &mut self.renderer,
+                &mut NoClipboard,
+                &mut messages,
+            );
+            let last = messages.is_empty() || pass == MAX_PASSES;
+            if last {
+                ui.draw(
+                    &mut self.renderer,
+                    &iced::Theme::Light,
+                    &iced::advanced::renderer::Style {
+                        text_color: iced::Color::BLACK,
+                    },
+                    mouse::Cursor::Available(AT),
+                );
+            }
+            self.cache = Some(ui.into_cache());
+            if last {
+                break;
+            }
         }
-        let mut ui = UserInterface::build(
-            self.app.view(),
-            SIZE,
-            self.cache.take().unwrap_or_default(),
-            &mut self.renderer,
-        );
-        let _ = ui.update(
-            &[Event::Window(iced::window::Event::RedrawRequested(started))],
-            mouse::Cursor::Available(AT),
-            &mut self.renderer,
-            &mut NoClipboard,
-            &mut messages,
-        );
-        ui.draw(
-            &mut self.renderer,
-            &iced::Theme::Light,
-            &iced::advanced::renderer::Style {
-                text_color: iced::Color::BLACK,
-            },
-            mouse::Cursor::Available(AT),
-        );
-        self.cache = Some(ui.into_cache());
-        spent += started.elapsed();
-        for message in messages {
-            let _ = self.app.update(message);
+        self.pending = messages;
+        spent + started.elapsed()
+    }
+}
+
+/// Runs an operation to its end: finishing it is what hands its result back
+/// to the task that asked.
+fn operate(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    op: Box<dyn Operation>,
+) {
+    let mut next = Some(op);
+    while let Some(mut op) = next.take() {
+        ui.operate(renderer, op.as_mut());
+        if let Outcome::Chain(chained) = op.finish() {
+            next = Some(chained);
         }
-        spent
     }
 }
 
