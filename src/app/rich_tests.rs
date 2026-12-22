@@ -8052,3 +8052,52 @@ fn rich_files_paste_in_a_table_cell_and_over_a_selection() {
     h.key(cmd("v", key::Code::KeyV));
     assert_eq!(rd(&h.app).doc.markdown(), "[Report](z.zip)\n");
 }
+
+/// The caret or the selection made in the same paragraph during the copy
+/// still covers the same text after the link goes in before it.
+#[test]
+fn rich_files_copy_keeps_the_selection_in_the_same_paragraph() {
+    for select in [false, true] {
+        let (mut h, _dir, files) = doc_and_files("same-row", "Intro words\n", &["a.zip"]);
+        copy_in_finder(&mut h, &files);
+        let r = row_with(&h.app, "Intro");
+        h.click_row(r, 0.0);
+        let at = |byte| crate::edit::TextPos { key: r, byte };
+        let view = |h: &H, a: usize, b: usize| {
+            if a == b {
+                rd(&h.app).view.set_caret(Some(at(a)));
+            } else {
+                rd(&h.app).view.set_selection(at(a), at(b));
+            }
+        };
+        view(&h, 0, 0);
+        let copying = h.app.update(Message::RichMenuPaste);
+        if select {
+            view(&h, 6, 11);
+        } else {
+            view(&h, 11, 11);
+        }
+        run_files(&mut h, copying);
+        h.type_text("!");
+        let want = if select { "Intro !" } else { "Intro words!" };
+        assert_eq!(
+            rd(&h.app).doc.markdown(),
+            format!("[a.zip](assets/a.zip){want}\n")
+        );
+    }
+}
+
+/// Another document opened before the drop was gathered: it is not edited.
+#[test]
+fn rich_files_drop_is_only_for_the_document_it_was_made_on() {
+    let (mut h, dir, files) = doc_and_files("switched", "Intro.\n", &["a.zip"]);
+    let dropped = h.app.update(Message::FileDropped(files[0].clone()));
+    let other = dir.join("other.md");
+    std::fs::write(&other, "Other\n").unwrap();
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((other, "Other\n".into()))));
+    run_files(&mut h, dropped);
+    assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
+    assert!(assets(&dir).is_empty());
+}

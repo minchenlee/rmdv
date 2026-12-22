@@ -147,6 +147,7 @@ impl App {
         if self.rich.dropped.len() > 1 {
             return Task::none();
         }
+        self.rich.dropped_on = self.rich_doc_identity();
         Task::perform(async { tokio::time::sleep(DROP_GATHER).await }, |_| {
             Message::RichDropGathered
         })
@@ -156,16 +157,26 @@ impl App {
     /// goes into the document as one edit.
     pub(super) fn rich_drop_gathered(&mut self) -> Task<Message> {
         let files = std::mem::take(&mut self.rich.dropped);
-        let (open, add): (Vec<_>, Vec<_>) = if self.rich_shown() {
-            files.into_iter().partition(|p| drop_opens(p))
-        } else {
-            (files, Vec::new())
-        };
+        let on = self.rich.dropped_on.take();
+        let (open, add): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| drop_opens(p));
         if add.is_empty() {
             return self.rich_open_dropped(open);
         }
+        // Another document came up meanwhile: the drop was not for it.
+        if on.is_none() || on != self.rich_doc_identity() || self.editor.is_some() {
+            let toast = self.show_error_toast(
+                "The document changed, so the dropped files were not added.".into(),
+            );
+            return Task::batch([toast, self.rich_open_dropped(open)]);
+        }
         let target = self.rich.doc.as_ref().and_then(|rd| rd.view.target());
         self.rich_add_files(add, target, open)
+    }
+
+    /// The open document: a stale result names another one.
+    fn rich_doc_identity(&self) -> Option<(PathBuf, u64)> {
+        let rd = self.rich.doc.as_ref()?;
+        Some((rd.path.clone(), rd.epoch))
     }
 
     fn rich_open_dropped(&mut self, open: Vec<PathBuf>) -> Task<Message> {
@@ -354,20 +365,24 @@ impl App {
         };
         let task = self.rich_apply_change(change);
         if let (Some(keep), Some(rd)) = (keep, self.rich.doc.as_mut()) {
-            match keep {
-                Target::Caret(p) => {
-                    let shift = match at.target {
-                        Some(Target::Caret(a)) if a.key == p.key && a.byte <= p.byte => {
-                            links.iter().map(|(t, _)| t.len() + 1).sum::<usize>()
-                        }
-                        _ => 0,
-                    };
-                    rd.view.set_caret(Some(TextPos {
-                        key: p.key,
-                        byte: p.byte + shift.saturating_sub(1),
-                    }));
+            // The links went in at the anchor: what follows it in its row
+            // moved by their length.
+            let added =
+                links.iter().map(|(t, _)| t.len()).sum::<usize>() + links.len().saturating_sub(1);
+            let moved = |p: TextPos| match (&target, &at.target) {
+                (Some(Target::Caret(a)), Some(Target::Caret(b)))
+                    if a == b && a.key == p.key && a.byte <= p.byte =>
+                {
+                    TextPos {
+                        byte: p.byte + added,
+                        ..p
+                    }
                 }
-                Target::Range { start, end } => rd.view.set_selection(start, end),
+                _ => p,
+            };
+            match keep {
+                Target::Caret(p) => rd.view.set_caret(Some(moved(p))),
+                Target::Range { start, end } => rd.view.set_selection(moved(start), moved(end)),
                 Target::Block(_) => {}
             }
             rd.take_selection();

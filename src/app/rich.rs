@@ -95,6 +95,8 @@ pub(crate) struct Rich {
     pub(super) clipboard_files: fn() -> Vec<PathBuf>,
     /// The files of a drop, until all have arrived.
     dropped: Vec<PathBuf>,
+    /// The document they were dropped on: its path and `RichDoc::epoch`.
+    dropped_on: Option<(PathBuf, u64)>,
     /// The time an image paste is named after (tests swap it).
     pub(super) now: fn() -> doc::ImageTimestamp,
     /// Whether an asset name is taken (tests swap it to stand for a file
@@ -293,6 +295,7 @@ impl Default for Rich {
             clipboard_image: clipboard_png,
             clipboard_files: files::clipboard_files,
             dropped: Vec::new(),
+            dropped_on: None,
             now: local_timestamp,
             asset_exists: |p| p.exists(),
             sel_bar: None,
