@@ -42,6 +42,7 @@ pub mod row_window;
 pub mod search;
 pub mod select_scope;
 pub mod selectable;
+pub mod spot;
 pub mod stdin_doc;
 pub mod tabs;
 pub mod terminal;

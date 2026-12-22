@@ -157,6 +157,7 @@ mod link_complete;
 mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
+mod landing;
 mod list_menus;
 mod loading;
 mod menu_bar;
@@ -587,14 +588,6 @@ pub struct App {
     /// IPC file activation waits here while Full Mindmap exits and, when
     /// needed, reconciles a stale hidden-file workspace snapshot.
     pending_ipc_file_open: Option<PendingIpcFileOpen>,
-    /// Snap-to relative offset queued for the next `update` tick. Used by
-    /// `apply_goto` which can't perform scroll math during the IPC handler
-    /// without re-entering `update`.
-    pub queued_snap: Option<f32>,
-    /// Precise-landing companion to `queued_snap`: after the estimate snap,
-    /// run a widget operation that centers this block from its real laid-out
-    /// bounds (the virt window around it was rebuilt by `apply_goto`).
-    pub queued_goto: Option<crate::ast::BlockId>,
     /// In-flight screenshot: target PNG path + an optional deferred IPC reply
     /// sender. `Cmd::Screenshot` stashes `Some(tx)` so the client blocks until
     /// the file is written; the palette command stashes `None` (toast only).
@@ -678,7 +671,16 @@ pub struct App {
     pending_tab_restore: Option<PendingTabRestore>,
     /// A reader position (0–1) that waits for the reader's first viewport
     /// report after a tab switch or a Back/Forward stop.
-    body_restore: Option<f32>,
+    body_restore: Option<crate::reading_log::Position>,
+    /// The reader's top line, as last read off the page.
+    top_line: Option<TopLine>,
+    /// The content height the measured block heights belong to.
+    measured_content_h: f32,
+    /// The app itself scrolled the reader; the next report is no sign that
+    /// the reader moved on from a jump.
+    reader_scroll_expected: bool,
+    /// Block and row at the reader's top when the find bar opened.
+    search_from: Option<(usize, usize)>,
     /// The reader's viewport from before the open file replaced another.
     last_file_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Back and Forward navigation history.
@@ -924,8 +926,6 @@ impl Default for App {
             block_lines: Vec::new(),
             pending_nav: None,
             pending_ipc_file_open: None,
-            queued_snap: None,
-            queued_goto: None,
             pending_ipc_search: None,
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
@@ -977,6 +977,10 @@ impl Default for App {
             tab_activation_generation: 0,
             pending_tab_restore: None,
             body_restore: None,
+            top_line: None,
+            measured_content_h: 0.0,
+            reader_scroll_expected: false,
+            search_from: None,
             last_file_viewport: None,
             history: NavHistory::default(),
             hovered_link: None,
@@ -1128,14 +1132,16 @@ impl App {
     /// After a font size change: drop the measured heights, rebuild the
     /// reader window, and show `toast`.
     fn font_size_changed(&mut self, toast: String) -> Task<Message> {
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        let preview_measure = self.refresh_full_mindmap_preview_heights();
-        Task::batch([
-            self.measure_window_heights(),
-            preview_measure,
-            self.show_toast(toast),
-        ])
+        self.keeping_place(|app| {
+            app.height_cache.clear();
+            app.rebuild_virt_here();
+            let preview_measure = app.refresh_full_mindmap_preview_heights();
+            Task::batch([
+                app.measure_window_heights(),
+                preview_measure,
+                app.show_toast(toast),
+            ])
+        })
     }
 
     /// Install a theme's palette. Every theme change goes through here so the
@@ -1561,10 +1567,12 @@ impl App {
         }
         // A reload of the same file keeps the block at the top of the
         // viewport where it is, even when blocks above it changed (MDV-033).
-        let anchor = if switching_file {
+        let place = if switching_file {
+            self.search_from = None;
+            self.top_line = None;
             None
         } else {
-            self.reader_scroll_anchor()
+            self.place_now()
         };
         self.source = src;
         self.saved_source = self.source.clone();
@@ -1582,10 +1590,11 @@ impl App {
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
         self.load_ast_with(prepared);
-        let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
         // A glide belongs to the document it started in.
         self.smooth_scroll.stop();
+        self.top_line = None;
+        let keep_place = place.map_or_else(Task::none, |place| self.go_to_place(place));
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
@@ -2728,51 +2737,6 @@ impl App {
             .unwrap_or(1000.0)
     }
 
-    /// The block at the top of the reader viewport and how far into it the
-    /// viewport starts. None at the very top or before the first layout.
-    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
-        self.body_viewport.as_ref()?;
-        let offset = self.body_offset();
-        if offset <= 0.0 {
-            return None;
-        }
-        let dpos = self.virt_window.display_pos_at(offset)?;
-        let idx = *self.virt_window.display.get(dpos)?;
-        let (id, _) = self.ast.get(idx)?;
-        Some((*id, offset - self.virt_window.block_top(dpos), offset))
-    }
-
-    /// Scroll so the anchor block sits where it sat before a reparse. No-op
-    /// when it is gone, hidden under a fold, or did not move.
-    fn restore_reader_scroll_anchor(
-        &mut self,
-        anchor: Option<(BlockId, f32, f32)>,
-    ) -> Task<Message> {
-        let Some((id, within, old_offset)) = anchor else {
-            return Task::none();
-        };
-        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
-            return Task::none();
-        };
-        let Some(dpos) = self.virt_window.display_pos(idx) else {
-            return Task::none();
-        };
-        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
-        if (offset - old_offset).abs() <= 1.0 {
-            return Task::none();
-        }
-        let vh = self.body_viewport_h();
-        self.virt_window
-            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
-        iced::widget::operation::scroll_to(
-            Self::scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: 0.0,
-                y: offset + self.body_top_pad(),
-            },
-        )
-    }
-
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2793,9 +2757,6 @@ impl App {
     /// blocks. Dispatch after window rebuilds (NOT from the measurement
     /// handler itself — that would loop).
     fn measure_window_heights(&self) -> Task<Message> {
-        if !self.virt_window.active {
-            return Task::none();
-        }
         let (s, e) = self.virt_window.range;
         let targets: std::collections::HashMap<iced::widget::Id, crate::ast::BlockId> = self
             .virt_window
@@ -2805,35 +2766,6 @@ impl App {
             .map(|id| (crate::render::block_anchor_id(id), id))
             .collect();
         measure_block_heights(targets, self.body_offset())
-    }
-
-    fn scroll_to_current_match(&mut self) -> Task<Message> {
-        let Some(m) = self.matches.get(self.match_idx) else {
-            return Task::none();
-        };
-        let block_idx = m.block;
-        let Some((id, _)) = self.ast.get(block_idx) else {
-            return Task::none();
-        };
-        let id = *id;
-        // The match may sit under a folded heading, whose block container is
-        // then absent from the widget tree — the scroll Operation would find
-        // nothing and silently no-op. Reveal it first.
-        self.unfold_to_reveal(block_idx);
-        // Materialize the target before the scroll operation traverses the
-        // tree — an off-window block has no widget for the op to find. No
-        // measure pass here: it would compute scroll-anchoring against the
-        // pre-jump offset and fight the landing; the post-landing BodyScrolled
-        // band-exit measures instead.
-        self.rebuild_virt_around_block(block_idx);
-        self.nav_anchor = Some(block_idx);
-        // Use real laid-out widget bounds via the scroll operation rather than
-        // height estimates, which diverge from the actual layout (code blocks,
-        // images, diagrams, math) and left the match offscreen.
-        scroll_to_jump(Jump {
-            block: id,
-            landing: Landing::Center,
-        })
     }
 
     /// Remove fold state on every heading whose collapsed range hides the block
@@ -2874,6 +2806,7 @@ impl App {
             self.smooth_scroll.add(dy);
             return Task::none();
         }
+        self.smooth_scroll.stop();
         iced::widget::operation::scroll_by(
             Self::scroll_id(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
@@ -2891,12 +2824,10 @@ impl App {
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
             )
         };
-        let Some(viewport) = self
-            .body_viewport
-            .as_ref()
-            .filter(|_| self.prefs.smooth_scroll)
-        else {
-            self.smooth_scroll.stop();
+        self.reader_scroll_expected = true;
+        let slides = self.prefs.smooth_scroll && !matches!(jump.spot, Spot::Part { .. });
+        let Some(viewport) = self.body_viewport.as_ref().filter(|_| slides) else {
+            self.smooth_scroll.hold(jump);
             return cut_to(y);
         };
         let current = viewport.absolute_offset().y;
@@ -2907,19 +2838,19 @@ impl App {
     }
 
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
-        let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
-            return Task::none();
-        };
-        self.scroll_to_block_top(idx)
+        match self.spot_of_line(line) {
+            Some((idx, spot)) => self.scroll_to_spot(idx, spot),
+            None => Task::none(),
+        }
     }
 
     /// Shows the Reader with the block at `idx` at the top: a heading, or
     /// the block a `#^footnote` / `#^block-id` link names.
     fn scroll_to_block_top(&mut self, idx: usize) -> Task<Message> {
-        let Some((id, _)) = self.ast.get(idx) else {
-            return Task::none();
-        };
-        let id = *id;
+        self.scroll_to_spot(idx, Spot::Start)
+    }
+
+    fn scroll_to_spot(&mut self, idx: usize, spot: Spot) -> Task<Message> {
         // The scroll Operation walks the body scrollable, which only exists in
         // Rendered view — outline/fragment nav fired from Raw or Mindmap would
         // otherwise no-op. Leave Zen through the normal cleanup path so editor
@@ -2933,13 +2864,7 @@ impl App {
         // first viewport report; that report would scroll away from it.
         self.body_restore = None;
         self.history.arriving = None;
-        self.unfold_to_reveal(idx);
-        self.rebuild_virt_around_block(idx);
-        self.nav_anchor = Some(idx);
-        scroll_to_jump(Jump {
-            block: id,
-            landing: Landing::Top,
-        })
+        self.jump_to(idx, spot, Landing::Top)
     }
 
     fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
@@ -3356,7 +3281,7 @@ impl App {
 
     fn rebuild_matches(&mut self) {
         self.matches = search::find_in_blocks(&self.ast, &self.query);
-        self.match_idx = 0;
+        self.match_idx = self.first_match();
         self.search_pending = false;
     }
 
@@ -3955,6 +3880,14 @@ impl App {
                     _ => None,
                 }),
             ])
+        } else if self.smooth_scroll.jump().is_some() {
+            // The jump's target stays put until the pointer moves the page.
+            iced::event::listen_with(|ev, _status, _id| match ev {
+                iced::Event::Mouse(
+                    iced::mouse::Event::WheelScrolled { .. } | iced::mouse::Event::ButtonPressed(_),
+                ) => Some(Message::SmoothScrollStop),
+                _ => None,
+            })
         } else {
             iced::Subscription::none()
         };
@@ -4315,6 +4248,7 @@ impl App {
                         self.data_colors(code, &pal),
                         &pal,
                         &self.typography,
+                        &hl,
                     )
                 } else {
                     crate::render::render(

@@ -57,14 +57,15 @@ impl App {
             Self::scroll_id(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
         );
-        let Some(position) = self.reading_log.resume(path) else {
+        let Some(position) = self.reading_log.resume_at(path) else {
             return to_top;
         };
         self.body_restore = Some(position);
         self.history.arriving = Some(position);
         // Closing or switching before that report must not lose the place.
         if let Some(tab) = self.tabs.active_tab_mut().filter(|tab| tab.path == path) {
-            tab.context.body_position = position;
+            tab.context.body_position = position.fraction;
+            tab.context.place = position.place;
         }
         // The reader reports a viewport only when it changes; from the top
         // it always does (see `restore_history_after_file`).

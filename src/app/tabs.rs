@@ -49,7 +49,7 @@ impl App {
             return self.schedule_tabs_persist();
         }
         self.persist_tabs_now();
-        Task::none()
+        self.read_row_at_rest()
     }
 
     pub(super) fn invalidate_pending_tab_restore(&mut self) {
@@ -105,6 +105,7 @@ impl App {
                 TabMode::Rendered
             },
             body_position: Self::scroll_fraction(self.body_viewport.as_ref()),
+            place: self.place_now(),
             mindmap_selection: self.mindmap_selected.map(|id| id.0),
             mindmap_panel_open: self.mindmap_panel_open,
         }
@@ -133,9 +134,9 @@ impl App {
         };
         if unknown {
             context.body_position = tab.context.body_position;
+            context.place = tab.context.place;
         } else {
-            self.reading_log
-                .set_position(&tab.path, context.body_position);
+            self.reading_log.set_position(&tab.path, context.position());
         }
         if tab.context == context {
             return Task::none();
@@ -194,8 +195,8 @@ impl App {
         self.mindmap_panel_open = tab.context.mindmap_panel_open;
         self.pending_tab_restore = None;
         self.history.arriving = None;
-        let position = tab.context.body_position;
-        if position <= 0.0 {
+        let position = tab.context.position();
+        if position.fraction <= 0.0 {
             // The top needs no wait for the new content's size.
             self.body_restore = None;
             return iced::widget::operation::scroll_to(
@@ -214,7 +215,10 @@ impl App {
                 .unwrap_or(0.0);
             if max > 0.0 {
                 self.body_restore = None;
-                return self.restore_body_position(tab.context.body_position);
+                return match position.place {
+                    Some(place) => self.go_to_place(place),
+                    None => self.restore_body_position(position.fraction),
+                };
             }
         }
         Task::none()

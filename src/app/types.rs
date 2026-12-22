@@ -346,8 +346,8 @@ pub(super) const HISTORY_LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct HistoryEntry {
     pub(super) path: PathBuf,
-    /// Body scroll position, normalized to 0–1 like a tab's.
-    pub(super) position: f32,
+    /// Where the reader was, as a tab keeps it.
+    pub(super) position: crate::reading_log::Position,
     /// `Rendered` or `Mindmap`; Zen edit maps to `Rendered`.
     pub(super) mode: ViewMode,
 }
@@ -371,7 +371,7 @@ pub(super) struct NavHistory {
     /// The reader position a Back or Forward is scrolling the open file
     /// to, until the reader reports a viewport of its own. A stop left
     /// before then keeps this position, not the top.
-    pub(super) arriving: Option<f32>,
+    pub(super) arriving: Option<crate::reading_log::Position>,
 }
 
 impl NavHistory {

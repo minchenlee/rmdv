@@ -90,7 +90,7 @@ pub(super) fn measure_reader(body_id: iced::widget::Id) -> Task<Message> {
     })
 }
 
-/// Where a jump puts its block.
+/// Where a jump puts its target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Landing {
     /// At the top of the reader: headings and link targets.
@@ -99,36 +99,112 @@ pub enum Landing {
     Center,
 }
 
+/// What a jump goes to inside its block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spot {
+    /// The block itself.
+    Start,
+    /// One line of its text.
+    Line(crate::spot::TextLine),
+    /// The current search match, drawn over `mark`, in row `row` when the
+    /// block lays out its rows on their own.
+    Match { row: usize, mark: iced::Color },
+    /// A remembered place: this share of the block's height, or of a row's.
+    /// The reader is put there without a slide.
+    Part { row: Option<usize>, within: f32 },
+}
+
 /// The block a jump goes to, and where it lands.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Jump {
     pub(super) block: crate::ast::BlockId,
+    pub(super) spot: Spot,
     pub(super) landing: Landing,
 }
 
-/// Scroll the body to a jump's block, using real laid-out widget bounds (not
-/// height estimates).
+/// Space kept above a line that lands at the top from inside a block.
+const LINE_MARGIN: f32 = 8.0;
+
+/// Scroll the body to a jump's target, using real laid-out widget bounds
+/// (not height estimates).
 pub(super) fn scroll_to_jump(jump: Jump) -> Task<Message> {
     locate_jump(jump, |jump, y, _| Message::GlideBodyTo(y, jump))
 }
 
-/// Measures how far a sliding jump still has to go. Rows of a long block are
-/// laid out as the reader nears them, which moves the target when their
-/// heights were estimated wrong.
+/// Measures how far a jump still has to go. Rows of a long block are laid
+/// out as the reader nears them, and images load, which moves the target.
 pub(super) fn aim_jump(jump: Jump) -> Task<Message> {
     locate_jump(jump, |jump, y, offset| Message::JumpAimed(jump, y - offset))
 }
 
-/// Finds a jump's block and hands `found` the jump, the body offset that
+/// Finds a jump's target and hands `found` the jump, the body offset that
 /// lands it, and the current body offset.
 fn locate_jump(jump: Jump, found: fn(Jump, f32, f32) -> Message) -> Task<Message> {
+    use crate::row_window::{RowStart, RowsWanted};
+    use crate::select_scope::{BlockIndex, TextState};
+    use iced::advanced::widget::operation::Outcome;
+
     struct Locate {
         jump: Jump,
         found: fn(Jump, f32, f32) -> Message,
         target_id: iced::widget::Id,
         /// Content top, view height, and scroll offset of the body.
         body: Option<(f32, f32, f32)>,
-        target_y: Option<f32>,
+        /// The target block's bounds, once reached.
+        block: Option<iced::Rectangle>,
+        inside: bool,
+        /// The row being visited, in a block that lays out rows.
+        row: Option<usize>,
+        /// Texts visited in that row, or in the block.
+        texts: usize,
+        /// Top and bottom of the spot; `exact` once it is certain.
+        spot: Option<(f32, f32)>,
+        exact: bool,
+    }
+
+    impl Locate {
+        fn wanted_row(&self) -> Option<usize> {
+            match self.jump.spot {
+                Spot::Start => None,
+                Spot::Line(at) => Some(at.row),
+                Spot::Match { row, .. } => Some(row),
+                Spot::Part { row, .. } => row,
+            }
+        }
+
+        fn visit_text(&mut self, bounds: iced::Rectangle, text: &TextState) {
+            let index = self.texts;
+            self.texts += 1;
+            if self.exact || self.row.is_some_and(|row| Some(row) != self.wanted_row()) {
+                return;
+            }
+            let drawn = |(top, bottom): (f32, f32)| (bounds.y + top, bounds.y + bottom);
+            match self.jump.spot {
+                Spot::Line(at) => {
+                    let (wanted, line) = match self.row {
+                        Some(_) => (at.row_text, at.row_line),
+                        None => (at.text, at.line),
+                    };
+                    // A text that is not drawn (a folded callout's) leaves
+                    // the last one before it.
+                    if index <= wanted {
+                        self.spot = Some(drawn(text.line_extent(line)));
+                        self.exact = index == wanted;
+                    }
+                }
+                Spot::Match { mark, .. } => {
+                    let mark = iced::Background::Color(mark);
+                    let is_match =
+                        |highlight: iced::advanced::text::Highlight| highlight.background == mark;
+                    let extent = text.span_extent(|span| span.highlight.is_some_and(is_match));
+                    if let Some(extent) = extent {
+                        self.spot = Some(drawn(extent));
+                        self.exact = true;
+                    }
+                }
+                Spot::Start | Spot::Part { .. } => {}
+            }
+        }
     }
 
     impl iced::advanced::widget::Operation<Message> for Locate {
@@ -153,27 +229,63 @@ fn locate_jump(jump: Jump, found: fn(Jump, f32, f32) -> Message) -> Task<Message
         }
 
         fn container(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle) {
-            if id != Some(&self.target_id) {
-                return;
-            }
-            if let Some((content_top, view_h, _)) = self.body {
-                let top = bounds.y - content_top;
-                let y = match self.jump.landing {
-                    Landing::Top => top,
-                    Landing::Center => top + bounds.height * 0.5 - view_h * 0.38,
-                };
-                self.target_y = Some(y.max(0.0));
+            if self.body.is_some() && id == Some(&self.target_id) {
+                self.block = Some(bounds);
+                self.inside = true;
             }
         }
 
-        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
-            use iced::advanced::widget::operation::Outcome;
-            match (self.target_y, self.body) {
-                (Some(y), Some((_, _, offset))) => {
-                    Outcome::Some((self.found)(self.jump, y, offset))
-                }
-                _ => Outcome::None,
+        fn custom(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            state: &mut dyn std::any::Any,
+        ) {
+            if state.is::<BlockIndex>() {
+                // A long data file marks its one block inside the anchor.
+                self.inside &= self.block.is_some_and(|block| {
+                    bounds.y >= block.y && bounds.y + bounds.height <= block.y + block.height
+                });
             }
+            if !self.inside {
+                return;
+            }
+            if let Some(ask) = state.downcast_mut::<RowsWanted>() {
+                ask.wanted = self.wanted_row().map(|row| row..row + 1);
+            } else if let Some(RowStart(row)) = state.downcast_ref::<RowStart>() {
+                self.row = Some(*row);
+                self.texts = 0;
+                if self.wanted_row() == Some(*row) {
+                    self.spot = Some((bounds.y, bounds.y + bounds.height));
+                    self.exact = matches!(self.jump.spot, Spot::Part { .. });
+                }
+            } else if let Some(text) = state.downcast_ref::<TextState>() {
+                self.visit_text(bounds, text);
+            }
+        }
+
+        fn finish(&self) -> Outcome<Message> {
+            let (Some((content_top, view_h, offset)), Some(block)) = (self.body, self.block) else {
+                return Outcome::None;
+            };
+            let whole = (block.y, block.y + block.height);
+            let y = match (self.jump.spot, self.jump.landing) {
+                (Spot::Part { within, .. }, _) => match self.spot {
+                    Some((top, bottom)) => top + (bottom - top) * within,
+                    None => block.y + (block.height + crate::virt::BLOCK_GAP_PX) * within,
+                },
+                (_, Landing::Top) => match self.spot {
+                    // Never above the block: its first line lands as it does.
+                    Some((top, _)) => (top - LINE_MARGIN).max(block.y),
+                    None => block.y,
+                },
+                (_, Landing::Center) => {
+                    let (top, bottom) = self.spot.unwrap_or(whole);
+                    (top + bottom) * 0.5 - view_h * 0.38
+                }
+            };
+            let y = (y - content_top).max(0.0);
+            Outcome::Some((self.found)(self.jump, y, offset))
         }
     }
 
@@ -182,7 +294,138 @@ fn locate_jump(jump: Jump, found: fn(Jump, f32, f32) -> Message) -> Task<Message
         found,
         target_id: crate::render::block_anchor_id(jump.block),
         body: None,
-        target_y: None,
+        block: None,
+        inside: false,
+        row: None,
+        texts: 0,
+        spot: None,
+        exact: false,
+    })
+}
+
+/// What the reader draws at its top line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopLine {
+    /// The block, by its index in the document.
+    pub(super) block: usize,
+    /// The row there, and how far into it the top line is, in a block that
+    /// lays out its rows on their own.
+    pub(super) row: Option<(usize, f32)>,
+    /// The first text line that shows: which text of the row (of the block,
+    /// without rows), and which line of that text.
+    pub(super) text: usize,
+    pub(super) line: usize,
+    /// The body offset it was read at.
+    pub(super) offset: f32,
+}
+
+/// Reads the reader's top line off the page and hands it to `found`; `None`
+/// when no text shows.
+pub(super) fn read_top_line(
+    found: impl Fn(Option<TopLine>) -> Message + Send + 'static,
+) -> Task<Message> {
+    use crate::row_window::RowStart;
+    use crate::select_scope::{BlockIndex, TextState};
+
+    /// A line that shows less than this is taken as scrolled past. A jump
+    /// leaves its margin above the line it went to.
+    const SLIVER: f32 = LINE_MARGIN + 1.0;
+
+    struct Read<F> {
+        found: F,
+        /// The view's top in content coordinates, and the body offset.
+        view: Option<(f32, f32)>,
+        block: Option<usize>,
+        row: Option<usize>,
+        row_at_top: Option<(usize, usize, f32)>,
+        texts: usize,
+        top: Option<TopLine>,
+    }
+
+    impl<F: Fn(Option<TopLine>) -> Message + Send> iced::advanced::widget::Operation<Message>
+        for Read<F>
+    {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+        ) {
+            if self.top.is_none() {
+                operate(self);
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            _content_bounds: iced::Rectangle,
+            translation: iced::Vector,
+            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            if id == Some(&App::scroll_id()) {
+                self.view = Some((bounds.y + translation.y, translation.y));
+            }
+        }
+
+        fn custom(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            state: &mut dyn std::any::Any,
+        ) {
+            let Some((view_top, offset)) = self.view.filter(|_| self.top.is_none()) else {
+                return;
+            };
+            if let Some(BlockIndex(index)) = state.downcast_ref::<BlockIndex>() {
+                self.block = Some(*index);
+                self.row = None;
+                self.texts = 0;
+            } else if let Some(RowStart(row)) = state.downcast_ref::<RowStart>() {
+                self.row = Some(*row);
+                self.texts = 0;
+                if let Some(block) = self.block.filter(|_| bounds.y <= view_top) {
+                    let within = (view_top - bounds.y) / bounds.height.max(1.0);
+                    self.row_at_top = Some((block, *row, within));
+                }
+            } else if let Some(text) = state.downcast_ref::<TextState>() {
+                let index = self.texts;
+                self.texts += 1;
+                let Some(block) = self.block else {
+                    return;
+                };
+                if bounds.y + bounds.height <= view_top + SLIVER {
+                    return;
+                }
+                let lines = text.end().line;
+                let shows = |line: &usize| bounds.y + text.line_extent(*line).1 > view_top + SLIVER;
+                let line = (0..=lines).find(shows).unwrap_or(lines);
+                let row = self.row.map(|row| match self.row_at_top {
+                    Some((b, at_top, within)) if (b, at_top) == (block, row) => (row, within),
+                    _ => (row, 0.0),
+                });
+                self.top = Some(TopLine {
+                    block,
+                    row,
+                    text: index,
+                    line,
+                    offset,
+                });
+            }
+        }
+
+        fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+            iced::advanced::widget::operation::Outcome::Some((self.found)(self.top))
+        }
+    }
+
+    iced::advanced::widget::operate(Read {
+        found,
+        view: None,
+        block: None,
+        row: None,
+        row_at_top: None,
+        texts: 0,
+        top: None,
     })
 }
 

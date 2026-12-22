@@ -213,24 +213,6 @@ impl App {
         {
             return Task::none();
         }
-        if let Some(rel) = self.queued_snap.take() {
-            // Drain any pending IPC-driven scroll BEFORE dispatching the new
-            // message so the snap lands before further state mutation.
-            // The new message is requeued via a follow-up task.
-            let mut tasks = vec![Task::done(Message::RestoreBodySnap(rel))];
-            if let Some(id) = self.queued_goto.take() {
-                // Precise pass: the estimate snap above lands near the target;
-                // this op re-lands it from real laid-out bounds (the block is
-                // materialized — apply_goto rebuilt the window around it).
-                // Like an outline click, the target lands at the top.
-                tasks.push(scroll_to_jump(Jump {
-                    block: id,
-                    landing: Landing::Top,
-                }));
-            }
-            tasks.push(Task::done(msg));
-            return Task::batch(tasks);
-        }
         if let Some(task) = self.context_menu_message(&msg) {
             return task;
         }
@@ -1094,14 +1076,7 @@ impl App {
                 self.rebuild_typography();
                 self.prefs.font_scale = self.font_scale;
                 self.save_prefs();
-                self.height_cache.clear();
-                self.rebuild_virt_here();
-                let preview_measure = self.refresh_full_mindmap_preview_heights();
-                Task::batch([
-                    self.measure_window_heights(),
-                    preview_measure,
-                    self.show_toast("Font reset".to_string()),
-                ])
+                self.font_size_changed("Font reset".to_string())
             }
             Message::SetReadingWidth(width) => self.set_reading_width(width),
             Message::ReadingWidthStep(dir) => {
@@ -3823,6 +3798,7 @@ impl App {
                 if left == 0.0 {
                     return Task::none();
                 }
+                self.reader_scroll_expected = true;
                 iced::widget::operation::scroll_by(
                     Self::scroll_id(),
                     iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: left },
@@ -3904,6 +3880,7 @@ impl App {
                     self.search_pending = false;
                     self.restore_body_scroll()
                 } else {
+                    self.search_from_here();
                     Task::batch([
                         iced::widget::operation::focus(Self::search_input_id()),
                         self.restore_body_scroll(),
@@ -4067,10 +4044,50 @@ impl App {
                     .body_viewport
                     .as_ref()
                     .is_some_and(|p| p.bounds().size() != v.bounds().size());
+                let same_content = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.content_bounds().size() == v.content_bounds().size());
+                // Another width reflows the text: the line being read stays
+                // at the top, unless a jump already holds its target.
+                let reflowed = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.bounds().width != v.bounds().width);
+                let kept = if reflowed
+                    && self.body_restore.is_none()
+                    && self.smooth_scroll.jump().is_none()
+                {
+                    self.place_now()
+                } else {
+                    None
+                };
                 if bounds_changed {
                     self.height_cache.clear();
                 }
                 self.body_viewport = Some(v);
+                let expected = std::mem::take(&mut self.reader_scroll_expected);
+                let held = self
+                    .smooth_scroll
+                    .jump()
+                    .filter(|_| !self.smooth_scroll.is_active());
+                let hold = match (held, kept) {
+                    (None, Some(place)) => self.go_to_place(place),
+                    (None, None) => Task::none(),
+                    // Nothing but the offset changed, and not by the app:
+                    // the reader moved on.
+                    (Some(_), _) if same_content && !bounds_changed && !expected => {
+                        self.smooth_scroll.stop();
+                        Task::none()
+                    }
+                    (Some(jump), _) => aim_jump(jump),
+                };
+                let content_h = self
+                    .body_viewport
+                    .as_ref()
+                    .map_or(0.0, |v| v.content_bounds().height);
+                let unmeasured = content_h != self.measured_content_h;
+                self.measured_content_h = content_h;
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
@@ -4094,7 +4111,10 @@ impl App {
                         .unwrap_or(0.0);
                     if max > 0.0 {
                         self.body_restore = None;
-                        Some(self.restore_body_position(position))
+                        Some(match position.place {
+                            Some(place) => self.go_to_place(place),
+                            None => self.restore_body_position(position.fraction),
+                        })
                     } else {
                         None
                     }
@@ -4116,6 +4136,7 @@ impl App {
                     let diagrams = self.prime_diagram_cache();
                     return Task::batch([
                         checkpoint,
+                        hold,
                         restore.unwrap_or_else(Task::none),
                         self.measure_window_heights(),
                         spy,
@@ -4127,9 +4148,17 @@ impl App {
                 let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                 let spy = self.update_outline_spy(jumping);
                 let diagrams = self.prime_diagram_cache();
+                // The page's height changed: some block's did.
+                let measure = if unmeasured {
+                    self.measure_window_heights()
+                } else {
+                    Task::none()
+                };
                 Task::batch([
                     checkpoint,
+                    hold,
                     restore.unwrap_or_else(Task::none),
+                    measure,
                     spy,
                     diagrams,
                 ])
@@ -4427,6 +4456,9 @@ impl App {
                 }
                 let mut delta_above = 0.0f32;
                 let mut any = false;
+                // Where every block is laid out, an estimate never held a
+                // place on the page: only a block that changed moves it.
+                let spaced = self.virt_window.active;
                 for (bid, h) in measured {
                     let Some(&dpos) = by_id.get(&bid) else {
                         continue;
@@ -4439,7 +4471,9 @@ impl App {
                     // Estimate error in blocks fully above the viewport shifts
                     // everything on screen once corrected; track it so the
                     // offset can be compensated (scroll anchoring).
-                    if self.virt_window.block_top(dpos) + old <= body_off {
+                    if (spaced || self.height_cache.is_measured(bid))
+                        && self.virt_window.block_top(dpos) + old <= body_off
+                    {
                         delta_above += h - old;
                     }
                     self.height_cache.set_measured(bid, h);
@@ -4448,21 +4482,45 @@ impl App {
                     return Task::none();
                 }
                 self.rebuild_virt_here();
-                if offset_stable && delta_above.abs() > 0.5 {
-                    return iced::widget::operation::scroll_by(
+                // The place and the section at the top are known only now.
+                let settled = if self.body_restore.is_none() {
+                    let jumping = self.smooth_scroll.is_sliding();
+                    Task::batch([
+                        self.checkpoint_active_tab(),
+                        self.update_outline_spy(jumping),
+                    ])
+                } else {
+                    Task::none()
+                };
+                // A jump holds its own target in place.
+                let held = self.smooth_scroll.jump().is_some();
+                if offset_stable && !held && delta_above.abs() > 0.5 {
+                    let shift = iced::widget::operation::scroll_by(
                         Self::scroll_id(),
                         iced::widget::scrollable::AbsoluteOffset {
                             x: 0.0,
                             y: delta_above,
                         },
                     );
+                    return Task::batch([settled, shift]);
                 }
+                settled
+            }
+            Message::ReaderRowsShifted(dy) => {
+                self.reader_scroll_expected = true;
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                )
+            }
+            Message::ReaderTopLine(top) => {
+                self.top_line = top;
+                self.checkpoint_active_tab()
+            }
+            Message::IpcCurrentRead(id, tx, top) => {
+                self.answer_current(id, &tx, top);
                 Task::none()
             }
-            Message::ReaderRowsShifted(dy) => iced::widget::operation::scroll_by(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-            ),
             Message::FullMindmapPreviewBlockHeightsMeasured {
                 path,
                 namespace,

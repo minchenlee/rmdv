@@ -39,6 +39,15 @@ fn reload(app: &mut App, ui: &mut PointerUi, path: &Path, text: String) {
     settle(app, ui);
 }
 
+/// The block at the top of the reader's viewport, how far into it the
+/// viewport starts, and the scroll offset.
+fn top_block(app: &App) -> Option<(BlockId, f32, f32)> {
+    let offset = app.body_offset();
+    let dpos = app.virt_window.display_pos_at(offset)?;
+    let (id, _) = app.ast.get(*app.virt_window.display.get(dpos)?)?;
+    Some((*id, offset - app.virt_window.block_top(dpos), offset))
+}
+
 #[test]
 fn inserting_above_the_viewport_keeps_ids_folds_heights_and_place() {
     let (mut app, dir) = fixture("insert");
@@ -63,7 +72,7 @@ fn inserting_above_the_viewport_keeps_ids_folds_heights_and_place() {
         }
     }
     settle(&mut app, &mut ui);
-    let (anchor_id, within, offset) = app.reader_scroll_anchor().expect("scrolled");
+    let (anchor_id, within, offset) = top_block(&app).expect("scrolled");
     assert!(offset > 800.0, "scrolled: {offset}");
     let anchor_block = app
         .ast
@@ -97,8 +106,7 @@ fn inserting_above_the_viewport_keeps_ids_folds_heights_and_place() {
     }
 
     // The same block is at the top of the viewport, at the same depth.
-    let (after_id, after_within, after_offset) =
-        app.reader_scroll_anchor().expect("still scrolled");
+    let (after_id, after_within, after_offset) = top_block(&app).expect("still scrolled");
     let after_block = app
         .ast
         .iter()

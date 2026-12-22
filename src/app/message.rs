@@ -275,6 +275,16 @@ pub enum Message {
     /// How far a sliding jump still has to go, measured from the laid-out
     /// page.
     JumpAimed(super::scroll_tasks::Jump, f32),
+    /// The reader's top line, read off the page after a scroll came to rest.
+    ReaderTopLine(Option<super::scroll_tasks::TopLine>),
+    /// The same for a waiting `rmdv current`: its request id and reply.
+    IpcCurrentRead(
+        u64,
+        std::sync::Arc<
+            std::sync::Mutex<Option<iced::futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+        >,
+        Option<super::scroll_tasks::TopLine>,
+    ),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.

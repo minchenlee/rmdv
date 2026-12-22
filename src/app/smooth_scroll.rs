@@ -50,7 +50,9 @@ pub(super) struct SmoothScroll {
     last: Option<Instant>,
     /// Set while a jump slides; key steps chase instead.
     timed: Option<Timed>,
-    /// The jump under way. It outlives the slide until the last aim.
+    /// The jump under way. It outlives the slide: until the reader moves,
+    /// its target stays where it landed while rows and images around it
+    /// are laid out.
     jump: Option<Jump>,
 }
 
@@ -83,7 +85,7 @@ impl SmoothScroll {
 
     /// Slides `distance` over a time that grows with it (a jump).
     pub(super) fn slide(&mut self, distance: f32, view_h: f32, jump: Jump) {
-        self.stop();
+        self.hold(jump);
         if distance.abs() < SETTLE_PX {
             return;
         }
@@ -94,7 +96,14 @@ impl SmoothScroll {
             elapsed: Duration::ZERO,
             duration: jump_duration(distance, view_h),
         });
-        self.jump = Some(jump);
+    }
+
+    /// The reader was put at `jump`'s target at once.
+    pub(super) fn hold(&mut self, jump: Jump) {
+        *self = SmoothScroll {
+            jump: Some(jump),
+            ..SmoothScroll::default()
+        };
     }
 
     /// The jump under way.
@@ -115,7 +124,6 @@ impl SmoothScroll {
             self.remaining = remaining;
             return 0.0;
         }
-        self.stop();
         if remaining.abs() < SETTLE_PX {
             0.0
         } else {
@@ -174,7 +182,10 @@ impl SmoothScroll {
         let at_top = offset <= 0.5 && self.remaining < 0.0;
         let at_bottom = offset >= max_offset - 0.5 && self.remaining > 0.0;
         if at_top || at_bottom {
-            self.stop();
+            *self = SmoothScroll {
+                jump: self.jump,
+                ..SmoothScroll::default()
+            };
         }
     }
 }
@@ -227,6 +238,7 @@ mod tests {
 
     const JUMP: Jump = Jump {
         block: crate::ast::BlockId(7),
+        spot: super::super::scroll_tasks::Spot::Start,
         landing: Landing::Top,
     };
 
@@ -371,7 +383,11 @@ mod tests {
         assert!((moved - 900.0).abs() < 0.01, "{moved}");
         // The last aim, after the slide: what is left is scrolled at once.
         assert_eq!(scroll.aim(JUMP, 12.0), 12.0);
-        assert_eq!(scroll.aim(JUMP, 12.0), 0.0);
+        // An image above it loads later: the target stays where it landed,
+        // until the reader moves.
+        assert_eq!(scroll.aim(JUMP, 80.0), 80.0);
+        scroll.add(40.0);
+        assert_eq!(scroll.aim(JUMP, 80.0), 0.0);
     }
 
     #[test]

@@ -328,7 +328,7 @@ fn the_swipe_probe_walks_the_reader_once_per_layout_not_per_move() {
     let mut app = wide_table_app();
     app.history.back.push(HistoryEntry {
         path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
+        position: Default::default(),
         mode: ViewMode::Rendered,
     });
     assert!(app.reader_swipe_probe());
@@ -379,7 +379,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     };
     let earlier = HistoryEntry {
         path: PathBuf::from("/tmp/pointer-earlier.md"),
-        position: 0.0,
+        position: Default::default(),
         mode: ViewMode::Rendered,
     };
 
@@ -417,7 +417,7 @@ fn swipe_fixture(tag: &str) -> (App, PathBuf) {
     let mut app = long_doc_app();
     app.history.back.push(HistoryEntry {
         path: earlier.clone(),
-        position: 0.0,
+        position: Default::default(),
         mode: ViewMode::Rendered,
     });
     (app, earlier)
@@ -430,7 +430,7 @@ fn a_swipe_is_armed_only_on_the_reader_toward_a_stop() {
     assert_eq!(app.swipe_directions(), BACK);
     app.history.forward.push(HistoryEntry {
         path: earlier,
-        position: 0.0,
+        position: Default::default(),
         mode: ViewMode::Rendered,
     });
     assert_eq!(app.swipe_directions(), BACK | FORWARD);
