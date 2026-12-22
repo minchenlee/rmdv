@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rmdv：macOS、Windows、Linux 的原生 Markdown 閱讀器</title>
+<meta name="description" content="rmdv 打開整個資料夾的 Markdown，Mermaid 圖表、LaTeX 數學式和心智圖都由程式自己畫。用 Rust 寫成，免費開源，不用 Electron，裡面也沒有瀏覽器。">
+<meta name="author" content="Min-Chen Lee">
+<link rel="canonical" href="https://rmdv.mclee.dev/zh-tw/">
+<link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/">
+<link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/">
+<link rel="alternate" hreflang="x-default" href="https://rmdv.mclee.dev/">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="rmdv：整個資料夾的 Markdown，打開就能讀">
+<meta property="og:description" content="原生桌面閱讀器，Mermaid 圖表、數學式、心智圖都由它自己畫。免費、開源。">
+<meta property="og:url" content="https://rmdv.mclee.dev/zh-tw/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="rmdv">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:image" content="https://rmdv.mclee.dev/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:alt" content="rmdv 顯示一份設計文件，裡面有畫好的流程圖，旁邊是資料夾的檔案清單。">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+<script>
+// Set the theme before first paint so there is no flash.
+(function () {
+  var t = localStorage.getItem('rmdv-theme');
+  if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  document.documentElement.classList.add('js');
+})();
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://rmdv.mclee.dev/#website",
+      "name": "rmdv",
+      "url": "https://rmdv.mclee.dev/",
+      "description": "rmdv 是用 Rust 寫的免費開源原生 Markdown 閱讀器。",
+      "publisher": {
+        "@id": "https://rmdv.mclee.dev/#author"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://rmdv.mclee.dev/#author",
+      "name": "Min-Chen Lee",
+      "url": "https://github.com/minchenlee",
+      "sameAs": [
+        "https://github.com/minchenlee",
+        "https://github.com/minchenlee/rmdv"
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://rmdv.mclee.dev/#app",
+      "name": "rmdv",
+      "url": "https://rmdv.mclee.dev/",
+      "downloadUrl": "https://github.com/minchenlee/rmdv/releases/latest",
+      "softwareHelp": "https://github.com/minchenlee/rmdv",
+      "applicationCategory": "DeveloperApplication",
+      "applicationSubCategory": "Markdown Viewer",
+      "operatingSystem": [
+        "macOS",
+        "Linux",
+        "Windows"
+      ],
+      "softwareVersion": "0.12.0",
+      "datePublished": "2026-05-10",
+      "dateModified": "2026-12-06",
+      "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "description": "rmdv 是用 Rust 寫的免費開源原生 Markdown 閱讀器。打開資料夾就能讀，Mermaid、Graphviz 圖表、LaTeX 數學式和 JSON、YAML、TOML 心智圖都由程式自己畫，不用瀏覽器，不用 Electron，也沒有 JavaScript 執行環境。macOS 和 Linux 可以把文字型 PDF 當成 Markdown 讀。",
+      "featureList": [
+        "Folder workspace browser with file tree",
+        "Fuzzy file finder (Cmd+P)",
+        "Tree-sitter syntax highlighting (Rust, Python, TypeScript, Go, C, C++, Java, SQL, Bash and more)",
+        "Mermaid diagram rendering (native, no browser)",
+        "Graphviz DOT diagram rendering (native, no browser)",
+        "Block LaTeX math rendering via pure-Rust layout engine (no JavaScript)",
+        "Mindmap view for Markdown, JSON, YAML, and TOML documents (Cmd+M)",
+        "Full Mindmap workspace navigation for folders and files (Cmd+Shift+M)",
+        "Native mindmap zoom with keyboard, wheel, touch, and trackpad input",
+        "PDF viewing as rendered Markdown via local PDFium text extraction, no cloud or LLM (macOS and Linux)",
+        "Vault-wide search with full-page results (Cmd+Shift+F)",
+        "In-document search (Cmd+F)",
+        "Live reload on file change",
+        "Manual file and folder refresh with Finder reveal and path-copy actions",
+        "Auto-update with SHA-256 verification",
+        "Settings page for every preference (Cmd+,)",
+        "Optional macOS window glass for the sidebar or the whole window",
+        "Tabs down the left panel, shared by every workspace and restored at launch (each file opens in its own tab, Cmd+Shift+[ / ] and Cmd+1-9 to switch, Cmd+\\ to show or hide the panel)",
+        "Rounded Markdown tables and reading typography with an adjustable Line spacing setting",
+        "Selectable and copyable text: one drag can cross paragraphs, headings, lists and quotes; Cmd+A selects the whole document; Cmd+C works under any input source",
+        "Chinese reading with a bundled Noto Sans TC font, taller CJK lines, and squeezed full-width punctuation",
+        "Ten built-in theme presets (One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night)",
+        "Keyboard-first navigation (vim j/k/g/G)",
+        "Edit mode (Cmd+E)",
+        "Zen editing with unsaved-edit protection across navigation",
+        "Reader heading and Document Mindmap depth folding (Cmd+K 0-6)",
+        "IPC socket API, controllable by AI coding agents via the rmdv CLI returning one-line JSON"
+      ],
+      "inLanguage": "zh-Hant",
+      "image": "https://rmdv.mclee.dev/assets/og-cover.png",
+      "screenshot": [
+        "https://rmdv.mclee.dev/assets/tour-poster.webp",
+        "https://rmdv.mclee.dev/assets/shot-full-mindmap-dark.webp",
+        "https://rmdv.mclee.dev/assets/shot-mindmap-dark.webp",
+        "https://rmdv.mclee.dev/assets/shot-chinese-light.webp",
+        "https://rmdv.mclee.dev/assets/theme-one-light.webp"
+      ],
+      "author": {
+        "@id": "https://rmdv.mclee.dev/#author"
+      },
+      "publisher": {
+        "@id": "https://rmdv.mclee.dev/#author"
+      },
+      "sameAs": [
+        "https://github.com/minchenlee/rmdv"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://rmdv.mclee.dev/zh-tw/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "要付錢嗎？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不用。rmdv 採 MIT 授權，不用註冊帳號，也沒有付費版。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "可以編輯嗎？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以，按 ⌘E 就能改文字，沒存檔之前離開會先提醒你。不過 rmdv 是以閱讀為主，大量寫作還是用你習慣的編輯器。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "檔案會傳出去嗎？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不會，全部在你的電腦上處理。rmdv 只有兩件事會用到網路：檢查更新，以及載入文件裡引用的網路圖片。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "會動到我的資料夾嗎？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不會。檔案在哪裡就在哪裡打開，不用匯入，沒有專屬格式，也不會偷偷留副本。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "別的編輯器改了檔案，會更新嗎？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "會。檔案一存檔畫面就更新，而且停在你正在讀的那一段。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "有什麼做不到？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。"
+          }
+        }
+      ],
+      "inLanguage": "zh-Hant"
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#top">跳到內容</a>
+
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/zh-tw/">
+      <img src="/assets/icon-64.png" alt="" width="22" height="22">
+      <span>rmdv</span>
+    </a>
+    <nav class="top-nav" aria-label="頁面">
+      <a href="#rendering">呈現</a>
+      <a href="#speed">速度</a>
+      <a href="#agents">自動化</a>
+      <a href="#controls">快捷鍵</a>
+      <a href="#faq">常見問題</a>
+      <a href="#install" class="keep">安裝</a>
+      <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
+      <a href="/" class="keep lang" lang="en" hreflang="en">English</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切換深色或淺色">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <h1 id="hero-title">整個資料夾的 Markdown，打開就能讀。</h1>
+      <div class="hero-side">
+        <p class="hero-lead">rmdv 是原生的桌面閱讀器，Mermaid 圖表、數學式、心智圖都由它自己畫。不用 Electron，裡面沒有瀏覽器，也不必匯入檔案。</p>
+        <div class="cta">
+          <a class="btn primary" id="dl-primary" href="#install"
+             data-mac="下載 macOS 版" data-windows="下載 Windows 版" data-linux="下載 Linux 版">下載 rmdv</a>
+          <a class="btn quiet" href="https://github.com/minchenlee/rmdv">看原始碼</a>
+        </div>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple 晶片版。" data-mac-intel="Intel Mac 版。" data-windows="64 位元安裝檔。" data-linux="x86_64 AppImage。">支援 macOS、Windows、Linux。</span> <a href="#install">其他下載</a></p>
+        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.12.0</span> 更新內容</a> · MIT 授權 · <a href="#made-with-ai">100% 由 AI 製作</a></p>
+      </div>
+    </div>
+    <figure class="tour" id="tour">
+      <div class="tour-frame">
+        <picture>
+          <source media="(max-width: 700px)" srcset="/assets/tour-poster-1x.webp">
+          <img src="/assets/tour-poster-1x.webp" srcset="/assets/tour-poster-1x.webp 1280w, /assets/tour-poster.webp 2560w" sizes="(max-width: 1240px) 96vw, 1200px" width="1280" height="800" fetchpriority="high"
+               alt="rmdv 顯示一份設計文件，裡面有畫好的流程圖，旁邊是資料夾的檔案清單">
+        </picture>
+        <video id="tour-video" muted loop playsinline preload="none" width="1280" height="800" aria-label="rmdv 的操作錄影：打開資料夾、看圖表和數學式、看整個資料夾的地圖、全文搜尋、切換主題。沒有聲音。">
+          <source src="/assets/tour.webm" type="video/webm">
+          <source src="/assets/tour.mp4" type="video/mp4">
+        </video>
+        <button class="tour-play" id="tour-play" type="button" hidden data-play="播放錄影" data-pause="暫停錄影"></button>
+      </div>
+      <figcaption class="tour-steps" id="tour-steps">
+        <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>打開檔案</strong> <span>按 <span data-modtext>⌘P</span>，打檔名的一部分。</span></button>
+        <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>開始讀</strong> <span>圖表、數學式、程式碼都在原位。</span></button>
+        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>攤開資料夾</strong> <span>用方向鍵在地圖上走。</span></button>
+        <button class="tour-step" type="button" data-at="18.39"><progress max="1" value="0" aria-hidden="true"></progress><strong>搜尋所有檔案</strong> <span>邊打字邊出結果。</span></button>
+        <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>換主題</strong> <span>內建十種。</span></button>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="chapter" id="rendering">
+    <header class="chapter-heading">
+      <h2>圖表和數學式，程式直接畫。</h2>
+      <p>檔案裡寫的是一段文字，rmdv 就在原位畫出結果。不會送到任何伺服器，也不跑 JavaScript。</p>
+    </header>
+    <div class="pairs">
+      <div class="pair">
+        <pre class="code" data-lang="mermaid" tabindex="0"><code>flowchart LR
+  B[Buoy] --&gt; G[Gateway]
+  G --&gt; C{In range?}
+  C --&gt;|yes| S[(Readings)]
+  C --&gt;|no| Q[Quarantine]
+  S --&gt; M[Tide model]
+  M --&gt; F[Forecast]
+  Q --&gt; R[Operator review]</code></pre>
+        <img class="themed-light" src="/assets/render-mermaid-light.webp" alt="rmdv 畫出的流程圖：浮標的讀數經過閘道和範圍檢查，最後變成預報" loading="lazy" decoding="async" width="1664" height="320">
+        <img class="themed-dark" src="/assets/render-mermaid-dark.webp" alt="rmdv 畫出的流程圖：浮標的讀數經過閘道和範圍檢查，最後變成預報" loading="lazy" decoding="async" width="1664" height="320">
+      </div>
+      <div class="pair">
+        <pre class="code" data-lang="latex" tabindex="0"><code>h(t) = Z_0 + \sum_{i=1}^{N} A_i
+  \cos\left(\omega_i t + \varphi_i\right)</code></pre>
+        <img class="themed-light" src="/assets/render-math-light.webp" alt="rmdv 排出來的同一條公式" loading="lazy" decoding="async" width="1000" height="180">
+        <img class="themed-dark" src="/assets/render-math-dark.webp" alt="rmdv 排出來的同一條公式" loading="lazy" decoding="async" width="1000" height="180">
+      </div>
+    </div>
+    <ul class="formats">
+      <li><strong>圖表</strong> Mermaid、Graphviz DOT</li>
+      <li><strong>程式碼</strong> 用 tree-sitter 上色，支援 Rust、Python、TypeScript、Go、SQL 等語言</li>
+      <li><strong>資料檔</strong> JSON、YAML、TOML 變成可以收合的心智圖</li>
+      <li><strong>PDF</strong> 文字型 PDF 可以當成 Markdown 讀（macOS、Linux）</li>
+    </ul>
+  </section>
+
+  <section class="chapter" id="speed">
+    <header class="chapter-heading">
+      <h2>2.2 MB 的長文，40 毫秒打開。</h2>
+      <p>rmdv 只排你看得到的那幾行，所以長檔案捲起來跟短檔案一樣順。120 Hz 螢幕每一格有 8.3 毫秒，這裡最慢的文件只用掉 1.6 毫秒。</p>
+    </header>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="速度實測">
+    <table class="bench">
+      <thead><tr><th scope="col">文件</th><th scope="col">打開</th><th scope="col">捲動一格（第 95 百分位）</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">長文 <span class="size">1.7 MB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="43.5" height="10"/></svg>37 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="8.2" height="10"/></svg>0.68 ms</td></tr>
+        <tr><th scope="row">中文長文 <span class="size">2.2 MB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="46.4" height="10"/></svg>40 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="18.7" height="10"/></svg>1.56 ms</td></tr>
+        <tr><th scope="row">程式碼區塊 <span class="size">337 KB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="100.0" height="10"/></svg>85 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="2.5" height="10"/></svg>0.21 ms</td></tr>
+        <tr><th scope="row">清單 <span class="size">354 KB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="20.4" height="10"/></svg>17 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="1.8" height="10"/></svg>0.15 ms</td></tr>
+        <tr><th scope="row">表格 <span class="size">58 KB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="12.0" height="10"/></svg>10 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="1.7" height="10"/></svg>0.14 ms</td></tr>
+        <tr><th scope="row">JSON 檔 <span class="size">95 KB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="27.2" height="10"/></svg>23 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="1.9" height="10"/></svg>0.16 ms</td></tr>
+        <tr><th scope="row">短筆記 <span class="size">6 KB</span></th><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="10.8" height="10"/></svg>9 ms</td><td><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="1.1" height="10"/></svg>0.09 ms</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="fine">MacBook Air（Apple M2、16 GB），2026 年 12 月 22 日，用下一版的開發版本測量。數字是 CPU 時間：「打開」從文字讀進記憶體算到畫出第一格，「捲動」是滾輪動一下。不含 GPU 的時間。 <a href="https://github.com/minchenlee/rmdv/blob/main/docs/performance.md">測量方法和完整結果</a></p>
+  </section>
+
+  <section class="chapter" id="themes">
+    <header class="chapter-heading">
+      <h2>十種主題，直接在這裡試。</h2>
+      <p>程式碼、圖表、表格都會跟著主題變色。預設跟著系統的深色或淺色設定。</p>
+    </header>
+    <div class="themes">
+      <div class="theme-picker" role="group" aria-label="主題">
+        <button type="button" value="one-dark" aria-pressed="true"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#282c34"/><rect x="6" y="6" width="14" height="3" fill="#dcdfe4"/><rect x="6" y="13" width="22" height="3" fill="#e5a06b"/></svg>One Dark</button>
+        <button type="button" value="one-light" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#fafafa"/><rect x="6" y="6" width="14" height="3" fill="#383a42"/><rect x="6" y="13" width="22" height="3" fill="#d97757"/></svg>One Light</button>
+        <button type="button" value="github-dark" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#0d1117"/><rect x="6" y="6" width="14" height="3" fill="#e6edf3"/><rect x="6" y="13" width="22" height="3" fill="#ff7b72"/></svg>GitHub Dark</button>
+        <button type="button" value="github-light" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#ffffff"/><rect x="6" y="6" width="14" height="3" fill="#1f2328"/><rect x="6" y="13" width="22" height="3" fill="#d97757"/></svg>GitHub Light</button>
+        <button type="button" value="solarized-dark" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#002b36"/><rect x="6" y="6" width="14" height="3" fill="#93a1a1"/><rect x="6" y="13" width="22" height="3" fill="#cb4b16"/></svg>Solarized Dark</button>
+        <button type="button" value="solarized-light" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#fdf6e3"/><rect x="6" y="6" width="14" height="3" fill="#586e75"/><rect x="6" y="13" width="22" height="3" fill="#cb4b16"/></svg>Solarized Light</button>
+        <button type="button" value="gruvbox-dark" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#282828"/><rect x="6" y="6" width="14" height="3" fill="#ebdbb2"/><rect x="6" y="13" width="22" height="3" fill="#d65d0e"/></svg>Gruvbox</button>
+        <button type="button" value="nord" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#2e3440"/><rect x="6" y="6" width="14" height="3" fill="#eceff4"/><rect x="6" y="13" width="22" height="3" fill="#88c0d0"/></svg>Nord</button>
+        <button type="button" value="dracula" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#282a36"/><rect x="6" y="6" width="14" height="3" fill="#f8f8f2"/><rect x="6" y="13" width="22" height="3" fill="#bd93f9"/></svg>Dracula</button>
+        <button type="button" value="tokyo-night" aria-pressed="false"><svg viewBox="0 0 34 22" aria-hidden="true"><rect width="34" height="22" fill="#24283b"/><rect x="6" y="6" width="14" height="3" fill="#c0caf5"/><rect x="6" y="13" width="22" height="3" fill="#7aa2f7"/></svg>Tokyo Night</button>
+      </div>
+      <img id="theme-shot" src="/assets/theme-one-dark.webp" alt="一份設計文件，裡面有公式、表格和程式碼，套用選到的 rmdv 主題" loading="lazy" decoding="async" width="1280" height="800">
+    </div>
+  </section>
+
+  <section class="chapter" id="chinese">
+    <header class="chapter-heading">
+      <h2>中文排版，有認真做。</h2>
+      <p>內建 Noto Sans TC 字型，中文的行距比較寬，全形標點之間多餘的空隙會自動收緊。</p>
+    </header>
+    <figure class="shot">
+      <button class="shot-trigger" type="button" aria-label="放大中文閱讀的截圖">
+        <img class="themed-light" src="/assets/shot-chinese-light-1x.webp" srcset="/assets/shot-chinese-light-1x.webp 1x, /assets/shot-chinese-light.webp 2x" alt="rmdv 顯示一篇談潮汐的中文長文，有引言和表格" loading="lazy" decoding="async" width="1280" height="800">
+        <img class="themed-dark" src="/assets/shot-chinese-dark-1x.webp" srcset="/assets/shot-chinese-dark-1x.webp 1x, /assets/shot-chinese-dark.webp 2x" alt="rmdv 顯示一篇談潮汐的中文長文，有引言和表格" loading="lazy" decoding="async" width="1280" height="800">
+      </button>
+    </figure>
+  </section>
+
+  <section class="chapter" id="workspace">
+    <header class="chapter-heading">
+      <h2>一眼看完整個資料夾。</h2>
+      <p>資料夾放在哪裡就在哪裡打開。可以用檔案清單瀏覽，也可以攤開成一張地圖，旁邊直接預覽內容。</p>
+    </header>
+    <div class="shot-pair">
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大資料夾地圖的截圖">
+          <img class="themed-light" src="/assets/shot-full-mindmap-light-1x.webp" srcset="/assets/shot-full-mindmap-light-1x.webp 1x, /assets/shot-full-mindmap-light.webp 2x" alt="整個資料夾攤成一張圖，旁邊是選到的筆記預覽" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-full-mindmap-dark-1x.webp" srcset="/assets/shot-full-mindmap-dark-1x.webp 1x, /assets/shot-full-mindmap-dark.webp 2x" alt="整個資料夾攤成一張圖，旁邊是選到的筆記預覽" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption><strong>資料夾地圖</strong>：每個資料夾和檔案都在圖上，選到就能預覽。</figcaption>
+      </figure>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大文件心智圖的截圖">
+          <img class="themed-light" src="/assets/shot-mindmap-light-1x.webp" srcset="/assets/shot-mindmap-light-1x.webp 1x, /assets/shot-mindmap-light.webp 2x" alt="一份發布計畫變成心智圖，每個標題一個節點" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-mindmap-dark-1x.webp" srcset="/assets/shot-mindmap-dark-1x.webp 1x, /assets/shot-mindmap-dark.webp 2x" alt="一份發布計畫變成心智圖，每個標題一個節點" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption><strong>文件心智圖</strong>：把一份文件攤開，每個標題是一個節點。</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="chapter" id="agents">
+    <header class="chapter-heading">
+      <h2>讓腳本幫你翻頁。</h2>
+      <p><code>rmdv</code> 指令可以直接控制開著的視窗。腳本或寫程式的 AI 能把你帶到它正在講的那一段，每次回應都是一行 JSON。</p>
+    </header>
+    <pre class="code session" data-lang="bash" tabindex="0"><code><span class="c"># 打開檔案，直接到正在討論的那一段</span>
+<span class="p">$</span> rmdv open "$PWD/design/ingest.md" --section <span class="s">"Ingest pipeline/Range check"</span>
+<span class="o">{"id":1,"ok":true}</span>
+
+<span class="c"># 列出檔案的標題，不用開視窗</span>
+<span class="p">$</span> rmdv list-sections design/ingest.md | jq -r <span class="s">'.[].path'</span>
+<span class="o">Ingest pipeline</span>
+<span class="o">Ingest pipeline/Retry policy</span>
+<span class="o">Ingest pipeline/Range check</span>
+<span class="o">Ingest pipeline/Failure modes</span>
+
+<span class="c"># 把資料夾攤成地圖</span>
+<span class="p">$</span> rmdv mode full-mindmap
+<span class="o">{"id":1,"ok":true}</span></code></pre>
+  </section>
+
+  <section class="chapter" id="controls">
+    <header class="chapter-heading">
+      <h2>手不用離開鍵盤。</h2>
+      <p>Windows 和 Linux 把 <kbd>⌘</kbd> 換成 Ctrl。在 app 裡按 <kbd data-mod>⌘</kbd><kbd>/</kbd> 可以看全部快捷鍵。</p>
+    </header>
+    <div class="command-table" role="list" aria-label="rmdv 快捷鍵">
+      <div class="command-row" role="listitem" data-app-shortcut="open-file"><span>Find File in Workspace</span><span>打檔名的一部分就找得到</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="search-all"><span>Search All Files</span><span>搜尋資料夾裡的每個檔案</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="find-in-document"><span>Find in Document</span><span>搜尋目前的檔案</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>F</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="command-palette"><span>Command Palette</span><span>用名稱找任何指令</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>把文件變成心智圖</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>把資料夾攤成地圖</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="toggle-zen"><span>Toggle Zen Edit</span><span>專心編輯這份文件</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>E</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>把標題收合到某一層</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">再按</span><kbd>0–6</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="show-tab"><span>Show tab 1 to 9</span><span>跳到第幾個分頁</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>1–9</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="toggle-panel"><span>Show / hide tabs and files</span><span>收起側欄，讓內容用滿寬度</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>\</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="cycle-theme"><span>Cycle Theme</span><span>換下一個主題</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>T</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="scroll-document"><span>Scroll Document</span><span>往下、往上、最上面、最下面</span><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span></div>
+    </div>
+    <p class="fine">上面是 app 的快捷鍵，這個網站不會攔截。網站自己也有快捷鍵：按 <kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd> 查看，或是 <button class="palette-hint" id="palette-hint" type="button"><span>執行網站指令</span><kbd data-key="p">p</kbd></button></p>
+  </section>
+
+  <section class="chapter" id="faq">
+    <header class="chapter-heading">
+      <h2>安裝之前。</h2>
+    </header>
+    <dl class="answer-list">
+      <div><dt>要付錢嗎？</dt><dd>不用。rmdv 採 MIT 授權，不用註冊帳號，也沒有付費版。</dd></div>
+      <div><dt>可以編輯嗎？</dt><dd>可以，按 <span data-modtext>⌘E</span> 就能改文字，沒存檔之前離開會先提醒你。不過 rmdv 是以閱讀為主，大量寫作還是用你習慣的編輯器。</dd></div>
+      <div><dt>檔案會傳出去嗎？</dt><dd>不會，全部在你的電腦上處理。rmdv 只有兩件事會用到網路：檢查更新，以及載入文件裡引用的網路圖片。</dd></div>
+      <div><dt>會動到我的資料夾嗎？</dt><dd>不會。檔案在哪裡就在哪裡打開，不用匯入，沒有專屬格式，也不會偷偷留副本。</dd></div>
+      <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。檔案一存檔畫面就更新，而且停在你正在讀的那一段。</dd></div>
+      <div><dt>有什麼做不到？</dt><dd>沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。</dd></div>
+    </dl>
+  </section>
+
+  <section class="chapter" id="install">
+    <header class="chapter-heading">
+      <h2>安裝 rmdv。</h2>
+      <p>免費、開源。目前版本 <span data-version>v0.12.0</span> 。<a href="https://github.com/minchenlee/rmdv/releases/latest">看更新內容</a>。</p>
+    </header>
+    <div class="install-options">
+      <div class="install-row" data-os="mac">
+        <div><h3>macOS</h3><p>有簽章，也通過 Apple 公證。會自動更新。</p></div>
+        <div class="install-get">
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_x86_64.dmg">Intel</a></span>
+          <!-- Hidden until the cask is in minchenlee/homebrew-tap. Remove `hidden` here and in the other language once `brew install` works. -->
+          <div class="cmd" data-brew hidden><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="已複製">複製</button></div>
+        </div>
+      </div>
+      <div class="install-row" data-os="windows">
+        <div><h3>Windows</h3><p>64 位元。安裝檔沒有數位簽章，SmartScreen 可能會請你確認。不支援 PDF。</p></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_0.12.0_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv.exe">免安裝 .exe</a></span></div>
+      </div>
+      <div class="install-row" data-os="linux">
+        <div><h3>Linux</h3><p>x86_64。把檔案設成可執行就能打開。會自動更新。</p></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv-v0.12.0-x86_64.AppImage">AppImage</a></span></div>
+      </div>
+      <div class="install-row">
+        <div><h3>從原始碼編譯</h3><p>需要 Rust 1.95 以上。Windows 要加上 <code>--no-default-features</code>。</p></div>
+        <div class="install-get"><div class="cmd"><code>git clone https://github.com/minchenlee/rmdv &amp;&amp; cd rmdv &amp;&amp; cargo build --release</code><button class="copy" type="button" data-done="已複製">複製</button></div></div>
+      </div>
+    </div>
+    <p class="fine">想在 macOS 或 Linux 用 <code>rmdv</code> 指令，先打開 app，在指令面板（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>）執行 Install CLI。每個版本都附 SHA-256 檢查碼。</p>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
+    <p class="footer-links">MIT 授權 · <a href="https://github.com/minchenlee/rmdv">原始碼</a> · <a href="https://github.com/minchenlee/rmdv/releases">更新紀錄</a> · 使用 <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">mclee.dev 出品</a> · <a href="https://mclee.dev/#work">其他作品</a></p>
+    <p class="fine footer-note" id="made-with-ai">rmdv 100% 由 AI 製作，用的是 <a href="https://claude.com/claude-code">Claude Code</a> 和 <a href="https://openai.com/codex/">Codex</a>，由 Min-Chen Lee 把關品味、做最後決定。這就是它的做法，我們引以為傲，不需要遮掩。<a href="https://github.com/minchenlee/rmdv">原始碼是公開的</a>，好不好請你自己看。</p>
+  </div>
+</footer>
+
+<div class="overlay" id="palette" hidden>
+  <div class="panel" role="dialog" aria-modal="true" aria-label="指令面板">
+    <input id="palette-input" type="text" placeholder="執行指令…" aria-label="指令" autocomplete="off" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+    <ul id="palette-list" role="listbox" aria-label="指令"></ul>
+  </div>
+</div>
+
+<div class="overlay" id="cheat" hidden>
+  <div class="panel cheat-panel" role="dialog" aria-modal="true" aria-label="快捷鍵" tabindex="-1">
+    <h2>這個網站的快捷鍵</h2>
+    <div class="cheat-rows">
+      <div class="keyrow"><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd></span><span>往下、往上捲</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span><span>到最上面、最下面</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="t">t</kbd></span><span>切換深淺色</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="p">p</kbd></span><span>指令面板</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd></span><span>這張表</span></div>
+      <div class="keyrow"><span class="cap"><kbd>Esc</kbd></span><span>關閉</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="截圖" hidden>
+  <button type="button" class="lightbox-close" id="lightbox-close" aria-label="關閉圖片">×</button>
+  <div class="lightbox-stage" id="lightbox-stage"><img id="lightbox-img" alt=""></div>
+  <p class="lightbox-hint">點圖片可以放大，按 Esc 關閉。</p>
+</div>
+
+<script src="/app.js" defer></script>
+<script src="/ghost.js" defer></script>
+<!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
+</body>
+</html>

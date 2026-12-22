@@ -11,7 +11,13 @@
     document.querySelectorAll('kbd[data-mod]').forEach((k) => {
       if (k.textContent === '⌘') k.textContent = 'Ctrl';
     });
+    document.querySelectorAll('[data-modtext]').forEach((t) => {
+      t.textContent = t.textContent.replace('⌘', 'Ctrl+');
+    });
   }
+
+  const zh = document.documentElement.lang.startsWith('zh');
+  const say = (en, tw) => (zh ? tw : en);
 
   // ── theme ──────────────────────────────────────────────
   function setTheme(t) {
@@ -45,8 +51,9 @@
   if ('IntersectionObserver' in window && spied.length) {
     const spy = new IntersectionObserver((entries) => {
       entries.forEach((e) => {
-        if (!e.isIntersecting) return;
-        navLinks.forEach((a) => a.classList.toggle('active', a.hash === '#' + e.target.id));
+        navLinks.forEach((a) => {
+          if (a.hash === '#' + e.target.id) a.classList.toggle('active', e.isIntersecting);
+        });
       });
     }, { rootMargin: '-30% 0px -60% 0px' });
     spied.forEach((s) => spy.observe(s));
@@ -63,11 +70,40 @@
     })
   );
 
-  // ── resolve real download URLs from the latest release ─
-  // Progressive enhancement: buttons already link to the releases page, so
-  // this is deferred until the visitor scrolls to Install or interacts. The
-  // GitHub API rate-limits unauthenticated callers (a 403 the browser logs as
-  // a console error); firing lazily keeps it off the initial page load.
+  // ── download: pick this visitor's build ────────────────
+  // Every link in the page already works without JavaScript. This points the
+  // main button at the right file and moves that system to the top of Install.
+  const primary = $('#dl-primary');
+  const note = $('#dl-note');
+  const ua = navigator.userAgent;
+  const phone = /Android|iP(hone|ad|od)/.test(ua) || (mac && navigator.maxTouchPoints > 1);
+  const os = phone ? null : mac ? 'mac' : /Win/.test(ua) ? 'windows' : /Linux|X11/.test(ua) ? 'linux' : null;
+  const assets = { mac: 'aarch64.dmg', 'mac-intel': 'x86_64.dmg', windows: 'x64-setup.exe', linux: 'x86_64.AppImage' };
+
+  function offer(build) {
+    const link = document.querySelector(`[data-asset="${assets[build]}"]`);
+    if (!link) return;
+    primary.textContent = primary.dataset[os];
+    primary.href = link.href;
+    primary.dataset.asset = assets[build];
+    note.textContent = note.dataset[build === 'mac-intel' ? 'macIntel' : build];
+  }
+  if (os && primary) {
+    offer(os);
+    const row = document.querySelector(`.install-row[data-os="${os}"]`);
+    row.classList.add('yours');
+    row.parentElement.prepend(row);
+    // Safari does not say which chip a Mac has; Chromium browsers do.
+    if (os === 'mac' && navigator.userAgentData?.getHighEntropyValues) {
+      navigator.userAgentData.getHighEntropyValues(['architecture'])
+        .then((v) => { if (v.architecture === 'x86') offer('mac-intel'); })
+        .catch(() => {});
+    }
+  }
+
+  // The links name the release this page was written for. Ask GitHub for a
+  // newer one only once the visitor interacts or reaches Install: the API
+  // rate-limits anonymous callers, and a refusal must not cost a page load.
   let releasesResolved = false;
   function resolveReleases() {
     if (releasesResolved) return;
@@ -78,14 +114,12 @@
       .then((rel) => {
         if (!rel || !rel.assets) return;
         document.querySelectorAll('[data-asset]').forEach((a) => {
-          const suffix = a.dataset.asset;
-          const hit = rel.assets.find((as) => as.name.endsWith(suffix));
+          const hit = rel.assets.find((as) => as.name.endsWith(a.dataset.asset));
           if (hit) a.href = hit.browser_download_url;
         });
-        // The primary button keeps href="#install" (Apple Silicon and Intel
-        // builds live there). Only refresh the static version next to it.
-        const version = $('#dl-version');
-        if (version && rel.tag_name) version.textContent = rel.tag_name;
+        if (rel.tag_name) {
+          document.querySelectorAll('[data-version]').forEach((v) => { v.textContent = rel.tag_name; });
+        }
       })
       .catch(() => {});
   }
@@ -102,6 +136,83 @@
   ['pointerdown', 'keydown', 'focusin'].forEach((ev) =>
     window.addEventListener(ev, resolveReleases, { once: true, passive: true })
   );
+
+  // ── copy buttons ───────────────────────────────────────
+  document.querySelectorAll('.copy').forEach((b) => {
+    const label = b.textContent;
+    b.addEventListener('click', () => {
+      const text = b.parentElement.querySelector('code').textContent;
+      navigator.clipboard?.writeText(text).then(() => {
+        b.textContent = b.dataset.done;
+        $('#sr-status').textContent = b.dataset.done;
+        setTimeout(() => { b.textContent = label; }, 1600);
+      }).catch(() => {});
+    });
+  });
+
+  // ── the recording ──────────────────────────────────────
+  // The poster is an ordinary image. The video loads after it, plays only
+  // while on screen, and never starts by itself under reduced motion or
+  // data saving; the button and the steps still play it.
+  const video = $('#tour-video');
+  if (video) {
+    const button = $('#tour-play');
+    const steps = [...document.querySelectorAll('.tour-step')];
+    const starts = steps.map((s) => Number(s.dataset.at));
+    let wanted = !reduced && !navigator.connection?.saveData;
+    let visible = false;
+
+    const label = () => {
+      button.classList.toggle('paused', video.paused);
+      button.setAttribute('aria-label', video.paused ? button.dataset.play : button.dataset.pause);
+    };
+    const play = () => video.play().catch(() => {});
+    const paint = () => {
+      const t = video.currentTime;
+      steps.forEach((s, i) => {
+        const end = starts[i + 1] ?? (video.duration || starts[i] + 1);
+        s.querySelector('progress').value = Math.max(0, Math.min(1, (t - starts[i]) / (end - starts[i])));
+      });
+    };
+    button.hidden = false;
+    label();
+    video.addEventListener('playing', () => { video.classList.add('on'); label(); });
+    video.addEventListener('pause', label);
+    video.addEventListener('timeupdate', paint);
+    button.addEventListener('click', () => {
+      wanted = video.paused;
+      if (wanted) play(); else video.pause();
+    });
+    steps.forEach((s, i) => s.addEventListener('click', () => {
+      wanted = true;
+      const seek = () => { video.currentTime = starts[i] + 0.01; play(); };
+      if (video.readyState >= 1) seek();
+      else {
+        video.addEventListener('loadedmetadata', seek, { once: true });
+        video.load();
+      }
+    }));
+    const watch = () => new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (visible && wanted) play();
+      else if (!visible) video.pause();
+    }, { threshold: 0.25 }).observe(video);
+    if (document.readyState === 'complete') watch();
+    else window.addEventListener('load', watch, { once: true });
+  }
+
+  // ── theme gallery ──────────────────────────────────────
+  const themeShot = $('#theme-shot');
+  const themeButtons = [...document.querySelectorAll('.theme-picker button')];
+  themeButtons.forEach((b) => b.addEventListener('click', () => {
+    themeButtons.forEach((o) => o.setAttribute('aria-pressed', String(o === b)));
+    // Decode first so the picture swaps without a blank frame.
+    const next = new Image();
+    next.src = `/assets/theme-${b.value}.webp`;
+    next.decode().catch(() => {}).then(() => {
+      if (b.getAttribute('aria-pressed') === 'true') themeShot.src = next.src;
+    });
+  }));
 
   // ── overlays ───────────────────────────────────────────
   const palette = $('#palette');
@@ -122,7 +233,7 @@
       input.focus();
     } else {
       el.querySelector('.panel').focus({ preventScroll: true });
-      status.textContent = 'Keyboard shortcuts dialog opened';
+      status.textContent = say('Keyboard shortcuts dialog opened', '快捷鍵視窗已打開');
     }
   }
   function closeOverlays() {
@@ -140,20 +251,21 @@
   );
 
   // ── command palette ────────────────────────────────────
-  const sections = [...document.querySelectorAll('section[id], footer')].map((s) => ({
-    label: 'Go to: ' + (s.querySelector('h2')?.textContent.replace('##', '').trim() || 'Footer'),
+  const sections = [...document.querySelectorAll('section.chapter[id]')].map((s) => ({
+    label: say('Go to: ', '前往：') + s.querySelector('h2').textContent.trim(),
     hint: '',
     run: () => s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }),
   }));
+  const go = (url) => () => { location.href = url; };
   const commands = [
-    { label: 'Toggle theme', hint: 't', run: toggleTheme },
-    { label: 'Go to top', hint: 'g', run: () => window.scrollTo({ top: 0 }) },
+    { label: say('Switch light or dark', '切換深淺色'), hint: 't', run: toggleTheme },
+    { label: say('Go to top', '回到最上面'), hint: 'g', run: () => window.scrollTo({ top: 0 }) },
     ...sections,
-    { label: 'Download latest release', hint: '', run: () => { location.href = $('#dl-primary').href; } },
-    { label: 'Open GitHub repository', hint: '', run: () => { location.href = 'https://github.com/minchenlee/rmdv'; } },
-    { label: 'View releases / changelog', hint: '', run: () => { location.href = 'https://github.com/minchenlee/rmdv/releases'; } },
-    { label: 'Copy: cargo build --release', hint: '', run: () => navigator.clipboard?.writeText('git clone https://github.com/minchenlee/rmdv && cd rmdv && cargo build --release') },
-    { label: 'Keyboard shortcuts', hint: mac ? '⌘/' : 'Ctrl+/', run: () => openOverlay(cheat) },
+    { label: say('Download rmdv', '下載 rmdv'), hint: '', run: () => primary.click() },
+    { label: say('Open the GitHub repository', '打開 GitHub'), hint: '', run: go('https://github.com/minchenlee/rmdv') },
+    { label: say('Read the changelog', '看更新紀錄'), hint: '', run: go('https://github.com/minchenlee/rmdv/releases') },
+    { label: say('中文版', 'English version'), hint: '', run: go(zh ? '/' : '/zh-tw/') },
+    { label: say('Keyboard shortcuts', '快捷鍵'), hint: mac ? '⌘/' : 'Ctrl+/', run: () => openOverlay(cheat) },
   ];
 
   let filtered = commands;
@@ -174,7 +286,7 @@
     if (!filtered.length) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = 'No matching commands';
+      li.textContent = say('No matching commands', '沒有符合的指令');
       list.appendChild(li);
       return;
     }
@@ -196,7 +308,7 @@
       li.addEventListener('click', () => { closeOverlays(); c.run(); });
       list.appendChild(li);
     });
-    status.textContent = filtered.length + (filtered.length === 1 ? ' command' : ' commands');
+    status.textContent = say(filtered.length + (filtered.length === 1 ? ' command' : ' commands'), filtered.length + ' 個指令');
     paint();
   }
   function paint() {
@@ -285,6 +397,7 @@
     }
   });
 
+  $('#theme-toggle')?.addEventListener('click', toggleTheme);
   const paletteHint = $('#palette-hint');
   if (paletteHint) paletteHint.addEventListener('click', () => openOverlay(palette));
 
@@ -310,7 +423,7 @@
       lightbox.classList.remove('in');
       const finish = () => {
         lightbox.hidden = true;
-        lbImg.src = 'assets/shot-hero-1x.webp';
+        lbImg.removeAttribute('src');
         stage.classList.remove('zoomed');
         if (lastFocus && lastFocus.focus) lastFocus.focus();
       };
@@ -321,9 +434,11 @@
     }
 
     document.querySelectorAll('.shot-trigger').forEach((button) => {
-      const img = button.querySelector('img');
-      if (!img) return;
-      button.addEventListener('click', () => openLightbox(img.currentSrc || img.src, img.alt));
+      button.addEventListener('click', () => {
+        // Of the light and dark pictures, open the one on screen, at 2x.
+        const img = [...button.querySelectorAll('img')].find((i) => i.offsetParent);
+        if (img) openLightbox(img.srcset.split(', ').pop().split(' ')[0], img.alt);
+      });
     });
 
     // Click the image toggles native-size zoom; the stage scrolls when zoomed.
