@@ -393,6 +393,8 @@ fn measure(name: &str, ext: &str, source: &str) {
 
     d.dispatch(load(source.to_string()), Duration::from_secs(30));
     d.frame(&[]);
+    // The document before is freed on another thread; let that finish.
+    std::thread::sleep(Duration::from_millis(100));
     let before = LIVE.load(Relaxed);
     let edit = timed(&mut d, Message::ToggleViewMode, Duration::ZERO);
     let held = mb(LIVE.load(Relaxed).saturating_sub(before));
