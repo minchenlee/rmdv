@@ -455,6 +455,13 @@ impl App {
         if let Some(store) = self.recent_store.as_deref() {
             self.recent = crate::recent::rename_in(store, old, new).existing();
         }
+        self.reading_log.rewire(old, new);
+        self.persist_reading_log();
+        for (_, tab) in &mut self.closed_tabs {
+            if let Some(path) = rewire(&tab.path) {
+                tab.path = path;
+            }
+        }
         if self.tabs.rewire(old, new) {
             self.persist_tabs_now();
         }

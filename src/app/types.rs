@@ -56,6 +56,10 @@ pub enum Overlay {
     ThemePicker,
     ImageZoom,
     Shortcuts,
+    /// Go to Heading (⌘⇧O).
+    Headings,
+    /// Follow Link (`f`).
+    Links,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +305,7 @@ pub(super) struct FileFinderMemo {
     pub(super) root: Option<PathBuf>,
     pub(super) files_rev: u64,
     pub(super) files_len: usize,
+    pub(super) reading_rev: u64,
     pub(super) results: Vec<(PathBuf, String, i32)>,
 }
 
@@ -310,6 +315,27 @@ pub struct ToolbarBandSlot {
     pub find_bar: bool,
     pub sidebar: bool,
     pub glass_corner: bool,
+}
+
+/// The reader's scrollable as laid out: its size, its content's size, and
+/// how far it is scrolled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReaderLayout {
+    pub(super) view: iced::Size,
+    pub(super) content: iced::Size,
+    pub(super) offset: f32,
+}
+
+impl ReaderLayout {
+    /// `viewport` describes this layout, so the scrollable, having reported
+    /// it once, will not report it again.
+    pub(super) fn matches(&self, viewport: &iced::widget::scrollable::Viewport) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        near(self.view.height, viewport.bounds().height)
+            && near(self.view.width, viewport.bounds().width)
+            && near(self.content.height, viewport.content_bounds().height)
+            && near(self.offset, viewport.absolute_offset().y)
+    }
 }
 
 /// The most stops Back keeps; the oldest drop off first.

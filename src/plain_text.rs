@@ -97,7 +97,7 @@ fn list(ordered: bool, items: &[ListItem]) -> String {
     out.join("\n")
 }
 
-fn inlines_text(inlines: &[Inline]) -> String {
+pub(crate) fn inlines_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for i in inlines {
         push_inline(i, &mut out);

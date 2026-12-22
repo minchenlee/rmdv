@@ -161,6 +161,7 @@ mod mindmap_menu;
 mod paths;
 mod preview_worker;
 mod reader_menu;
+mod reading;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
@@ -313,9 +314,14 @@ pub struct App {
     tree_new_folders: Vec<PathBuf>,
     /// The last file tree row click, for telling a double click.
     tree_last_click: Option<(PathBuf, std::time::Instant)>,
-    /// A double click on a file row gave the arrow keys, Space, and Enter
-    /// to the reader instead of the file tree, until the tree is used again.
+    /// The reader has the arrow keys, Space, and Enter instead of the open
+    /// sidebar, until the sidebar is used again. Opening a file gives them
+    /// to the reader, and so does a press in it; a single click on a file
+    /// row leaves them in the tree, to go on from there.
     reader_keys: bool,
+    /// The file a single click in the tree is opening, if it is not the
+    /// open one.
+    tree_opening: Option<PathBuf>,
     /// Where the latest right press was, in window coordinates.
     right_press_at: Option<iced::Point>,
     /// The reader element under the latest right press, for the reader's
@@ -641,6 +647,14 @@ pub struct App {
     recent: crate::recent::Recent,
     /// Where the recent list is stored; tests use a private file.
     recent_store: Option<PathBuf>,
+    /// Where each file was last read, newest first.
+    reading_log: crate::reading_log::ReadingLog,
+    reading_log_store: Option<PathBuf>,
+    /// Tabs closed in this session, for ⌘⇧T: the place each had in the
+    /// list, and the tab. The last closed is last.
+    closed_tabs: Vec<(usize, crate::tabs::Tab)>,
+    /// The rows of the open Go to Heading or Follow Link list.
+    jump_list: reading::JumpList,
     /// The primary modifier (⌘ on macOS, Ctrl elsewhere) is held: a click
     /// in the file tree opens a new tab, a web link opens behind rmdv.
     pub primary_modifier_held: bool,
@@ -651,6 +665,8 @@ pub struct App {
     /// A reader position (0–1) that waits for the reader's first viewport
     /// report after a tab switch or a Back/Forward stop.
     body_restore: Option<f32>,
+    /// The reader's viewport from before the open file replaced another.
+    last_file_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Back and Forward navigation history.
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
@@ -694,6 +710,7 @@ fn test_prefs_persistence_path() -> PathBuf {
 
 impl Default for App {
     fn default() -> Self {
+        let (reading_log, reading_log_store) = reading::load_reading_log();
         let mode = ThemeMode::System;
         let preset = theme::resolve_mode(mode);
         // Migrate legacy `mdv` config into `rmdv` before the first read.
@@ -769,6 +786,7 @@ impl Default for App {
             tree_new_folders: Vec::new(),
             tree_last_click: None,
             reader_keys: false,
+            tree_opening: None,
             right_press_at: None,
             reader_menu_target: None,
             vault_open: false,
@@ -929,12 +947,17 @@ impl Default for App {
                     Some(test_prefs_persistence_path().with_extension("recent.json"))
                 }
             },
+            reading_log,
+            reading_log_store,
+            closed_tabs: Vec::new(),
+            jump_list: reading::JumpList::default(),
             primary_modifier_held: false,
             tabs_persist_generation: 0,
             tabs_persist_pending: false,
             tab_activation_generation: 0,
             pending_tab_restore: None,
             body_restore: None,
+            last_file_viewport: None,
             history: NavHistory::default(),
             hovered_link: None,
             link_preview: None,
@@ -1476,6 +1499,10 @@ impl App {
         });
         self.bump_file_refresh_generation();
         self.remember_recent_file(&path);
+        let mut resume = Task::none();
+        if switching_file {
+            self.reader_keys = self.tree_opening.take().as_ref() != Some(&path);
+        }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_zen_edit_mode(false);
         }
@@ -1488,15 +1515,29 @@ impl App {
         // tab after ⌘-click); a tab switch already points at it. A reload of
         // the open file (live reload, ⌘R) leaves the tabs as they are.
         let reload = self.file.as_deref() == Some(path.as_path());
+        self.reading_log.touch(&path);
         if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
             self.show_file_in_tab(&path);
         }
+        // A tab, Back, or a jump to a line brings its own position.
+        if switching_file
+            && pending_tab_restore.is_none()
+            && history_restore.is_none()
+            && self.pending_nav.is_none()
+        {
+            resume = self.resume_reading(&path);
+        }
+        self.persist_reading_log();
         // Opening a DIFFERENT file: the body scrollable's offset gets clamped
         // by iced on the next layout, but if the new content fits the viewport
         // no scroll notification ever fires — the stale viewport would poison
         // body-offset math. Watcher reloads of the same file keep it.
         if self.file.as_deref() != Some(path.as_path()) {
-            self.body_viewport = None;
+            // Kept when it was already gone: a second quick switch, before
+            // any report.
+            if let Some(viewport) = self.body_viewport.take() {
+                self.last_file_viewport = Some(viewport);
+            }
         }
         // A reload of the same file keeps the block at the top of the
         // viewport where it is, even when blocks above it changed (MDV-033).
@@ -1555,6 +1596,7 @@ impl App {
         };
         fetches.push(prime);
         fetches.push(keep_place);
+        fetches.push(resume);
         fetches.push(nav_task);
         let tab_restore = pending_tab_restore.map_or_else(Task::none, |pending| {
             self.apply_tab_restore_after_file(&path, pending.tab)
@@ -1562,6 +1604,9 @@ impl App {
         fetches.push(tab_restore);
         if let Some(entry) = history_restore {
             fetches.push(self.restore_history_after_file(entry));
+        }
+        if switching_file {
+            fetches.push(measure_reader(Self::scroll_id()));
         }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
@@ -2349,6 +2394,7 @@ impl App {
             Overlay::Command => self.filtered_commands().len(),
             Overlay::ThemePicker => self.filtered_themes().len(),
             Overlay::FolderPicker => self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0),
+            Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
         };
         self.scroll_overlay_to_cursor_with_len(len)
@@ -2361,7 +2407,9 @@ impl App {
             // FileFinder renders at most FILE_FINDER_ROW_CAP rows; scroll
             // math matches.
             Overlay::FileFinder => (len.min(FILE_FINDER_ROW_CAP), 32.0),
-            Overlay::Command | Overlay::ThemePicker => (len, 32.0),
+            Overlay::Command | Overlay::ThemePicker | Overlay::Headings | Overlay::Links => {
+                (len, JUMP_ROW_H)
+            }
             Overlay::FolderPicker => (len, 33.0),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => (0, 32.0),
         };
@@ -2854,6 +2902,10 @@ impl App {
         } else {
             self.view_mode = ViewMode::Rendered;
         }
+        // The jump replaces a scroll restore still waiting for the reader's
+        // first viewport report; that report would scroll away from it.
+        self.body_restore = None;
+        self.history.arriving = None;
         self.unfold_to_reveal(idx);
         self.rebuild_virt_around_block(idx);
         self.nav_anchor = Some(idx);
@@ -3526,6 +3578,12 @@ impl App {
             ("Toggle Hidden Files  ⌘⇧.", Message::ToggleHidden),
             ("Find in Document  ⌘F", Message::ToggleSearch),
             ("Search All Files…  ⌘⇧F", Message::OpenVaultSearch),
+            ("Go to Heading…  ⌘⇧O", Message::OpenHeadingList),
+            ("Follow Link…  f", Message::OpenLinkList),
+            ("Next Heading  ]", Message::HeadingStep(1)),
+            ("Previous Heading  [", Message::HeadingStep(-1)),
+            ("Next File in Folder  }", Message::FileStep(1)),
+            ("Previous File in Folder  {", Message::FileStep(-1)),
             ("Toggle Zen Edit  ⌘E", Message::ToggleViewMode),
             ("Increase Font Size  ⌘+", Message::FontSizeUp),
             ("Decrease Font Size  ⌘-", Message::FontSizeDown),
@@ -3564,6 +3622,7 @@ impl App {
             ),
             ("Show Keyboard Shortcuts  ⌘/", Message::ToggleShortcuts),
             ("Close Tab  ⌘W", Message::TabCloseActive),
+            ("Reopen Closed Tab  ⌘⇧T", Message::TabReopenClosed),
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
             (
@@ -3612,6 +3671,7 @@ impl App {
                 && memo.root.as_ref() == root
                 && memo.files_rev == self.workspace_files_rev
                 && memo.files_len == self.workspace_files.len()
+                && memo.reading_rev == self.reading_log.revision()
             {
                 return memo.results.clone();
             }
@@ -3629,7 +3689,7 @@ impl App {
                 Some((p.clone(), rel, s))
             })
             .collect();
-        scored.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        self.rank_recent_files(&mut scored, &query);
         // A pasted path that exists (inside the workspace or not) is the
         // first row, so Enter opens it.
         let home = dirs::home_dir();
@@ -3645,6 +3705,7 @@ impl App {
             root: root.cloned(),
             files_rev: self.workspace_files_rev,
             files_len: self.workspace_files.len(),
+            reading_rev: self.reading_log.revision(),
             results: scored.clone(),
         }));
         scored
@@ -3756,7 +3817,8 @@ impl App {
             tree_active: self.tree_keys_active(),
             outline_active: self.sidebar_open
                 && self.sidebar_tab == SidebarTab::Outline
-                && !full_mindmap,
+                && !full_mindmap
+                && !self.reader_keys,
             sidebar_open: self.sidebar_open && !full_mindmap,
             editing,
             fold_chord: self.fold_chord_pending && !full_mindmap,
@@ -4301,8 +4363,14 @@ impl App {
                 // A right press beside the text (the margins, below the
                 // end) opens the reader's menu too; the text reports its
                 // own presses first.
-                let scroll: Element<'_, Message> = iced::widget::mouse_area(scroll)
-                    .on_right_press(Message::ReaderContextMenu(ReaderHit::default()))
+                let scroll = iced::widget::mouse_area(scroll)
+                    .on_right_press(Message::ReaderContextMenu(ReaderHit::default()));
+                // A press in the page gives the reader the keys the open
+                // sidebar has.
+                let scroll: Element<'_, Message> = PressWatch::new(scroll)
+                    .on_press_inside(
+                        (self.sidebar_open && !self.reader_keys).then_some(Message::ReaderPressed),
+                    )
                     .into();
                 // The scrollbar's strip reports hover so the bar widens; it
                 // takes no presses, so the scrollbar under it gets them.
@@ -4483,8 +4551,22 @@ impl App {
             }
             Overlay::FileFinder => {
                 let files = self.filtered_files();
-                file_finder_overlay(&self.overlay_query, files, self.overlay_selected, pal)
+                file_finder_overlay(
+                    &self.overlay_query,
+                    files,
+                    self.overlay_selected,
+                    |path| self.reading_log.resume(path),
+                    pal,
+                )
             }
+            Overlay::Headings | Overlay::Links => jump_overlay(
+                self.overlay == Overlay::Headings,
+                &self.overlay_query,
+                self.filtered_jumps(),
+                self.overlay_selected,
+                self.overlay_viewport.as_ref(),
+                pal,
+            ),
             Overlay::Command => {
                 let cmds = self.filtered_commands();
                 command_overlay(&self.overlay_query, cmds, self.overlay_selected, pal)

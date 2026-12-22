@@ -1679,3 +1679,7 @@ mod goto;
 // --- Smooth scrolling ----------------------------------------------------------
 
 mod glide;
+
+// --- Reading without losing your place (MDV-058) -------------------------------
+
+mod reading;
