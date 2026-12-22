@@ -6,12 +6,12 @@ use super::model::{Kind, Node, Role};
 use super::rich::{Delim, MarkKind, Rich};
 
 /// The ASCII character a full-width character stands for, so Markdown
-/// typed with a CJK input method works without switching layouts.
+/// typed with a CJK input method works without switching layouts. A dash
+/// (`—`) stays one: `— Lu Xun` under a quote is no list.
 pub(crate) fn halfwidth(c: char) -> char {
     match c {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
         '\u{3000}' => ' ',
-        '—' => '-',
         '【' => '[',
         '】' => ']',
         c => c,
@@ -215,6 +215,19 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
     let (open_b, text_b, close_b) = (byte(open), byte(open + 1), byte(close_text));
     if !rich.all(open_b..caret, |m| !m.code) {
+        return None;
+    }
+    // `【公告】（重要）` is Chinese punctuation. It is a link only when what is
+    // in the parentheses can be nothing else.
+    let ascii = |k: usize| rich.text()[byte(k)..].starts_with(head[k].1);
+    let typed = [open, close_text, mid, len - 1].into_iter().all(ascii);
+    let address = url.is_ascii()
+        && (url.contains("://")
+            || url.ends_with(".md")
+            || ["/", "./", "../", "#", "mailto:"]
+                .iter()
+                .any(|p| url.starts_with(p)));
+    if !typed && !address {
         return None;
     }
     let mut rich = rich.clone();

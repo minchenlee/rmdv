@@ -3,6 +3,7 @@
 
 mod markdown;
 mod markdown_parse;
+mod markdown_spell;
 mod markdown_write;
 
 pub use markdown::Markdown;
@@ -32,6 +33,8 @@ pub struct ItemPlace {
 /// What `Format::relevel` may ask about the leaves around a leaf. `d` is
 /// the index in the leaf's path of a `Container::Item`.
 pub struct Around<'a> {
+    /// The leaf before.
+    pub prev: Option<&'a Node>,
     /// The leaf is the first leaf of the item at `d`.
     pub starts: &'a dyn Fn(usize) -> bool,
     /// The item at `d` and its list (costs a pass over the document).
@@ -118,6 +121,11 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// A clean item stays clean: only its marker changes in `raw`.
     fn relabel(&self, item: &mut Node, avoid: &[&Node]);
 
+    /// Rewrites the first leaf of a document when it and a later line
+    /// would be read as frontmatter (`---` and `---`). `rest`: the text of
+    /// the leaves after it.
+    fn guard_opening(&self, first: &mut Node, rest: &mut dyn Iterator<Item = &str>);
+
     /// Brings the recorded prefixes of a dirty text leaf in line with its
     /// path and place after a structural edit: a new item gets a marker
     /// like its siblings' (an ordered one the number after the item
@@ -125,9 +133,22 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// indentation. Prefixes that still fit are kept.
     fn relevel(&self, node: &mut Node, around: &Around<'_>);
 
-    /// Gives `node` a form that a preceding list item will not swallow as a
-    /// continuation block (for example fencing indented code after a list).
-    fn avoid_list_swallow(&self, _prev: &Node, _node: &mut Node) {}
+    /// Gives `node` a form that the list item `prev` is in will not swallow
+    /// as a part of it: less indentation, or a fence for indented code.
+    /// `true`: it changed.
+    fn avoid_list_swallow(&self, prev: &Node, node: &mut Node) -> bool;
+
+    /// The same for the lines of a text leaf, after `respell`.
+    fn fit_indent(&self, prev: &Node, node: &mut Node);
+
+    /// Makes the text of a leaf one its block can hold (a heading is one
+    /// line).
+    fn fit_text(&self, _node: &mut Node) {}
+
+    /// Works out how the text of the dirty text leaf `node` is written,
+    /// from the leaves of `old` it came from, so that `write_node` keeps
+    /// the author's spelling of all that the edit did not touch.
+    fn respell(&self, _node: &mut Node, _old: &[&Node]) {}
 
     fn input_rules(&self) -> &[InputRule];
 

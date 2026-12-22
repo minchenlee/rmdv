@@ -1362,7 +1362,7 @@ impl Document {
                             nodes[idx].syntax.opener.clear();
                             nodes[idx].syntax.indent.clear();
                         }
-                    } else if nodes[idx].is_item() {
+                    } else if matches!(nodes[idx].path.last(), Some(Container::Item { .. })) {
                         let empty = nodes[idx].rich().is_some_and(Rich::is_empty);
                         let first_item = nodes[idx]
                             .path
@@ -1433,10 +1433,13 @@ impl Document {
                     nodes[idx].syntax.closer.clear();
                     nodes[idx].syntax.setext = false;
 
+                    // A task box is for the item itself, not for a quote in it.
+                    let last = nodes[idx].path.len().wrapping_sub(1);
                     if let Some(d) = nodes[idx]
                         .path
                         .iter()
                         .rposition(|c| matches!(c, Container::Item { .. }))
+                        .filter(|&d| !want_task || d == last)
                     {
                         let old_list_key = nodes[idx].path[d - 1].key();
                         let cur_ordered = matches!(
@@ -1579,6 +1582,10 @@ impl Document {
         let mut key_map: HashMap<u64, u64> = HashMap::new();
         for n in &mut dup {
             n.id = self.ids.node();
+            if !self.format.blank_gap(&n.gap) {
+                // A link definition stays where it is, once.
+                n.gap.clear();
+            }
             for c in &mut n.path[unit.container_len..] {
                 let old_k = c.key();
                 let new_k = *key_map.entry(old_k).or_insert_with(|| self.ids.key());
@@ -1619,10 +1626,18 @@ impl Document {
             }
         }
 
-        if at_eof && self.nodes[range.end - 1].syntax.no_eol {
-            let mut orig_last = self.nodes[range.end - 1].clone();
+        // A link definition after the unit comes after the copy.
+        let last = &self.nodes[range.end - 1];
+        let text_after = !self.format.blank_gap(&last.gap);
+        if at_eof && last.syntax.no_eol || text_after {
+            let mut orig_last = last.clone();
             if let Some(dup_last) = dup.last_mut() {
-                Self::swap_eof_no_eol(&mut orig_last, dup_last);
+                if text_after {
+                    dup_last.gap = std::mem::take(&mut orig_last.gap);
+                }
+                if at_eof && orig_last.syntax.no_eol {
+                    Self::swap_eof_no_eol(&mut orig_last, dup_last);
+                }
             }
             if self.format.blank_gap(&orig_last.gap) {
                 orig_last.gap.clear();
@@ -1830,6 +1845,7 @@ impl Document {
                 inline =
                     !full || (cloned.path.is_empty() && cloned.role() == Some(Role::Paragraph));
                 nodes.push(cloned);
+                shorten_paths(&mut nodes, &n.path);
             } else {
                 let mut cloned = n.clone();
                 cloned.gap.clear();
@@ -1887,6 +1903,7 @@ impl Document {
             if let Some(last) = nodes.last_mut() {
                 last.gap.clear();
             }
+            shorten_paths(&mut nodes, &self.nodes[ia].path);
         }
 
         Some(Fragment {
@@ -1957,7 +1974,7 @@ impl Document {
                 }
             }
             let pasted = self.clone_fragment_with_fresh_ids(&frag.nodes);
-            return self.paste_block_nodes(sel, pasted);
+            return self.paste_block_nodes(sel, pasted, None);
         }
 
         // Smart URL paste: pasting a single http(s) URL onto selected text in a
@@ -1972,15 +1989,26 @@ impl Document {
             return self.set_link(norm.trim());
         }
 
-        let parsed = self.format.parse(&norm, &mut self.ids);
-        let has_block = !parsed.prefix.is_empty()
+        // Frontmatter is only that at the top of a file.
+        let blank = self.prefix.trim().is_empty() && self.nodes.iter().all(is_void);
+        let parsed = if blank {
+            self.format.parse(&norm, &mut self.ids)
+        } else {
+            self.format.parse_fragment(&norm, &mut self.ids)
+        };
+        let lead = parsed.prefix;
+        let has_block = !lead.is_empty()
             || parsed.nodes.len() > 1
             || parsed
                 .nodes
                 .iter()
                 .any(|n| !n.path.is_empty() || !matches!(n.role(), Some(Role::Paragraph)));
         if has_block && !parsed.nodes.is_empty() {
-            return self.paste_block_nodes(sel, parsed.nodes);
+            if lead.trim().is_empty() {
+                return self.paste_block_nodes(sel, parsed.nodes, None);
+            }
+            let defs = parsed.nodes;
+            return self.paste_block_nodes(sel, defs, Some((lead, blank)));
         }
 
         self.paste_plain_lines(sel, &norm)
@@ -1992,6 +2020,11 @@ impl Document {
             .map(|orig| {
                 let mut n = orig.clone();
                 n.id = self.ids.node();
+                if !self.format.blank_gap(&n.gap) {
+                    // A link definition is not copied: it works from where
+                    // it is.
+                    n.gap.clear();
+                }
                 for c in &mut n.path {
                     let new_k = *key_map.entry(c.key()).or_insert_with(|| self.ids.key());
                     match c {
@@ -2177,7 +2210,16 @@ impl Document {
         None
     }
 
-    fn paste_block_nodes(&mut self, sel: Selection, mut pasted: Vec<Node>) -> Option<Change> {
+    /// `lead`: text that came before the first pasted leaf and is no leaf
+    /// (frontmatter, link definitions), and whether it may stay at the top
+    /// of the file. Definitions work from anywhere, so elsewhere they go to
+    /// the end of the document.
+    fn paste_block_nodes(
+        &mut self,
+        sel: Selection,
+        mut pasted: Vec<Node>,
+        lead: Option<(String, bool)>,
+    ) -> Option<Change> {
         if pasted.is_empty() {
             return None;
         }
@@ -2214,7 +2256,13 @@ impl Document {
             .zip(&last_src.path)
             .take_while(|(x, y)| x.key() == y.key())
             .count();
-        let enc_path = self.nodes[ia].path[..common_depth].to_vec();
+        // Across two items of a list the text goes into the first one.
+        let in_list = common_depth > 0
+            && matches!(
+                self.nodes[ia].path[common_depth - 1],
+                Container::List { .. }
+            );
+        let enc_path = self.nodes[ia].path[..common_depth + in_list as usize].to_vec();
 
         // Splicing top-level list items into an enclosing item (without subsequent
         // child blocks of that item) inserts them directly into the enclosing list.
@@ -2239,6 +2287,14 @@ impl Document {
                 let mut new_path = prefix.to_vec();
                 new_path.push(outer_list.clone());
                 new_path.extend_from_slice(&n.path[1..]);
+                // The items take the marker of this list.
+                let item = n.path[1].key();
+                if let Some(l) = n.syntax.levels.iter_mut().find(|l| l.key == item) {
+                    l.key = 0;
+                }
+                if n.path.len() == 2 {
+                    n.syntax.opener.clear();
+                }
                 n.path = new_path;
                 n.dirty = true;
             }
@@ -2285,7 +2341,9 @@ impl Document {
         out.extend(pasted);
         if !tail_leftover.is_empty() {
             let mut t_node = with_rich(last_src, tail_leftover);
-            t_node.id = self.ids.node();
+            if ia == ib {
+                t_node.id = self.ids.node();
+            }
             if !item_continues {
                 if let Some(Container::Item { key }) = t_node.path.last_mut() {
                     *key = self.ids.key();
@@ -2303,8 +2361,97 @@ impl Document {
             }
         }
 
-        let tx = self.build(ia..ib + 1, out, Some(caret), EditKind::Structure);
+        let mut range = ia..ib + 1;
+        let mut prefix = None;
+        match lead {
+            Some((text, true)) => prefix = Some(text),
+            Some((text, false)) => {
+                out.extend(self.nodes[range.end..].iter().cloned());
+                range.end = self.nodes.len();
+                let eol = if self.nodes[ia].syntax.crlf {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                // Empty paragraphs at the end write nothing.
+                let last = out.iter().rposition(|n| !is_void(n));
+                if let Some(last) = last.and_then(|k| out.get_mut(k)) {
+                    if !last.gap.is_empty() && !last.gap.ends_with('\n') {
+                        last.gap.push_str(eol);
+                    }
+                    if last.syntax.no_eol {
+                        last.syntax.no_eol = false;
+                        last.dirty = true;
+                    }
+                    // A blank line first, so it cannot join a paragraph.
+                    last.gap.push_str(eol);
+                    last.gap.push_str(&text.trim().replace('\n', eol));
+                    last.gap.push_str(eol);
+                }
+            }
+            None => {}
+        }
+        let mut tx = self.build(range, out, Some(caret), EditKind::Structure);
+        tx.prefix = prefix;
         Some(self.apply_at(tx, Instant::now()))
+    }
+}
+
+/// Leaves out the containers a copied range is not a whole part of. `from`:
+/// the path of the first leaf in the document; its path in `nodes` is empty
+/// when only the end of its text is copied.
+fn shorten_paths(nodes: &mut [Node], from: &[Container]) {
+    let shared = |n: &Node, with: &[Container]| {
+        let same = |(x, y): &(&Container, &Container)| x.key() == y.key();
+        n.path.iter().zip(with).take_while(same).count()
+    };
+    let cut = |n: &mut Node, by: usize| {
+        if by > 0 {
+            n.path.drain(..by);
+            n.dirty = true;
+        }
+    };
+    let Some(first) = nodes.first().map(|n| n.path.clone()) else {
+        return;
+    };
+    if first.is_empty() {
+        // The rest is not in the item (or quote) of a text cut in two.
+        for n in nodes {
+            let k = shared(n, from);
+            let in_list = k > 0 && matches!(from[k - 1], Container::List { .. });
+            cut(n, k - in_list as usize);
+        }
+        return;
+    }
+    // The items around the first leaf that it does not start: a sublist is
+    // copied without them, and what follows it in them is on its own.
+    let item = |c: &Container| matches!(c, Container::Item { .. });
+    let list = |c: Option<&Container>| matches!(c, Some(Container::List { .. }));
+    let left: Vec<u64> = (1..first.len())
+        .filter(|&d| item(&first[d]) && list(first.get(d + 1)))
+        .map(|d| first[d].key())
+        .collect();
+    let mut before: Vec<Container> = Vec::new();
+    for n in nodes {
+        while let Some(d) =
+            (1..n.path.len()).find(|&d| left.contains(&n.path[d].key()) && list(n.path.get(d + 1)))
+        {
+            n.path.drain(d - 1..=d);
+            n.dirty = true;
+        }
+        // The lists this puts next to each other are one.
+        let k = shared(n, &before);
+        if let (
+            Some(Container::List { ordered: x, .. }),
+            Some(Container::List { ordered: y, .. }),
+        ) = (before.get(k), n.path.get(k))
+        {
+            if !left.is_empty() && x == y {
+                n.path[k] = before[k].clone();
+                n.dirty = true;
+            }
+        }
+        before = n.path.clone();
     }
 }
 

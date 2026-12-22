@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
+use super::markdown_spell::Place;
 use super::Parsed;
 use crate::doc::model::{
     Alignment, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table, TableSyntax,
@@ -186,9 +187,103 @@ fn delim_at(src: &str, at: usize) -> Delim {
     }
 }
 
+/// A part of a text and the part of the source it was read from.
+pub(super) struct Piece {
+    pub(super) text: Range<usize>,
+    pub(super) source: Range<usize>,
+    /// Character by character the same (not a reference or a break).
+    pub(super) exact: bool,
+}
+
+/// Reads `source`, the text of one leaf in `place`, on its own. `cjk`: with
+/// the CJK emphasis rewrite. `None`: it is not one leaf of text.
+pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich, Vec<Piece>)> {
+    if source.is_empty() {
+        return None;
+    }
+    // `[x] ` at the start of a list item is a task box.
+    if place == (Place::Block { item: true }) {
+        // `* **` is a rule.
+        let mut line = source.lines().next().unwrap_or("").chars();
+        let (mut only, mut other) = (None, false);
+        for c in line.by_ref().filter(|c| !matches!(c, ' ' | '\t')) {
+            other |= !matches!(c, '-' | '*') || only.is_some_and(|o| o != c);
+            only = Some(c);
+        }
+        if !other {
+            return None;
+        }
+        let b = source.trim_start_matches([' ', '\t']).as_bytes();
+        if b.first() == Some(&b'[')
+            && matches!(b.get(1), Some(b' ' | b'x' | b'X' | b'\t'))
+            && b.get(2) == Some(&b']')
+            && b.get(3).is_none_or(u8::is_ascii_whitespace)
+        {
+            return None;
+        }
+    }
+    let (before, after) = match place {
+        Place::Block { .. } => ("", "\n"),
+        Place::Atx => ("# ", "\n"),
+        Place::Cell => ("| ", " |\n| --- |\n"),
+    };
+    let src = [before, source, after].concat();
+    let (cooked, inserts, marker) = if cjk {
+        crate::parser::preprocess_cjk_emphasis(&src)
+    } else {
+        (src.as_str().into(), Vec::new(), None)
+    };
+    let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
+    let events: Vec<Ev<'_>> = Parser::new_ext(&cooked, options())
+        .into_offset_iter()
+        .map(|(ev, r)| match marker {
+            Some(m) => (unmark(ev, m), back(r.start)..back(r.end)),
+            None => (ev, r),
+        })
+        .collect();
+    let inner = match (place, &events[..]) {
+        (
+            Place::Block { .. },
+            [(Md::Start(Tag::Paragraph), _), inner @ .., (Md::End(TagEnd::Paragraph), _)],
+        ) => inner,
+        (
+            Place::Atx,
+            [(Md::Start(Tag::Heading { .. }), _), inner @ .., (Md::End(TagEnd::Heading(_)), _)],
+        ) => inner,
+        (
+            Place::Cell,
+            [(Md::Start(Tag::Table(_)), _), (Md::Start(Tag::TableHead), _), (Md::Start(Tag::TableCell), _), inner @ .., (Md::End(TagEnd::TableCell), _), (Md::End(TagEnd::TableHead), _), (Md::End(TagEnd::Table), _)],
+        ) => inner,
+        _ => return None,
+    };
+    let mut pieces = Vec::new();
+    let rich = inline_mapped(&src, inner, &mut pieces)?;
+    let lead = before.len();
+    for p in &mut pieces {
+        p.source.start = p.source.start.checked_sub(lead)?;
+        p.source.end = p.source.end.checked_sub(lead)?;
+        if p.source.end > source.len() {
+            return None;
+        }
+    }
+    Some((rich, pieces))
+}
+
 /// Inline events to marked text. `None`: something the model cannot hold.
 fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
+    inline_mapped(src, events, &mut Vec::new())
+}
+
+/// `inline`, with the source of every part of the text.
+fn inline_mapped(src: &str, events: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Option<Rich> {
     let mut rich = Rich::default();
+    let mut note = |start: usize, end: usize, source: Range<usize>, exact: bool| {
+        pieces.push(Piece {
+            text: start..end,
+            source,
+            exact,
+        })
+    };
     let mut marks = Marks::default();
     let (mut bold, mut italic, mut strike) = (0u32, 0u32, 0u32);
     for (event, range) in events {
@@ -197,14 +292,30 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
                 if t.contains(['\n', '\r']) {
                     return None;
                 }
-                rich.push(t, &marks)
+                let at = rich.len();
+                rich.push(t, &marks);
+                let same = src.get(range.clone()) == Some(&**t);
+                note(at, rich.len(), range.clone(), same);
             }
             Md::Code(t) => {
                 let mut m = marks.clone();
                 m.code = true;
+                let at = rich.len();
                 rich.push(t, &m);
+                let whole = src.get(range.clone()).unwrap_or_default();
+                match whole.trim_matches('`').find(&**t) {
+                    Some(k) if !t.starts_with('`') && !t.ends_with('`') => {
+                        let open = whole.len() - whole.trim_start_matches('`').len();
+                        let from = range.start + open + k;
+                        note(at, rich.len(), from..from + t.len(), true);
+                    }
+                    _ => note(at, rich.len(), range.clone(), false),
+                }
             }
-            Md::SoftBreak => rich.push_break(&marks),
+            Md::SoftBreak => {
+                rich.push_break(&marks);
+                note(rich.len() - 1, rich.len(), range.clone(), false);
+            }
             Md::HardBreak => {
                 let written = &src[range.clone()];
                 let style = if written.starts_with('\\') {
@@ -215,6 +326,7 @@ fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
                 let mut m = marks.clone();
                 m.code = false;
                 rich.push_hard_break(style, &m);
+                note(rich.len() - 1, rich.len(), range.clone(), false);
             }
             Md::Start(Tag::Strong) => {
                 bold += 1;
@@ -506,7 +618,9 @@ impl Walk<'_, '_> {
                             .find(|&s| s >= line_start + pos && s <= end)
                             .unwrap_or(end);
                         let marker = &src[line_start + pos..next];
-                        let cont = " ".repeat(columns(marker).max(2));
+                        // An empty first line: one blank counts as the marker's.
+                        let bare = !marker.ends_with([' ', '\t']);
+                        let cont = " ".repeat((columns(marker) + bare as usize).max(2));
                         self.item_cont.insert(key, cont.clone());
                         pos = next - line_start;
                         out.push(Prefix {

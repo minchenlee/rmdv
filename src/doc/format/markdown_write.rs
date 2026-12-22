@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use super::markdown_spell::{canonical, heads_of, source_of, writes_setext, Place};
 use super::{Around, BlockChange, InputRule, ItemPlace};
+use crate::doc::document::{is_empty_head, is_later_leaf};
 use crate::doc::model::{
     Alignment, Container, DiagramKind, Kind, Node, NodeId, Prefix, Role, Syntax, Table,
 };
@@ -134,16 +136,17 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
         .rposition(|c| matches!(c, Container::Quote { .. }));
     // An empty list item's first leaf (e.g. `-\n  - sub`) closes the item
     // in CommonMark if a blank line separates it from its continuation block.
-    let empty_item_head = matches!(shared.last(), Some(Container::Item { .. }))
-        && a.path.len() == common
-        && a.is_text()
-        && a.rich().is_some_and(Rich::is_empty);
-    if empty_item_head {
+    if is_empty_head(a, b) {
         return String::new();
     }
     if let Some(l) = list {
         let tight = matches!(shared[l], Container::List { tight: true, .. });
-        if tight && quote.is_none_or(|q| q < l) && !cannot_interrupt(a, b, common) {
+        let quotes = [a, b].map(|n| matches!(n.path.get(common), Some(Container::Quote { .. })));
+        if tight
+            && quote.is_none_or(|q| q < l)
+            && quotes != [true, true]
+            && !cannot_interrupt(a, b, common)
+        {
             return String::new();
         }
     }
@@ -157,8 +160,19 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
 /// at 1. Without a blank line it would be read as part of `a` (an empty
 /// `-` as a setext underline).
 fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
-    let text = a.role() == Some(Role::Paragraph) && a.rich().is_some_and(|r| !r.is_empty());
-    if !text {
+    // Images, math and paragraphs the model cannot hold are paragraphs in
+    // the file; `Opaque` may be one.
+    let paragraph = |n: &Node| match n.kind() {
+        Kind::Text { role, rich } => *role == Role::Paragraph && !rich.is_blank(),
+        Kind::Diagram { kind, .. } => *kind == DiagramKind::Math,
+        Kind::Image { .. } | Kind::Opaque => true,
+        _ => false,
+    };
+    if matches!(a.kind(), Kind::Opaque) {
+        return true; // Only a blank line ends an HTML block.
+    }
+    let table = matches!(a.kind(), Kind::Table(_)) && b.path.len() == common;
+    if !paragraph(a) && !table {
         return false;
     }
     let Some(l) = b.path[common.min(b.path.len())..]
@@ -171,12 +185,15 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
         let in_item = matches!(a.path[..common].last(), Some(Container::Item { .. }));
         return in_item
             && common == b.path.len()
-            && (b.role() == Some(Role::Paragraph) || indented_code_lines(b).is_some());
+            && (paragraph(b)
+                || b.role() == Some(Role::Paragraph)
+                || matches!(b.kind(), Kind::Table(_) | Kind::Rule)
+                || indented_code_lines(b).is_some());
     };
     if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
         return false;
     }
-    let empty = b.is_text() && b.rich().is_some_and(Rich::is_empty);
+    let empty = b.is_text() && b.rich().is_some_and(Rich::is_blank);
     let ordered = matches!(b.path[l], Container::List { ordered: true, .. });
     empty || (ordered && list_start(b, l + 1).is_some_and(|n| n != 1))
 }
@@ -349,7 +366,15 @@ pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
                         == d.checked_sub(1).map(|p| node.path[p].key())
                 };
                 match kept {
-                    Some(l) if (l.first != l.cont) == starts && same_list(&l) => l,
+                    Some(mut l) if (l.first != l.cont) == starts && same_list(&l) => {
+                        // The item may have a new marker, of another width.
+                        let head = around.prev.and_then(|p| level(p, d));
+                        if let Some(p) = head.filter(|p| !starts && p.cont != l.cont) {
+                            l.first = p.cont.clone();
+                            l.cont = p.cont.clone();
+                        }
+                        l
+                    }
                     _ => item_prefix(node, d, starts, &(around.item)(d)),
                 }
             }
@@ -365,6 +390,9 @@ pub(super) fn relevel(node: &mut Node, around: &Around<'_>) {
             // Only the first leaf of an item holds its task box.
             node.syntax.task = None;
         }
+    }
+    if matches!(node.path.last(), Some(Container::Quote { .. })) {
+        node.syntax.task = None;
     }
     if !node.is_text() && old != node.syntax.levels {
         rewrite_opaque_prefixes(&mut node.raw, &old, &node.path, &node.syntax.levels);
@@ -511,51 +539,151 @@ fn indented_code_lines(node: &Node) -> Option<(usize, Vec<String>)> {
     Some((lead, code_lines))
 }
 
-/// If a dirty indented code block sits immediately after a list item that would
-/// otherwise swallow 4-space continuation lines on reparse, rewrites it as a
-/// fenced code block so it cleanly terminates the preceding list.
-pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) {
-    if node.is_text() || node.raw.is_empty() || !blank_gap(&prev.gap) {
-        return;
-    }
+/// The index in the path of `prev` of the item that ends before `node`, and
+/// how many containers both are in.
+fn item_left(prev: &Node, node: &Node) -> Option<(usize, usize)> {
     let common = prev
         .path
         .iter()
         .zip(&node.path)
         .take_while(|(x, y)| x.key() == y.key())
         .count();
-    if node.path.len() != common
-        || !matches!(prev.path.get(common), Some(Container::List { .. }))
-        || !matches!(prev.path.get(common + 1), Some(Container::Item { .. }))
-    {
-        return;
+    let d = common + matches!(prev.path.get(common), Some(Container::List { .. })) as usize;
+    matches!(prev.path.get(d), Some(Container::Item { .. })).then_some((d, common))
+}
+
+/// `line`, the first of a leaf that shares `common` containers with `prev`,
+/// is indented so far that it would be read as part of item `d` of `prev`.
+fn reaches_into(prev: &Node, d: usize, common: usize, line: &str, levels: &[Prefix]) -> bool {
+    let cols = level(prev, d).map_or(2, |l| super::markdown_parse::columns(&l.cont));
+    let shared = levels.get(..common).unwrap_or(&[]);
+    leading_ws_cols(&strip_prefixes_by_column(line, shared, false)) >= cols
+}
+
+/// See `Format::avoid_list_swallow`.
+pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) -> bool {
+    if !blank_gap(&prev.gap) {
+        return false;
+    }
+    let Some((d, common)) = item_left(prev, node) else {
+        // Two blocks of indented code would be one.
+        let same = prev
+            .path
+            .iter()
+            .map(Container::key)
+            .eq(node.path.iter().map(Container::key));
+        if same && prev.syntax.indented && node.syntax.indented {
+            if let Some((_, code_lines)) = indented_code_lines(node) {
+                fence_indented(node, &code_lines);
+                return true;
+            }
+        }
+        return false;
+    };
+    if node.path.len() > common {
+        // The first item of `node` that is not in `prev`: without the
+        // columns before its marker it is as far left as its list.
+        let e = common + matches!(node.path[common], Container::List { .. }) as usize;
+        let Some(l) = level(node, e).filter(|l| l.first != l.cont) else {
+            return false;
+        };
+        if !reaches_into(prev, d, 0, &l.first, &[]) {
+            return false;
+        }
+        let old = node.syntax.levels.clone();
+        let l = &mut node.syntax.levels[e];
+        let lead = l.first.len() - l.first.trim_start().len();
+        l.first.drain(..lead);
+        l.cont = " ".repeat(super::markdown_parse::columns(&l.first).max(2));
+        if e + 1 == node.path.len() {
+            node.syntax.opener = l.first.clone();
+            node.syntax.indent = l.cont.clone();
+        }
+        if !node.is_text() {
+            rewrite_opaque_prefixes(&mut node.raw, &old, &node.path, &node.syntax.levels);
+        }
+        node.dirty = true;
+        return true;
     }
     // An empty list item cannot continue across a blank line in CommonMark.
-    if prev.path.len() == common + 2 && prev.rich().is_some_and(Rich::is_empty) {
-        return;
+    if prev.path.len() == d + 1 && prev.rich().is_some_and(Rich::is_blank) {
+        return false;
     }
-    let item_cols = level(prev, common + 1)
-        .map(|l| super::markdown_parse::columns(&l.cont))
-        .unwrap_or(2);
-    let Some((lead, code_lines)) = indented_code_lines(node) else {
-        return;
-    };
-    if lead < item_cols {
-        return;
+    if node.is_text() {
+        // `fit_indent` does the rest.
+        let heads = node.syntax.spelling.as_ref().and_then(|s| s.heads.as_ref());
+        let first = match heads.and_then(|h| h.lines.first()) {
+            Some(first) => first.as_str(),
+            None if node.dirty => return false,
+            None => node.raw.lines().next().unwrap_or(""),
+        };
+        let reaches = reaches_into(prev, d, common, first, &node.syntax.levels);
+        node.dirty |= reaches;
+        return reaches;
     }
+    let first = node.raw.lines().next().unwrap_or("");
+    if first.is_empty() || !reaches_into(prev, d, common, first, &node.syntax.levels) {
+        return false;
+    }
+    let was = node.raw.clone();
+    if let Some((_, code_lines)) = indented_code_lines(node) {
+        fence_indented(node, &code_lines);
+    } else {
+        let stripped = stripped_opaque_lines(node);
+        let lead = stripped.first().map_or(0, |l| leading_ws_cols(l));
+        let lines: Vec<String> = stripped
+            .iter()
+            .map(|l| strip_cols(l, lead.min(leading_ws_cols(l))).into_owned())
+            .collect();
+        let eols: Vec<&str> = node
+            .raw
+            .split_inclusive('\n')
+            .map(|l| &l[l.trim_end_matches(['\r', '\n']).len()..])
+            .collect();
+        let raw = format_opaque_lines(&lines, &eols, &node.path, &node.syntax.levels);
+        node.syntax.fence_indent.clear();
+        node.raw = raw;
+    }
+    node.dirty |= node.raw != was;
+    node.raw != was
+}
+
+/// Writes indented code as fenced code.
+fn fence_indented(node: &mut Node, code_lines: &[String]) {
     if matches!(node.kind, Kind::Code { .. }) {
         node.syntax.indented = false;
         if node.syntax.fence.is_empty() {
-            node.syntax.fence = minimal_backtick_fence(&code_lines);
+            node.syntax.fence = minimal_backtick_fence(code_lines);
         }
     }
     node.raw = format_fenced_code(
-        &code_lines,
+        code_lines,
         &node.path,
         &node.syntax.levels,
         node.syntax.crlf,
         !node.raw.ends_with('\n') && !node.raw.is_empty(),
     );
+    node.dirty = true;
+}
+
+/// See `Format::fit_indent`.
+pub(super) fn fit_indent(prev: &Node, node: &mut Node) {
+    let Some((d, common)) = item_left(prev, node).filter(|_| blank_gap(&prev.gap)) else {
+        return;
+    };
+    let Some(sp) = &node.syntax.spelling else {
+        return;
+    };
+    let reaches = common == node.path.len()
+        && sp.heads.as_ref().is_some_and(|h| {
+            let first = h.lines.first().map_or("", String::as_str);
+            reaches_into(prev, d, common, first, &node.syntax.levels)
+        });
+    if reaches {
+        let mut sp = (**sp).clone();
+        sp.heads = None;
+        node.syntax.spelling = Some(std::sync::Arc::new(sp));
+    }
 }
 
 fn fence_run_with(text: &str, fence_ch: char) -> usize {
@@ -872,8 +1000,8 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
         if let Some(l) = level(s, d) {
             (l.first != l.cont && marker_char(&l.first).is_some()).then(|| l.first.clone())
         } else if s.path.len() == d + 1 && s.is_text() {
-            let op = item_opener(s);
-            marker_char(&op).is_some().then_some(op)
+            let op = &s.syntax.opener;
+            marker_char(op).is_some().then(|| item_opener(s))
         } else if d == 1 && !s.is_text() {
             let line = s.raw.lines().next().unwrap_or("");
             marker_char(line).map(|(at, _)| line[..at + 1].to_string())
@@ -881,12 +1009,10 @@ fn item_prefix(node: &Node, d: usize, starts: bool, place: &ItemPlace) -> Prefix
             None
         }
     };
-    let prev = place
-        .before
-        .checked_sub(1)
-        .and_then(|k| place.siblings.get(k))
-        .and_then(marker_of);
-    let next = place.siblings.get(place.before).and_then(marker_of);
+    // Pasted items have no marker of this list yet.
+    let (before, after) = place.siblings.split_at(place.before);
+    let prev = before.iter().rev().find_map(marker_of);
+    let next = after.iter().find_map(marker_of);
     let template = prev.clone().or(next.clone());
     let mut marker = if ordered {
         let nums: Vec<u64> = place
@@ -1103,55 +1229,12 @@ fn atx_opener(node: &Node, level: u8) -> String {
 }
 
 pub(super) fn write_node(node: &Node) -> String {
-    // A letter in a word next to a run is written as a reference only when
-    // the file would read wrong without it (`inline`).
-    let mut skipped = false;
-    let out = write_node_with(node, false, &mut skipped);
-    if !skipped || reads_back(node, &out) {
-        return out;
-    }
-    write_node_with(node, true, &mut skipped)
-}
-
-/// `written` parses alone to one node with the text and style of `node`,
-/// and the CJK emphasis rewrite does not touch it (whether it runs depends
-/// on the rest of the file).
-fn reads_back(node: &Node, written: &str) -> bool {
-    if !crate::parser::preprocess_cjk_emphasis(written).1.is_empty() {
-        return false;
-    }
-    let parsed = super::markdown_parse::parse(written, &mut crate::doc::model::Ids::default());
-    let (Some(want), [back]) = (node.rich(), &parsed.nodes[..]) else {
-        return false;
-    };
-    let Some(got) = back.rich() else {
-        return false;
-    };
-    let styles = |r: &Rich| {
-        let mut out: Vec<(usize, Marks)> = Vec::new();
-        for (range, m) in r.runs() {
-            match out.last_mut() {
-                Some((end, last)) if last.same_style(m) => *end = range.end,
-                _ => out.push((range.end, m.clone())),
-            }
-        }
-        out.into_iter()
-            .map(|(end, m)| (end, m.bold, m.italic, m.strike, m.code, m.link))
-            .collect::<Vec<_>>()
-    };
-    back.role() == node.role()
-        && got.text() == want.text()
-        && got.breaks() == want.breaks()
-        && styles(got) == styles(want)
-}
-
-fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
     let eol = if node.syntax.crlf { "\r\n" } else { "\n" };
     let (role, rich) = match &node.kind {
         Kind::Text { role, rich } => (*role, rich),
         Kind::Code { lang, text } => return write_code_block(node, lang, text, eol),
         Kind::Diagram { kind, source } => return write_diagram_block(node, *kind, source, eol),
-        Kind::Table(table) => return write_table_block(node, table, eol, refs, skipped),
+        Kind::Table(table) => return write_table_block(node, table, eol),
         Kind::Image {
             url,
             alt,
@@ -1161,70 +1244,82 @@ fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
         Kind::Rule => return write_rule_block(node, eol),
         Kind::Opaque => return node.raw.clone(),
     };
+    let blank = rich.is_blank();
+    let source = if blank {
+        String::new()
+    } else {
+        source_of(node, rich)
+    };
     let item = node.is_item();
     let (mut first, cont) = prefixes_to(node, node.path.len());
     // An empty task item cannot be written: `- [ ]` alone reads as the
     // text `[ ]`. It is written as an empty item until it has text.
-    if let Some(b) = task_box(node).filter(|_| !rich.is_empty()) {
+    if let Some(b) = task_box(node).filter(|_| !blank) {
         first.push_str(&b);
     }
+    let lines = source.split('\n').count();
+    let kept = heads_of(node, lines).filter(|_| !blank);
     let mut out = String::new();
+    // The text, each line behind its prefix. `opener`: a heading marker,
+    // part of what was read before the first line.
+    let body = |out: &mut String, opener: &str| {
+        for (k, line) in source.split('\n').enumerate() {
+            if k > 0 {
+                out.push_str(eol);
+            }
+            match kept {
+                Some(heads) => out.push_str(&heads[k]),
+                None if k == 0 => {
+                    out.push_str(&first);
+                    out.push_str(opener);
+                }
+                None => out.push_str(&cont),
+            }
+            out.push_str(line);
+        }
+    };
     match role {
-        Role::Heading(level) if node.syntax.setext && level <= 2 && !item && !rich.is_empty() => {
-            let line_break = format!("{eol}{cont}");
-            out.push_str(&first);
-            out.push_str(&inline(
-                rich,
-                Some(&line_break),
-                Context::Block,
-                refs,
-                skipped,
-            ));
+        Role::Heading(level) if writes_setext(node, level) => {
+            body(&mut out, "");
             let ch = if level == 1 { '=' } else { '-' };
-            let under = &node.syntax.closer;
-            let under = if !under.is_empty() && under.trim().chars().all(|c| c == ch) {
-                under.clone()
+            let mut under = node.syntax.closer.as_str();
+            if !node.path.is_empty() {
+                // The recorded line has the markers of its containers.
+                under = under.trim_start_matches(['>', ' ', '\t']);
+            }
+            let under = if !under.trim().is_empty() && under.trim().chars().all(|c| c == ch) {
+                under.to_string()
             } else {
                 ch.to_string().repeat(3)
             };
             out.push_str(eol);
+            out.push_str(&cont);
             out.push_str(&under);
         }
         Role::Heading(level) => {
-            out.push_str(&first);
-            if rich.is_empty() {
+            if blank {
+                out.push_str(&first);
                 out.push_str(atx_opener(node, level).trim_end());
             } else {
-                out.push_str(&atx_opener(node, level));
-                out.push_str(&inline(rich, None, Context::Atx, refs, skipped));
+                body(&mut out, &atx_opener(node, level));
                 let closer = node.syntax.closer.trim();
                 if !closer.is_empty() && closer.chars().all(|c| c == '#') {
                     out.push_str(&node.syntax.closer);
                 }
             }
         }
-        Role::Paragraph => {
-            if item {
-                if rich.is_empty() {
-                    out.push_str(first.trim_end());
-                } else {
-                    out.push_str(&first);
-                }
-            } else if rich.is_empty() {
-                // An empty paragraph is nothing in Markdown.
-                return String::new();
-            } else {
-                out.push_str(&first);
-            }
-            let line_break = format!("{eol}{cont}");
-            out.push_str(&inline(
-                rich,
-                Some(&line_break),
-                Context::Block,
-                refs,
-                skipped,
-            ));
+        Role::Paragraph if !blank => body(&mut out, ""),
+        Role::Paragraph if item && !is_later_leaf(node) => {
+            // An empty quote in an item would not read as text.
+            let last = node
+                .path
+                .iter()
+                .rposition(|c| matches!(c, Container::Item { .. }));
+            let to_item = prefixes_to(node, last.map_or(0, |d| d + 1)).0;
+            out.push_str(to_item.trim_end());
         }
+        // An empty paragraph is nothing in Markdown.
+        Role::Paragraph => return String::new(),
     }
     if !node.syntax.no_eol {
         out.push_str(eol);
@@ -1232,8 +1327,40 @@ fn write_node_with(node: &Node, refs: bool, skipped: &mut bool) -> String {
     out
 }
 
+/// How much is escaped. The first that reads back is used (see
+/// `markdown_spell`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Care {
+    /// Only what always needs it: a backslash before punctuation, a `|` in
+    /// a table cell.
+    None,
+    /// What could be syntax where it stands.
+    Some,
+    /// Every character that is ever syntax.
+    Full,
+}
+
+/// `rich` as inline Markdown, lines joined by `\n`.
+pub(super) fn write_inline(rich: &Rich, ctx: Context, care: Care) -> String {
+    let line_break = (ctx == Context::Block).then_some("\n");
+    inline(rich, line_break, ctx, care, false, &mut false)
+}
+
+/// `rich` with everything escaped. A letter in a word next to a run is
+/// written as a reference only when the text would read wrong without it
+/// (`inline`).
+pub(super) fn full_spelling(rich: &Rich, ctx: Context, reads: impl Fn(&str) -> bool) -> String {
+    let line_break = (ctx == Context::Block).then_some("\n");
+    let mut skipped = false;
+    let out = inline(rich, line_break, ctx, Care::Full, false, &mut skipped);
+    if !skipped || reads(&out) {
+        return out;
+    }
+    inline(rich, line_break, ctx, Care::Full, true, &mut skipped)
+}
+
 #[derive(Clone, Copy, PartialEq)]
-enum Context {
+pub(super) enum Context {
     /// Paragraph, item or setext heading text.
     Block,
     /// ATX heading: one line, a trailing `#` run must not close it.
@@ -1442,7 +1569,10 @@ fn write_fenced_lines(
 }
 
 fn write_code_block(node: &Node, lang: &str, text: &str, eol: &str) -> String {
-    if node.syntax.indented && lang.is_empty() && text.lines().any(|l| !l.trim().is_empty()) {
+    // Blank lines at its ends are not part of an indented block.
+    let full = |l: Option<&str>| l.is_some_and(|l| !l.trim().is_empty());
+    let fits = full(text.split('\n').next()) && full(text.split('\n').next_back());
+    if node.syntax.indented && lang.is_empty() && fits {
         let lines: Vec<String> = text
             .split('\n')
             .map(|l| {
@@ -1533,7 +1663,7 @@ fn write_image_block(
         0..alt.len(),
         (&[], &[]),
         None,
-        Context::Block,
+        (Context::Block, Care::Full),
         &mut line_start,
         &mut img,
     );
@@ -1563,11 +1693,32 @@ fn write_image_block(
     write_prefixed_lines(node, &[line], eol)
 }
 
+/// See `Format::guard_opening`.
+pub(super) fn guard_opening(first: &mut Node, mut rest: &mut dyn Iterator<Item = &str>) {
+    let opens = |t: &str| t.lines().next() == Some("---");
+    if matches!(first.kind, Kind::Rule)
+        && first.path.is_empty()
+        && (opens(&first.raw) || opens(&write_node(first)))
+        && (&mut rest).any(|t| t.lines().any(|l| l == "---" || l == "..."))
+    {
+        first.syntax.rule_marker = "***".to_string();
+        first.dirty = true;
+    }
+}
+
 fn write_rule_block(node: &Node, eol: &str) -> String {
     let marker = if !node.syntax.rule_marker.is_empty() {
         node.syntax.rule_marker.as_str()
     } else {
         "---"
+    };
+    // `- ---` and `* ***` are rules, not items: another character.
+    let bullet = prefixes_to(node, node.path.len()).0;
+    let same = |c: char| marker.starts_with(c) && bullet.trim_end().ends_with(c);
+    let marker = match () {
+        _ if same('-') => "***",
+        _ if same('*') => "---",
+        _ => marker,
     };
     let indent = if node.syntax.fence_indent.len() <= 3
         && node.syntax.fence_indent.bytes().all(|b| b == b' ')
@@ -1579,12 +1730,26 @@ fn write_rule_block(node: &Node, eol: &str) -> String {
     write_prefixed_lines(node, &[format!("{indent}{marker}")], eol)
 }
 
-fn format_table_row(cells: &[Rich], refs: bool, skipped: &mut bool) -> String {
+/// A table row. `was`: the row before the edit, whose cells are kept as
+/// they are where they still read as `cells`.
+fn format_table_row(cells: &[Rich], was: Option<&str>) -> String {
+    let kept = was.map_or_else(
+        || vec![None; cells.len()],
+        |line| super::markdown_spell::row_sources(line, cells),
+    );
     let mut out = String::from("|");
-    for cell in cells {
-        out.push(' ');
-        out.push_str(&inline(cell, None, Context::TableCell, refs, skipped));
-        out.push_str(" |");
+    for (cell, kept) in cells.iter().zip(kept) {
+        match kept {
+            Some(source) => {
+                out.push_str(source);
+                out.push('|');
+            }
+            None => {
+                out.push(' ');
+                out.push_str(&canonical(cell, Place::Cell));
+                out.push_str(" |");
+            }
+        }
     }
     out
 }
@@ -1605,13 +1770,7 @@ fn format_table_delim(align: &[Alignment]) -> String {
     out
 }
 
-fn write_table_block(
-    node: &Node,
-    table: &Table,
-    eol: &str,
-    refs: bool,
-    skipped: &mut bool,
-) -> String {
+fn write_table_block(node: &Node, table: &Table, eol: &str) -> String {
     let ts = node.syntax.table.as_ref();
     let old_levels = ts.map_or(&[][..], |t| t.levels.as_slice());
     // A clean line read from the file: its row without the old prefixes.
@@ -1627,7 +1786,10 @@ fn write_table_block(
             raws.push(Some(&t.head_line));
         }
         None => {
-            lines.push(format_table_row(&table.head, refs, skipped));
+            lines.push(format_table_row(
+                &table.head,
+                ts.map(|t| unprefixed(&t.head_line, true)).as_deref(),
+            ));
             raws.push(None);
         }
     }
@@ -1648,7 +1810,12 @@ fn write_table_block(
                 raws.push(Some(raw));
             }
             None => {
-                lines.push(format_table_row(row, refs, skipped));
+                lines.push(format_table_row(
+                    row,
+                    ts.and_then(|t| t.body_lines.get(idx))
+                        .map(|(raw, _)| unprefixed(raw, false))
+                        .as_deref(),
+                ));
                 raws.push(None);
             }
         }
@@ -1907,6 +2074,7 @@ fn inline(
     rich: &Rich,
     line_break: Option<&str>,
     ctx: Context,
+    care: Care,
     refs: bool,
     skipped: &mut bool,
 ) -> String {
@@ -2036,7 +2204,7 @@ fn inline(
                 range,
                 (breaks, rich.hard_breaks()),
                 line_break,
-                ctx,
+                (ctx, care),
                 &mut line_start,
                 &mut out,
             );
@@ -2059,7 +2227,9 @@ fn inline(
             delims.push((at, out.len() - at, true));
         }
     }
-    fix_flanking(&mut out, &mut delims);
+    if care != Care::None {
+        fix_flanking(&mut out, &mut delims);
+    }
     if ctx == Context::Atx {
         // A trailing run of `#` would be read as the closing sequence.
         let trimmed = out.trim_end_matches('#');
@@ -2089,7 +2259,14 @@ fn inline(
 /// punctuation is never fixed again: the loop ends.
 fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
     let ws = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    // Joiners, variation selectors and combining marks are no punctuation.
+    let joins = |c: char| {
+        matches!(c, '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}'
+            | '\u{20d0}'..='\u{20ff}' | '\u{fe00}'..='\u{fe0f}')
+    };
+    let punct = |c: Option<char>| {
+        c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace() && !joins(c))
+    };
     let left = |prev: Option<char>, next: Option<char>| {
         !ws(next) && (!punct(next) || ws(prev) || punct(prev))
     };
@@ -2195,6 +2372,38 @@ fn write_code(
     out.push_str(&fence);
 }
 
+/// The first character of `rest` could be Markdown where it stands: after
+/// `prev`, at the start of a line or not. Pairs (`*a*`, `[a](b)`) are not
+/// looked for.
+fn could_be_syntax(rest: &str, prev: Option<char>, line_start: bool) -> bool {
+    let mut chars = rest.chars();
+    let Some(c) = chars.next() else {
+        return false;
+    };
+    let next = chars.next();
+    let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let run = rest.len() - rest.trim_start_matches(c).len();
+    let after_run = rest[run..].chars().next();
+    match c {
+        // Before punctuation it is an escape, at a line end a hard break.
+        '\\' => next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == ' '),
+        '*' => line_start || !(blank(prev) && blank(next)),
+        '_' | '~' => !(blank(prev) && blank(next)),
+        '<' => next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')),
+        '&' => {
+            let name = &rest[1..];
+            let len = name
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
+                .unwrap_or(name.len());
+            len > 0 && name[len..].starts_with(';')
+        }
+        '#' => run <= 6 && blank(after_run),
+        '-' | '=' => blank(after_run),
+        '+' => blank(next),
+        _ => true,
+    }
+}
+
 /// Writes plain text so that it parses back to the same text (spec 5.2).
 /// A hard break (a `\n` of the text) is written as it was read; one at
 /// the start or the end of the text cannot be written and is left out.
@@ -2203,7 +2412,7 @@ fn escape(
     range: std::ops::Range<usize>,
     (breaks, hard): (&[usize], &[(usize, HardBreak)]),
     line_break: Option<&str>,
-    ctx: Context,
+    (ctx, care): (Context, Care),
     line_start: &mut bool,
     out: &mut String,
 ) {
@@ -2248,7 +2457,7 @@ fn escape(
         // the block (indented code, hard break): write it as a reference.
         if c == ' ' || c == '\t' {
             let trailing = text[i..line_end(i)].chars().all(|c| c == ' ' || c == '\t');
-            if *line_start || trailing {
+            if care == Care::Full && (*line_start || trailing) {
                 out.push_str(if c == ' ' { "&#32;" } else { "&#9;" });
                 continue;
             }
@@ -2263,10 +2472,23 @@ fn escape(
             '#' | '>' | '-' | '+' | '=' => *line_start && ctx == Context::Block,
             _ => false,
         };
-        if *line_start && ctx == Context::Block && c.is_ascii_digit() {
+        let rest = &text[i..];
+        special &= match care {
+            Care::Full => true,
+            Care::Some => could_be_syntax(rest, prev, *line_start),
+            Care::None => {
+                (c == '\\' && could_be_syntax(rest, prev, *line_start))
+                    || (c == '|' && ctx == Context::TableCell)
+            }
+        };
+        if care != Care::None && *line_start && ctx == Context::Block && c.is_ascii_digit() {
             let digits = text[i..].chars().take_while(|d| d.is_ascii_digit()).count();
             let after = text[i + digits..].chars().next();
-            if digits <= 9 && matches!(after, Some('.' | ')')) {
+            let blank = text[i + digits..]
+                .chars()
+                .nth(1)
+                .is_none_or(char::is_whitespace);
+            if digits <= 9 && matches!(after, Some('.' | ')')) && (blank || care == Care::Full) {
                 ordered_escape = Some(i + digits);
             }
         }

@@ -824,7 +824,7 @@ fn rich_app_enter_splits_and_undo_restores() {
     assert_eq!(h.app.ast.len(), 2);
     h.app.rich_settle();
     // A leading space is escaped so it survives a parse (WP1 format).
-    assert_eq!(h.app.source, "alpha\n\n&#32;beta\n");
+    assert_eq!(h.app.source, "alpha\n\nbeta\n");
     h.key(cmd("z", key::Code::KeyZ));
     h.app.rich_settle();
     assert_eq!(h.app.source, "alpha beta\n");
@@ -2464,7 +2464,7 @@ fn rich_block_ops_app_move_unit_drag_drop_convert_duplicate_delete_and_paste() {
     ))));
     let md_lit = rd(&h.app).doc.markdown();
     assert!(
-        md_lit.contains(r"\*\*literal\*\*"),
+        md_lit.contains(r"**literal\**"),
         "single-line inline markers from external clipboard must stay literal text, not become bold: {md_lit:?}"
     );
 
@@ -5909,8 +5909,8 @@ fn rich_blocks_app_range_from_code_into_a_paragraph_keeps_the_rest() {
         TextPos { key: para, byte: 4 },
     );
     h.key(named(key::Named::Backspace, key::Code::Backspace));
-    // The paragraph keeps its leading space (written as `&#32;`).
-    assert_eq!(rd(&h.app).doc.markdown(), "```\n保留 \n```\n\n&#32;text.\n");
+    // The paragraph keeps its leading space until it is saved.
+    assert_eq!(rd(&h.app).doc.markdown(), "```\n保留 \n```\n\ntext.\n");
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.markdown(), src);
     // And into a code block: the code after the end stays.
@@ -6223,10 +6223,7 @@ fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
     let mut h = H::new(src);
     select(&mut h);
     h.type_text("x");
-    assert_eq!(
-        rd(&h.app).doc.markdown(),
-        "```\n保留 x\n```\n\n&#32;text.\n"
-    );
+    assert_eq!(rd(&h.app).doc.markdown(), "```\n保留 x\n```\n\ntext.\n");
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(rd(&h.app).doc.markdown(), src, "one undo");
     // A Markdown paste: plain text in the code.
@@ -6239,7 +6236,7 @@ fn rich_blocks_app_range_from_code_typing_and_paste_go_into_the_code() {
         ))));
     assert_eq!(
         rd(&h.app).doc.markdown(),
-        "```\n保留 # H\n\nmore\n```\n\n&#32;text.\n"
+        "```\n保留 # H\n\nmore\n```\n\ntext.\n"
     );
     // Into a code block from a paragraph: the paste is the document's, at
     // the paragraph's caret, and the code after the end stays.
@@ -6279,7 +6276,7 @@ fn rich_blocks_app_range_typing_keeps_the_input_rule_undo() {
     h.key(cmd("z", key::Code::KeyZ));
     assert_eq!(
         rd(&h.app).doc.markdown(),
-        "\\##&#32;\n",
+        "\\##\n",
         "the typed text, literal"
     );
     // Then back to the text before (the typing's own steps).
@@ -6556,7 +6553,7 @@ fn rich_blocks_app_range_from_the_code_end_typing_is_saved() {
         TextPos { key: para, byte: 4 },
     );
     h.type_text("x");
-    assert_eq!(rd(&h.app).doc.markdown(), "```\nabcx\n```\n\n&#32;text.\n");
+    assert_eq!(rd(&h.app).doc.markdown(), "```\nabcx\n```\n\ntext.\n");
 }
 
 // ---- table add-column bar (Min, 2026-12-05) ----

@@ -485,7 +485,7 @@ fn rich_block_ops_doc_convert_code_and_text_fidelity() {
         byte: 0,
     })));
     assert!(d.convert(BlockKind::Paragraph).is_some());
-    assert_eq!(d.markdown(), "let a = \\`x\\`;\n\nline \\`\\`\\` two\n");
+    assert_eq!(d.markdown(), "let a = \\`x`;\n\nline ``` two\n");
     assert_eq!(d.nodes().len(), 2);
 
     // Indented code block inside a doc also converts to Paragraphs.
@@ -642,7 +642,7 @@ fn rich_block_ops_doc_clipboard_copy_fragment_and_paste() {
     let eid = text_ids(&ext)[0];
     ext.set_selection(Some(Selection::caret(Pos { node: eid, byte: 6 })));
     assert!(ext.paste("**x**", None).is_some());
-    assert_eq!(ext.markdown(), "start \\*\\*x\\*\\*end\n");
+    assert_eq!(ext.markdown(), "start \\**x**end\n");
     ext.undo().unwrap();
     assert_eq!(ext.markdown(), "start end\n");
 
@@ -1053,7 +1053,7 @@ fn rich_block_ops_doc_paste_from_opaque_keeps_trailing_text() {
         head: Pos { node: h2, byte: 5 },
     }));
     assert!(d2.paste("---", None).is_some());
-    assert_eq!(d2.markdown(), "---\n\n&#32;world\n");
+    assert_eq!(d2.markdown(), "---\n\nworld\n");
     assert_reparse_shape(&d2);
 }
 

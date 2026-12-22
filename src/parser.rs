@@ -395,6 +395,7 @@ pub(crate) fn preprocess_cjk_emphasis(
     let mut out = String::with_capacity(src.len() + 8);
     let mut inserts: Vec<u32> = Vec::new();
     let mut fence: Option<(char, usize)> = None; // open fence: (marker char, run length)
+    let mut item_col = 0; // where the text of the last list item starts
 
     for line in src.split_inclusive('\n') {
         // A fenced-code delimiter line is an optionally-indented run of `` ` ``
@@ -403,14 +404,26 @@ pub(crate) fn preprocess_cjk_emphasis(
         // toggles fence state is emitted verbatim as a delimiter — otherwise a
         // short `` `…` `` / `~…~` line (inline code, strikethrough) would be
         // wrongly skipped.
-        let toggles = match (fence, fence_delimiter(line)) {
-            (None, Some((_, len))) => len >= 3,
-            (Some((fc, flen)), Some((marker, len))) => marker == fc && len >= flen,
+        let (body, is_item) = strip_containers(line, fence.is_none());
+        if is_item {
+            item_col = line.len() - body.len();
+        } else if fence.is_none() && !line.starts_with([' ', '\t', '>', '\r', '\n']) {
+            item_col = 0;
+        }
+        let blanks = body.len() - body.trim_start_matches([' ', '\t']).len();
+        let delimiter = fence_delimiter(match is_item {
+            true => body,
+            false => &body[blanks.min(item_col)..],
+        });
+        let toggles = match (fence, delimiter) {
+            (None, Some((_, len, _))) => len >= 3,
+            // Text after a run is an info string: only an opener has one.
+            (Some((fc, flen)), Some((marker, len, bare))) => marker == fc && len >= flen && bare,
             _ => false,
         };
         if toggles {
             fence = match fence {
-                None => fence_delimiter(line),
+                None => delimiter.map(|(marker, len, _)| (marker, len)),
                 Some(_) => None,
             };
             out.push_str(line);
@@ -434,9 +447,35 @@ pub(crate) fn preprocess_cjk_emphasis(
     }
 }
 
+/// `line` without the quote markers and, with `items`, the list markers it
+/// starts with, and whether there was a list marker. A fence can stand right
+/// after them (`- ```rust`).
+fn strip_containers(line: &str, items: bool) -> (&str, bool) {
+    let mut rest = line;
+    let mut is_item = false;
+    loop {
+        let t = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = t.strip_prefix('>') {
+            rest = after.strip_prefix(' ').unwrap_or(after);
+            continue;
+        }
+        let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = match t.as_bytes().get(digits) {
+            Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+            Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
+            _ => return (rest, is_item),
+        };
+        if !items || !t[marker..].starts_with([' ', '\t']) {
+            return (rest, is_item);
+        }
+        rest = &t[marker + 1..];
+        is_item = true;
+    }
+}
+
 /// If `line` is a fenced-code delimiter (≤3 leading spaces then a run of ≥1
-/// identical `` ` `` or `~`, then only whitespace), return `(marker, run_len)`.
-fn fence_delimiter(line: &str) -> Option<(char, usize)> {
+/// identical `` ` `` or `~`), return `(marker, run_len, nothing after it)`.
+fn fence_delimiter(line: &str) -> Option<(char, usize, bool)> {
     let body = line.trim_end_matches(['\r', '\n']);
     let indent = body.len() - body.trim_start_matches(' ').len();
     if indent > 3 {
@@ -455,7 +494,7 @@ fn fence_delimiter(line: &str) -> Option<(char, usize)> {
     if marker == '`' && after.contains('`') {
         return None;
     }
-    Some((marker, run))
+    Some((marker, run, after.trim().is_empty()))
 }
 
 /// Rewrite one line (known to be outside a fenced block), appending to `out` and
