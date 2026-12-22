@@ -663,9 +663,7 @@ fn vault_hover_moves_cursor_only_after_pointer_motion() {
         app.vault_results.push(crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -739,16 +737,14 @@ fn new_vault_results_do_not_take_the_cursor_from_a_still_pointer() {
         .map(|line| crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         })
         .collect();
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
             seq: app.vault_seq,
             hits,
-            truncated: false,
+            ..Default::default()
         },
     ));
     // The new row under the parked pointer reports a hover with no motion.
@@ -1677,3 +1673,7 @@ mod goto;
 // --- Smooth scrolling ----------------------------------------------------------
 
 mod glide;
+
+// --- Folder search: live results, "more", row heights ------------------------
+
+mod vault_search;

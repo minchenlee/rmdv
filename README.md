@@ -30,7 +30,7 @@ machine-readable IPC control interface.
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
 - PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
-- Vault-wide search (`⌘⇧F`): Zed-style full-page results across every file in the workspace
+- Vault-wide search (`⌘⇧F`): full-page results as you type, best note first. Words match in any order, `"quotes"` keep a phrase together, and a typo finds the closest word
 - In-document search (`⌘F`)
 - Command palette (`⌘⇧P`) and quick file finder (`⌘P`)
 - Live reload: edits in your editor reflect instantly

@@ -1618,9 +1618,7 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
     app.vault_results.push(crate::vault_search::VaultHit {
         path: std::path::PathBuf::from("new.md"),
         line: 7,
-        col_start: 0,
-        col_end: 4,
-        context: Vec::new(),
+        ..Default::default()
     });
 
     let _ = app.update(Message::VaultOpenHit(0));
@@ -8130,9 +8128,8 @@ fn ipc_search_replies_when_results_arrive() {
     assert!(app.vault_open);
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq: app.vault_seq,
+            ..Default::default()
         },
     ));
     let reply = rx.try_recv().unwrap().expect("reply after results");
@@ -8165,9 +8162,8 @@ fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate:
 fn ipc_search_reply_is_tied_to_its_own_search() {
     let done = |seq| {
         Message::VaultSearchDone(crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq,
+            ..Default::default()
         })
     };
     let mut app = App {

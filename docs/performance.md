@@ -79,6 +79,25 @@ dots). These are invariants: do not reintroduce.
 - overlays: reuse the just-computed filtered-list length
 - vault page: distinct-file count stored at search-done, not per frame
 
+## Folder search
+
+### Searching on every keystroke — MDV-057 (2026-12-22)
+File texts stay in memory while the search page is open (up to 128 MB, freed
+when it closes; a file is read again when its time or size changes), and files
+are scanned on up to 8 threads without lowercasing them again. Measured on a
+4-core cloud Linux container, not the M2 above: 5,000 notes, 53 MB, median of
+10 or more runs, without the pause for typing.
+
+| Query | Before | After |
+|---|---|---|
+| `kubernetes` (100 matches) | 437 ms | 21 ms |
+| `token refresh` | 586 ms | 36 ms |
+| `kubrenetes` (typo: second pass over the words) | 542 ms, no results | 129 ms, corrected |
+| `ka` (796,264 matches; before stopped at 200) | 53 ms | 49 ms |
+
+The first search on a fresh page reads the files: 57 ms with a warm disk cache.
+The cost is memory while the page is open: about 120 MB for this folder.
+
 ## Parsing & highlighting
 
 ### AST reuse for outline — `dd1eb3b` (2026-06-10)

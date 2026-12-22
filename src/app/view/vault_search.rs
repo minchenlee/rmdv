@@ -6,40 +6,43 @@ use super::*;
 use iced::widget::column;
 
 /// Vault-wide search results page (Zed-style). Fills the reader area. Query bar
-/// plus match count on top, results grouped under collapsible file headers.
-/// Each match shows surrounding context lines with line numbers and the matched
-/// span highlighted. Arrow keys move the cursor over visible matches,
-/// Enter/click open the file at the line, Esc exits.
-#[allow(clippy::too_many_arguments)] // cohesive view fn; splitting args adds noise
+/// plus match count on top, results grouped under collapsible file headers,
+/// best file first. Each hit shows its section and surrounding lines with line
+/// numbers and the matched words highlighted. Arrow keys move the cursor over
+/// visible hits, Enter/click open the file at the line, Tab shows more from the
+/// file, Esc exits.
 pub(in crate::app) fn vault_search_page<'a>(
-    query: &'a str,
-    searched_query: Option<&str>,
-    hits: &'a [crate::vault_search::VaultHit],
-    // Distinct files in `hits`; computed once in VaultSearchDone.
-    file_count: usize,
-    cursor: usize,
-    truncated: bool,
-    collapsed: &HashSet<PathBuf>,
-    workspace: Option<&std::path::Path>,
-    viewport: Option<&iced::widget::scrollable::Viewport>,
+    app: &'a App,
     pal: Palette,
     // Page fill; clear when the window glass shows through the reader.
     fill: Color,
 ) -> Element<'a, Message> {
-    // The displayed results reflect `searched_query`; if the live `query` has
-    // since been edited, prompt for Enter rather than showing a stale count.
-    let edited = searched_query != Some(query);
-    let count_text = if query.is_empty() {
+    let query = app.vault_query.as_str();
+    let hits = app.vault_results.as_slice();
+    let cursor = app.vault_cursor;
+    // The results shown stay up while a search for an edited query runs.
+    let current = app.vault_searched_query.as_deref() == Some(query);
+    let count_text = if query.is_empty() || (hits.is_empty() && current) {
         String::new()
-    } else if edited {
-        "press Enter to search".to_string()
-    } else if truncated {
-        format!("{}+ matches (refine query)", crate::vault_search::MAX_HITS)
+    } else if hits.is_empty() {
+        "Searching…".to_string()
     } else {
-        format!("{} matches in {} files", hits.len(), file_count)
+        let count = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            _ => format!("{n} {many}"),
+        };
+        let mut text = format!(
+            "{} in {}",
+            count(app.vault_match_count, "match", "matches"),
+            count(app.vault_file_count, "file", "files"),
+        );
+        if app.vault_truncated {
+            text.push_str(", best shown");
+        }
+        text
     };
     let bar = container(
-        irow![text_input("Search all files… (press Enter)", query)
+        irow![text_input("Search all files…", query)
             .id(App::vault_input_id())
             .on_input(Message::VaultQueryChanged)
             .on_submit(Message::VaultEnter)
@@ -76,96 +79,96 @@ pub(in crate::app) fn vault_search_page<'a>(
     .width(Length::Fill);
 
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 10]));
+    let note = |note: &'static str| container(text(note).color(pal.subtle).size(13)).padding(14);
     if query.is_empty() {
-        list = list.push(
-            container(
-                text("Type a query and press Enter to search every file")
-                    .color(pal.subtle)
-                    .size(13),
-            )
-            .padding(14),
-        );
-    } else if edited {
-        // Query typed but not yet searched (search runs on Enter, not per key).
-        list = list
-            .push(container(text("Press Enter to search").color(pal.subtle).size(13)).padding(14));
+        list = list.push(note(
+            "Type words in any order. Use \"quotes\" for an exact phrase.",
+        ));
     } else if hits.is_empty() {
-        list = list.push(container(text("No matches").color(pal.subtle).size(13)).padding(14));
+        if current {
+            list = list.push(note("No matches"));
+        }
     } else {
         // Virtualized results list. Walk all hits once to build a flat row model
-        // (one Header per file run, one Hit per visible match) with estimated
+        // (one Header per file run, one Hit per visible hit, one More for the
+        // hits a file holds back) with estimated
         // heights, then render only the rows intersecting the viewport plus an
         // overscan — and always the cursor row, so the cursor-follow scroll
         // Operation can measure its real bounds by anchor id. Skipped rows above
         // and below collapse into `Space` of their summed estimated heights so
         // the scrollbar extent and positions stay correct.
-        enum Row {
+        enum Row<'a> {
             Header {
-                path: PathBuf,
-                run_count: usize,
+                path: &'a std::path::Path,
+                matches: usize,
                 folded: bool,
             },
             Hit {
                 hi: usize,
                 vis_idx: usize,
             },
+            More {
+                path: &'a std::path::Path,
+                held_back: usize,
+                expanded: bool,
+            },
         }
 
-        // Exact per-row heights. Context lines are fixed single-line rows
-        // (SIZE * LINE_H, no wrapping), so these estimates match the real layout
-        // — which keeps the virtualization spacers from drifting against the
-        // measured scroll offset.
-        const LINE_PX: f32 = 12.5 * 1.4; // context_line_row fixed height
-        const ROW_GAP: f32 = 1.0; // Column::spacing(1) between context lines
-        const ROW_PAD_H: f32 = 12.0; // hit button padding (6 top + 6 bottom)
-        const HEADER_H: f32 = 12.0 + 13.0 * 1.3 + 2.0; // header button: pad + 13px line
-        let hit_height = |hi: usize| -> f32 {
-            let n = hits[hi].context.len() as f32;
-            ROW_PAD_H + n * LINE_PX + (n - 1.0).max(0.0) * ROW_GAP
-        };
-
-        // Build the row model in file-walk order.
-        let mut rows: Vec<Row> = Vec::new();
+        // Build the row model, best file first.
+        let mut rows: Vec<Row<'_>> = Vec::new();
         let mut vis = 0usize;
         let mut idx = 0usize;
         while idx < hits.len() {
-            let path = hits[idx].path.clone();
-            let folded = collapsed.contains(&path);
-            let run_start = idx;
-            while idx < hits.len() && hits[idx].path == path {
-                idx += 1;
-            }
-            let run_count = idx - run_start;
+            let path = hits[idx].path.as_path();
+            let folded = app.vault_collapsed.contains(path);
+            let expanded = app.vault_expanded.contains(path);
             rows.push(Row::Header {
                 path,
-                run_count,
+                matches: hits[idx].file_matches,
                 folded,
             });
-            if folded {
-                continue;
+            let mut held_back = 0;
+            while idx < hits.len() && hits[idx].path == path {
+                held_back += usize::from(hits[idx].more);
+                if !folded && (expanded || !hits[idx].more) {
+                    rows.push(Row::Hit {
+                        hi: idx,
+                        vis_idx: vis,
+                    });
+                    vis += 1;
+                }
+                idx += 1;
             }
-            for hi in run_start..run_start + run_count {
-                rows.push(Row::Hit { hi, vis_idx: vis });
-                vis += 1;
+            if held_back > 0 && !folded {
+                rows.push(Row::More {
+                    path,
+                    held_back,
+                    expanded,
+                });
             }
         }
+
+        let row_h = |row: &Row<'_>| -> f32 {
+            match row {
+                Row::Header { .. } => HEADER_H,
+                Row::Hit { hi, .. } => hit_height(&hits[*hi]),
+                Row::More { .. } => MORE_H,
+            }
+        };
 
         // Cumulative tops + total height from the estimates.
         let mut tops: Vec<f32> = Vec::with_capacity(rows.len());
         let mut y = 0.0f32;
         for r in &rows {
             tops.push(y);
-            y += match r {
-                Row::Header { .. } => HEADER_H,
-                Row::Hit { hi, .. } => hit_height(*hi),
-            };
+            y += row_h(r);
         }
         let total_h = y;
 
         // Viewport window in content coordinates (fall back to "render all" until
         // the first scroll event lands a viewport).
         let virtualize = std::env::var("RMDV_NO_VIRT").is_err();
-        let (win_top, win_bot) = match (virtualize, viewport) {
+        let (win_top, win_bot) = match (virtualize, app.vault_viewport.as_ref()) {
             (true, Some(vp)) => {
                 let off = vp.absolute_offset().y;
                 let vh = vp.bounds().height;
@@ -175,15 +178,9 @@ pub(in crate::app) fn vault_search_page<'a>(
             _ => (0.0, total_h),
         };
 
-        let row_h = |i: usize| -> f32 {
-            match &rows[i] {
-                Row::Header { .. } => HEADER_H,
-                Row::Hit { hi, .. } => hit_height(*hi),
-            }
-        };
         let in_window = |i: usize| -> bool {
             let top = tops[i];
-            let bot = top + row_h(i);
+            let bot = top + row_h(&rows[i]);
             bot >= win_top && top <= win_bot
         };
 
@@ -198,9 +195,9 @@ pub(in crate::app) fn vault_search_page<'a>(
             let render = in_window(i) || is_cursor_row;
             if !render {
                 if started {
-                    pending_below += row_h(i);
+                    pending_below += row_h(r);
                 } else {
-                    skipped_above += row_h(i);
+                    skipped_above += row_h(r);
                 }
                 continue;
             }
@@ -218,31 +215,41 @@ pub(in crate::app) fn vault_search_page<'a>(
             match r {
                 Row::Header {
                     path,
-                    run_count,
+                    matches,
                     folded,
                 } => {
-                    let rel = workspace
+                    let rel = app
+                        .workspace
+                        .as_deref()
                         .and_then(|ws| path.strip_prefix(ws).ok())
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .into_owned();
+                        .unwrap_or(path);
+                    let name = rel.file_name().unwrap_or(rel.as_os_str());
+                    let folder = rel.parent().map(|p| p.to_string_lossy());
                     let chevron = if *folded {
                         icon::ic::CHEVRON_RIGHT
                     } else {
                         icon::ic::CHEVRON_DOWN
                     };
-                    let header_label = if *folded {
-                        format!("{rel}  ({run_count})")
-                    } else {
-                        rel
+                    let single = |label: String, size: f32, color: Color| {
+                        text(label)
+                            .size(size)
+                            .color(color)
+                            .wrapping(iced::widget::text::Wrapping::None)
                     };
-                    let header_row = irow![
+                    let mut header_row = irow![
                         icon::glyph(chevron, 13.0, pal.accent),
-                        text(header_label).size(13).color(pal.accent),
+                        single(name.to_string_lossy().into_owned(), 13.0, pal.accent),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center);
-                    let path = path.clone();
+                    if *matches > 1 {
+                        header_row = header_row.push(single(matches.to_string(), 12.0, pal.muted));
+                    }
+                    if let Some(folder) = folder.filter(|folder| !folder.is_empty()) {
+                        header_row = header_row.push(single(folder.into_owned(), 12.0, pal.subtle));
+                    }
+                    let header_row = header_row.clip(true);
+                    let path = path.to_path_buf();
                     let header = button(header_row)
                         .padding(Padding::from([6, 8]))
                         .width(Length::Fill)
@@ -265,15 +272,15 @@ pub(in crate::app) fn vault_search_page<'a>(
                     let hi = *hi;
                     let is_cursor = *vis_idx == cursor;
                     let hit = &hits[hi];
-                    let mut block = Column::new().spacing(1);
+                    let mut block = Column::new().spacing(ROW_GAP);
+                    if !hit.section.is_empty() {
+                        block = block.push(section_row(&hit.section, pal));
+                    }
+                    if hit.context.is_empty() {
+                        block = block.push(section_row("The name matches", pal));
+                    }
                     for cl in &hit.context {
-                        block = block.push(context_line_row(
-                            cl,
-                            hit.col_start,
-                            hit.col_end,
-                            is_cursor,
-                            pal,
-                        ));
+                        block = block.push(context_line_row(cl, is_cursor, pal));
                     }
                     let row = button(block)
                         .padding(Padding::from([6, 8]))
@@ -288,6 +295,29 @@ pub(in crate::app) fn vault_search_page<'a>(
                         .id(App::vault_match_anchor_id(vis_idx))
                         .width(Length::Fill);
                     list = list.push(row);
+                }
+                Row::More {
+                    path,
+                    held_back,
+                    expanded,
+                } => {
+                    let label = if *expanded {
+                        "Show fewer".to_string()
+                    } else {
+                        format!("Show {held_back} more")
+                    };
+                    let more = button(text(label).size(12))
+                        .padding(Padding::from([4.0, 8.0]).left(8.0 + GUTTER_PX))
+                        .style(move |_, status| button::Style {
+                            background: None,
+                            text_color: match status {
+                                button::Status::Hovered => pal.accent,
+                                _ => pal.muted,
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::VaultToggleMore(path.to_path_buf()));
+                    list = list.push(more);
                 }
             }
         }
@@ -319,39 +349,99 @@ pub(in crate::app) fn vault_search_page<'a>(
             ..Default::default()
         });
 
+    // A word that is nowhere in the folder was taken for a typo; say so.
+    let corrected = app.vault_corrected.as_deref().map(|better| {
+        container(
+            container(
+                text(format!("No match for “{query}”. Showing “{better}”."))
+                    .size(13)
+                    .color(pal.muted),
+            )
+            .padding(Padding::from([8, 18]))
+            .max_width(1100.0)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .align_x(iced::Alignment::Center)
+    });
+
     let footer = container(
-        text("↑↓ move · ⏎ open · esc exit")
+        text("↑↓ move · ⏎ open · ⇥ more from the file · esc exit")
             .size(11)
             .color(pal.subtle),
     )
     .padding(Padding::from([6, 14]))
     .width(Length::Fill);
 
-    container(column![bar, divider, body, footer])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            ..Default::default()
-        })
-        .into()
+    container(
+        column![bar, divider]
+            .push(corrected)
+            .push(body)
+            .push(footer),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(fill.into()),
+        ..Default::default()
+    })
+    .into()
+}
+
+// Exact row heights. Every line of a row is a fixed single line (no wrapping),
+// so the spacers standing in for rows off screen match the real layout and do
+// not drift against the measured scroll offset.
+
+/// A file header: padding and one 13px line.
+pub(in crate::app) const HEADER_H: f32 = 12.0 + 13.0 * 1.3;
+/// The "Show 5 more" row: padding and one 12px line.
+pub(in crate::app) const MORE_H: f32 = 8.0 + 12.0 * 1.3;
+/// Padding above and below a hit's lines.
+const ROW_PAD_H: f32 = 12.0;
+/// Between a hit's lines.
+const ROW_GAP: f32 = 1.0;
+
+pub(in crate::app) fn hit_height(hit: &crate::vault_search::VaultHit) -> f32 {
+    // A name match in a file without text is one plain line.
+    let lines = hit.context.len().max(1) + usize::from(!hit.section.is_empty());
+    ROW_PAD_H + lines as f32 * LINE_SIZE * LINE_H + (lines - 1) as f32 * ROW_GAP
+}
+
+/// Text size and line height of a result line; every row of a hit is one line.
+const LINE_SIZE: f32 = 12.5;
+const LINE_H: f32 = 1.4;
+
+/// Width of the line-number gutter and the space after it: six monospace
+/// chars at [`LINE_SIZE`], and the row spacing.
+const GUTTER_PX: f32 = 6.0 * 0.6 * LINE_SIZE + 4.0;
+
+/// Where a hit is in its file, above its lines and level with their text.
+fn section_row(section: &str, pal: Palette) -> Element<'_, Message> {
+    container(
+        text(section)
+            .size(11.5)
+            .color(pal.muted)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding(Padding::ZERO.left(GUTTER_PX))
+    .width(Length::Fill)
+    .height(Length::Fixed(LINE_SIZE * LINE_H))
+    .align_y(iced::Alignment::Center)
+    .clip(true)
+    .into()
 }
 
 /// One context line: a fixed-width line-number gutter + the source line as
-/// markdown-highlighted `rich_text`. On the match line the matched character
-/// span gets a highlight background; context lines are dimmed. Long lines wrap
-/// within the filled text column (no horizontal blow-out).
+/// markdown-highlighted `rich_text`. Matched words get a highlight background;
+/// lines around the match are dimmed.
 pub(in crate::app) fn context_line_row<'a>(
     cl: &'a crate::vault_search::ContextLine,
-    col_start: usize,
-    col_end: usize,
     is_cursor: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
     use iced::widget::{rich_text, span};
 
-    const SIZE: f32 = 12.5;
-    const LINE_H: f32 = 1.4;
+    const SIZE: f32 = LINE_SIZE;
 
     // Plain (shrink-height) gutter text; a fixed-width box would let the row's
     // height be driven by container sizing rather than the text line.
@@ -361,14 +451,6 @@ pub(in crate::app) fn context_line_row<'a>(
         .font(iced::Font::MONOSPACE)
         .color(pal.subtle);
 
-    // Byte range of the match within this line, for the highlight background.
-    let (mb_start, mb_end) = if cl.is_match {
-        let s = byte_index_for_char(&cl.text, col_start);
-        let e = byte_index_for_char(&cl.text, col_end);
-        (s, e)
-    } else {
-        (0, 0)
-    };
     let match_bg = if is_cursor {
         pal.match_current_bg
     } else {
@@ -376,8 +458,8 @@ pub(in crate::app) fn context_line_row<'a>(
     };
 
     // Build (byte-range, color) segments from the highlight spans: highlighted
-    // ranges get their style colour, gaps get the base colour. Then overlay the
-    // match window by splitting any segment that straddles it.
+    // ranges get their style colour, gaps get the base colour. Matches are then
+    // laid over them, splitting any segment that straddles one.
     let line = &cl.text;
     let base_color = if cl.is_match { pal.fg } else { pal.muted };
     let mut segs: Vec<(usize, usize, iced::Color)> = Vec::new();
@@ -403,32 +485,26 @@ pub(in crate::app) fn context_line_row<'a>(
     }
 
     let mut rt: Vec<iced::advanced::text::Span<'a, Message, iced::Font>> = Vec::new();
-    for (lo, hi, color) in segs {
-        // Split this segment on the match window so the overlap carries match_bg.
-        let parts: [(usize, usize, Option<iced::Color>); 3] =
-            if cl.is_match && mb_end > lo && mb_start < hi {
-                [
-                    (lo, mb_start.max(lo), None),
-                    (mb_start.max(lo), mb_end.min(hi), Some(match_bg)),
-                    (mb_end.min(hi), hi, None),
-                ]
-            } else {
-                [(lo, hi, None), (hi, hi, None), (hi, hi, None)]
-            };
-        for (a, b, bg) in parts {
-            if a >= b {
-                continue;
-            }
-            let mut s = span(&line[a..b])
-                .font(iced::Font::MONOSPACE)
-                .size(SIZE)
-                .line_height(LINE_H)
-                .color(color);
-            if let Some(c) = bg {
-                s = s.background(c);
-            }
-            rt.push(s);
+    let mut push = |a: usize, b: usize, color: Color, marked: bool| {
+        if a >= b {
+            return;
         }
+        let s = span(&line[a..b])
+            .font(iced::Font::MONOSPACE)
+            .size(SIZE)
+            .line_height(LINE_H)
+            .color(color);
+        rt.push(if marked { s.background(match_bg) } else { s });
+    };
+    for (lo, hi, color) in segs {
+        let mut at = lo;
+        for range in cl.ranges.iter().filter(|r| r.start < hi && r.end > lo) {
+            let (start, end) = (range.start.max(lo), range.end.min(hi));
+            push(at, start, color, false);
+            push(start, end, if cl.is_match { color } else { pal.fg }, true);
+            at = end;
+        }
+        push(at, hi, color, false);
     }
     if rt.is_empty() {
         rt.push(
@@ -457,9 +533,4 @@ pub(in crate::app) fn context_line_row<'a>(
         .align_y(iced::Alignment::Center)
         .clip(true)
         .into()
-}
-
-/// Byte offset of the `n`-th char in `s` (clamped to `s.len()`).
-pub(in crate::app) fn byte_index_for_char(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map(|(b, _)| b).unwrap_or(s.len())
 }
