@@ -62,4 +62,14 @@ pub mod ic {
     pub const SCAN: char = '\u{e257}';
     /// Lucide "panel-left-open" — show the left sidebar.
     pub const PANEL_LEFT_OPEN: char = '\u{e21d}';
+    /// Callout kinds in the reader.
+    pub const INFO: char = '\u{e0f9}';
+    pub const LIGHTBULB: char = '\u{e1c2}';
+    /// Lucide "message-square-warning".
+    pub const ALERT: char = '\u{e576}';
+    pub const HELP: char = '\u{e082}';
+    pub const ZAP: char = '\u{e1b4}';
+    pub const BUG: char = '\u{e20c}';
+    pub const LIST: char = '\u{e106}';
+    pub const QUOTE: char = '\u{e239}';
 }

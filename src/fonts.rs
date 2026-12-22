@@ -58,6 +58,10 @@ pub const BUNDLED: [&[u8]; 13] = [
 /// The family inline math is set in.
 pub const MATH_FAMILY: &str = iced_selection::selection::MATH_FAMILY;
 
+/// The face code is set in, everywhere: the bundled JetBrains Mono. The
+/// generic monospace family differs on every system (Menlo, DejaVu, Courier).
+pub const MONO: iced::Font = iced::Font::with_name("JetBrains Mono");
+
 /// Brackets and stops that the half-width face covers: opening brackets
 /// first (the first `OPENING` characters), then closing brackets and stops.
 const SQUEEZABLE: &str = "「『（【〔〈《［｛」』）】〕〉》］｝，。、．";

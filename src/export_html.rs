@@ -715,7 +715,8 @@ fn encode_path(p: &str) -> String {
     s
 }
 
-/// A callout's hue, as the reader draws it (`render::callout_color`).
+/// A callout's hue. One mid tone serves light and dark pages; the reader
+/// (`render::callout_color`) picks a tone for each.
 fn callout_css_color(kind: &str) -> &'static str {
     match kind {
         "tip" | "hint" | "important" | "success" | "check" | "done" => "#2ea043",
@@ -723,7 +724,7 @@ fn callout_css_color(kind: &str) -> &'static str {
         "danger" | "error" | "failure" | "fail" | "missing" | "bug" => "#d73a49",
         "example" => "#8957e5",
         "quote" | "cite" | "aside" | "details" => "var(--muted)",
-        _ => "var(--accent)",
+        _ => "#3b82d6",
     }
 }
 
@@ -907,7 +908,7 @@ const BASE_CSS: &str = r#"*{box-sizing:border-box}
 html{background:var(--bg);color:var(--fg)}
 body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC","Hiragino Sans","Noto Sans SC","Microsoft JhengHei",Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
 .rmdv{max-width:calc(var(--maxw) + 4rem);margin:0 auto;padding:3rem 2rem 5rem;overflow-wrap:break-word}
-h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1em 0 .45em;font-weight:400}
+h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1em 0 .45em;font-weight:600}
 h1{font-size:var(--h1);margin-top:1.08em}h2{font-size:var(--h2);margin-top:1.1em}h3{font-size:var(--h3)}
 h4{font-size:var(--h4)}h5{font-size:var(--h5)}h6{font-size:var(--h6);color:var(--muted)}
 .rmdv>:first-child{margin-top:0}

@@ -8,6 +8,10 @@ use iced_widget::graphics::text::cosmic_text;
 use iced_widget::{graphics::text::Paragraph, text_input::Value};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// An invisible character (zero width non-joiner) that rmdv puts after an
+/// ASCII letter where the font changes inside a word. Copies leave it out.
+pub const FONT_CHANGE: char = '\u{200c}';
+
 /// The font family rmdv sets inline math in. Its math italic letters
 /// (`𝑥`, `ℎ`, `𝛼`) copy as the plain letters they stand for; the same
 /// letters in any other span copy as written.
@@ -111,6 +115,11 @@ impl Selection {
                     attrs.get_span(at).family,
                     cosmic_text::Family::Name(name) if name == MATH_FAMILY
                 );
+                let grapheme = if grapheme.as_bytes()[0].is_ascii() {
+                    grapheme.trim_end_matches(FONT_CHANGE)
+                } else {
+                    grapheme
+                };
                 if math {
                     value.extend(grapheme.chars().map(plain_math_italic));
                 } else {
@@ -627,6 +636,37 @@ mod plain_math_tests {
         selection
             .select_range(SelectionEnd::new(0, 12), SelectionEnd::new(0, 13));
         assert_eq!(selection.text(&paragraph), "E");
+    }
+
+    #[test]
+    fn copies_leave_out_font_change_marks() {
+        let bold = Font {
+            weight: iced_widget::core::font::Weight::Bold,
+            ..Font::default()
+        };
+        let spans: [Span<'_, (), Font>; 2] = [
+            Span::new(format!("re{}", super::FONT_CHANGE)).font(bold),
+            Span::new("read می\u{200c}خواهم"),
+        ];
+        let paragraph = Paragraph::with_spans(text::Text {
+            content: &spans[..],
+            bounds: Size::new(1000.0, 100.0),
+            size: Pixels(16.0),
+            line_height: text::LineHeight::default(),
+            font: Font::default(),
+            align_x: text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        });
+        let mut selection = Selection::new();
+        selection
+            .select_range(SelectionEnd::new(0, 0), SelectionEnd::new(0, 99));
+        assert_eq!(selection.text(&paragraph), "reread می\u{200c}خواهم");
+        // The mark joins the letter before it, so positions do not shift.
+        selection
+            .select_range(SelectionEnd::new(0, 2), SelectionEnd::new(0, 6));
+        assert_eq!(selection.text(&paragraph), "read");
     }
 
     #[test]

@@ -448,7 +448,7 @@ pub(in crate::app) fn context_line_row<'a>(
     let gutter = text(format!("{:>5} ", cl.number))
         .size(SIZE)
         .line_height(LINE_H)
-        .font(iced::Font::MONOSPACE)
+        .font(crate::fonts::MONO)
         .color(pal.subtle);
 
     let match_bg = if is_cursor {
@@ -490,7 +490,7 @@ pub(in crate::app) fn context_line_row<'a>(
             return;
         }
         let s = span(&line[a..b])
-            .font(iced::Font::MONOSPACE)
+            .font(crate::fonts::MONO)
             .size(SIZE)
             .line_height(LINE_H)
             .color(color);
@@ -509,7 +509,7 @@ pub(in crate::app) fn context_line_row<'a>(
     if rt.is_empty() {
         rt.push(
             span(" ")
-                .font(iced::Font::MONOSPACE)
+                .font(crate::fonts::MONO)
                 .size(SIZE)
                 .line_height(LINE_H)
                 .color(base_color),
