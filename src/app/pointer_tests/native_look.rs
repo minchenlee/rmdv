@@ -215,3 +215,32 @@ fn a_title_bar_double_click_does_what_the_system_says() {
     assert!(units(TitlebarDoubleClick::Zoom) > 0);
     assert!(units(TitlebarDoubleClick::Minimize) > 0);
 }
+
+#[test]
+fn a_theme_with_other_type_measures_the_reader_again() {
+    let mut app = App::default();
+    let mut large = crate::theme_load::bundled()[0].clone();
+    large.slug = "large-type".into();
+    large.dark = true;
+    large.typography.body_size = 24.0;
+    app.custom_themes.push(large);
+    app.prefs.dark_theme = Some("large-type".into());
+    let block = crate::ast::BlockId(1);
+
+    // The same type in both themes keeps what was measured.
+    app.height_cache.set_measured(block, 40.0);
+    let _ = app.update(Message::SetTheme(ThemePreset::GitHubLight));
+    assert!(app.height_cache.is_measured(block));
+
+    // The system turns dark, and the dark theme has larger type.
+    let _ = app.set_system_look(dark());
+    assert_eq!(app.typography.body_size, 24.0);
+    assert!(!app.height_cache.is_measured(block));
+
+    // Picking a preset brings its own type back.
+    app.height_cache.set_measured(block, 60.0);
+    let _ = app.update(Message::SetTheme(ThemePreset::OneDark));
+    assert_eq!(app.typography, crate::theme::Typography::DEFAULT);
+    assert!(!app.height_cache.is_measured(block));
+    cleanup(&app);
+}

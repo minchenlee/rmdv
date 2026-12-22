@@ -75,7 +75,7 @@ impl App {
     }
 
     /// Show `id`, without saving it.
-    fn install_theme(&mut self, id: theme::ThemeId) {
+    fn install_theme(&mut self, id: theme::ThemeId) -> Task<Message> {
         let typography = match &id {
             theme::ThemeId::Preset(preset) => {
                 self.theme_preset = *preset;
@@ -89,7 +89,7 @@ impl App {
         };
         self.theme_id = id;
         self.apply_palette(self.theme_palette());
-        self.set_typography_base(typography);
+        self.switch_typography(typography)
     }
 
     /// Re-apply the theme the last session ended with. An unknown slug (a
@@ -102,7 +102,8 @@ impl App {
             },
             None => self.system_theme(self.system.dark),
         };
-        self.install_theme(id);
+        // Nothing is on screen yet, so there is nothing to measure again.
+        let _ = self.install_theme(id);
         self.refresh_diagram_theme_id();
     }
 
@@ -168,8 +169,16 @@ impl App {
         if id == self.theme_id {
             return Task::none();
         }
-        self.install_theme(id);
-        self.theme_changed()
+        let reader = self.install_theme(id);
+        Task::batch([reader, self.theme_changed()])
+    }
+
+    /// The person picked a theme: show it, save it and name it.
+    pub(super) fn pick_theme(&mut self, id: theme::ThemeId) -> Task<Message> {
+        let label = self.theme_label(&id);
+        let reader = self.install_theme(id);
+        self.persist_theme();
+        Task::batch([reader, self.theme_changed(), self.show_toast(label)])
     }
 
     /// What a new palette leaves to redo: preview heights, and diagrams drawn

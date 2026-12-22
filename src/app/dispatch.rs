@@ -3319,72 +3319,13 @@ impl App {
                 Task::none()
             }
             Message::ToggleTheme => {
-                let (next_id, label, pal, typo) = self.next_theme();
-                self.theme_id = next_id.clone();
-                if let theme::ThemeId::Preset(p) = next_id {
-                    self.theme_preset = p;
-                }
-                self.apply_palette(pal);
-                if let Some(t) = typo {
-                    self.set_typography_base(t);
-                }
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(label);
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                let next = self.next_theme();
+                self.pick_theme(next)
             }
-            Message::SetTheme(t) => {
-                self.theme_preset = t;
-                self.apply_palette(theme::palette_for(t));
-                self.theme_id = theme::ThemeId::Preset(t);
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(t.label().to_string());
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
-            }
+            Message::SetTheme(t) => self.pick_theme(theme::ThemeId::Preset(t)),
             Message::SetCustomTheme(slug) => {
-                if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                    let (palette, typography, label) = (t.palette, t.typography, t.name.clone());
-                    self.apply_palette(palette);
-                    self.set_typography_base(typography);
-                    self.theme_id = theme::ThemeId::Custom(slug.clone());
-                    self.persist_theme();
-                    let changed = self.refresh_diagram_theme_id();
-                    let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                    let toast = self.show_toast(label);
-                    if changed {
-                        let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                        Task::batch([
-                            toast,
-                            preview_geometry,
-                            self.prime_diagram_cache(),
-                            preview_assets,
-                        ])
-                    } else {
-                        Task::batch([toast, preview_geometry])
-                    }
+                if self.custom_themes.iter().any(|t| t.slug == slug) {
+                    self.pick_theme(theme::ThemeId::Custom(slug))
                 } else {
                     Task::none()
                 }

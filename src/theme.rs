@@ -872,7 +872,7 @@ pub const READING_MAX_PX: f32 = 832.0;
 /// Heading line height. Fixed: the Line spacing setting changes body text only.
 pub const HEADING_LINE_HEIGHT: f32 = 1.3;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Typography {
     pub body_size: f32,
     /// Body line height, relative to the font size.

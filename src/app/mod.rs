@@ -1143,14 +1143,28 @@ impl App {
     /// After a font size change: drop the measured heights, rebuild the
     /// reader window, and show `toast`.
     fn font_size_changed(&mut self, toast: String) -> Task<Message> {
+        let reader = self.remeasure_reader();
+        let preview_measure = self.refresh_full_mindmap_preview_heights();
+        Task::batch([reader, preview_measure, self.show_toast(toast)])
+    }
+
+    /// Drop the block heights measured in the old type and measure again.
+    fn remeasure_reader(&mut self) -> Task<Message> {
         self.height_cache.clear();
         self.rebuild_virt_here();
-        let preview_measure = self.refresh_full_mindmap_preview_heights();
-        Task::batch([
-            self.measure_window_heights(),
-            preview_measure,
-            self.show_toast(toast),
-        ])
+        self.measure_window_heights()
+    }
+
+    /// Install a theme's typography. Block heights are measured again only
+    /// when the type really changed: most themes share one.
+    fn switch_typography(&mut self, base: Typography) -> Task<Message> {
+        let before = self.typography;
+        self.set_typography_base(base);
+        if self.typography == before {
+            Task::none()
+        } else {
+            self.remeasure_reader()
+        }
     }
 
     /// Install a theme's palette. Every theme change goes through here so the
@@ -2479,47 +2493,19 @@ impl App {
     /// Returns the next theme in cycle order: all built-in presets followed
     /// by every loaded custom theme, then wraps. Tuple = (id, display label,
     /// palette, optional typography override).
-    fn next_theme(
-        &self,
-    ) -> (
-        theme::ThemeId,
-        String,
-        theme::Palette,
-        Option<theme::Typography>,
-    ) {
-        let mut cycle: Vec<(
-            theme::ThemeId,
-            String,
-            theme::Palette,
-            Option<theme::Typography>,
-        )> = theme::ThemePreset::ALL
+    fn next_theme(&self) -> theme::ThemeId {
+        let presets = theme::ThemePreset::ALL
             .iter()
-            .map(|p| {
-                (
-                    theme::ThemeId::Preset(*p),
-                    p.label().to_string(),
-                    theme::palette_for(*p),
-                    None,
-                )
-            })
-            .collect();
-        for t in &self.custom_themes {
-            cycle.push((
-                theme::ThemeId::Custom(t.slug.clone()),
-                t.name.clone(),
-                t.palette,
-                Some(t.typography),
-            ));
-        }
-        let idx = cycle
+            .map(|p| theme::ThemeId::Preset(*p));
+        let custom = self
+            .custom_themes
             .iter()
-            .position(|(id, _, _, _)| id == &self.theme_id)
-            .unwrap_or(usize::MAX);
-        let next = if idx == usize::MAX {
-            0
-        } else {
-            (idx + 1) % cycle.len()
-        };
+            .map(|t| theme::ThemeId::Custom(t.slug.clone()));
+        let mut cycle: Vec<theme::ThemeId> = presets.chain(custom).collect();
+        let next = cycle
+            .iter()
+            .position(|id| id == &self.theme_id)
+            .map_or(0, |i| (i + 1) % cycle.len());
         cycle.swap_remove(next)
     }
 
