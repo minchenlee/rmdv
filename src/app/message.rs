@@ -760,6 +760,12 @@ pub enum Message {
     RichContextCut,
     /// WYSIWYG right-click menu: Paste (reads system clipboard asynchronously).
     RichContextPaste,
+    /// Edit › Paste on the WYSIWYG surface.
+    RichMenuPaste,
+    /// The files of a drop on the WYSIWYG surface have all arrived.
+    RichDropGathered,
+    /// Files pasted or dropped are copied and ready to link.
+    RichFilesPlaced(Result<Box<crate::app::rich::AddFiles>, String>),
     /// Clipboard text arrived for WYSIWYG context-menu paste.
     RichPasteText(String),
     /// WYSIWYG right-click menu: Select All.

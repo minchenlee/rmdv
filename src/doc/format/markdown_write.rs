@@ -157,7 +157,10 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
 /// at 1. Without a blank line it would be read as part of `a` (an empty
 /// `-` as a setext underline).
 fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
-    let text = a.role() == Some(Role::Paragraph) && a.rich().is_some_and(|r| !r.is_empty());
+    // An image on its own is a paragraph too.
+    let image = |n: &Node| matches!(n.kind, Kind::Image { .. });
+    let text =
+        image(a) || a.role() == Some(Role::Paragraph) && a.rich().is_some_and(|r| !r.is_empty());
     if !text {
         return false;
     }
@@ -171,7 +174,7 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
         let in_item = matches!(a.path[..common].last(), Some(Container::Item { .. }));
         return in_item
             && common == b.path.len()
-            && (b.role() == Some(Role::Paragraph) || indented_code_lines(b).is_some());
+            && (b.role() == Some(Role::Paragraph) || image(b) || indented_code_lines(b).is_some());
     };
     if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
         return false;

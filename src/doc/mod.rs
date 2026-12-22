@@ -32,10 +32,10 @@ pub use document::{is_math_opener, parse_fence_opener, Dir, Document};
 pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Parsed};
 pub use history::History;
 pub use model::{
-    Alignment, CellPos, Container, DiagramKind, DroppedImage, Ids, ImageTimestamp, ItemMarker,
-    Kind, Marker, Node, NodeId, Pos, Prefix, Role, Selection, Syntax, Table, TableSelection,
-    TableSyntax, TaskBox,
+    Alignment, CellPos, Container, DiagramKind, Ids, ImageTimestamp, ItemMarker, Kind, LinkedFile,
+    Marker, Node, NodeId, Pos, Prefix, Role, Selection, Syntax, Table, TableSelection, TableSyntax,
+    TaskBox,
 };
 pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
-pub use rich_blocks::{dropped_image_asset, is_supported_image_ext, pasted_image_asset};
+pub use rich_blocks::{is_supported_image_ext, linked_file_asset, pasted_image_asset};
 pub use transaction::{Change, EditKind, Transaction};
