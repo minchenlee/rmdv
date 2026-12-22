@@ -166,6 +166,7 @@ mod paths;
 mod preview_worker;
 mod reader_menu;
 mod reading;
+mod recovery;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
@@ -175,6 +176,7 @@ mod toolbar;
 mod tree_menu;
 mod tree_ops;
 mod types;
+mod updates;
 mod view;
 mod wiki;
 mod zoom_raster;
@@ -274,6 +276,11 @@ pub struct App {
     link_complete: Option<link_complete::LinkComplete>,
     /// The disk text that changed under unsaved edits ([`conflict`]).
     external_conflict: Option<conflict::ExternalConflict>,
+    /// Unsaved edits kept on disk, and those an earlier run left
+    /// ([`recovery`]).
+    drafts: recovery::Drafts,
+    /// Where the file being reopened at launch is noted (`None`: nowhere).
+    launch_store: Option<PathBuf>,
     /// Where local history snapshots go (`None`: kept nowhere).
     history_root: Option<PathBuf>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
@@ -703,6 +710,9 @@ pub struct App {
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
+    /// The version the person put off; not offered again until the next
+    /// launch.
+    update_later: Option<String>,
     /// The window was created transparent, so window glass can show. Set at
     /// launch from the saved glass mode (macOS only).
     glass_capable: bool,
@@ -773,6 +783,9 @@ impl Default for App {
             broken_links: HashSet::new(),
             link_complete: None,
             external_conflict: None,
+            // Set by `App::new`, so tests write no drafts.
+            drafts: Default::default(),
+            launch_store: None,
             history_root: {
                 #[cfg(test)]
                 {
@@ -998,6 +1011,7 @@ impl Default for App {
             watcher_generation: 0,
             pending_watcher_reload: None,
             pending_update: None,
+            update_later: None,
             glass_capable,
             glass_window: None,
             glass_applied: None,
@@ -1571,6 +1585,11 @@ impl App {
         self.file = Some(path.clone());
         self.dirty = false;
         self.external_conflict = None;
+        let recovered = if switching_file {
+            self.offer_draft(&path)
+        } else {
+            Task::none()
+        };
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
@@ -1615,6 +1634,7 @@ impl App {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(recovered);
         fetches.push(keep_place);
         fetches.push(resume);
         fetches.push(nav_task);
@@ -2458,6 +2478,8 @@ impl App {
         // ⌘Q with unsaved edits asks first, as the red close button does.
         crate::macos_quit::install();
         let mut app = Self::default();
+        app.drafts.root = crate::drafts::default_root();
+        app.launch_store = crate::launch_guard::default_store();
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
         combined.extend(crate::theme_load::discover(&mut errs));
@@ -2469,12 +2491,7 @@ impl App {
         app.restore_saved_theme();
         // The saved tabs come back, with the active tab's file (#90).
         let task = app.restore_tabs_on_launch(initial);
-        // Background update check on launch. A failed/absent manifest is a
-        // silent no-op (maps to DismissUpdate, which clears nothing).
-        let update_check = Task::perform(crate::update::check_and_download(), |res| match res {
-            Ok(Some(ready)) => Message::UpdateAvailable(ready),
-            _ => Message::DismissUpdate,
-        });
+        let update_check = Task::done(Message::CheckForUpdate { manual: false });
         let cli_prompt =
             if crate::cli_install::should_offer() && !crate::cli_install::is_installed() {
                 app.show_cli_install_prompt()
@@ -3672,6 +3689,10 @@ impl App {
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
             (
+                "Check for Updates",
+                Message::CheckForUpdate { manual: true },
+            ),
+            (
                 if crate::net::is_offline() {
                     "Turn Offline Mode Off"
                 } else {
@@ -4751,6 +4772,7 @@ impl App {
             link_pill_layer,
             link_preview_layer,
             self.conflict_layer(pal),
+            self.recovery_layer(pal),
             self.link_complete_layer(
                 pal,
                 if sidebar_visible {

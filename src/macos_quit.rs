@@ -120,7 +120,10 @@ mod imp {
                 .is_some_and(|channel| channel.sender.try_send(()).is_ok())
         };
         match quit_decision(unsaved, delivered) {
-            QuitDecision::TerminateNow => NSApplicationTerminateReply::TerminateNow,
+            QuitDecision::TerminateNow => {
+                crate::launch_guard::finish();
+                NSApplicationTerminateReply::TerminateNow
+            }
             QuitDecision::AskTheApp => NSApplicationTerminateReply::TerminateCancel,
         }
     }

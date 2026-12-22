@@ -22,14 +22,109 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # GitHub's macOS runners are often out of capacity, so a pull request that
+  # only touches prose or the website does not queue for one. Its macOS check
+  # then reports "skipped", which branch protection accepts; the Linux tests
+  # still run.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.scan.outputs.macos }}
+      installer: ${{ steps.scan.outputs.installer }}
+    steps:
+      - name: Scan
+        id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$PR" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FILES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          echo "$FILES"
+          if grep -qvE '^(docs/|site/|[^/]+\.md$)' <<<"$FILES"; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qxE 'scripts/install\.sh|\.github/workflows/ci\.yml' <<<"$FILES"; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # When the scan fails its output is empty, and everything runs.
   tests:
     name: Tests
+    needs: changes
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/tests.yml
+    with:
+      macos: ${{ needs.changes.outputs.macos != 'false' }}
+
+  # Installs the latest release for real, when the script changed.
+  installer:
+    name: Install script (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck scripts/install.sh
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64
+
+      - name: Install, update over it, uninstall
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sh scripts/install.sh --version 0.11.0
+          sh scripts/install.sh
+          CLI="$HOME/.local/bin/rmdv"
+          [ -L "$CLI" ] || CLI=/usr/local/bin/rmdv
+          "$CLI" list-sections README.md
+          if [ "$RUNNER_OS" = macOS ]; then
+            spctl --assess --type execute --verbose=2 "$(readlink "$CLI" | sed 's|/Contents/.*||')"
+          fi
+          sh scripts/install.sh --uninstall
+          [ ! -e "$CLI" ] && [ ! -L "$CLI" ]
 
   linux:
     name: Linux x86_64
     runs-on: ubuntu-latest
+    # The binary runs on the glibc it was built with or a newer one, so it is
+    # built on the oldest supported system, not on whatever `ubuntu-latest`
+    # is today.
+    container: ubuntu:22.04
     steps:
+      - name: Install system deps
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates curl git wget \
+            binutils file desktop-file-utils pkg-config libgtk-3-dev \
+            libxkbcommon-dev libwayland-dev libssl-dev
+
+      # The workspace belongs to another user than the container's root.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - uses: actions/checkout@v4
 
       - name: Install Rust
@@ -40,7 +135,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-unknown-linux-gnu
+          key: x86_64-unknown-linux-gnu-22.04
 
       - name: Resolve PDFium crate version
         id: pdfium
@@ -56,12 +151,6 @@ jobs:
         with:
           path: ~/.cache/pdfium-rs
           key: pdfium-x86_64-unknown-linux-gnu-${{ steps.pdfium.outputs.version }}
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev \
-            libssl-dev pkg-config fuse libfuse2 file desktop-file-utils
 
       - name: Build Linux release binary
         shell: bash
@@ -84,6 +173,7 @@ jobs:
           fi
           cargo build --release --target "$TARGET"
           pdfium_present
+          scripts/check-linux-abi.sh "target/$TARGET/release/rmdv"
 
       - name: Package AppImage
         env:
@@ -145,13 +235,16 @@ jobs:
 
       - name: Smoke-test AppImage CLI
         shell: bash
+        env:
+          # Containers have no FUSE to mount the image with.
+          APPIMAGE_EXTRACT_AND_RUN: 1
         run: |
           set -euo pipefail
           APPIMAGE_PATH="dist/rmdv-ci-${GITHUB_SHA}-x86_64.AppImage"
           file "$APPIMAGE_PATH"
           "$APPIMAGE_PATH" --help >/tmp/rmdv-help.txt
           "$APPIMAGE_PATH" list-sections README.md >/tmp/rmdv-sections.json
-          python3 -c 'import json; json.load(open("/tmp/rmdv-sections.json"))'
+          grep -q '"title"' /tmp/rmdv-sections.json
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4

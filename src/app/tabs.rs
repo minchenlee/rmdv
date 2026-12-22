@@ -671,13 +671,24 @@ impl App {
                 self.sidebar_open = true;
                 // The last file may be gone: the nearest tab whose file is
                 // still there shows instead, so the other tabs show too.
+                // A file that brought the last launch down stays closed.
+                let culprit = self.take_launch_culprit();
                 let active = self.tabs.active;
                 let order = (active..self.tabs.len()).chain((0..active).rev());
-                let shown = order
-                    .clone()
-                    .find(|&index| self.tabs.get(index).is_some_and(|tab| tab.path.is_file()));
-                match shown {
-                    Some(index) => self.activate_tab(index),
+                let shown = order.clone().find(|&index| {
+                    self.tabs.get(index).is_some_and(|tab| {
+                        tab.path.is_file() && Some(&tab.path) != culprit.as_ref()
+                    })
+                });
+                let notice = match &culprit {
+                    Some(path) => self.show_error_toast(format!(
+                        "rmdv closed while reopening “{}”, so it was left closed",
+                        conflict::shown_name(path)
+                    )),
+                    None => Task::none(),
+                };
+                let open = match shown {
+                    Some(index) => self.reopen_tab_guarded(index),
                     None => {
                         // No file is left: open a tab's folder, if one is.
                         let root = order
@@ -688,7 +699,8 @@ impl App {
                             None => Task::none(),
                         }
                     }
-                }
+                };
+                Task::batch([open, notice])
             }
         }
     }

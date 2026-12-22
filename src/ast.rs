@@ -3,6 +3,12 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize)]
 pub struct BlockId(pub u64);
 
+/// How many containers (quotes, lists, callouts, emphasis) the parsers nest.
+/// Hashing, layout and drawing recurse into them, so a file of ten thousand
+/// `>` would run out of stack and take the app down. Deeper content is kept
+/// and joins the deepest container.
+pub const MAX_NESTING: usize = 48;
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum Block {
     Heading {

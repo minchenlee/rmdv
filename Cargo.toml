@@ -156,4 +156,5 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwinding (the default) keeps a panic on a worker thread, in a diagram
+# renderer or a parser, from taking the whole app down.

@@ -14,6 +14,20 @@ fn lang_cache() -> &'static Mutex<HashMap<String, Option<LangEntry>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Whether a line starts deeper than the YAML and Markdown grammars can keep
+/// track of: they save one entry per open level in a fixed 1024-byte buffer,
+/// and tree-sitter aborts the process when that overflows. Such code shows
+/// without colors.
+fn indents_too_deep(code: &str) -> bool {
+    const MAX_COLUMNS: usize = 128;
+    code.lines().any(|line| {
+        line.bytes()
+            .take_while(|b| b" \t-?>*+0123456789.)".contains(b))
+            .count()
+            > MAX_COLUMNS
+    })
+}
+
 pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
     let key = lang.trim().to_ascii_lowercase();
     let entry = {
@@ -30,6 +44,9 @@ pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
     let Some((language, query)) = entry else {
         return Vec::new();
     };
+    if matches!(key.as_str(), "yaml" | "yml" | "markdown" | "md") && indents_too_deep(code) {
+        return Vec::new();
+    }
     let mut parser = Parser::new();
     if parser.set_language(&language).is_err() {
         return Vec::new();

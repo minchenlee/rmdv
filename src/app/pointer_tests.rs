@@ -1685,3 +1685,4 @@ mod vault_search;
 // --- Reading without losing your place (MDV-058) -------------------------------
 
 mod reading;
+mod recovery;
