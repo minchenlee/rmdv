@@ -120,6 +120,14 @@ fn mindmap_panel_width_for_drag(
     (origin + anchor - cursor_x).clamp(MIND_PANEL_MIN, max)
 }
 
+/// Inter semibold, for titles in the chrome.
+fn semibold() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::with_name("Inter")
+    }
+}
+
 fn editor_font() -> iced::Font {
     iced::Font {
         family: iced::font::Family::Name("JetBrains Mono"),
@@ -4251,7 +4259,7 @@ impl App {
                     .into()
                 } else {
                     let fallback = text(self.source.as_str())
-                        .font(iced::Font::MONOSPACE)
+                        .font(crate::fonts::MONO)
                         .size(self.typography.code_size)
                         .color(pal.fg);
                     container(

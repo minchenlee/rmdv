@@ -638,6 +638,15 @@ impl Palette {
         self.ink(0.06)
     }
 
+    /// Opaque fill of a segmented control's selected option.
+    pub fn thumb(&self) -> Color {
+        if self.is_dark() {
+            mix(self.bg, Color::WHITE, 0.16)
+        } else {
+            mix(self.bg, Color::WHITE, 0.9)
+        }
+    }
+
     /// Fill of text inputs: a faint lift in dark themes, white in light ones.
     pub fn field(&self) -> Color {
         if self.is_dark() {
@@ -866,10 +875,14 @@ impl ReadingWidth {
 /// 6 / 10 / 16 plus a glyph-sized step, a table step, and fully rounded ends.
 /// Call sites name a step, so a visual pass retunes radii here in one place.
 pub mod radius {
+    /// Highlighted text: search hits and `==marks==`.
+    pub const MARK: f32 = 3.0;
     /// Inline code, keycaps, and other glyph-sized chips.
     pub const XS: f32 = 4.0;
     /// Controls and list rows.
     pub const SM: f32 = 6.0;
+    /// Segmented-control tracks: `SM` segments plus their 2 px inset.
+    pub const TRACK: f32 = 8.0;
     /// Code blocks, toasts, popovers, and floating islands.
     pub const MD: f32 = 10.0;
     /// Markdown table frames: a little softer than code blocks.
@@ -892,14 +905,16 @@ pub mod shadow {
         }
     }
 
+    /// The raised option of a segmented control.
+    pub const THUMB: Shadow = drop(0.10, 1.0, 2.0);
     /// Floating keyboard hints.
     pub const HINT: Shadow = drop(0.22, 5.0, 14.0);
-    /// Centered cards such as the welcome screen.
-    pub const CARD: Shadow = drop(0.18, 8.0, 30.0);
+    /// Centered cards such as an open error.
+    pub const CARD: Shadow = drop(0.10, 6.0, 28.0);
     /// Framed overlays: command palette and pickers.
-    pub const DIALOG: Shadow = drop(0.28, 14.0, 50.0);
+    pub const DIALOG: Shadow = drop(0.22, 10.0, 40.0);
     /// The shortcuts sheet, the highest surface.
-    pub const SHEET: Shadow = drop(0.35, 18.0, 60.0);
+    pub const SHEET: Shadow = drop(0.24, 12.0, 48.0);
     /// Context menus: a small surface right under the pointer.
     pub const MENU: Shadow = drop(0.26, 6.0, 20.0);
     /// Dims the document behind a modal overlay.

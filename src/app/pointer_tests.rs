@@ -604,17 +604,19 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         ("Find in Document", "⌘F", Message::ToggleSearch),
         ("Cycle Theme", "⌘T", Message::ToggleTheme),
         ("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
-        ("Fold to Level (then 0–6)", "⌘K", Message::WelcomeNeedsFile),
+        ("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
         ("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
     ];
     let app = App::default();
     for (label, key, expected) in rows {
         let mut ui = PointerUi::new();
-        assert!(
-            ui.text_bounds(&app, key).is_some(),
-            "the {key} hint stays visible"
-        );
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
+        for cap in key_cap_labels(key) {
+            assert!(
+                ui.text_bounds(&app, &cap).is_some(),
+                "the {key} hint stays visible"
+            );
+        }
         let messages = ui.click(&app, center(bounds));
         let expected = format!("{expected:?}");
         assert!(
@@ -703,7 +705,7 @@ fn file_finder_more_label_counts_hidden_results() {
 #[test]
 fn welcome_rows_that_need_a_file_say_so() {
     // Edit and Fold act on an open document; the welcome page has none.
-    for label in ["Edit / Select Text", "Fold to Level (then 0–6)"] {
+    for label in ["Edit / Select Text", "Fold to Level"] {
         let mut app = App::default();
         let mut ui = PointerUi::new();
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
