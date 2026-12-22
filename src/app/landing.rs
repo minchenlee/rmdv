@@ -294,8 +294,18 @@ impl App {
         }
     }
 
+    /// The match a jump went to is no longer marked: the page stays where
+    /// it is, and nothing is held.
+    pub(super) fn release_match(&mut self) {
+        let on_match = |jump: Jump| matches!(jump.spot, Spot::Match { .. });
+        if self.smooth_scroll.jump().is_some_and(on_match) {
+            self.smooth_scroll.stop();
+        }
+    }
+
     pub(super) fn scroll_to_current_match(&mut self) -> Task<Message> {
         let Some(found) = self.matches.get(self.match_idx) else {
+            self.release_match();
             return Task::none();
         };
         let Some((_, block)) = self.ast.get(found.block) else {

@@ -427,6 +427,32 @@ fn a_search_inside_a_long_table_starts_at_the_row_being_read() {
 }
 
 #[test]
+fn a_finished_search_lets_go_of_its_match() {
+    let (source, lines) = doc("short code");
+    let (mut app, mut ui, dir) = opened("let-go", "doc.md", &source);
+    let line = mark(samples(&lines)[2]);
+    for end in [
+        Message::ToggleSearch,
+        Message::QueryChanged(String::new()),
+        Message::QueryChanged("nowhere".into()),
+    ] {
+        ui.size = WINDOW;
+        if !app.search_open {
+            send(&mut app, &mut ui, Message::ToggleSearch);
+        }
+        search(&mut app, &mut ui, &line);
+        let was = y_of(&app, &mut ui, &line).expect("the match shows");
+        send(&mut app, &mut ui, end.clone());
+        settle(&mut app, &mut ui);
+        ui.size = Size::new(1280.0, 700.0);
+        settle(&mut app, &mut ui);
+        let y = y_of(&app, &mut ui, &line).expect("still shown");
+        assert!((y - was).abs() <= 1.0, "{end:?}: from {was} to {y}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_match_across_formatting_or_inside_a_folded_callout_is_shown() {
     let source = format!(
         "{}\n- one\n  > see the **bold** [link](x.md) here\n\n> [!note]- Folded\n> hidden words\n\n{}",

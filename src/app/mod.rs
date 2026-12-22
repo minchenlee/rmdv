@@ -1149,6 +1149,8 @@ impl App {
     /// Soft syntax option is never skipped.
     fn apply_palette(&mut self, palette: Palette) {
         self.palette = palette.with_soft_syntax(self.prefs.soft_syntax);
+        // The held match was found by its color.
+        self.release_match();
     }
 
     /// The current theme's palette before the Soft syntax option.
@@ -2704,8 +2706,9 @@ impl App {
         if content_h <= view_h {
             return Task::none();
         }
-        let rel = v.absolute_offset().y / (content_h - view_h);
-        Task::done(Message::RestoreBodySnap(rel.clamp(0.0, 1.0)))
+        // Not a share of the page: another view height (the find bar) would
+        // move the lines.
+        Task::done(Message::RestoreBodyScroll(v.absolute_offset().y))
     }
 
     /// Top padding of the body scrollable's content. Virt-window math works

@@ -3878,6 +3878,7 @@ impl App {
                     self.matches.clear();
                     self.match_idx = 0;
                     self.search_pending = false;
+                    self.release_match();
                     self.restore_body_scroll()
                 } else {
                     self.search_from_here();
@@ -3889,6 +3890,7 @@ impl App {
             }
             Message::QueryChanged(q) => {
                 self.query = q;
+                self.release_match();
                 if self.query.is_empty() || self.source.len() < SEARCH_DEBOUNCE_MIN_BYTES {
                     self.rebuild_matches();
                     return self.scroll_to_current_match();
@@ -4425,13 +4427,6 @@ impl App {
                     }
                 }
                 Task::none()
-            }
-            Message::RestoreBodySnap(y) => {
-                self.smooth_scroll.stop();
-                iced::widget::operation::snap_to(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::RelativeOffset { x: 0.0, y },
-                )
             }
             Message::RestoreBodyScroll(y) => {
                 self.smooth_scroll.stop();

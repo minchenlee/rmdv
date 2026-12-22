@@ -363,9 +363,7 @@ pub enum Message {
     /// A double click on the sidebar divider: back to the default width.
     SidebarResetWidth,
     /// Deferred body scroll restore. Emitted after a toggle that reinitialises
-    /// the body scrollable. `RestoreBodySnap(y)` uses relative offset [0..1];
-    /// `RestoreBodyScroll(y)` uses absolute px offset.
-    RestoreBodySnap(f32),
+    /// the body scrollable, with its offset in px.
     RestoreBodyScroll(f32),
     /// Real laid-out heights for windowed blocks, harvested by a widget
     /// operation after a virt-window rebuild. Feeds `HeightCache` so prefix
