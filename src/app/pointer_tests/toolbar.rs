@@ -48,16 +48,12 @@ fn toolbar_setting_row_has_a_clickable_segmented_control() {
     let mut app = App::default();
     let _ = app.update(Message::OpenSettings);
     let mut ui = PointerUi::new();
-    // Bring the row into view the way the keyboard does.
-    let mut at = ui.text_bounds(&app, "On hover");
-    for _ in 0..20 {
-        if at.is_some_and(|b| b.y > 40.0 && b.y + b.height < 760.0) {
-            break;
-        }
-        let _ = ui.wheel(&app, Point::new(640.0, 400.0));
-        at = ui.text_bounds(&app, "On hover");
-    }
-    let on_hover = at.expect("the Toolbar row shows an On hover segment");
+    // Text bounds ignore scrolling, so the window is tall enough to show the
+    // row unscrolled, also on macOS, which has more rows above it.
+    ui.size.height = 1600.0;
+    let on_hover = ui
+        .text_bounds(&app, "On hover")
+        .expect("the Toolbar row shows an On hover segment");
     assert!(ui.text_bounds(&app, "Always").is_some(), "and Always");
     let messages = ui.click(&app, center(on_hover));
     assert!(
