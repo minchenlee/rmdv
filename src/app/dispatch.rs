@@ -44,6 +44,16 @@ impl App {
         if self.overlay != Overlay::ImageZoom {
             self.drop_image_zoom();
         }
+        // Every way off the search page stops its search and frees the texts.
+        if !self.vault_open && !self.vault_corpus.is_idle() {
+            self.vault_corpus.begin(u64::MAX);
+            self.vault_corpus = Default::default();
+            // What the stopped search still sends is not a result.
+            self.vault_seq += 1;
+            if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+                self.cancel_pending_ipc_search();
+            }
+        }
         if link_page.is_some_and(|page| page != self.link_page()) {
             self.hovered_link = None;
         }
@@ -108,6 +118,50 @@ impl App {
             return task;
         }
         Task::batch([task, self.load_incomplete_expanded_folders()])
+    }
+
+    /// Search the folder for the query as it stands; `debounce` waits for a
+    /// pause in typing first. The results on the page stay until the new ones
+    /// arrive.
+    fn start_vault_search(&mut self, debounce: bool) -> Task<Message> {
+        // An `rmdv search` waits for the first run after it; a later run
+        // supersedes the one it was waiting for.
+        if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+            self.cancel_pending_ipc_search();
+        }
+        self.vault_seq += 1;
+        if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
+            *bound = Some(self.vault_seq);
+        }
+        self.vault_corpus.begin(self.vault_seq);
+        if self.vault_query.is_empty() && self.pending_ipc_search.is_none() {
+            self.clear_vault_results();
+            return Task::none();
+        }
+        Task::perform(
+            crate::vault_search::run(crate::vault_search::Request {
+                corpus: self.vault_corpus.clone(),
+                files: self.workspace_files.clone(),
+                root: self.workspace.clone(),
+                query: self.vault_query.clone(),
+                seq: self.vault_seq,
+                debounce,
+            }),
+            Message::VaultSearchDone,
+        )
+    }
+
+    /// Take the results off the search page. Folded files stay folded.
+    fn clear_vault_results(&mut self) {
+        self.vault_searched_query = None;
+        self.vault_results.clear();
+        self.vault_file_count = 0;
+        self.vault_match_count = 0;
+        self.vault_truncated = false;
+        self.vault_corrected = None;
+        self.vault_cursor = 0;
+        self.vault_expanded.clear();
+        self.vault_viewport = None;
     }
 
     /// Open a vault hit's file at its line and leave the vault page.
@@ -363,13 +417,8 @@ impl App {
                 }
                 self.vault_open = true;
                 self.vault_query.clear();
-                self.vault_searched_query = None;
-                self.vault_results.clear();
-                self.vault_file_count = 0;
-                self.vault_truncated = false;
-                self.vault_cursor = 0;
+                self.clear_vault_results();
                 self.vault_collapsed.clear();
-                self.vault_viewport = None;
                 self.list_pointer = ListPointer::default();
                 // Bump seq so any in-flight `run` from a prior open is dropped
                 // by the `VaultSearchDone` seq guard instead of repopulating
@@ -382,59 +431,34 @@ impl App {
                 iced::widget::operation::focus(Self::vault_input_id())
             }
             Message::VaultQueryChanged(q) => {
-                // Typing only updates the query text; the search runs on Enter
-                // (VaultRunSearch) so we don't re-scan the vault per keystroke.
                 self.vault_query = q;
-                Task::none()
+                // `rmdv search` sets the query and then runs it itself.
+                if matches!(self.pending_ipc_search, Some((_, _, None))) {
+                    return Task::none();
+                }
+                self.start_vault_search(true)
             }
             Message::VaultEnter => {
-                // Enter searches when the query was edited since the last search,
-                // otherwise opens the hit the cursor is on.
                 if self.vault_searched_query.as_deref() == Some(self.vault_query.as_str()) {
                     Task::done(Message::VaultOpenSelected)
                 } else {
                     Task::done(Message::VaultRunSearch)
                 }
             }
-            Message::VaultRunSearch => {
-                self.vault_cursor = 0;
-                // A new list under a still pointer is not motion.
-                self.list_pointer.settle();
-                // An `rmdv search` waits for the first run after it; a later
-                // run supersedes the one it was waiting for.
-                if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
-                    self.cancel_pending_ipc_search();
-                }
-                self.vault_seq += 1;
-                if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
-                    *bound = Some(self.vault_seq);
-                }
-                self.vault_searched_query = Some(self.vault_query.clone());
-                let seq = self.vault_seq;
-                let files = self.workspace_files.clone();
-                let query = self.vault_query.clone();
-                Task::perform(
-                    crate::vault_search::run(files, query, seq),
-                    Message::VaultSearchDone,
-                )
-            }
+            Message::VaultRunSearch => self.start_vault_search(false),
             Message::VaultSearchDone(r) => {
                 // Drop stale results whose query was superseded mid-scan.
                 if r.seq == self.vault_seq {
+                    let (matches, files, truncated) = (r.matches, r.files, r.truncated);
+                    self.clear_vault_results();
+                    // Every edit of the query takes a new seq, so these are
+                    // the results for the query as it stands.
+                    self.vault_searched_query = Some(self.vault_query.clone());
                     self.vault_results = r.hits;
-                    // Hits arrive grouped by file, so distinct files = number
-                    // of adjacent path runs (same walk the view used to do).
-                    let mut last: Option<&std::path::Path> = None;
-                    let mut n = 0;
-                    for h in &self.vault_results {
-                        if last != Some(h.path.as_path()) {
-                            n += 1;
-                            last = Some(h.path.as_path());
-                        }
-                    }
-                    self.vault_file_count = n;
-                    self.vault_truncated = r.truncated;
-                    self.vault_cursor = 0;
+                    self.vault_file_count = files;
+                    self.vault_match_count = matches;
+                    self.vault_truncated = truncated;
+                    self.vault_corrected = r.corrected;
                     if let Some((id, tx, _)) = self
                         .pending_ipc_search
                         .take_if(|(_, _, seq)| *seq == Some(r.seq))
@@ -444,17 +468,16 @@ impl App {
                             crate::ipc::Response::ok_with(
                                 id,
                                 serde_json::json!({
-                                    "matches": self.vault_results.len(),
-                                    "files": n,
-                                    "truncated": r.truncated,
+                                    "matches": matches,
+                                    "files": files,
+                                    "truncated": truncated,
+                                    "corrected": self.vault_corrected,
                                 }),
                             ),
                         );
                     }
                     self.list_pointer.settle();
-                    // New result set: drop the stale viewport so virtualization
-                    // renders from the top, and scroll the list back to 0.
-                    self.vault_viewport = None;
+                    // New result set: scroll the list back to the top.
                     return iced::widget::operation::scroll_to(
                         Self::vault_scroll_id(),
                         iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
@@ -503,6 +526,34 @@ impl App {
                 // Rows shift under the pointer; that is not motion.
                 self.list_pointer.settle();
                 Task::none()
+            }
+            Message::VaultToggleMore(path) => {
+                let at = self.vault_visible_matches().get(self.vault_cursor).copied();
+                if !self.vault_expanded.remove(&path) {
+                    self.vault_expanded.insert(path);
+                }
+                // Stay on the same hit; one that went back behind "more"
+                // leaves the cursor on the hit above it.
+                let visible = self.vault_visible_matches();
+                self.vault_cursor = at.map_or(0, |at| {
+                    visible.partition_point(|&hit| hit <= at).saturating_sub(1)
+                });
+                self.list_pointer.settle();
+                self.scroll_vault_to_cursor()
+            }
+            Message::VaultToggleMoreSelected => {
+                let selected = self.vault_visible_matches().get(self.vault_cursor).copied();
+                match selected.map(|hit| self.vault_results[hit].path.clone()) {
+                    Some(path)
+                        if self
+                            .vault_results
+                            .iter()
+                            .any(|hit| hit.more && hit.path == path) =>
+                    {
+                        self.update(Message::VaultToggleMore(path))
+                    }
+                    _ => Task::none(),
+                }
             }
             Message::VaultOpenSelected => {
                 // Resolve the cursor to a hit index and share VaultOpenHit's path.

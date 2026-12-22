@@ -871,6 +871,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowDown) => Message::VaultMove(1),
             Key::Named(Named::ArrowUp) => Message::VaultMove(-1),
             Key::Named(Named::Enter) => Message::VaultEnter,
+            Key::Named(Named::Tab) => Message::VaultToggleMoreSelected,
             _ => Message::Noop,
         };
     }

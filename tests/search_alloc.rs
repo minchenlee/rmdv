@@ -1,5 +1,5 @@
-//! Peak-allocation bound for `search::find_all`, which vault search runs over
-//! whole files. This file owns its binary, so its counting allocator sees only
+//! Peak-allocation bounds for `search::find_all` and for reading a file into
+//! the folder search, both of which take whole files. This file owns its binary, so its counting allocator sees only
 //! these tests; they run one at a time behind a lock.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -70,4 +70,30 @@ fn unicode_search_allocates_at_most_one_copy() {
         "peak extra {extra} bytes for {}",
         text.len()
     );
+}
+
+/// The text, its lowercase copy, and the line table (8 bytes a line, up to
+/// twice that while it grows).
+fn check(name: &str, line: &str) {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("rmdv-alloc-{name}-{}.md", std::process::id()));
+    let lines = SIZE / line.len();
+    std::fs::write(&path, line.repeat(lines)).unwrap();
+    let extra = peak_extra(|| {
+        let corpus = rmdv::vault_search::Corpus::default();
+        assert!(corpus.load(&path).is_some());
+    });
+    let _ = std::fs::remove_file(&path);
+    let bound = 2 * SIZE + 24 * lines + SIZE / 8;
+    assert!(extra <= bound, "peak extra {extra} bytes, over {bound}");
+}
+
+#[test]
+fn an_ascii_file_takes_two_copies() {
+    check("ascii", "lorem ipsum dolor sit amet\n");
+}
+
+#[test]
+fn a_unicode_file_takes_two_copies() {
+    check("unicode", "Grüße aus Köln — ΣΣ 日本\n");
 }

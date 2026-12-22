@@ -39,9 +39,10 @@ pub enum Message {
     VaultQueryChanged(String),
     /// The vault page's clear button: empty the query and focus the field.
     VaultQueryClear,
-    /// Run the search for the current query (Enter when the query has changed).
+    /// Search for the current query now, without waiting for a typing pause.
     VaultRunSearch,
-    /// Enter in the vault page: search if the query was edited, else open the hit.
+    /// Enter in the vault page: open the hit, or search now if the results
+    /// shown are not for the current query yet.
     VaultEnter,
     VaultSearchDone(crate::vault_search::VaultResults),
     VaultMove(isize),
@@ -61,6 +62,10 @@ pub enum Message {
         line: u32,
     },
     VaultToggleFile(PathBuf),
+    /// Show a file's further hits, or only its best ones again.
+    VaultToggleMore(PathBuf),
+    /// [`Message::VaultToggleMore`] for the file the cursor is in (Tab).
+    VaultToggleMoreSelected,
     VaultClose,
     /// Apply a measured absolute scroll offset to the vault results page.
     VaultScrollTo(f32),

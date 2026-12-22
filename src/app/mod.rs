@@ -335,21 +335,28 @@ pub struct App {
     /// Shown when `vault_open`; workspace-level, so it renders even with no file.
     pub vault_open: bool,
     pub vault_query: String,
-    /// The query the currently-displayed results were searched for. `None` until
-    /// the first search. Enter searches when this differs from `vault_query`
-    /// (query edited), otherwise opens the selected hit.
+    /// The query the currently-displayed results are for. `None` until the
+    /// first ones arrive. It trails `vault_query` while a search runs; Enter
+    /// opens the selected hit only when the two agree.
     pub vault_searched_query: Option<String>,
     pub vault_results: Vec<crate::vault_search::VaultHit>,
-    /// Distinct files in `vault_results`, computed when results change so the
-    /// vault page doesn't re-scan the hit list every frame.
+    /// Matching files and matches in them, including those past the cap on
+    /// `vault_results`.
     pub vault_file_count: usize,
+    pub vault_match_count: usize,
     pub vault_truncated: bool,
+    /// The query the results are really for, when a word had to be corrected.
+    pub vault_corrected: Option<String>,
+    /// File texts the search scans. Dropped when the page closes.
+    vault_corpus: std::sync::Arc<crate::vault_search::Corpus>,
     /// Monotonic request counter; a `VaultSearchDone` whose seq != this is stale.
     pub vault_seq: u64,
     /// Cursor over the *visible* (non-collapsed) flattened match list.
     pub vault_cursor: usize,
     /// Files whose result group the user has folded.
     pub vault_collapsed: HashSet<PathBuf>,
+    /// Files showing all their hits, not only the best ones.
+    pub vault_expanded: HashSet<PathBuf>,
     pub vault_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Settings page (⌘,): a full reader-area page like the vault page. It
     /// draws over the current view without changing it, so closing it shows
@@ -801,10 +808,14 @@ impl Default for App {
             vault_searched_query: None,
             vault_results: Vec::new(),
             vault_file_count: 0,
+            vault_match_count: 0,
             vault_truncated: false,
+            vault_corrected: None,
+            vault_corpus: Default::default(),
             vault_seq: 0,
             vault_cursor: 0,
             vault_collapsed: HashSet::new(),
+            vault_expanded: HashSet::new(),
             vault_viewport: None,
             settings_open: false,
             settings_cursor: 0,
@@ -2205,13 +2216,17 @@ impl App {
         iced::widget::Id::from(format!("vault-match-{vis_idx}"))
     }
 
-    /// Indices into `vault_results` for matches whose file group is expanded.
-    /// The page cursor and `↑↓` nav operate over this list.
+    /// Indices into `vault_results` for the hits on the page: not in a folded
+    /// file, and not waiting behind "more". The page cursor and `↑↓` nav
+    /// operate over this list.
     fn vault_visible_matches(&self) -> Vec<usize> {
         self.vault_results
             .iter()
             .enumerate()
-            .filter(|(_, h)| !self.vault_collapsed.contains(&h.path))
+            .filter(|(_, h)| {
+                !self.vault_collapsed.contains(&h.path)
+                    && (!h.more || self.vault_expanded.contains(&h.path))
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -4106,19 +4121,7 @@ impl App {
         } else if self.vault_open {
             // Workspace-level page — renders before the file/welcome checks so
             // it works with no document open.
-            vault_search_page(
-                &self.vault_query,
-                self.vault_searched_query.as_deref(),
-                &self.vault_results,
-                self.vault_file_count,
-                self.vault_cursor,
-                self.vault_truncated,
-                &self.vault_collapsed,
-                self.workspace.as_deref(),
-                self.vault_viewport.as_ref(),
-                pal,
-                reader_fill,
-            )
+            vault_search_page(self, pal, reader_fill)
         } else if let Some(err) = &self.error {
             let mut actions =
                 irow![secondary_button("Dismiss", pal).on_press(Message::DismissError)]

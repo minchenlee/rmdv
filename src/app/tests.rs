@@ -1623,9 +1623,7 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
     app.vault_results.push(crate::vault_search::VaultHit {
         path: std::path::PathBuf::from("new.md"),
         line: 7,
-        col_start: 0,
-        col_end: 4,
-        context: Vec::new(),
+        ..Default::default()
     });
 
     let _ = app.update(Message::VaultOpenHit(0));
@@ -8136,9 +8134,8 @@ fn ipc_search_replies_when_results_arrive() {
     assert!(app.vault_open);
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq: app.vault_seq,
+            ..Default::default()
         },
     ));
     let reply = rx.try_recv().unwrap().expect("reply after results");
@@ -8171,9 +8168,8 @@ fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate:
 fn ipc_search_reply_is_tied_to_its_own_search() {
     let done = |seq| {
         Message::VaultSearchDone(crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq,
+            ..Default::default()
         })
     };
     let mut app = App {
@@ -8200,6 +8196,27 @@ fn ipc_search_reply_is_tied_to_its_own_search() {
     let reply = rx.try_recv().unwrap().expect("cancelled at once");
     assert!(!reply.ok);
     assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn closing_the_page_answers_a_waiting_ipc_search_with_an_error() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        ..App::default()
+    };
+    let mut rx = start_ipc_search(&mut app);
+    let stopped = app.vault_seq;
+    let _ = app.update(Message::VaultClose);
+    let reply = rx.try_recv().unwrap().expect("answered at once");
+    assert!(!reply.ok);
+    // The stopped run's empty result is not taken for "No matches".
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            seq: stopped,
+            ..Default::default()
+        },
+    ));
+    assert!(app.vault_searched_query.is_none());
 }
 
 #[test]
