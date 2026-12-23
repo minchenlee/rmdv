@@ -8119,7 +8119,7 @@ fn rich_app_deeply_nested_files_open_and_take_a_key() {
         let k = row_with(&h.app, "top");
         h.click_row(k, 2.0);
         h.type_text("x");
-        let _ = h.app.rich_settle();
+        h.app.rich_settle();
         assert_eq!(rd(&h.app).doc.markdown().len(), src.len() + 1);
     }
 }
