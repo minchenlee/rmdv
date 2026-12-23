@@ -88,10 +88,9 @@ impl App {
 
     /// The document's text, with edits the reader has not taken yet.
     fn current_text(&self) -> String {
-        match (&self.editor, &self.editor_text) {
-            (Some(_), Some(text)) => text.clone(),
-            (Some(editor), None) => editor.text(),
-            (None, _) => self.source.clone(),
+        match &self.editor {
+            Some(editor) => editor.text(),
+            None => self.source.clone(),
         }
     }
 
@@ -145,11 +144,9 @@ impl App {
         }
         self.bump_file_refresh_generation();
         if let Some(editor) = self.editor.as_mut() {
-            restore_editor_text(editor, &current, &draft.text);
-            self.edit_history.push(current);
-            self.edit_redo.clear();
+            crate::history::replace_text(editor, &draft.text);
+            self.edit_history.replaced(editor, current);
         }
-        self.editor_text = None;
         self.source = draft.text;
         self.dirty = self.source != self.saved_source;
         self.reparse_source();
