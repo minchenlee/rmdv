@@ -396,6 +396,48 @@ fn rich_app_m5_keep_mine_writes_mine() {
     assert_eq!(rd(&app).doc.markdown(), "kOne.\n");
 }
 
+/// Closing or switching right after "Keep mine" still keeps their version.
+#[test]
+fn rich_app_m5_a_save_before_a_switch_keeps_the_replaced_text() {
+    let d = dir("switch-history");
+    let path = d.join("a.md");
+    let mut app = open(&path, "One.\n");
+    app.history_root = Some(d.join("history"));
+    let _ = type_at_start(&mut app, "k");
+    std::fs::write(&path, "Theirs.\n").unwrap();
+    external_change(&mut app, &path);
+    let _ = app.update(Message::RichKeepMine);
+    assert_eq!(app.rich_autosave_blocking(), Ok(true));
+    assert_eq!(disk(&path), "kOne.\n");
+    let kept: Vec<String> = crate::local_history::list(&d.join("history"), &path)
+        .iter()
+        .map(|p| disk(p))
+        .collect();
+    assert_eq!(kept, ["Theirs.\n"]);
+}
+
+/// Two files with the same text: a failed save of the open one is not taken
+/// for the other one's answer.
+#[test]
+fn rich_app_m5_answers_of_saves_with_equal_text_stay_apart() {
+    let d = dir("equal-text");
+    let (a, b) = (d.join("a.md"), d.join("b.md"));
+    let mut app = open(&b, "Old.\n");
+    let of_a = app.rich_begin_save(a);
+    let of_b = app.rich_begin_save(b);
+    let _ = type_at_start(&mut app, "x");
+    app.rich_settle_now();
+    let answer = |result, save| Message::FileSaved {
+        result,
+        saved_source: "xOld.\n".into(),
+        save,
+    };
+    let _ = app.update(answer(Err("disk full".into()), of_b));
+    assert!(app.error.is_some(), "the failure is shown");
+    let _ = app.update(answer(Ok(()), of_a));
+    assert!(app.dirty, "the open file was never saved");
+}
+
 // ---- review r1 ----
 
 #[test]

@@ -744,6 +744,8 @@ pub enum Message {
     FileSaved {
         result: Result<(), String>,
         saved_source: String,
+        /// Which save this answers (`Rich::saves_in_flight`).
+        save: u64,
     },
     EditorUndo,
     EditorRedo,
@@ -845,8 +847,9 @@ pub enum Message {
     RichFilesPicked(Box<crate::app::rich::AddFiles>, Vec<PathBuf>),
     /// Files pasted, dropped or picked are copied and ready to link.
     RichFilesPlaced(Result<Box<crate::app::rich::AddFiles>, String>),
-    /// Clipboard text arrived for WYSIWYG context-menu paste.
-    RichPasteText(String),
+    /// Clipboard text arrived for WYSIWYG context-menu paste, and the place
+    /// the paste was asked for.
+    RichPasteText(crate::app::rich::PastePlace, String),
     /// WYSIWYG right-click menu: Select All.
     RichContextSelectAll,
     /// `/` slash menu clicked on an item.

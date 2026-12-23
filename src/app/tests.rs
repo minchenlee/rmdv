@@ -562,6 +562,7 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: "# Saved edit\n".into(),
+        save: 0,
     });
     assert!(!app.dirty);
 
@@ -1535,6 +1536,7 @@ fn failed_save_keeps_file_switch_guard_armed() {
     let _ = app.update(Message::FileSaved {
         result: Err("disk full".into()),
         saved_source: "unsaved text".into(),
+        save: 0,
     });
 
     assert!(app.dirty);
@@ -1555,6 +1557,7 @@ fn completed_save_updates_the_persisted_baseline() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: "saved text".into(),
+        save: 0,
     });
 
     assert_eq!(app.saved_source, "saved text");

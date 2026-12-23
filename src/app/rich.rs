@@ -115,7 +115,9 @@ pub(crate) struct Rich {
     pub(super) autosave_text: Option<String>,
     /// Saves dispatched and not yet answered: the file and the text. An
     /// answer for a file that is no longer open changes nothing.
-    pub(super) saves_in_flight: Vec<(PathBuf, String)>,
+    pub(super) saves_in_flight: Vec<(u64, PathBuf)>,
+    /// Saves started so far: the number of the newest one.
+    pub(super) saves_begun: u64,
     /// The last text this window wrote to the open file: a read that finds
     /// it is our own write, not an external change.
     pub(super) last_written: Option<String>,
@@ -307,6 +309,7 @@ impl Default for Rich {
             autosave_gen: 0,
             autosave_text: None,
             saves_in_flight: Vec::new(),
+            saves_begun: 0,
             last_written: None,
         }
     }
@@ -541,6 +544,14 @@ fn inner_blocks_at(
         }
     }
     (prior, Vec::new())
+}
+
+/// The document, its state, and the place a paste was asked for.
+#[derive(Clone, Debug, Default)]
+pub struct PastePlace {
+    /// `RichDoc::epoch` and `RichDoc::generation`.
+    doc: Option<(u64, u64)>,
+    target: Option<Target>,
 }
 
 pub(crate) struct RichDoc {
@@ -1788,9 +1799,15 @@ impl App {
                     return Some(task);
                 }
                 self.rich.pending_menu = menu;
-                Some(iced::clipboard::read().map(|t| Message::RichPasteText(t.unwrap_or_default())))
+                let place = self.rich_paste_place();
+                Some(
+                    iced::clipboard::read()
+                        .map(move |t| Message::RichPasteText(place.clone(), t.unwrap_or_default())),
+                )
             }
-            Message::RichPasteText(text) => Some(self.rich_paste_from_menu(text.clone())),
+            Message::RichPasteText(place, text) => {
+                Some(self.rich_paste_from_menu(place, text.clone()))
+            }
             Message::RichContextSelectAll => Some(self.rich_context_select_all()),
             Message::RichSlashSelect(kind) => {
                 self.rich.slash = None;
@@ -2466,8 +2483,23 @@ impl App {
         Task::batch([clip_task, edit_task])
     }
 
-    fn rich_paste_from_menu(&mut self, text: String) -> Task<Message> {
+    /// Where a paste asked for now goes. It leaves the menu's place behind.
+    pub(super) fn rich_paste_place(&mut self) -> PastePlace {
         let target = self.rich_menu_target();
+        PastePlace {
+            doc: self.rich.doc.as_ref().map(|rd| (rd.epoch, rd.generation)),
+            target,
+        }
+    }
+
+    /// The clipboard's text arrived. It goes where the paste was asked for,
+    /// or nowhere: the document may have changed since.
+    fn rich_paste_from_menu(&mut self, place: &PastePlace, text: String) -> Task<Message> {
+        let now = self.rich.doc.as_ref().map(|rd| (rd.epoch, rd.generation));
+        if now != place.doc || self.editor.is_some() {
+            return self.show_error_toast("The document changed, so nothing was pasted.".into());
+        }
+        let target = place.target.clone();
         if text.is_empty() {
             return self.rich_paste_image(target);
         }

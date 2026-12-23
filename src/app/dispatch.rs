@@ -2684,9 +2684,7 @@ impl App {
                 let history_root = self.history_root.clone();
                 // The answer is matched to its file; the write knows its
                 // place in the order of saves.
-                self.rich
-                    .saves_in_flight
-                    .push((path.clone(), saved_source.clone()));
+                let save = self.rich_begin_save(path.clone());
                 self.rich.last_written = Some(saved_source.clone());
                 let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
@@ -2694,12 +2692,8 @@ impl App {
                     Task::perform(
                         async move {
                             if let Some(root) = history_root {
-                                if let Ok(before) = tokio::fs::read_to_string(&path).await {
-                                    if before != text {
-                                        crate::local_history::snapshot(&root, &path, &before)
-                                            .map_err(|e| format!("local history: {e}"))?;
-                                    }
-                                }
+                                crate::local_history::keep_replaced(&root, &path, &text)
+                                    .map_err(|e| format!("local history: {e}"))?;
                             }
                             // `None`: a newer save is on disk already.
                             ticket
@@ -2710,6 +2704,7 @@ impl App {
                         move |result| Message::FileSaved {
                             result,
                             saved_source,
+                            save,
                         },
                     ),
                     prime,
@@ -2718,7 +2713,8 @@ impl App {
             Message::FileSaved {
                 result: Ok(()),
                 saved_source,
-            } if !self.save_answer_is_current(&saved_source) => {
+                save,
+            } if !self.save_answer_is_current(save) => {
                 // A save of a file that is no longer open: it wrote, and a
                 // newer save (before the switch) wrote after it.
                 let _ = self.rich_take_autosave(&saved_source);
@@ -2727,6 +2723,7 @@ impl App {
             Message::FileSaved {
                 result: Ok(()),
                 saved_source,
+                ..
             } => {
                 let quiet = self.rich_take_autosave(&saved_source);
                 let newest = self.save_is_newest(&saved_source);
@@ -2771,9 +2768,10 @@ impl App {
             Message::FileSaved {
                 result: Err(e),
                 saved_source,
+                save,
             } => {
                 let _ = self.rich_take_autosave(&saved_source);
-                if !self.save_answer_is_current(&saved_source) {
+                if !self.save_answer_is_current(save) {
                     // The file is no longer open, and the switch away from
                     // it saved after this write was dispatched.
                     return Task::none();
@@ -4771,7 +4769,7 @@ impl App {
             | Message::RichMenuInsert(_)
             | Message::RichFilesPicked(..)
             | Message::RichFilesPlaced(_)
-            | Message::RichPasteText(_)
+            | Message::RichPasteText(..)
             | Message::RichContextSelectAll
             | Message::RichSlashSelect(_)
             | Message::RichSlashHover(_)
