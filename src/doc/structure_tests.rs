@@ -1034,10 +1034,7 @@ fn rich_text_structure_doc_quote_no_space_indent() {
 fn rich_text_structure_doc_task_rule_on_later_leaf() {
     // Second paragraph of an item cannot become a task item: typing `[ ] `
     // must keep the literal characters instead of eating them.
-    for (trigger, want) in [
-        ("[ ] ", "- a\n\n  \\[ \\] b\n"),
-        ("[] ", "- a\n\n  \\[\\] b\n"),
-    ] {
+    for (trigger, want) in [("[ ] ", "- a\n\n  [ \\] b\n"), ("[] ", "- a\n\n  [] b\n")] {
         let mut d = doc("- a\n\n  b\n");
         at(&mut d, 1, 0);
         type_str(&mut d, trigger);

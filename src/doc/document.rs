@@ -72,9 +72,22 @@ pub(super) fn with_rich(node: &Node, rich: Rich) -> Node {
     n
 }
 
-/// An empty paragraph outside a list: it writes nothing.
+/// An empty paragraph that is not the start of a list item: it writes
+/// nothing.
 pub(super) fn is_void(n: &Node) -> bool {
-    !n.is_item() && n.role() == Some(Role::Paragraph) && n.rich().is_some_and(Rich::is_empty)
+    n.role() == Some(Role::Paragraph)
+        && n.rich().is_some_and(Rich::is_blank)
+        && (!n.is_item() || is_later_leaf(n))
+}
+
+/// `n` is a leaf of an item that another leaf starts, as its prefixes were
+/// last brought in line (`Format::relevel`).
+pub(super) fn is_later_leaf(n: &Node) -> bool {
+    n.path
+        .iter()
+        .zip(&n.syntax.levels)
+        .rfind(|(c, _)| matches!(c, Container::Item { .. }))
+        .is_some_and(|(c, l)| l.key == c.key() && l.first == l.cont)
 }
 
 /// The gaps of `nodes` that hold text (link reference definitions), in
@@ -101,6 +114,23 @@ fn item_starts(prev: Option<&Node>, n: &Node) -> Vec<bool> {
         .filter(|&d| matches!(n.path[d], Container::Item { .. }))
         .map(|d| item_starts_at(prev, n, d))
         .collect()
+}
+
+/// `a` is the first leaf of an item, with no text, and `b` is in that item
+/// too. An empty quote in an item is written as an empty item.
+pub(super) fn is_empty_head(a: &Node, b: &Node) -> bool {
+    let quotes = a.path.iter().rev();
+    let n = a.path.len()
+        - quotes
+            .take_while(|c| matches!(c, Container::Quote { .. }))
+            .count();
+    n > 0
+        && matches!(a.path[n - 1], Container::Item { .. })
+        && b.path
+            .get(n - 1)
+            .is_some_and(|c| c.key() == a.path[n - 1].key())
+        && a.is_text()
+        && a.rich().is_some_and(Rich::is_blank)
 }
 
 /// The item at index `d` of the path of `node` (at position `v` of `seq`)
@@ -366,7 +396,11 @@ impl Document {
     }
 
     /// Replaces nodes without touching the history.
-    fn splice(&mut self, tx: &Transaction) -> (Vec<Node>, Change) {
+    fn splice(&mut self, tx: &Transaction) -> (Vec<Node>, Option<String>, Change) {
+        let prefix = tx
+            .prefix
+            .clone()
+            .map(|p| std::mem::replace(&mut self.prefix, p));
         let old: Vec<Node> = self
             .nodes
             .splice(tx.range.clone(), tx.nodes.iter().cloned())
@@ -383,7 +417,7 @@ impl Document {
         };
         self.selection = tx.after;
         self.table_selection = tx.after_table;
-        (old, change)
+        (old, prefix, change)
     }
 
     /// Applies a transaction and records it for undo.
@@ -393,7 +427,7 @@ impl Document {
 
     /// `apply` with an explicit time, for the typing merge rule.
     pub fn apply_at(&mut self, tx: Transaction, now: Instant) -> Change {
-        let (old, change) = self.splice(&tx);
+        let (old, prefix, change) = self.splice(&tx);
         let undo = Transaction {
             range: change.range.clone(),
             nodes: old,
@@ -402,6 +436,7 @@ impl Document {
             before_table: tx.after_table,
             after_table: tx.before_table,
             kind: tx.kind,
+            prefix,
         };
         self.history.record(tx, undo, now);
         self.ensure_node_tx();
@@ -443,7 +478,7 @@ impl Document {
         }
         let tx = self.history.pop_undo()?;
         self.pending = None;
-        Some(self.splice(&tx).1)
+        Some(self.splice(&tx).2)
     }
 
     pub fn redo(&mut self) -> Option<Change> {
@@ -452,7 +487,7 @@ impl Document {
         }
         let tx = self.history.pop_redo()?;
         self.pending = None;
-        Some(self.splice(&tx).1)
+        Some(self.splice(&tx).2)
     }
 
     /// Replaces the content with a new parse of `source` (watcher, Zen
@@ -521,6 +556,11 @@ impl Document {
             for _ in have..need {
                 a.gap.insert_str(0, eol);
             }
+            // A list or an underline must not follow the text directly.
+            let ending = a.gap.trim_end().len();
+            if b.is_item() && a.gap[ending..].matches('\n').count() < 2 {
+                a.gap.push_str(eol);
+            }
             return;
         }
         let sep = self.format.separator(a, b);
@@ -534,8 +574,17 @@ impl Document {
                 .collect()
         };
         let want = markers(sep);
+        // The columns before the markers are those of the items around the
+        // quote, and may be others now.
+        let lead = |g: &str| {
+            let l = g.lines().find(|l| !l.trim().is_empty())?;
+            Some(l.len() - l.trim_start().len())
+        };
+        // A blank line with no marker ends the quote.
+        let bare = a.gap.lines().skip(1 - ends).any(|l| l.trim().is_empty());
         if markers(&a.gap).iter().any(|m| !want.contains(m))
-            || (!want.is_empty() && markers(&a.gap).is_empty())
+            || (!want.is_empty() && bare)
+            || (!want.is_empty() && lead(&a.gap) != lead(sep))
         {
             a.gap = if ends == 0 {
                 format!("{eol}{sep}")
@@ -561,12 +610,18 @@ impl Document {
             .zip(&b.path)
             .take_while(|(x, y)| x.key() == y.key())
             .count();
-        let empty_item_head = same_item
-            && a.path.len() == common
-            && a.is_text()
-            && a.rich().is_some_and(Rich::is_empty);
-        if sep.is_empty() && a.gap.contains('\n') && ends == 1 && (!same_item || empty_item_head) {
+        let empty_item_head = is_empty_head(a, b);
+        let in_quote = a.path[..common]
+            .iter()
+            .any(|c| matches!(c, Container::Quote { .. }));
+        if sep.is_empty()
+            && a.gap.matches('\n').count() + ends > 1
+            && (!same_item || empty_item_head || in_quote)
+        {
             a.gap.clear();
+            if ends == 0 {
+                a.gap.push_str(eol);
+            }
             return;
         }
         let need = 1 + sep.matches('\n').count();
@@ -589,7 +644,7 @@ impl Document {
     /// author's and stays as it is (gate 2). Shape includes emptiness: an
     /// empty list item cannot interrupt a paragraph.
     fn untouched_pair(&self, a: &Node, b: &Node) -> bool {
-        let empty = |x: &Node| x.rich().is_some_and(Rich::is_empty);
+        let empty = |x: &Node| x.rich().is_some_and(Rich::is_blank);
         let shape = |x: &Node, y: &Node| {
             x.path == y.path
                 && x.role() == y.role()
@@ -603,7 +658,27 @@ impl Document {
         let Some(old_b) = self.nodes[i + 1..].iter().find(|n| !is_void(n)) else {
             return false;
         };
-        old_b.id == b.id && old_a.gap == a.gap && shape(old_a, a) && shape(old_b, b)
+        (a.gap.is_empty() || !is_empty_head(a, b))
+            && old_b.id == b.id
+            && old_a.gap == a.gap
+            && shape(old_a, a)
+            && shape(old_b, b)
+    }
+
+    /// The gap after the last leaf that is written.
+    fn fix_last(&self, a: &mut Node) {
+        let untouched = self
+            .node(a.id)
+            .is_some_and(|o| o.gap == a.gap && o.path == a.path && o.role() == a.role());
+        if untouched || a.gap.is_empty() {
+            return;
+        }
+        if !self.format.blank_gap(&a.gap) {
+            self.fix_gap(a, &a.clone());
+        } else if !a.gap.trim().is_empty() {
+            // Markers of a quote that is gone.
+            a.gap.clear();
+        }
     }
 
     fn fix_pair(&self, a: &mut Node, b: &Node) {
@@ -624,7 +699,11 @@ impl Document {
         after: Option<Selection>,
         kind: EditKind,
     ) -> Transaction {
+        self.adopt(&mut range, &mut nodes);
+        self.join_sublists(&mut range, &mut nodes);
         self.relevel(&mut range, &mut nodes);
+        self.respell(&range, &mut nodes);
+        self.fit_indent(&range, &mut nodes);
         let tail = &self.nodes[range.end.min(self.nodes.len())..];
         let mut start = range.start;
         let mut skip = 0;
@@ -658,37 +737,14 @@ impl Document {
                 .cloned();
             if let Some(b) = next {
                 self.fix_pair(&mut nodes[k], &b);
-            }
-        }
-        let end = range.end.min(self.nodes.len());
-        if let Some(rel) = self.nodes[end..].iter().position(|n| !is_void(n)) {
-            let ni = end + rel;
-            if !self.nodes[ni].is_text() {
-                let prev = nodes
-                    .iter()
-                    .rfind(|n| !is_void(n))
-                    .or_else(|| self.nodes[..start].iter().rfind(|n| !is_void(n)));
-                if let Some(prev) = prev {
-                    let mut cand = self.nodes[ni].clone();
-                    let before_raw = cand.raw.clone();
-                    self.format.avoid_list_swallow(prev, &mut cand);
-                    if cand.raw != before_raw {
-                        cand.dirty = true;
-                        for mut v in self.nodes[end..ni].iter().cloned() {
-                            if self.format.blank_gap(&v.gap) {
-                                v.gap.clear();
-                            }
-                            nodes.push(v);
-                        }
-                        nodes.push(cand);
-                        range.end = ni + 1;
-                    }
-                }
+            } else {
+                self.fix_last(&mut nodes[k]);
             }
         }
         let mut range = start..range.end;
         self.retighten(&mut nodes, &mut range);
         self.split_lists(&mut nodes, &mut range);
+        self.guard_opening(&mut nodes, &mut range);
         Transaction {
             range,
             nodes,
@@ -697,6 +753,257 @@ impl Document {
             before_table: self.table_selection,
             after_table: None,
             kind,
+            prefix: None,
+        }
+    }
+
+    /// See `Format::guard_opening`. The first leaf joins the transaction
+    /// when it must change.
+    fn guard_opening(&self, nodes: &mut Vec<Node>, range: &mut Range<usize>) {
+        if !matches!(self.prefix.as_str(), "" | "\u{feff}") {
+            return;
+        }
+        let all = || {
+            self.nodes[..range.start]
+                .iter()
+                .chain(nodes.iter())
+                .chain(&self.nodes[range.end..])
+        };
+        let Some(at) = all().position(|n| !is_void(n)) else {
+            return;
+        };
+        let mut first = all().nth(at).unwrap().clone();
+        if !matches!(first.kind, Kind::Rule) {
+            return;
+        }
+        let was = first.syntax.rule_marker.clone();
+        let rest: Vec<Cow<'_, str>> = all().skip(at + 1).map(|n| self.written(n)).collect();
+        self.format
+            .guard_opening(&mut first, &mut rest.iter().map(|t| t.as_ref()));
+        if first.syntax.rule_marker == was {
+            return;
+        }
+        if at < range.start {
+            nodes.splice(0..0, self.nodes[at..range.start].iter().cloned());
+            range.start = at;
+        } else if at >= range.start + nodes.len() {
+            let to = range.end + at - range.start - nodes.len();
+            nodes.extend(self.nodes[range.end..=to].iter().cloned());
+            range.end = to + 1;
+        }
+        nodes[at - range.start] = first;
+    }
+
+    /// Gives the leaves of an item whose first leaf went away a place: its
+    /// sublists and later paragraphs follow the leaf now before them. A
+    /// first leaf goes away when it is merged, deleted, split, or made a
+    /// block outside the list; without this the leaves after it would be an
+    /// item that starts with a sublist (`- - b`).
+    fn adopt(&self, range: &mut Range<usize>, nodes: &mut Vec<Node>) {
+        let first = range.start;
+        // An item that is in another list now takes all its leaves along.
+        let mut k = (first == 0) as usize;
+        while k <= nodes.len() {
+            let prev = match k.checked_sub(1) {
+                Some(p) => &nodes[p],
+                None => &self.nodes[first - 1],
+            };
+            let Some(n) = nodes.get(k).or_else(|| self.nodes.get(range.end)) else {
+                break;
+            };
+            let d = n
+                .path
+                .iter()
+                .zip(&prev.path)
+                .rposition(|(x, y)| matches!(x, Container::Item { .. }) && x.key() == y.key());
+            let other =
+                |x: &[Container], y: &[Container]| x.iter().zip(y).any(|(x, y)| x.key() != y.key());
+            match d.filter(|&d| other(&n.path[..d], &prev.path[..d])) {
+                Some(d) => {
+                    let mut n = n.clone();
+                    n.path.splice(..d, prev.path[..d].iter().cloned());
+                    n.dirty = true;
+                    if k < nodes.len() {
+                        nodes[k] = n;
+                    } else {
+                        nodes.push(n);
+                        range.end += 1;
+                    }
+                }
+                None if k >= nodes.len() => break,
+                None => {}
+            }
+            k += 1;
+        }
+        // The items that lost their first leaf, and where their leaves go.
+        let mut moved: Vec<(u64, Vec<Container>)> = Vec::new();
+        let mut k = 0;
+        let mut turns = 0;
+        loop {
+            let taken = k < nodes.len();
+            let n = match nodes.get(k) {
+                Some(n) => n,
+                None => match self.nodes.get(range.end) {
+                    Some(n) => n,
+                    None => return,
+                },
+            };
+            let prev = match k.checked_sub(1) {
+                Some(p) => nodes.get(p),
+                None => first.checked_sub(1).map(|p| &self.nodes[p]),
+            };
+            let known = n
+                .path
+                .iter()
+                .enumerate()
+                .find_map(|(d, c)| Some((d, moved.iter().find(|m| m.0 == c.key())?.1.clone())));
+            let found = known.or_else(|| {
+                let d = self.orphan_at(prev, n, nodes, k, range)?;
+                let base = match prev {
+                    Some(p) if matches!(p.path.get(d), Some(Container::Item { .. })) => {
+                        p.path[..=d].to_vec()
+                    }
+                    Some(p) => p.path.clone(),
+                    None => n.path[..d.saturating_sub(1)].to_vec(),
+                };
+                moved.push((n.path[d].key(), base.clone()));
+                Some((d, base))
+            });
+            let Some((d, base)) = found else {
+                if !taken {
+                    return;
+                }
+                turns = 0;
+                k += 1;
+                continue;
+            };
+            let path = [&base[..], &n.path[d + 1..]].concat();
+            if taken {
+                nodes[k].path = path;
+                nodes[k].dirty = true;
+            } else {
+                let mut n = n.clone();
+                n.path = path;
+                n.dirty = true;
+                nodes.push(n);
+                range.end += 1;
+            }
+            // Items further in may have lost their first leaf too.
+            turns += 1;
+            if turns > nodes[k].path.len() {
+                turns = 0;
+                k += 1;
+            }
+        }
+    }
+
+    /// The index in the path of `n` (number `k` of the new `nodes`, or right
+    /// after them) of an item that `n` did not start but would start now,
+    /// after the leaf that did is gone from it.
+    fn orphan_at(
+        &self,
+        prev: Option<&Node>,
+        n: &Node,
+        nodes: &[Node],
+        k: usize,
+        range: &Range<usize>,
+    ) -> Option<usize> {
+        if !n.is_item() {
+            return None;
+        }
+        let i = self.index_of(n.id)?;
+        let before = i.checked_sub(1).map(|p| &self.nodes[p]);
+        (0..n.path.len()).find(|&d| {
+            let key = n.path[d].key();
+            // At another depth when a container outside it went away.
+            let has = |x: &Node| x.path.iter().any(|c| c.key() == key);
+            if !matches!(n.path[d], Container::Item { .. })
+                || prev.is_some_and(has)
+                || !before.is_some_and(has)
+            {
+                return false;
+            }
+            let Some(head) = self.nodes.iter().find(|x| has(x)) else {
+                return false;
+            };
+            // An item with no text of its own (`1. 1. a`) lost nothing.
+            let at = head.path.iter().position(|c| c.key() == key);
+            if at.is_some_and(|d| matches!(head.path.get(d + 1), Some(Container::List { .. }))) {
+                return false;
+            }
+            // Moved above the first leaf, `n` starts the item itself.
+            let head = Some(head.id);
+            let later = nodes.iter().skip(k + 1).chain(&self.nodes[range.end..]);
+            !later.into_iter().any(|x| Some(x.id) == head && has(x))
+        })
+    }
+
+    /// Two lists of one kind that an edit put next to each other inside a
+    /// container read as one list: they become one.
+    fn join_sublists(&self, range: &mut Range<usize>, nodes: &mut Vec<Node>) {
+        let mut k = 0;
+        while k <= nodes.len() {
+            let a = match k.checked_sub(1) {
+                Some(p) => nodes.get(p),
+                None => range.start.checked_sub(1).map(|p| &self.nodes[p]),
+            };
+            let b = nodes.get(k).or_else(|| self.nodes.get(range.end));
+            k += 1;
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
+            let c = a
+                .path
+                .iter()
+                .zip(&b.path)
+                .take_while(|(x, y)| x.key() == y.key())
+                .count();
+            let (
+                Some(Container::List { ordered: x, .. }),
+                Some(Container::List { ordered: y, .. }),
+            ) = (a.path.get(c), b.path.get(c))
+            else {
+                continue;
+            };
+            let were_neighbours = || {
+                let (i, j) = (self.index_of(a.id), self.index_of(b.id));
+                i.zip(j).is_some_and(|(i, j)| {
+                    i + 1 == j && self.nodes[i].path == a.path && self.nodes[j].path == b.path
+                })
+            };
+            if c == 0 || x != y || !self.format.blank_gap(&a.gap) || were_neighbours() {
+                continue;
+            }
+            let (list, old) = (a.path[c].clone(), b.path[c].key());
+            let has = |n: &Node| n.path.get(c).is_some_and(|x| x.key() == old);
+            while let Some(n) = self.nodes.get(range.end).filter(|n| has(n)) {
+                nodes.push(n.clone());
+                range.end += 1;
+            }
+            for n in nodes[k - 1..].iter_mut().filter(|n| has(n)) {
+                n.path[c] = list.clone();
+                n.dirty = true;
+            }
+        }
+    }
+
+    /// Works out how each edited text leaf is written, from the leaves it
+    /// takes the place of (`Format::respell`).
+    fn respell(&self, range: &Range<usize>, nodes: &mut [Node]) {
+        // More leaves than any split or merge has: a paste or a change of
+        // many leaves, where each comes from itself or is new.
+        const NEAR: usize = 4;
+        let end = range.end.min(self.nodes.len());
+        let replaced = &self.nodes[range.start.min(end)..end];
+        for n in nodes.iter_mut().filter(|n| n.dirty && n.is_text()) {
+            self.format.fit_text(n);
+            let old: Vec<&Node> = match replaced.iter().find(|o| o.id == n.id) {
+                Some(own) if own.rich() == n.rich() || replaced.len() > NEAR => vec![own],
+                Some(_) => replaced.iter().collect(),
+                None if replaced.len() <= NEAR => replaced.iter().collect(),
+                None => Vec::new(),
+            };
+            self.format.respell(n, &old);
         }
     }
 
@@ -725,18 +1032,51 @@ impl Document {
                 range.end += 1;
             }
         }
-        for k in 0..nodes.len() {
+        // The first leaf of an item has another marker now, of another width.
+        let other_width =
+            |prev: Option<&Node>, n: &Node| {
+                prev.is_some_and(|p| {
+                    p.syntax.levels.iter().zip(&n.syntax.levels).any(|(x, y)| {
+                        x.key == y.key && x.cont.trim().is_empty() && x.cont != y.cont
+                    })
+                })
+            };
+        // Items that moved left, whose later leaves move too.
+        let mut shifted: Vec<u64> = Vec::new();
+        let mut k = 0;
+        loop {
+            if k == nodes.len() {
+                // The next leaf that is written may have to move as well.
+                let Some(rel) = self.nodes[range.end..].iter().position(|n| !is_void(n)) else {
+                    return;
+                };
+                let next = &self.nodes[range.end + rel];
+                let last = nodes.last();
+                let wide = rel == 0 && !nodes.is_empty() && other_width(last, next);
+                let moves = wide || next.path.iter().any(|c| shifted.contains(&c.key())) || {
+                    let prev = nodes
+                        .iter()
+                        .rfind(|n| !is_void(n))
+                        .or_else(|| self.nodes[..range.start].iter().rfind(|n| !is_void(n)));
+                    prev.is_some_and(|p| self.format.avoid_list_swallow(p, &mut next.clone()))
+                };
+                if !moves {
+                    return;
+                }
+                nodes.extend(self.nodes[range.end..=range.end + rel].iter().cloned());
+                range.end += rel + 1;
+            }
             let prev = before(k, nodes);
             if !nodes[k].dirty
-                && old_starts(&nodes[k]).is_some_and(|o| o != item_starts(prev.as_ref(), &nodes[k]))
+                && (nodes[k].path.iter().any(|c| shifted.contains(&c.key()))
+                    || other_width(prev.as_ref(), &nodes[k])
+                    || old_starts(&nodes[k])
+                        .is_some_and(|o| o != item_starts(prev.as_ref(), &nodes[k])))
             {
                 nodes[k].dirty = true;
             }
-            if !nodes[k].dirty {
-                continue;
-            }
-            let mut n = nodes[k].clone();
-            {
+            if nodes[k].dirty {
+                let mut n = nodes[k].clone();
                 let seq = || {
                     self.nodes[..range.start]
                         .iter()
@@ -744,30 +1084,49 @@ impl Document {
                         .chain(&self.nodes[range.end.min(self.nodes.len())..])
                 };
                 let v = range.start + k;
-                let starts = |d: usize| item_starts_at(prev.as_ref(), &n, d);
+                let starts = |d: usize| item_starts_at(prev.as_ref(), &nodes[k], d);
                 let item = |d: usize| item_place(seq(), v, &nodes[k], d);
                 let around = Around {
+                    prev: prev.as_ref(),
                     starts: &starts,
                     item: &item,
                 };
-                let mut m = nodes[k].clone();
-                self.format.relevel(&mut m, &around);
-                n = m;
+                self.format.relevel(&mut n, &around);
+                nodes[k] = n;
             }
-            nodes[k] = n;
-        }
-        for k in 0..nodes.len() {
-            if !nodes[k].dirty || nodes[k].is_text() {
-                continue;
-            }
-            let prev = nodes[..k]
+            let written = nodes[..k]
                 .iter()
                 .rfind(|n| !is_void(n))
                 .or_else(|| self.nodes[..range.start].iter().rfind(|n| !is_void(n)))
                 .cloned();
-            if let Some(prev) = prev {
-                self.format.avoid_list_swallow(&prev, &mut nodes[k]);
+            if !is_void(&nodes[k]) {
+                if let Some(prev) = written {
+                    if self.format.avoid_list_swallow(&prev, &mut nodes[k]) {
+                        let has = |c: &&Container| prev.path.iter().all(|p| p.key() != c.key());
+                        let first = nodes[k].path.iter().filter(has);
+                        shifted.extend(
+                            first
+                                .filter(|c| matches!(c, Container::Item { .. }))
+                                .map(Container::key),
+                        );
+                    }
+                }
             }
+            k += 1;
+        }
+    }
+
+    /// See `Format::fit_indent`.
+    fn fit_indent(&self, range: &Range<usize>, nodes: &mut [Node]) {
+        let mut prev = self.nodes[..range.start]
+            .iter()
+            .rfind(|n| !is_void(n))
+            .cloned();
+        for n in nodes.iter_mut().filter(|n| !is_void(n)) {
+            if let Some(prev) = prev.filter(|_| n.dirty && n.is_text()) {
+                self.format.fit_indent(&prev, n);
+            }
+            prev = Some(n.clone());
         }
     }
 
@@ -922,9 +1281,9 @@ impl Document {
                             continue;
                         }
                         let m = members(v);
-                        let (first, last) = (m[0], *m.last().unwrap());
-                        let at = written.iter().position(|w| w.0 == first).unwrap();
-                        let till = written.iter().position(|w| w.0 == last).unwrap();
+                        // `v` is written; a leaf at an end may not be.
+                        let at = written.iter().position(|w| m.contains(&w.0)).unwrap();
+                        let till = written.iter().rposition(|w| m.contains(&w.0)).unwrap();
                         let mut avoid: Vec<Node> = Vec::new();
                         if at > 0 {
                             let prev_u = written[at - 1].0;
@@ -1175,11 +1534,12 @@ impl Document {
             }
             Some(BlockChange::Task) => {
                 *role = Role::Paragraph;
-                let first = node.is_item()
+                let in_item = matches!(node.path.last(), Some(Container::Item { .. }));
+                let first = in_item
                     && self
                         .index_of(node.id)
                         .is_none_or(|k| self.item_markers(k).last().is_some_and(Option::is_some));
-                if !node.is_item() {
+                if !in_item {
                     self.into_list(prev, i, node, false);
                 } else if !first {
                     return;
@@ -1191,6 +1551,8 @@ impl Document {
             }
             Some(BlockChange::Quote) => {
                 *role = Role::Paragraph;
+                // `- > [ ] a` is no task.
+                node.syntax.task = None;
                 node.path.push(Container::Quote {
                     key: self.ids.key(),
                 });
@@ -1243,7 +1605,7 @@ impl Document {
     /// join crosses it.
     #[allow(clippy::wrong_self_convention)] // mutating helper, not a conversion
     fn into_list(&mut self, prev: Option<Node>, i: usize, node: &mut Node, ordered: bool) {
-        if node.is_item() {
+        if matches!(node.path.last(), Some(Container::Item { .. })) {
             return;
         }
         let depth = node.path.len();
@@ -1430,7 +1792,20 @@ impl Document {
                 }
                 path
             };
-            if at == 0 && !rich.is_empty() {
+            if at == 0 && !rich.is_empty() && is_later_leaf(&node) {
+                // A later paragraph of an item becomes an item, with the
+                // leaves after it.
+                let mut own = node.clone();
+                own.path = fresh_path(self);
+                own.dirty = true;
+                let tx = self.build(
+                    i..i + 1,
+                    vec![own],
+                    self.caret_at(node.id, 0),
+                    EditKind::Structure,
+                );
+                self.apply_at(tx, now)
+            } else if at == 0 && !rich.is_empty() {
                 // A new empty node above; the caret's node is unchanged.
                 let id = self.ids.node();
                 let path = fresh_path(self);
@@ -1461,6 +1836,48 @@ impl Document {
                     i..i,
                     vec![empty],
                     self.caret_at(node.id, 0),
+                    EditKind::Structure,
+                );
+                self.apply_at(tx, now)
+            } else if at == rich.len()
+                && node.is_item()
+                && self.nodes.get(i + 1).is_some_and(|n| n.path == node.path)
+            {
+                // At the end of the first paragraph of an item with more:
+                // they stay with it, and the new item comes after them.
+                let own = node.path.last().map(Container::key);
+                let d = node.path.len() - 1;
+                let last = (i + 1..self.nodes.len())
+                    .take_while(|&j| self.nodes[j].path.get(d).map(Container::key) == own)
+                    .last()
+                    .unwrap_or(i + 1);
+                let mut end = self.nodes[last].clone();
+                let id = self.ids.node();
+                let mut syntax = node.syntax.clone();
+                if let Some(t) = syntax.task.as_mut() {
+                    t.checked = false;
+                }
+                syntax.no_eol = end.syntax.no_eol;
+                if end.syntax.no_eol {
+                    end.syntax.no_eol = false;
+                    end.dirty = true;
+                }
+                let new = Node {
+                    id,
+                    path: fresh_path(self),
+                    kind: Kind::Text {
+                        role,
+                        rich: Rich::default(),
+                    },
+                    raw: String::new(),
+                    gap: std::mem::take(&mut end.gap),
+                    dirty: true,
+                    syntax,
+                };
+                let tx = self.build(
+                    last..last + 1,
+                    vec![end, new],
+                    self.caret_at(id, 0),
                     EditKind::Structure,
                 );
                 self.apply_at(tx, now)
@@ -2300,7 +2717,15 @@ impl Document {
         }
         let (i, at) = self.caret_pos()?;
         let node = &self.nodes[i];
-        let (_, rich) = text_node(node)?;
+        let (role, rich) = text_node(node)?;
+        if matches!(role, Role::Heading(_)) {
+            // A heading is one line: the next line is a block of its own.
+            let c = self.split();
+            return match (change, c) {
+                (Some(p), Some(c)) => Some(p.then(c)),
+                (p, c) => c.or(p),
+            };
+        }
         let at = floor_boundary(rich.text(), at);
         let mut marks = rich.marks_at(at);
         marks.code = false;

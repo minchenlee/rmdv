@@ -610,14 +610,14 @@ fn rich_doc_typing_merges_into_one_entry() {
 #[test]
 fn rich_doc_history_cap_drops_oldest() {
     let mut d = doc("x\n");
-    d.history = History::with_cap(4096);
+    d.history = History::with_cap(8192);
     let id = d.nodes()[0].id();
     for k in 0..200 {
         caret(&mut d, id, 0);
         d.insert_text(&format!("{k} "));
     }
     assert!(
-        d.history().bytes() <= 4096 + 4096,
+        d.history().bytes() <= 8192 + 4096,
         "{}",
         d.history().bytes()
     );
@@ -855,7 +855,7 @@ fn rich_doc_enter_and_backspace() {
     let id = d.nodes()[0].id();
     caret(&mut d, id, 3);
     d.split();
-    assert_eq!(d.markdown(), "one\n\n&#32;two");
+    assert_eq!(d.markdown(), "one\n\ntwo");
     // Delete at the end joins the next node; an opaque node is not merged.
     let mut d = doc("a\n\nb\n\n```\nc\n```\n");
     caret_end(&mut d, 0);
@@ -921,12 +921,18 @@ fn rich_doc_has_no_iced_import() {
 // ---- WP1 review (reports/rmdv-wysiwyg/wp1-review.md), one test per item.
 
 /// The block shape of a document: per leaf (item?, role, text), with
-/// empty non-item paragraphs left out (they write nothing), plus the
-/// sizes of the top-level blocks.
+/// empty paragraphs left out (they write nothing) and without blanks at the
+/// edges of lines (nor do they), plus the sizes of the top-level blocks.
 #[allow(clippy::type_complexity)]
 pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usize>) {
-    let keep = |n: &Node| {
-        !(n.role() == Some(Role::Paragraph) && !n.is_item() && n.rich().is_some_and(Rich::is_empty))
+    let keep = |n: &Node| !super::document::is_void(n);
+    let text = |r: &Rich| {
+        let lines: Vec<&str> = r
+            .text()
+            .split('\n')
+            .map(|l| l.trim_matches([' ', '\t']))
+            .collect();
+        lines.join("\n").trim_matches('\n').to_string()
     };
     let leaves = d
         .nodes()
@@ -936,7 +942,7 @@ pub(super) fn shape(d: &Document) -> (Vec<(bool, Option<Role>, String)>, Vec<usi
             (
                 n.is_item(),
                 n.role(),
-                n.rich().map(|r| r.text().to_string()).unwrap_or_default(),
+                n.rich().map(text).unwrap_or_default(),
             )
         })
         .collect();

@@ -2,6 +2,7 @@
 //! recorded `Syntax`, which only format adapters read.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::rich::Rich;
 
@@ -269,6 +270,37 @@ pub struct Syntax {
     /// `Format::relevel` brings it in line with the path after a
     /// structural edit.
     pub levels: Vec<Prefix>,
+    /// The text as it is written, set by `Format::respell` on an edited
+    /// text leaf.
+    pub spelling: Option<Arc<Spelling>>,
+}
+
+/// The source of a text leaf that was edited, so the next edit changes
+/// only what it touches (see `Format::respell`).
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub struct Spelling {
+    /// The text `source` is for. Any other text makes the entry stale.
+    pub rich: Rich,
+    /// The source of the text alone: no container prefixes, task box or
+    /// heading marker; lines joined by `\n`.
+    pub source: String,
+    /// `source` was written here, not read from the file: nobody chose its
+    /// escapes, so an edit may take them back.
+    pub own: bool,
+    /// The spelling read from the file that this one came from by edits.
+    pub author: Option<Arc<Spelling>>,
+    pub heads: Option<Arc<Heads>>,
+}
+
+/// What stood before the text on each line of a leaf when it was read.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub struct Heads {
+    /// The lines fit while these are still true of the leaf.
+    pub levels: Vec<Prefix>,
+    pub task: Option<TaskBox>,
+    pub role: Role,
+    pub setext: bool,
+    pub lines: Vec<String>,
 }
 
 /// The prefix one container puts before a line of a node.
@@ -460,7 +492,12 @@ impl Node {
             Kind::Diagram { source, .. } => source.len(),
             Kind::Rule | Kind::Opaque => 0,
         };
-        std::mem::size_of::<Node>() + self.raw.len() + self.gap.len() + extra
+        let spelling = self
+            .syntax
+            .spelling
+            .as_ref()
+            .map_or(0, |s| s.source.len() + rich_weight(&s.rich));
+        spelling + std::mem::size_of::<Node>() + self.raw.len() + self.gap.len() + extra
     }
 }
 

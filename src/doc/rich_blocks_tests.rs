@@ -156,7 +156,7 @@ fn rich_blocks_doc_table_partial_writeback_marks_and_rows_cols() {
         .is_some());
     assert_eq!(
         d.markdown(),
-        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b | 2 |\n| a \\| b |       4 |\n"
+        "| Col A   |   Col B |\n| :------ | ------: |\n| a\\|b |       2 |\n| a \\| b |       4 |\n"
     );
 
     // Formatting inside table cell works via TableSelection + toggle_mark.
@@ -1202,7 +1202,7 @@ fn rich_blocks_edit_block_source_edit_keeps_the_containers() {
             "<div>\nnew\n</div>",
             "> <div>\n> new\n> </div>\n",
         ),
-        ("> a\nlazy\n", "a\nb", "> a\n> b\n"),
+        ("> a\nlazy\n", "a\nb", "> a\nb\n"),
         ("- foo\n  bar\n", "foo\nbaz", "- foo\n  baz\n"),
         ("> - a\n>   b\n", "a\nc", "> - a\n>   c\n"),
     ] {

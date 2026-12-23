@@ -45,12 +45,28 @@ impl Format for Markdown {
         super::markdown_write::relabel(item, avoid)
     }
 
+    fn guard_opening(&self, first: &mut Node, rest: &mut dyn Iterator<Item = &str>) {
+        super::markdown_write::guard_opening(first, rest);
+    }
+
     fn relevel(&self, node: &mut Node, around: &Around<'_>) {
         super::markdown_write::relevel(node, around)
     }
 
-    fn avoid_list_swallow(&self, prev: &Node, node: &mut Node) {
+    fn avoid_list_swallow(&self, prev: &Node, node: &mut Node) -> bool {
         super::markdown_write::avoid_list_swallow(prev, node)
+    }
+
+    fn fit_indent(&self, prev: &Node, node: &mut Node) {
+        super::markdown_write::fit_indent(prev, node)
+    }
+
+    fn fit_text(&self, node: &mut Node) {
+        super::markdown_spell::fit_text(node)
+    }
+
+    fn respell(&self, node: &mut Node, old: &[&Node]) {
+        super::markdown_spell::respell(node, old)
     }
 
     fn input_rules(&self) -> &[InputRule] {

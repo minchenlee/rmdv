@@ -31,6 +31,9 @@ pub struct Transaction {
     pub before_table: Option<TableSelection>,
     pub after_table: Option<TableSelection>,
     pub kind: EditKind,
+    /// The new text before the first node, when it changes (pasted
+    /// frontmatter).
+    pub prefix: Option<String>,
 }
 
 /// What a transaction, undo or redo changed, for derived views.

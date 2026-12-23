@@ -86,6 +86,7 @@ impl History {
                 && last.after_version == self.version
                 && self.saved != self.version
                 && now.duration_since(last.at) < MERGE_WINDOW
+                && redo.prefix.is_none()
                 && redo.range.len() == 1
                 && redo.nodes.len() == 1
                 && last.redo.nodes.len() == 1
@@ -215,6 +216,7 @@ impl History {
                 before_table: first.0.before_table,
                 after_table: last.0.after_table,
                 kind,
+                prefix: steps.iter().rev().find_map(|s| s.0.prefix.clone()),
             };
             let undo = Transaction {
                 range: lo..lo + before_rule.len(),
@@ -224,6 +226,7 @@ impl History {
                 before_table: last.0.after_table,
                 after_table: first.0.before_table,
                 kind,
+                prefix: steps.iter().find_map(|s| s.1.prefix.clone()),
             };
             let at = last.2;
             self.push(redo, undo, at, true);

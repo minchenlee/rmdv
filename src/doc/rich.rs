@@ -134,6 +134,14 @@ impl Rich {
         self.text.is_empty()
     }
 
+    /// Nothing but blanks and breaks: a file has no text for it.
+    pub fn is_blank(&self) -> bool {
+        self.runs().all(|(r, m)| {
+            let blank = |b| b == b'\n' || !m.code && matches!(b, b' ' | b'\t');
+            self.text.as_bytes()[r].iter().all(|&b| blank(b))
+        })
+    }
+
     /// Byte indexes of the kept soft breaks.
     pub fn breaks(&self) -> &[usize] {
         &self.breaks
@@ -190,6 +198,15 @@ impl Rich {
         // `insert` shifted the hard breaks at `at`; this one goes before.
         let k = self.hard.partition_point(|h| h.0 < at);
         self.hard.insert(k, (at, style));
+    }
+
+    /// Turns every break into a space.
+    pub fn join_lines(&mut self) {
+        self.breaks.clear();
+        if !self.hard.is_empty() {
+            self.hard.clear();
+            self.text = self.text.replace('\n', " ");
+        }
     }
 
     /// Whether the character before and the character after byte `at`

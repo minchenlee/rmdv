@@ -394,29 +394,10 @@ pub(crate) fn preprocess_cjk_emphasis(
 
     let mut out = String::with_capacity(src.len() + 8);
     let mut inserts: Vec<u32> = Vec::new();
-    let mut fence: Option<(char, usize)> = None; // open fence: (marker char, run length)
+    let mut fences = FenceTracker::default();
 
     for line in src.split_inclusive('\n') {
-        // A fenced-code delimiter line is an optionally-indented run of `` ` ``
-        // or `~`. An opening fence needs ≥3 chars; a closing fence must match
-        // the opener's char and be at least as long. Only a line that actually
-        // toggles fence state is emitted verbatim as a delimiter — otherwise a
-        // short `` `…` `` / `~…~` line (inline code, strikethrough) would be
-        // wrongly skipped.
-        let toggles = match (fence, fence_delimiter(line)) {
-            (None, Some((_, len))) => len >= 3,
-            (Some((fc, flen)), Some((marker, len))) => marker == fc && len >= flen,
-            _ => false,
-        };
-        if toggles {
-            fence = match fence {
-                None => fence_delimiter(line),
-                Some(_) => None,
-            };
-            out.push_str(line);
-            continue;
-        }
-        if fence.is_some() {
+        if fences.is_code(line) {
             out.push_str(line);
             continue;
         }
@@ -434,9 +415,119 @@ pub(crate) fn preprocess_cjk_emphasis(
     }
 }
 
+/// A block that can hold other blocks, as the start of its lines shows it.
+#[derive(Clone, Copy)]
+enum Outer {
+    Quote,
+    /// A list item: the blanks its later lines start with.
+    Item(usize),
+}
+
+/// Which lines belong to fenced code, also inside quotes and list items.
+#[derive(Default)]
+struct FenceTracker {
+    outer: Vec<Outer>,
+    /// The open fence: its marker and the length of the run.
+    open: Option<(char, usize)>,
+}
+
+impl FenceTracker {
+    /// Whether the next `line` is fenced code or one of its delimiters.
+    fn is_code(&mut self, line: &str) -> bool {
+        let mut rest = line;
+        let mut kept = 0;
+        for outer in &self.outer {
+            let Some(inner) = continue_outer(rest, *outer) else {
+                break;
+            };
+            rest = inner;
+            kept += 1;
+        }
+        // Code has no lazy lines: it ends with the quote or item it is in.
+        if kept < self.outer.len() {
+            self.outer.truncate(kept);
+            self.open = None;
+        }
+        if let Some((marker, len)) = self.open {
+            // Text after a run is an info string: only an opener has one.
+            if fence_delimiter(rest).is_some_and(|(m, l, bare)| m == marker && l >= len && bare) {
+                self.open = None;
+            }
+            return true;
+        }
+        while let Some((outer, inner)) = open_outer(rest) {
+            self.outer.push(outer);
+            rest = inner;
+        }
+        // An opening fence needs three characters. A shorter run is inline
+        // code or strikethrough.
+        self.open = fence_delimiter(rest)
+            .filter(|(_, len, _)| *len >= 3)
+            .map(|(marker, len, _)| (marker, len));
+        self.open.is_some()
+    }
+}
+
+/// `line` split after its leading blanks, at most `max` columns of them.
+fn split_blanks(line: &str, max: usize) -> (usize, &str) {
+    let mut width = 0;
+    for (i, c) in line.char_indices() {
+        let next = match c {
+            ' ' => width + 1,
+            '\t' => width + 4 - width % 4,
+            _ => return (width, &line[i..]),
+        };
+        if width >= max {
+            return (width, &line[i..]);
+        }
+        width = next;
+    }
+    (width, "")
+}
+
+/// What `line` holds inside `outer`, or `None` when `outer` ended before it.
+fn continue_outer(line: &str, outer: Outer) -> Option<&str> {
+    match outer {
+        Outer::Quote => {
+            let (width, rest) = split_blanks(line, 4);
+            let inner = rest.strip_prefix('>').filter(|_| width < 4)?;
+            Some(inner.strip_prefix(' ').unwrap_or(inner))
+        }
+        Outer::Item(indent) => {
+            let (width, rest) = split_blanks(line, indent);
+            (width >= indent || rest.trim().is_empty()).then_some(rest)
+        }
+    }
+}
+
+/// The quote or list item that starts at the start of `line`, and what is in it.
+fn open_outer(line: &str) -> Option<(Outer, &str)> {
+    if let Some(inner) = continue_outer(line, Outer::Quote) {
+        return Some((Outer::Quote, inner));
+    }
+    let (before, rest) = split_blanks(line, 4);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = match rest.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let after = &rest[marker..];
+    if before >= 4 || !after.starts_with([' ', '\t', '\r', '\n']) {
+        return None;
+    }
+    let (blanks, text) = split_blanks(after, usize::MAX);
+    // Five blanks are one blank and indented code.
+    let (blanks, text) = match blanks {
+        1..=4 if !text.trim().is_empty() => (blanks, text),
+        _ => (1, after.strip_prefix([' ', '\t']).unwrap_or(after)),
+    };
+    Some((Outer::Item(before + marker + blanks), text))
+}
+
 /// If `line` is a fenced-code delimiter (≤3 leading spaces then a run of ≥1
-/// identical `` ` `` or `~`, then only whitespace), return `(marker, run_len)`.
-fn fence_delimiter(line: &str) -> Option<(char, usize)> {
+/// identical `` ` `` or `~`), return `(marker, run_len, nothing after it)`.
+fn fence_delimiter(line: &str) -> Option<(char, usize, bool)> {
     let body = line.trim_end_matches(['\r', '\n']);
     let indent = body.len() - body.trim_start_matches(' ').len();
     if indent > 3 {
@@ -455,7 +546,7 @@ fn fence_delimiter(line: &str) -> Option<(char, usize)> {
     if marker == '`' && after.contains('`') {
         return None;
     }
-    Some((marker, run))
+    Some((marker, run, after.trim().is_empty()))
 }
 
 /// Rewrite one line (known to be outside a fenced block), appending to `out` and
@@ -1877,6 +1968,32 @@ mod tests {
         // a marker after the opener AND before the closer.
         let src = "他說**「你好，世界」**然後離開";
         assert_eq!(strong_texts(src), vec!["「你好，世界」".to_string()]);
+    }
+
+    #[test]
+    fn fence_ends_with_its_quote_or_item() {
+        for src in [
+            "> ```\n> code\n\n這是**重點（X）**的段落\n",
+            "- ```\n  code\n\n這是**重點（X）**的段落\n",
+            "- > ~~~\n  > code\n- 這是**重點（X）**的段落\n",
+            "> - ```\n>   code\n>\n> 這是**重點（X）**的段落\n",
+        ] {
+            let (_, inserts, _) = preprocess_cjk_emphasis(src);
+            assert_eq!(inserts.len(), 1, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn fence_goes_on_inside_its_quote_or_item() {
+        for src in [
+            "> ```\n> 這是**重點（X）**的\n>\n> 這是**重點（X）**的\n> ```\n",
+            "- a\n\n  ```\n  這是**重點（X）**的\n\n  - 這是**重點（X）**的\n  ```\n",
+            "```\n> ```\n這是**重點（X）**的\n```\n",
+            "10. ```\n    這是**重點（X）**的\n    ```\n",
+        ] {
+            let (_, inserts, _) = preprocess_cjk_emphasis(src);
+            assert!(inserts.is_empty(), "{src:?}");
+        }
     }
 
     #[test]
