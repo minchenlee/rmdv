@@ -35,6 +35,8 @@
 //! its own word, so OpenType pair kerning cannot do this.
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
+/// The regular CJK faces, for drawings that rmdv rasterizes itself.
+pub const CJK_REGULAR: [&[u8]; 2] = [TC_REGULAR, SC_REGULAR];
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
 
 pub const BUNDLED: [&[u8]; 13] = [

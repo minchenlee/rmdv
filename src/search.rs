@@ -231,7 +231,7 @@ fn push_block_text(b: &Block, out: &mut String) {
                 push_list_item(it, out);
             }
         }
-        Block::Table { headers, rows } => {
+        Block::Table { headers, rows, .. } => {
             for cells in std::iter::once(headers).chain(rows) {
                 push_cells(cells, out);
             }
@@ -300,11 +300,17 @@ fn push_list_item(it: &ListItem, out: &mut String) {
 fn push_inline_text(i: &Inline, out: &mut String) {
     match i {
         Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => out.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 push_inline_text(x, out);
             }
         }
+        // The reader marks no hits in an image, nor any that run across one.
+        Inline::Image { .. } => out.push('\n'),
         Inline::Link { children, .. } => {
             for x in children {
                 push_inline_text(x, out);

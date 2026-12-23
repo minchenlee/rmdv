@@ -348,7 +348,7 @@ fn collect_links(block: &Block, found: &mut impl FnMut(String, &str)) {
             .iter()
             .flat_map(|item| item.blocks.iter())
             .for_each(|b| collect_links(b, found)),
-        Block::Table { headers, rows } => headers
+        Block::Table { headers, rows, .. } => headers
             .iter()
             .chain(rows.iter().flatten())
             .for_each(|cell| collect_inline_links(cell, found)),
@@ -365,9 +365,16 @@ fn collect_inline_links(inlines: &[Inline], found: &mut impl FnMut(String, &str)
     for inline in inlines {
         match inline {
             Inline::Link { url, children } => found(crate::plain_text::inlines_text(children), url),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                collect_inline_links(c, found)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => collect_inline_links(c, found),
+            Inline::Image {
+                alt,
+                link: Some(url),
+                ..
+            } => found(alt.clone(), url),
             _ => {}
         }
     }

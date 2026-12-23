@@ -75,6 +75,7 @@ libc = "0.2"
 # default-features=false drops Tesseract OCR (no cmake C build, no bloat);
 # scanned image-only PDFs won't yield text, but native-text PDFs work.
 liteparse = { version = "2", optional = true, default-features = false }
+emojis = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow

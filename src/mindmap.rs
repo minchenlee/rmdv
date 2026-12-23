@@ -120,10 +120,15 @@ pub struct MNode<Id = BlockId> {
 fn inlines_to_string(items: &[Inline], out: &mut String) {
     for i in items {
         match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => out.push_str(t),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inlines_to_string(c, out)
-            }
+            Inline::Text(t)
+            | Inline::Code(t)
+            | Inline::Math { text: t, .. }
+            | Inline::Image { alt: t, .. } => out.push_str(t),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => inlines_to_string(c, out),
             Inline::Link { children, .. } => inlines_to_string(children, out),
         }
     }

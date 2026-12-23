@@ -63,6 +63,7 @@ fn diagram_hash_present_finds_nested_list_math() {
         crate::ast::BlockId(1),
         Block::List {
             ordered: true,
+            start: 1,
             items: vec![ListItem {
                 task: None,
                 blocks: vec![Block::Diagram {
@@ -4580,6 +4581,7 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
             url: url.clone(),
             alt: "permanent failure".into(),
             link: None,
+            width: None,
         },
     )];
     let mut by_block = HashMap::new();
@@ -4680,6 +4682,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range A".into(),
                 link: None,
+                width: None,
             },
         ),
         (
@@ -4688,6 +4691,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range B".into(),
                 link: None,
+                width: None,
             },
         ),
     ];

@@ -24,6 +24,9 @@ pub(super) fn collect_preview_assets(
                 }
             }
         }
+        Block::Table { headers, rows, .. } => {
+            images.extend(crate::ast::cell_images(headers, rows).map(str::to_string))
+        }
         _ => {}
     }
 }

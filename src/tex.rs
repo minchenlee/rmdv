@@ -103,7 +103,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
-        Block::List { ordered, items } => {
+        Block::List { ordered, items, .. } => {
             ordered.hash(h);
             for it in items {
                 it.task.hash(h);
@@ -112,7 +112,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 }
             }
         }
-        Block::Table { headers, rows } => {
+        Block::Table { headers, rows, .. } => {
             for c in headers {
                 for i in c {
                     fmt_inline(i, h);
@@ -145,8 +145,15 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
     use std::mem::discriminant;
     discriminant(i).hash(h);
     match i {
-        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => s.hash(h),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(s)
+        | Inline::Code(s)
+        | Inline::Math { text: s, .. }
+        | Inline::Image { alt: s, .. } => s.hash(h),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 fmt_inline(x, h);
             }
@@ -507,7 +514,11 @@ impl<'a> Parser<'a> {
         if seen_item {
             items.push(make_item(item_text, nested));
         }
-        Block::List { ordered, items }
+        Block::List {
+            ordered,
+            start: 1,
+            items,
+        }
     }
 
     // ---- tabular ----
@@ -543,7 +554,11 @@ impl<'a> Parser<'a> {
         } else {
             rows.remove(0)
         };
-        Block::Table { headers, rows }
+        Block::Table {
+            aligns: Vec::new(),
+            headers,
+            rows,
+        }
     }
 
     // ---- verbatim / code ----
@@ -605,6 +620,7 @@ impl<'a> Parser<'a> {
                 url,
                 alt: String::new(),
                 link: None,
+                width: None,
             })
             .collect();
         if let Some(cap) = caption {
@@ -619,6 +635,7 @@ impl<'a> Parser<'a> {
                 url: String::new(),
                 alt: String::new(),
                 link: None,
+                width: None,
             };
         }
         let first = blocks.remove(0);
@@ -1462,8 +1479,15 @@ fn inline_to_string(v: &[Inline]) -> String {
 
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
-        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(t)
+        | Inline::Code(t)
+        | Inline::Math { text: t, .. }
+        | Inline::Image { alt: t, .. } => s.push_str(t),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 stringify_inline(x, s);
             }
@@ -1542,7 +1566,7 @@ mod tests {
     fn itemize_unordered() {
         let b = blocks("\\begin{itemize}\\item a\\item b\\end{itemize}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(!ordered);
                 assert_eq!(items.len(), 2);
             }
@@ -1554,7 +1578,7 @@ mod tests {
     fn enumerate_ordered() {
         let b = blocks("\\begin{enumerate}\\item a\\item b\\end{enumerate}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(*ordered);
                 assert_eq!(items.len(), 2);
             }
@@ -1638,7 +1662,7 @@ mod tests {
     fn tabular_table() {
         let b = blocks("\\begin{tabular}{ll} a & b \\\\ c & d \\end{tabular}");
         match &b[0] {
-            Block::Table { headers, rows } => {
+            Block::Table { headers, rows, .. } => {
                 assert_eq!(inline_to_string(&headers[0]), "a");
                 assert_eq!(inline_to_string(&headers[1]), "b");
                 assert_eq!(rows.len(), 1);

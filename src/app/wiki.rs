@@ -38,20 +38,23 @@ impl App {
                 .iter_mut()
                 .flat_map(|i| i.blocks.iter_mut())
                 .for_each(|b| self.resolve_block(b)),
-            Block::Table { headers, rows } => {
+            Block::Table { headers, rows, .. } => {
                 headers.iter_mut().for_each(|c| self.resolve_inlines(c));
                 rows.iter_mut()
                     .flat_map(|r| r.iter_mut())
                     .for_each(|c| self.resolve_inlines(c));
             }
-            Block::Image { url, .. } => {
-                if let Some(target) = url.strip_prefix(WIKI_SCHEME) {
-                    if let Some(p) = self.find_wiki_image(target) {
-                        *url = p.to_string_lossy().into_owned();
-                    }
-                }
-            }
+            Block::Image { url, .. } => self.resolve_image(url),
             _ => {}
+        }
+    }
+
+    fn resolve_image(&mut self, url: &mut String) {
+        if let Some(p) = url
+            .strip_prefix(WIKI_SCHEME)
+            .and_then(|target| self.find_wiki_image(target))
+        {
+            *url = p.to_string_lossy().into_owned();
         }
     }
 
@@ -84,9 +87,12 @@ impl App {
                     }
                     self.resolve_inlines(children);
                 }
-                Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                    self.resolve_inlines(c)
-                }
+                Inline::Emph(c)
+                | Inline::Strong(c)
+                | Inline::Strike(c)
+                | Inline::Highlight(c)
+                | Inline::Tag { children: c, .. } => self.resolve_inlines(c),
+                Inline::Image { url, .. } => self.resolve_image(url),
                 Inline::Text(_) | Inline::Code(_) | Inline::Math { .. } => {}
             }
         }
@@ -127,9 +133,12 @@ fn block_has_wiki(b: &Block) -> bool {
     fn inl(v: &[Inline]) -> bool {
         v.iter().any(|i| match i {
             Inline::Link { url, children } => url.starts_with(WIKI_SCHEME) || inl(children),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inl(c)
-            }
+            Inline::Image { url, .. } => url.starts_with(WIKI_SCHEME),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => inl(c),
             _ => false,
         })
     }
@@ -138,7 +147,7 @@ fn block_has_wiki(b: &Block) -> bool {
         Block::Blockquote(blocks) => blocks.iter().any(block_has_wiki),
         Block::Callout { title, blocks, .. } => inl(title) || blocks.iter().any(block_has_wiki),
         Block::List { items, .. } => items.iter().flat_map(|i| &i.blocks).any(block_has_wiki),
-        Block::Table { headers, rows } => {
+        Block::Table { headers, rows, .. } => {
             headers.iter().any(|c| inl(c)) || rows.iter().flatten().any(|c| inl(c))
         }
         Block::Image { url, .. } => url.starts_with(WIKI_SCHEME),

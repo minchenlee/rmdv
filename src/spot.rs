@@ -159,8 +159,7 @@ pub fn row_of_hit(block: &Block, query: &str, hit: usize) -> usize {
         Block::List { items, .. } => items
             .iter()
             .position(|item| in_row(hits(&crate::search::item_text(item)))),
-        Block::Table { headers, rows } => std::iter::once(headers)
-            .chain(rows)
+        Block::Table { headers, rows, .. } => table_rows(headers, rows)
             .position(|cells| in_row(hits(&crate::search::cells_text(cells)))),
         _ => None,
     };
@@ -177,8 +176,8 @@ fn drawn_texts(block: &Block) -> Vec<Drawn> {
                     .for_each(|b| push_texts(b, row, &mut out));
             }
         }
-        Block::Table { headers, rows } => {
-            for (row, cells) in std::iter::once(headers).chain(rows).enumerate() {
+        Block::Table { headers, rows, .. } => {
+            for (row, cells) in table_rows(headers, rows).enumerate() {
                 push_cells(cells, row, &mut out);
             }
         }
@@ -187,13 +186,27 @@ fn drawn_texts(block: &Block) -> Vec<Drawn> {
     out
 }
 
+/// The rows a table draws: a blank header is not one of them.
+fn table_rows<'a>(
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+) -> impl Iterator<Item = &'a [Vec<Inline>]> {
+    crate::render::shows_header(headers, rows)
+        .then_some(headers)
+        .into_iter()
+        .chain(rows.iter().map(Vec::as_slice))
+}
+
 fn push_cells(cells: &[Vec<Inline>], row: usize, out: &mut Vec<Drawn>) {
-    for (column, cell) in cells.iter().enumerate() {
-        out.push(Drawn {
-            row,
-            text: crate::search::inlines_text(cell),
-            beside: column > 0,
-        });
+    let first = out.len();
+    for cell in cells {
+        for part in crate::render::cell_texts(cell) {
+            out.push(Drawn {
+                row,
+                text: crate::search::inlines_text(part),
+                beside: out.len() > first,
+            });
+        }
     }
 }
 
@@ -227,8 +240,8 @@ fn push_texts(block: &Block, row: usize, out: &mut Vec<Drawn>) {
             .iter()
             .flat_map(|item| &item.blocks)
             .for_each(|b| push_texts(b, row, out)),
-        Block::Table { headers, rows } => {
-            for cells in std::iter::once(headers).chain(rows) {
+        Block::Table { headers, rows, .. } => {
+            for cells in table_rows(headers, rows) {
                 push_cells(cells, row, out);
             }
         }
@@ -311,6 +324,20 @@ mod tests {
         }
         assert_eq!(source_line(&table, source, Some(2), 0, 0), 3);
         assert_eq!(source_line(&table, source, None, 6, 0), 4);
+    }
+
+    #[test]
+    fn a_table_counts_the_rows_and_texts_it_draws() {
+        // A blank header is not drawn, and an image splits its cell's text.
+        let source = "| | |\n|---|---|\n| ![i](i.png) | b |\n| c ![i](i.png) d | e |\n";
+        let table = block(source);
+        for (line, row, text) in [(2, 0, "b"), (3, 1, "c ")] {
+            let at = text_line(&table, source, line);
+            assert_eq!((at.row, at.row_text), (row, 0), "line {line}");
+            assert_eq!(text_at(&table, at), text);
+        }
+        assert_eq!(source_line(&table, source, Some(1), 2, 0), 3);
+        assert_eq!(row_of_hit(&table, "e", 0), 1);
     }
 
     #[test]

@@ -252,7 +252,12 @@ pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32>
                 let t = l.trim();
                 t.starts_with(&def) || t.ends_with(&block)
             })
-            .map(|i| i as u32 + 1);
+            .map(|i| i as u32 + 1)
+            // The reader puts the notes written `^[note]` after the last line.
+            .or_else(|| {
+                crate::parser::inline_footnote(src, label)?;
+                Some(src.lines().count() as u32)
+            });
     }
     let want = slugify(&fragment);
     // A heading's own text (`#Some Heading`, as wikilinks write it) works

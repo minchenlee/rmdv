@@ -23,6 +23,11 @@ use tokio::sync::Semaphore;
 static USVG_FONTDB: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = resvg::usvg::fontdb::Database::new();
     db.load_system_fonts();
+    // Text whose fonts the system lacks is dropped from a drawing, so CJK
+    // always has a face to fall back to.
+    for face in crate::fonts::CJK_REGULAR {
+        db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(face)));
+    }
     // Sensible defaults so mermaid/dot's generic family names resolve
     // even on systems where 'system-ui' / 'sans-serif' aren't registered.
     db.set_sans_serif_family("Helvetica");
@@ -527,8 +532,10 @@ fn render_mermaid(source: &str, palette: &Palette, font_family: &str) -> Result<
     let prepared = if has_user_init(source) {
         source.to_string()
     } else {
-        let mut s = mermaid_init_block(palette, font_family);
-        s.push_str(source);
+        let (front, body) = source.split_at(mermaid_front_matter(source));
+        let mut s = front.trim_start().to_string();
+        s.push_str(&mermaid_init_block(palette, font_family));
+        s.push_str(body);
         s
     };
 
@@ -582,13 +589,53 @@ fn render_math(source: &str, palette: &Palette) -> Result<String, String> {
         (palette.fg.g.clamp(0.0, 1.0) * 255.0).round() as u8,
         (palette.fg.b.clamp(0.0, 1.0) * 255.0).round() as u8,
     );
-    let bytes = iced_math::MathRenderer::new()
-        .font_size(MATH_DISPLAY_PX)
-        .display_style(true)
-        .color(fill)
-        .to_svg(source)
-        .map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|e| e.to_string())
+    let render = |tex: &str| {
+        let bytes = iced_math::MathRenderer::new()
+            .font_size(MATH_DISPLAY_PX)
+            .display_style(true)
+            .color(fill)
+            .to_svg(tex)
+            .map_err(|e| e.to_string())?;
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    };
+    let mut math = crate::tex_compat::prepare(source);
+    let svg = loop {
+        match render(&math.tex) {
+            Ok(svg) => break svg,
+            // One more character the math font lacks: it goes in as text.
+            Err(e) => match missing_glyph(&e) {
+                Some(c) if math.stand_in(c) => {}
+                _ => return Err(e),
+            },
+        }
+    };
+    Ok(math.finish(svg, |glyph| {
+        crate::tex_compat::outline_of(glyph, MATH_DISPLAY_PX, |tex| render(tex).ok())
+    }))
+}
+
+/// The character in `iced_math`'s "no glyph for '中' (U+4E2D)".
+fn missing_glyph(error: &str) -> Option<char> {
+    let hex = error.split_once("no glyph for")?.1.split_once("(U+")?.1;
+    char::from_u32(u32::from_str_radix(hex.split(')').next()?, 16).ok()?)
+}
+
+/// Bytes of the YAML front matter (`---` … `---`) a Mermaid source opens
+/// with. Mermaid reads it only at the very start.
+fn mermaid_front_matter(source: &str) -> usize {
+    let lead = source.len() - source.trim_start().len();
+    let mut at = lead;
+    for (n, line) in source[lead..].split_inclusive('\n').enumerate() {
+        let fence = line.trim_end() == "---";
+        if n == 0 && !fence {
+            return 0;
+        }
+        at += line.len();
+        if n > 0 && fence {
+            return at;
+        }
+    }
+    0
 }
 
 #[cfg(test)]
@@ -679,6 +726,39 @@ mod tests {
                 "empty raster for {src:?}"
             );
         }
+    }
+
+    #[test]
+    fn chinese_in_display_math_is_drawn_without_system_fonts() {
+        let ink = |tex: &str| {
+            let svg = render_math(tex, &Palette::ONE_LIGHT).unwrap();
+            let mut opt = resvg::usvg::Options::default();
+            let mut db = resvg::usvg::fontdb::Database::new();
+            for face in crate::fonts::CJK_REGULAR {
+                db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(face)));
+            }
+            opt.fontdb = Arc::new(db);
+            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
+            let size = tree.size().to_int_size();
+            let mut map = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+            resvg::render(&tree, Default::default(), &mut map.as_mut());
+            map.pixels().iter().filter(|p| p.alpha() > 0).count()
+        };
+        assert!(ink(r"\text{面積} = x") > ink("= x") * 2);
+    }
+
+    #[test]
+    fn mermaid_front_matter_stays_first() {
+        let len = |s: &str| mermaid_front_matter(s);
+        assert_eq!(len("---\ntitle: T\n---\ngraph TD; A-->B"), 17);
+        assert_eq!(len("graph TD\nA --- B\n---\n"), 0);
+        assert_eq!(len("---\nnever closed\n"), 0);
+        let svg = render_mermaid(
+            "---\ntitle: Flow\n---\ngraph TD; A-->B",
+            &Palette::ONE_LIGHT,
+            "Inter",
+        );
+        assert!(svg.is_ok(), "{svg:?}");
     }
 
     #[test]

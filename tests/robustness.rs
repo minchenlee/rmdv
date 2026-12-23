@@ -70,6 +70,14 @@ fn markdown_cases() -> Vec<(&'static str, String)> {
             "<details><summary>a</summary>\n\n".repeat(n),
         ),
         ("open asides", "<aside>\n\n".repeat(n)),
+        ("open tables", "<table><tr><td>a\n\n".repeat(n)),
+        ("open HTML lists", "<ul><li>a\n\n".repeat(n)),
+        ("open HTML quotes", "<blockquote>a\n\n".repeat(n)),
+        (
+            "nested inline tags",
+            format!("a {}a{}", "<sub>a".repeat(n), "</sub>".repeat(n)),
+        ),
+        ("mixed HTML", "<ul><li><b>\n\n> - a\n\n".repeat(n)),
         ("dollars", "$a ".repeat(n)),
         ("backticks", (1..300).map(|i| "`".repeat(i) + " ").collect()),
         (

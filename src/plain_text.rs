@@ -27,8 +27,12 @@ fn block(b: &Block) -> Option<String> {
         Block::Heading { inlines, .. } | Block::Paragraph(inlines) => inlines_text(inlines),
         Block::CodeBlock { code, .. } => code.trim_end_matches('\n').to_string(),
         Block::Blockquote(inner) => join(inner.iter(), "\n\n"),
-        Block::List { ordered, items } => list(*ordered, items),
-        Block::Table { headers, rows } => std::iter::once(headers)
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => list(*ordered, *start, items),
+        Block::Table { headers, rows, .. } => std::iter::once(headers)
             .chain(rows)
             .map(|row| {
                 row.iter()
@@ -68,11 +72,11 @@ fn block(b: &Block) -> Option<String> {
 
 /// One line per item, `- ` or `1. ` first. Lines after an item's first line,
 /// such as a nested list, are indented to the item's text.
-fn list(ordered: bool, items: &[ListItem]) -> String {
+fn list(ordered: bool, start: u64, items: &[ListItem]) -> String {
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let mut marker = if ordered {
-            format!("{}. ", i + 1)
+            format!("{}. ", start + i as u64)
         } else {
             "- ".to_string()
         };
@@ -107,8 +111,15 @@ pub(crate) fn inlines_text(inlines: &[Inline]) -> String {
 
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => out.push_str(s),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(s)
+        | Inline::Code(s)
+        | Inline::Math { text: s, .. }
+        | Inline::Image { alt: s, .. } => out.push_str(s),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             c.iter().for_each(|x| push_inline(x, out));
         }
         Inline::Link { children, .. } => children.iter().for_each(|x| push_inline(x, out)),
