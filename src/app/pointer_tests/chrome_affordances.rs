@@ -178,6 +178,11 @@ fn every_sheet_row_fits_on_the_sheet() {
     let app = sheet_app();
     let mut ui = PointerUi::new();
     let sheet = ui.id_bounds(&app, "shortcuts-sheet").expect("the sheet");
+    // `⇧Space` must stay two caps (`⇧` + `Space`), never six separate letters.
+    assert_eq!(
+        crate::app::view::key_cap_labels("Space ⇧Space"),
+        vec!["Space", "⇧", "Space"]
+    );
     for (_, rows) in shortcut_sheet_groups() {
         for row in rows {
             let label = ui
@@ -188,6 +193,32 @@ fn every_sheet_row_fits_on_the_sheet() {
                 "{} at {label:?} is clipped by {sheet:?}",
                 row.label
             );
+            assert!(
+                label.x + label.width <= sheet.x + sheet.width,
+                "{} overflows sheet horizontally: {label:?} vs {sheet:?}",
+                row.label
+            );
+        }
+    }
+    // Check that no rendered key cap overlaps its row's action label (e.g. `⌘⌥[ ⌘⌥]` or `Space ⇧Space`).
+    for (keys, label_text) in [
+        ("Space ⇧Space", "Page down / up"),
+        ("⌘⌥[ ⌘⌥]", "Reading Width Narrower / Wider"),
+        ("⌘Z ⌘⇧Z", "Undo / redo"),
+    ] {
+        let label = ui
+            .text_bounds(&app, label_text)
+            .unwrap_or_else(|| panic!("{label_text} is drawn"));
+        // Every cap label for these rows should fit cleanly to the right of the label.
+        for cap in crate::app::view::key_cap_labels(keys) {
+            if let Some(b) = ui.text_bounds(&app, &cap) {
+                if (b.center_y() - label.center_y()).abs() < 16.0 {
+                    assert!(
+                        b.x >= label.x + label.width,
+                        "key cap `{cap}` ({b:?}) overlaps label `{label_text}` ({label:?})"
+                    );
+                }
+            }
         }
     }
 }

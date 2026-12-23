@@ -165,15 +165,16 @@ pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Ele
         .into()
 }
 
-/// A hovered link's preview: the heading it goes to and the first lines
-/// under it, in a card above the link pill.
+/// A hovered link's preview: the heading it goes to, the first lines
+/// under it, and its destination path in one unified card beside the pointer.
 fn link_preview_card<'a>(
     preview: &crate::link_preview::LinkPreview,
+    destination: Option<&str>,
     pal: Palette,
 ) -> Element<'a, Message> {
-    use iced::widget::{column, container, text as text_w};
+    use iced::widget::{column, container, text as text_w, Space};
     let mut body = column![text_w(preview.title.clone())
-        .size(14.0)
+        .size(13.5)
         .font(iced::Font {
             weight: iced::font::Weight::Semibold,
             ..iced::Font::DEFAULT
@@ -184,9 +185,34 @@ fn link_preview_card<'a>(
         body = body.push(
             text_w(preview.body.clone())
                 .size(12.5)
-                .line_height(1.45)
+                .line_height(1.42)
                 .color(pal.muted),
         );
+    }
+    if let Some(dest) = destination.filter(|d| !d.is_empty()) {
+        let rule = container(Space::new().width(Length::Fill).height(1.0)).style(move |_| {
+            container::Style {
+                background: Some(pal.rule.into()),
+                ..Default::default()
+            }
+        });
+        body = body
+            .push(container(rule).padding(Padding {
+                top: 2.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }))
+            .push(
+                container(
+                    text_w(dest.to_string())
+                        .size(11.5)
+                        .color(pal.subtle)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .clip(true)
+                .width(Length::Fill),
+            );
     }
     container(body)
         .padding([10, 14])
@@ -246,11 +272,12 @@ pub(in crate::app) fn link_preview_place(at: iced::Point, window: iced::Size) ->
 /// A hovered link's preview card beside the pointer.
 pub(in crate::app) fn link_preview_layer<'a>(
     preview: &crate::link_preview::LinkPreview,
+    destination: Option<&str>,
     place: PreviewPlace,
     pal: Palette,
 ) -> Element<'a, Message> {
     use iced::widget::container;
-    let card = container(link_preview_card(preview, pal))
+    let card = container(link_preview_card(preview, destination, pal))
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {

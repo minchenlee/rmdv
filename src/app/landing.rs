@@ -12,7 +12,7 @@ impl App {
     // --- Source lines ----------------------------------------------------------
 
     /// The source of block `idx`, from the line it starts on.
-    fn block_source(&self, idx: usize) -> &str {
+    pub(super) fn block_source(&self, idx: usize) -> &str {
         let first = self.block_lines.get(idx).map_or(1, |line| *line);
         let next = self.block_lines[idx.min(self.block_lines.len())..]
             .iter()
@@ -98,6 +98,10 @@ impl App {
         };
         let block = *id;
         self.unfold_to_reveal(idx);
+        if self.rich_shown() {
+            self.nav_anchor = Some(idx);
+            return self.rich_jump(idx, spot, landing);
+        }
         if !matches!(spot, Spot::Start | Spot::Part { .. }) {
             self.open_callouts_in(idx);
         }
@@ -136,6 +140,9 @@ impl App {
     pub(super) fn place_now(&self) -> Option<Place> {
         if self.view_mode != ViewMode::Rendered {
             return None;
+        }
+        if self.rich_shown() {
+            return self.rich_place();
         }
         self.body_viewport.as_ref()?;
         let offset = self.body_offset();
@@ -184,15 +191,32 @@ impl App {
 
     pub(super) fn position_now(&self) -> Position {
         Position {
-            fraction: Self::scroll_fraction(self.body_viewport.as_ref()),
+            fraction: self.reader_fraction(),
             place: self.place_now(),
+        }
+    }
+
+    /// How far down the document the reader is, 0 to 1.
+    pub(super) fn reader_fraction(&self) -> f32 {
+        if self.rich_shown() {
+            self.rich_fraction()
+        } else {
+            Self::scroll_fraction(self.body_viewport.as_ref())
         }
     }
 
     /// Content hash of block `idx`. A data file is one block, whatever it
     /// holds.
-    fn block_key(&self, idx: usize) -> u64 {
-        self.ast_identity.get(idx).map_or(0, |(_, key)| *key)
+    pub(super) fn block_key(&self, idx: usize) -> u64 {
+        match self.ast_identity.get(idx) {
+            Some((_, key)) => *key,
+            // The WYSIWYG document names its blocks itself.
+            None if self.rich_shown() => self
+                .ast
+                .get(idx)
+                .map_or(0, |(_, block)| crate::identity::content_key(block)),
+            None => 0,
+        }
     }
 
     /// The block `place` is in now: the one with its content nearest to its
@@ -202,7 +226,7 @@ impl App {
         if self.block_key(near) == place.block {
             return Some(near);
         }
-        let same = (0..self.ast_identity.len().min(self.block_lines.len()))
+        let same = (0..self.ast.len().min(self.block_lines.len()))
             .filter(|idx| self.block_key(*idx) == place.block)
             .min_by_key(|idx| self.block_lines[*idx].abs_diff(place.line));
         Some(same.unwrap_or(near))
@@ -226,6 +250,10 @@ impl App {
         &mut self,
         change: impl FnOnce(&mut Self) -> Task<Message>,
     ) -> Task<Message> {
+        // The surface keeps its top line itself.
+        if self.rich_shown() {
+            return change(self);
+        }
         // A place already held is the one to keep: reading it anew after
         // every step would let it drift.
         let place = match self.smooth_scroll.jump() {
@@ -260,6 +288,13 @@ impl App {
 
     /// The find bar opens: matches count from the line being read.
     pub(super) fn search_from_here(&mut self) {
+        if self.rich_shown() {
+            self.search_from = self.rich_place().and_then(|place| {
+                let block = self.block_of(&place)?;
+                Some((block, place.row.unwrap_or(0) as usize))
+            });
+            return;
+        }
         self.search_from = self
             .virt_window
             .display_pos_at(self.body_offset())
@@ -280,6 +315,13 @@ impl App {
         let Some(mut index) = self.matches.first_from(block) else {
             return 0;
         };
+        if self.rich_shown() {
+            index += match self.matches.get(index) {
+                Some(found) if found.block == block => self.rich_hits_above(block, row),
+                _ => 0,
+            };
+            return if index < self.matches.len() { index } else { 0 };
+        }
         while let Some(found) = self.matches.get(index).filter(|m| m.block == block) {
             let block = &self.ast[block].1;
             if row == 0 || crate::spot::row_of_hit(block, &self.query, found.in_block) >= row {

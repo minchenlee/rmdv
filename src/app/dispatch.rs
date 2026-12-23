@@ -20,10 +20,12 @@ impl App {
         let tabs_before = (self.tabs.active, self.tabs.len(), self.tab_list_shown());
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
+        self.rich_after_update();
         // A menu closes when what is under it changes: an overlay, a view,
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
             self.context_menu = None;
+            self.rich_clear_pending_menu();
         }
         // An inline rename ends with the file tree that shows it; a tree
         // shown again has the keys again.
@@ -222,6 +224,9 @@ impl App {
         if let Some(task) = self.context_menu_message(&msg) {
             return task;
         }
+        if let Some(task) = self.rich_dispatch(&msg) {
+            return task;
+        }
         match msg {
             Message::Open(p) => self.load_file_unless_dirty(p),
             Message::Refresh => self.refresh_status(),
@@ -390,6 +395,7 @@ impl App {
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
             Message::OpenCommandPalette => {
+                self.rich_capture_palette_markdown();
                 self.open_overlay(Overlay::Command);
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
@@ -1023,39 +1029,14 @@ impl App {
                 if let Some(id) = holder {
                     self.height_cache.remove(id);
                 }
-                self.rebuild_virt_here();
-                self.measure_window_heights()
-            }
-            Message::ToggleFold(id) => {
-                if self.folded.contains(&id) {
-                    self.folded.remove(&id);
-                    self.rebuild_virt_here();
-                    return self.measure_window_heights();
-                }
-                let mut parent_level: Option<u8> = None;
-                let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
-                for (bid, b) in &self.ast {
-                    if let Block::Heading { level, .. } = b {
-                        let lvl = *level as u8;
-                        if let Some(pl) = parent_level {
-                            if lvl <= pl {
-                                break;
-                            }
-                            new_folds.push(*bid);
-                        } else if *bid == id {
-                            parent_level = Some(lvl);
-                        }
-                    }
-                }
-                if parent_level.is_some() {
-                    self.folded.insert(id);
-                    for bid in new_folds {
-                        self.folded.insert(bid);
-                    }
+                if self.rich_shown() {
+                    self.rich.virt_stale = true;
+                    return Task::none();
                 }
                 self.rebuild_virt_here();
                 self.measure_window_heights()
             }
+            Message::ToggleFold(id) => self.toggle_fold_id(id),
             Message::HeadingHoverEnter(id) => {
                 self.hovered_heading = Some(id);
                 Task::none()
@@ -1657,7 +1638,7 @@ impl App {
                     // Mindmap Mode while it was in flight.
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         if full.pending_open.as_ref() == Some(&request) {
                             full.pending_open = None;
@@ -2400,6 +2381,7 @@ impl App {
             Message::WindowResized(id, size) => {
                 self.window_size = Some(size);
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 // The preview viewport height can change without a scroll
                 // event (for example when a window is tiled). Re-window and
                 // remeasure its retained layout deterministically.
@@ -2436,11 +2418,18 @@ impl App {
             Message::WindowUnfocused(id) => {
                 self.window_active = false;
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
+                self.rich_dismiss_popups();
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;
                 self.primary_modifier_held = false;
-                self.refresh_window_mode_after_native_transition(id)
+                // Autosave when the window loses focus (M5, D3).
+                let autosave = self.rich_autosave_now();
+                Task::batch([
+                    autosave,
+                    self.refresh_window_mode_after_native_transition(id),
+                ])
             }
             Message::RefreshWindowMode(id) => {
                 // AppKit local monitors must be registered after Iced has
@@ -2665,6 +2654,7 @@ impl App {
             }
             Message::FocusEditor => iced::widget::operation::focus(Self::editor_id()),
             Message::EditorContextMenu => self.open_editor_context_menu(),
+            Message::KeyContextMenu => self.open_key_context_menu(),
             Message::MindmapContextMenu(target) => self.open_mindmap_context_menu(target),
             Message::MindmapCollapseBelow(id) => self.mindmap_collapse_below(id),
             Message::MindmapExpandBelow(id) => self.mindmap_expand_below(id),
@@ -2712,6 +2702,8 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // WYSIWYG edits still in the debounce belong in this write.
+                self.rich_settle_now();
                 // A write can race a refresh read even when the visible text
                 // is unchanged. Advance ownership before dispatching it so a
                 // pre-save read cannot be accepted after this save settles.
@@ -2729,17 +2721,17 @@ impl App {
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                // The answer is matched to its file; the write knows its
+                // place in the order of saves.
+                let save = self.rich_begin_save(path.clone());
+                self.rich.last_written = Some(saved_source.clone());
                 let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
                     Task::perform(
                         async move {
                             if let Some(root) = history_root {
-                                if let Ok(before) = tokio::fs::read_to_string(&path).await {
-                                    if before != text {
-                                        crate::local_history::snapshot(&root, &path, &before)
-                                            .map_err(|e| format!("local history: {e}"))?;
-                                    }
-                                }
+                                crate::local_history::keep_replaced(&root, &path, &text)
+                                    .map_err(|e| format!("local history: {e}"))?;
                             }
                             // `None`: a newer save is on disk already.
                             ticket
@@ -2750,6 +2742,7 @@ impl App {
                         move |result| Message::FileSaved {
                             result,
                             saved_source,
+                            save,
                         },
                     ),
                     prime,
@@ -2758,8 +2751,28 @@ impl App {
             Message::FileSaved {
                 result: Ok(()),
                 saved_source,
+                save,
+            } if !self.save_answer_is_current(save) => {
+                // A save of a file that is no longer open: it wrote, and a
+                // newer save (before the switch) wrote after it.
+                let _ = self.rich_take_autosave(&saved_source);
+                Task::none()
+            }
+            Message::FileSaved {
+                result: Ok(()),
+                saved_source,
+                ..
             } => {
-                self.bump_file_refresh_generation();
+                let quiet = self.rich_take_autosave(&saved_source);
+                // A save the text has moved past (more typing, a newer save,
+                // a switch whose open is still loading) leaves the reads and
+                // loads begun since alone: the newer save owns them (M5).
+                if self.source == saved_source {
+                    self.bump_file_refresh_generation();
+                    // The file now holds a text of ours: a disk version the
+                    // bar offered is gone (D9).
+                    self.rich_wrote();
+                }
                 // An older write may finish after a newer save was queued. Only
                 // advance the persisted baseline when this is still the source
                 // shown by the app; otherwise the newer write owns the state.
@@ -2776,18 +2789,30 @@ impl App {
                         .map(|ed| ed.text())
                         .unwrap_or_else(|| self.source.clone());
                     self.dirty = current != self.saved_source;
+                    self.rich_saved();
                 }
                 let close = if close_waits {
                     self.close_after_save_settled()
                 } else {
                     Task::none()
                 };
+                // An autosave says nothing; the title's dot goes.
+                if quiet {
+                    return close;
+                }
                 Task::batch([self.show_toast("✓ Saved".into()), close])
             }
             Message::FileSaved {
                 result: Err(e),
                 saved_source,
+                save,
             } => {
+                let _ = self.rich_take_autosave(&saved_source);
+                if !self.save_answer_is_current(save) {
+                    // The file is no longer open, and the switch away from
+                    // it saved after this write was dispatched.
+                    return Task::none();
+                }
                 self.bump_file_refresh_generation();
                 // Keep the guard armed if the failed write is still the active
                 // document state. A later save may already have superseded it.
@@ -3094,7 +3119,12 @@ impl App {
                     return Task::none();
                 }
                 self.pending_refresh_file = None;
-                let skip_reason = if self.dirty {
+                // A draft made while the file was read (review r3 #1).
+                let (commit, held) = match self.rich_resolve_src(false) {
+                    Err(held) => (held, true),
+                    Ok(commit) => (commit, false),
+                };
+                let skip_reason = if self.dirty || held {
                     Some(FileRefreshSkipReason::UnsavedEdits)
                 } else if request.generation != self.file_refresh_generation {
                     Some(FileRefreshSkipReason::DocumentChanged)
@@ -3106,7 +3136,7 @@ impl App {
                         refresh.file_done = true;
                         refresh.file_skip_reason = Some(reason);
                     }
-                    return self.finish_refresh();
+                    return Task::batch([commit, self.finish_refresh()]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -3137,20 +3167,32 @@ impl App {
                 }
             }
             Message::FileLoaded(Ok((path, src))) => {
-                if self.dirty {
+                // A draft made while the file was read (review r3 #1).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        self.pending_nav = None;
+                        self.invalidate_pending_tab_restore();
+                        let toast =
+                            self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                        return Task::batch([held, toast]);
+                    }
+                    Ok(commit) => commit,
+                };
+                if self.dirty_after_autosave() {
                     // An IPC/link/vault open can queue navigation before its
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
                     self.pending_nav = None;
                     self.invalidate_pending_tab_restore();
-                    return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    return Task::batch([commit, toast]);
                 }
                 // Non-refresh loads supersede a refresh transaction. The
                 // refresh-owned path calls `apply_loaded_file` directly after
                 // validating its own request and therefore keeps its workspace
                 // leg alive.
                 self.cancel_refresh_tracking();
-                self.apply_loaded_file(path, src)
+                Task::batch([commit, self.apply_loaded_file(path, src)])
             }
             Message::DocumentPrepared { generation, result } => {
                 self.accept_prepared_document(generation, result)
@@ -3168,28 +3210,73 @@ impl App {
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
+                // Not the user's action: a rejected draft stays (review r3
+                // new 2).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
+                if self.dirty && self.rich_shown() {
+                    // WYSIWYG: offer the conflict bar instead (D9).
+                    if let Some(task) = self.rich_external_change(&p) {
+                        return Task::batch([commit, task]);
+                    }
+                }
                 let p = canonicalize_existing_path(p);
                 let Some(request) = self.begin_watcher_reload(p.clone()) else {
-                    return Task::none();
+                    return commit;
                 };
-                Task::perform(load_file(p), move |result| Message::FileChangedLoaded {
-                    request,
-                    result,
-                })
+                let reload = Task::perform(load_file(p), move |result| {
+                    Message::FileChangedLoaded { request, result }
+                });
+                Task::batch([commit, reload])
             }
             Message::FileChangedLoaded { request, result } => {
                 if !self.watcher_reload_is_current(&request) {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                // Our own save coming back (M5 autosaves often): the text is
+                // the one shown; reloading would only reset the view.
+                if let Ok((path, source)) = &result {
+                    if !self.dirty
+                        && *path == request.path
+                        && self.file.as_ref() == Some(path)
+                        && *source == self.source
+                        && *source == self.saved_source
+                        && self.editor.is_none()
+                    {
+                        return Task::none();
+                    }
+                }
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
                 if self.dirty {
-                    // Unsaved edits: ask which text to keep.
-                    return match result {
+                    // Edits began while the file was read: WYSIWYG uses its
+                    // conflict bar (D9); Zen uses the local-history conflict
+                    // banner.
+                    let task = match result {
+                        Ok((path, source)) if path == request.path && self.rich_shown() => {
+                            self.update(Message::RichDiskLoaded(Ok((path, source))))
+                        }
                         Ok((path, source)) if path == request.path => {
                             self.external_change_while_dirty(path, source)
                         }
                         _ => Task::none(),
                     };
+                    return Task::batch([commit, task]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -3433,7 +3520,7 @@ impl App {
             }
             Message::InstallUpdate => {
                 // Installing relaunches rmdv, which would drop unsaved edits.
-                if self.dirty && self.pending_update.is_some() {
+                if self.pending_update.is_some() && self.dirty_after_autosave() {
                     return self.show_unsaved_edits_toast(format!(
                         "unsaved edits in {}; save or discard before installing the update",
                         self.file
@@ -3737,7 +3824,11 @@ impl App {
             },
             Message::ScrollBy(dy) => self.scroll_body_by(dy),
             Message::ScrollPage(direction) => {
-                let page = smooth_scroll::page_distance(self.body_viewport_h());
+                let height = match self.rich_extent().filter(|_| self.rich_shown()) {
+                    Some((_, _, height)) => height,
+                    None => self.body_viewport_h(),
+                };
+                let page = smooth_scroll::page_distance(height);
                 self.scroll_body_by(page * direction.signum())
             }
             Message::GlideBodyTo(y, jump) => self.glide_body_to(y, jump),
@@ -3757,7 +3848,9 @@ impl App {
                     self.smooth_scroll.stop();
                     return Task::none();
                 }
-                if let Some(v) = self.body_viewport.as_ref() {
+                if let Some((y, max, _)) = self.rich_extent().filter(|_| self.rich_shown()) {
+                    self.smooth_scroll.stop_at_edge(y, max);
+                } else if let Some(v) = self.body_viewport.as_ref() {
                     let max = (v.content_bounds().height - v.bounds().height).max(0.0);
                     self.smooth_scroll.stop_at_edge(v.absolute_offset().y, max);
                 }
@@ -3766,10 +3859,7 @@ impl App {
                 if dy == 0.0 {
                     return Task::none();
                 }
-                let step = iced::widget::operation::scroll_by(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-                );
+                let step = self.shift_reader(dy);
                 match jump {
                     Some(jump) => step.chain(aim_jump(jump)),
                     None => step,
@@ -4674,10 +4764,57 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Noop => Task::none(),
+            Message::Noop
+            | Message::Rich(_)
+            | Message::RichLinkInput(_)
+            | Message::RichLinkSubmit
+            | Message::RichLinkCancel
+            | Message::RichLinkOpen
+            | Message::RichLinkRemove
+            | Message::RichCodeCopy
+            | Message::RichLangOpen
+            | Message::RichLangInput(_)
+            | Message::RichLangMove(_)
+            | Message::RichLangHover(_)
+            | Message::RichLangPick(_)
+            | Message::RichLangSubmit
+            | Message::RichLangCancel
+            | Message::RichSrcAction(_)
+            | Message::RichSrcFlush(_)
+            | Message::RichSrcClose
+            | Message::RichSrcOpen(_)
+            | Message::RichSrcUndo(_)
+            | Message::RichSettle(_)
+            | Message::RichAutosave(_)
+            | Message::RichEnter
+            | Message::RichKeepMine
+            | Message::RichLoadDisk
+            | Message::RichDiskLoaded(_)
+            | Message::RichDiskRead(..)
+            | Message::RichCopyAsMarkdown
+            | Message::RichBlockOp(_)
+            | Message::RichContextCopy
+            | Message::RichContextCut
+            | Message::RichContextPaste
+            | Message::RichMenuPaste
+            | Message::RichDropGathered
+            | Message::RichContextInsert(_)
+            | Message::RichMenuInsert(_)
+            | Message::RichFilesPicked(..)
+            | Message::RichFilesPlaced(_)
+            | Message::RichPasteText(..)
+            | Message::RichContextSelectAll
+            | Message::RichSlashSelect(_)
+            | Message::RichSlashHover(_)
+            | Message::RichSelectionToolbarShow(_)
+            | Message::RichSelectionOp(_) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)
+            | Message::ContextMenuSubOpen
+            | Message::ContextMenuSubClose
+            | Message::ContextMenuSubHover(..)
+            | Message::ContextMenuSubChoose(_)
             | Message::ContextMenuMove(_)
             | Message::ContextMenuActivate
             | Message::ContextMenuChoose(_)

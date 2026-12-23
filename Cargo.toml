@@ -1,6 +1,6 @@
 [package]
 name = "rmdv"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight beautiful markdown viewer"
@@ -77,14 +77,17 @@ libc = "0.2"
 # scanned image-only PDFs won't yield text, but native-text PDFs work.
 liteparse = { version = "2", optional = true, default-features = false }
 emojis = "0.9"
+# The system's file dialog. On Linux it asks the desktop portal through
+# libdbus, loaded at run time, and falls back to zenity.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow
 # AppKit bridge used to forward magnification deltas back into the app.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSApplication", "NSResponder", "block2", "NSView", "NSMenu", "NSMenuItem", "NSScreen", "NSCell", "NSVisualEffectView", "NSWindow", "NSColor", "NSGraphics", "NSAppearance", "NSAccessibility", "NSColorSpace", "NSWorkspace", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDistributedNotificationCenter", "NSError", "NSFileManager", "NSNotification", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSApplication", "NSResponder", "block2", "NSView", "NSMenu", "NSMenuItem", "NSScreen", "NSCell", "NSVisualEffectView", "NSWindow", "NSColor", "NSGraphics", "NSAppearance", "NSAccessibility", "NSColorSpace", "NSWorkspace", "NSPasteboard", "NSImageRep", "NSBitmapImageRep", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSFileManager", "NSNotification", "NSString", "NSURL", "NSUserDefaults"] }
 
 [features]
 # `pdf` is on by default so `.pdf` files render as markdown out of the box

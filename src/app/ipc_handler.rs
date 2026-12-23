@@ -91,7 +91,10 @@ impl App {
                 // Replied to from the page itself, or at once where no
                 // reader shows.
                 defer_reply = true;
-                if self.reader_shows_document() && self.body_viewport.is_some() {
+                if self.reader_shows_document()
+                    && self.body_viewport.is_some()
+                    && !self.rich_shown()
+                {
                     let tx = std::sync::Arc::clone(&tx);
                     follow_up = read_top_line(move |top| {
                         Message::IpcCurrentRead(id, std::sync::Arc::clone(&tx), top)
@@ -205,7 +208,7 @@ impl App {
                 Response::ok(id)
             }
             Cmd::Reveal { file, focus } => {
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
                 } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
                     Response::err(id, self.tabs_full_message())
@@ -221,7 +224,7 @@ impl App {
                 section,
                 focus,
             } => {
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     Response::err(id, self.unsaved_edits_open_message())
                 } else if self.ipc_open_has_no_tab_room(std::path::Path::new(&file)) {
                     Response::err(id, self.tabs_full_message())
@@ -365,6 +368,9 @@ fn goto_target(
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {
+    if app.rich_shown() {
+        return app.rich_top_line();
+    }
     let v = app.body_viewport.as_ref()?;
     let content_h = v.content_bounds().height;
     let view_h = v.bounds().height;

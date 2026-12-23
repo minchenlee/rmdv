@@ -25,7 +25,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 /// the reader's gate, without a message per pointer move.
 static READER_POINTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
-fn store_reader_pointer(at: Option<Point>) {
+pub(in crate::app) fn store_reader_pointer(at: Option<Point>) {
     let bits = at.map_or(u64::MAX, |p| {
         (u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())
     });

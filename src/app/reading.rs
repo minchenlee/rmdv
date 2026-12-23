@@ -145,12 +145,21 @@ impl App {
         if let Some(held) = self.outline_hold {
             return Some(held);
         }
-        let offset = self.body_offset() + OUTLINE_SPY_SLACK;
-        let block = self.virt_window.display[self.virt_window.display_pos_at(offset)?];
+        let block = self.top_block()?;
         let line = *self.block_lines.get(block)?;
         self.outline_sections
             .partition_point(|section| section.line <= line)
             .checked_sub(1)
+    }
+
+    /// The block at the reader's top line.
+    fn top_block(&self) -> Option<usize> {
+        if self.rich_shown() {
+            return self.rich_top_entry();
+        }
+        let offset = self.body_offset() + OUTLINE_SPY_SLACK;
+        let pos = self.virt_window.display_pos_at(offset)?;
+        self.virt_window.display.get(pos).copied()
     }
 
     /// `]` and `[`: the next heading, or the previous one. From inside a
@@ -239,11 +248,7 @@ impl App {
 
     /// `f`: the document's links, with the first one on screen selected.
     pub(super) fn open_link_list(&mut self) -> Task<Message> {
-        let top = self
-            .virt_window
-            .display_pos_at(self.body_offset() + OUTLINE_SPY_SLACK)
-            .and_then(|pos| self.virt_window.display.get(pos).copied())
-            .unwrap_or(0);
+        let top = self.top_block().unwrap_or(0);
         // Right after a jump the heights around it are still estimates; the
         // heading jumped to is known exactly.
         let held = self

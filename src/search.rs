@@ -178,6 +178,14 @@ pub fn find_in_blocks(blocks: &[(BlockId, Block)], query: &str) -> Matches {
     out
 }
 
+/// Number of case-insensitive hits of `lowered_needle` inside `block`.
+pub(crate) fn block_match_count(block: &Block, lowered_needle: &str) -> usize {
+    let mut text = String::new();
+    let mut scratch = String::new();
+    push_block_text(block, &mut text);
+    count_lowered_into(&text, lowered_needle, &mut scratch)
+}
+
 /// CJK text has no case; looking up every character of a long note says so
 /// slowly. U+2E80..U+A000 holds the ideographs, kana, bopomofo and the
 /// full-width stops among them.

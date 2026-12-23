@@ -14,11 +14,26 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     write_atomic_with(path, contents, |_| Ok(()))
 }
 
+/// [`write_atomic`] for a copy of someone's text: only its owner can read
+/// the file, whatever the folder allows.
+pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, contents, true, |_| Ok(()))
+}
+
 /// [`write_atomic`], with `finish` run on the temp file before it takes
 /// `path`'s place (to set permissions, for example).
 pub fn write_atomic_with(
     path: &Path,
     contents: &[u8],
+    finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    replace(path, contents, false, finish)
+}
+
+fn replace(
+    path: &Path,
+    contents: &[u8],
+    private: bool,
     finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -41,7 +56,15 @@ pub fn write_atomic_with(
     ));
 
     let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut file = options.open(&tmp)?;
         file.write_all(contents)?;
         finish(&file)?;
         file.sync_all()?;
@@ -94,6 +117,18 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .count();
         assert_eq!(leftovers, 0, "a failed write must clean up its temp file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_copy_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("private");
+        let path = dir.join("drafts.json");
+        super::write_private(&path, b"text").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

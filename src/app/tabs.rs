@@ -104,7 +104,7 @@ impl App {
             } else {
                 TabMode::Rendered
             },
-            body_position: Self::scroll_fraction(self.body_viewport.as_ref()),
+            body_position: self.reader_fraction(),
             place: self.place_now(),
             mindmap_selection: self.mindmap_selected.map(|id| id.0),
             mindmap_panel_open: self.mindmap_panel_open,
@@ -126,7 +126,7 @@ impl App {
         let mut context = self.current_tab_context().normalized();
         // No reader report yet (a load just cleared it, a restore still
         // waits, or the mind map shows): keep the saved position.
-        let unknown = self.body_viewport.is_none()
+        let unknown = (self.body_viewport.is_none() && !self.rich_shown())
             || self.body_restore.is_some()
             || self.view_mode == ViewMode::Mindmap;
         let Some(tab) = self.tabs.active_tab_mut() else {
@@ -282,7 +282,7 @@ impl App {
             self.vault_open = false;
             return Task::none();
         }
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !tab.path.is_file() {
@@ -383,7 +383,7 @@ impl App {
                     self.invalidate_pending_tab_restore();
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     self.invalidate_pending_tab_restore();
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
@@ -504,7 +504,7 @@ impl App {
             return Task::none();
         }
         let closing_active = index == self.tabs.active;
-        if closing_active && self.dirty {
+        if closing_active && self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         // Waiting switches follow their tab; one for the closed tab ends.
@@ -546,7 +546,7 @@ impl App {
     }
 
     pub(super) fn close_window_from_keys(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         self.close_window_now(None)

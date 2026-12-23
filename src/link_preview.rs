@@ -8,6 +8,9 @@ use crate::ast::Block;
 
 /// Most characters of body text a preview shows.
 pub const MAX_CHARS: usize = 420;
+/// Most lines of body text a preview shows so short-line files (YAML, lists)
+/// stay compact instead of growing tall.
+pub const MAX_LINES: usize = 8;
 /// Most bytes of a file read for a preview.
 pub const MAX_READ_BYTES: u64 = 512 * 1024;
 
@@ -83,16 +86,31 @@ pub fn excerpt(source: &str, line: Option<u32>, fallback_title: &str) -> LinkPre
     }
     LinkPreview {
         title: title.unwrap_or_else(|| fallback_title.to_string()),
-        body: cut(&parts.join("\n"), MAX_CHARS),
+        body: cut(&parts.join("\n"), MAX_CHARS, MAX_LINES),
     }
 }
 
-/// `s` cut to `max` characters at a word break, with an ellipsis.
-fn cut(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
+/// `s` cut to `max` characters and `max_lines` lines, with an ellipsis.
+fn cut(s: &str, max: usize, max_lines: usize) -> String {
+    let mut lines = s.lines();
+    let mut kept = Vec::new();
+    let mut line_cut = false;
+    for line in lines.by_ref() {
+        if kept.len() == max_lines {
+            line_cut = true;
+            break;
+        }
+        kept.push(line);
     }
-    let head: String = s.chars().take(max).collect();
+    let joined = kept.join("\n");
+    if joined.chars().count() <= max {
+        return if line_cut {
+            format!("{}…", joined.trim_end())
+        } else {
+            joined
+        };
+    }
+    let head: String = joined.chars().take(max).collect();
     let at = head
         .rfind(char::is_whitespace)
         .filter(|&i| i > max / 2)
@@ -163,5 +181,20 @@ mod tests {
         let p = excerpt(&src, None, "t.md");
         assert!(p.body.ends_with('…'));
         assert!(p.body.chars().count() <= MAX_CHARS + 1);
+    }
+
+    #[test]
+    fn many_short_lines_are_capped_at_max_lines() {
+        let src = (1..=20)
+            .map(|i| format!("k{i}: v{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let p = excerpt(
+            &format!("# Config\n\n```yaml\n{src}\n```\n"),
+            None,
+            "c.yaml",
+        );
+        assert_eq!(p.body.lines().count(), MAX_LINES);
+        assert!(p.body.ends_with('…'));
     }
 }

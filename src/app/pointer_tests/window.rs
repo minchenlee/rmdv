@@ -224,6 +224,7 @@ fn save_in_the_close_confirmation_closes_only_after_the_save_succeeds() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source,
+        save: 0,
     });
     assert!(!app.dirty);
     assert!(app.window_closing, "a successful save closes the window");
@@ -238,6 +239,7 @@ fn a_failed_save_keeps_the_window_open() {
     let _ = app.update(Message::FileSaved {
         result: Err("disk full".into()),
         saved_source: saved_source.clone(),
+        save: 0,
     });
     assert!(!app.window_closing);
     assert!(app.dirty);
@@ -247,6 +249,7 @@ fn a_failed_save_keeps_the_window_open() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source,
+        save: 0,
     });
     assert!(!app.window_closing);
 }

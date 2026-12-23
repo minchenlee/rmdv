@@ -134,16 +134,21 @@ pub fn mask_source(src: &str) -> std::borrow::Cow<'_, str> {
     String::from_utf8(out).map_or(src.into(), Into::into)
 }
 
-/// Fenced code, inline code and `$$…$$`, in order.
+/// Fenced and indented code, inline code and `$$…$$`, in order.
 fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut fence: Option<(usize, char, usize)> = None;
     let mut span: Option<(usize, usize)> = None;
     let mut math: Option<usize> = None;
+    let mut indented = IndentedCode::default();
     let mut at = 0;
     for line in src.split_inclusive('\n') {
         let start = at;
         at += line.len();
+        if fence.is_none() && indented.holds(line) {
+            out.push(start..at);
+            continue;
+        }
         let body = line.trim_start_matches([' ', '\t', '>']);
         let mark = body.chars().next().unwrap_or(' ');
         let run = body.chars().take_while(|c| *c == mark).count();
@@ -179,9 +184,13 @@ fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
         let mut i = 0;
         while i < bytes.len() {
             let b = bytes[i];
-            let run = bytes[i..].iter().take_while(|x| **x == b).count();
+            let run = |most: usize| {
+                let same = bytes[i..].iter().take(most);
+                same.take_while(|x| **x == b).count()
+            };
             match b {
                 b'`' => {
+                    let run = run(usize::MAX);
                     match span {
                         Some((open, len)) if len == run => {
                             out.push(open..start + i + run);
@@ -193,7 +202,7 @@ fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
                     i += run;
                 }
                 b'\\' if span.is_none() => i += 2,
-                b'$' if run == 2 && span.is_none() => {
+                b'$' if span.is_none() && run(3) == 2 => {
                     match math.take() {
                         Some(open) => out.push(open..start + i + 2),
                         None => math = Some(start + i),
@@ -208,6 +217,56 @@ fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
         out.push(open..src.len());
     }
     out
+}
+
+/// Tells the lines of code blocks indented by four columns, read in order.
+#[derive(Default)]
+struct IndentedCode {
+    /// The line before is text that an indented line would continue.
+    in_text: bool,
+    /// The column where the text of the open list item starts.
+    item: usize,
+}
+
+impl IndentedCode {
+    fn holds(&mut self, line: &str) -> bool {
+        let mut rest = line;
+        let mut indent = 0;
+        loop {
+            match rest.bytes().next() {
+                Some(b' ') => indent += 1,
+                Some(b'\t') => indent += 4 - indent % 4,
+                // A quote's own marker and the space after it.
+                Some(b'>') if indent < 4 => {
+                    rest = rest[1..].strip_prefix(' ').unwrap_or(&rest[1..]);
+                    indent = 0;
+                    continue;
+                }
+                _ => break,
+            }
+            rest = &rest[1..];
+        }
+        if rest.trim().is_empty() {
+            self.in_text = false;
+            return false;
+        }
+        if !self.in_text && indent >= self.item + 4 {
+            return true;
+        }
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = match rest.as_bytes().get(digits) {
+            Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+            Some(b'.' | b')') if digits > 0 => digits + 1,
+            _ => 0,
+        };
+        if marker > 0 && rest[marker..].starts_with([' ', '\t', '\r', '\n']) {
+            self.item = indent + marker + 1;
+        } else if !self.in_text {
+            self.item = self.item.min(indent);
+        }
+        self.in_text = true;
+        false
+    }
 }
 
 fn mask_comments(src: &str, part: std::ops::Range<usize>, out: &mut [u8]) -> bool {
@@ -2008,6 +2067,29 @@ mod tests {
     }
 
     #[test]
+    fn indented_text_that_is_no_code_is_masked() {
+        for src in [
+            "text\n    %%gone%%\n",
+            "- item\n\n    %%gone%%\n",
+            "- a\n  - b\n\n    %%gone%%\n",
+            "10. item\n\n    \\( x^2 \\)\n",
+        ] {
+            assert_ne!(mask_source(src), src);
+        }
+    }
+
+    /// One long line of the same character took quadratic time.
+    #[test]
+    fn a_long_run_of_one_character_is_scanned_once() {
+        for c in ["a", "$", "`", " "] {
+            let src = format!("%%\nx{}\n", c.repeat(2_000_000));
+            let started = std::time::Instant::now();
+            mask_source(&src);
+            assert!(started.elapsed().as_secs() < 10, "{c:?}");
+        }
+    }
+
+    #[test]
     fn source_masks_leave_text_and_code_alone() {
         for src in [
             r"see \[1\] and \(as before\)",
@@ -2018,6 +2100,9 @@ mod tests {
             r"escaped \\(x\\)",
             "50%% off",
             "about %%{init: x}%% here",
+            "text\n\n    printf(\"%%keep%%\");\n\n\t\\( x^2 \\)\n",
+            "- item\n\n      %%keep%%\n",
+            "> quote\n>\n>     %%keep%%\n",
         ] {
             assert_eq!(mask_source(src), src);
         }

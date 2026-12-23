@@ -38,9 +38,20 @@ machine-readable IPC control interface.
   reopens closed tabs
 - Go to a heading (`⌘⇧O`) or follow a link (`f`) by typing part of its text
 - Live reload: edits in your editor reflect instantly
-- Edit mode (`⌘E`)
-- Zen editing with unsaved-edit protection across navigation; unsaved edits
-  come back after a crash or a power cut
+- Edit in place: click into the text you are reading and type, as in a notes
+  app. Typed Markdown (`# `, `- `, `**bold**`, `` `code` ``) turns into
+  formatting at once; `/` inserts blocks; code, tables, diagrams, math and
+  images are editable too. The file stays plain Markdown, and blocks you did
+  not touch keep their exact bytes. `Esc` leaves the text; until you click in,
+  `j`/`k`/`Space`/`/` scroll and search as before
+- Autosave: one second after you stop typing, when the window loses focus,
+  before another file opens, and on close. If another program (an agent, an
+  editor) changes the file while you have unsaved edits, a bar asks whether to
+  keep yours or load the version on disk; without unsaved edits the file just
+  reloads
+- Zen source mode (`⌘E`): the raw Markdown, saved with `⌘S`. Unsaved edits are
+  protected when you open another file and come back after a crash or a power
+  cut. Start rmdv with `RMDV_WYSIWYG=0` to turn editing in place off
 - 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does
@@ -182,8 +193,8 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `⌘P` | File finder | | `⌘M` | Document Mindmap |
 | `⌘⇧M` | Full Mindmap workspace | | `⌘⌥W` | Cycle Mindmap panel width |
 | `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
-| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle edit mode |
-| `⌘⇧P` | Command palette | | `⌘S` | Save |
+| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle Zen source mode |
+| `⌘⇧P` | Command palette | | `⌘S` | Save now |
 | `⌘O` | Open folder | | `⌘T` | Toggle theme |
 | `⌘B` | Toggle sidebar | | `⌘K 0–6` | Fold headings to level |
 | `⌘F` | Search in document | | `⌘/` | Shortcut cheatsheet |

@@ -164,7 +164,31 @@ pub fn render<'a>(
 }
 
 /// Line height of code blocks: a little open, so long listings stay legible.
-const CODE_LINE_HEIGHT: f32 = 1.45;
+pub(crate) const CODE_LINE_HEIGHT: f32 = 1.45;
+
+/// Space between a code block's frame and its text. The right side keeps
+/// every line clear of the copy button.
+pub(crate) const CODE_PADDING: Padding = Padding {
+    top: 12.0,
+    right: COPY_BUTTON_CLEARANCE,
+    bottom: 12.0,
+    left: 16.0,
+};
+
+/// Space around a quote's blocks, between them, and the width of the rule
+/// on its left edge.
+pub(crate) const QUOTE_PADDING: Padding = Padding {
+    top: 2.0,
+    right: 14.0,
+    bottom: 2.0,
+    left: 17.0,
+};
+pub(crate) const QUOTE_GAP: f32 = 8.0;
+pub(crate) const QUOTE_RULE: f32 = 3.0;
+
+/// How far an inline code chip stays inside its line, so chips on two
+/// lines stay apart.
+pub(crate) const CHIP_INSET_Y: f32 = 1.5;
 
 /// Side of the square that a heading's fold chevron answers clicks in.
 const FOLD_CHEVRON_HIT: f32 = 24.0;
@@ -927,14 +951,8 @@ fn render_part<'a>(
                     rich_text_spaced(out, CODE_LINE_HEIGHT, TextFills::of(&pal_c))
                 }
             };
-            // The right padding keeps every line clear of the copy button.
             let body = container(text)
-                .padding(Padding {
-                    top: 12.0,
-                    right: COPY_BUTTON_CLEARANCE,
-                    bottom: 12.0,
-                    left: 16.0,
-                })
+                .padding(CODE_PADDING)
                 .style(move |_| container::Style {
                     background: Some(pal_c.code_bg.into()),
                     border: iced::Border {
@@ -954,32 +972,28 @@ fn render_part<'a>(
             .into()
         }
         Block::Blockquote(blocks) => {
-            let inner = blocks.iter().fold(Column::new().spacing(8), |c, b| {
-                c.push(render_part(b, pal, typ, ctx, img))
-            });
+            let inner = blocks
+                .iter()
+                .fold(Column::new().spacing(QUOTE_GAP), |c, b| {
+                    c.push(render_part(b, pal, typ, ctx, img))
+                });
             let pal_q = *pal;
             // The left rule is a 3 px layer over the quote's left edge.
             // A shadow behind a transparent container looks the same on
             // wgpu, but tiny-skia fills the whole shadow rectangle.
-            let rule = container(Space::new().width(3.0).height(Length::Fill)).style(move |_| {
-                container::Style {
-                    background: Some(pal_q.accent.into()),
-                    border: iced::Border {
-                        radius: crate::theme::radius::PILL.into(),
+            let rule =
+                container(Space::new().width(QUOTE_RULE).height(Length::Fill)).style(move |_| {
+                    container::Style {
+                        background: Some(pal_q.accent.into()),
+                        border: iced::Border {
+                            radius: crate::theme::radius::PILL.into(),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            });
+                    }
+                });
             stack![
-                container(inner)
-                    .padding(Padding {
-                        top: 2.0,
-                        right: 14.0,
-                        bottom: 2.0,
-                        left: 17.0,
-                    })
-                    .width(Length::Fill),
+                container(inner).padding(QUOTE_PADDING).width(Length::Fill),
                 rule,
             ]
             .into()
@@ -1175,7 +1189,7 @@ fn long_code<'a>(
     .into()
 }
 
-use iced_selection::selection::FONT_CHANGE;
+pub(crate) use iced_selection::selection::FONT_CHANGE;
 
 type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 
@@ -1186,7 +1200,7 @@ type RtSpan<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 /// monospace CJK run has no matching monospace face, so both become tofu.
 /// Keep CJK runs on the normal reader family for fallback while preserving
 /// the requested style for Latin and other scripts.
-fn is_cjk_fallback_char(c: char) -> bool {
+pub(crate) fn is_cjk_fallback_char(c: char) -> bool {
     matches!(
         c as u32,
         0x1100..=0x11FF // Hangul Jamo
@@ -1215,7 +1229,7 @@ fn is_cjk_context_char(c: char) -> bool {
 }
 
 /// Visit contiguous CJK/non-CJK runs without splitting a UTF-8 character.
-fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
+pub(crate) fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
     // Most text: no character needs a second look.
     if text_str.is_ascii() {
         if !text_str.is_empty() {
@@ -1270,7 +1284,7 @@ use crate::selectable::{rich_text_aligned, rich_text_links, rich_text_spaced, Te
 /// (Notion default), because ideographs fill the whole em box. The scale is
 /// applied to the user's current line height, so Compact/Default/Relaxed keep
 /// their proportions.
-const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
+pub(crate) const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
 
 fn inlines_have_cjk(inlines: &[Inline]) -> bool {
     inlines.iter().any(|i| match i {
@@ -1477,7 +1491,7 @@ fn make_span<'a>(
         // less than the full line height so chips on two lines stay apart.
         s = s
             .background(pal.chip())
-            .padding(Padding::from([-1.5, 2.0]))
+            .padding(Padding::from([-CHIP_INSET_Y, 2.0]))
             .border(iced::Border {
                 color: pal.rule,
                 width: if st.key { 1.0 } else { 0.0 },
@@ -1708,7 +1722,30 @@ fn push_span<'a>(
 ) {
     match i {
         Inline::Text(t) => push_text_with_hl(t.as_str(), pal, size, &st, false, out, ctx),
-        Inline::Code(t) => push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx),
+        Inline::Code(t) => {
+            // Gaps beside inline code, the same as the edit surface
+            // (`edit::text_layout`): a figure space on each side, and the
+            // box reaches CODE_INNER_EM into each gap. This applies with
+            // the WYSIWYG flag off too (decision 2026-11-13).
+            use crate::edit::text_layout::{CODE_GAP_EM, CODE_INNER_EM, PAD_SIZE_PER_EM};
+            let gap = || {
+                span(iced_selection::selection::GAP)
+                    .font(iced::Font::with_name("Inter"))
+                    .size(size * CODE_GAP_EM * PAD_SIZE_PER_EM)
+            };
+            out.push(gap());
+            let start = out.len();
+            push_text_with_hl(t.as_str(), pal, size, &st, true, out, ctx);
+            let end = out.len();
+            for s in &mut out[start..end] {
+                (s.padding.left, s.padding.right) = (0.0, 0.0);
+            }
+            if end > start {
+                out[start].padding.left = size * CODE_INNER_EM;
+                out[end - 1].padding.right = size * CODE_INNER_EM;
+            }
+            out.push(gap());
+        }
         Inline::Math { text, shown, .. } => push_math(text, shown, pal, size, &st, out, ctx),
         Inline::Emph(c) => {
             for x in c {
@@ -2342,7 +2379,7 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
 }
 
 /// Space between list items, and between the blocks of one item.
-const LIST_ITEM_GAP: f32 = 5.0;
+pub(crate) const LIST_ITEM_GAP: f32 = 5.0;
 
 /// Width of a list's marker column: every item's text starts at the same
 /// x, wide enough for the longest number (`100.`). `first` is the number of
@@ -2357,6 +2394,12 @@ fn list_marker_width(first: Option<u64>, items: usize, body_size: f32) -> f32 {
         }
         None => 1.0,
     };
+    marker_width(digits, body_size)
+}
+
+/// Width of the marker column of a list whose longest number has `digits`
+/// digits.
+pub(crate) fn marker_width(digits: f32, body_size: f32) -> f32 {
     body_size * (1.0 + 0.62 * digits)
 }
 
@@ -2474,7 +2517,7 @@ fn long_list<'a>(
 }
 
 /// Side of a task item's checkbox.
-const TASK_BOX: f32 = 14.0;
+pub(crate) const TASK_BOX: f32 = 14.0;
 
 /// A task item's checkbox, centered on the item's first line. The reader
 /// does not write the file, so it is read-only: a not-allowed cursor and a
@@ -3588,7 +3631,7 @@ impl<'a> From<HoverReveal<'a>> for Element<'a, Message> {
 /// Room the copy button keeps free at the right of a code block's text,
 /// so no line runs under it: the button (25 px) and its 8 px inset, plus
 /// a gap.
-const COPY_BUTTON_CLEARANCE: f32 = 40.0;
+pub(crate) const COPY_BUTTON_CLEARANCE: f32 = 40.0;
 
 /// Which block a copy button belongs to: the address of its source text
 /// in the document. Blocks with the same text stay apart; a reparse moves
@@ -3668,7 +3711,8 @@ impl<'a, Message, Theme, Renderer> AdaptiveTableCell<'a, Message, Theme, Rendere
     }
 }
 
-const TABLE_CELL_PADDING: Padding = Padding {
+/// Padding of a table cell (the WYSIWYG surface lays tables out the same way).
+pub(crate) const TABLE_CELL_PADDING: Padding = Padding {
     top: 11.0,
     right: 16.0,
     bottom: 11.0,
@@ -3860,7 +3904,12 @@ where
 /// to fill it, wide tables shrink (widest columns first, never below
 /// `min_column`), and a table whose columns cannot fit at `min_column` keeps
 /// its natural widths so the horizontal scroll takes over.
-fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column: f32) -> Vec<f32> {
+pub(crate) fn fit_table_columns(
+    natural: &[f32],
+    viewport: f32,
+    separators: f32,
+    min_column: f32,
+) -> Vec<f32> {
     let columns = natural.len();
     let available = viewport - separators;
     if columns == 0
@@ -3894,6 +3943,10 @@ fn fit_table_columns(natural: &[f32], viewport: f32, separators: f32, min_column
     }
     natural.iter().map(|w| w.min(cap).max(min_column)).collect()
 }
+
+/// Column width bounds of a table, shared with the WYSIWYG surface.
+pub(crate) const MIN_COLUMN_WIDTH: f32 = 128.0;
+pub(crate) const MAX_COLUMN_WIDTH: f32 = 320.0;
 
 /// A content-driven table layout with a responsive minimum width.
 ///
@@ -4031,9 +4084,6 @@ struct AdaptiveTableMetrics {
     columns: Vec<f32>,
     rows: Vec<f32>,
 }
-
-const MIN_COLUMN_WIDTH: f32 = 128.0;
-const MAX_COLUMN_WIDTH: f32 = 320.0;
 
 impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
     fn new(
@@ -4459,12 +4509,15 @@ mod tests {
         let marked = |md: &str| {
             paragraph_spans(md)
                 .iter()
-                .filter(|(text, _)| text.contains(FONT_CHANGE))
+                .filter(|(text, _)| {
+                    text.contains(FONT_CHANGE) && text != iced_selection::selection::GAP
+                })
                 .count()
         };
         assert_eq!(marked("plain words, one [link](a.md)."), 0);
         assert_eq!(marked("**bold** then *italic* text"), 0);
-        assert_eq!(marked("`code`, and"), 1);
+        // The gap beside inline code parts the two fonts already.
+        assert_eq!(marked("`code`, and"), 0);
     }
 
     #[test]

@@ -4,20 +4,96 @@ use pulldown_cmark::{Alignment, Event, HeadingLevel, LinkType, Options, Parser, 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Where a block starts in the source, and for a Markdown quote or list, where
+/// the blocks in it start. Everything else, a callout or an HTML list too, is
+/// a leaf.
+#[derive(Clone, Debug)]
+pub(crate) enum BlockLoc {
+    Leaf(u32),
+    Quote(u32, Vec<BlockLoc>),
+    List(u32, Vec<Vec<BlockLoc>>),
+}
+
+impl BlockLoc {
+    pub(crate) fn offset(&self) -> u32 {
+        match self {
+            Self::Leaf(o) | Self::Quote(o, _) | Self::List(o, _) => *o,
+        }
+    }
+
+    pub(crate) fn shift(&mut self, delta: i64) {
+        let adj = |o: &mut u32| *o = (*o as i64 + delta).max(0) as u32;
+        match self {
+            Self::Leaf(o) => adj(o),
+            Self::Quote(o, children) => {
+                adj(o);
+                for c in children {
+                    c.shift(delta);
+                }
+            }
+            Self::List(o, items) => {
+                adj(o);
+                for item in items {
+                    for c in item {
+                        c.shift(delta);
+                    }
+                }
+            }
+        }
+    }
+
+    fn map_back(&mut self, inserts: &[u32]) {
+        match self {
+            Self::Leaf(o) => *o = map_offset_back(*o, inserts),
+            Self::Quote(o, children) => {
+                *o = map_offset_back(*o, inserts);
+                for c in children {
+                    c.map_back(inserts);
+                }
+            }
+            Self::List(o, items) => {
+                *o = map_offset_back(*o, inserts);
+                for item in items {
+                    for c in item {
+                        c.map_back(inserts);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
+    let (blocks, offsets, _) = parse_impl(src, false);
+    (blocks, offsets)
+}
+
+/// [`parse`], with where every block inside quotes and lists starts too.
+pub(crate) fn parse_with_locs(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<BlockLoc>) {
+    parse_impl(src, true)
+}
+
+fn parse_impl(src: &str, record_locs: bool) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<BlockLoc>) {
     let body = strip_frontmatter(src);
     // Offsets are bytes into the whole `src`, front matter included, so a
     // block's line matches the file (MDV-042: they were shifted up by the
     // front matter's lines).
     let front_matter = (src.len() - body.len()) as u32;
-    let (blocks, offsets) = read_blocks(body);
+    let (mut blocks, mut offsets, mut locs) = read_blocks(body, record_locs);
     // Inline footnotes, wikilinks, highlights and image embeds (other apps'
     // syntax).
-    let (blocks, offsets) = inline_footnotes(blocks, offsets);
-    let (blocks, mut offsets) = enrich_blocks(blocks, offsets);
+    inline_footnotes(&mut blocks, &mut offsets);
+    if record_locs {
+        let end = offsets.last().copied().unwrap_or(0);
+        locs.resize(blocks.len(), BlockLoc::Leaf(end));
+    }
+    let (blocks, mut offsets, mut locs) = enrich_blocks(blocks, offsets, locs);
     if front_matter > 0 {
         for off in &mut offsets {
             *off += front_matter;
+        }
+        for loc in &mut locs {
+            loc.shift(front_matter as i64);
         }
     }
     let blocks: Vec<(BlockId, Block)> = blocks
@@ -25,12 +101,13 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
         .enumerate()
         .map(|(pos, b)| (block_id(pos, &b), b))
         .collect();
-    (blocks, offsets)
+    (blocks, offsets, locs)
 }
 
 /// The blocks of `src`, which has no front matter, and where each starts.
-/// Inline text is still as CommonMark reads it; see [`enrich_blocks`].
-fn read_blocks(src: &str) -> (Vec<Block>, Vec<u32>) {
+/// Inline text is still as CommonMark reads it; see [`enrich_blocks`]. The
+/// last list is empty unless `record_locs`.
+fn read_blocks(src: &str, record_locs: bool) -> (Vec<Block>, Vec<u32>, Vec<BlockLoc>) {
     // Comments and TeX delimiters of other apps; same length, like the
     // dollar signs below.
     let masked = crate::compat::mask_source(src);
@@ -58,6 +135,7 @@ fn read_blocks(src: &str) -> (Vec<Block>, Vec<u32>) {
     let mut state = ParseState {
         synthetic_marker,
         dollar_marker,
+        record_locs,
         ..ParseState::default()
     };
     let mut pending_offset: Option<u32> = None;
@@ -68,6 +146,7 @@ fn read_blocks(src: &str) -> (Vec<Block>, Vec<u32>) {
         if state.flatten(&ev) {
             continue;
         }
+        state.here = range.start as u32;
         let before_len = state.blocks.len();
         let take_offset = pending_offset;
         match urls.link(ev, &range, &cooked, state.may_link()) {
@@ -105,8 +184,11 @@ fn read_blocks(src: &str) -> (Vec<Block>, Vec<u32>) {
         for off in &mut state.offsets {
             *off = map_offset_back(*off, &inserts);
         }
+        for loc in &mut state.locs {
+            loc.map_back(&inserts);
+        }
     }
-    (state.blocks, state.offsets)
+    (state.blocks, state.offsets, state.locs)
 }
 
 /// The bare web addresses of a document, linked as its events go by.
@@ -279,7 +361,7 @@ fn is_tex_inline_math(body: &str, after: &str) -> bool {
 /// equivalent offset in the original source: subtract `SYNTHETIC_MARKER_LEN`
 /// for every
 /// insertion that occurred strictly before `off`. `inserts` is sorted ascending.
-fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
+pub(crate) fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
     let before = inserts.partition_point(|&p| p < off);
     off - before as u32 * SYNTHETIC_MARKER_LEN
 }
@@ -290,7 +372,7 @@ fn map_offset_back(off: u32, inserts: &[u32]) -> u32 {
 /// Vertical Forms, CJK-compatibility, and Fullwidth/Halfwidth-forms ranges.
 /// ASCII punctuation is intentionally excluded so CommonMark semantics for
 /// English text (e.g. `**C++**var` staying literal) are unchanged.
-fn is_cjk_punct(c: char) -> bool {
+pub(crate) fn is_cjk_punct(c: char) -> bool {
     matches!(c,
         // CJK Symbols and Punctuation 。、「」『』《》【】…—— etc. — start at
         // U+3001 to skip U+3000 (ideographic space), which is whitespace and
@@ -420,7 +502,9 @@ fn scan_numeric_reference(bytes: &[u8]) -> Option<(u32, usize)> {
 /// positions, and the selected marker. When nothing matches, the input is
 /// returned borrowed with an empty insertion list and no marker — the common
 /// ASCII / no-`*` case pays only a single scan and no allocation.
-fn preprocess_cjk_emphasis(src: &str) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
+pub(crate) fn preprocess_cjk_emphasis(
+    src: &str,
+) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
     // Any rewrite needs both a `*` and a non-ASCII byte somewhere; bail cheaply
     // otherwise (covers virtually all English documents).
     let bytes = src.as_bytes();
@@ -437,29 +521,10 @@ fn preprocess_cjk_emphasis(src: &str) -> (std::borrow::Cow<'_, str>, Vec<u32>, O
 
     let mut out = String::with_capacity(src.len() + 8);
     let mut inserts: Vec<u32> = Vec::new();
-    let mut fence: Option<(char, usize)> = None; // open fence: (marker char, run length)
+    let mut fences = FenceTracker::default();
 
     for line in src.split_inclusive('\n') {
-        // A fenced-code delimiter line is an optionally-indented run of `` ` ``
-        // or `~`. An opening fence needs ≥3 chars; a closing fence must match
-        // the opener's char and be at least as long. Only a line that actually
-        // toggles fence state is emitted verbatim as a delimiter — otherwise a
-        // short `` `…` `` / `~…~` line (inline code, strikethrough) would be
-        // wrongly skipped.
-        let toggles = match (fence, fence_delimiter(line)) {
-            (None, Some((_, len))) => len >= 3,
-            (Some((fc, flen)), Some((marker, len))) => marker == fc && len >= flen,
-            _ => false,
-        };
-        if toggles {
-            fence = match fence {
-                None => fence_delimiter(line),
-                Some(_) => None,
-            };
-            out.push_str(line);
-            continue;
-        }
-        if fence.is_some() {
+        if fences.is_code(line) {
             out.push_str(line);
             continue;
         }
@@ -477,9 +542,119 @@ fn preprocess_cjk_emphasis(src: &str) -> (std::borrow::Cow<'_, str>, Vec<u32>, O
     }
 }
 
+/// A block that can hold other blocks, as the start of its lines shows it.
+#[derive(Clone, Copy)]
+enum Outer {
+    Quote,
+    /// A list item: the blanks its later lines start with.
+    Item(usize),
+}
+
+/// Which lines belong to fenced code, also inside quotes and list items.
+#[derive(Default)]
+struct FenceTracker {
+    outer: Vec<Outer>,
+    /// The open fence: its marker and the length of the run.
+    open: Option<(char, usize)>,
+}
+
+impl FenceTracker {
+    /// Whether the next `line` is fenced code or one of its delimiters.
+    fn is_code(&mut self, line: &str) -> bool {
+        let mut rest = line;
+        let mut kept = 0;
+        for outer in &self.outer {
+            let Some(inner) = continue_outer(rest, *outer) else {
+                break;
+            };
+            rest = inner;
+            kept += 1;
+        }
+        // Code has no lazy lines: it ends with the quote or item it is in.
+        if kept < self.outer.len() {
+            self.outer.truncate(kept);
+            self.open = None;
+        }
+        if let Some((marker, len)) = self.open {
+            // Text after a run is an info string: only an opener has one.
+            if fence_delimiter(rest).is_some_and(|(m, l, bare)| m == marker && l >= len && bare) {
+                self.open = None;
+            }
+            return true;
+        }
+        while let Some((outer, inner)) = open_outer(rest) {
+            self.outer.push(outer);
+            rest = inner;
+        }
+        // An opening fence needs three characters. A shorter run is inline
+        // code or strikethrough.
+        self.open = fence_delimiter(rest)
+            .filter(|(_, len, _)| *len >= 3)
+            .map(|(marker, len, _)| (marker, len));
+        self.open.is_some()
+    }
+}
+
+/// `line` split after its leading blanks, at most `max` columns of them.
+fn split_blanks(line: &str, max: usize) -> (usize, &str) {
+    let mut width = 0;
+    for (i, c) in line.char_indices() {
+        let next = match c {
+            ' ' => width + 1,
+            '\t' => width + 4 - width % 4,
+            _ => return (width, &line[i..]),
+        };
+        if width >= max {
+            return (width, &line[i..]);
+        }
+        width = next;
+    }
+    (width, "")
+}
+
+/// What `line` holds inside `outer`, or `None` when `outer` ended before it.
+fn continue_outer(line: &str, outer: Outer) -> Option<&str> {
+    match outer {
+        Outer::Quote => {
+            let (width, rest) = split_blanks(line, 4);
+            let inner = rest.strip_prefix('>').filter(|_| width < 4)?;
+            Some(inner.strip_prefix(' ').unwrap_or(inner))
+        }
+        Outer::Item(indent) => {
+            let (width, rest) = split_blanks(line, indent);
+            (width >= indent || rest.trim().is_empty()).then_some(rest)
+        }
+    }
+}
+
+/// The quote or list item that starts at the start of `line`, and what is in it.
+fn open_outer(line: &str) -> Option<(Outer, &str)> {
+    if let Some(inner) = continue_outer(line, Outer::Quote) {
+        return Some((Outer::Quote, inner));
+    }
+    let (before, rest) = split_blanks(line, 4);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = match rest.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let after = &rest[marker..];
+    if before >= 4 || !after.starts_with([' ', '\t', '\r', '\n']) {
+        return None;
+    }
+    let (blanks, text) = split_blanks(after, usize::MAX);
+    // Five blanks are one blank and indented code.
+    let (blanks, text) = match blanks {
+        1..=4 if !text.trim().is_empty() => (blanks, text),
+        _ => (1, after.strip_prefix([' ', '\t']).unwrap_or(after)),
+    };
+    Some((Outer::Item(before + marker + blanks), text))
+}
+
 /// If `line` is a fenced-code delimiter (≤3 leading spaces then a run of ≥1
-/// identical `` ` `` or `~`, then only whitespace), return `(marker, run_len)`.
-fn fence_delimiter(line: &str) -> Option<(char, usize)> {
+/// identical `` ` `` or `~`), return `(marker, run_len, nothing after it)`.
+fn fence_delimiter(line: &str) -> Option<(char, usize, bool)> {
     let body = line.trim_end_matches(['\r', '\n']);
     let indent = body.len() - body.trim_start_matches(' ').len();
     if indent > 3 {
@@ -498,7 +673,7 @@ fn fence_delimiter(line: &str) -> Option<(char, usize)> {
     if marker == '`' && after.contains('`') {
         return None;
     }
-    Some((marker, run))
+    Some((marker, run, after.trim().is_empty()))
 }
 
 /// Rewrite one line (known to be outside a fenced block), appending to `out` and
@@ -738,6 +913,12 @@ struct ParseState {
     /// The open containers of the source, innermost last: whether each was
     /// left out for being nested too deep ([`ParseState::flatten`]).
     left_out: Vec<bool>,
+    /// Whether to keep where nested blocks start ([`parse_with_locs`]).
+    record_locs: bool,
+    /// Where each of `blocks` starts, if `record_locs`.
+    locs: Vec<BlockLoc>,
+    /// Where the event being read starts.
+    here: u32,
 }
 
 enum Frame {
@@ -770,16 +951,23 @@ enum Frame {
         alt: String,
         link: Option<String>,
     },
-    Blockquote(Vec<Block>),
+    Blockquote {
+        blocks: Vec<Block>,
+        locs: Vec<BlockLoc>,
+    },
     List {
         ordered: bool,
         start: u64,
         items: Vec<ListItem>,
+        item_locs: Vec<Vec<BlockLoc>>,
     },
     Item {
         task: Option<bool>,
         blocks: Vec<Block>,
+        locs: Vec<BlockLoc>,
         loose_inlines: Vec<Inline>,
+        /// Where the first of `loose_inlines` starts.
+        loose_offset: u32,
     },
     CodeBlock {
         lang: Option<String>,
@@ -826,7 +1014,7 @@ impl Frame {
     /// The blocks this frame collects, if it holds blocks.
     fn blocks_mut(&mut self) -> Option<&mut Vec<Block>> {
         match self {
-            Frame::Blockquote(blocks)
+            Frame::Blockquote { blocks, .. }
             | Frame::Callout { blocks, .. }
             | Frame::Item { blocks, .. }
             | Frame::Element { blocks, .. } => Some(blocks),
@@ -1469,7 +1657,7 @@ impl ParseState {
         if md.trim().is_empty() {
             return;
         }
-        for b in read_blocks(md).0 {
+        for b in read_blocks(md, false).0 {
             self.push_block(b);
         }
     }
@@ -1513,16 +1701,22 @@ impl ParseState {
                     children: Vec::new(),
                 });
             }
-            Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote(Vec::new())),
+            Tag::BlockQuote(_) => self.stack.push(Frame::Blockquote {
+                blocks: Vec::new(),
+                locs: Vec::new(),
+            }),
             Tag::List(start) => self.stack.push(Frame::List {
                 ordered: start.is_some(),
                 start: start.unwrap_or(1),
                 items: Vec::new(),
+                item_locs: Vec::new(),
             }),
             Tag::Item => self.stack.push(Frame::Item {
                 task: None,
                 blocks: Vec::new(),
+                locs: Vec::new(),
                 loose_inlines: Vec::new(),
+                loose_offset: offset,
             }),
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
@@ -1658,7 +1852,14 @@ impl ParseState {
                 let (alt, width) = crate::compat::split_image_size(&alt);
                 self.push_image(url, alt.to_string(), link, width, offset);
             }
-            Frame::Blockquote(blocks) => self.push_block(blockquote_or_callout(blocks)),
+            Frame::Blockquote { blocks, locs } => {
+                let block = blockquote_or_callout(blocks);
+                let loc = match block {
+                    Block::Blockquote(_) => BlockLoc::Quote(offset, locs),
+                    _ => BlockLoc::Leaf(offset),
+                };
+                self.place(block, None, loc);
+            }
             Frame::Html(html) => self.html_block(&html),
             Frame::Callout {
                 kind,
@@ -1675,25 +1876,41 @@ impl ParseState {
                 ordered,
                 start,
                 items,
-            } => self.push_block(Block::List {
-                ordered,
-                start,
-                items,
-            }),
+                item_locs,
+            } => self.place(
+                Block::List {
+                    ordered,
+                    start,
+                    items,
+                },
+                None,
+                BlockLoc::List(offset, item_locs),
+            ),
             Frame::Item {
                 task,
                 mut blocks,
+                mut locs,
                 loose_inlines,
+                loose_offset,
             } => {
                 // The spaces after the last of a row of badges are not a
                 // paragraph of their own.
                 let trailing_spaces = !blocks.is_empty() && is_blank(&loose_inlines);
                 if !loose_inlines.is_empty() && !trailing_spaces {
                     blocks.push(Block::Paragraph(loose_inlines));
+                    if self.record_locs {
+                        locs.push(BlockLoc::Leaf(loose_offset));
+                    }
                 }
-                let item = app_item(ListItem { task, blocks });
-                if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
+                let item = app_item(ListItem { task, blocks }, &mut locs);
+                if let Some(Frame::List {
+                    items, item_locs, ..
+                }) = self.stack.last_mut()
+                {
                     items.push(item);
+                    if self.record_locs {
+                        item_locs.push(locs);
+                    }
                 }
             }
             Frame::CodeBlock { lang, code } => match lang.as_deref() {
@@ -1768,11 +1985,29 @@ impl ParseState {
                         code.push_str(&t);
                     }
                 }
-                Frame::Item { loose_inlines, .. } => loose_inlines.push(inl),
+                Frame::Item {
+                    loose_inlines,
+                    loose_offset,
+                    ..
+                } => {
+                    if loose_inlines.is_empty() {
+                        *loose_offset = src_offset;
+                    }
+                    loose_inlines.push(inl)
+                }
                 // The text of a list item that was left out (`flatten`).
-                Frame::Blockquote(blocks)
-                | Frame::Callout { blocks, .. }
-                | Frame::Element { blocks, .. }
+                Frame::Blockquote { blocks, locs } if self.left_out.last() == Some(&true) => {
+                    match blocks.last_mut() {
+                        Some(Block::Paragraph(inlines)) => inlines.push(inl),
+                        _ => {
+                            blocks.push(Block::Paragraph(vec![inl]));
+                            if self.record_locs {
+                                locs.push(BlockLoc::Leaf(src_offset));
+                            }
+                        }
+                    }
+                }
+                Frame::Callout { blocks, .. } | Frame::Element { blocks, .. }
                     if self.left_out.last() == Some(&true) =>
                 {
                     match blocks.last_mut() {
@@ -1790,7 +2025,7 @@ impl ParseState {
         self.stack.iter().rposition(|frame| {
             matches!(
                 frame,
-                Frame::Blockquote(_)
+                Frame::Blockquote { .. }
                     | Frame::Item { .. }
                     | Frame::Callout { .. }
                     | Frame::Element { .. }
@@ -1802,25 +2037,30 @@ impl ParseState {
     /// to the document, skipping the inline frames (paragraph, link,
     /// emphasis) an image sits in.
     fn push_block(&mut self, b: Block) {
-        self.place(b, None)
+        self.place(b, None, BlockLoc::Leaf(self.here))
     }
 
     /// Like [`Self::push_block`], for a block whose place in the source is
     /// not where the open top-level block starts.
     fn push_block_with_offset(&mut self, b: Block, offset: u32) {
-        self.place(b, Some(offset))
+        self.place(b, Some(offset), BlockLoc::Leaf(offset))
     }
 
-    fn place(&mut self, b: Block, offset: Option<u32>) {
+    fn place(&mut self, b: Block, offset: Option<u32>, loc: BlockLoc) {
         let Some(at) = self.container() else {
             self.blocks.push(b);
             self.emitted_offsets.extend(offset);
+            if self.record_locs {
+                self.locs.push(loc);
+            }
             return;
         };
         let frame = &mut self.stack[at];
         if let Frame::Item {
             blocks,
+            locs,
             loose_inlines,
+            loose_offset,
             ..
         } = frame
         {
@@ -1828,6 +2068,14 @@ impl ParseState {
             let inlines = std::mem::take(loose_inlines);
             if !is_blank(&inlines) {
                 blocks.push(Block::Paragraph(trim_breaks(inlines)));
+                if self.record_locs {
+                    locs.push(BlockLoc::Leaf(*loose_offset));
+                }
+            }
+        }
+        if self.record_locs {
+            if let Frame::Blockquote { locs, .. } | Frame::Item { locs, .. } = frame {
+                locs.push(loc);
             }
         }
         if let Some(blocks) = frame.blocks_mut() {
@@ -1899,7 +2147,8 @@ fn fence_language(info: &str) -> Option<String> {
 
 /// A list item as the app that wrote it shows it: task states beyond `[ ]`
 /// and `[x]`, and block properties hidden.
-fn app_item(mut item: ListItem) -> ListItem {
+/// `locs` drops what the item does.
+fn app_item(mut item: ListItem, locs: &mut Vec<BlockLoc>) -> ListItem {
     if item.task.is_none() {
         if let Some(Block::Paragraph(first)) = item.blocks.first_mut() {
             if let Some((checked, text)) = crate::compat::custom_task(first) {
@@ -1908,15 +2157,24 @@ fn app_item(mut item: ListItem) -> ListItem {
             }
         }
     }
+    let mut at = 0;
     item.blocks = item
         .blocks
         .into_iter()
-        .filter_map(|b| match b {
-            Block::Paragraph(inlines) if !inlines.is_empty() => {
-                let inlines = crate::compat::strip_block_properties(inlines);
-                (!inlines.is_empty()).then_some(Block::Paragraph(inlines))
+        .filter_map(|b| {
+            let kept = match b {
+                Block::Paragraph(inlines) if !inlines.is_empty() => {
+                    let inlines = crate::compat::strip_block_properties(inlines);
+                    (!inlines.is_empty()).then_some(Block::Paragraph(inlines))
+                }
+                other => Some(other),
+            };
+            if kept.is_some() {
+                at += 1;
+            } else if at < locs.len() {
+                locs.remove(at);
             }
-            other => Some(other),
+            kept
         })
         .collect();
     item
@@ -2121,7 +2379,7 @@ fn blockquote_or_callout(mut blocks: Vec<Block>) -> Block {
 
 /// Inline content of a one-line Markdown snippet (a `<summary>`).
 fn inline_markdown(md: &str) -> Vec<Inline> {
-    let (blocks, _) = read_blocks(&markdown_of(md));
+    let (blocks, ..) = read_blocks(&markdown_of(md), false);
     blocks
         .into_iter()
         .find_map(|b| match b {
@@ -2136,9 +2394,9 @@ pub fn inline_footnote(src: &str, label: &str) -> Option<String> {
     if !src.contains("^[") || src.contains(&format!("[^{label}]:")) {
         return None;
     }
-    let (blocks, _) = read_blocks(strip_frontmatter(src));
+    let (mut blocks, mut offsets, _) = read_blocks(strip_frontmatter(src), false);
     let known = blocks.len();
-    let (blocks, _) = inline_footnotes(blocks, Vec::new());
+    inline_footnotes(&mut blocks, &mut offsets);
     blocks[known..].iter().find_map(|b| match b {
         Block::Callout { title, blocks, .. } if inline_to_string(title) == label => {
             match blocks.as_slice() {
@@ -2152,7 +2410,7 @@ pub fn inline_footnote(src: &str, label: &str) -> Option<String> {
 
 /// Move every `^[note]` to a footnote at the end of the document, numbered
 /// past the footnotes the document names itself.
-fn inline_footnotes(mut blocks: Vec<Block>, mut offsets: Vec<u32>) -> (Vec<Block>, Vec<u32>) {
+fn inline_footnotes(blocks: &mut Vec<Block>, offsets: &mut Vec<u32>) {
     fn named(b: &Block, out: &mut u64) {
         if let Block::Callout { kind, title, .. } = b {
             if kind == "footnote" {
@@ -2182,7 +2440,7 @@ fn inline_footnotes(mut blocks: Vec<Block>, mut offsets: Vec<u32>) -> (Vec<Block
     let mut last = 0;
     blocks.iter().for_each(|b| named(b, &mut last));
     let mut notes = Vec::new();
-    for b in &mut blocks {
+    for b in blocks.iter_mut() {
         walk(b, &mut |inlines| {
             while let Some(note) =
                 crate::compat::take_inline_footnote(inlines, &(last + 1).to_string())
@@ -2199,26 +2457,41 @@ fn inline_footnotes(mut blocks: Vec<Block>, mut offsets: Vec<u32>) -> (Vec<Block
     }
     offsets.extend(notes.iter().map(|_| end));
     blocks.extend(notes);
-    (blocks, offsets)
 }
 
 /// Apply [`crate::compat::enrich_inlines`] through the document. An image
 /// embed (`![[pic.png]]`) becomes an image block where it stands, with the
 /// paragraph's offset; a paragraph left empty is dropped.
-fn enrich_blocks(blocks: Vec<Block>, offsets: Vec<u32>) -> (Vec<Block>, Vec<u32>) {
+fn enrich_blocks(
+    blocks: Vec<Block>,
+    offsets: Vec<u32>,
+    mut locs: Vec<BlockLoc>,
+) -> (Vec<Block>, Vec<u32>, Vec<BlockLoc>) {
     let mut out = Vec::with_capacity(blocks.len());
     let mut out_off = Vec::with_capacity(offsets.len());
+    let mut out_locs = Vec::with_capacity(locs.len());
     for (i, b) in blocks.into_iter().enumerate() {
         let off = offsets.get(i).copied().unwrap_or(0);
-        for nb in enrich_block(b) {
-            out.push(nb);
-            out_off.push(off);
+        out.extend(enrich_block(b, locs.get_mut(i)));
+        out_off.resize(out.len(), off);
+        if let Some(loc) = locs.get_mut(i) {
+            spread_loc(loc, out.len(), &mut out_locs);
         }
     }
-    (out, out_off)
+    (out, out_off, out_locs)
 }
 
-fn enrich_block(b: Block) -> Vec<Block> {
+/// Grow `out` to `len` for the blocks that the block at `loc` became: the
+/// first is that block, the others are what was cut out of it.
+fn spread_loc(loc: &mut BlockLoc, len: usize, out: &mut Vec<BlockLoc>) {
+    if out.len() < len {
+        let rest = BlockLoc::Leaf(loc.offset());
+        out.push(std::mem::replace(loc, rest.clone()));
+        out.resize(len, rest);
+    }
+}
+
+fn enrich_block(b: Block, loc: Option<&mut BlockLoc>) -> Vec<Block> {
     use crate::compat::enrich_inlines;
     match b {
         Block::Paragraph(inlines) => {
@@ -2240,7 +2513,13 @@ fn enrich_block(b: Block) -> Vec<Block> {
             out.extend(images);
             out
         }
-        Block::Blockquote(blocks) => vec![Block::Blockquote(enrich_children(blocks))],
+        Block::Blockquote(blocks) => {
+            let locs = match loc {
+                Some(BlockLoc::Quote(_, locs)) => Some(locs),
+                _ => None,
+            };
+            vec![Block::Blockquote(enrich_children(blocks, locs))]
+        }
         Block::Callout {
             kind,
             title,
@@ -2252,7 +2531,7 @@ fn enrich_block(b: Block) -> Vec<Block> {
             let mut out = vec![Block::Callout {
                 kind,
                 title,
-                blocks: enrich_children(blocks),
+                blocks: enrich_children(blocks, None),
                 fold,
             }];
             out.extend(images);
@@ -2262,17 +2541,23 @@ fn enrich_block(b: Block) -> Vec<Block> {
             ordered,
             start,
             items,
-        } => vec![Block::List {
-            ordered,
-            start,
-            items: items
-                .into_iter()
-                .map(|it| ListItem {
-                    task: it.task,
-                    blocks: enrich_children(it.blocks),
-                })
-                .collect(),
-        }],
+        } => {
+            let mut item_locs = match loc {
+                Some(BlockLoc::List(_, item_locs)) => item_locs.iter_mut(),
+                _ => Default::default(),
+            };
+            vec![Block::List {
+                ordered,
+                start,
+                items: items
+                    .into_iter()
+                    .map(|it| ListItem {
+                        task: it.task,
+                        blocks: enrich_children(it.blocks, item_locs.next()),
+                    })
+                    .collect(),
+            }]
+        }
         Block::Table {
             aligns,
             headers,
@@ -2367,11 +2652,26 @@ fn take_images(v: &mut Vec<Inline>) -> Vec<Block> {
     out
 }
 
-fn enrich_children(blocks: Vec<Block>) -> Vec<Block> {
-    blocks.into_iter().flat_map(enrich_block).collect()
+fn enrich_children(blocks: Vec<Block>, locs: Option<&mut Vec<BlockLoc>>) -> Vec<Block> {
+    let Some(locs) = locs else {
+        return blocks
+            .into_iter()
+            .flat_map(|b| enrich_block(b, None))
+            .collect();
+    };
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut out_locs = Vec::with_capacity(locs.len());
+    for (i, b) in blocks.into_iter().enumerate() {
+        out.extend(enrich_block(b, locs.get_mut(i)));
+        if let Some(loc) = locs.get_mut(i) {
+            spread_loc(loc, out.len(), &mut out_locs);
+        }
+    }
+    *locs = out_locs;
+    out
 }
 
-fn strip_frontmatter(src: &str) -> &str {
+pub(crate) fn strip_frontmatter(src: &str) -> &str {
     let trimmed = src.trim_start_matches('\u{feff}');
     if !trimmed.starts_with("---") {
         return src;
@@ -2618,6 +2918,32 @@ mod tests {
         // a marker after the opener AND before the closer.
         let src = "他說**「你好，世界」**然後離開";
         assert_eq!(strong_texts(src), vec!["「你好，世界」".to_string()]);
+    }
+
+    #[test]
+    fn fence_ends_with_its_quote_or_item() {
+        for src in [
+            "> ```\n> code\n\n這是**重點（X）**的段落\n",
+            "- ```\n  code\n\n這是**重點（X）**的段落\n",
+            "- > ~~~\n  > code\n- 這是**重點（X）**的段落\n",
+            "> - ```\n>   code\n>\n> 這是**重點（X）**的段落\n",
+        ] {
+            let (_, inserts, _) = preprocess_cjk_emphasis(src);
+            assert_eq!(inserts.len(), 1, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn fence_goes_on_inside_its_quote_or_item() {
+        for src in [
+            "> ```\n> 這是**重點（X）**的\n>\n> 這是**重點（X）**的\n> ```\n",
+            "- a\n\n  ```\n  這是**重點（X）**的\n\n  - 這是**重點（X）**的\n  ```\n",
+            "```\n> ```\n這是**重點（X）**的\n```\n",
+            "10. ```\n    這是**重點（X）**的\n    ```\n",
+        ] {
+            let (_, inserts, _) = preprocess_cjk_emphasis(src);
+            assert!(inserts.is_empty(), "{src:?}");
+        }
     }
 
     #[test]

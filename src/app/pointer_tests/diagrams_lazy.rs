@@ -17,10 +17,22 @@ fn drive(app: &mut App, ui: &mut PointerUi, task: Task<Message>) {
     if let Some(stream) = iced_runtime::task::into_stream(task) {
         streams.push(stream);
     }
+    // A file read or a render still owed to the app gets more time than the
+    // wait that drops idle timers: on a loaded CI runner either can take
+    // longer, and a dropped render would hold its place in flight for good.
+    let give_up = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let next = runtime.block_on(async {
             tokio::time::timeout(Duration::from_millis(500), streams.next()).await
         });
+        let read_owed = app
+            .generic_load
+            .as_ref()
+            .is_some_and(|(generation, _)| *generation == app.file_refresh_generation);
+        let owed = read_owed || !app.diagrams_in_flight.is_empty();
+        if next.is_err() && owed && std::time::Instant::now() < give_up {
+            continue;
+        }
         match next {
             Ok(Some(iced_runtime::Action::Output(Message::ToastExpire(_)))) => {}
             Ok(Some(iced_runtime::Action::Output(message))) => {

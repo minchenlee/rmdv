@@ -108,6 +108,55 @@ fn edits_come_back_after_a_crash_and_the_draft_goes_once_saved() {
     assert_eq!(desk.draft(), None);
 }
 
+/// Text typed on the WYSIWYG surface reaches `App::source` a moment later;
+/// the draft must hold it without waiting for that.
+#[test]
+fn a_draft_holds_wysiwyg_typing_that_has_not_settled() {
+    use crate::edit::{Action, Edit};
+    let desk = Desk::new("unsettled");
+    let mut ui = PointerUi::new();
+    let mut app = desk.app();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(Ok((
+        desk.note.clone(),
+        "# Saved\n".into(),
+    ))));
+    {
+        let rd = app.rich.doc.as_ref().expect("a WYSIWYG document");
+        let heading = rd.doc.nodes().iter().find(|n| n.is_text()).unwrap().id();
+        rd.view.set_caret(Some(crate::edit::TextPos {
+            key: heading.get(),
+            byte: 0,
+        }));
+    }
+    let _ = app.update(Message::Rich(Action::Edit(Edit::Insert("新".into()))));
+    assert_eq!(app.source, "# Saved\n", "still in the settle debounce");
+
+    let task = app.update(Message::DraftDue);
+    run(&mut app, &mut ui, task);
+    assert_eq!(desk.draft().as_deref(), Some("# 新Saved\n"));
+}
+
+/// A cleanup asked for at a save can come up after newer edits were kept.
+#[test]
+fn a_late_cleanup_leaves_a_newer_draft_alone() {
+    let desk = Desk::new("late");
+    let mut ui = PointerUi::new();
+    let mut app = desk.open(&mut ui);
+    let _ = app.enter_zen_edit_mode();
+    type_text(&mut app, "one");
+    let task = app.update(Message::DraftDue);
+    run(&mut app, &mut ui, task);
+
+    app.dirty = false;
+    let late = app.sync_draft().expect("the draft is removed");
+    type_text(&mut app, " two");
+    let task = app.update(Message::DraftDue);
+    run(&mut app, &mut ui, task);
+    run(&mut app, &mut ui, late);
+    assert_eq!(desk.draft().as_deref(), Some("# Saved\none two"));
+}
+
 #[test]
 fn discarded_edits_stay_in_local_history() {
     let desk = Desk::new("discard");

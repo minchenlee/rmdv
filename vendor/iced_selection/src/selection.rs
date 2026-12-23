@@ -12,6 +12,10 @@ use unicode_segmentation::UnicodeSegmentation;
 /// ASCII letter where the font changes inside a word. Copies leave it out.
 pub const FONT_CHANGE: char = '\u{200c}';
 
+/// Empty space that takes part in the text's layout but is no character of
+/// it: a figure space, told from a written one by the mark after it.
+pub const GAP: &str = "\u{2007}\u{200c}";
+
 /// The font family rmdv sets inline math in. Its math italic letters
 /// (`𝑥`, `ℎ`, `𝛼`) copy as the plain letters they stand for; the same
 /// letters in any other span copy as written.
@@ -111,6 +115,9 @@ impl Selection {
                 .enumerate()
                 .filter(|(i, _)| (from..to).contains(i))
             {
+                if grapheme == GAP {
+                    continue;
+                }
                 let math = matches!(
                     attrs.get_span(at).family,
                     cosmic_text::Family::Name(name) if name == MATH_FAMILY

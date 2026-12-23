@@ -39,7 +39,8 @@ later commits add only what rmdv needs to select across reader blocks:
   `𝛼`) of spans set in `selection::MATH_FAMILY` (rmdv's inline math) as
   their plain letters; the same letters elsewhere copy as written.
 - `Selection::text` leaves out `selection::FONT_CHANGE`, the invisible mark
-  rmdv puts after an ASCII letter where the font changes inside a word.
+  rmdv puts after an ASCII letter where the font changes inside a word,
+  and `selection::GAP`, the space rmdv draws beside inline code.
 - A double-click selects the word of the grapheme under the pointer (the
   hit's affinity tells which side of the caret it is), not the words on
   both sides of the caret.

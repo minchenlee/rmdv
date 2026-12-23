@@ -74,7 +74,7 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
         path = dir.join(format!("{} {millis}-{n}.{ext}", stamp(millis)));
         n += 1;
     }
-    crate::fs_atomic::write_atomic(&path, text.as_bytes())?;
+    crate::fs_atomic::write_private(&path, text.as_bytes())?;
     let mut all = existing;
     all.push(path.clone());
     if all.len() > MAX_PER_FILE {
@@ -83,6 +83,15 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
         }
     }
     Ok(Some(path))
+}
+
+/// Before `text` replaces what `file` holds: keep the old text, if it
+/// differs. A file that cannot be read as text has nothing to keep.
+pub fn keep_replaced(root: &Path, file: &Path, text: &str) -> std::io::Result<()> {
+    match std::fs::read_to_string(file) {
+        Ok(before) if before != text => snapshot(root, file, &before).map(|_| ()),
+        _ => Ok(()),
+    }
 }
 
 /// `file`'s snapshots, oldest first.

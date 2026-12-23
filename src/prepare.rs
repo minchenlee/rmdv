@@ -19,6 +19,8 @@ pub struct Prepared {
     pub blocks: Vec<(BlockId, Block)>,
     /// Content key of each block, in order (see `identity::content_key`).
     pub keys: Vec<u64>,
+    /// 0-based source byte offset of each block (whole source, front matter included).
+    pub block_offsets: Vec<u32>,
     /// 1-based source line of each block.
     pub block_lines: Vec<u32>,
     pub outline: Vec<crate::ipc::sections::Section>,
@@ -97,6 +99,7 @@ fn parse(
             return Prepared {
                 blocks: vec![(BlockId(0), block)],
                 keys: Vec::new(),
+                block_offsets: Vec::new(),
                 block_lines: vec![1],
                 outline: Vec::new(),
                 words,
@@ -138,6 +141,7 @@ fn parse(
     Prepared {
         blocks,
         keys,
+        block_offsets: offsets,
         block_lines,
         outline,
         words,

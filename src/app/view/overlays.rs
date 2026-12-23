@@ -312,9 +312,17 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "Edit",
             vec![
-                sheet_row("⌘← ⌘→", "Zen line start / end"),
-                sheet_row("⌘↑ ⌘↓", "Zen document start / end"),
-                sheet_row("⌘Z ⌘⇧Z", "Zen undo / redo"),
+                sheet_row("⌘B ⌘I", "Bold / italic"),
+                sheet_row("⌘E ⌘K", "Inline code / edit link"),
+                sheet_row("⌘⇧X /", "Strike / block menu"),
+                sheet_row("⌥↑ ⌥↓", "Move block up / down"),
+                sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
+                sheet_row("⌥⌫ ⌘⌫", "Delete word / line"),
+                sheet_row("⌃↩ ⇧F10", "Context menu at caret"),
+                sheet_row("⇧↑ ⇧↓", "Select table rows"),
+                sheet_row("⌘← ⌘→", "Line start / end"),
+                sheet_row("⌘↑ ⌘↓", "Document start / end"),
+                sheet_row("⌘Z ⌘⇧Z", "Undo / redo"),
             ],
         ),
         (
@@ -365,12 +373,13 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     let (general, file, navigation, view, edit, mindmap, tabs) =
         (next(), next(), next(), next(), next(), next(), next());
 
-    // Three balanced columns so the sheet is compact and nothing clips:
-    // General + File + Tabs | Navigation + Edit | View + Mindmap.
+    // Three balanced columns (20 or 21 rows each) so nothing clips on desktop
+    // windows, wrapped in a sleek scrollable for shorter windows:
+    // General + View + Mindmap | File + Navigation | Edit + Tabs.
     let columns = [
-        vec![general, file, tabs],
-        vec![navigation, edit],
-        vec![view, mindmap],
+        vec![general, view, mindmap],
+        vec![file, navigation],
+        vec![edit, tabs],
     ];
 
     let mut cols = irow![].spacing(28);
@@ -404,8 +413,17 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         pal,
     ))
     .id(SHORTCUTS_CLOSE_ID);
+    let body = scrollable(container(cols).padding(Padding::from([32, 32])))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6)
+                .scroller_width(4)
+                .margin(3),
+        ))
+        .style(move |_, s| sleek_scrollable_style(s, pal, false));
+
     let card = stack![
-        container(cols).padding(Padding::from([32, 32])),
+        body,
         container(close)
             .width(Length::Fill)
             .padding(Padding::from([6, 6]))
@@ -417,7 +435,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     let panel = container(card)
         .id(SHORTCUTS_SHEET_ID)
         .max_width(1080.0)
-        .max_height(630.0)
+        .max_height(680.0)
         .style(move |_| container::Style {
             background: Some(pal.popover().into()),
             border: Border {
@@ -433,21 +451,21 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
 
     // Opaque: a click on the sheet itself must not reach the scrim.
     let centered = container(iced::widget::opaque(panel))
-        .padding(Padding::from([60, 40]))
+        .padding(Padding::from([48, 32]))
         .center_x(Length::Fill)
         .center_y(Length::Fill);
 
     stack![scrim, centered].into()
 }
 
-/// One sheet row, 28 px tall. A row with an action is a button that
+/// One sheet row, ~26 px tall. A row with an action is a button that
 /// closes the sheet and runs it; the others only read.
 fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     let content = irow![
         text(row.label).size(13).color(pal.fg).width(Length::Fill),
         key_caps(row.keys, pal),
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(iced::Alignment::Center);
     let padding = Padding::from([3, 6]);
     match row.action {
@@ -475,7 +493,8 @@ fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
 
 /// Split a shortcut string into key-cap labels. Space-separated combos;
 /// within a combo each character gets its own cap, except multi-letter words
-/// (e.g. `Enter`, `Space`) and digit ranges (e.g. `1–9`), which stay whole.
+/// (e.g. `Enter`, `Space`, `⇧Space`) and digit ranges (e.g. `1–9`), which stay
+/// whole.
 pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
     let mut caps = Vec::new();
     for combo in keys.split(' ').filter(|s| !s.is_empty()) {

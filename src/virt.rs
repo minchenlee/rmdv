@@ -27,6 +27,9 @@ const PARAGRAPH_CHARS_PER_LINE: f32 = 80.0;
 /// would save nothing.
 pub const VIRT_MIN_BLOCKS: usize = 64;
 
+/// [`block_air`] of a block with a frame.
+pub const FRAMED_AIR: f32 = 4.0;
+
 /// Extra space above and below a top-level block that has a frame or a line
 /// of its own, on top of [`BLOCK_GAP_PX`]: boxes need more room between them
 /// than lines of text do.
@@ -36,8 +39,8 @@ pub fn block_air(b: &Block) -> f32 {
         | Block::Table { .. }
         | Block::Diagram { .. }
         | Block::Image { .. }
-        | Block::Blockquote(_) => 4.0,
-        Block::Callout { kind, .. } if kind != "footnote" => 4.0,
+        | Block::Blockquote(_) => FRAMED_AIR,
+        Block::Callout { kind, .. } if kind != "footnote" => FRAMED_AIR,
         Block::Rule => 12.0,
         _ => 0.0,
     }
