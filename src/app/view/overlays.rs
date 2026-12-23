@@ -283,10 +283,10 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_action("⌘F", "Find in Document", Message::ToggleSearch),
                 sheet_action("⌘⇧F", "Search All Files", Message::OpenVaultSearch),
                 sheet_row("⌘A ⌘C", "Copy Whole Document"),
-                sheet_action("Home / g", "Reader top (outside Zen)", Message::ScrollToTop),
+                sheet_action("Home / g", "Top of the Document", Message::ScrollToTop),
                 sheet_action(
                     "End / G",
-                    "Reader bottom (outside Zen)",
+                    "Bottom of the Document",
                     Message::ScrollToBottom,
                 ),
                 sheet_row("j k", "Scroll down / up"),
@@ -300,8 +300,8 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             "View",
             vec![
                 sheet_action("⌘B", "Toggle Sidebar", Message::ToggleSidebar),
-                sheet_action("⌘E", "Toggle Zen Edit", Message::ToggleViewMode),
-                sheet_row("Esc", "Exit Zen Edit"),
+                sheet_action("⌘⇧E", "Toggle Source View", Message::ToggleViewMode),
+                sheet_row("Esc", "Leave Source View"),
                 sheet_action("⌘T", "Cycle Theme", Message::ToggleTheme),
                 sheet_action("⌘⇧.", "Toggle Hidden Files", Message::ToggleHidden),
                 sheet_row("⌘+ ⌘-", "Reader Font Size Up / Down"),

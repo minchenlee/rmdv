@@ -57,7 +57,7 @@ impl App {
     }
 
     /// A toolbar segment: show `target`, through the same transitions as its
-    /// shortcut (⌘E, ⌘M, ⌘⇧M, Esc). Settings and vault search close first
+    /// shortcut (⌘⇧E, ⌘M, ⌘⇧M, Esc). Settings and vault search close first
     /// so the chosen view shows.
     pub(super) fn toolbar_view(&mut self, target: ToolbarView) -> Task<Message> {
         let mut tasks = Vec::new();

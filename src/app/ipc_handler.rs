@@ -180,7 +180,7 @@ impl App {
                     Mode::FullMindmap => {}
                     Mode::View => {
                         if self.view_mode == ViewMode::Raw {
-                            follow_up = self.exit_zen_edit_mode();
+                            follow_up = self.exit_source_view();
                         } else {
                             self.view_mode = ViewMode::Rendered;
                         }
@@ -188,14 +188,11 @@ impl App {
                     // PDFs are view-only: coerce edit requests to View.
                     Mode::Edit if is_pdf => self.view_mode = ViewMode::Rendered,
                     Mode::Edit => {
-                        follow_up = self.enter_zen_edit_mode();
+                        follow_up = self.enter_source_view();
                     }
                     Mode::Mindmap => {
                         if self.view_mode == ViewMode::Raw {
-                            self.sync_editor_to_source();
-                            self.editor = None;
-                            self.edit_history.clear();
-                            self.restore_zen_chrome();
+                            self.leave_source_view();
                         }
                         self.view_mode = ViewMode::Mindmap;
                     }

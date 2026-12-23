@@ -519,6 +519,56 @@ fn spelling_of(node: &Node) -> Option<Spelling> {
     map(&sp, Place::of(node)).is_some().then_some(sp)
 }
 
+/// The source of `rich`, the text of `node`, and where each character of
+/// it is there: its byte in the text and its range in the source.
+pub(super) fn char_sources(
+    node: &Node,
+    rich: &Rich,
+) -> Option<(String, Vec<(usize, Range<usize>)>)> {
+    if rich.is_empty() {
+        return Some((String::new(), Vec::new()));
+    }
+    let sp = spelling_of(node)?;
+    let chars = sources_in(rich, &sp.source, Place::of(node))?;
+    Some((sp.source, chars))
+}
+
+/// Where each character of `rich` is in `source`, which reads as it. A
+/// blank the source leaves out is where the character before it ends.
+pub(super) fn sources_in(
+    rich: &Rich,
+    source: &str,
+    place: Place,
+) -> Option<Vec<(usize, Range<usize>)>> {
+    if rich.is_empty() {
+        return Some(Vec::new());
+    }
+    let sp = Spelling {
+        rich: rich.clone(),
+        source: source.to_string(),
+        own: false,
+        author: None,
+        heads: None,
+    };
+    let mapped = map(&sp, place)?;
+    let kept = cells(&mapped.rich);
+    let mut k = 0;
+    let mut end = 0;
+    let out = cells(rich)
+        .iter()
+        .map(|c| match kept.get(k) {
+            Some(t) if t.c == c.c && t.soft == c.soft && t.hard == c.hard => {
+                let r = mapped.at[k].clone();
+                k += 1;
+                end = r.end;
+                (c.at, r)
+            }
+            _ => (c.at, end..end),
+        })
+        .collect();
+    Some(out)
+}
+
 /// See `Format::fit_text`.
 pub(super) fn fit_text(node: &mut Node) {
     if Place::of(node) != Place::Atx {

@@ -95,7 +95,7 @@ impl App {
         crate::tabs::normalize_position(viewport.absolute_offset().y / max)
     }
 
-    /// The reading context of the open document. Raw/Zen maps to the
+    /// The reading context of the open document. The source view maps to the
     /// rendered reader, never to unsaved editor text.
     fn current_tab_context(&self) -> TabContext {
         TabContext {
@@ -182,7 +182,6 @@ impl App {
         };
         self.editor = None;
         self.edit_history.clear();
-        self.zen_restore = None;
         self.mindmap_selected = tab
             .context
             .mindmap_selection
@@ -318,7 +317,7 @@ impl App {
             }
         }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         let pending = self.begin_pending_tab_restore(index, tab);
         let generation = pending.generation;

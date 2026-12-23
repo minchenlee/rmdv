@@ -384,7 +384,7 @@ pub(super) fn reader_font_shortcuts_enabled(
 }
 
 /// Tab chords apply unless an overlay, the vault page, a focused field, or
-/// an unsaved Zen edit takes the keys.
+/// an edit the source view does not save itself takes the keys.
 pub(super) fn tab_shortcuts_enabled(
     overlay_open: bool,
     vault_open: bool,
@@ -398,8 +398,8 @@ pub(super) fn tab_shortcuts_enabled(
 /// Resolve the physical tab chord after the surrounding surfaces have been
 /// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
 /// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active
-/// tab, ⌘⇧T opens it again, and ⌘⇧W closes the window. Zen keeps ⌘W and ⌘⇧W,
-/// and clean-buffer ⌘⇧T, ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
+/// tab, ⌘⇧T opens it again, and ⌘⇧W closes the window. The source
+/// view keeps ⌘W and ⌘⇧W, and with nothing left to save the others. ⌘[ and ⌘] stay Back and Forward.
 pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
@@ -690,6 +690,8 @@ fn rich_editing_key_message(
         return Message::Noop;
     };
     match c.as_str() {
+        // ⌘E is inline code here; ⌘⇧E switches from every view.
+        "e" | "E" if cmd && mods.shift() => Message::ToggleViewMode,
         "p" if cmd && mods.shift() => Message::OpenCommandPalette,
         "P" if cmd => Message::OpenCommandPalette,
         "p" if cmd => Message::OpenFileFinder,
@@ -857,7 +859,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         return rich_editing_key_message(&key, &modified_key, physical, mods);
     }
     // The menu key: the right-click menu of what the keyboard is on. The
-    // Zen editor and the find field keep their keys.
+    // source editor and the find field keep their keys.
     if super::key_menu::is_menu_key(&key, mods) && !editing && !focused {
         return Message::KeyContextMenu;
     }
@@ -1031,7 +1033,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             "f" if cmd => return Message::ToggleSearch,
             // ⌘⇧T is Reopen Closed Tab, or nothing where tabs are blocked.
             "t" if cmd && !mods.shift() => return Message::ToggleTheme,
-            "e" if cmd => return Message::ToggleViewMode,
+            "e" | "E" if cmd => return Message::ToggleViewMode,
             "m" if cmd => return Message::ToggleMindmap,
             "c" if cmd && !editing && !overlay_open => return Message::HintSelection,
             "s" if cmd => return Message::SaveFile,

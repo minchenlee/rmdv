@@ -68,6 +68,12 @@ impl EditHistory {
         });
     }
 
+    /// The editor was given another text whole, by something with an undo
+    /// of its own: nothing to record here.
+    pub fn text_replaced(&mut self) {
+        self.len = None;
+    }
+
     fn record(&mut self, splice: Splice) {
         if self.undo.len() == MAX_ENTRIES {
             self.undo.pop_front();
@@ -132,7 +138,7 @@ impl EditHistory {
 }
 
 /// What [`Content::text`] writes after a line that is not the last one.
-fn ending(e: LineEnding) -> &'static str {
+pub(crate) fn ending(e: LineEnding) -> &'static str {
     match e {
         LineEnding::None => LineEnding::default().as_str(),
         e => e.as_str(),

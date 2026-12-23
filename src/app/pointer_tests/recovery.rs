@@ -68,7 +68,7 @@ fn type_text(app: &mut App, text: &str) {
 /// Edits the note and lets the draft timer fire, then "crashes".
 fn crash_while_editing(desk: &Desk, ui: &mut PointerUi) {
     let mut app = desk.open(ui);
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     type_text(&mut app, "未存 edits");
     let task = app.update(Message::DraftDue);
     run(&mut app, ui, task);
@@ -143,7 +143,7 @@ fn a_late_cleanup_leaves_a_newer_draft_alone() {
     let desk = Desk::new("late");
     let mut ui = PointerUi::new();
     let mut app = desk.open(&mut ui);
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     type_text(&mut app, "one");
     let task = app.update(Message::DraftDue);
     run(&mut app, &mut ui, task);
@@ -179,7 +179,7 @@ fn restoring_over_newer_edits_keeps_both() {
     crash_while_editing(&desk, &mut ui);
 
     let mut app = desk.open(&mut ui);
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     type_text(&mut app, "newer");
     let task = app.update(Message::DraftRestore);
     run(&mut app, &mut ui, task);
@@ -205,7 +205,7 @@ fn closing_without_saving_leaves_no_draft() {
     let desk = Desk::new("close");
     let mut ui = PointerUi::new();
     let mut app = desk.open(&mut ui);
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     type_text(&mut app, "x");
     let task = app.update(Message::DraftDue);
     run(&mut app, &mut ui, task);

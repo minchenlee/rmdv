@@ -1,4 +1,4 @@
-//! Link completion in the Zen editor: after `[[` or `](` a popup lists
+//! Link completion in the source editor: after `[[` or `](` a popup lists
 //! the workspace's files, and after `#` this document's headings
 //! ([`crate::link_complete`]). ↑/↓ move, Enter or Tab inserts, Esc closes.
 

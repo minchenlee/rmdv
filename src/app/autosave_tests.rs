@@ -257,19 +257,35 @@ fn rich_app_m5_a_failed_save_keeps_the_edits_and_asks() {
 }
 
 #[test]
-fn rich_app_m5_zen_is_not_autosaved() {
-    let d = dir("zen");
+fn rich_app_m5_the_source_view_autosaves() {
+    use iced::widget::text_editor::{Action, Edit};
+    let d = dir("source");
     let path = d.join("a.md");
     let mut app = open(&path, "One.\n");
     let _ = app.update(Message::ToggleViewMode);
-    assert!(app.editor.is_some());
-    app.editor = Some(iced::widget::text_editor::Content::with_text("Two.\n"));
-    app.dirty = true;
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('T'))));
+    assert!(app.dirty);
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(saves(task), "the timer saves the source");
+    let _ = app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: "TOne.\n".into(),
+    });
+    assert!(!app.dirty);
+    assert!(app.toast.is_none(), "autosave is quiet");
+    // Leaving the file writes what was typed since.
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('w'))));
+    assert!(!app.dirty_after_autosave());
+    assert_eq!(disk(&path), "TwOne.\n");
+    // Not while the banner waits for a choice.
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('o'))));
+    app.external_conflict = Some(super::conflict::ExternalConflict {
+        path: path.clone(),
+        disk: "theirs\n".into(),
+    });
     let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
     assert!(!saves(task));
-    let task = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
-    assert!(!saves(task));
-    assert_eq!(disk(&path), "One.\n");
+    assert!(app.dirty_after_autosave());
 }
 
 #[test]

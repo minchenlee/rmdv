@@ -14,6 +14,8 @@ use crate::theme::Palette;
 #[derive(Clone, PartialEq)]
 pub struct Settings {
     pub palette: Palette,
+    /// The find bar's query: its matches stand out.
+    pub query: String,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +34,7 @@ impl Highlight {
 
 pub struct MdHighlighter {
     palette: Palette,
+    query: String,
     in_fence: bool,
     /// Index of the line we will highlight next.
     line: usize,
@@ -45,6 +48,7 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
     fn new(settings: &Self::Settings) -> Self {
         Self {
             palette: settings.palette,
+            query: settings.query.clone(),
             in_fence: false,
             line: 0,
         }
@@ -52,6 +56,7 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
 
     fn update(&mut self, new_settings: &Self::Settings) {
         self.palette = new_settings.palette;
+        self.query.clone_from(&new_settings.query);
         self.in_fence = false;
         self.line = 0;
     }
@@ -73,7 +78,13 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let toks = tokenize_line(line, &self.palette, &mut self.in_fence);
+        let mut toks = tokenize_line(line, &self.palette, &mut self.in_fence);
+        // Later spans win.
+        if !self.query.is_empty() {
+            for range in crate::search::find_ranges(line, &self.query) {
+                push(&mut toks, range, self.palette.syntax.variable);
+            }
+        }
         self.line = self.line.saturating_add(1);
         toks.into_iter()
     }

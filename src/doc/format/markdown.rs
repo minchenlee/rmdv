@@ -1,6 +1,6 @@
 //! The Markdown format adapter.
 
-use super::{Around, Format, InputRule, Parsed};
+use super::{markdown_trace, Around, Format, InputRule, Parsed, Traced};
 use crate::doc::model::{Container, Ids, Node, NodeId};
 
 /// CommonMark plus the reader's extensions (tables, strikethrough, task
@@ -114,5 +114,9 @@ impl Format for Markdown {
 
     fn set_list_number(&self, node: &mut Node, item_depth: usize, num: u64) {
         super::markdown_write::set_list_number(node, item_depth, num);
+    }
+
+    fn trace(&self, node: &Node, written: &str) -> Vec<Traced> {
+        markdown_trace::trace(node, written)
     }
 }

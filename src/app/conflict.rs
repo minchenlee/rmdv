@@ -29,6 +29,10 @@ impl App {
             self.external_conflict = None;
             return Task::none();
         }
+        // The answer to a save of ours is still on its way.
+        if self.rich.last_written.as_deref() == Some(disk.as_str()) {
+            return Task::none();
+        }
         self.external_conflict = Some(ExternalConflict { path, disk });
         Task::none()
     }
@@ -42,9 +46,12 @@ impl App {
         let task = self.snapshot_task(c.path.clone(), c.disk.clone());
         // Unsaved now means "differs from what is on disk".
         self.saved_source = c.disk;
+        self.rich.last_written = None;
         self.dirty = true;
         Task::batch([
             task,
+            // Mine is the version to keep: autosave writes it.
+            self.rich_schedule_autosave(),
             self.show_toast("Kept your edits. The disk version is in Local History.".into()),
         ])
     }
@@ -55,6 +62,7 @@ impl App {
         let Some(c) = self.external_conflict.take() else {
             return Task::none();
         };
+        self.rich.last_written = None;
         let mine = match self.editor.as_ref() {
             Some(ed) => ed.text(),
             None => self.source.clone(),
