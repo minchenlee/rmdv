@@ -77,11 +77,7 @@ pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
         return write_in_place(old, text);
     }
     let tmp = temp_beside(&target);
-    let file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-    {
+    let file = match create_private(&tmp) {
         Ok(file) => file,
         // The file is writable but its folder is not.
         Err(_) => return write_in_place(old, text),
@@ -152,6 +148,16 @@ fn write_in_place(mut file: std::fs::File, text: &str) -> std::io::Result<()> {
     file.set_len(0)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
+}
+
+/// A new file that only its owner can read: the text is in it before it has
+/// the note's own permissions.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// Hidden and without a Markdown extension, so neither the file tree nor
@@ -261,6 +267,17 @@ mod tests {
         assert!(write(&note, "changed").is_err());
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "locked");
         assert_eq!(names(&dir), ["note.md"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_text_is_private_until_the_note_s_permissions_are_set() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("private");
+        let file = create_private(&dir.join("tmp")).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -31,7 +31,7 @@ pub fn store_for(root: &Path, file: &Path) -> PathBuf {
 pub fn keep(ticket: crate::doc_save::Ticket, draft: &Draft) -> std::io::Result<()> {
     let json = serde_json::to_vec(draft).map_err(std::io::Error::other)?;
     ticket
-        .run(|store| crate::fs_atomic::write_atomic(store, &json))
+        .run(|store| crate::fs_atomic::write_private(store, &json))
         .map(|_| ())
 }
 
