@@ -43,7 +43,12 @@ pub fn folder_for(root: &Path, file: &Path) -> PathBuf {
 /// Keep `text` as a snapshot of `file`. Nothing is written for an empty
 /// or oversized text, or one equal to the newest snapshot. Returns the
 /// snapshot written, if any.
-pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<PathBuf>> {
+pub fn snapshot(
+    root: &Path,
+    file: &Path,
+    text: impl AsRef<[u8]>,
+) -> std::io::Result<Option<PathBuf>> {
+    let text = text.as_ref();
     if text.is_empty() || text.len() > MAX_SNAPSHOT_BYTES {
         return Ok(None);
     }
@@ -56,7 +61,7 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
     }
     let existing = list(root, file);
     if let Some(newest) = existing.last() {
-        if std::fs::read_to_string(newest).is_ok_and(|t| t == text) {
+        if std::fs::read(newest).is_ok_and(|t| t == text) {
             return Ok(None);
         }
     }
@@ -74,7 +79,7 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
         path = dir.join(format!("{} {millis}-{n}.{ext}", stamp(millis)));
         n += 1;
     }
-    crate::fs_atomic::write_private(&path, text.as_bytes())?;
+    crate::fs_atomic::write_private(&path, text)?;
     let mut all = existing;
     all.push(path.clone());
     if all.len() > MAX_PER_FILE {
@@ -85,11 +90,12 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
     Ok(Some(path))
 }
 
-/// Before `text` replaces what `file` holds: keep the old text, if it
-/// differs. A file that cannot be read as text has nothing to keep.
+/// Before `text` replaces what `file` holds: keep that, if it differs, byte
+/// for byte (another program may have written something that is not UTF-8).
+/// A file that cannot be read has nothing to keep.
 pub fn keep_replaced(root: &Path, file: &Path, text: &str) -> std::io::Result<()> {
-    match std::fs::read_to_string(file) {
-        Ok(before) if before != text => snapshot(root, file, &before).map(|_| ()),
+    match std::fs::read(file) {
+        Ok(before) if before != text.as_bytes() => snapshot(root, file, before).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -180,6 +186,21 @@ mod tests {
         assert_eq!(all.len(), MAX_PER_FILE);
         let newest = std::fs::read_to_string(all.last().unwrap()).unwrap();
         assert_eq!(newest, format!("v{}", MAX_PER_FILE + 2));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_replaced_file_that_is_not_text_is_kept_byte_for_byte() {
+        let r = root("bytes");
+        std::fs::create_dir_all(&r).unwrap();
+        let f = r.join("note.md");
+        let big5 = b"# \xa4\xa4\xa4\xe5\n";
+        std::fs::write(&f, big5).unwrap();
+        keep_replaced(&r, &f, "# new\n").unwrap();
+        keep_replaced(&r, &f, "# newer\n").unwrap();
+        let all = list(&r, &f);
+        assert_eq!(all.len(), 1, "the same bytes twice");
+        assert_eq!(std::fs::read(&all[0]).unwrap(), big5);
         let _ = std::fs::remove_dir_all(&r);
     }
 

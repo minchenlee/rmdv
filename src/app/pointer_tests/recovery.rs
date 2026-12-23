@@ -189,6 +189,28 @@ fn restoring_over_newer_edits_keeps_both() {
     assert_eq!(app.editor.as_ref().unwrap().text(), "# Saved\nnewer");
 }
 
+/// Restoring would leave edits that cannot be saved: the file's text is only
+/// a lossy copy of an older encoding.
+#[test]
+fn a_draft_waits_while_its_file_is_view_only() {
+    let desk = Desk::new("view-only");
+    let mut ui = PointerUi::new();
+    crash_while_editing(&desk, &mut ui);
+    let bytes = b"# \xa4\xa4\xa4\xe5\n";
+    std::fs::write(&desk.note, bytes).unwrap();
+
+    let mut app = desk.app();
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let task = app.update(Message::FileLoaded(Ok((desk.note.clone(), text))));
+    run(&mut app, &mut ui, task);
+    assert!(ui.text_bounds(&app, "Restore Edits").is_none());
+    assert_eq!(desk.draft().as_deref(), Some("# Saved\n未存 edits"));
+
+    std::fs::write(&desk.note, "# Saved\n").unwrap();
+    let app = desk.open(&mut ui);
+    assert!(ui.text_bounds(&app, "Restore Edits").is_some());
+}
+
 #[test]
 fn a_draft_that_was_saved_after_all_is_not_offered() {
     let desk = Desk::new("same");

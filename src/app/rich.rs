@@ -1324,10 +1324,7 @@ impl App {
         }
         self.rich.zen_stale = false;
         let Some(path) = self.file.clone().filter(|_| {
-            !is_tex_path(self.file.as_deref())
-                && !is_pdf_path(self.file.as_deref())
-                && !is_csv_path(self.file.as_deref())
-                && !self.is_data_doc
+            self.view_only.is_none() && !is_tex_path(self.file.as_deref()) && !self.is_data_doc
         }) else {
             self.rich.doc = None;
             self.rich_dismiss_popups();

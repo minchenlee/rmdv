@@ -108,6 +108,43 @@ pub(super) fn document_text(bytes: Vec<u8>) -> String {
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
+/// Why a document can be neither edited nor saved: the text on screen is not
+/// what its file holds, so writing it back would destroy the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewOnly {
+    /// Text extracted from a PDF.
+    Pdf,
+    /// A CSV file converted to a Markdown table.
+    Csv,
+    /// Not UTF-8 (a Word document, an image, an older encoding):
+    /// [`document_text`] put U+FFFD where it could not read the bytes.
+    NotUtf8,
+}
+
+impl ViewOnly {
+    /// For the document at `path`, loaded as `text`.
+    pub(super) fn of(path: &Path, text: &str) -> Option<Self> {
+        if is_pdf_path(Some(path)) {
+            return Some(Self::Pdf);
+        }
+        if is_csv_path(Some(path)) {
+            return Some(Self::Csv);
+        }
+        // UTF-8 text may hold a U+FFFD of its own, so the file decides.
+        let lossy = text.contains(char::REPLACEMENT_CHARACTER)
+            && std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err());
+        lossy.then_some(Self::NotUtf8)
+    }
+
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDFs are view-only",
+            Self::Csv => "CSV files are view-only",
+            Self::NotUtf8 => "This file isn't UTF-8 text, so it's view-only",
+        }
+    }
+}
+
 /// Build the tree and file-finder index together on a blocking worker. The
 /// tree-side entry/file budgets guarantee a very large project cannot grow
 /// this task without bound.

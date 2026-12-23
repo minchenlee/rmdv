@@ -501,6 +501,9 @@ pub struct App {
     /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
     pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
+    /// Set when the open document cannot be edited or saved. It goes with
+    /// the text that was loaded, so a rename of the file does not change it.
+    view_only: Option<ViewOnly>,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
     pub reader_select_all: bool,
@@ -920,6 +923,7 @@ impl Default for App {
             dirty: false,
             edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
+            view_only: None,
             reader_select_all: false,
             folded: HashSet::new(),
             hovered_heading: None,
@@ -1226,11 +1230,8 @@ impl App {
         if self.file.is_none() {
             return Task::none();
         }
-        if is_pdf_path(self.file.as_deref()) {
-            return self.show_toast("PDFs are view-only".into());
-        }
-        if is_csv_path(self.file.as_deref()) {
-            return self.show_toast("CSV files are view-only".into());
+        if let Some(view_only) = self.view_only {
+            return self.show_toast(view_only.reason().into());
         }
         // Zen edits the source: WYSIWYG edits still in the debounce first.
         self.rich_settle_now();
@@ -1554,6 +1555,8 @@ impl App {
         } else {
             self.place_now()
         };
+        let view_only_before = self.view_only.take().filter(|_| !switching_file);
+        self.view_only = ViewOnly::of(&path, &src);
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
@@ -1623,6 +1626,10 @@ impl App {
         }
         if switching_file {
             fetches.push(measure_reader(Self::scroll_id()));
+        }
+        // Nothing else tells why such a file takes no typing.
+        if self.view_only == Some(ViewOnly::NotUtf8) && view_only_before != self.view_only {
+            fetches.push(self.show_error_toast(ViewOnly::NotUtf8.reason().into()));
         }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
@@ -3085,9 +3092,8 @@ impl App {
         let rich_owns = self.rich.enabled
             && self.editor.is_none()
             && self.file.is_some()
+            && self.view_only.is_none()
             && !is_tex_path(self.file.as_deref())
-            && !is_pdf_path(self.file.as_deref())
-            && !is_csv_path(self.file.as_deref())
             && !self.is_data_doc;
         if matches!(kind, crate::prepare::Kind::Data(_)) {
             // One synthesized block: no identity to carry, no links.
