@@ -77,7 +77,7 @@
         "Linux",
         "Windows"
       ],
-      "softwareVersion": "0.12.0",
+      "softwareVersion": "0.13.0",
       "datePublished": "2026-05-10",
       "dateModified": "2026-12-06",
       "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
@@ -232,8 +232,8 @@
              data-mac="Download for macOS" data-windows="Download for Windows" data-linux="Download for Linux">Download rmdv</a>
           <a class="btn quiet" href="https://github.com/minchenlee/rmdv">View the source</a>
         </div>
-        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
-        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.12.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
+        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.13.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
       </div>
     </div>
     <figure class="tour" id="tour">
@@ -432,24 +432,28 @@
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>Install rmdv.</h2>
-      <p>Free and open source. Version <span data-version>v0.12.0</span>, <a href="https://github.com/minchenlee/rmdv/releases/latest">read what's new</a>.</p>
+      <p>Free and open source. Version <span data-version>v0.13.0</span>, <a href="https://github.com/minchenlee/rmdv/releases/latest">read what's new</a>.</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
         <div><h3>macOS</h3><p>Signed and notarized. Updates itself.</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_x86_64.dmg">Intel</a></span>
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg">Intel</a></span>
+          <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
           <!-- Hidden until the cask is in minchenlee/homebrew-tap. Remove `hidden` here and in the other language once `brew install` works. -->
           <div class="cmd" data-brew hidden><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
         </div>
       </div>
       <div class="install-row" data-os="windows">
         <div><h3>Windows</h3><p>64-bit. The installer is not code-signed, so SmartScreen may ask you to confirm. PDF files are not supported.</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_0.12.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv.exe">Portable .exe</a></span></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_0.13.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv.exe">Portable .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
         <div><h3>Linux</h3><p>x86_64. Make the file executable, then run it. Updates itself.</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv-v0.12.0-x86_64.AppImage">AppImage</a></span></div>
+        <div class="install-get">
+          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv-v0.13.0-x86_64.AppImage">AppImage</a></span>
+          <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
+        </div>
       </div>
       <div class="install-row">
         <div><h3>From source</h3><p>Rust 1.95 or newer. On Windows, add <code>--no-default-features</code>.</p></div>

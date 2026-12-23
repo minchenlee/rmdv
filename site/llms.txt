@@ -16,11 +16,11 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 ## Source and releases
 
 - [GitHub repository](https://github.com/minchenlee/rmdv): Source code, issue tracker, pull requests. MIT license.
-- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.12.0 (2026-12-06).
+- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.13.0 (2026-12-24).
 
 ## Key facts
 
-Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on the development build that becomes the release after v0.12.0. CPU time, without the GPU. Method and full results: https://github.com/minchenlee/rmdv/blob/main/docs/performance.md
+Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development build of v0.13.0. CPU time, without the GPU. Method and full results: https://github.com/minchenlee/rmdv/blob/main/docs/performance.md
 
 - Open a 2.2 MB Chinese note, from text in memory to first drawn frame: 40 ms
 - Open a 1.7 MB English note: 37 ms
