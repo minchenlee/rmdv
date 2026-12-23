@@ -210,6 +210,13 @@ pub enum Message {
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),
+    /// Settings → Match system appearance.
+    ToggleMatchSystem,
+    /// The theme (by slug) for the system mode that is not on now.
+    SetSystemTheme(String),
+    /// The system's appearance, accent, or Accessibility display options
+    /// changed.
+    SystemLookChanged,
     ReloadThemes,
     ThemeFilesChanged,
     OpenThemesDir,
@@ -606,6 +613,7 @@ pub enum Message {
     /// Close confirmation: keep the window open.
     CloseConfirmCancel,
     WindowUnfocused(iced::window::Id),
+    WindowFocused(iced::window::Id),
     RefreshWindowMode(iced::window::Id),
     /// The window opened at this inner size (the toolbar centers the file
     /// name on it before any resize).

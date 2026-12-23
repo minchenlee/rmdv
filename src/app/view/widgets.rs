@@ -97,7 +97,7 @@ pub(crate) fn action_tip<'a>(
         action.into(),
         shortcut,
         position,
-        std::time::Duration::ZERO,
+        CHROME_TIP_DELAY,
         pal,
     )
 }
@@ -110,15 +110,13 @@ pub(crate) fn label_tip<'a>(
     position: iced::widget::tooltip::Position,
     pal: Palette,
 ) -> Element<'a, Message> {
-    tip(
-        content,
-        label.into(),
-        None,
-        position,
-        std::time::Duration::ZERO,
-        pal,
-    )
+    tip(content, label.into(), None, position, CHROME_TIP_DELAY, pal)
 }
+
+/// Wait before a tooltip of the window chrome opens, as macOS waits: a
+/// pointer crossing the toolbar or the tab list on its way elsewhere opens
+/// none.
+pub(crate) const CHROME_TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Wait before a reader tooltip opens. Fold chevrons and Copy Code buttons
 /// repeat down the document; a pointer sweeping past them opens none, and so

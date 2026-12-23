@@ -88,6 +88,9 @@ impl App {
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
         }
+        if let Some(edited) = self.sync_document_edited() {
+            task = Task::batch([task, edited]);
+        }
         // The document mind map's panel shows a slice the reader band may
         // not cover; whatever changed what it shows, its diagrams render
         // (MDV-034).
@@ -1135,7 +1138,7 @@ impl App {
                 iced::window::latest().and_then(iced::window::drag)
             }
             Message::WindowTitlebarDoubleClick if !self.window_fullscreen => {
-                iced::window::latest().and_then(iced::window::toggle_maximize)
+                self.titlebar_double_click(crate::system_look::titlebar_double_click())
             }
             Message::WindowDrag | Message::WindowTitlebarDoubleClick => Task::none(),
             Message::MindmapNativePinch(delta) => {
@@ -2447,7 +2450,15 @@ impl App {
                 Task::none()
             }
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
+            Message::WindowFocused(id) => {
+                self.window_active = true;
+                self.dispatch_message(Message::RefreshWindowMode(id))
+            }
+            Message::SystemLookChanged => self.set_system_look(crate::system_look::current()),
+            Message::ToggleMatchSystem => self.toggle_match_system(),
+            Message::SetSystemTheme(slug) => self.set_system_theme(slug),
             Message::WindowUnfocused(id) => {
+                self.window_active = false;
                 self.context_menu = None;
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
@@ -3308,72 +3319,13 @@ impl App {
                 Task::none()
             }
             Message::ToggleTheme => {
-                let (next_id, label, pal, typo) = self.next_theme();
-                self.theme_id = next_id.clone();
-                if let theme::ThemeId::Preset(p) = next_id {
-                    self.theme_preset = p;
-                }
-                self.apply_palette(pal);
-                if let Some(t) = typo {
-                    self.set_typography_base(t);
-                }
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(label);
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                let next = self.next_theme();
+                self.pick_theme(next)
             }
-            Message::SetTheme(t) => {
-                self.theme_preset = t;
-                self.apply_palette(theme::palette_for(t));
-                self.theme_id = theme::ThemeId::Preset(t);
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(t.label().to_string());
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
-            }
+            Message::SetTheme(t) => self.pick_theme(theme::ThemeId::Preset(t)),
             Message::SetCustomTheme(slug) => {
-                if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                    let (palette, typography, label) = (t.palette, t.typography, t.name.clone());
-                    self.apply_palette(palette);
-                    self.set_typography_base(typography);
-                    self.theme_id = theme::ThemeId::Custom(slug.clone());
-                    self.persist_theme();
-                    let changed = self.refresh_diagram_theme_id();
-                    let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                    let toast = self.show_toast(label);
-                    if changed {
-                        let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                        Task::batch([
-                            toast,
-                            preview_geometry,
-                            self.prime_diagram_cache(),
-                            preview_assets,
-                        ])
-                    } else {
-                        Task::batch([toast, preview_geometry])
-                    }
+                if self.custom_themes.iter().any(|t| t.slug == slug) {
+                    self.pick_theme(theme::ThemeId::Custom(slug))
                 } else {
                     Task::none()
                 }

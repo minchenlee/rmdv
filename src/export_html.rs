@@ -48,6 +48,9 @@ pub struct AutoLook {
     pub line_spacing: crate::theme::LineSpacing,
     pub reading_width: ReadingWidth,
     pub soft_syntax: bool,
+    /// The themes for a light and a dark system.
+    pub light: Palette,
+    pub dark: Palette,
 }
 
 impl Default for AutoLook {
@@ -57,6 +60,8 @@ impl Default for AutoLook {
             line_spacing: crate::theme::LineSpacing::Default,
             reading_width: ReadingWidth::Default,
             soft_syntax: false,
+            light: Palette::ONE_LIGHT,
+            dark: Palette::ONE_DARK,
         }
     }
 }
@@ -110,6 +115,8 @@ pub fn style_for_cli(theme: Option<&str>) -> Result<(Option<ExportStyle>, AutoLo
         line_spacing: prefs.line_spacing,
         reading_width: prefs.reading_width,
         soft_syntax: prefs.soft_syntax,
+        light: saved_palette(prefs.light_theme.as_deref()).unwrap_or(Palette::ONE_LIGHT),
+        dark: saved_palette(prefs.dark_theme.as_deref()).unwrap_or(Palette::ONE_DARK),
     };
     let slug = match theme {
         Some(t) => t.to_string(),
@@ -155,12 +162,22 @@ pub fn style_for_cli(theme: Option<&str>) -> Result<(Option<ExportStyle>, AutoLo
     ))
 }
 
-/// rmdv's own light and dark defaults (`ThemeMode::System`).
+/// The palette of a theme saved in the settings, if it still exists.
+fn saved_palette(slug: Option<&str>) -> Option<Palette> {
+    let slug = slug?;
+    if let Some(preset) = crate::theme::preset_by_slug(slug) {
+        return Some(crate::theme::palette_for(preset));
+    }
+    crate::theme_load::discover(&mut Vec::new())
+        .into_iter()
+        .chain(crate::theme_load::bundled().iter().cloned())
+        .find(|t| t.slug == slug)
+        .map(|t| t.palette)
+}
+
+/// The themes the app switches between with the system.
 fn auto_styles(look: &AutoLook) -> (ExportStyle, ExportStyle) {
-    (
-        look.style(Palette::ONE_LIGHT),
-        look.style(Palette::ONE_DARK),
-    )
+    (look.style(look.light), look.style(look.dark))
 }
 
 /// Render `src` (Markdown) to a complete HTML document.
@@ -952,6 +969,21 @@ mod tests {
 
     fn export(src: &str) -> String {
         to_html(src, &ExportOptions::default())
+    }
+
+    #[test]
+    fn auto_uses_the_themes_picked_for_light_and_dark() {
+        let look = AutoLook {
+            light: saved_palette(Some("macos-light")).expect("a preset"),
+            dark: saved_palette(Some("macos-dark")).expect("a preset"),
+            ..AutoLook::default()
+        };
+        let css = stylesheet(None, &look);
+        for pal in [Palette::MAC_LIGHT, Palette::MAC_DARK] {
+            let sheet = format!("--bg:{}", css_color(pal.bg));
+            assert!(css.contains(&sheet), "{sheet} missing from {css}");
+        }
+        assert!(saved_palette(Some("no-such-theme")).is_none());
     }
 
     #[test]

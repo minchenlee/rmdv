@@ -43,6 +43,7 @@ pub mod search;
 pub mod select_scope;
 pub mod selectable;
 pub mod stdin_doc;
+pub mod system_look;
 pub mod tabs;
 pub mod terminal;
 pub mod tex;

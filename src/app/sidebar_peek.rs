@@ -78,6 +78,9 @@ impl App {
             return Task::none();
         }
         self.sidebar_peek = false;
+        if self.system.reduce_motion {
+            return Task::none();
+        }
         self.sidebar_peek_retracting = true;
         let generation = self.sidebar_peek_generation;
         Task::perform(
