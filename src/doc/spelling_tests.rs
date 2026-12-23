@@ -161,6 +161,49 @@ fn rich_chinese_punctuation_is_not_syntax() {
     }
 }
 
+fn bold_of(d: &Document) -> String {
+    let rich = d.nodes()[0].rich().unwrap();
+    let bold = rich.runs().filter(|(_, m)| m.bold);
+    bold.map(|(range, _)| &rich.text()[range]).collect()
+}
+
+#[test]
+fn rich_bold_before_chinese_punctuation_is_written_as_typed() {
+    for (typed, bold) in [
+        ("成長 **12%**，主要來自企業方案。", "12%"),
+        ("他說，**\"好\"**。", "\"好\""),
+    ] {
+        let mut d = at("", 0, 0);
+        type_str(&mut d, typed);
+        assert_eq!(d.markdown().trim_end(), typed);
+        assert_eq!(bold_of(&d), bold, "{typed}");
+    }
+}
+
+/// Bold that needs the CJK emphasis rewrite stays as its author wrote it,
+/// also when an edit nearby takes an escape or a reference.
+#[test]
+fn rich_bold_beside_chinese_letters_stays_as_written() {
+    let src = "進度**100%**完成，執行 **`make`**，看**(重點)**的說明。\n";
+    let bold = "100%make(重點)";
+    let caret = |s: &str| src.replace(['`', '*'], "").find(s).unwrap();
+    for (byte, typed, want) in [
+        (caret("度"), "x", src.replace("度", "x度")),
+        (caret("完"), "x", src.replace("%**", "%x**")),
+        (caret("成"), "*", src.replace("成", "*成")),
+        (caret("make"), "x", src.replace("**`m", "&#120;**`m")),
+        (caret("，看"), "x", src.replace("e`", "e`x")),
+        (caret("說"), "**b**", src.replace("說", "**b**說")),
+    ] {
+        let mut d = at(src, 0, byte);
+        assert_eq!(bold_of(&d), bold);
+        type_str(&mut d, typed);
+        assert_eq!(d.markdown(), want);
+        let back = doc(&want);
+        assert_eq!(bold_of(&back), bold_of(&d), "{want}");
+    }
+}
+
 #[test]
 fn rich_emphasis_with_chinese_after_a_fence_in_a_list() {
     // The rewrite for CJK emphasis lost track of a fence behind a marker.
