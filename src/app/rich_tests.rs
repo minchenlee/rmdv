@@ -39,6 +39,13 @@ struct H {
 
 fn renderer() -> iced::Renderer {
     use iced::advanced::renderer::Headless;
+    // The bundled faces, as `main` registers them: where a click lands in a
+    // line must not depend on the fonts this machine has.
+    static FONTS: std::sync::Once = std::sync::Once::new();
+    FONTS.call_once(|| {
+        crate::fonts::load();
+        crate::fonts::forget_shaped_runs();
+    });
     iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
         iced::Font::DEFAULT,
         iced::Pixels(16.0),
@@ -1616,7 +1623,9 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         let p = at(x, y);
         (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() > 64)
     };
-    // The box: runs of at least 3 box-coloured pixels, below the toolbar.
+    // The box: runs of at least 12 box-coloured pixels (its rows above and
+    // below the letters), under the toolbar. The soft edge of a letter can
+    // have the box's colour for a few pixels.
     let (mut left, mut right, mut rows) = (usize::MAX, 0, Vec::new());
     for y in 40..SIZE.height as usize - 40 {
         let mut run = 0;
@@ -1624,7 +1633,7 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         for x in 200..w - 24 {
             if is_chip(x, y) {
                 run += 1;
-                if run >= 3 {
+                if run >= 12 {
                     left = left.min(x + 1 - run);
                     right = right.max(x);
                     hit = true;
@@ -1638,6 +1647,7 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         }
     }
     assert!(!rows.is_empty(), "no code box in the shot");
+    let rows: Vec<usize> = (rows[0]..=rows[rows.len() - 1]).collect();
     let ink_before = rows
         .iter()
         .flat_map(|&y| (200..left).filter(move |&x| is_ink(x, y)))
