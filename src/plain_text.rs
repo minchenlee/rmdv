@@ -32,7 +32,7 @@ fn block(b: &Block) -> Option<String> {
             start,
             items,
         } => list(*ordered, *start, items),
-        Block::Table { headers, rows } => std::iter::once(headers)
+        Block::Table { headers, rows, .. } => std::iter::once(headers)
             .chain(rows)
             .map(|row| {
                 row.iter()
@@ -101,7 +101,7 @@ fn list(ordered: bool, start: u64, items: &[ListItem]) -> String {
     out.join("\n")
 }
 
-fn inlines_text(inlines: &[Inline]) -> String {
+pub(crate) fn inlines_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for i in inlines {
         push_inline(i, &mut out);
@@ -111,8 +111,15 @@ fn inlines_text(inlines: &[Inline]) -> String {
 
 fn push_inline(i: &Inline, out: &mut String) {
     match i {
-        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => out.push_str(s),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(s)
+        | Inline::Code(s)
+        | Inline::Math { text: s, .. }
+        | Inline::Image { alt: s, .. } => out.push_str(s),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             c.iter().for_each(|x| push_inline(x, out));
         }
         Inline::Link { children, .. } => children.iter().for_each(|x| push_inline(x, out)),

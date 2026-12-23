@@ -72,6 +72,13 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             fragment,
             is_tex,
         } => {
+            let note = fragment
+                .strip_prefix('^')
+                .and_then(|label| Some((label, crate::parser::inline_footnote(&source, label)?)));
+            if let Some((label, note)) = note {
+                let title = format!("Footnote {label}");
+                return Some(crate::link_preview::excerpt(&note, None, &title));
+            }
             let line = line_for_fragment(&source, &fragment, is_tex)?;
             let title = fragment_title(&source, &fragment);
             Some(crate::link_preview::excerpt(&source, Some(line), &title))

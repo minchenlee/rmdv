@@ -138,6 +138,8 @@ pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
 }
 
 pub(super) fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
+    // The wheel ends a jump's hold, as `App::subscription` listens for.
+    send(app, ui, Message::SmoothScrollStop);
     for _ in 0..steps {
         let messages = ui.wheel(app, READER);
         for message in messages {
@@ -248,7 +250,7 @@ fn a_second_back_before_the_first_lands_keeps_the_stop_position() {
     // Positions are a fraction of the scroll range.
     let kept = app.history.forward.last().map(|e| e.position);
     assert!(
-        kept.is_some_and(|p| p > 0.05),
+        kept.is_some_and(|p| p.fraction > 0.05),
         "a.md waits on Forward below the top: {kept:?}"
     );
 

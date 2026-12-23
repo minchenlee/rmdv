@@ -15,7 +15,7 @@ fn make_blocks(n: usize) -> Vec<(BlockId, Block)> {
 
 #[test]
 fn window_padding_extends_past_viewport() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
+    let blocks = make_blocks(VIRT_MIN_BLOCKS * 16);
     let cache = HeightCache::default();
     let mut w = VirtWindow::default();
     let offset = 8_000.0;
@@ -45,7 +45,7 @@ fn measured_height_overrides_estimate() {
 
 #[test]
 fn hysteresis_band_avoids_rebuild_for_small_deltas() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
+    let blocks = make_blocks(VIRT_MIN_BLOCKS * 16);
     let cache = HeightCache::default();
     let mut w = VirtWindow::default();
     w.rebuild(&blocks, &HashSet::new(), &cache, 8_000.0, 400.0);
@@ -58,7 +58,7 @@ fn hysteresis_band_avoids_rebuild_for_small_deltas() {
 
 #[test]
 fn spacers_preserve_total_scroll_geometry() {
-    let blocks = make_blocks(VIRT_MIN_BLOCKS * 4);
+    let blocks = make_blocks(VIRT_MIN_BLOCKS * 16);
     let cache = HeightCache::default();
     let mut w = VirtWindow::default();
     w.rebuild(&blocks, &HashSet::new(), &cache, 8_000.0, 400.0);

@@ -994,51 +994,28 @@ fn rich_text_structure_app_large_list_start_number_parity() {
 
 #[test]
 fn rich_text_structure_app_wide_list_marker_does_not_overlap_text() {
+    /// Left and right of the marker and left of the text on the first line:
+    /// a marker's own letters stand closer than `GAP`, the text farther.
     fn marker_and_text_bounds(rgba: &[u8]) -> (usize, usize, usize) {
+        const GAP: usize = 5;
         let w = SHOT.width as usize;
-        let h = SHOT.height as usize;
-        let is_accent = |p: usize| {
-            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
-            r > 130 && r > g.saturating_add(30) && r > b.saturating_add(60)
+        let ink = |x: usize, y: usize| {
+            let (p, ground) = ((y * w + x) * 4, (y * w + w - 40) * 4);
+            (0..3).any(|k| rgba[p + k].abs_diff(rgba[ground + k]) > 60)
         };
-        let is_body = |p: usize| {
-            let (r, g, b) = (rgba[p], rgba[p + 1], rgba[p + 2]);
-            r > 140 && g > 140 && b > 140 && r.abs_diff(b) < 25
-        };
-        let mut y_min = usize::MAX;
-        let mut y_max = 0usize;
-        for y in 48..h.saturating_sub(40) {
-            for x in 0..w {
-                if is_accent((y * w + x) * 4) {
-                    y_min = y_min.min(y);
-                    y_max = y_max.max(y);
-                }
+        let row = (48..SHOT.height as usize - 40)
+            .find(|&y| (0..w).any(|x| ink(x, y)))
+            .expect("a line of text");
+        let mut columns = (0..w).filter(|&x| (row..row + 28).any(|y| ink(x, y)));
+        let left = columns.next().expect("a marker");
+        let mut right = left;
+        for x in columns {
+            if x > right + GAP {
+                return (left, right, x);
             }
+            right = x;
         }
-        assert!(y_min <= y_max, "no accent marker pixels found");
-        // Focus on the first line band so only the first item's marker + text are measured.
-        let band_end = (y_min + 28).min(y_max + 1);
-        let mut m_left = usize::MAX;
-        let mut m_right = 0usize;
-        for y in y_min..band_end {
-            for x in 0..w {
-                if is_accent((y * w + x) * 4) {
-                    m_left = m_left.min(x);
-                    m_right = m_right.max(x);
-                }
-            }
-        }
-        let mut t_left = usize::MAX;
-        for y in y_min..band_end {
-            for x in m_left..w {
-                if is_body((y * w + x) * 4) {
-                    t_left = t_left.min(x);
-                    break;
-                }
-            }
-        }
-        assert!(t_left < w, "no body text pixels found");
-        (m_left, m_right, t_left)
+        panic!("no text beside the marker");
     }
 
     let mut shots = Shots::new();

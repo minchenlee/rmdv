@@ -17,7 +17,10 @@ pub use rows::{
 };
 pub use surface::Surface;
 pub use text_layout::SurfaceStyle;
-pub use view::{Action, DropSlot, Edit, Mark, Motion, Request, TableGrip, Target, TextPos, View};
+pub use view::{
+    Action, DropSlot, Edit, HeldAt, HeldSpot, Mark, Motion, Request, TableGrip, Target, TextPos,
+    View,
+};
 
 #[cfg(test)]
 mod tests;

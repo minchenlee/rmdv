@@ -11,6 +11,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Atomically replace `path` with `contents`, creating the parent directory.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, contents, |_| Ok(()))
+}
+
+/// [`write_atomic`], with `finish` run on the temp file before it takes
+/// `path`'s place (to set permissions, for example).
+pub fn write_atomic_with(
+    path: &Path,
+    contents: &[u8],
+    finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     let parent = path
@@ -33,6 +43,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let result = (|| {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(contents)?;
+        finish(&file)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)
     })();

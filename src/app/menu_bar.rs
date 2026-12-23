@@ -127,6 +127,8 @@ pub(super) enum MenuCommand {
     CommandPalette,
     Back,
     Forward,
+    GoToHeading,
+    ReopenTab,
     Tab(u8),
     NextTab,
     PreviousTab,
@@ -182,7 +184,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 50] = [
+    pub(super) const ALL: [MenuCommand; 52] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -218,6 +220,8 @@ impl MenuCommand {
         MenuCommand::CommandPalette,
         MenuCommand::Back,
         MenuCommand::Forward,
+        MenuCommand::GoToHeading,
+        MenuCommand::ReopenTab,
         MenuCommand::Tab(0),
         MenuCommand::Tab(1),
         MenuCommand::Tab(2),
@@ -358,6 +362,12 @@ impl MenuCommand {
             }),
             C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']'), |m| {
                 matches!(m, Message::HistoryGo(HistoryDir::Forward))
+            }),
+            C::GoToHeading => keyed(p("Go to Heading…"), Shortcut::cmd_shift('o'), |m| {
+                matches!(m, Message::OpenHeadingList)
+            }),
+            C::ReopenTab => keyed(p("Reopen Closed Tab"), Shortcut::cmd_shift('t'), |m| {
+                matches!(m, Message::TabReopenClosed)
             }),
             C::Tab(index) => {
                 let index = usize::from(index).min(TAB_SHORTCUTS - 1);
@@ -561,6 +571,7 @@ impl App {
                 Entry::Separator,
                 item(C::CloseTab),
                 item(C::CloseWindow),
+                item(C::ReopenTab),
                 Entry::Separator,
                 item(C::Refresh),
                 item(C::RevealInFinder),
@@ -621,6 +632,7 @@ impl App {
             vec![
                 item(C::Back),
                 item(C::Forward),
+                item(C::GoToHeading),
                 Entry::Separator,
                 Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
                 item(C::NextTab),
@@ -843,10 +855,7 @@ impl App {
                 };
                 view == current
             }
-            C::ToggleSidebar => self.sidebar_open && !full_mindmap,
             C::AlwaysShowToolbar => self.prefs.toolbar == crate::prefs::ToolbarMode::Always,
-            C::ToggleFooter => self.show_footer,
-            C::ShowHidden => self.show_hidden,
             C::Tab(index) => {
                 usize::from(index) < self.tabs.len() && self.tabs.active == usize::from(index)
             }
@@ -854,9 +863,15 @@ impl App {
         }
     }
 
-    /// The tab titles now, by tag: a tab item names its file ("Tab 2:
-    /// b.md").
+    /// The titles that change, by tag: a tab item names its file ("Tab 2:
+    /// b.md"), and an item that shows or hides something says which, as in
+    /// other macOS apps.
     pub(super) fn menu_titles(&self) -> Vec<(u32, String)> {
+        let show_hide = |command: MenuCommand, shown: bool, what: &str| {
+            let verb = if shown { "Hide" } else { "Show" };
+            (command.tag(), format!("{verb} {what}"))
+        };
+        let sidebar = self.sidebar_open && self.full_mindmap.is_none();
         (0..TAB_SHORTCUTS as u8)
             .map(|index| {
                 let base = TAB_TITLES[usize::from(index)];
@@ -866,6 +881,11 @@ impl App {
                 };
                 (MenuCommand::Tab(index).tag(), title)
             })
+            .chain([
+                show_hide(MenuCommand::ToggleSidebar, sidebar, "Sidebar"),
+                show_hide(MenuCommand::ToggleFooter, self.show_footer, "Status Footer"),
+                show_hide(MenuCommand::ShowHidden, self.show_hidden, "Hidden Files"),
+            ])
             .collect()
     }
 
@@ -1522,9 +1542,9 @@ mod tests {
         let checked = |command: MenuCommand| state.is_checked(command.tag());
         assert!(checked(C::View(ToolbarView::Read)));
         assert!(!checked(C::View(ToolbarView::Edit)));
-        assert_eq!(checked(C::ToggleSidebar), app.sidebar_open);
-        assert_eq!(checked(C::ShowHidden), app.show_hidden);
-        assert_eq!(checked(C::ToggleFooter), app.show_footer);
+        for command in [C::ToggleSidebar, C::ShowHidden, C::ToggleFooter] {
+            assert!(!checked(command), "{command:?} says Show or Hide instead");
+        }
         assert_eq!(
             checked(C::AlwaysShowToolbar),
             app.prefs.toolbar == crate::prefs::ToolbarMode::Always
@@ -1538,7 +1558,6 @@ mod tests {
         let _ = full.update(Message::ToggleFullMindmap);
         let full = full.menu_state();
         assert!(full.is_checked(C::View(ToolbarView::FullMindmap).tag()));
-        assert!(!full.is_checked(C::ToggleSidebar.tag()), "no sidebar shows");
 
         let mut confirm = editing_app();
         confirm.dirty = true;
@@ -1566,11 +1585,51 @@ mod tests {
         assert_eq!(title(0), Some("Tab 1: a.md"));
         assert_eq!(title(1), Some("Tab 2: b.md"));
         assert_eq!(title(2), Some("Tab 3"));
-        assert_eq!(titles.len(), TAB_SHORTCUTS);
         let state = app.menu_state();
         assert!(state.is_checked(MenuCommand::Tab(1).tag()));
         assert!(state.is_enabled(MenuCommand::Tab(1).tag()));
         assert!(!state.is_enabled(MenuCommand::Tab(2).tag()));
+    }
+
+    #[test]
+    fn show_and_hide_items_name_what_a_click_does() {
+        let mut app = reader_app();
+        let title = |app: &App, command: MenuCommand| {
+            app.menu_titles()
+                .into_iter()
+                .find(|(tag, _)| *tag == command.tag())
+                .map(|(_, title)| title)
+                .expect("a live title")
+        };
+        for (command, message, what) in [
+            (
+                MenuCommand::ToggleSidebar,
+                Message::ToggleSidebar,
+                "Sidebar",
+            ),
+            (
+                MenuCommand::ToggleFooter,
+                Message::ToggleFooter,
+                "Status Footer",
+            ),
+            (
+                MenuCommand::ShowHidden,
+                Message::ToggleHidden,
+                "Hidden Files",
+            ),
+        ] {
+            let before = title(&app, command);
+            let _ = app.update(message);
+            let after = title(&app, command);
+            assert_ne!(before, after);
+            for shown in [&before, &after] {
+                assert!(
+                    *shown == format!("Show {what}") || *shown == format!("Hide {what}"),
+                    "{shown}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(app.prefs_persistence_path.clone().unwrap());
     }
 
     #[test]
@@ -1586,7 +1645,7 @@ mod tests {
             let _ = app.update(Message::Noop);
         }
         assert_eq!(app.menu_pushed.pushes, [1, 1, 1], "nothing changed");
-        let _ = app.update(Message::ToggleSidebar);
+        let _ = app.update(Message::SetToolbarMode(crate::prefs::ToolbarMode::OnHover));
         assert_eq!(app.menu_pushed.pushes, [2, 1, 1], "only the state changed");
         app.tabs
             .open_after_active(crate::tabs::Tab::new("/tmp/menu-bar-ws/z.md".into(), None));

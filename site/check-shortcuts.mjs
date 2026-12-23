@@ -73,7 +73,46 @@ const contracts = [
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>K</kbd>', 'class="key-then">then</span>', '<kbd>0–6</kbd>'],
     native: [
       '"k" if cmd && !editing => return Message::FoldChordStart',
-      'kbd("Fold to Level (then 0–6)", "⌘K")',
+      'kbd("Fold to Level", "⌘K 0–6"',
+    ],
+  },
+  {
+    id: 'find-in-document',
+    action: 'Find in Document',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>F</kbd>'],
+    native: ['"f" if cmd => return Message::ToggleSearch', '("⌘F", "Find in Document")'],
+  },
+  {
+    id: 'command-palette',
+    action: 'Command Palette',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>⇧</kbd>', '<kbd>P</kbd>'],
+    native: [
+      '"p" if cmd && mods.shift() => return Message::OpenCommandPalette',
+      '("⌘⇧P", "Command Palette")',
+    ],
+  },
+  {
+    id: 'show-tab',
+    action: 'Show tab 1 to 9',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>1–9</kbd>'],
+    native: ['("⌘1–9", "Show tab 1 to 9")'],
+  },
+  {
+    id: 'toggle-panel',
+    action: 'Show / hide tabs and files',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>\\</kbd>'],
+    native: [
+      '"b" | "\\\\" if cmd => return Message::ToggleSidebar',
+      '("⌘\\\\", "Show / hide tabs and files")',
+    ],
+  },
+  {
+    id: 'cycle-theme',
+    action: 'Cycle Theme',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>T</kbd>'],
+    native: [
+      '"t" if cmd && !mods.shift() => return Message::ToggleTheme',
+      '("⌘T", "Cycle Theme")',
     ],
   },
   {
@@ -139,7 +178,7 @@ for (const fragment of ['appShortcutPreviews', 'openAppExperience', '.command-pr
 for (const fragment of ['data-preview=', 'data-native-view=', 'id="app-demo"']) {
   if (html.includes(fragment)) failures.push(`website app-shortcut preview markup returned: ${fragment}`);
 }
-if (!html.includes('The seven app shortcuts above are shown for reference and are not captured by this website.')) {
+if (!html.includes('These shortcuts belong to the app and are not captured by this website.')) {
   failures.push('static app-shortcut boundary is not clearly labeled');
 }
 if (!html.includes('Keyboard shortcuts for this website')) {
@@ -179,7 +218,7 @@ for (const feature of [
   'Fuzzy file finder (Cmd+P)',
   'Mindmap view for Markdown, JSON, YAML, and TOML documents (Cmd+M)',
   'Full Mindmap workspace navigation for folders and files (Cmd+Shift+M)',
-  'Vault-wide search with Zed-style full-page results (Cmd+Shift+F)',
+  'Vault-wide search with full-page results (Cmd+Shift+F)',
   'In-document search (Cmd+F)',
   'Edit mode (Cmd+E)',
   'Reader heading and Document Mindmap depth folding (Cmd+K 0-6)',

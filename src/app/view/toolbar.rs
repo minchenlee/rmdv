@@ -48,6 +48,7 @@ pub(in crate::app) fn toolbar<'a>(
     pal: Palette,
     look: ToolbarLook,
 ) -> Element<'a, Message> {
+    let pal = app.window_chrome(pal);
     let full_mindmap = app.full_mindmap.is_some();
     let has_file = app.file.is_some();
     let sidebar_visible = !full_mindmap && app.sidebar_open && app.workspace.is_some();
@@ -209,15 +210,7 @@ pub(in crate::app) fn toolbar<'a>(
     .align_y(iced::Alignment::Center);
     let segments = container(segments)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        });
+        .style(move |_| segment_track(pal));
 
     let mut right = irow![segments].spacing(2).align_y(iced::Alignment::Center);
     // Settings covers Full Mindmap: its actions hide, as the island did.
@@ -342,7 +335,7 @@ pub(in crate::app) fn toolbar<'a>(
     // Its blank space moves the window, as the titlebar it replaces does.
     // Opaque: where no drag area takes the press (a native title bar), a
     // press on blank space still must not reach the editor under it.
-    let bar = iced::widget::opaque(window_drag_area(bar));
+    let bar = arrow_cursor(iced::widget::opaque(window_drag_area(bar)));
     if look.hairline {
         column![
             bar,
@@ -433,26 +426,6 @@ fn view_segment<'a>(
         button(content)
             .padding(Padding::from([3, 10]))
             .on_press_maybe(on_press)
-            .style(move |_, status| button::Style {
-                background: if selected {
-                    Some(pal.surface_alt.into())
-                } else if enabled && matches!(status, button::Status::Hovered) {
-                    Some(pal.hover().into())
-                } else {
-                    None
-                },
-                text_color: if selected {
-                    pal.fg
-                } else if enabled {
-                    pal.muted
-                } else {
-                    pal.subtle
-                },
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            .style(move |_, status| segment_style(selected, enabled, status, pal)),
     )
 }

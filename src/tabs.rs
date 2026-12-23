@@ -34,6 +34,9 @@ pub struct TabContext {
     /// Reader position as a relative [0, 1] offset of the scrollable range.
     #[serde(default)]
     pub body_position: f32,
+    /// The same by content, which a changed layout does not shift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::reading_log::Place>,
     /// Document-Mindmap selection, by the stable parser block id.
     #[serde(default)]
     pub mindmap_selection: Option<u64>,
@@ -42,6 +45,13 @@ pub struct TabContext {
 }
 
 impl TabContext {
+    pub fn position(&self) -> crate::reading_log::Position {
+        crate::reading_log::Position {
+            fraction: self.body_position,
+            place: self.place,
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
         self.body_position = normalize_position(self.body_position);
         self
@@ -160,6 +170,21 @@ impl Tabs {
         };
         self.tabs.insert(index, tab);
         self.active = index;
+        Some(index)
+    }
+
+    /// Insert `tab` at `index` (the end, when the list got shorter) without
+    /// showing it: the active tab stays the same. Returns its index, or
+    /// `None` when the list is full.
+    pub fn insert_at(&mut self, index: usize, tab: Tab) -> Option<usize> {
+        if self.tabs.len() >= MAX_TABS {
+            return None;
+        }
+        let index = index.min(self.tabs.len());
+        if !self.tabs.is_empty() && index <= self.active {
+            self.active += 1;
+        }
+        self.tabs.insert(index, tab);
         Some(index)
     }
 

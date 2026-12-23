@@ -35,6 +35,8 @@
 //! its own word, so OpenType pair kerning cannot do this.
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
+/// The regular CJK faces, for drawings that rmdv rasterizes itself.
+pub const CJK_REGULAR: [&[u8]; 2] = [TC_REGULAR, SC_REGULAR];
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
 
 pub const BUNDLED: [&[u8]; 13] = [
@@ -55,8 +57,48 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
 
+/// Adds the bundled faces to the app's fonts. The first use of the font
+/// system scans the system's fonts too, a good part of a cold start, so
+/// `main` calls this on a thread of its own before it does anything else. A
+/// second call returns once the first is done: call it before any text is
+/// laid out.
+pub fn load() {
+    static LOADED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    LOADED.get_or_init(|| {
+        use iced::advanced::graphics::text::{cosmic_text::fontdb::Source, font_system};
+        let mut fonts = font_system().write().unwrap_or_else(|e| e.into_inner());
+        let db = fonts.raw().db_mut();
+        for face in BUNDLED {
+            // Not `iced::Settings::fonts`: iced copies those to the heap.
+            db.load_font_source(Source::Binary(std::sync::Arc::new(face)));
+        }
+    });
+}
+
+/// Forgets text shaped so far. Call it after adding fonts: a run shaped
+/// before could keep a fallback glyph.
+pub fn forget_shaped_runs() {
+    use iced::advanced::graphics::text;
+    if let Ok(mut fonts) = text::font_system().write() {
+        fonts.raw().shape_run_cache = text::cosmic_text::ShapeRunCache::default();
+    }
+}
+
+/// Drops shaped runs that nothing asked for since the call before last, so
+/// the cache holds what was read lately, not every document of the session.
+pub fn trim_shaped_runs() {
+    if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
+        fonts.raw().shape_run_cache.trim(2);
+    }
+}
+
 /// The family inline math is set in.
 pub const MATH_FAMILY: &str = iced_selection::selection::MATH_FAMILY;
+
+/// The face code is set in, everywhere: the bundled JetBrains Mono. The
+/// generic monospace family differs on every system (Menlo, DejaVu, Courier).
+pub const MONO: iced::Font = iced::Font::with_name(MONO_FAMILY);
+pub const MONO_FAMILY: &str = "JetBrains Mono";
 
 /// Brackets and stops that the half-width face covers: opening brackets
 /// first (the first `OPENING` characters), then closing brackets and stops.

@@ -3,6 +3,12 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize)]
 pub struct BlockId(pub u64);
 
+/// How many containers (quotes, lists, callouts, emphasis) the parsers nest.
+/// Hashing, layout and drawing recurse into them, so a file of ten thousand
+/// `>` would run out of stack and take the app down. Deeper content is kept
+/// and joins the deepest container.
+pub const MAX_NESTING: usize = 48;
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum Block {
     Heading {
@@ -26,6 +32,10 @@ pub enum Block {
         items: Vec<ListItem>,
     },
     Table {
+        /// How each column is aligned (`:--`, `:-:`, `--:`). Not serialized
+        /// when no column says.
+        #[serde(skip_serializing_if = "no_align")]
+        aligns: Vec<Align>,
         headers: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
     },
@@ -36,6 +46,10 @@ pub enum Block {
         /// instead of opening the image viewer.
         #[serde(skip_serializing_if = "Option::is_none")]
         link: Option<String>,
+        /// The width the note gives it (`![[a.png|300]]`,
+        /// `<img width="300">`), in logical pixels.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
     },
     Diagram {
         kind: DiagramKind,
@@ -56,6 +70,29 @@ pub enum Block {
         /// `None` not foldable.
         fold: Option<bool>,
     },
+}
+
+/// Alignment of a table column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum Align {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// An HTML tag kept as inline style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum InlineTag {
+    /// `<u>`, `<ins>`.
+    Underline,
+    /// `<sub>`, `H~2~O`.
+    Sub,
+    /// `<sup>`.
+    Sup,
+    /// `<kbd>`.
+    Kbd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -88,6 +125,18 @@ pub enum Inline {
         text: String,
         shown: String,
     },
+    /// Text in an HTML style tag.
+    Tag {
+        tag: InlineTag,
+        children: Vec<Inline>,
+    },
+    /// An image in a table cell; elsewhere an image is a [`Block::Image`].
+    Image {
+        url: String,
+        alt: String,
+        link: Option<String>,
+        width: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -119,4 +168,23 @@ pub enum HlStyle {
 
 fn is_one(n: &u64) -> bool {
     *n == 1
+}
+
+fn no_align(aligns: &[Align]) -> bool {
+    aligns.iter().all(|a| *a == Align::None)
+}
+
+/// The urls of the images in a table's cells, in reading order.
+pub fn cell_images<'a>(
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+) -> impl Iterator<Item = &'a str> {
+    headers
+        .iter()
+        .chain(rows.iter().flatten())
+        .flatten()
+        .filter_map(|i| match i {
+            Inline::Image { url, .. } => Some(url.as_str()),
+            _ => None,
+        })
 }

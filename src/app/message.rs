@@ -39,9 +39,10 @@ pub enum Message {
     VaultQueryChanged(String),
     /// The vault page's clear button: empty the query and focus the field.
     VaultQueryClear,
-    /// Run the search for the current query (Enter when the query has changed).
+    /// Search for the current query now, without waiting for a typing pause.
     VaultRunSearch,
-    /// Enter in the vault page: search if the query was edited, else open the hit.
+    /// Enter in the vault page: open the hit, or search now if the results
+    /// shown are not for the current query yet.
     VaultEnter,
     VaultSearchDone(crate::vault_search::VaultResults),
     VaultMove(isize),
@@ -61,6 +62,10 @@ pub enum Message {
         line: u32,
     },
     VaultToggleFile(PathBuf),
+    /// Show a file's further hits, or only its best ones again.
+    VaultToggleMore(PathBuf),
+    /// [`Message::VaultToggleMore`] for the file the cursor is in (Tab).
+    VaultToggleMoreSelected,
     VaultClose,
     /// Apply a measured absolute scroll offset to the vault results page.
     VaultScrollTo(f32),
@@ -74,6 +79,18 @@ pub enum Message {
     TabClose(usize),
     /// ⌘W: close the active tab; with one tab, close the window.
     TabCloseActive,
+    /// ⌘⇧T: open the tab closed last again.
+    TabReopenClosed,
+    /// ⌘⇧O: pick a heading of the open document.
+    OpenHeadingList,
+    /// `f`: pick a link of the open document.
+    OpenLinkList,
+    /// `]` / `[`: the next (1) or previous (-1) heading.
+    HeadingStep(i8),
+    /// `}` / `{`: the next (1) or previous (-1) file of the folder.
+    FileStep(i8),
+    /// A press in the reader: it takes the keys the sidebar had.
+    ReaderPressed,
     /// ⌘⇧W: close the window.
     CloseWindowFromKeys,
     /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
@@ -152,6 +169,12 @@ pub enum Message {
         generation: u64,
         result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
     },
+    /// Colors of the open document's long code blocks, by block index, worked
+    /// out after its text was shown.
+    CodeColored {
+        generation: u64,
+        spans: Vec<(usize, Vec<crate::ast::HlSpan>)>,
+    },
     FileLoadCompleted {
         generation: u64,
         result: Result<(PathBuf, String), String>,
@@ -201,6 +224,13 @@ pub enum Message {
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),
+    /// Settings → Match system appearance.
+    ToggleMatchSystem,
+    /// The theme (by slug) for the system mode that is not on now.
+    SetSystemTheme(String),
+    /// The system's appearance, accent, or Accessibility display options
+    /// changed.
+    SystemLookChanged,
     ReloadThemes,
     ThemeFilesChanged,
     OpenThemesDir,
@@ -223,6 +253,9 @@ pub enum Message {
     },
     TreeMove(isize),
     TreeActivate,
+    /// Space (1) or Shift-Space (-1) while the tree has the keys: a page of
+    /// the reader when the tree cursor is on the open file, else as Enter.
+    TreeSpace(f32),
     OutlineMove(isize),
     OutlineActivate,
     /// The pointer entered (true) or left (false) the outline list.
@@ -259,7 +292,20 @@ pub enum Message {
     ScrollPage(f32),
     /// Scroll the reader to this absolute offset; eased when smooth
     /// scrolling is on. Jumps (outline, goto, find) land with this.
-    GlideBodyTo(f32),
+    GlideBodyTo(f32, super::scroll_tasks::Jump),
+    /// How far a sliding jump still has to go, measured from the laid-out
+    /// page.
+    JumpAimed(super::scroll_tasks::Jump, f32),
+    /// The reader's top line, read off the page after a scroll came to rest.
+    ReaderTopLine(Option<super::scroll_tasks::TopLine>),
+    /// The same for a waiting `rmdv current`: its request id and reply.
+    IpcCurrentRead(
+        u64,
+        std::sync::Arc<
+            std::sync::Mutex<Option<iced::futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+        >,
+        Option<super::scroll_tasks::TopLine>,
+    ),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.
@@ -314,6 +360,10 @@ pub enum Message {
     OverlayScrolled(iced::widget::scrollable::Viewport),
     VaultScrolled(iced::widget::scrollable::Viewport),
     BodyScrolled(iced::widget::scrollable::Viewport),
+    /// The reader's layout right after another file was installed. The
+    /// scrollable reports a viewport only when it changes, so a file as tall
+    /// as the last one would otherwise leave the app without one.
+    ReaderLaidOut(ReaderLayout),
     TableScrolled,
     ScrollerTick,
     /// The pointer entered (`true`) or left the reader scrollbar's strip
@@ -334,9 +384,7 @@ pub enum Message {
     /// A double click on the sidebar divider: back to the default width.
     SidebarResetWidth,
     /// Deferred body scroll restore. Emitted after a toggle that reinitialises
-    /// the body scrollable. `RestoreBodySnap(y)` uses relative offset [0..1];
-    /// `RestoreBodyScroll(y)` uses absolute px offset.
-    RestoreBodySnap(f32),
+    /// the body scrollable, with its offset in px.
     RestoreBodyScroll(f32),
     /// Real laid-out heights for windowed blocks, harvested by a widget
     /// operation after a virt-window rebuild. Feeds `HeightCache` so prefix
@@ -345,13 +393,24 @@ pub enum Message {
     /// viewport hasn't moved since (a nav jump in between would make the
     /// compensation fight the landing).
     BlockHeightsMeasured(Vec<(crate::ast::BlockId, f32)>, f32),
+    /// Rows of a long block above the reader's viewport turned out this much
+    /// taller than estimated: scroll along, so the text in view stays put.
+    ReaderRowsShifted(f32),
     ToastExpire(u64),
     /// Install the CLI symlink from the packaged app.
     InstallCli,
     /// Result of the asynchronous CLI installation attempt.
     CliInstallFinished(Result<(), String>),
     /// An update was downloaded + verified and is ready to install.
-    UpdateAvailable(crate::update::ReadyUpdate),
+    /// Look for a new version. A check the person asked for reports what it
+    /// found; one the app makes by itself speaks up only for an update.
+    CheckForUpdate {
+        manual: bool,
+    },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Outcome>, String>,
+    },
     /// User confirmed install: self-replace + relaunch.
     InstallUpdate,
     /// User dismissed the update banner.
@@ -584,6 +643,7 @@ pub enum Message {
     /// Close confirmation: keep the window open.
     CloseConfirmCancel,
     WindowUnfocused(iced::window::Id),
+    WindowFocused(iced::window::Id),
     RefreshWindowMode(iced::window::Id),
     /// The window opened at this inner size (the toolbar centers the file
     /// name on it before any resize).
@@ -623,6 +683,14 @@ pub enum Message {
     ConflictKeepMine,
     /// The file changed on disk under unsaved edits: take the disk text.
     ConflictUseDisk,
+    /// Unsaved edits have waited long enough for a draft.
+    DraftDue,
+    /// A draft was written, or could not be.
+    DraftKept(Result<(), String>),
+    /// Put back the edits an earlier run left unsaved.
+    DraftRestore,
+    /// Leave the edits an earlier run left unsaved.
+    DraftDiscard,
     /// Reveal the open file's local history snapshots.
     RevealLocalHistory,
     /// A local history snapshot could not be written.

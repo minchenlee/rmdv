@@ -14,6 +14,22 @@ fn lang_cache() -> &'static Mutex<HashMap<String, Option<LangEntry>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Whether a line starts deeper than the YAML and Markdown grammars can keep
+/// track of: they save one entry per open level in a fixed 1024-byte buffer,
+/// and tree-sitter aborts the process when that overflows. Such code shows
+/// without colors.
+fn indents_too_deep(lang: &str, code: &str) -> bool {
+    const MAX_COLUMNS: usize = 128;
+    let lang = lang.trim().to_ascii_lowercase();
+    matches!(lang.as_str(), "yaml" | "yml" | "markdown" | "md")
+        && code.lines().any(|line| {
+            line.bytes()
+                .take_while(|b| b" \t-?>*+0123456789.)".contains(b))
+                .count()
+                > MAX_COLUMNS
+        })
+}
+
 fn entry(lang: &str) -> Option<LangEntry> {
     let key = lang.trim().to_ascii_lowercase();
     let mut guard = lang_cache().lock().unwrap();
@@ -58,16 +74,28 @@ fn captures(
 }
 
 /// Innermost / most specific capture wins: shorter ranges first at any start,
-/// then earlier starts overall. The renderer's cursor walk drops anything that
-/// overlaps a span already claimed.
-fn sort_spans(out: &mut [HlSpan]) {
+/// then earlier starts overall. Anything that overlaps a span already claimed
+/// is dropped, so the spans are ascending and disjoint and a reader of part of
+/// the code can start at any of them.
+fn sort_spans(out: &mut Vec<HlSpan>) {
     out.sort_by_key(|s| (s.range.start, s.range.end - s.range.start));
+    let mut claimed = 0;
+    out.retain(|s| {
+        let free = s.range.start >= claimed;
+        if free {
+            claimed = s.range.end;
+        }
+        free
+    });
 }
 
 pub fn highlight(lang: &str, code: &str) -> Vec<HlSpan> {
     let Some((language, query)) = entry(lang) else {
         return Vec::new();
     };
+    if indents_too_deep(lang, code) {
+        return Vec::new();
+    }
     let mut parser = Parser::new();
     if parser.set_language(&language).is_err() {
         return Vec::new();
@@ -307,21 +335,37 @@ pub struct HlCache {
 
 impl HlCache {
     pub fn highlight(&mut self, lang: &str, code: &str) -> Vec<HlSpan> {
+        self.cached(lang, code).unwrap_or_else(|| {
+            let spans = highlight(lang, code);
+            self.keep(lang, code, spans.clone());
+            spans
+        })
+    }
+
+    fn key(lang: &str, code: &str) -> (String, u64) {
         let mut h = DefaultHasher::new();
         code.hash(&mut h);
-        let key = (lang.to_ascii_lowercase(), h.finish());
-        if let Some(v) = self.map.get(&key) {
-            return v.clone();
+        (lang.to_ascii_lowercase(), h.finish())
+    }
+
+    /// Spans worked out before, if they are still kept.
+    pub fn cached(&self, lang: &str, code: &str) -> Option<Vec<HlSpan>> {
+        self.map.get(&Self::key(lang, code)).cloned()
+    }
+
+    /// Keep `spans`, what [`highlight`] made of `code`.
+    pub fn keep(&mut self, lang: &str, code: &str, spans: Vec<HlSpan>) {
+        let key = Self::key(lang, code);
+        if self.map.contains_key(&key) {
+            return;
         }
-        let spans = highlight(&key.0, code);
         if self.map.len() >= CACHE_MAX {
             if let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);
             }
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, spans.clone());
-        spans
+        self.map.insert(key, spans);
     }
 
     pub fn len(&self) -> usize {
@@ -348,6 +392,14 @@ fn capture_to_style(name: &str) -> HlStyle {
 
 #[cfg(test)]
 mod ts_smoke {
+    #[test]
+    fn spans_are_ascending_and_disjoint() {
+        let code = "/// Doc\nfn f<'a>(x: &'a str) -> String { format!(\"{x}\\n\") } // end";
+        let spans = super::highlight("rust", code);
+        assert!(spans.len() > 5);
+        assert!(spans.windows(2).all(|w| w[0].range.end <= w[1].range.start));
+    }
+
     #[test]
     fn new_grammars_emit_spans() {
         for (lang, code) in [

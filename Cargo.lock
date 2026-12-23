@@ -1396,6 +1396,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4934,9 +4943,11 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "clap",
+ "cosmic-text",
  "criterion",
  "dark-light",
  "dirs 5.0.1",
+ "emojis",
  "futures",
  "iced",
  "iced_math",
@@ -4948,6 +4959,7 @@ dependencies = [
  "libc",
  "liteparse",
  "lru 0.12.5",
+ "memchr",
  "merman",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",

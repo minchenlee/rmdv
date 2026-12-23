@@ -88,20 +88,21 @@ impl App {
         let mut defer_reply = false;
         let resp = match req.cmd {
             Cmd::Current => {
-                let mode = match self.view_mode {
-                    ViewMode::Rendered => "view",
-                    ViewMode::Raw => "edit",
-                    ViewMode::Mindmap => "mindmap",
-                };
-                let body = serde_json::json!({
-                    "file": self.file.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                    "line": current_line_estimate(self),
-                    "mode": mode,
-                    "folder": self.workspace.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                    "full_mindmap": self.full_mindmap.is_some(),
-                    "offline": crate::net::is_offline(),
-                });
-                Response::ok_with(id, body)
+                // Replied to from the page itself, or at once where no
+                // reader shows.
+                defer_reply = true;
+                if self.reader_shows_document()
+                    && self.body_viewport.is_some()
+                    && !self.rich_shown()
+                {
+                    let tx = std::sync::Arc::clone(&tx);
+                    follow_up = read_top_line(move |top| {
+                        Message::IpcCurrentRead(id, std::sync::Arc::clone(&tx), top)
+                    });
+                } else {
+                    self.answer_current(id, &tx, None);
+                }
+                Response::ok(id)
             }
             Cmd::Offline => {
                 crate::net::set_offline();
@@ -193,9 +194,7 @@ impl App {
                         if self.view_mode == ViewMode::Raw {
                             self.sync_editor_to_source();
                             self.editor = None;
-                            self.editor_text = None;
                             self.edit_history.clear();
-                            self.edit_redo.clear();
                             self.restore_zen_chrome();
                         }
                         self.view_mode = ViewMode::Mindmap;
@@ -249,14 +248,15 @@ impl App {
                 focus,
             } => {
                 nav_focus = Some(focus);
-                let resp = apply_goto(self, id, line, section);
-                if resp.ok {
-                    // The landing runs on the next message (see
-                    // `queued_snap`); send one now so the jump does not
-                    // wait for the pointer to move.
-                    follow_up = Task::done(Message::Noop);
+                match goto_target(self, line, section) {
+                    Ok((idx, spot)) => {
+                        // The target lands at the top of the view, as an
+                        // outline click does (MDV-042).
+                        follow_up = self.jump_to(idx, spot, Landing::Top);
+                        Response::ok(id)
+                    }
+                    Err(error) => Response::err(id, error),
                 }
-                resp
             }
             Cmd::Screenshot { path } => {
                 // Capture is async: stash the path + sender, fire the
@@ -341,86 +341,35 @@ pub(super) fn goto_line_message(line: u32) -> Message {
     Message::ScrollToLine(line)
 }
 
-pub(super) fn apply_goto(
-    app: &mut App,
-    id: u64,
+/// The block and spot a `goto` request names.
+fn goto_target(
+    app: &App,
     line: Option<u32>,
     section: Option<String>,
-) -> crate::ipc::Response {
-    use crate::ipc::Response;
+) -> Result<(usize, Spot), String> {
     if app.ast.is_empty() {
-        return Response::err(id, "no file open");
+        return Err("no file open".into());
     }
-    let target_line = if let Some(sec) = section {
-        let sections = &app.outline_sections;
-        match crate::ipc::sections::resolve_section_path(&sec, sections) {
-            Some(s) => s.line,
-            None => return Response::err(id, format!("section \"{sec}\" not found")),
-        }
-    } else if let Some(l) = line {
-        let max_line = app.block_lines.last().copied().unwrap_or(1);
-        if l > max_line.saturating_add(1000) {
-            return Response::err(
-                id,
-                format!("line {l} out of range (file ends near line {max_line})"),
-            );
-        }
-        l
+    let line = if let Some(sec) = section {
+        crate::ipc::sections::resolve_section_path(&sec, &app.outline_sections)
+            .map(|s| s.line)
+            .ok_or_else(|| format!("section \"{sec}\" not found"))?
     } else {
-        return Response::err(id, "goto requires --line or --section");
+        line.ok_or("goto requires --line or --section")?
     };
-
-    let Some(idx) = crate::ipc::lines::block_for_line(target_line, &app.block_lines) else {
-        return Response::err(id, "no blocks");
-    };
-    // Reveal a fold-hidden target (mirrors search nav) and materialize its
-    // window so the precise scroll op queued below can find its widget.
-    app.unfold_to_reveal(idx);
-    if app.rich_shown() {
-        // The WYSIWYG surface scrolls by its own row geometry.
-        let _ = app.rich_reveal_entry(idx, true);
-        app.nav_anchor = Some(idx);
-        return crate::ipc::Response::ok(id);
+    let last = app.source.lines().count() as u32;
+    if line > last.saturating_add(1000) {
+        return Err(format!(
+            "line {line} out of range (the file has {last} lines)"
+        ));
     }
-    app.rebuild_virt_around_block(idx);
-    let Some(dpos) = app.virt_window.display_pos(idx) else {
-        return Response::err(id, "could not locate block");
-    };
-    let block_top = app.virt_window.block_top(dpos);
-    // Body estimate + the scrollable's vertical content padding.
-    let top_pad = app.body_top_pad();
-    let estimated_h = app.virt_window.total_height() + top_pad + BODY_BOTTOM_PAD;
-    let (content_h, view_h) = app
-        .body_viewport
-        .as_ref()
-        .map(|v| {
-            (
-                v.content_bounds().height.max(estimated_h),
-                v.bounds().height,
-            )
-        })
-        .unwrap_or((estimated_h, 0.0));
-    let max_scroll = (content_h - view_h).max(1.0);
-    // The target lands at the top of the view, as an outline click does
-    // (MDV-042: centering it left the previous block filling the top, so
-    // the jump read as stopping one block short).
-    let target = goto_estimate_offset(top_pad, block_top);
-    let rel = (target / max_scroll).clamp(0.0, 1.0);
-    app.queued_snap = Some(rel);
-    app.queued_goto = app.ast.get(idx).map(|(bid, _)| *bid);
-    app.nav_anchor = Some(idx);
-    crate::ipc::Response::ok(id)
-}
-
-/// Body scroll offset that puts a block whose estimated top is `block_top`
-/// at the top of the view.
-pub(super) fn goto_estimate_offset(top_pad: f32, block_top: f32) -> f32 {
-    (top_pad + block_top).max(0.0)
+    app.spot_of_line(line)
+        .ok_or_else(|| "no blocks".to_string())
 }
 
 pub(super) fn current_line_estimate(app: &App) -> Option<u32> {
     if app.rich_shown() {
-        return app.block_lines.get(app.rich_top_entry()?).copied();
+        return app.rich_top_line();
     }
     let v = app.body_viewport.as_ref()?;
     let content_h = v.content_bounds().height;

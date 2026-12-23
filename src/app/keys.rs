@@ -397,8 +397,9 @@ pub(super) fn tab_shortcuts_enabled(
 
 /// Resolve the physical tab chord after the surrounding surfaces have been
 /// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
-/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
-/// and clean-buffer ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
+/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active
+/// tab, ⌘⇧T opens it again, and ⌘⇧W closes the window. Zen keeps ⌘W and ⌘⇧W,
+/// and clean-buffer ⌘⇧T, ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
 pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
@@ -413,6 +414,10 @@ pub(super) fn tab_physical_message(
     let plain = !modifiers.shift() && !modifiers.alt();
     if let Some(index) = tab_digit_index(physical) {
         return (tabs_allowed && plain).then_some(Message::TabActivate(index));
+    }
+    if let Physical::Code(Code::KeyT) = physical {
+        return (tabs_allowed && modifiers.shift() && !modifiers.alt())
+            .then_some(Message::TabReopenClosed);
     }
     if let Physical::Code(Code::KeyW) = physical {
         if modifiers.alt() {
@@ -454,6 +459,8 @@ fn physical_latin(code: iced::keyboard::key::Code) -> Option<char> {
         Code::Minus => '-',
         Code::Equal => '=',
         Code::Backslash => '\\',
+        Code::BracketLeft => '[',
+        Code::BracketRight => ']',
         _ => return None,
     })
 }
@@ -975,7 +982,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
                 "o" if cmd => Message::OpenFolderPicker,
                 "." if cmd && mods.shift() => Message::ToggleHidden,
                 ">" if cmd => Message::ToggleHidden,
-                "t" if cmd => Message::ToggleTheme,
+                "t" if cmd && !mods.shift() => Message::ToggleTheme,
                 "s" if cmd => Message::SaveFile,
                 _ => Message::Noop,
             };
@@ -1009,6 +1016,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             {
                 return Message::FoldChordStart
             }
+            // ⌘⇧O, before ⌘O.
+            "o" | "O" if cmd && mods.shift() => return Message::OpenHeadingList,
             "o" if cmd => return Message::OpenFolderPicker,
             // ⌘\ shows and hides the left panel (tabs and files), as ⌘B.
             "b" | "\\" if cmd => return Message::ToggleSidebar,
@@ -1020,7 +1029,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             // capital 'F' some layouts emit; ordered before ⌘F.
             "f" | "F" if cmd && mods.shift() => return Message::OpenVaultSearch,
             "f" if cmd => return Message::ToggleSearch,
-            "t" if cmd => return Message::ToggleTheme,
+            // ⌘⇧T is Reopen Closed Tab, or nothing where tabs are blocked.
+            "t" if cmd && !mods.shift() => return Message::ToggleTheme,
             "e" if cmd => return Message::ToggleViewMode,
             "m" if cmd => return Message::ToggleMindmap,
             "c" if cmd && !editing && !overlay_open => return Message::HintSelection,
@@ -1040,6 +1050,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowDown) => Message::VaultMove(1),
             Key::Named(Named::ArrowUp) => Message::VaultMove(-1),
             Key::Named(Named::Enter) => Message::VaultEnter,
+            Key::Named(Named::Tab) => Message::VaultToggleMoreSelected,
             _ => Message::Noop,
         };
     }
@@ -1135,9 +1146,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Some(Message::SetSidebarTab(SidebarTab::Outline))
         }
         Key::Named(Named::Enter) if tree_active => Some(Message::TreeActivate),
-        Key::Named(Named::Space) if tree_active => Some(Message::TreeActivate),
+        Key::Named(Named::Space) if tree_active => {
+            Some(Message::TreeSpace(if mods.shift() { -1.0 } else { 1.0 }))
+        }
         Key::Named(Named::Enter) if outline_active => Some(Message::OutlineActivate),
-        Key::Named(Named::Space) if outline_active => Some(Message::OutlineActivate),
         Key::Named(Named::Enter) if rich_reading && !mindmap => Some(Message::RichEnter),
         Key::Named(Named::ArrowDown) if mods.command() => Some(Message::ScrollToBottom),
         Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
@@ -1149,7 +1161,20 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         Key::Named(Named::PageUp) => Some(Message::ScrollPage(-1.0)),
         Key::Named(Named::Home) => Some(Message::ScrollToTop),
         Key::Named(Named::End) => Some(Message::ScrollToBottom),
-        Key::Character(c) => match c.as_str() {
+        // iced reports the key without Shift, so Shift is matched here; a
+        // layout that has the shifted character on its own key matches too.
+        Key::Character(c) if !cmd && !mods.alt() => match c.as_str() {
+            "g" if mods.shift() => Some(Message::ScrollToBottom),
+            "?" => Some(Message::ToggleShortcuts),
+            "/" if mods.shift() => Some(Message::ToggleShortcuts),
+            "/" if !mindmap => Some(Message::ToggleSearch),
+            "f" if !mindmap && !mods.shift() => Some(Message::OpenLinkList),
+            "]" if mods.shift() => Some(Message::FileStep(1)),
+            "[" if mods.shift() => Some(Message::FileStep(-1)),
+            "}" => Some(Message::FileStep(1)),
+            "{" => Some(Message::FileStep(-1)),
+            "]" => Some(Message::HeadingStep(1)),
+            "[" => Some(Message::HeadingStep(-1)),
             "j" => Some(Message::ScrollBy(40.0)),
             "k" => Some(Message::ScrollBy(-40.0)),
             "g" => Some(Message::ScrollToTop),

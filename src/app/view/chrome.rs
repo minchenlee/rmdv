@@ -105,7 +105,7 @@ pub(in crate::app) fn status_footer<'a>(
                 border: iced::Border {
                     color: pal.border(),
                     width: 1.0,
-                    radius: theme::radius::MD.into(),
+                    radius: theme::radius::PILL.into(),
                 },
                 ..Default::default()
             }
@@ -601,8 +601,8 @@ pub(in crate::app) fn welcome_view<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     // A narrow reader (a small window beside the sidebar) puts Recent below
-    // the shortcuts, and a short one scrolls. The card stays centered while
-    // it fits: the scrollable is exactly as tall as the reader, so the card's
+    // the shortcuts, and a short one scrolls. The page stays centered while
+    // it fits: the scrollable is exactly as tall as the reader, so its
     // container is at least that tall.
     iced::widget::responsive(move |size| {
         let content: Element<'a, Message> = match welcome_recent(recent, pal) {
@@ -613,7 +613,12 @@ pub(in crate::app) fn welcome_view<'a>(
                 .into(),
             None => welcome_shortcuts(pal),
         };
-        scrollable(centered_card(content, pal))
+        // No frame: the page is empty, so there is nothing to float above.
+        let page = container(content)
+            .padding(Padding::from([40, 32]))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill);
+        scrollable(page)
             .width(Length::Fill)
             .height(Length::Fixed(size.height))
             .direction(slim_scroll_direction())
@@ -628,55 +633,31 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
     // Each row is a button that sends its shortcut's message; the key cap
     // stays visible as the hint.
     let kbd = |label: &'static str, key: &'static str, message: Message| {
-        let row = irow![
-            container(
-                text(key)
-                    .size(12)
-                    .color(pal.fg)
-                    .shaping(iced::widget::text::Shaping::Advanced)
-            )
-            .padding(Padding::from([2, 7]))
-            .style(move |_| container::Style {
-                background: Some(pal.chip().into()),
-                border: Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::SM.into(),
-                },
+        button(
+            irow![
+                text(label).size(13).color(pal.fg).width(Length::Fill),
+                key_caps(key, pal),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([5, 8]))
+        .style(move |_, status| button::Style {
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(pal.hover())),
+                button::Status::Pressed => Some(Background::Color(pal.active())),
+                _ => None,
+            },
+            text_color: pal.fg,
+            border: Border {
+                radius: theme::radius::SM.into(),
                 ..Default::default()
-            }),
-            text(label).size(13).color(pal.muted).font(iced::Font {
-                family: iced::font::Family::Name("JetBrains Mono"),
-                ..iced::Font::DEFAULT
-            }),
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-        button(row)
-            .padding(Padding::from([3, 6]))
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
-                },
-                text_color: pal.fg,
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .on_press(message)
+            },
+            ..Default::default()
+        })
+        .on_press(message)
     };
-    let start = column![
-        text("rmdv").size(40).color(pal.fg),
-        text("Lightweight, beautiful, native markdown viewer")
-            .size(14)
-            .color(pal.muted),
-        Space::new().height(22),
-        primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
-        Space::new().height(8),
+    let rows = column![
         kbd("Open Folder", "⌘O", Message::OpenFolderPicker),
         kbd("Find File in Workspace", "⌘P", Message::OpenFileFinder),
         kbd("Command Palette", "⌘⇧P", Message::OpenCommandPalette),
@@ -685,12 +666,26 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
         kbd("Cycle Theme", "⌘T", Message::ToggleTheme),
         // Edit and Fold act on an open document; here they explain that.
         kbd("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
-        kbd("Fold to Level (then 0–6)", "⌘K", Message::WelcomeNeedsFile),
+        kbd("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
         kbd("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
     ]
-    .spacing(8)
-    .align_x(iced::Alignment::Start);
-    start.into()
+    .spacing(1);
+    let title = column![
+        text("rmdv").size(36).font(semibold()).color(pal.fg),
+        text("Lightweight, beautiful, native markdown viewer")
+            .size(14)
+            .color(pal.muted),
+        Space::new().height(14),
+        primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
+    ]
+    .spacing(8);
+    column![
+        // In line with the rows' text, inside their hover fill.
+        container(title).padding(Padding::from([0, 8])),
+        container(rows).width(Length::Fixed(330.0)),
+    ]
+    .spacing(18)
+    .into()
 }
 
 /// The welcome page's Recent Folders and Recent Files: one row per entry,
@@ -758,7 +753,10 @@ fn welcome_recent<'a>(
         })
         .on_press(Message::OpenFileFinderPath(path.to_path_buf()))
     };
-    let heading = |label: &'static str| text(label).size(11).color(pal.subtle);
+    let heading = |label: &'static str| {
+        container(text(label).size(12).font(semibold()).color(pal.muted))
+            .padding(Padding::from([2, 6]))
+    };
     let mut list = Column::new().spacing(4).width(Length::Fixed(240.0));
     if !recent.folders.is_empty() {
         list = list.push(heading("Recent Folders"));
@@ -796,7 +794,7 @@ pub(in crate::app) fn search_bar_view<'a>(
     };
     container(
         irow![
-            text("Find").size(12).color(pal.subtle),
+            icon::glyph(ic::SEARCH, 14.0, pal.subtle),
             text_input("type to search…", query)
                 .id(App::search_input_id())
                 .on_input(Message::QueryChanged)

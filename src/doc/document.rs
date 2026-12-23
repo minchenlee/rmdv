@@ -2403,6 +2403,35 @@ impl Document {
         start + items.saturating_sub(1)
     }
 
+    /// Digits of the longest number in the list of item `path[d]` of leaf
+    /// `i`; 1 for a list without numbers.
+    pub fn list_digits(&self, i: usize, d: usize) -> u8 {
+        let path = &self.nodes[i].path;
+        let Some(Container::List {
+            key: list,
+            ordered: true,
+            ..
+        }) = d.checked_sub(1).map(|l| &path[l])
+        else {
+            return 1;
+        };
+        let mut item = path[d].key();
+        let mut number = self.item_number(i, d);
+        for n in &self.nodes[i + 1..] {
+            if n.path.get(d - 1).map(Container::key) != Some(*list) {
+                if is_void(n) {
+                    continue;
+                }
+                break;
+            }
+            if let Some(key) = n.path.get(d).map(Container::key).filter(|&k| k != item) {
+                item = key;
+                number = number.saturating_add(1);
+            }
+        }
+        number.max(1).ilog10() as u8 + 1
+    }
+
     /// The leaves an indent or outdent moves: the items at depth `d` (the
     /// innermost item of the first selected leaf) that the selection
     /// touches, with all their leaves. `(lo, hi, d)`, `hi` inclusive.

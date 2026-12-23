@@ -7,6 +7,7 @@
 //! for inline code. Sizes and line heights follow `render::render_block`.
 
 use super::rows::{InlineStyle, Lead, Level, Marker, RowContent, RowSpec, TextRole};
+use crate::ast::Align;
 use crate::fonts;
 use crate::render;
 use crate::theme::{Palette, Typography};
@@ -17,31 +18,23 @@ use std::sync::Arc;
 
 /// Reader constants the surface must match (see `render.rs`).
 pub const BLOCK_GAP: f32 = crate::virt::BLOCK_GAP_PX;
-/// Spacing between a list item's marker column and its body (`render_list`).
-pub const ITEM_MARKER_GAP: f32 = 6.0;
-/// `render_list`: default marker column 28 px plus row spacing 6 px.
-pub const ITEM_MARKER_W: f32 = 28.0;
-pub const ITEM_INDENT: f32 = ITEM_MARKER_W + ITEM_MARKER_GAP;
 /// `render_list`: spacing between items, and between blocks of one item.
-pub const ITEM_GAP: f32 = 8.0;
-pub const ITEM_INNER_GAP: f32 = 6.0;
-/// `render_block` Blockquote: padding left 17, top/bottom 2; rule 1.5 px.
-pub const QUOTE_INDENT: f32 = 17.0;
-pub const QUOTE_RIGHT: f32 = 14.0;
-pub const QUOTE_PAD_Y: f32 = 2.0;
-pub const QUOTE_GAP: f32 = 8.0;
-pub const QUOTE_RULE: f32 = 1.5;
+pub const ITEM_GAP: f32 = render::LIST_ITEM_GAP;
+/// `render_block` Blockquote: its padding and its rule.
+pub const QUOTE_INDENT: f32 = render::QUOTE_PADDING.left;
+pub const QUOTE_RIGHT: f32 = render::QUOTE_PADDING.right;
+pub const QUOTE_PAD_Y: f32 = render::QUOTE_PADDING.top;
+pub const QUOTE_GAP: f32 = render::QUOTE_GAP;
+pub const QUOTE_RULE: f32 = render::QUOTE_RULE;
 /// `task_checkbox`.
-pub const TASK_BOX: f32 = 14.0;
+pub const TASK_BOX: f32 = render::TASK_BOX;
 /// `render_block` CodeBlock: the box's padding inside its 1 px border.
-pub const CODE_PAD_X: f32 = 12.0;
-pub const CODE_PAD_Y: f32 = 10.0;
+pub const CODE_PAD_X: f32 = render::CODE_PADDING.left;
+pub const CODE_PAD_Y: f32 = render::CODE_PADDING.top;
 /// The right padding keeps every line clear of the copy button.
-pub const CODE_PAD_RIGHT: f32 = render::COPY_BUTTON_CLEARANCE;
-/// Iced's default line height, which the reader's code text uses.
-pub const CODE_LINE_HEIGHT: f32 = 1.3;
-/// `render.rs` CJK_LINE_HEIGHT_SCALE.
-const CJK_LINE_HEIGHT_SCALE: f32 = 1.75 / 1.5;
+pub const CODE_PAD_RIGHT: f32 = render::CODE_PADDING.right;
+pub const CODE_LINE_HEIGHT: f32 = render::CODE_LINE_HEIGHT;
+const CJK_LINE_HEIGHT_SCALE: f32 = render::CJK_LINE_HEIGHT_SCALE;
 
 /// Colors the surface draws with.
 #[derive(Clone, Copy, Debug)]
@@ -124,17 +117,6 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
     }
 }
 
-/// Left edge of a row's content, relative to the reading column.
-pub fn indent(levels: &[Level]) -> f32 {
-    levels
-        .iter()
-        .map(|l| match l {
-            Level::Quote => QUOTE_INDENT,
-            Level::Item { .. } => ITEM_INDENT,
-        })
-        .sum()
-}
-
 /// Right inset of a row's content (quotes pad their right side).
 pub fn inset_right(levels: &[Level]) -> f32 {
     levels.iter().filter(|l| **l == Level::Quote).count() as f32 * QUOTE_RIGHT
@@ -156,12 +138,15 @@ pub fn gap_above(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> f32
 pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) -> (f32, f32) {
     // A code row's text sits inside its box: the box's padding is part
     // of the space above it and below it.
-    let pad_in = if row.is_code() { CODE_PAD_Y } else { 0.0 };
+    let pad_in = code_pad(row);
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return (quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + pad_in, 0.0);
+        return (
+            quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + pad_in + block_air(row),
+            0.0,
+        );
     };
-    let pad_in = pad_in + if prev.is_code() { CODE_PAD_Y } else { 0.0 };
+    let pad_in = pad_in + code_pad(prev);
     // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
     let common = prev
         .levels
@@ -173,21 +158,57 @@ pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) 
     let opened = quote_depth(&row.levels[common.min(row.levels.len())..]);
     let pad = (closed + opened) as f32 * QUOTE_PAD_Y;
     let base = match row.lead {
-        Lead::Block => BLOCK_GAP,
+        Lead::Block => BLOCK_GAP + block_air(prev) + block_air(row),
         Lead::Item => ITEM_GAP,
         Lead::Quote => QUOTE_GAP,
         Lead::Inner => match prev.levels.last() {
             // Standalone edit tests represent multi-paragraph blockquotes with
             // `Lead::Inner` between paragraphs at identical quote nesting.
             Some(Level::Quote) if prev.levels == row.levels => QUOTE_GAP,
-            _ => ITEM_INNER_GAP,
+            _ => ITEM_GAP,
         },
     };
     let heading = match (row.lead, row.role()) {
-        (Lead::Block, Some(TextRole::Heading(level))) => typ.heading_space_above(level),
+        (Lead::Block, Some(TextRole::Heading(level))) if row.levels.is_empty() => {
+            typ.heading_space_above(level)
+        }
         _ => 0.0,
     };
     (base + pad + pad_in, heading)
+}
+
+/// Space the last row's boxes take below its content.
+pub fn gap_below(row: &RowSpec) -> f32 {
+    quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + code_pad(row) + block_air(row)
+}
+
+/// Space between a row's content and the end of its quote at `depth`: the
+/// padding of that quote and those inside it, and of a code box.
+pub fn quote_ends(row: &RowSpec, depth: usize) -> f32 {
+    quote_depth(&row.levels[depth..]) as f32 * QUOTE_PAD_Y + code_pad(row)
+}
+
+fn code_pad(row: &RowSpec) -> f32 {
+    if row.is_code() {
+        CODE_PAD_Y
+    } else {
+        0.0
+    }
+}
+
+/// `virt::block_air` of the top-level block that holds `row`. An embedded
+/// row is drawn by the reader's renderer, which adds its own.
+fn block_air(row: &RowSpec) -> f32 {
+    let framed = match row.levels.first() {
+        Some(Level::Quote) => true,
+        Some(Level::Item { .. }) => false,
+        None => matches!(row.role(), Some(TextRole::Code | TextRole::Table { .. })),
+    };
+    if framed {
+        crate::virt::FRAMED_AIR
+    } else {
+        0.0
+    }
 }
 
 /// A decoration of a shaped span, in row-local coordinates.
@@ -306,13 +327,15 @@ pub struct Pad {
     pub shown: usize,
     /// Before the code (true) or after it.
     pub lead: bool,
+    /// Not a gap: the reader's invisible [`render::FONT_CHANGE`], which
+    /// has no width and joins the character before it.
+    pub join: bool,
 }
 
 /// The gap character: a figure space does not break a line.
 pub const PAD_CHAR: char = '\u{2007}';
-/// [`PAD_CHAR`] as a string, for the reader's spans.
-pub const PAD_STR: &str = "\u{2007}";
 const PAD_LEN: usize = PAD_CHAR.len_utf8();
+const _: () = assert!(render::FONT_CHANGE.len_utf8() == PAD_LEN);
 /// The width of a gap, in em of the row's font size: the box's inner
 /// padding ([`CODE_INNER_EM`]) plus as much again outside the box.
 pub const CODE_GAP_EM: f32 = 0.4;
@@ -351,7 +374,7 @@ impl Shaped {
     /// inside edge (true) or the outside one.
     pub fn side(&self, line: usize, index: usize) -> Option<bool> {
         let s = self.shown_abs(line, index);
-        self.pads.iter().find_map(|p| {
+        self.pads.iter().filter(|p| !p.join).find_map(|p| {
             if s == p.shown {
                 Some(!p.lead)
             } else if s == p.shown + PAD_LEN {
@@ -370,7 +393,7 @@ impl Shaped {
 
     /// The gap at row byte `byte`, if code starts or ends there.
     pub fn pad_at(&self, byte: usize) -> Option<&Pad> {
-        self.pads.iter().find(|p| p.row == byte)
+        self.pads.iter().find(|p| p.row == byte && !p.join)
     }
 
     /// The shown byte of row byte `byte`; at a gap, its inside or its
@@ -378,7 +401,7 @@ impl Shaped {
     fn shown_of(&self, byte: usize, inside: bool) -> usize {
         let mut s = byte;
         for p in &self.pads {
-            if p.row < byte || (p.row == byte && p.lead == inside) {
+            if p.row < byte || (p.row == byte && (p.join || p.lead == inside)) {
                 s += PAD_LEN;
             }
         }
@@ -451,10 +474,16 @@ fn shape_table(
     cols: usize,
     prev: Option<Shaped>,
 ) -> Option<Shaped> {
-    let RowContent::Text { text, runs, .. } = &row.content else {
+    let RowContent::Text {
+        text, runs, aligns, ..
+    } = &row.content
+    else {
         return None;
     };
-    let (pad_y, pad_x) = render::TABLE_CELL_PAD;
+    let (pad_y, pad_x) = (
+        render::TABLE_CELL_PADDING.top,
+        render::TABLE_CELL_PADDING.left,
+    );
     let mut bounds = Vec::new();
     let mut s = 0;
     for (k, b) in text.bytes().enumerate() {
@@ -466,7 +495,8 @@ fn shape_table(
     bounds.push((s, text.len()));
     let specs: Vec<RowSpec> = bounds
         .iter()
-        .map(|&(a, b)| {
+        .enumerate()
+        .map(|(k, &(a, b))| {
             let mut out = Vec::new();
             let mut at = 0;
             for (len, st) in runs {
@@ -485,6 +515,7 @@ fn shape_table(
                     text: text[a..b].to_string(),
                     runs: out,
                     breaks: Vec::new(),
+                    aligns: aligns.get(k % cols).copied().into_iter().collect(),
                 },
             }
         })
@@ -508,16 +539,16 @@ fn shape_table(
             None => {
                 let s = shape(fs, sp, 1.0e6, style)?;
                 let w = s.buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
-                (w + 2.0 * pad_x).min(render::TABLE_MAX_COLUMN)
+                (w + 2.0 * pad_x).min(render::MAX_COLUMN_WIDTH)
             }
         };
         cell_natural.push(w);
         natural[k % cols] = natural[k % cols].max(w);
     }
     for w in &mut natural {
-        *w = w.clamp(render::TABLE_MIN_COLUMN, render::TABLE_MAX_COLUMN);
+        *w = w.clamp(render::MIN_COLUMN_WIDTH, render::MAX_COLUMN_WIDTH);
     }
-    let col_w = render::fit_table_columns(&natural, width, 0.0, render::TABLE_MIN_COLUMN);
+    let col_w = render::fit_table_columns(&natural, width, 0.0, render::MIN_COLUMN_WIDTH);
     let nrows = specs.len().div_ceil(cols);
     let mut row_h = vec![0.0f32; nrows];
     let mut shaped = Vec::with_capacity(specs.len());
@@ -588,36 +619,6 @@ fn shape_table(
     })
 }
 
-/// The family the reader's `Font::MONOSPACE` resolves to, by name. The
-/// generic family can name a face that is not installed (fontdb's default
-/// is "Noto Sans Mono"); cosmic-text then runs its fallback for every word,
-/// about 60 µs each. The face that fallback picks for ASCII is found once
-/// by shaping a probe, and named: the same face, without the fallback.
-fn mono_family(fs: &mut ct::FontSystem) -> ct::Family<'static> {
-    static NAME: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    let name = NAME.get_or_init(|| {
-        let attrs = ct::Attrs::new().family(ct::Family::Monospace);
-        let mut probe = ct::BufferLine::new(
-            "x",
-            ct::LineEnding::None,
-            ct::AttrsList::new(&attrs),
-            ct::Shaping::Advanced,
-        );
-        let id = probe
-            .layout(fs, 13.0, None, ct::Wrap::None, None, 8)
-            .first()?
-            .glyphs
-            .first()?
-            .font_id;
-        let name = fs.db().face(id)?.families.first()?.0.clone();
-        Some(&*Box::leak(name.into_boxed_str()))
-    });
-    match name {
-        Some(n) => ct::Family::Name(n),
-        None => ct::Family::Monospace,
-    }
-}
-
 /// The buffer line of code line `line` (`start` is its first byte in the
 /// row), coloured from the row's runs as `render_block` colours a code
 /// block: syntax colour per run, the CJK face for CJK text.
@@ -648,14 +649,24 @@ fn code_line(
             .map_or(style.fg, |h| render::style_color(h, &style.pal));
         let mut off = s;
         render::for_text_runs(&line[s..e], |part, cjk| {
-            let range = off..off + part.len();
-            off = range.end;
-            let mut a = base.clone().color(ct_color(color));
-            if cjk {
-                a = a.family(ct::Family::Name(fonts::CJK_FAMILY));
+            let a = base.clone().color(ct_color(color));
+            if !cjk {
+                let range = off..off + part.len();
+                off = range.end;
+                if a != *base {
+                    attrs.add_span(range, &a);
+                }
+                return;
             }
-            if a != *base {
-                attrs.add_span(range, &a);
+            for (seg, sc) in fonts::sc_segments(part) {
+                let range = off..off + seg.len();
+                off = range.end;
+                let family = if sc {
+                    fonts::CJK_SC_FAMILY
+                } else {
+                    fonts::CJK_FAMILY
+                };
+                attrs.add_span(range, &a.clone().family(ct::Family::Name(family)));
             }
         });
     }
@@ -725,7 +736,7 @@ fn shape_code(
     };
     let m = metrics(TextRole::Code, text, &style.typ);
     let base = ct::Attrs::new()
-        .family(mono_family(fs))
+        .family(ct::Family::Name(fonts::MONO_FAMILY))
         .metrics(m)
         .color(ct_color(style.fg));
     let width = width.max(40.0);
@@ -814,6 +825,7 @@ pub fn shape(
         text,
         runs,
         breaks,
+        aligns,
     } = &row.content
     else {
         return None;
@@ -835,11 +847,16 @@ pub fn shape(
     let mut line_starts = vec![0];
     let mut at = 0;
     let mut in_code = false;
-    let mut push_pad = |shown: &mut String, parts: &mut Vec<_>, row: usize, lead: bool| {
+    let push_pad = |shown: &mut String,
+                    parts: &mut Vec<(Range<usize>, Option<usize>)>,
+                    pads: &mut Vec<Pad>,
+                    row: usize,
+                    lead: bool| {
         pads.push(Pad {
             row,
             shown: shown.len(),
             lead,
+            join: false,
         });
         let s = shown.len();
         shown.push(PAD_CHAR);
@@ -847,11 +864,29 @@ pub fn shape(
     };
     for (i, (len, st)) in runs.iter().enumerate() {
         if st.code && !in_code {
-            push_pad(&mut shown, &mut parts, at, true);
+            push_pad(&mut shown, &mut parts, &mut pads, at, true);
         } else if !st.code && in_code {
-            push_pad(&mut shown, &mut parts, at, false);
+            push_pad(&mut shown, &mut parts, &mut pads, at, false);
         }
         in_code = st.code;
+        // As `render::mark_font_changes_in_words`.
+        let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_graphic());
+        if i > 0
+            && runs[i - 1].1.bold != st.bold
+            && !matches!(role, TextRole::Code)
+            && ascii(shown.chars().next_back())
+            && ascii(text[at..].chars().next())
+        {
+            pads.push(Pad {
+                row: at,
+                shown: shown.len(),
+                lead: false,
+                join: true,
+            });
+            let s = shown.len();
+            shown.push(render::FONT_CHANGE);
+            parts.push((s..shown.len(), Some(i - 1)));
+        }
         let s = shown.len();
         for (j, c) in text[at..at + len].char_indices() {
             if is_break(at + j) {
@@ -865,7 +900,7 @@ pub fn shape(
         at += len;
     }
     if in_code {
-        push_pad(&mut shown, &mut parts, at, false);
+        push_pad(&mut shown, &mut parts, &mut pads, at, false);
     }
     let shown = shown;
     let m = metrics(*role, text, &style.typ);
@@ -896,16 +931,24 @@ pub fn shape(
             continue;
         };
         let (len, st) = &runs[*i];
-        if let Some(url) = &st.link {
-            links.push((row_at..row_at + len, url.clone()));
+        if !part.starts_with(render::FONT_CHANGE) {
+            if let Some(url) = &st.link {
+                links.push((row_at..row_at + len, url.clone()));
+            }
+            row_at += len;
         }
-        row_at += len;
-        push_runs(part, st, &base, style, &mut spans, &mut span_decos);
+        let heading = matches!(role, TextRole::Heading(_));
+        push_runs(part, heading, st, &base, style, &mut spans, &mut span_decos);
     }
     if spans.is_empty() {
         buffer.set_text(fs, "", &base, ct::Shaping::Advanced, None);
     } else {
-        buffer.set_rich_text(fs, spans, &base, ct::Shaping::Advanced, None);
+        let align = match aligns.first() {
+            Some(Align::Center) => Some(ct::Align::Center),
+            Some(Align::Right) => Some(ct::Align::Right),
+            _ => None,
+        };
+        buffer.set_rich_text(fs, spans, &base, ct::Shaping::Advanced, align);
     }
     buffer.shape_until_scroll(fs, false);
     let height = buffer
@@ -934,8 +977,14 @@ pub fn shape(
 fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    if let RowContent::Text { text, runs, .. } = &sp.content {
+    if let RowContent::Text {
+        text, runs, aligns, ..
+    } = &sp.content
+    {
         text.hash(&mut h);
+        for a in aligns {
+            (*a as u8).hash(&mut h);
+        }
         for (len, st) in runs {
             (len, st.bold, st.italic, st.strike, st.code).hash(&mut h);
             st.link.as_deref().hash(&mut h);
@@ -948,16 +997,19 @@ fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
 /// Splits one styled run by script, as `render::push_styled_runs` does.
 fn push_runs<'a>(
     part: &'a str,
+    heading: bool,
     st: &InlineStyle,
     base: &ct::Attrs<'static>,
     style: &SurfaceStyle,
     spans: &mut Vec<(&'a str, ct::Attrs<'static>)>,
     decos: &mut Vec<SpanDeco>,
 ) {
-    let attrs = |family: ct::Family<'static>, idx: usize| {
+    let attrs = |family: ct::Family<'static>, cjk: bool, idx: usize| {
         let mut a = base.clone().family(family).metadata(idx);
-        if st.bold {
+        if st.bold || (heading && cjk && !st.code) {
             a = a.weight(ct::Weight::BOLD);
+        } else if heading && !st.code {
+            a = a.weight(ct::Weight::SEMIBOLD);
         }
         // No bundled face has an italic, so the rasterizer slants the
         // glyphs (spec 4.4). The flag takes no part in font matching, so a
@@ -977,24 +1029,19 @@ fn push_runs<'a>(
         underline: st.link.is_some(),
         strike: st.strike,
     };
-    let mut push = |s: &'a str, family: ct::Family<'static>| {
-        spans.push((s, attrs(family, decos.len())));
+    let mut push = |s: &'a str, family: &'static str, cjk: bool| {
+        spans.push((s, attrs(ct::Family::Name(family), cjk, decos.len())));
         decos.push(deco);
     };
     render::for_text_runs(part, |run, cjk| {
         if cjk {
-            for (seg, narrow) in fonts::squeeze_segments(run) {
-                let family = if narrow {
-                    fonts::PUNCT_FAMILY
-                } else {
-                    fonts::CJK_FAMILY
-                };
-                push(seg, ct::Family::Name(family));
+            for (seg, face) in fonts::cjk_segments(run) {
+                push(seg, face.family(), true);
             }
         } else if st.code {
-            push(run, ct::Family::Monospace);
+            push(run, fonts::MONO_FAMILY, false);
         } else {
-            push(run, ct::Family::Name("Inter"));
+            push(run, "Inter", false);
         }
     });
 }
@@ -1032,8 +1079,8 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
         let flush_chip = |chip: Option<Rectangle>, out: &mut Vec<Deco>| {
             if let Some(r) = chip {
                 out.push(Deco::Chip(Rectangle::new(
-                    Point::new(r.x - inner, r.y),
-                    Size::new(r.width + 2.0 * inner, r.height),
+                    Point::new(r.x - inner, r.y + render::CHIP_INSET_Y),
+                    Size::new(r.width + 2.0 * inner, r.height - 2.0 * render::CHIP_INSET_Y),
                 )));
             }
         };
@@ -1064,25 +1111,10 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
     out
 }
 
-/// Width of a list marker column for `label` at `body_size`: at least
-/// [`ITEM_MARKER_W`] and wide enough so multi-digit numbers or scaled text
-/// clear the item body without wrapping or overlap. Shared with `render.rs`.
-pub fn marker_col_width_for_label(label: &str, body_size: f32) -> f32 {
-    let chars = label.chars().count() as f32;
-    ITEM_MARKER_W.max(0.62 * body_size * chars)
-}
-
-/// Marker column width for `marker` at `body_size`.
-pub fn marker_col_width(marker: Marker, body_size: f32) -> f32 {
-    match marker_label(marker) {
-        Some(label) => marker_col_width_for_label(&label, body_size),
-        None => ITEM_MARKER_W,
-    }
-}
-
-/// Total indent contributed by one list item level (`marker_col_width + 6 px`).
-pub fn marker_indent(marker: Marker, body_size: f32) -> f32 {
-    marker_col_width(marker, body_size) + ITEM_MARKER_GAP
+/// Indent of one list level whose longest number has `digits` digits: the
+/// reader's marker column.
+pub fn item_indent(digits: u8, body_size: f32) -> f32 {
+    render::marker_width(f32::from(digits), body_size)
 }
 
 /// The marker of a list item and where it sits, relative to the row's

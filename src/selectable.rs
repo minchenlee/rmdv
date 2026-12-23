@@ -6,6 +6,7 @@
 //! in one place.
 
 use crate::app::Message;
+use iced::alignment::Horizontal;
 use iced::widget::text::LineHeight;
 use iced::{Color, Element};
 
@@ -34,7 +35,16 @@ impl TextFills {
 /// ⌘C copies the selection as plain text. `fills.selection` fills the
 /// highlight.
 pub fn rich_text_links<'a>(spans: Vec<RtSpan<'a>>, fills: TextFills) -> Element<'a, Message> {
-    selectable(spans, None, fills)
+    selectable(spans, None, Horizontal::Left, fills)
+}
+
+/// [`rich_text_links`] with its lines aligned in the space it is given.
+pub fn rich_text_aligned<'a>(
+    spans: Vec<RtSpan<'a>>,
+    align: Horizontal,
+    fills: TextFills,
+) -> Element<'a, Message> {
+    selectable(spans, None, align, fills)
 }
 
 /// [`rich_text_links`] at a relative line height (body or heading).
@@ -43,12 +53,14 @@ pub fn rich_text_spaced<'a>(
     line_height: f32,
     fills: TextFills,
 ) -> Element<'a, Message> {
-    selectable(spans, Some(LineHeight::Relative(line_height)), fills)
+    let line_height = LineHeight::Relative(line_height);
+    selectable(spans, Some(line_height), Horizontal::Left, fills)
 }
 
 fn selectable<'a>(
     spans: Vec<RtSpan<'a>>,
     line_height: Option<LineHeight>,
+    align: Horizontal,
     fills: TextFills,
 ) -> Element<'a, Message> {
     let selection = fills.selection;
@@ -77,6 +89,9 @@ fn selectable<'a>(
             selection,
             link_hover: Some(link_hover),
         });
+    if align != Horizontal::Left {
+        text = text.align_x(align);
+    }
     if let Some(size) = size {
         text = text.size(size);
     }

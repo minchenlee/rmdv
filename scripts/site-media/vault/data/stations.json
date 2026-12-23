@@ -1,0 +1,9 @@
+{
+  "region": "north-coast",
+  "stations": {
+    "keelung": { "depth_m": 14, "gateway": "gw-1", "sensors": ["level", "temperature"] },
+    "tamsui": { "depth_m": 6, "gateway": "gw-1", "sensors": ["level"] },
+    "yilan": { "depth_m": 11, "gateway": "gw-2", "sensors": ["level", "wind"] }
+  },
+  "alerts": { "surge_cm": 40, "quiet_hours": 6 }
+}

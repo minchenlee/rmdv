@@ -142,6 +142,11 @@ fn clipboard_writes(task: Task<Message>) -> Vec<String> {
     out
 }
 
+/// Indent of an item in a list without long numbers.
+fn item_indent(app: &App) -> f32 {
+    crate::edit::text_layout::item_indent(1, app.typography.body_size)
+}
+
 fn rd(app: &App) -> &rich::RichDoc {
     app.rich.doc.as_ref().expect("a WYSIWYG document")
 }
@@ -478,6 +483,8 @@ fn rich_app_escape_returns_to_reading() {
 #[test]
 fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
     let mut h = H::new(&long(80));
+    // Without the glide: a key scrolls at once.
+    h.app.prefs.smooth_scroll = false;
     let _ = h.shot("04-long");
     assert_eq!(rd(&h.app).view.scroll(), 0.0);
     h.key(ch("j", key::Code::KeyJ));
@@ -695,11 +702,8 @@ fn rich_app_outline_and_goto_lines_with_frontmatter() {
     let beta_line = src.lines().position(|l| l == "## Beta").unwrap() as u32 + 1;
     assert_eq!(lines, vec![5, beta_line]);
     assert_eq!(h.app.block_lines[0], 5);
-    let r = apply_goto(&mut h.app, 1, Some(beta_line), None);
-    assert!(
-        format!("{r:?}").contains("Ok") || format!("{r:?}").contains("ok"),
-        "{r:?}"
-    );
+    let (idx, spot) = h.app.spot_of_line(beta_line).unwrap();
+    let _ = h.app.jump_to(idx, spot, Landing::Top);
     let beta = row_with(&h.app, "Beta");
     let (top, _) = rd(&h.app).view.row_extent(beta).unwrap();
     let scroll = rd(&h.app).view.scroll();
@@ -1708,7 +1712,10 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
     use crate::edit::{Level, Marker};
     let h =
         H::new("3. three\n4. four\n\n- [ ] todo\n- [x] done\n\n- outer\n  - inner\n\n> - quoted\n");
-    let item = |m| Level::Item { marker: Some(m) };
+    let item = |m| Level::Item {
+        marker: Some(m),
+        digits: 1,
+    };
     assert_eq!(
         spec_of(&h.app, "three").levels,
         vec![item(Marker::Number(3))]
@@ -1727,7 +1734,13 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
     );
     assert_eq!(
         spec_of(&h.app, "inner").levels,
-        vec![Level::Item { marker: None }, item(Marker::Bullet)]
+        vec![
+            Level::Item {
+                marker: None,
+                digits: 1,
+            },
+            item(Marker::Bullet)
+        ]
     );
     assert_eq!(
         spec_of(&h.app, "quoted").levels,
@@ -1741,10 +1754,7 @@ fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
     let mut h = H::new(src);
     let k = row_with(&h.app, "todo");
     let r = h.row_rect(k);
-    h.click(Point::new(
-        r.x - crate::edit::text_layout::ITEM_INDENT + 7.0,
-        r.y + 10.0,
-    ));
+    h.click(Point::new(r.x - item_indent(&h.app) + 7.0, r.y + 10.0));
     assert_eq!(rd(&h.app).doc.markdown(), "- [x] todo\n");
     assert!(!h.app.rich_editing(), "a box click places no caret");
     assert!(h.app.dirty);
@@ -1886,7 +1896,7 @@ fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
         "{code:?} vs {code_box:?}"
     );
     assert!(
-        code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
+        code.x - top.x > item_indent(&h.app) - 0.5,
         "{code:?} vs {top:?}"
     );
 }
@@ -1921,6 +1931,7 @@ fn rich_text_structure_app_numbers_follow_an_inserted_item() {
     let n = |v| {
         vec![Level::Item {
             marker: Some(Marker::Number(v)),
+            digits: 1,
         }]
     };
     assert_eq!(label("x"), n(2), "{}", rd(&h.app).doc.markdown());
@@ -5670,7 +5681,7 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
 }
 
 #[test]
-fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
+fn rich_blocks_app_alt_arrows_move_code_blocks_not_tables() {
     let mut h = H::new(BLOCKS);
     let code = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
     rd(&h.app)
@@ -5687,18 +5698,13 @@ fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(code));
     alt_arrow(&mut h, true);
     assert_eq!(rd(&h.app).doc.markdown(), BLOCKS);
-    // In a table cell.
-    let table = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Table(_)));
+    // In a table cell the keys move the table's row; the header row stays.
     let table_row = row_with(&h.app, "a\tb");
     h.click_row(table_row, 30.0);
     assert!(rd(&h.app).doc.table_selection().is_some());
     alt_arrow(&mut h, true);
-    let md = rd(&h.app).doc.markdown();
-    assert!(
-        md.find("| a |").unwrap() < md.find("```rust").unwrap(),
-        "{md:?}"
-    );
-    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(table));
+    alt_arrow(&mut h, false);
+    assert_eq!(rd(&h.app).doc.markdown(), BLOCKS);
 }
 
 #[test]

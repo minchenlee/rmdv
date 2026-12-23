@@ -23,9 +23,10 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
     // Only the (variable-length) title may be clipped on a narrow sidebar — the
     // control cluster stays unclipped so the collapse button is never cut off.
     let title_label = container(
-        text(ws_name.to_string().to_uppercase())
-            .size(11)
-            .color(pal.muted)
+        text(ws_name.to_string())
+            .size(13)
+            .font(semibold())
+            .color(pal.fg)
             // No word-wrap: a long workspace name must truncate (clip below),
             // not wrap onto a second line and grow the header row.
             .wrapping(iced::widget::text::Wrapping::None),
@@ -45,7 +46,7 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
             iced::widget::Id::new("sidebar-hide"),
         )
     };
-    let controls = irow![
+    let tabs = container(irow![
         switch_tip(sidebar_tab_button(
             "Files",
             app.sidebar_tab == SidebarTab::Files,
@@ -58,31 +59,37 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
             SidebarTab::Outline,
             pal
         )),
-        action_tip(
-            ghost_lu(ic::COMMAND, pal).on_press(Message::OpenCommandPalette),
-            "Command Palette",
-            Some("⌘⇧P"),
-            Position::Bottom,
-            pal,
-        ),
-        action_tip(
-            ghost_lu(ic::SETTINGS, pal).on_press(Message::ToggleSettings),
-            "Settings",
-            Some("⌘,"),
-            Position::Bottom,
-            pal,
-        ),
-        // While peeking, the same place pins the sidebar open, as ⌘B does.
-        action_tip(
-            container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar)).id(hide_id),
-            hide_action,
-            Some("⌘B"),
-            Position::Bottom,
-            pal,
-        ),
-    ]
-    .spacing(6)
-    .align_y(iced::Alignment::Center);
+    ])
+    .padding(2)
+    .style(move |_| segment_track(pal));
+    let mut controls = irow![tabs].spacing(2).align_y(iced::Alignment::Center);
+    // The toolbar has these two while it always shows; in On hover mode the
+    // sidebar keeps them in sight.
+    if app.prefs.toolbar == crate::prefs::ToolbarMode::OnHover {
+        controls = controls
+            .push(action_tip(
+                ghost_lu(ic::COMMAND, pal).on_press(Message::OpenCommandPalette),
+                "Command Palette",
+                Some("⌘⇧P"),
+                Position::Bottom,
+                pal,
+            ))
+            .push(action_tip(
+                ghost_lu(ic::SETTINGS, pal).on_press(Message::ToggleSettings),
+                "Settings",
+                Some("⌘,"),
+                Position::Bottom,
+                pal,
+            ));
+    }
+    // While peeking, the same place pins the sidebar open, as ⌘B does.
+    let controls = controls.push(action_tip(
+        container(ghost_lu(hide_glyph, pal).on_press(Message::ToggleSidebar)).id(hide_id),
+        hide_action,
+        Some("⌘B"),
+        Position::Bottom,
+        pal,
+    ));
     let title_row = irow![title_label, controls]
         .spacing(6)
         .align_y(iced::Alignment::Center);
@@ -96,9 +103,9 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
         container(title_row)
             .padding(Padding {
                 top: 0.0,
-                right: 14.0,
+                right: 8.0,
                 bottom: 8.0,
-                left: 14.0,
+                left: 16.0,
             })
             .width(Length::Fill),
     ])
@@ -167,35 +174,12 @@ pub(in crate::app) fn sidebar_tab_button<'a>(
 ) -> Element<'a, Message> {
     let button = button(
         text(label)
-            .size(11)
+            .size(12)
             .color(if active { pal.fg } else { pal.muted }),
     )
-    // 7 px above and below the 11 px label's line: a 28 px tall target.
-    .padding(Padding::from([7, 9]))
-    .style(move |_, status| {
-        let bg = if active {
-            Some(Background::Color(pal.hover()))
-        } else {
-            match status {
-                button::Status::Hovered => Some(Background::Color(pal.hover())),
-                _ => None,
-            }
-        };
-        button::Style {
-            background: bg,
-            text_color: pal.fg,
-            border: Border {
-                color: if active {
-                    pal.border()
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: 1.0,
-                radius: theme::radius::SM.into(),
-            },
-            ..Default::default()
-        }
-    })
+    // 6.5 px above and below the 12 px label's line: a 28 px tall target.
+    .padding(Padding::from([6.5, 9.0]))
+    .style(move |_, status| segment_style(active, true, status, pal))
     .on_press(Message::SetSidebarTab(tab));
     let id = match tab {
         SidebarTab::Files => "sidebar-tab-files",
@@ -224,8 +208,10 @@ pub(in crate::app) fn sidebar_files_body<'a>(
     // explicit width lets each row's `Length::Fill` stretch to it, giving a
     // full-width focus ring AND horizontal scroll when names overflow.
     // Approach mirrors Zed's project panel.
-    let mut list = Column::new().spacing(0).padding(Padding::from([4, 4]));
-    let mut content_w = app.sidebar_width - 12.0; // minus scrollbar gutter
+    let mut list = Column::new()
+        .spacing(0)
+        .padding(Padding::from([4.0, SIDEBAR_LIST_PAD_X]));
+    let mut content_w = app.sidebar_width;
     if let Some(tree_root) = &app.workspace_tree {
         let rows = tree::flatten_with_files(tree_root, &app.workspace_sidebar_files, &app.expanded);
         let current = app.file.as_ref();
@@ -238,7 +224,7 @@ pub(in crate::app) fn sidebar_files_body<'a>(
             .and_then(|menu| menu.tree_target.as_deref());
         let rename = app.tree_rename.as_ref();
         for r in rows.iter() {
-            let w = tree_row_width(r.node, r.depth);
+            let w = tree_row_width(r.node, r.depth) + 2.0 * SIDEBAR_LIST_PAD_X;
             if w > content_w {
                 content_w = w;
             }
@@ -291,7 +277,9 @@ pub(in crate::app) fn sidebar_outline_body<'a>(
     recently_scrolled: bool,
 ) -> Element<'a, Message> {
     let sections = &app.outline_sections;
-    let mut list = Column::new().spacing(0).padding(Padding::from([4, 4]));
+    let mut list = Column::new()
+        .spacing(0)
+        .padding(Padding::from([4.0, SIDEBAR_LIST_PAD_X]));
     if sections.is_empty() {
         list = list.push(
             container(text("No headings").size(12).color(pal.muted))
@@ -317,6 +305,9 @@ pub(in crate::app) fn sidebar_outline_body<'a>(
 
 /// Fixed height of every file-tree and outline row.
 pub(in crate::app) const SIDEBAR_ROW_H: f32 = 26.0;
+/// Side padding of the sidebar lists: their rows line up with the open tabs
+/// above them.
+pub(in crate::app) const SIDEBAR_LIST_PAD_X: f32 = 8.0;
 /// Top padding of the sidebar lists, before their first row.
 const SIDEBAR_LIST_TOP_PAD: f32 = 4.0;
 /// Rows built beyond each edge of the viewport, so a scroll that lands before
@@ -630,13 +621,6 @@ pub(in crate::app) fn tree_row<'a>(
         Space::new().width(12.0).into()
     };
 
-    let label_color = if is_current {
-        pal.fg
-    } else if is_dir {
-        pal.fg
-    } else {
-        pal.muted
-    };
     let label_weight = if is_dir {
         iced::font::Weight::Medium
     } else {
@@ -672,7 +656,7 @@ pub(in crate::app) fn tree_row<'a>(
         .into(),
         None => text(crate::compat::display_file_name(&node.name()).into_owned())
             .size(13)
-            .color(label_color)
+            .color(pal.fg)
             .font(label_font)
             .wrapping(text::Wrapping::None)
             .into(),

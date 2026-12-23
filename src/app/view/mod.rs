@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod arrow_cursor;
 mod chrome;
 mod context_menu;
 mod edge_peek;
@@ -19,6 +20,7 @@ mod vault_search;
 mod wheel_gate;
 mod widgets;
 
+pub(super) use arrow_cursor::arrow_cursor;
 pub(super) use chrome::*;
 pub(super) use context_menu::*;
 pub(super) use edge_peek::EdgePeek;

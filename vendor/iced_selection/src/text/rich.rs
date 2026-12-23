@@ -560,6 +560,31 @@ impl<Link> State<Link> {
         self.spans.get(span)?.link.clone()
     }
 
+    /// Top and bottom of line `line` of the text (the last line, when there
+    /// are fewer), from the widget's top. A wrapped line spans several rows.
+    pub fn line_extent(&self, line: usize) -> (f32, f32) {
+        let buffer = self.paragraph.buffer();
+        let line = line.min(buffer.lines.len().saturating_sub(1));
+        let mut extent: Option<(f32, f32)> = None;
+        for run in buffer.layout_runs().filter(|run| run.line_i == line) {
+            let bottom = run.line_top + run.line_height;
+            extent =
+                Some((extent.map_or(run.line_top, |(top, _)| top), bottom));
+        }
+        extent.unwrap_or_default()
+    }
+
+    /// Top and bottom of the first span that `wanted` accepts, from the
+    /// widget's top.
+    pub fn span_extent(
+        &self,
+        wanted: impl Fn(&Span<'static, Link, Font>) -> bool,
+    ) -> Option<(f32, f32)> {
+        let index = self.spans.iter().position(wanted)?;
+        let first = *self.paragraph.span_bounds(index).first()?;
+        Some((first.y, first.y + first.height))
+    }
+
     /// Clears the widget's own selection and ends its drag.
     pub fn clear_selection(&mut self) {
         self.selection = Selection::default();
@@ -1210,6 +1235,11 @@ where
             state.spans = spans.iter().cloned().map(Span::to_static).collect();
             state.update_visual_bounds();
         } else {
+            // Equal spans can still be highlighted differently.
+            for (kept, span) in state.spans.iter_mut().zip(spans) {
+                kept.highlight = span.highlight;
+            }
+
             match state.paragraph.compare(core::Text {
                 content: (),
                 bounds,
