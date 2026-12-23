@@ -49,7 +49,7 @@ Latin text in the same span should remain visibly italic.
 - **列表中的中文重點。**
 - *列表中的中文斜體。*
 - [**中文連結文字**](https://example.com/cjk)
-- `（X）**的` ← code span 裡的星號應該保持原樣，不應變成粗體
+- `（X）**的` ← asterisks inside a code span must stay literal and must not turn bold
 
 | 語言 | 強調 | 後續文字 |
 | --- | --- | --- |
