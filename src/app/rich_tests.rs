@@ -557,6 +557,7 @@ fn rich_app_save_writes_markdown_and_clears_dirty() {
     let _ = h.app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: saved,
+        save: 0,
     });
     assert!(!h.app.dirty);
     assert!(!rd(&h.app).doc.is_dirty());
@@ -967,6 +968,7 @@ fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
     let _ = h.app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: saved,
+        save: 0,
     });
     assert!(
         rd(&h.app).disk.is_none(),
@@ -1120,6 +1122,7 @@ fn rich_app_recheck_3_a_read_from_before_a_save_is_dropped() {
     let _ = h.app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: saved,
+        save: 0,
     });
     let _ = h.app.update(Message::RichDiskRead(
         started,
@@ -7945,13 +7948,36 @@ fn rich_files_edit_menu_paste_is_on_while_the_surface_has_the_caret() {
     ));
 }
 
+/// The clipboard answers later: its text must not land in a document that
+/// changed, or in another one.
+#[test]
+fn rich_files_menu_paste_that_comes_late_goes_nowhere_else() {
+    let mut h = H::new("One.\n\nTwo.\n");
+    let r = row_with(&h.app, "One");
+    h.click_row(r, 400.0);
+    let place = h.app.rich_paste_place();
+    // The caret moves on: the text goes where the paste was asked for.
+    let two = row_with(&h.app, "Two");
+    rd(&h.app)
+        .view
+        .set_caret(Some(TextPos { key: two, byte: 4 }));
+    let _ = h
+        .app
+        .update(Message::RichPasteText(place.clone(), "x".into()));
+    assert_eq!(rd(&h.app).doc.markdown(), "One.x\n\nTwo.\n");
+    // The document changed since: nothing is added.
+    let _ = h.app.update(Message::RichPasteText(place, "y".into()));
+    assert_eq!(rd(&h.app).doc.markdown(), "One.x\n\nTwo.\n");
+}
+
 #[test]
 fn rich_files_menu_paste_without_text_pastes_the_image() {
     let (mut h, dir) = image_doc("menu-img", "Intro.\n");
     h.app.rich.clipboard_image = fake_png;
     let r = row_with(&h.app, "Intro");
     h.click_row(r, 400.0);
-    let _ = h.app.update(Message::RichPasteText(String::new()));
+    let place = h.app.rich_paste_place();
+    let _ = h.app.update(Message::RichPasteText(place, String::new()));
     assert_eq!(assets(&dir).len(), 1);
     assert!(rd(&h.app)
         .doc

@@ -1380,6 +1380,7 @@ fn rich_m5_open_and_save_cost_in_the_9468_line_document() {
         let _ = app.update(Message::FileSaved {
             result: Ok(()),
             saved_source: saved,
+            save: 0,
         });
         assert!(!app.dirty);
     }

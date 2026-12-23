@@ -114,6 +114,14 @@ impl App {
             return Ok(false);
         };
         let text = self.source.clone();
+        // As ⌘S does: the text this write replaces goes to local history.
+        if let Some(root) = self.history_root.as_ref() {
+            if let Err(e) = crate::local_history::keep_replaced(root, &path, &text) {
+                let message = format!("save failed: local history: {e}");
+                self.set_error_for(message.clone(), path);
+                return Err(message);
+            }
+        }
         // A read or a write started before this one must not land after it.
         self.bump_file_refresh_generation();
         let saved = crate::doc_save::ticket(&path).run(|path| crate::doc_save::write(path, &text));
@@ -147,18 +155,28 @@ impl App {
         self.dirty
     }
 
+    /// Records a save of `path` that is about to run; its answer carries the
+    /// number. Two files can hold the same text, so the text cannot tell
+    /// their saves apart.
+    pub(super) fn rich_begin_save(&mut self, path: PathBuf) -> u64 {
+        self.rich.saves_begun += 1;
+        let save = self.rich.saves_begun;
+        self.rich.saves_in_flight.push((save, path));
+        save
+    }
+
     /// Whether a save's answer belongs to the open file. Forgets the save.
     /// A save without a record (tests send answers directly) counts.
-    pub(super) fn save_answer_is_current(&mut self, saved_source: &str) -> bool {
+    pub(super) fn save_answer_is_current(&mut self, save: u64) -> bool {
         let Some(k) = self
             .rich
             .saves_in_flight
             .iter()
-            .position(|(_, text)| text == saved_source)
+            .position(|(id, _)| *id == save)
         else {
             return true;
         };
-        let (path, _) = self.rich.saves_in_flight.remove(k);
+        let (_, path) = self.rich.saves_in_flight.remove(k);
         self.file.as_ref() == Some(&path)
     }
 
