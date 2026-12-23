@@ -1,0 +1,91 @@
+\frac{a}{b} + \dfrac{a}{b} + \tfrac{a}{b}
+\sqrt{x} + \sqrt[3]{y}
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+\iint_D f \, dA + \oint_C F \cdot dr
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}
+\begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix}
+\begin{vmatrix} a & b \\ c & d \end{vmatrix}
+\begin{matrix} a & b \end{matrix}
+\begin{cases} x & x \ge 0 \\ -x & \text{otherwise} \end{cases}
+\begin{aligned} a &= b + c \\ &= d \end{aligned}
+\begin{align} a &= b \\ c &= d \end{align}
+\begin{align*} a &= b \\ c &= d \end{align*}
+\begin{equation} a = b \end{equation}
+\begin{gather} a = b \\ c = d \end{gather}
+\begin{gathered} a = b \\ c = d \end{gathered}
+\begin{array}{cc|c} 1 & 2 & 3 \\ \hline 4 & 5 & 6 \end{array}
+\begin{split} a &= b \\ &= c \end{split}
+\begin{Bmatrix} a \\ b \end{Bmatrix}
+\begin{smallmatrix} a & b \\ c & d \end{smallmatrix}
+\left( \frac{a}{b} \right) \left[ x \right] \left\{ y \right\}
+\left. \frac{dy}{dx} \right|_{x=0}
+\mathbb{R} \mathcal{L} \mathfrak{g} \mathbf{v} \mathrm{d} \mathsf{A} \mathtt{x} \mathscr{L}
+\boldsymbol{\alpha} \bm{x}
+\hat{x} \bar{x} \vec{x} \dot{x} \ddot{x} \tilde{x} \widehat{xyz} \widetilde{abc} \overline{AB} \underline{x}
+\overbrace{a+b}^{n} \underbrace{c+d}_{m}
+\lim_{x \to 0} \frac{\sin x}{x} = 1
+\binom{n}{k} \dbinom{n}{k} \tbinom{n}{k}
+\text{if } x > 0 \textbf{bold} \textit{it}
+\operatorname{softmax}(x) \operatorname*{arg\,max}_\theta
+\color{red}{x} \textcolor{blue}{y}
+\boxed{E = mc^2}
+\cancel{x} \bcancel{y} \xcancel{z}
+\xrightarrow{f} \xleftarrow[g]{f}
+\overset{!}{=} \underset{x}{\min} \stackrel{def}{=}
+a \equiv b \pmod{n} \bmod 2
+x \tag{1}
+P(A \mid B) = \frac{P(B \mid A)P(A)}{P(B)}
+\nabla \times \mathbf{E} = -\frac{\partial \mathbf{B}}{\partial t}
+\bigl( x \bigr) \Bigl[ y \Bigr] \Biggl\{ z \Biggr\}
+f'(x) + f''(x) + y^{\prime}
+\langle \psi | \phi \rangle
+\left\lVert x \right\rVert_2 \left\lfloor x \right\rfloor \left\lceil x \right\rceil
+\sum_{\substack{i<n \\ j<m}} a_{ij}
+a \quad b \qquad c \; d \, e \! f \: g
+中文 = x \text{（中文）}
+x_1, x_2, \ldots, x_n \cdots \vdots \ddots
+\mathop{\mathrm{argmin}} \limits_x
+\prod_{i} \coprod \bigcup \bigcap \bigoplus \bigotimes
+\ce{H2O}
+\not= \neq \notin \not\subset
+\displaystyle \sum x \textstyle \sum x \scriptstyle x
+\hspace{1em} x \hskip 1em y \kern 2pt z
+\begin{alignedat}{2} a &= b & c &= d \end{alignedat}
+\begin{rcases} a \\ b \end{rcases}
+\require{cancel} x
+\newcommand{\R}{\mathbb{R}} x \in \R
+\def\a{b} \a
+\phantom{x} \hphantom{x} \vphantom{x}
+\middle| x
+\left( x \middle| y \right)
+\href{https://a.b}{x} \url{https://a.b}
+\label{eq:1} x
+\dfrac{1}{1+\cfrac{1}{x}}
+\overrightarrow{AB} \overleftarrow{AB}
+\acute{a} \grave{a} \breve{a} \check{a} \mathring{a}
+\pm \mp \times \div \cdot \ast \star \circ \bullet
+\lvert x \rvert \lVert x \rVert
+x^{2^{3}} {}_a^b X
+90^\circ 50\% \$5 \#1 \& \_
+\begin{pmatrix} a & b \\[4pt] c & d \end{pmatrix}
+\mathbf{x}^\top \mathbf{W} \in \mathbb{R}^{d \times k}
+\mathcal{O}(n \log n)
+% a comment
+\iiint \oiint \idotsint
+\therefore \because \implies \iff \impliedby
+\underbrace{\text{中文說明}}_{x}
+\rm x \bf y \it z
+\begin{subequations} a = b \end{subequations}
+\begin{multline} a \\ b \end{multline}
+\begin{eqnarray} a &=& b \end{eqnarray}
+\begin{dcases} a & b \end{dcases}
+\begin{CD} A @>a>> B \end{CD}
+\sideset{_1^2}{_3^4}\sum
+\mathbbm{1} \mathds{1}
+\varlimsup \varliminf \limsup \liminf
+\dv{y}{x} \pdv{f}{x} \abs{x} \norm{x} \qty(x)
+\raisebox{2pt}{x} \rule{1em}{1pt}
+\genfrac{(}{)}{0pt}{}{n}{k}
+\prescript{14}{6}{C}
+a &= b

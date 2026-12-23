@@ -39,7 +39,8 @@ pub struct RowsWanted {
     pub wanted: Option<Range<usize>>,
 }
 
-/// Handed to [`Operation::custom`] ahead of each row's own content.
+/// Handed to [`Operation::custom`] ahead of each row's own content, with the
+/// row's bounds.
 pub struct RowStart(pub usize);
 
 /// Vertical extent of the viewport, in the column's own coordinates.
@@ -368,7 +369,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for RowColumn<'_> {
             let limits = layout::Limits::new(Size::ZERO, Size::new(state.width, f32::INFINITY));
             let node = built.as_widget_mut().layout(&mut child, renderer, &limits);
             let at = layout.position() - Point::ORIGIN + Vector::new(0.0, state.heights.top[row]);
-            operation.custom(None, layout.bounds(), &mut RowStart(row));
+            operation.custom(
+                None,
+                Rectangle::new(Point::ORIGIN + at, node.size()),
+                &mut RowStart(row),
+            );
             built.as_widget_mut().operate(
                 &mut child,
                 Layout::with_offset(at, &node),

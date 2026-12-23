@@ -28,6 +28,9 @@ pub use image_cache::{ImageCache, ImageState};
 /// scrolling.
 const SHAPED_RUNS_TRIM_EVERY: u32 = 256;
 
+/// A replaced document with more blocks than this is freed on another thread.
+const FREE_ON_WORKER_BLOCKS: usize = 512;
+
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
 /// Viewports below the reader viewport whose diagrams are rendered ahead;
 /// one viewport above is always included (MDV-034).
@@ -55,6 +58,8 @@ const ZEN_EDITOR_OVERLAY_CLEARANCE: f32 = 2.0;
 /// Bottom padding of the body scrollable's content. Its top padding is
 /// `App::body_top_pad`.
 const BODY_BOTTOM_PAD: f32 = 56.0;
+/// Space on either side of the reading column.
+const BODY_SIDE_PAD: f32 = 32.0;
 const TREE_INDENT: f32 = 14.0;
 const SCROLLER_FADE_MS: u64 = 1200;
 /// How long a block's copy button shows its check after a copy.
@@ -158,6 +163,7 @@ mod link_complete;
 mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
+mod landing;
 mod list_menus;
 mod loading;
 mod menu_bar;
@@ -167,6 +173,7 @@ mod paths;
 mod preview_worker;
 mod reader_menu;
 mod reading;
+mod recovery;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
@@ -176,6 +183,7 @@ mod toolbar;
 mod tree_menu;
 mod tree_ops;
 mod types;
+mod updates;
 mod view;
 mod wiki;
 mod zoom_raster;
@@ -275,6 +283,11 @@ pub struct App {
     link_complete: Option<link_complete::LinkComplete>,
     /// The disk text that changed under unsaved edits ([`conflict`]).
     external_conflict: Option<conflict::ExternalConflict>,
+    /// Unsaved edits kept on disk, and those an earlier run left
+    /// ([`recovery`]).
+    drafts: recovery::Drafts,
+    /// Where the file being reopened at launch is noted (`None`: nowhere).
+    launch_store: Option<PathBuf>,
     /// Where local history snapshots go (`None`: kept nowhere).
     history_root: Option<PathBuf>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
@@ -458,10 +471,6 @@ pub struct App {
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
     pub editor: Option<iced::widget::text_editor::Content>,
-    /// `editor`'s text as read right after the last edit action. The next edit
-    /// reuses it as its undo snapshot instead of reading the whole document
-    /// again. Cleared wherever `editor` is replaced.
-    pub editor_text: Option<String>,
     pub zen_restore: Option<ZenRestoreState>,
     /// The pointer is in the toolbar's top band (Toolbar: On hover).
     toolbar_hovered: bool,
@@ -486,8 +495,8 @@ pub struct App {
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
     pub dirty: bool,
-    pub edit_history: crate::history::SnapshotStack,
-    pub edit_redo: crate::history::SnapshotStack,
+    /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
+    pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
@@ -588,14 +597,6 @@ pub struct App {
     /// IPC file activation waits here while Full Mindmap exits and, when
     /// needed, reconciles a stale hidden-file workspace snapshot.
     pending_ipc_file_open: Option<PendingIpcFileOpen>,
-    /// Snap-to relative offset queued for the next `update` tick. Used by
-    /// `apply_goto` which can't perform scroll math during the IPC handler
-    /// without re-entering `update`.
-    pub queued_snap: Option<f32>,
-    /// Precise-landing companion to `queued_snap`: after the estimate snap,
-    /// run a widget operation that centers this block from its real laid-out
-    /// bounds (the virt window around it was rebuilt by `apply_goto`).
-    pub queued_goto: Option<crate::ast::BlockId>,
     /// In-flight screenshot: target PNG path + an optional deferred IPC reply
     /// sender. `Cmd::Screenshot` stashes `Some(tx)` so the client blocks until
     /// the file is written; the palette command stashes `None` (toast only).
@@ -679,7 +680,17 @@ pub struct App {
     pending_tab_restore: Option<PendingTabRestore>,
     /// A reader position (0–1) that waits for the reader's first viewport
     /// report after a tab switch or a Back/Forward stop.
-    body_restore: Option<f32>,
+    body_restore: Option<crate::reading_log::Position>,
+    /// The reader's top line, as last read off the page.
+    top_line: Option<TopLine>,
+    /// The content height the measured block heights belong to; `None` while
+    /// a pass over a new window of blocks is under way, which brings its own.
+    measured_content_h: Option<f32>,
+    /// The app itself scrolled the reader; the next report is no sign that
+    /// the reader moved on from a jump.
+    reader_scroll_expected: bool,
+    /// Block and row at the reader's top when the find bar opened.
+    search_from: Option<(usize, usize)>,
     /// The reader's viewport from before the open file replaced another.
     last_file_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Back and Forward navigation history.
@@ -704,6 +715,9 @@ pub struct App {
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
+    /// The version the person put off; not offered again until the next
+    /// launch.
+    update_later: Option<String>,
     /// The window was created transparent, so window glass can show. Set at
     /// launch from the saved glass mode (macOS only).
     glass_capable: bool,
@@ -785,6 +799,9 @@ impl Default for App {
             broken_links: HashSet::new(),
             link_complete: None,
             external_conflict: None,
+            // Set by `App::new`, so tests write no drafts.
+            drafts: Default::default(),
+            launch_store: None,
             history_root: {
                 #[cfg(test)]
                 {
@@ -885,7 +902,6 @@ impl Default for App {
             zoom_url: None,
             view_mode: ViewMode::Rendered,
             editor: None,
-            editor_text: None,
             zen_restore: None,
             toolbar_hovered: false,
             toolbar_revealed: false,
@@ -897,8 +913,7 @@ impl Default for App {
             sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
-            edit_history: crate::history::SnapshotStack::default(),
-            edit_redo: crate::history::SnapshotStack::default(),
+            edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
             reader_select_all: false,
             folded: HashSet::new(),
@@ -936,8 +951,6 @@ impl Default for App {
             block_lines: Vec::new(),
             pending_nav: None,
             pending_ipc_file_open: None,
-            queued_snap: None,
-            queued_goto: None,
             pending_ipc_search: None,
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
@@ -989,6 +1002,10 @@ impl Default for App {
             tab_activation_generation: 0,
             pending_tab_restore: None,
             body_restore: None,
+            top_line: None,
+            measured_content_h: Some(0.0),
+            reader_scroll_expected: false,
+            search_from: None,
             last_file_viewport: None,
             history: NavHistory::default(),
             hovered_link: None,
@@ -1010,6 +1027,7 @@ impl Default for App {
             watcher_generation: 0,
             pending_watcher_reload: None,
             pending_update: None,
+            update_later: None,
             glass_capable,
             glass_window: None,
             glass_applied: None,
@@ -1019,73 +1037,6 @@ impl Default for App {
         };
         app
     }
-}
-
-/// Turn `ed` (showing `current`) into `target` by replacing only the span
-/// that differs, the way an editor's own undo does. Rebuilding the content
-/// would reset its scroll and put the cursor on the first line; a splice keeps
-/// the view where it was and leaves the cursor at the restored text.
-fn restore_editor_text(ed: &mut iced::widget::text_editor::Content, current: &str, target: &str) {
-    use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
-    let (start, current_end, target_end) = changed_span(current, target);
-    let position = |offset: usize| {
-        let before = &current[..offset];
-        let line = before.matches('\n').count();
-        let column = offset - before.rfind('\n').map_or(0, |i| i + 1);
-        Position { line, column }
-    };
-    // Line endings other than `\n` do not map to (line, column) one to one.
-    if !current.contains('\r') && !target.contains('\r') {
-        let insert = &target[start..target_end];
-        if start == current_end && insert.is_empty() {
-            return;
-        }
-        // Always pass an anchor: `move_to` keeps any earlier selection when
-        // given none, and an empty one replaces nothing.
-        ed.move_to(Cursor {
-            position: position(current_end),
-            selection: Some(position(start)),
-        });
-        ed.perform(Action::Edit(if insert.is_empty() {
-            Edit::Delete
-        } else {
-            Edit::Paste(Arc::new(insert.to_string()))
-        }));
-        if ed.text() == target {
-            return;
-        }
-    }
-    *ed = Content::with_text(target);
-    let before = &target[..target_end];
-    ed.move_to(Cursor {
-        position: Position {
-            line: before.matches('\n').count(),
-            column: target_end - before.rfind('\n').map_or(0, |i| i + 1),
-        },
-        selection: None,
-    });
-}
-
-/// Byte span where `a` and `b` differ: the shared prefix length, then where
-/// the shared suffix starts in `a` and in `b`. Both ends sit on char
-/// boundaries of both strings.
-fn changed_span(a: &str, b: &str) -> (usize, usize, usize) {
-    let mut start = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    while !a.is_char_boundary(start) || !b.is_char_boundary(start) {
-        start -= 1;
-    }
-    let max_suffix = (a.len() - start).min(b.len() - start);
-    let mut suffix = a
-        .bytes()
-        .rev()
-        .zip(b.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(x, y)| x == y)
-        .count();
-    while !a.is_char_boundary(a.len() - suffix) || !b.is_char_boundary(b.len() - suffix) {
-        suffix -= 1;
-    }
-    (start, a.len() - suffix, b.len() - suffix)
 }
 
 impl App {
@@ -1103,6 +1054,11 @@ impl App {
         self.prefs
             .reading_width
             .max_width(self.typography.body_size)
+    }
+
+    /// Width of the reading column in a reader `width` wide.
+    fn reading_column_width(&self, width: f32) -> f32 {
+        (width - 2.0 * BODY_SIDE_PAD).min(self.reading_max_width())
     }
 
     fn rebuild_typography(&mut self) {
@@ -1148,11 +1104,14 @@ impl App {
         Task::batch([reader, preview_measure, self.show_toast(toast)])
     }
 
-    /// Drop the block heights measured in the old type and measure again.
+    /// Drop the block heights measured in the old type and measure again,
+    /// keeping the line being read at the top.
     fn remeasure_reader(&mut self) -> Task<Message> {
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        self.measure_window_heights()
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            app.measure_window_heights()
+        })
     }
 
     /// Install a theme's typography. Block heights are measured again only
@@ -1175,6 +1134,8 @@ impl App {
             .with_system_accent(self.system.accent)
             .with_soft_syntax(self.prefs.soft_syntax)
             .with_increased_contrast(self.system.increase_contrast);
+        // The held match was found by its color.
+        self.release_match();
     }
 
     /// The current theme's palette before the Soft syntax option.
@@ -1275,12 +1236,8 @@ impl App {
         self.search_open = false;
         self.overlay = Overlay::None;
         self.mindmap_panel_drag = None;
-        self.editor = Some(iced::widget::text_editor::Content::with_text(
-            self.source.as_str(),
-        ));
-        self.editor_text = None;
+        self.editor = Some(crate::source_editor::content(&self.source));
         self.edit_history.clear();
-        self.edit_redo.clear();
         self.view_mode = ViewMode::Raw;
         // The editor handles keys only while focused; focus it so typing
         // works right after ⌘E.
@@ -1292,9 +1249,7 @@ impl App {
             self.sync_editor_to_source();
         }
         self.editor = None;
-        self.editor_text = None;
         self.edit_history.clear();
-        self.edit_redo.clear();
         self.view_mode = ViewMode::Rendered;
         self.restore_zen_chrome();
     }
@@ -1447,17 +1402,18 @@ impl App {
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
         // MDV-032: a large file is parsed and highlighted on a worker; the
         // open document stays on screen until it is ready.
-        if src.len() >= crate::prepare::OFF_THREAD_BYTES
-            && data_lang_for(Some(path.as_path())).is_none()
-        {
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES {
             self.prepare_generation = self.prepare_generation.wrapping_add(1);
             let generation = self.prepare_generation;
             let hl = self.hl_cache.clone();
-            let is_tex = is_tex_path(Some(path.as_path()));
+            let kind = document_kind(Some(path.as_path()));
+            // A reload keeps the colors on screen rather than blink them off.
+            let defer_long_code = self.file.as_deref() != Some(path.as_path());
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
+                        let prepared =
+                            crate::prepare::prepare_document(&src, kind, &hl, defer_long_code);
                         (path, src, prepared)
                     })
                     .await
@@ -1500,8 +1456,12 @@ impl App {
         &mut self,
         path: PathBuf,
         src: String,
-        prepared: Option<crate::prepare::Prepared>,
+        mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
+        let uncolored = prepared
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.uncolored))
+            .unwrap_or_default();
         let pending_candidate = self.pending_tab_restore.clone();
         let pending_tab_restore = pending_candidate
             .clone()
@@ -1566,16 +1526,23 @@ impl App {
         }
         // A reload of the same file keeps the block at the top of the
         // viewport where it is, even when blocks above it changed (MDV-033).
-        let anchor = if switching_file {
+        let place = if switching_file {
+            self.search_from = None;
+            self.top_line = None;
             None
         } else {
-            self.reader_scroll_anchor()
+            self.place_now()
         };
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
         self.dirty = false;
         self.external_conflict = None;
+        let recovered = if switching_file {
+            self.offer_draft(&path)
+        } else {
+            Task::none()
+        };
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
@@ -1587,14 +1554,16 @@ impl App {
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
         self.load_ast_with(prepared);
-        let keep_place = self.restore_reader_scroll_anchor(anchor);
         self.error = None;
         // A glide belongs to the document it started in.
         self.smooth_scroll.stop();
+        self.top_line = None;
+        let keep_place = place.map_or_else(Task::none, |place| self.go_to_place(place));
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
         let mut fetches = self.prime_document_images();
+        fetches.push(self.color_long_code(uncolored));
         self.refresh_diagram_theme_id();
         let prime = self.prime_diagram_cache();
         let nav_task: Task<Message> = if let Some(nav) = self.pending_nav.take() {
@@ -1620,6 +1589,7 @@ impl App {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(recovered);
         fetches.push(keep_place);
         fetches.push(resume);
         fetches.push(nav_task);
@@ -1638,6 +1608,43 @@ impl App {
             fetches.push(self.begin_full_mindmap_preview_source(path, source));
         }
         Task::batch(fetches)
+    }
+
+    /// Work out the colors of these code blocks of the open document.
+    fn color_long_code(&self, blocks: Vec<usize>) -> Task<Message> {
+        let code: Vec<(usize, String, String)> = blocks
+            .into_iter()
+            .filter_map(|i| match self.ast.get(i) {
+                Some((
+                    _,
+                    Block::CodeBlock {
+                        lang: Some(lang),
+                        code,
+                        ..
+                    },
+                )) => Some((i, lang.clone(), code.clone())),
+                _ => None,
+            })
+            .collect();
+        if code.is_empty() {
+            return Task::none();
+        }
+        let hl = self.hl_cache.clone();
+        let generation = self.prepare_generation;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    code.into_iter()
+                        .map(|(i, lang, code)| {
+                            (i, crate::prepare::highlight_later(&lang, &code, &hl))
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |spans| Message::CodeColored { generation, spans },
+        )
     }
 
     fn replace_workspace_snapshot(&mut self, path: PathBuf, snapshot: tree::WorkspaceSnapshot) {
@@ -2464,6 +2471,8 @@ impl App {
         crate::macos_quit::install();
         crate::system_look::install();
         let mut app = Self::default();
+        app.drafts.root = crate::drafts::default_root();
+        app.launch_store = crate::launch_guard::default_store();
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
         combined.extend(crate::theme_load::discover(&mut errs));
@@ -2475,12 +2484,7 @@ impl App {
         app.restore_saved_theme();
         // The saved tabs come back, with the active tab's file (#90).
         let task = app.restore_tabs_on_launch(initial);
-        // Background update check on launch. A failed/absent manifest is a
-        // silent no-op (maps to DismissUpdate, which clears nothing).
-        let update_check = Task::perform(crate::update::check_and_download(), |res| match res {
-            Ok(Some(ready)) => Message::UpdateAvailable(ready),
-            _ => Message::DismissUpdate,
-        });
+        let update_check = Task::done(Message::CheckForUpdate { manual: false });
         let cli_prompt =
             if crate::cli_install::should_offer() && !crate::cli_install::is_installed() {
                 app.show_cli_install_prompt()
@@ -2672,8 +2676,9 @@ impl App {
         if content_h <= view_h {
             return Task::none();
         }
-        let rel = v.absolute_offset().y / (content_h - view_h);
-        Task::done(Message::RestoreBodySnap(rel.clamp(0.0, 1.0)))
+        // Not a share of the page: another view height (the find bar) would
+        // move the lines.
+        Task::done(Message::RestoreBodyScroll(v.absolute_offset().y))
     }
 
     /// Top padding of the body scrollable's content. Virt-window math works
@@ -2706,51 +2711,6 @@ impl App {
             .unwrap_or(1000.0)
     }
 
-    /// The block at the top of the reader viewport and how far into it the
-    /// viewport starts. None at the very top or before the first layout.
-    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
-        self.body_viewport.as_ref()?;
-        let offset = self.body_offset();
-        if offset <= 0.0 {
-            return None;
-        }
-        let dpos = self.virt_window.display_pos_at(offset)?;
-        let idx = *self.virt_window.display.get(dpos)?;
-        let (id, _) = self.ast.get(idx)?;
-        Some((*id, offset - self.virt_window.block_top(dpos), offset))
-    }
-
-    /// Scroll so the anchor block sits where it sat before a reparse. No-op
-    /// when it is gone, hidden under a fold, or did not move.
-    fn restore_reader_scroll_anchor(
-        &mut self,
-        anchor: Option<(BlockId, f32, f32)>,
-    ) -> Task<Message> {
-        let Some((id, within, old_offset)) = anchor else {
-            return Task::none();
-        };
-        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
-            return Task::none();
-        };
-        let Some(dpos) = self.virt_window.display_pos(idx) else {
-            return Task::none();
-        };
-        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
-        if (offset - old_offset).abs() <= 1.0 {
-            return Task::none();
-        }
-        let vh = self.body_viewport_h();
-        self.virt_window
-            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
-        iced::widget::operation::scroll_to(
-            Self::scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: 0.0,
-                y: offset + self.body_top_pad(),
-            },
-        )
-    }
-
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2771,9 +2731,6 @@ impl App {
     /// blocks. Dispatch after window rebuilds (NOT from the measurement
     /// handler itself — that would loop).
     fn measure_window_heights(&self) -> Task<Message> {
-        if !self.virt_window.active {
-            return Task::none();
-        }
         let (s, e) = self.virt_window.range;
         let targets: std::collections::HashMap<iced::widget::Id, crate::ast::BlockId> = self
             .virt_window
@@ -2783,35 +2740,6 @@ impl App {
             .map(|id| (crate::render::block_anchor_id(id), id))
             .collect();
         measure_block_heights(targets, self.body_offset())
-    }
-
-    fn scroll_to_current_match(&mut self) -> Task<Message> {
-        let Some(m) = self.matches.get(self.match_idx) else {
-            return Task::none();
-        };
-        let block_idx = m.block;
-        let Some((id, _)) = self.ast.get(block_idx) else {
-            return Task::none();
-        };
-        let id = *id;
-        // The match may sit under a folded heading, whose block container is
-        // then absent from the widget tree — the scroll Operation would find
-        // nothing and silently no-op. Reveal it first.
-        self.unfold_to_reveal(block_idx);
-        // Materialize the target before the scroll operation traverses the
-        // tree — an off-window block has no widget for the op to find. No
-        // measure pass here: it would compute scroll-anchoring against the
-        // pre-jump offset and fight the landing; the post-landing BodyScrolled
-        // band-exit measures instead.
-        self.rebuild_virt_around_block(block_idx);
-        self.nav_anchor = Some(block_idx);
-        // Use real laid-out widget bounds via the scroll operation rather than
-        // height estimates, which diverge from the actual layout (code blocks,
-        // images, diagrams, math) and left the match offscreen.
-        scroll_to_jump(Jump {
-            block: id,
-            landing: Landing::Center,
-        })
     }
 
     /// Remove fold state on every heading whose collapsed range hides the block
@@ -2852,6 +2780,7 @@ impl App {
             self.smooth_scroll.add(dy);
             return Task::none();
         }
+        self.smooth_scroll.stop();
         iced::widget::operation::scroll_by(
             Self::scroll_id(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
@@ -2869,8 +2798,10 @@ impl App {
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
             )
         };
-        let Some(viewport) = self.body_viewport.as_ref().filter(|_| self.glides()) else {
-            self.smooth_scroll.stop();
+        self.reader_scroll_expected = true;
+        let slides = self.glides() && !matches!(jump.spot, Spot::Part { .. });
+        let Some(viewport) = self.body_viewport.as_ref().filter(|_| slides) else {
+            self.smooth_scroll.hold(jump);
             return cut_to(y);
         };
         let current = viewport.absolute_offset().y;
@@ -2881,19 +2812,19 @@ impl App {
     }
 
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
-        let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
-            return Task::none();
-        };
-        self.scroll_to_block_top(idx)
+        match self.spot_of_line(line) {
+            Some((idx, spot)) => self.scroll_to_spot(idx, spot),
+            None => Task::none(),
+        }
     }
 
     /// Shows the Reader with the block at `idx` at the top: a heading, or
     /// the block a `#^footnote` / `#^block-id` link names.
     fn scroll_to_block_top(&mut self, idx: usize) -> Task<Message> {
-        let Some((id, _)) = self.ast.get(idx) else {
-            return Task::none();
-        };
-        let id = *id;
+        self.scroll_to_spot(idx, Spot::Start)
+    }
+
+    fn scroll_to_spot(&mut self, idx: usize, spot: Spot) -> Task<Message> {
         // The scroll Operation walks the body scrollable, which only exists in
         // Rendered view — outline/fragment nav fired from Raw or Mindmap would
         // otherwise no-op. Leave Zen through the normal cleanup path so editor
@@ -2907,25 +2838,7 @@ impl App {
         // first viewport report; that report would scroll away from it.
         self.body_restore = None;
         self.history.arriving = None;
-        self.unfold_to_reveal(idx);
-        self.rebuild_virt_around_block(idx);
-        self.nav_anchor = Some(idx);
-        scroll_to_jump(Jump {
-            block: id,
-            landing: Landing::Top,
-        })
-    }
-
-    fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
-        let lang = data_lang_for(self.file.as_deref())?;
-        let code = prettify_data(lang, &self.source);
-        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
-        let block = Block::CodeBlock {
-            lang: Some(lang.to_string()),
-            code,
-            spans,
-        };
-        Some(vec![(crate::ast::BlockId(0), block)])
+        self.jump_to(idx, spot, Landing::Top)
     }
 
     /// Cached `mindmap::build_layout` result, rebuilt on first read after an
@@ -3072,27 +2985,9 @@ impl App {
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        if let Some(ast) = self.synthesize_data_ast() {
-            self.source_words = self.source.split_whitespace().count();
-            self.source_chars = self.source.chars().count();
-            self.ast = ast;
-            // Data docs are one synthesized block at line 1; reset block_lines
-            // and the outline so a stale map from a prior file can't misroute
-            // line-nav.
-            self.block_lines = vec![1];
-            self.outline_sections.clear();
-            self.ast_identity.clear();
-            self.ast_identity_file = None;
-            self.broken_links.clear();
-            self.rebuild_virt_here();
-            return;
-        }
+        let kind = document_kind(self.file.as_deref());
         let prepared = prepared.unwrap_or_else(|| {
-            crate::prepare::prepare(
-                &self.source,
-                is_tex_path(self.file.as_deref()),
-                &self.hl_cache,
-            )
+            crate::prepare::prepare_document(&self.source, kind, &self.hl_cache, false)
         });
         let crate::prepare::Prepared {
             mut blocks,
@@ -3101,13 +2996,24 @@ impl App {
             outline,
             words,
             chars,
+            uncolored: _,
         } = prepared;
         self.source_words = words;
         self.source_chars = chars;
-        self.carry_block_ids(&mut blocks, keys);
-        self.resolve_wiki_urls(&mut blocks);
+        if matches!(kind, crate::prepare::Kind::Data(_)) {
+            // One synthesized block: no identity to carry, no links.
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
+        } else {
+            self.carry_block_ids(&mut blocks, keys);
+            self.resolve_wiki_urls(&mut blocks);
+        }
         self.block_lines = block_lines;
-        self.ast = blocks;
+        let old = std::mem::replace(&mut self.ast, blocks);
+        if old.len() > FREE_ON_WORKER_BLOCKS {
+            // Freeing a long document takes longer than a frame has.
+            std::thread::spawn(move || drop(old));
+        }
         self.outline_sections = outline;
         self.check_links();
         // New AST → new display list/prefix sums. Ids carried over by
@@ -3330,7 +3236,7 @@ impl App {
 
     fn rebuild_matches(&mut self) {
         self.matches = search::find_in_blocks(&self.ast, &self.query);
-        self.match_idx = 0;
+        self.match_idx = self.first_match();
         self.search_pending = false;
     }
 
@@ -3646,6 +3552,10 @@ impl App {
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
             (
+                "Check for Updates",
+                Message::CheckForUpdate { manual: true },
+            ),
+            (
                 if crate::net::is_offline() {
                     "Turn Offline Mode Off"
                 } else {
@@ -3929,6 +3839,14 @@ impl App {
                     _ => None,
                 }),
             ])
+        } else if self.smooth_scroll.jump().is_some() {
+            // The jump's target stays put until the pointer moves the page.
+            iced::event::listen_with(|ev, _status, _id| match ev {
+                iced::Event::Mouse(
+                    iced::mouse::Event::WheelScrolled { .. } | iced::mouse::Event::ButtonPressed(_),
+                ) => Some(Message::SmoothScrollStop),
+                _ => None,
+            })
         } else {
             iced::Subscription::none()
         };
@@ -4056,14 +3974,11 @@ impl App {
                     }
                 });
             }
-            // Deferred from main(): first view pays ~270ms font scan instead of blocking window paint.
             static FONTS_LOADED: OnceLock<()> = OnceLock::new();
             FONTS_LOADED.get_or_init(|| {
-                let fs = iced::advanced::graphics::text::font_system();
-                if let Ok(mut guard) = fs.write() {
-                    guard.raw().db_mut().load_system_fonts();
-                }
-                crate::fonts::forget_shaped_runs();
+                // iced scans the system fonts when its font system is first
+                // used; `fonts::load` has started that already.
+                let _ = iced::advanced::graphics::text::font_system();
                 if std::env::var_os("RMDV_BENCH_STARTUP").is_some() {
                     if let Some(d) = crate::bench::since_process_start() {
                         eprintln!("startup: fonts_loaded={:?}", d);
@@ -4289,6 +4204,7 @@ impl App {
                         self.data_colors(code, &pal),
                         &pal,
                         &self.typography,
+                        &hl,
                     )
                 } else {
                     crate::render::render(
@@ -4358,9 +4274,9 @@ impl App {
                     container(column)
                         .padding(Padding {
                             top: reader_top_pad,
-                            right: 32.0,
+                            right: BODY_SIDE_PAD,
                             bottom: BODY_BOTTOM_PAD,
-                            left: 32.0,
+                            left: BODY_SIDE_PAD,
                         })
                         .center_x(Length::Fill)
                         .width(Length::Fill),
@@ -4724,6 +4640,7 @@ impl App {
             link_pill_layer,
             link_preview_layer,
             arrow_cursor(self.conflict_layer(pal)),
+            arrow_cursor(self.recovery_layer(pal)),
             arrow_cursor(self.link_complete_layer(
                 pal,
                 if sidebar_visible {
@@ -4807,9 +4724,12 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
         .iter()
         .map(|i| match i {
             Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => t.len(),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inline_text_bytes(c)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => inline_text_bytes(c),
+            Inline::Image { url, alt, .. } => url.len().saturating_add(alt.len()),
             Inline::Link { children, url } => inline_text_bytes(children).saturating_add(url.len()),
         })
         .sum()
@@ -4825,12 +4745,12 @@ fn block_text_bytes(block: &Block) -> usize {
             .flat_map(|item| item.blocks.iter())
             .map(block_text_bytes)
             .sum(),
-        Block::Table { headers, rows } => headers
+        Block::Table { headers, rows, .. } => headers
             .iter()
             .chain(rows.iter().flat_map(|row| row.iter()))
             .map(|cells| inline_text_bytes(cells))
             .sum(),
-        Block::Image { url, alt, link } => url
+        Block::Image { url, alt, link, .. } => url
             .len()
             .saturating_add(alt.len())
             .saturating_add(link.as_ref().map_or(0, String::len)),
@@ -4856,6 +4776,9 @@ fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
             .iter()
             .flat_map(|i| i.blocks.iter())
             .for_each(|b| collect_image_urls(b, out)),
+        Block::Table { headers, rows, .. } => {
+            crate::ast::cell_images(headers, rows).for_each(|url| out.push(url.to_string()))
+        }
         _ => {}
     }
 }

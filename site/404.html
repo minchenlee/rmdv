@@ -10,13 +10,12 @@
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
-<link rel="icon" href="assets/icon-64.png" sizes="64x64" type="image/png">
-<link rel="apple-touch-icon" href="assets/icon-180.png">
-<link rel="preload" href="assets/fonts/jbmono-400.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
+<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/style.css">
 <script>
-// Set theme before first paint — no flash. Mark JS-on so motion styles apply.
+// Set the theme before first paint so there is no flash.
 (function () {
   var t = localStorage.getItem('rmdv-theme');
   if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -30,54 +29,27 @@
 <header class="top">
   <div class="top-inner">
     <a class="brand" href="/">
-      <img src="assets/icon-64.png" alt="" width="22" height="22">
+      <img src="/assets/icon-64.png" alt="" width="22" height="22">
       <span>rmdv</span>
     </a>
-    <nav class="top-nav">
-      <a href="/#agents">Agents</a>
-      <a href="/#workspace">Workspace</a>
-      <a href="/#controls">Controls</a>
-      <a href="/#install">Install</a>
-      <a href="https://github.com/minchenlee/rmdv" class="gh">GitHub</a>
+    <nav class="top-nav" aria-label="Page">
+      <a href="/#install" class="keep">Install</a>
+      <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
+      <a href="/zh-tw/" class="keep" lang="zh-Hant" hreflang="zh-Hant">中文</a>
     </nav>
   </div>
 </header>
 
 <main id="top">
-
-  <section class="workspace-hero not-found-shell" aria-labelledby="not-found-title">
-    <aside class="workspace-rail" aria-label="Missing page details">
-      <div class="rail-path"><span>rmdv.mclee.dev</span><strong>/404</strong></div>
-      <nav class="rail-tree" aria-label="Helpful links">
-        <a class="current" href="/"><span>↩</span> README.md</a>
-        <a href="/#workspace"><span>├</span> workspace</a>
-        <a href="/#controls"><span>├</span> controls</a>
-        <a href="/#install"><span>└</span> install</a>
-      </nav>
-      <dl class="rail-facts">
-        <div><dt>status</dt><dd>404</dd></div>
-        <div><dt>file</dt><dd>not found</dd></div>
-      </dl>
-    </aside>
-    <div class="reader-hero">
-      <div class="document-path"><span>404.md</span><span>missing</span></div>
-      <div class="hero-copy">
-        <h1 id="not-found-title">This page isn't in the workspace.</h1>
-        <p>The path may have moved, or it may never have existed. The project, releases, and install instructions are still where you expect them.</p>
-        <div class="cta">
-          <a class="btn primary" href="/">Return to README</a>
-          <a class="btn" href="https://github.com/minchenlee/rmdv/releases">Browse releases</a>
-        </div>
-        <p class="runtime-note">404 · no file at this path</p>
-      </div>
+  <section class="not-found">
+    <h1>There is no page here.</h1>
+    <p>The link may be old, or the address may have a typo.</p>
+    <p lang="zh-Hant">這裡沒有頁面。連結可能過期了，或是網址打錯了。</p>
+    <div class="cta">
+      <a class="btn primary" href="/">Go to the home page</a>
+      <a class="btn quiet" href="https://github.com/minchenlee/rmdv/releases">Browse releases</a>
     </div>
   </section>
-  <footer>
-    <div><strong>rmdv</strong><span>Native Markdown workspace viewer</span></div>
-    <p>MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="https://github.com/minchenlee/rmdv/releases">changelog</a></p>
-    <p class="fine">Native Rust Markdown viewer. No Electron, no webview, no JavaScript runtime in the app.</p>
-  </footer>
-
 </main>
 
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->

@@ -161,6 +161,12 @@ pub enum Message {
         generation: u64,
         result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
     },
+    /// Colors of the open document's long code blocks, by block index, worked
+    /// out after its text was shown.
+    CodeColored {
+        generation: u64,
+        spans: Vec<(usize, Vec<crate::ast::HlSpan>)>,
+    },
     FileLoadCompleted {
         generation: u64,
         result: Result<(PathBuf, String), String>,
@@ -282,6 +288,16 @@ pub enum Message {
     /// How far a sliding jump still has to go, measured from the laid-out
     /// page.
     JumpAimed(super::scroll_tasks::Jump, f32),
+    /// The reader's top line, read off the page after a scroll came to rest.
+    ReaderTopLine(Option<super::scroll_tasks::TopLine>),
+    /// The same for a waiting `rmdv current`: its request id and reply.
+    IpcCurrentRead(
+        u64,
+        std::sync::Arc<
+            std::sync::Mutex<Option<iced::futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+        >,
+        Option<super::scroll_tasks::TopLine>,
+    ),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.
@@ -360,9 +376,7 @@ pub enum Message {
     /// A double click on the sidebar divider: back to the default width.
     SidebarResetWidth,
     /// Deferred body scroll restore. Emitted after a toggle that reinitialises
-    /// the body scrollable. `RestoreBodySnap(y)` uses relative offset [0..1];
-    /// `RestoreBodyScroll(y)` uses absolute px offset.
-    RestoreBodySnap(f32),
+    /// the body scrollable, with its offset in px.
     RestoreBodyScroll(f32),
     /// Real laid-out heights for windowed blocks, harvested by a widget
     /// operation after a virt-window rebuild. Feeds `HeightCache` so prefix
@@ -380,7 +394,15 @@ pub enum Message {
     /// Result of the asynchronous CLI installation attempt.
     CliInstallFinished(Result<(), String>),
     /// An update was downloaded + verified and is ready to install.
-    UpdateAvailable(crate::update::ReadyUpdate),
+    /// Look for a new version. A check the person asked for reports what it
+    /// found; one the app makes by itself speaks up only for an update.
+    CheckForUpdate {
+        manual: bool,
+    },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Outcome>, String>,
+    },
     /// User confirmed install: self-replace + relaunch.
     InstallUpdate,
     /// User dismissed the update banner.
@@ -653,6 +675,14 @@ pub enum Message {
     ConflictKeepMine,
     /// The file changed on disk under unsaved edits: take the disk text.
     ConflictUseDisk,
+    /// Unsaved edits have waited long enough for a draft.
+    DraftDue,
+    /// A draft was written, or could not be.
+    DraftKept(Result<(), String>),
+    /// Put back the edits an earlier run left unsaved.
+    DraftRestore,
+    /// Leave the edits an earlier run left unsaved.
+    DraftDiscard,
     /// Reveal the open file's local history snapshots.
     RevealLocalHistory,
     /// A local history snapshot could not be written.

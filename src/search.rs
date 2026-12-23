@@ -62,6 +62,28 @@ fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
     out
 }
 
+/// The matches [`find_all`] finds, with their ends: a match can be longer or
+/// shorter in `haystack` than `needle` is, where lowercasing changes a
+/// character's length.
+pub fn find_ranges(haystack: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+    let lowered = needle.to_lowercase().len();
+    find_all(haystack, needle)
+        .into_iter()
+        .map(|start| {
+            let mut left = lowered;
+            let end = haystack[start..]
+                .char_indices()
+                .find_map(|(at, ch)| {
+                    let here = left == 0;
+                    left = left.saturating_sub(ch.to_lowercase().map(char::len_utf8).sum());
+                    here.then_some(start + at)
+                })
+                .unwrap_or(haystack.len());
+            start..end
+        })
+        .collect()
+}
+
 /// `find_all(haystack, needle).len()` without building the offset map or the
 /// match Vec. Takes the needle already lowercased so per-block callers lower
 /// it once. Same lowercasing + non-overlapping scan, so counts are identical.
@@ -113,6 +135,12 @@ impl Matches {
         self.ends.clear();
     }
 
+    /// The first match in block `block` or after it, by index.
+    pub fn first_from(&self, block: usize) -> Option<usize> {
+        let entry = self.blocks.partition_point(|&b| b < block);
+        (entry < self.blocks.len()).then(|| entry.checked_sub(1).map_or(0, |prev| self.ends[prev]))
+    }
+
     pub fn get(&self, index: usize) -> Option<MatchPos> {
         if index >= self.len() {
             return None;
@@ -150,6 +178,13 @@ pub fn find_in_blocks(blocks: &[(BlockId, Block)], query: &str) -> Matches {
     out
 }
 
+/// CJK text has no case; looking up every character of a long note says so
+/// slowly. U+2E80..U+A000 holds the ideographs, kana, bopomofo and the
+/// full-width stops among them.
+fn is_uncased(ch: char) -> bool {
+    matches!(ch, '\u{2E80}'..='\u{9FFF}')
+}
+
 /// [`count_all_lowered`] that lowercases into a caller-owned buffer. ASCII
 /// text lowercases byte for byte, and can never contain a non-ASCII needle.
 fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String) -> usize {
@@ -162,7 +197,11 @@ fn count_lowered_into(haystack: &str, lowered_needle: &str, scratch: &mut String
         scratch.make_ascii_lowercase();
     } else {
         for ch in haystack.chars() {
-            scratch.extend(ch.to_lowercase());
+            if is_uncased(ch) {
+                scratch.push(ch);
+            } else {
+                scratch.extend(ch.to_lowercase());
+            }
         }
     }
     let mut count = 0;
@@ -203,22 +242,9 @@ fn push_block_text(b: &Block, out: &mut String) {
                 push_list_item(it, out);
             }
         }
-        Block::Table { headers, rows } => {
-            for cell in headers {
-                for i in cell {
-                    push_inline_text(i, out);
-                }
-                out.push(' ');
-            }
-            out.push('\n');
-            for r in rows {
-                for cell in r {
-                    for i in cell {
-                        push_inline_text(i, out);
-                    }
-                    out.push(' ');
-                }
-                out.push('\n');
+        Block::Table { headers, rows, .. } => {
+            for cells in std::iter::once(headers).chain(rows) {
+                push_cells(cells, out);
             }
         }
         Block::Image { alt, .. } => {
@@ -242,6 +268,40 @@ fn push_block_text(b: &Block, out: &mut String) {
     }
 }
 
+/// A table row's cells. A line break ends each one, so no match runs from
+/// one cell into the next, where the reader could not mark it.
+fn push_cells(cells: &[Vec<Inline>], out: &mut String) {
+    for cell in cells {
+        for i in cell {
+            push_inline_text(i, out);
+        }
+        out.push('\n');
+    }
+}
+
+/// What a search looks through in one table row.
+pub fn cells_text(cells: &[Vec<Inline>]) -> String {
+    let mut out = String::new();
+    push_cells(cells, &mut out);
+    out
+}
+
+/// What a search looks through in one list item.
+pub fn item_text(item: &ListItem) -> String {
+    let mut out = String::new();
+    push_list_item(item, &mut out);
+    out
+}
+
+/// What a search looks through in one paragraph, heading, or table cell.
+pub fn inlines_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for i in inlines {
+        push_inline_text(i, &mut out);
+    }
+    out
+}
+
 fn push_list_item(it: &ListItem, out: &mut String) {
     for b in &it.blocks {
         push_block_text(b, out);
@@ -251,11 +311,17 @@ fn push_list_item(it: &ListItem, out: &mut String) {
 fn push_inline_text(i: &Inline, out: &mut String) {
     match i {
         Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => out.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 push_inline_text(x, out);
             }
         }
+        // The reader marks no hits in an image, nor any that run across one.
+        Inline::Image { .. } => out.push('\n'),
         Inline::Link { children, .. } => {
             for x in children {
                 push_inline_text(x, out);

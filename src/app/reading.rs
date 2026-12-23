@@ -57,14 +57,15 @@ impl App {
             Self::scroll_id(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
         );
-        let Some(position) = self.reading_log.resume(path) else {
+        let Some(position) = self.reading_log.resume_at(path) else {
             return to_top;
         };
         self.body_restore = Some(position);
         self.history.arriving = Some(position);
         // Closing or switching before that report must not lose the place.
         if let Some(tab) = self.tabs.active_tab_mut().filter(|tab| tab.path == path) {
-            tab.context.body_position = position;
+            tab.context.body_position = position.fraction;
+            tab.context.place = position.place;
         }
         // The reader reports a viewport only when it changes; from the top
         // it always does (see `restore_history_after_file`).
@@ -347,7 +348,7 @@ fn collect_links(block: &Block, found: &mut impl FnMut(String, &str)) {
             .iter()
             .flat_map(|item| item.blocks.iter())
             .for_each(|b| collect_links(b, found)),
-        Block::Table { headers, rows } => headers
+        Block::Table { headers, rows, .. } => headers
             .iter()
             .chain(rows.iter().flatten())
             .for_each(|cell| collect_inline_links(cell, found)),
@@ -364,9 +365,16 @@ fn collect_inline_links(inlines: &[Inline], found: &mut impl FnMut(String, &str)
     for inline in inlines {
         match inline {
             Inline::Link { url, children } => found(crate::plain_text::inlines_text(children), url),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                collect_inline_links(c, found)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => collect_inline_links(c, found),
+            Inline::Image {
+                alt,
+                link: Some(url),
+                ..
+            } => found(alt.clone(), url),
             _ => {}
         }
     }

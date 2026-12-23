@@ -91,7 +91,7 @@ fn goto_section_lands_its_heading_at_the_top() {
     goto(&mut app, &mut ui, None, Some("Section 11"));
     // The landing does not wait for another event (the pointer moving).
     assert!(
-        app.queued_snap.is_none(),
+        app.smooth_scroll.jump().is_some(),
         "goto landed without a later event"
     );
     settle(&mut app, &mut ui);

@@ -1,5 +1,5 @@
 use rmdv::app::App;
-use rmdv::cli::{parse_with_flags, ParsedCli, Stateless};
+use rmdv::cli::{self, parse_with_flags, ParsedCli, Stateless};
 use rmdv::ipc;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -68,6 +68,8 @@ fn main() -> iced::Result {
                     }
                 }
             }
+            // After `-` was read, which is not a path.
+            cli::make_paths_absolute(&mut req.cmd);
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             if offline {
                 // A running instance must go offline before it is handed the
@@ -111,6 +113,8 @@ fn main() -> iced::Result {
 }
 
 fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
+    rmdv::crash_log::install();
+
     // Rapid render bursts (mindmap arrow-nav) churn GBs of multi-MB
     // allocations through malloc; libmalloc's large-entry cache holds the
     // freed pages as empty MALLOC_LARGE regions for ~a minute, so footprint
@@ -146,6 +150,8 @@ fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
         }
     }
 
+    std::thread::spawn(rmdv::fonts::load);
+
     let initial_path: Option<PathBuf> = match &initial {
         Some(req) => match &req.cmd {
             ipc::Cmd::Open { file, .. } => Some(PathBuf::from(file)),
@@ -174,25 +180,28 @@ fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
         prefs.window,
     );
 
-    let mut app = iced::application(
+    iced::application(
         move || {
             let (mut app, task) = App::new(initial_path.clone());
             app.pending_nav = pending_nav.clone();
             (app, task)
         },
         App::update,
-        App::view,
+        view,
     )
     .title(App::title)
     .theme(App::theme)
     .style(App::app_style)
     .subscription(App::subscription)
     .window(window)
-    .default_font(iced::Font::with_name("Inter"));
-    for font in rmdv::fonts::BUNDLED {
-        app = app.font(font);
-    }
-    app.run()
+    .default_font(iced::Font::with_name("Inter"))
+    .run()
+}
+
+/// The reader, once the fonts it is set in are there.
+fn view(app: &App) -> iced::Element<'_, rmdv::app::Message> {
+    rmdv::fonts::load();
+    app.view()
 }
 
 fn run_list_sections(file: &std::path::Path, pretty: bool) -> i32 {

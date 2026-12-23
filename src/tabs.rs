@@ -34,6 +34,9 @@ pub struct TabContext {
     /// Reader position as a relative [0, 1] offset of the scrollable range.
     #[serde(default)]
     pub body_position: f32,
+    /// The same by content, which a changed layout does not shift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::reading_log::Place>,
     /// Document-Mindmap selection, by the stable parser block id.
     #[serde(default)]
     pub mindmap_selection: Option<u64>,
@@ -42,6 +45,13 @@ pub struct TabContext {
 }
 
 impl TabContext {
+    pub fn position(&self) -> crate::reading_log::Position {
+        crate::reading_log::Position {
+            fraction: self.body_position,
+            place: self.place,
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
         self.body_position = normalize_position(self.body_position);
         self

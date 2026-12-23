@@ -249,10 +249,12 @@ impl App {
         self.prefs.line_spacing = spacing;
         self.save_prefs();
         // Every measured block height changed with the line height.
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        let preview_measure = self.refresh_full_mindmap_preview_heights();
-        Task::batch([self.measure_window_heights(), preview_measure])
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            let preview_measure = app.refresh_full_mindmap_preview_heights();
+            Task::batch([app.measure_window_heights(), preview_measure])
+        })
     }
 
     pub(super) fn set_reading_width(&mut self, width: crate::theme::ReadingWidth) -> Task<Message> {
@@ -262,9 +264,7 @@ impl App {
         self.prefs.reading_width = width;
         self.save_prefs();
         // Every measured block height changed with the column width.
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        self.measure_window_heights()
+        self.remeasure_reader()
     }
 
     pub(super) fn set_toolbar_mode(&mut self, mode: crate::prefs::ToolbarMode) -> Task<Message> {

@@ -7,6 +7,53 @@ Hardware for all numbers: MacBook Pro (Apple M2), macOS 26.x, `--release` build.
 Status note: commits from 2026-06-10 onward are on `perf/render-path`, not yet
 merged to `main`.
 
+## Editing, opening, and long documents (MDV-071, 2026-12-22)
+
+- **Source editor.** `Content::with_text` lays out every line of a note, twice.
+  The editor now gets a size first and its text after (`src/source_editor.rs`),
+  so only the lines on screen are shaped. Undo kept a copy of the whole text
+  per key press; it now keeps the lines an edit touched (`src/history.rs`).
+- **Ordinary notes.** Documents of more than 64 blocks are windowed (was 256).
+- **Window resize.** Block height estimates do not depend on the width, so a
+  resize keeps them, and keeps measured heights while the reading column is as
+  wide as before.
+- **Opening.** Large JSON, YAML, and TOML files are prepared on a worker, and no
+  longer highlighted a second time for nothing. A code block over 16 KB shows its
+  text first and its colors a moment later; a reload waits for both. Words and
+  characters are counted next to the parse. A long document that is replaced is
+  freed on another thread.
+- **Find.** Chinese and Japanese characters skip the lowercase lookup.
+- **Start.** The system fonts were scanned twice, by iced and again in the first
+  view. They are scanned once now, on a thread that starts first. The bundled
+  fonts (9 MB) are no longer copied to the heap.
+
+`cargo bench --bench reader_frame`, ms, medians of three runs of each build,
+taken in turns. A 4-core cloud Linux container without LTO, **not** the M2 used
+elsewhere in this file, so compare only within a row. `Open` is up to the first
+frame with the text.
+
+| Document | ⌘E before | after | One key before | after | Open before | after | Resize p95 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short note, 6 KB | 4.3 | 3.6 | 0.07 | 0.07 | 5.0 | 4.3 | 0.38 | 0.39 |
+| Prose, 250 paragraphs | 20.6 | 1.2 | 0.07 | 0.04 | 17.9 | 7.2 | 2.45 | 0.48 |
+| Prose, 1.7 MB | 962 | 14.2 | 1.27 | 0.10 | 94 | 70 | 8.3 | 1.6 |
+| Chinese prose, 2.2 MB | 759 | 20.6 | 1.74 | 0.11 | 83 | 84 | 14.4 | 1.5 |
+| List, 354 KB | 182 | 4.2 | 0.58 | 0.09 | 25.8 | 23.9 | 1.98 | 0.88 |
+| Table, 58 KB | 51 | 3.1 | 0.14 | 0.06 | 20.4 | 10.3 | 1.05 | 0.70 |
+| Code block, 337 KB | 248 | 7.1 | 0.57 | 0.08 | 146 | 12.4 | 1.56 | 1.24 |
+| JSON file, 95 KB | 73 | 2.5 | 0.28 | 0.07 | 43 | 10.2 | 1.17 | 0.49 |
+
+- Heap the source editor adds: prose 697 to 7 MB, Chinese 490 to 8 MB, list 139,
+  code 145, JSON 31 to under 1 MB.
+- The 250-paragraph note: a wheel step 1.18 to 0.24 ms (p95 2.10 to 1.16), heap
+  13.0 to 2.4 MB. Wheel steps in the other documents changed little.
+- Find in Chinese prose: 36.8 to 15.7 ms. Reload of the JSON file: 59 to 16 ms.
+- The code block's colors are in place after 120 ms (was 152 ms, with the text).
+- First frame of a fresh process, 119 system fonts: 10.1 to 7.5 ms. Not measured
+  on macOS, which has many more fonts.
+- A window under Xvfb that went through a mixed note, the editor, a JSON file,
+  and a code file held 201 MB instead of 228 MB (one run each).
+
 ## Long blocks and CJK text (MDV-061, 2026-12-22)
 
 Virtual scrolling worked per block, so one long list, table, code block, or

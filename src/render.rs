@@ -1,5 +1,5 @@
 use crate::app::{ImageCache, ImageState, Message, ReaderTarget};
-use crate::ast::{Block, BlockId, Inline, ListItem};
+use crate::ast::{Align, Block, BlockId, Inline, InlineTag, ListItem};
 use crate::diagram::{DiagramCache, DiagramState};
 use crate::icon::ic;
 use crate::keyed_body::{KeyedBody, RowKey};
@@ -283,26 +283,69 @@ pub fn data_document<'a>(
     colors: DataColors,
     pal: &Palette,
     typ: &Typography,
+    hl: &Highlight,
 ) -> Element<'a, Message> {
     let (pal, typ) = (*pal, *typ);
-    let part = move |part: std::ops::Range<usize>| -> Element<'a, Message> {
+    let ctx = HlCtx {
+        query: &hl.query,
+        marks: Vec::new(),
+        at: 0,
+        counter: 0,
+        current_in_block: hl.current_block.map(|_| hl.current_in_block),
+        pal,
+        recently_scrolled: false,
+        broken_links: None,
+    };
+    let rows = code_rows(code);
+    let search = RowSearch::new(
+        &ctx,
+        rows.as_ref().map_or(1, |rows| rows.len() - 1),
+        |row| match &rows {
+            Some(rows) => code[code_row(rows, row)].into(),
+            None => code.into(),
+        },
+    );
+    let part = move |row: usize, part: std::ops::Range<usize>| -> Element<'a, Message> {
+        let mut ctx = HlCtx {
+            query: &search.query,
+            counter: search.before.get(row).copied().unwrap_or(0),
+            marks: Vec::new(),
+            at: 0,
+            current_in_block: search.current,
+            pal,
+            recently_scrolled: false,
+            broken_links: None,
+        };
+        ctx.enter(&code[part.clone()]);
         let first = colors.partition_point(|(range, _)| range.end <= part.start);
         let spans = colors[first..]
             .iter()
             .take_while(|(range, _)| range.start < part.end)
-            .map(|(range, color)| {
+            .flat_map(|(range, color)| {
                 let range = range.start.max(part.start)..range.end.min(part.end);
-                span(&code[range])
-                    .color(*color)
-                    .font(iced::Font::with_name("JetBrains Mono"))
-                    .size(typ.code_size)
-                    .line_height(iced::widget::text::LineHeight::Relative(DATA_LINE_HEIGHT))
+                let piece = &code[range];
+                let marks = if ctx.query.is_empty() {
+                    vec![(0..piece.len(), None)]
+                } else {
+                    ctx.cut(piece.len())
+                };
+                marks.into_iter().map(move |(range, mark)| {
+                    let mut s = span(&piece[range])
+                        .color(*color)
+                        .font(iced::Font::with_name("JetBrains Mono"))
+                        .size(typ.code_size)
+                        .line_height(iced::widget::text::LineHeight::Relative(DATA_LINE_HEIGHT));
+                    if let Some(mark) = mark {
+                        s = s.background(mark);
+                    }
+                    s
+                })
             })
             .collect();
         rich_text_links(spans, TextFills::of(&pal))
     };
-    let body = match code_rows(code) {
-        None => part(0..code.len()),
+    let body = match rows {
+        None => part(0, 0..code.len()),
         Some(rows) => {
             let heights = rows.clone();
             let column = RowColumn::new(
@@ -313,7 +356,7 @@ pub fn data_document<'a>(
                     let text = &code[code_row(&heights, row)];
                     code_height(text, typ.code_size, DATA_LINE_HEIGHT, width)
                 },
-                move |row| part(code_row(&rows, row)),
+                move |row| part(row, code_row(&rows, row)),
             )
             .in_reader(true);
             // Selecting across rows needs the reader's selection scope.
@@ -322,7 +365,8 @@ pub fn data_document<'a>(
             crate::select_scope::SelectScope::new(blocks, &folded, block).into()
         }
     };
-    container(body)
+    let id = blocks.first().map_or(BlockId(0), |(id, _)| *id);
+    container(container(body).id(block_anchor_id(id)))
         .padding(Padding::from([28, 32]))
         .width(Length::Fill)
         .into()
@@ -703,8 +747,21 @@ struct LongRows {
 /// viewport, as does code with more lines than [`LONG_CODE_LINES`].
 const LONG_ROWS: usize = 48;
 const LONG_CODE_LINES: usize = 128;
-/// Long code is laid out this many lines at a time.
-const CODE_ROW_LINES: usize = 16;
+use crate::spot::CODE_ROW_LINES;
+
+/// Whether the reader lays out only the rows of `block` near the viewport.
+pub fn lays_out_rows(block: &Block) -> bool {
+    match block {
+        Block::List { items, .. } => items.len() > LONG_ROWS,
+        Block::Table { rows, .. } => rows.len() > LONG_ROWS,
+        Block::CodeBlock { code, .. } => code
+            .trim_end_matches('\n')
+            .matches('\n')
+            .nth(LONG_CODE_LINES - 1)
+            .is_some(),
+        _ => false,
+    }
+}
 
 /// Advance of the bundled monospace face, in em.
 const MONO_ADVANCE: f32 = 0.6;
@@ -739,13 +796,19 @@ fn inline_ems(inlines: &[Inline]) -> f32 {
         .map(|i| match i {
             Inline::Text(t) | Inline::Math { text: t, .. } => text_ems(t, 0.49),
             Inline::Code(t) => text_ems(t, MONO_ADVANCE),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inline_ems(c)
-            }
-            Inline::Link { children, .. } => inline_ems(children),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. }
+            | Inline::Link { children: c, .. } => inline_ems(c),
+            Inline::Image { width, .. } => width.map_or(IMAGE_EMS, |w| w as f32 / 16.0),
         })
         .sum()
 }
+
+/// Width taken for an image in a table cell before it is laid out, in em.
+const IMAGE_EMS: f32 = 12.0;
 
 fn text_ems(t: &str, latin: f32) -> f32 {
     if t.is_ascii() {
@@ -761,26 +824,29 @@ fn text_ems(t: &str, latin: f32) -> f32 {
 #[derive(Clone)]
 struct RowSearch {
     query: Rc<str>,
-    lower: Rc<str>,
     current: Option<usize>,
     /// Hits in the block before each row; empty without a query.
     before: Rc<[usize]>,
 }
 
 impl RowSearch {
-    /// `hits` counts one row's matches of the lowercase query.
-    fn new(ctx: &HlCtx<'_>, rows: usize, hits: impl Fn(usize, &str) -> usize) -> Self {
+    /// `text` is what a search looks through in one row.
+    fn new<'t>(
+        ctx: &HlCtx<'_>,
+        rows: usize,
+        text: impl Fn(usize) -> std::borrow::Cow<'t, str>,
+    ) -> Self {
         let mut before = Vec::new();
         if !ctx.query.is_empty() {
+            let lower = ctx.query.to_lowercase();
             let mut seen = ctx.counter;
             for row in 0..rows {
                 before.push(seen);
-                seen += hits(row, &ctx.lower_query);
+                seen += crate::search::count_all_lowered(&text(row), &lower);
             }
         }
         Self {
             query: ctx.query.into(),
-            lower: ctx.lower_query.as_str().into(),
             current: ctx.current_in_block,
             before: before.into(),
         }
@@ -789,7 +855,8 @@ impl RowSearch {
     fn ctx<'s>(&'s self, row: usize, pal: &Palette, img: &ImgCtx<'s>) -> HlCtx<'s> {
         HlCtx {
             query: &self.query,
-            lower_query: self.lower.to_string(),
+            marks: Vec::new(),
+            at: 0,
             counter: self.before.get(row).copied().unwrap_or(0),
             current_in_block: self.current,
             pal: *pal,
@@ -797,22 +864,6 @@ impl RowSearch {
             broken_links: img.broken_links,
         }
     }
-}
-
-/// Search hits that [`push_span`] counts in `inlines`.
-fn inline_hits(inlines: &[Inline], lower: &str) -> usize {
-    inlines
-        .iter()
-        .map(|i| match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
-                t.to_lowercase().matches(lower).count()
-            }
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inline_hits(c, lower)
-            }
-            Inline::Link { children, .. } => inline_hits(children, lower),
-        })
-        .sum()
 }
 
 fn render_block<'a>(
@@ -825,13 +876,26 @@ fn render_block<'a>(
 ) -> Element<'a, Message> {
     let mut ctx = HlCtx {
         query,
-        lower_query: query.to_lowercase(),
+        marks: Vec::new(),
+        at: 0,
         counter: 0,
         current_in_block,
         pal: *pal,
         recently_scrolled: img.recently_scrolled,
         broken_links: img.broken_links,
     };
+    render_part(b, pal, typ, &mut ctx, img)
+}
+
+/// [`render_block`] for a block that may lie inside another: `ctx` goes on
+/// counting search hits where the text before it ended.
+fn render_part<'a>(
+    b: &'a Block,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
+) -> Element<'a, Message> {
     let long = img.long;
     // Blocks inside this one are laid out whole.
     let img = &ImgCtx { long: None, ..*img };
@@ -842,11 +906,11 @@ fn render_block<'a>(
                 ..Style::default()
             };
             let size = typ.heading_size(*level);
-            let spans = inline_spans_with_style(inlines, pal, size, heading, &mut ctx);
+            let spans = inline_spans_with_style(inlines, pal, size, heading, ctx);
             rich_text_spaced(spans, crate::theme::HEADING_LINE_HEIGHT, TextFills::of(pal))
         }
         Block::Paragraph(inlines) => {
-            let spans = inline_spans(inlines, pal, typ.body_size, &mut ctx);
+            let spans = inline_spans(inlines, pal, typ.body_size, ctx);
             rich_text_spaced(
                 spans,
                 paragraph_line_height(inlines, typ.line_height),
@@ -856,10 +920,10 @@ fn render_block<'a>(
         Block::CodeBlock { code, spans, .. } => {
             let pal_c = *pal;
             let text = match long.zip(code_rows(code)) {
-                Some((long, rows)) => long_code(code, spans, rows, pal, typ, &ctx, img, long),
+                Some((long, rows)) => long_code(code, spans, rows, pal, typ, ctx, img, long),
                 None => {
                     let mut out: Vec<RtSpan<'a>> = Vec::new();
-                    push_code_part(code, spans, 0..code.len(), pal, typ, &mut out, &mut ctx);
+                    push_code_part(code, spans, 0..code.len(), pal, typ, &mut out, ctx);
                     rich_text_spaced(out, CODE_LINE_HEIGHT, TextFills::of(&pal_c))
                 }
             };
@@ -891,7 +955,7 @@ fn render_block<'a>(
         }
         Block::Blockquote(blocks) => {
             let inner = blocks.iter().fold(Column::new().spacing(8), |c, b| {
-                c.push(render_block(b, pal, typ, query, current_in_block, img))
+                c.push(render_part(b, pal, typ, ctx, img))
             });
             let pal_q = *pal;
             // The left rule is a 3 px layer over the quote's left edge.
@@ -921,6 +985,7 @@ fn render_block<'a>(
             .into()
         }
         Block::Diagram { source, hash, kind } => {
+            ctx.skip(source);
             if matches!(kind, crate::ast::DiagramKind::Math) {
                 TargetMark::new(
                     move || ReaderTarget::Math(source.clone()),
@@ -936,22 +1001,46 @@ fn render_block<'a>(
                 .into()
             }
         }
-        Block::List { ordered, items } => match long.filter(|_| items.len() > LONG_ROWS) {
-            Some(long) => long_list(*ordered, items, pal, typ, &ctx, img, long),
-            None => render_list(*ordered, items, pal, typ, &mut ctx, img),
-        },
-        Block::Table { headers, rows } => match long.filter(|_| rows.len() > LONG_ROWS) {
-            Some(long) => long_table(headers, rows, pal, typ, &ctx, img, long),
-            None => render_table(headers, rows, pal, typ, &mut ctx),
-        },
-        Block::Image { url, alt, link } => {
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
+            let first = ordered.then_some(*start);
+            match long.filter(|_| items.len() > LONG_ROWS) {
+                Some(long) => long_list(first, items, pal, typ, ctx, img, long),
+                None => render_list(first, items, pal, typ, ctx, img),
+            }
+        }
+        Block::Table {
+            aligns,
+            headers,
+            rows,
+        } => {
+            let table = TableData {
+                aligns,
+                headers,
+                rows,
+            };
+            match long.filter(|_| rows.len() > LONG_ROWS) {
+                Some(long) => long_table(table, pal, typ, ctx, img, long),
+                None => render_table(table, pal, typ, ctx, img),
+            }
+        }
+        Block::Image {
+            url,
+            alt,
+            link,
+            width,
+        } => {
+            ctx.skip(alt);
             let current_file = img.current_file;
             TargetMark::new(
                 move || ReaderTarget::Image {
                     key: image_key(url, current_file),
                     link: link.clone(),
                 },
-                render_image(url, alt, link.as_deref(), pal, img),
+                render_image(url, alt, link.as_deref(), *width, false, pal, img),
             )
             .into()
         }
@@ -960,7 +1049,7 @@ fn render_block<'a>(
             title,
             blocks,
             fold,
-        } => render_callout(b, kind, title, blocks, *fold, pal, typ, &mut ctx, img),
+        } => render_callout(b, kind, title, blocks, *fold, pal, typ, ctx, img),
         Block::Rule => {
             let pal_r = *pal;
             container(Space::new().height(1.0))
@@ -986,6 +1075,7 @@ fn push_code_part<'a>(
     ctx: &mut HlCtx<'_>,
 ) {
     let size = typ.code_size;
+    ctx.enter(&code[part.clone()]);
     let mut cursor = part.start;
     let first = spans.partition_point(|s| s.range.end <= part.start);
     for s in &spans[first..] {
@@ -997,14 +1087,14 @@ fn push_code_part<'a>(
             continue;
         }
         if start > cursor {
-            push_code_with_hl(&code[cursor..start], pal.fg, pal, size, out, ctx);
+            push_code_with_hl(&code[cursor..start], pal.fg, size, out, ctx);
         }
         let color = style_color(s.style, pal);
-        push_code_with_hl(&code[start..end], color, pal, size, out, ctx);
+        push_code_with_hl(&code[start..end], color, size, out, ctx);
         cursor = end;
     }
     if cursor < part.end {
-        push_code_with_hl(&code[cursor..part.end], pal.fg, pal, size, out, ctx);
+        push_code_with_hl(&code[cursor..part.end], pal.fg, size, out, ctx);
     }
 }
 
@@ -1016,7 +1106,7 @@ fn code_rows(code: &str) -> Option<Rc<[usize]>> {
     }
     let mut lines = 1;
     let mut starts = vec![0];
-    for (i, _) in code.match_indices('\n') {
+    for i in memchr::memchr_iter(b'\n', code.as_bytes()) {
         // A trailing line break does not start a row of its own.
         if i + 1 == code.len() {
             break;
@@ -1063,29 +1153,7 @@ fn long_code<'a>(
 ) -> Element<'a, Message> {
     let (pal, typ, img) = (*pal, *typ, *img);
     let count = rows.len() - 1;
-    let search = RowSearch::new(ctx, count, |row, lower| {
-        // Hits are found within each highlighted piece, as when drawn.
-        let mut counting = HlCtx {
-            query: ctx.query,
-            lower_query: lower.to_string(),
-            counter: 0,
-            current_in_block: None,
-            pal,
-            recently_scrolled: false,
-            broken_links: None,
-        };
-        let part = code_row(&rows, row);
-        push_code_part(
-            code,
-            spans,
-            part,
-            &pal,
-            &typ,
-            &mut Vec::new(),
-            &mut counting,
-        );
-        counting.counter
-    });
+    let search = RowSearch::new(ctx, count, |row| code[code_row(&rows, row)].into());
     let heights = rows.clone();
     RowColumn::new(
         count,
@@ -1196,7 +1264,7 @@ fn for_text_runs<'a>(text_str: &'a str, mut visit: impl FnMut(&'a str, bool)) {
     }
 }
 
-use crate::selectable::{rich_text_links, rich_text_spaced, TextFills};
+use crate::selectable::{rich_text_aligned, rich_text_links, rich_text_spaced, TextFills};
 
 /// CJK body text reads best at about 1.75 em leading where Latin uses 1.5
 /// (Notion default), because ideographs fill the whole em box. The scale is
@@ -1209,10 +1277,13 @@ fn inlines_have_cjk(inlines: &[Inline]) -> bool {
         Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => {
             !t.is_ascii() && t.chars().any(is_cjk_fallback_char)
         }
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-            inlines_have_cjk(c)
-        }
-        Inline::Link { children, .. } => inlines_have_cjk(children),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. }
+        | Inline::Link { children: c, .. } => inlines_have_cjk(c),
+        Inline::Image { .. } => false,
     })
 }
 
@@ -1228,13 +1299,67 @@ fn paragraph_line_height(inlines: &[Inline], base: f32) -> f32 {
 
 struct HlCtx<'a> {
     query: &'a str,
-    /// `query.to_lowercase()` computed once per block, not per span.
-    lower_query: String,
+    /// Hits in the text being drawn (see [`HlCtx::enter`]), and how much of
+    /// that text is drawn already. A hit can run over several spans.
+    marks: Vec<std::ops::Range<usize>>,
+    at: usize,
+    /// Hits in the block before that text.
     counter: usize,
     current_in_block: Option<usize>,
     pal: Palette,
     recently_scrolled: bool,
     broken_links: Option<&'a std::collections::HashSet<String>>,
+}
+
+impl HlCtx<'_> {
+    /// `text` is about to be drawn, in pieces that [`HlCtx::cut`] takes in
+    /// order.
+    fn enter(&mut self, text: &str) {
+        if self.query.is_empty() {
+            return;
+        }
+        self.counter += self.marks.len();
+        self.marks = crate::search::find_ranges(text, self.query);
+        self.at = 0;
+    }
+
+    /// `text` is searched, but the reader does not draw it as text.
+    fn skip(&mut self, text: &str) {
+        self.enter(text);
+        self.counter += self.marks.len();
+        self.marks.clear();
+    }
+
+    /// Splits the next `len` bytes of the text where hits start and end:
+    /// each part with its background, if it belongs to a hit.
+    fn cut(&mut self, len: usize) -> Vec<(std::ops::Range<usize>, Option<iced::Color>)> {
+        let (from, to) = (self.at, self.at + len);
+        self.at = to;
+        let first = self.marks.partition_point(|mark| mark.end <= from);
+        let mut out = Vec::new();
+        let mut cursor = from;
+        for (index, mark) in self.marks.iter().enumerate().skip(first) {
+            if mark.start >= to {
+                break;
+            }
+            let (start, end) = (mark.start.max(from), mark.end.min(to));
+            if start > cursor {
+                out.push((cursor - from..start - from, None));
+            }
+            let current = self.current_in_block == Some(self.counter + index);
+            let color = if current {
+                self.pal.match_current_bg
+            } else {
+                self.pal.match_bg
+            };
+            out.push((start - from..end - from, Some(color)));
+            cursor = end;
+        }
+        if cursor < to {
+            out.push((cursor - from..len, None));
+        }
+        out
+    }
 }
 
 fn inline_spans<'a>(
@@ -1254,6 +1379,9 @@ fn inline_spans_with_style<'a>(
     ctx: &mut HlCtx<'_>,
 ) -> Vec<RtSpan<'a>> {
     let mut out = Vec::new();
+    if !ctx.query.is_empty() {
+        ctx.enter(&crate::search::inlines_text(inlines));
+    }
     for i in inlines {
         push_span(i, &mut out, pal, size, style.clone(), ctx);
     }
@@ -1291,6 +1419,9 @@ struct Style {
     strike: bool,
     /// `==highlighted==`.
     mark: bool,
+    underline: bool,
+    /// A key cap: code with a frame.
+    key: bool,
     link: Option<String>,
     /// The link's target is missing.
     broken: bool,
@@ -1348,9 +1479,13 @@ fn make_span<'a>(
             .background(pal.chip())
             .padding(Padding::from([-1.5, 2.0]))
             .border(iced::Border {
+                color: pal.rule,
+                width: if st.key { 1.0 } else { 0.0 },
                 radius: crate::theme::radius::XS.into(),
-                ..Default::default()
             });
+    }
+    if st.underline {
+        s = s.underline(true);
     }
     if let Some(url) = &st.link {
         let color = if st.broken {
@@ -1421,27 +1556,8 @@ fn push_text_with_hl<'a>(
         push_styled_runs(text_str, pal, size, st, monospace, None, out);
         return;
     }
-    let lower_text = text_str.to_lowercase();
-    let lower_q = ctx.lower_query.as_str();
-    let mut cursor = 0usize;
-    while let Some(rel) = lower_text[cursor..].find(&lower_q) {
-        let abs = cursor + rel;
-        if abs > cursor {
-            push_styled_runs(&text_str[cursor..abs], pal, size, st, monospace, None, out);
-        }
-        let end = abs + lower_q.len();
-        let is_current = ctx.current_in_block == Some(ctx.counter);
-        let bg = if is_current {
-            ctx.pal.match_current_bg
-        } else {
-            ctx.pal.match_bg
-        };
-        push_styled_runs(&text_str[abs..end], pal, size, st, monospace, Some(bg), out);
-        ctx.counter += 1;
-        cursor = end;
-    }
-    if cursor < text_str.len() {
-        push_styled_runs(&text_str[cursor..], pal, size, st, monospace, None, out);
+    for (part, bg) in ctx.cut(text_str.len()) {
+        push_styled_runs(&text_str[part], pal, size, st, monospace, bg, out);
     }
 }
 
@@ -1484,7 +1600,6 @@ fn push_code_runs<'a>(
 fn push_code_with_hl<'a>(
     text_str: &'a str,
     color: iced::Color,
-    pal: &Palette,
     size: f32,
     out: &mut Vec<RtSpan<'a>>,
     ctx: &mut HlCtx<'_>,
@@ -1493,29 +1608,9 @@ fn push_code_with_hl<'a>(
         push_code_runs(text_str, color, size, None, out);
         return;
     }
-    let lower_text = text_str.to_lowercase();
-    let lower_q = ctx.lower_query.as_str();
-    let mut cursor = 0usize;
-    while let Some(rel) = lower_text[cursor..].find(&lower_q) {
-        let abs = cursor + rel;
-        if abs > cursor {
-            push_code_runs(&text_str[cursor..abs], color, size, None, out);
-        }
-        let end = abs + lower_q.len();
-        let is_current = ctx.current_in_block == Some(ctx.counter);
-        let bg = if is_current {
-            ctx.pal.match_current_bg
-        } else {
-            ctx.pal.match_bg
-        };
-        push_code_runs(&text_str[abs..end], color, size, Some(bg), out);
-        ctx.counter += 1;
-        cursor = end;
+    for (part, bg) in ctx.cut(text_str.len()) {
+        push_code_runs(&text_str[part], color, size, bg, out);
     }
-    if cursor < text_str.len() {
-        push_code_runs(&text_str[cursor..], color, size, None, out);
-    }
-    let _ = pal;
 }
 
 /// Inline math: its reading in math italic, set in the math font a touch
@@ -1530,24 +1625,7 @@ fn push_math<'a>(
     out: &mut Vec<RtSpan<'a>>,
     ctx: &mut HlCtx<'_>,
 ) {
-    let mut bg = None;
-    if !ctx.query.is_empty() {
-        let hits = text
-            .to_lowercase()
-            .matches(ctx.lower_query.as_str())
-            .count();
-        if hits > 0 {
-            let current = ctx
-                .current_in_block
-                .is_some_and(|c| (ctx.counter..ctx.counter + hits).contains(&c));
-            bg = Some(if current {
-                ctx.pal.match_current_bg
-            } else {
-                ctx.pal.match_bg
-            });
-            ctx.counter += hits;
-        }
-    }
+    let bg = whole_match(text, ctx);
     // Runs: the math font, except the glyphs it draws for display math
     // only (a radical that hangs below the line, `^` as an accent), which
     // keep the body face.
@@ -1572,6 +1650,50 @@ fn push_math<'a>(
         start = i;
     }
 }
+
+/// Background of text that is shown in other characters than it is searched
+/// by, when the search matches it.
+fn whole_match(text: &str, ctx: &mut HlCtx<'_>) -> Option<iced::Color> {
+    if ctx.query.is_empty() {
+        return None;
+    }
+    let hits: Vec<iced::Color> = ctx
+        .cut(text.len())
+        .into_iter()
+        .filter_map(|(_, mark)| mark)
+        .collect();
+    let current = hits.iter().find(|c| **c == ctx.pal.match_current_bg);
+    current.or(hits.first()).copied()
+}
+
+/// Subscript or superscript text. Spans share one baseline, so it is set in
+/// Unicode's script characters; text without them (`<sup>註</sup>`) is only
+/// set smaller.
+fn push_script<'a>(
+    children: &'a [Inline],
+    up: bool,
+    out: &mut Vec<RtSpan<'a>>,
+    pal: &Palette,
+    size: f32,
+    st: &Style,
+    ctx: &mut HlCtx<'_>,
+) {
+    if let [Inline::Text(t)] = children {
+        if let Some(shown) = crate::tex_unicode::script_text(t, up) {
+            let bg = whole_match(t, ctx);
+            let mut s = make_span("", pal, size, st, false, None, bg);
+            s.text = shown.into();
+            out.push(s);
+            return;
+        }
+    }
+    for x in children {
+        push_span(x, out, pal, size * SCRIPT_SCALE, st.clone(), ctx);
+    }
+}
+
+/// Size of script text that Unicode has no characters for.
+const SCRIPT_SCALE: f32 = 0.75;
 
 /// Inline math's size against the body text.
 const MATH_SCALE: f32 = 1.08;
@@ -1624,6 +1746,31 @@ fn push_span<'a>(
                 push_span(x, out, pal, size, child, ctx);
             }
         }
+        Inline::Tag { tag, children } => match tag {
+            InlineTag::Sub | InlineTag::Sup => {
+                let up = *tag == InlineTag::Sup;
+                push_script(children, up, out, pal, size, &st, ctx)
+            }
+            InlineTag::Underline => {
+                for x in children {
+                    let mut child = st.clone();
+                    child.underline = true;
+                    push_span(x, out, pal, size, child, ctx);
+                }
+            }
+            InlineTag::Kbd => {
+                let mut child = st.clone();
+                child.key = true;
+                for x in children {
+                    match x {
+                        Inline::Text(t) => push_text_with_hl(t, pal, size, &child, true, out, ctx),
+                        x => push_span(x, out, pal, size, child.clone(), ctx),
+                    }
+                }
+            }
+        },
+        // Placed beside the text by `cell_content`.
+        Inline::Image { .. } => {}
     }
 }
 
@@ -1696,15 +1843,14 @@ fn render_callout<'a>(
     ctx: &mut HlCtx<'_>,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    let query = ctx.query;
-    let current = ctx.current_in_block;
-    let body = |c: Column<'a, Message>| {
-        blocks.iter().fold(c, |c, b| {
-            c.push(render_block(b, pal, typ, query, current, img))
-        })
+    let body = |c: Column<'a, Message>, ctx: &mut HlCtx<'_>| {
+        blocks
+            .iter()
+            .fold(c, |c, b| c.push(render_part(b, pal, typ, ctx, img)))
     };
     // A footnote: its label, then its text, unboxed.
     if kind == "footnote" {
+        ctx.skip(&crate::search::inlines_text(title));
         let label = text(format!("{}.", inline_to_plain(title)))
             .size(typ.body_size * 0.85)
             .color(pal.muted);
@@ -1714,7 +1860,7 @@ fn render_callout<'a>(
                 right: 6.0,
                 ..Padding::ZERO
             }),
-            body(Column::new().spacing(6)).width(Length::Fill),
+            body(Column::new().spacing(6), ctx).width(Length::Fill),
         ]
         .into();
     }
@@ -1787,7 +1933,7 @@ fn render_callout<'a>(
         col = col.push(head);
     }
     if !folded {
-        col = body(col);
+        col = body(col, ctx);
     }
     let pal_c = *pal;
     container(col)
@@ -1820,17 +1966,23 @@ fn inline_to_plain(v: &[Inline]) -> String {
             | Inline::Strong(c)
             | Inline::Strike(c)
             | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. }
             | Inline::Link { children: c, .. } => c.iter().for_each(|x| go(x, s)),
+            Inline::Image { alt, .. } => s.push_str(alt),
         }
     }
     v.iter().for_each(|i| go(i, &mut s));
     s
 }
 
+/// `width` is the size the note asks for; the image never grows past the
+/// text column. `in_cell` lets a drawing take only its own width.
 fn render_image<'a>(
     url: &'a str,
     alt: &'a str,
     link: Option<&'a str>,
+    width: Option<u32>,
+    in_cell: bool,
     pal: &Palette,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
@@ -1843,17 +1995,32 @@ fn render_image<'a>(
             None => shown,
         }
     };
+    let bitmap = |h: iced::widget::image::Handle| -> Element<'a, Message> {
+        let shown = image_widget(h);
+        match width {
+            Some(w) => container(shown.width(Length::Fill))
+                .max_width(w as f32)
+                .into(),
+            None => shown.into(),
+        }
+    };
+    let drawing = |h: iced::widget::svg::Handle| -> Element<'a, Message> {
+        let shown = svg_widget(h);
+        match width {
+            Some(w) => container(shown).max_width(w as f32).into(),
+            None if in_cell => shown.width(Length::Shrink).into(),
+            None => shown.into(),
+        }
+    };
     let clickable = |image: Element<'a, Message>, key: String| match link {
         Some(link) => linked_image(image, link, url),
         None => zoomable(image, key),
     };
     if is_remote_url(url) {
         match img.cache.get(url) {
-            Some(ImageState::Loaded(h)) => {
-                clickable(image_widget(h.clone()).into(), url.to_string())
-            }
+            Some(ImageState::Loaded(h)) => clickable(bitmap(h.clone()), url.to_string()),
             Some(ImageState::LoadedSvg { svg, .. }) => {
-                clickable(svg_widget(svg.clone()).into(), url.to_string())
+                clickable(drawing(svg.clone()), url.to_string())
             }
             _ if crate::net::is_offline() => {
                 placeholder(format!("[image not loaded, offline: {alt} ({url})]"))
@@ -1869,10 +2036,8 @@ fn render_image<'a>(
         };
         let key = p.to_string_lossy().into_owned();
         match img.cache.get(&key) {
-            Some(ImageState::Loaded(h)) => clickable(image_widget(h.clone()).into(), key),
-            Some(ImageState::LoadedSvg { svg, .. }) => {
-                clickable(svg_widget(svg.clone()).into(), key)
-            }
+            Some(ImageState::Loaded(h)) => clickable(bitmap(h.clone()), key),
+            Some(ImageState::LoadedSvg { svg, .. }) => clickable(drawing(svg.clone()), key),
             Some(ImageState::Failed) => placeholder(format!("[image missing: {alt} ({url})]")),
             Some(ImageState::Loading) => placeholder(format!("[loading: {alt} ({url})]")),
             // Not read ahead (an image added while editing, or a preview of
@@ -1883,12 +2048,9 @@ fn render_image<'a>(
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
                 if is_svg {
-                    clickable(
-                        svg_widget(iced::widget::svg::Handle::from_path(p)).into(),
-                        key,
-                    )
+                    clickable(drawing(iced::widget::svg::Handle::from_path(p)), key)
                 } else {
-                    clickable(image_widget(p).into(), key)
+                    clickable(bitmap(p.into()), key)
                 }
             }
         }
@@ -2183,33 +2345,37 @@ fn chip<'a>(pal: &Palette, label: &'a str, fg: iced::Color) -> Element<'a, Messa
 const LIST_ITEM_GAP: f32 = 5.0;
 
 /// Width of a list's marker column: every item's text starts at the same
-/// x, wide enough for the longest number (`100.`).
-fn list_marker_width(ordered: bool, items: usize, body_size: f32) -> f32 {
-    let digits = if ordered {
-        items.max(1).ilog10() as f32 + 1.0
-    } else {
-        1.0
+/// x, wide enough for the longest number (`100.`). `first` is the number of
+/// an ordered list's first item.
+fn list_marker_width(first: Option<u64>, items: usize, body_size: f32) -> f32 {
+    let digits = match first {
+        Some(first) => {
+            (first.saturating_add(items as u64).saturating_sub(1))
+                .max(1)
+                .ilog10() as f32
+                + 1.0
+        }
+        None => 1.0,
     };
     body_size * (1.0 + 0.62 * digits)
 }
 
 fn render_list<'a>(
-    ordered: bool,
+    first: Option<u64>,
     items: &'a [ListItem],
     pal: &Palette,
     typ: &Typography,
     ctx: &mut HlCtx<'_>,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    let marker_width = list_marker_width(ordered, items.len(), typ.body_size);
+    let marker_width = list_marker_width(first, items.len(), typ.body_size);
     items
         .iter()
         .enumerate()
         .fold(Column::new().spacing(LIST_ITEM_GAP), |col, (idx, it)| {
             col.push(list_item(
-                ordered,
+                first.map(|n| n.saturating_add(idx as u64)),
                 marker_width,
-                idx,
                 it,
                 pal,
                 typ,
@@ -2222,9 +2388,8 @@ fn render_list<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn list_item<'a>(
-    ordered: bool,
+    number: Option<u64>,
     marker_width: f32,
-    idx: usize,
     it: &'a ListItem,
     pal: &Palette,
     typ: &Typography,
@@ -2232,13 +2397,12 @@ fn list_item<'a>(
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
     let line = typ.body_size * typ.line_height;
-    let marker: Element<'a, Message> = match (ordered, it.task) {
-        (_, Some(checked)) => task_checkbox(checked, line, pal),
-        (ordered, None) => {
-            let bullet = if ordered {
-                format!("{}.", idx + 1)
-            } else {
-                "•".to_string()
+    let marker: Element<'a, Message> = match it.task {
+        Some(checked) => task_checkbox(checked, line, pal),
+        None => {
+            let bullet = match number {
+                Some(n) => format!("{n}."),
+                None => "•".to_string(),
             };
             text(bullet)
                 .color(pal.muted)
@@ -2251,13 +2415,13 @@ fn list_item<'a>(
         .blocks
         .iter()
         .fold(Column::new().spacing(LIST_ITEM_GAP), |c, b| {
-            c.push(render_block_inner(b, pal, typ, ctx, img))
+            c.push(render_part(b, pal, typ, ctx, img))
         });
     row![container(marker).width(Length::Fixed(marker_width)), inner].into()
 }
 
 fn long_list<'a>(
-    ordered: bool,
+    first: Option<u64>,
     items: &'a [ListItem],
     pal: &Palette,
     typ: &Typography,
@@ -2266,17 +2430,9 @@ fn long_list<'a>(
     long: LongRows,
 ) -> Element<'a, Message> {
     let (pal, typ, img) = (*pal, *typ, *img);
-    let marker_width = list_marker_width(ordered, items.len(), typ.body_size);
-    let search = RowSearch::new(ctx, items.len(), |row, lower| {
-        // Only an item's own paragraphs share the list's hit count.
-        items[row]
-            .blocks
-            .iter()
-            .map(|b| match b {
-                Block::Paragraph(inlines) => inline_hits(inlines, lower),
-                _ => 0,
-            })
-            .sum()
+    let marker_width = list_marker_width(first, items.len(), typ.body_size);
+    let search = RowSearch::new(ctx, items.len(), |row| {
+        crate::search::item_text(&items[row]).into()
     });
     RowColumn::new(
         items.len(),
@@ -2302,9 +2458,8 @@ fn long_list<'a>(
         move |row| {
             let mut ctx = search.ctx(row, &pal, &img);
             list_item(
-                ordered,
+                first.map(|n| n.saturating_add(row as u64)),
                 marker_width,
-                row,
                 &items[row],
                 &pal,
                 &typ,
@@ -2352,86 +2507,170 @@ fn task_checkbox<'a>(checked: bool, line: f32, pal: &Palette) -> Element<'a, Mes
     )
 }
 
-fn render_block_inner<'a>(
-    b: &'a Block,
+/// Whether a table's header row is drawn: a blank one is left out.
+pub fn shows_header(headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> bool {
+    rows.is_empty() || headers.iter().any(|cell| !cell.is_empty())
+}
+
+/// A table's content by row as shown: a header, then the body. A table with
+/// a blank header (HTML tables without `<th>`, `| | |`) starts at its body.
+#[derive(Clone, Copy)]
+struct TableData<'a> {
+    aligns: &'a [Align],
+    headers: &'a [Vec<Inline>],
+    rows: &'a [Vec<Vec<Inline>>],
+}
+
+impl<'a> TableData<'a> {
+    fn has_header(&self) -> bool {
+        shows_header(self.headers, self.rows)
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len() + usize::from(self.has_header())
+    }
+
+    fn columns(&self) -> usize {
+        self.headers
+            .len()
+            .max(self.rows.iter().map(|r| r.len()).max().unwrap_or(0))
+            .max(1)
+    }
+
+    fn row(&self, row: usize) -> &'a [Vec<Inline>] {
+        match (self.has_header(), row) {
+            (true, 0) => self.headers,
+            (true, row) => &self.rows[row - 1],
+            (false, row) => &self.rows[row],
+        }
+    }
+
+    fn style(&self, pal: &Palette) -> TableStyle {
+        let mut style = TableStyle::from_palette(pal);
+        if !self.has_header() {
+            style.header_bg = iced::Color::TRANSPARENT;
+        }
+        style
+    }
+
+    fn cell(
+        &self,
+        row: usize,
+        column: usize,
+        pal: &Palette,
+        typ: &Typography,
+        ctx: &mut HlCtx<'_>,
+        img: &ImgCtx<'a>,
+    ) -> Element<'a, Message> {
+        let align = match self.aligns.get(column) {
+            Some(Align::Center) => iced::alignment::Horizontal::Center,
+            Some(Align::Right) => iced::alignment::Horizontal::Right,
+            _ => iced::alignment::Horizontal::Left,
+        };
+        let content = match self.row(row).get(column) {
+            Some(cell) => {
+                let bold = row == 0 && self.has_header();
+                cell_content(cell, bold, align, pal, typ, ctx, img)
+            }
+            None => text("").into(),
+        };
+        AdaptiveTableCell::new(content, align).into()
+    }
+}
+
+/// The text of a cell; its images stand between the text around them,
+/// side by side while they fit.
+fn cell_content<'a>(
+    cell: &'a [Inline],
+    bold: bool,
+    align: iced::alignment::Horizontal,
     pal: &Palette,
     typ: &Typography,
     ctx: &mut HlCtx<'_>,
     img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    match b {
-        Block::Paragraph(inlines) => {
-            let spans = inline_spans(inlines, pal, typ.body_size, ctx);
-            rich_text_spaced(
-                spans,
-                paragraph_line_height(inlines, typ.line_height),
-                TextFills::of(pal),
-            )
-        }
-        _ => render_block(b, pal, typ, ctx.query, ctx.current_in_block, img),
+    let mut words = |part: &'a [Inline]| {
+        let style = Style {
+            bold,
+            ..Style::default()
+        };
+        let spans = inline_spans_with_style(part, pal, typ.body_size, style, ctx);
+        rich_text_aligned(spans, align, TextFills::of(pal))
+    };
+    if !cell.iter().any(is_image) {
+        return words(cell);
     }
+    let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    for part in cell.chunk_by(|a, b| !is_image(a) && !is_image(b)) {
+        match part {
+            [Inline::Image {
+                url,
+                alt,
+                link,
+                width,
+            }] => {
+                let current_file = img.current_file;
+                let shown = render_image(url, alt, link.as_deref(), *width, true, pal, img);
+                parts.push(
+                    TargetMark::new(
+                        move || ReaderTarget::Image {
+                            key: image_key(url, current_file),
+                            link: link.clone(),
+                        },
+                        shown,
+                    )
+                    .into(),
+                );
+            }
+            blank if is_blank(blank) => {}
+            part => parts.push(words(part)),
+        }
+    }
+    Row::with_children(parts)
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .wrap()
+        .align_x(align)
+        .into()
+}
+
+fn is_image(i: &Inline) -> bool {
+    matches!(i, Inline::Image { .. })
+}
+
+fn is_blank(part: &[Inline]) -> bool {
+    part.iter()
+        .all(|i| matches!(i, Inline::Text(t) if t.trim().is_empty()))
+}
+
+/// The texts [`cell_content`] draws for `cell`, in order: images split them.
+pub fn cell_texts(cell: &[Inline]) -> Vec<&[Inline]> {
+    if !cell.iter().any(is_image) {
+        return vec![cell];
+    }
+    cell.chunk_by(|a, b| !is_image(a) && !is_image(b))
+        .filter(|part| !is_image(&part[0]) && !is_blank(part))
+        .collect()
 }
 
 fn render_table<'a>(
-    headers: &'a [Vec<Inline>],
-    rows: &'a [Vec<Vec<Inline>>],
+    table: TableData<'a>,
     pal: &Palette,
     typ: &Typography,
     ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
 ) -> Element<'a, Message> {
-    let columns = table_columns(headers, rows);
-    let mut cells = Vec::with_capacity((rows.len() + 1) * columns);
-    for row in 0..=rows.len() {
+    let columns = table.columns();
+    let mut cells = Vec::with_capacity(table.row_count() * columns);
+    for row in 0..table.row_count() {
         for column in 0..columns {
-            cells.push(table_cell(headers, rows, row, column, pal, typ, ctx));
+            cells.push(table.cell(row, column, pal, typ, ctx, img));
         }
     }
     let viewport = Rc::new(Cell::new(0.0_f32));
-    let table = AdaptiveTable::new(columns, cells, *pal, viewport.clone()).width(Length::Shrink);
-    table_scroller(table, viewport, None, pal, ctx.recently_scrolled)
-}
-
-fn table_columns(headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> usize {
-    headers
-        .len()
-        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
-        .max(1)
-}
-
-/// The cells of table row `row`; row 0 is the header.
-fn table_row<'a>(
-    headers: &'a [Vec<Inline>],
-    rows: &'a [Vec<Vec<Inline>>],
-    row: usize,
-) -> &'a [Vec<Inline>] {
-    if row == 0 {
-        headers
-    } else {
-        &rows[row - 1]
-    }
-}
-
-fn table_cell<'a>(
-    headers: &'a [Vec<Inline>],
-    rows: &'a [Vec<Vec<Inline>>],
-    row: usize,
-    column: usize,
-    pal: &Palette,
-    typ: &Typography,
-    ctx: &mut HlCtx<'_>,
-) -> Element<'a, Message> {
-    let content: Element<'a, Message> = match table_row(headers, rows, row).get(column) {
-        Some(cell) => {
-            let style = Style {
-                bold: row == 0,
-                ..Style::default()
-            };
-            let spans = inline_spans_with_style(cell, pal, typ.body_size, style, ctx);
-            rich_text_links(spans, TextFills::of(pal))
-        }
-        None => text("").into(),
-    };
-    AdaptiveTableCell::new(content).into()
+    let widget = AdaptiveTable::new(columns, cells, table.style(pal), viewport.clone())
+        .width(Length::Shrink);
+    table_scroller(widget, viewport, None, pal, ctx.recently_scrolled)
 }
 
 /// Puts a table in its horizontal scrollable. `viewport` receives the width
@@ -2474,8 +2713,7 @@ const MEASURED_CELLS: usize = 12;
 
 #[allow(clippy::too_many_arguments)]
 fn long_table<'a>(
-    headers: &'a [Vec<Inline>],
-    rows: &'a [Vec<Vec<Inline>>],
+    data: TableData<'a>,
     pal: &Palette,
     typ: &Typography,
     ctx: &HlCtx<'_>,
@@ -2483,15 +2721,13 @@ fn long_table<'a>(
     long: LongRows,
 ) -> Element<'a, Message> {
     let (pal, typ, img) = (*pal, *typ, *img);
-    let columns = table_columns(headers, rows);
-    let count = rows.len() + 1;
-    let search = RowSearch::new(ctx, count, |row, lower| {
-        table_row(headers, rows, row)
-            .iter()
-            .map(|cell| inline_hits(cell, lower))
-            .sum()
+    let columns = data.columns();
+    let rows = data.rows;
+    let count = data.row_count();
+    let search = RowSearch::new(ctx, count, |row| {
+        crate::search::cells_text(data.row(row)).into()
     });
-    let style = TableStyle::from_palette(&pal);
+    let style = data.style(&pal);
     let viewport = Rc::new(Cell::new(0.0_f32));
     let band = Rc::new(Cell::new(None));
     let widths: Rc<RefCell<Vec<f32>>> = Rc::default();
@@ -2504,7 +2740,8 @@ fn long_table<'a>(
         metrics_of(&typ),
         move |row, _| {
             let widths = row_widths.borrow();
-            let lines = table_row(headers, rows, row)
+            let lines = data
+                .row(row)
                 .iter()
                 .zip(widths.iter())
                 .map(|(cell, width)| {
@@ -2517,7 +2754,7 @@ fn long_table<'a>(
         move |row| {
             let mut ctx = search.ctx(row, &pal, &img);
             let cells = (0..columns)
-                .map(|column| table_cell(headers, rows, row, column, &pal, &typ, &mut ctx))
+                .map(|column| data.cell(row, column, &pal, &typ, &mut ctx, &img))
                 .collect();
             Element::new(LongTableRow {
                 cells,
@@ -2538,7 +2775,7 @@ fn long_table<'a>(
         widths,
         widest: Box::new(move |column| {
             let mut wide: Vec<(f32, usize)> = (1..count)
-                .filter_map(|row| Some((inline_ems(rows[row - 1].get(column)?), row)))
+                .filter_map(|row| Some((inline_ems(data.row(row).get(column)?), row)))
                 .collect();
             let top = MEASURED_CELLS.min(wide.len());
             if top < wide.len() {
@@ -2548,7 +2785,7 @@ fn long_table<'a>(
                 .chain(wide[..top].iter().map(|(_, row)| *row))
                 .map(|row| {
                     let mut ctx = measuring.ctx(row, &pal, &img);
-                    table_cell(headers, rows, row, column, &pal, &typ, &mut ctx)
+                    data.cell(row, column, &pal, &typ, &mut ctx, &img)
                 })
                 .collect()
         }),
@@ -3412,14 +3649,19 @@ fn copy_button<'a>(
 /// wraps against the column width and all rows stay aligned.
 struct AdaptiveTableCell<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
+    align: iced::alignment::Horizontal,
     padding: Padding,
     clip: bool,
 }
 
 impl<'a, Message, Theme, Renderer> AdaptiveTableCell<'a, Message, Theme, Renderer> {
-    fn new(content: Element<'a, Message, Theme, Renderer>) -> Self {
+    fn new(
+        content: Element<'a, Message, Theme, Renderer>,
+        align: iced::alignment::Horizontal,
+    ) -> Self {
         Self {
             content,
+            align,
             padding: TABLE_CELL_PADDING,
             clip: true,
         }
@@ -3493,7 +3735,7 @@ where
             f32::INFINITY,
             f32::INFINITY,
             self.padding,
-            iced::alignment::Horizontal::Left,
+            self.align,
             iced::alignment::Vertical::Top,
             |limits| self.content.as_widget_mut().layout(tree, renderer, limits),
         )
@@ -3797,7 +4039,7 @@ impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
     fn new(
         columns: usize,
         cells: Vec<Element<'a, Message, Theme, Renderer>>,
-        palette: Palette,
+        style: TableStyle,
         viewport: Rc<Cell<f32>>,
     ) -> Self {
         Self {
@@ -3805,7 +4047,7 @@ impl<'a, Message, Theme, Renderer> AdaptiveTable<'a, Message, Theme, Renderer> {
             cells,
             width: Length::Shrink,
             height: Length::Shrink,
-            style: TableStyle::from_palette(&palette),
+            style,
             viewport,
         }
     }
@@ -4145,7 +4387,8 @@ mod tests {
         let pal = Palette::ONE_LIGHT;
         let mut ctx = HlCtx {
             query: "",
-            lower_query: String::new(),
+            marks: Vec::new(),
+            at: 0,
             counter: 0,
             current_in_block: None,
             pal,
@@ -4239,9 +4482,11 @@ mod tests {
 
     #[test]
     fn list_text_starts_clear_of_the_longest_number() {
-        let w = |n| list_marker_width(true, n, 16.0);
-        assert_eq!(w(3), list_marker_width(false, 3, 16.0));
+        let w = |n| list_marker_width(Some(1), n, 16.0);
+        assert_eq!(w(3), list_marker_width(None, 3, 16.0));
         assert!(w(3) < w(10) && w(10) < w(100));
+        // Two items, but the second is number 10.
+        assert_eq!(list_marker_width(Some(9), 2, 16.0), w(10));
     }
 
     #[test]
@@ -4254,7 +4499,8 @@ mod tests {
         let pal = crate::theme::palette_for(crate::theme::ThemePreset::OneDark);
         let mut ctx = HlCtx {
             query: "A",
-            lower_query: "a".into(),
+            marks: Vec::new(),
+            at: 0,
             counter: 0,
             current_in_block: None,
             pal,
@@ -4262,8 +4508,11 @@ mod tests {
             broken_links: None,
         };
         let _ = inline_spans(inlines, &pal, 16.0, &mut ctx);
-        assert!(ctx.counter > 8);
-        assert_eq!(inline_hits(inlines, "a"), ctx.counter);
+        assert!(ctx.marks.len() > 8);
+        assert_eq!(
+            crate::search::count_all_lowered(&crate::search::inlines_text(inlines), "a"),
+            ctx.counter + ctx.marks.len()
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! and cross-refs. Never panics — unrecognized constructs degrade gracefully
 //! to their textual content.
 
-use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem};
+use crate::ast::{Block, BlockId, DiagramKind, Inline, ListItem, MAX_NESTING};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
@@ -103,7 +103,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
-        Block::List { ordered, items } => {
+        Block::List { ordered, items, .. } => {
             ordered.hash(h);
             for it in items {
                 it.task.hash(h);
@@ -112,7 +112,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 }
             }
         }
-        Block::Table { headers, rows } => {
+        Block::Table { headers, rows, .. } => {
             for c in headers {
                 for i in c {
                     fmt_inline(i, h);
@@ -145,8 +145,15 @@ fn fmt_inline<H: Hasher>(i: &Inline, h: &mut H) {
     use std::mem::discriminant;
     discriminant(i).hash(h);
     match i {
-        Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => s.hash(h),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(s)
+        | Inline::Code(s)
+        | Inline::Math { text: s, .. }
+        | Inline::Image { alt: s, .. } => s.hash(h),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 fmt_inline(x, h);
             }
@@ -192,6 +199,9 @@ struct Parser<'a> {
     /// Byte offset of `src` within the original document (for line-nav).
     base: u32,
     offsets: Vec<u32>,
+    /// Open environments around `pos`; past [`MAX_NESTING`] an environment's
+    /// content joins the one around it.
+    depth: usize,
     /// Extra blocks produced by a single `parse_block` call (e.g. the trailing
     /// blocks of an unknown multi-block environment). Drained by `blocks_until`
     /// before parsing the next construct so no content is dropped.
@@ -212,6 +222,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             base,
             offsets: Vec::new(),
+            depth: 0,
             pending: std::collections::VecDeque::new(),
         }
     }
@@ -348,6 +359,31 @@ impl<'a> Parser<'a> {
         self.skip_command_token(); // \begin
         let env = self.read_group_or_empty();
         let env = env.trim();
+        let nests = !matches!(
+            env,
+            "equation"
+                | "equation*"
+                | "align"
+                | "align*"
+                | "gather"
+                | "gather*"
+                | "multline"
+                | "multline*"
+                | "tabular"
+                | "verbatim"
+                | "lstlisting"
+                | "figure"
+        );
+        if nests && self.depth >= MAX_NESTING {
+            return None;
+        }
+        self.depth += 1;
+        let block = self.environment_body(env);
+        self.depth -= 1;
+        block
+    }
+
+    fn environment_body(&mut self, env: &str) -> Option<Block> {
         match env {
             "itemize" => Some(self.parse_list(false)),
             "enumerate" => Some(self.parse_list(true)),
@@ -459,7 +495,11 @@ impl<'a> Parser<'a> {
                 self.skip_command_token(); // \begin
                 let env = self.read_group_or_empty();
                 let sub_ordered = env.trim() == "enumerate";
-                nested.push(self.parse_list(sub_ordered));
+                if self.depth < MAX_NESTING {
+                    self.depth += 1;
+                    nested.push(self.parse_list(sub_ordered));
+                    self.depth -= 1;
+                }
                 continue;
             }
             // Accumulate raw item text up to the next control point.
@@ -474,7 +514,11 @@ impl<'a> Parser<'a> {
         if seen_item {
             items.push(make_item(item_text, nested));
         }
-        Block::List { ordered, items }
+        Block::List {
+            ordered,
+            start: 1,
+            items,
+        }
     }
 
     // ---- tabular ----
@@ -510,7 +554,11 @@ impl<'a> Parser<'a> {
         } else {
             rows.remove(0)
         };
-        Block::Table { headers, rows }
+        Block::Table {
+            aligns: Vec::new(),
+            headers,
+            rows,
+        }
     }
 
     // ---- verbatim / code ----
@@ -572,6 +620,7 @@ impl<'a> Parser<'a> {
                 url,
                 alt: String::new(),
                 link: None,
+                width: None,
             })
             .collect();
         if let Some(cap) = caption {
@@ -586,6 +635,7 @@ impl<'a> Parser<'a> {
                 url: String::new(),
                 alt: String::new(),
                 link: None,
+                width: None,
             };
         }
         let first = blocks.remove(0);
@@ -1148,6 +1198,15 @@ fn match_macro_with_arg(s: &str, name: &str) -> Option<usize> {
 
 /// Parses a raw text run into inline nodes.
 pub fn parse_inlines(s: &str) -> Vec<Inline> {
+    parse_inlines_at(s, 0)
+}
+
+/// [`parse_inlines`] inside `depth` commands. Past [`MAX_NESTING`] the rest
+/// stays as it is written.
+fn parse_inlines_at(s: &str, depth: usize) -> Vec<Inline> {
+    if depth > MAX_NESTING {
+        return vec![Inline::Text(s.to_string())];
+    }
     let mut out = Vec::new();
     let mut text = String::new();
     let bytes = s.as_bytes();
@@ -1196,7 +1255,7 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
             continue;
         }
         if c == b'\\' {
-            let (inl, consumed, literal) = parse_control(&s[i..]);
+            let (inl, consumed, literal) = parse_control(&s[i..], depth);
             if let Some(lit) = literal {
                 text.push_str(&lit);
             } else if let Some(node) = inl {
@@ -1222,7 +1281,7 @@ pub fn parse_inlines(s: &str) -> Vec<Inline> {
 /// Handles a control sequence at the start of `s`. Returns
 /// `(maybe_inline_node, bytes_consumed, maybe_literal_text)`. When `literal`
 /// is Some it should be appended to the running text buffer instead.
-fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
+fn parse_control(s: &str, depth: usize) -> (Option<Inline>, usize, Option<String>) {
     let bytes = s.as_bytes();
     debug_assert_eq!(bytes[0], b'\\');
     // Escaped symbol: \$ \% \& \# \_ \{ \} and \\ line break.
@@ -1244,7 +1303,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "textbf" | "bf" | "textsf" => {
             let (arg, after) = take_arg(&s[after_name..]);
             (
-                Some(Inline::Strong(parse_inlines(&arg))),
+                Some(Inline::Strong(parse_inlines_at(&arg, depth + 1))),
                 consume_to(after),
                 None,
             )
@@ -1252,7 +1311,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "textit" | "emph" | "it" => {
             let (arg, after) = take_arg(&s[after_name..]);
             (
-                Some(Inline::Emph(parse_inlines(&arg))),
+                Some(Inline::Emph(parse_inlines_at(&arg, depth + 1))),
                 consume_to(after),
                 None,
             )
@@ -1260,7 +1319,10 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "texttt" => {
             let (arg, after) = take_arg(&s[after_name..]);
             (
-                Some(Inline::Code(strip_inline_to_text(&arg))),
+                Some(Inline::Code(inline_to_string(&parse_inlines_at(
+                    &arg,
+                    depth + 1,
+                )))),
                 consume_to(after),
                 None,
             )
@@ -1268,7 +1330,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "sout" => {
             let (arg, after) = take_arg(&s[after_name..]);
             (
-                Some(Inline::Strike(parse_inlines(&arg))),
+                Some(Inline::Strike(parse_inlines_at(&arg, depth + 1))),
                 consume_to(after),
                 None,
             )
@@ -1292,7 +1354,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
             (
                 Some(Inline::Link {
                     url: url.trim().to_string(),
-                    children: parse_inlines(&txt),
+                    children: parse_inlines_at(&txt, depth + 1),
                 }),
                 consume_to(a2),
                 None,
@@ -1329,7 +1391,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
         "paragraph" | "subparagraph" => {
             let (txt, after) = take_arg(&s[after_name..]);
             (
-                Some(Inline::Strong(parse_inlines(&txt))),
+                Some(Inline::Strong(parse_inlines_at(&txt, depth + 1))),
                 consume_to(after),
                 None,
             )
@@ -1359,7 +1421,7 @@ fn parse_control(s: &str) -> (Option<Inline>, usize, Option<String>) {
                 let (arg, rest) = take_arg(after);
                 // Re-parse the arg as inlines, but we must return a single
                 // node; wrap multiple into… we only return literal text here.
-                let inner = inline_to_string(&parse_inlines(&arg));
+                let inner = inline_to_string(&parse_inlines_at(&arg, depth + 1));
                 (None, consume_to(rest), Some(inner))
             } else {
                 (None, consume_to(after), None)
@@ -1387,10 +1449,6 @@ fn take_arg(s: &str) -> (String, &str) {
     // No group: single following char (common with \bf-style — but those are
     // switches; here we just grab nothing to stay safe).
     (String::new(), t)
-}
-
-fn strip_inline_to_text(s: &str) -> String {
-    inline_to_string(&parse_inlines(s))
 }
 
 fn find_unescaped_dollar(s: &str) -> Option<usize> {
@@ -1421,8 +1479,15 @@ fn inline_to_string(v: &[Inline]) -> String {
 
 fn stringify_inline(i: &Inline, s: &mut String) {
     match i {
-        Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => s.push_str(t),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
+        Inline::Text(t)
+        | Inline::Code(t)
+        | Inline::Math { text: t, .. }
+        | Inline::Image { alt: t, .. } => s.push_str(t),
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => {
             for x in c {
                 stringify_inline(x, s);
             }
@@ -1501,7 +1566,7 @@ mod tests {
     fn itemize_unordered() {
         let b = blocks("\\begin{itemize}\\item a\\item b\\end{itemize}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(!ordered);
                 assert_eq!(items.len(), 2);
             }
@@ -1513,7 +1578,7 @@ mod tests {
     fn enumerate_ordered() {
         let b = blocks("\\begin{enumerate}\\item a\\item b\\end{enumerate}");
         match &b[0] {
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 assert!(*ordered);
                 assert_eq!(items.len(), 2);
             }
@@ -1597,7 +1662,7 @@ mod tests {
     fn tabular_table() {
         let b = blocks("\\begin{tabular}{ll} a & b \\\\ c & d \\end{tabular}");
         match &b[0] {
-            Block::Table { headers, rows } => {
+            Block::Table { headers, rows, .. } => {
                 assert_eq!(inline_to_string(&headers[0]), "a");
                 assert_eq!(inline_to_string(&headers[1]), "b");
                 assert_eq!(rows.len(), 1);

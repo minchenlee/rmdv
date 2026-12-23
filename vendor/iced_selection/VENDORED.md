@@ -43,6 +43,10 @@ later commits add only what rmdv needs to select across reader blocks:
 - A double-click selects the word of the grapheme under the pointer (the
   hit's affinity tells which side of the caret it is), not the words on
   both sides of the caret.
+- `text::rich::State::line_extent` and `span_extent` say where a line or a
+  span of the text is drawn, so rmdv's jumps land on the line or the search
+  match itself, not on the block that holds it. `layout` keeps the
+  highlights of the state's spans current, which span equality ignores.
 
 Keep changes small and listed here so a later upstream release can replace
 this copy.

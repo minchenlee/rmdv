@@ -209,3 +209,61 @@ fn a_long_data_file_windows_and_selects_across_rows() {
     let copied = ui.cmd_c();
     assert!(copied.lines().count() == 17, "{copied:?}");
 }
+
+#[test]
+fn the_colors_of_long_code_arrive_after_its_text() {
+    use iced::futures::StreamExt;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let spans = |app: &App| match app.ast.first() {
+        Some((_, Block::CodeBlock { spans, .. })) => spans.len(),
+        _ => panic!("no code block"),
+    };
+    // What the event loop does, with a look at the page after each message.
+    let open = |app: &mut App, source: String| {
+        let path = PathBuf::from("/nonexistent/rmdv-long-code.md");
+        let mut seen = Vec::new();
+        let mut queue = vec![Message::FileLoaded(Ok((path, source)))];
+        while let Some(message) = queue.pop() {
+            let shows = matches!(
+                message,
+                Message::DocumentPrepared { .. } | Message::CodeColored { .. }
+            );
+            let task = app.update(message);
+            if shows {
+                seen.push(spans(app));
+            }
+            let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            runtime.block_on(async {
+                while let Some(action) = stream.next().await {
+                    if let iced_runtime::Action::Output(
+                        m @ (Message::DocumentPrepared { .. } | Message::CodeColored { .. }),
+                    ) = action
+                    {
+                        queue.push(m);
+                    }
+                }
+            });
+        }
+        seen
+    };
+
+    let mut app = App::default();
+    let source = code(crate::prepare::OFF_THREAD_BYTES / 16);
+    let seen = open(&mut app, source.clone());
+    assert_eq!(seen.len(), 2, "shown, then colored: {seen:?}");
+    assert!(seen[0] == 0 && seen[1] > 1000, "{seen:?}");
+
+    // An edit on disk: the new text comes with its colors.
+    let seen = open(&mut app, source.replacen("let v0", "let w0", 1));
+    assert!(seen.len() == 1 && seen[0] > 1000, "{seen:?}");
+
+    // Colors of a text that is gone are dropped.
+    let stale = Message::CodeColored {
+        generation: app.prepare_generation.wrapping_sub(1),
+        spans: vec![(0, Vec::new())],
+    };
+    let _ = app.update(stale);
+    assert!(spans(&app) > 1000);
+}

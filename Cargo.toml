@@ -67,6 +67,7 @@ iced_selection = { package = "rmdv-iced-selection", version = "0.5.0", path = "v
 # shaping goes run by run, and CJK text is one run per character.
 cosmic-text = { version = "0.15", features = ["shape-run-cache"] }
 lru = "0.12"
+memchr = "2"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
 futures = "0.3"
@@ -75,6 +76,7 @@ libc = "0.2"
 # default-features=false drops Tesseract OCR (no cmake C build, no bloat);
 # scanned image-only PDFs won't yield text, but native-text PDFs work.
 liteparse = { version = "2", optional = true, default-features = false }
+emojis = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow
@@ -156,4 +158,5 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwinding (the default) keeps a panic on a worker thread, in a diagram
+# renderer or a parser, from taking the whole app down.

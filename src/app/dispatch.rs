@@ -59,6 +59,9 @@ impl App {
         }
         // ⌘Q reads this from AppKit, outside the update loop.
         crate::macos_quit::set_unsaved(self.dirty);
+        if let Some(draft) = self.sync_draft() {
+            task = Task::batch([task, draft]);
+        }
         // The two-finger swipe bridge reads its state from AppKit too.
         crate::native_swipe::set_armed(self.swipe_directions());
         self.sync_toolbar_band();
@@ -215,24 +218,6 @@ impl App {
             )
         {
             return Task::none();
-        }
-        if let Some(rel) = self.queued_snap.take() {
-            // Drain any pending IPC-driven scroll BEFORE dispatching the new
-            // message so the snap lands before further state mutation.
-            // The new message is requeued via a follow-up task.
-            let mut tasks = vec![Task::done(Message::RestoreBodySnap(rel))];
-            if let Some(id) = self.queued_goto.take() {
-                // Precise pass: the estimate snap above lands near the target;
-                // this op re-lands it from real laid-out bounds (the block is
-                // materialized — apply_goto rebuilt the window around it).
-                // Like an outline click, the target lands at the top.
-                tasks.push(scroll_to_jump(Jump {
-                    block: id,
-                    landing: Landing::Top,
-                }));
-            }
-            tasks.push(Task::done(msg));
-            return Task::batch(tasks);
         }
         if let Some(task) = self.context_menu_message(&msg) {
             return task;
@@ -1097,14 +1082,7 @@ impl App {
                 self.rebuild_typography();
                 self.prefs.font_scale = self.font_scale;
                 self.save_prefs();
-                self.height_cache.clear();
-                self.rebuild_virt_here();
-                let preview_measure = self.refresh_full_mindmap_preview_heights();
-                Task::batch([
-                    self.measure_window_heights(),
-                    preview_measure,
-                    self.show_toast("Font reset".to_string()),
-                ])
+                self.font_size_changed("Font reset".to_string())
             }
             Message::SetReadingWidth(width) => self.set_reading_width(width),
             Message::ReadingWidthStep(dir) => {
@@ -1223,9 +1201,7 @@ impl App {
                     ViewMode::Raw => {
                         self.sync_editor_to_source();
                         self.editor = None;
-                        self.editor_text = None;
                         self.edit_history.clear();
-                        self.edit_redo.clear();
                         self.restore_zen_chrome();
                         self.view_mode = ViewMode::Mindmap;
                     }
@@ -2661,22 +2637,10 @@ impl App {
                 }
                 if let Some(ed) = self.editor.as_mut() {
                     if edits {
-                        // Non-edit actions (cursor, selection) leave the text
-                        // alone, so the text read after the last edit is still
-                        // current and saves a whole-document read here.
-                        let prev = self.editor_text.take().unwrap_or_else(|| ed.text());
-                        if self.edit_history.push_if_changed(prev) {
-                            if self.edit_history.len() > 200 {
-                                self.edit_history.drop_oldest();
-                            }
-                            self.edit_redo.clear();
-                        }
-                    }
-                    ed.perform(action);
-                    if edits {
-                        let text = ed.text();
-                        self.dirty = text != self.saved_source;
-                        self.editor_text = Some(text);
+                        self.edit_history.edit(ed, action);
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
+                    } else {
+                        ed.perform(action);
                     }
                 }
                 self.refresh_link_complete();
@@ -2684,6 +2648,10 @@ impl App {
             }
             Message::ConflictKeepMine => self.conflict_keep_mine(),
             Message::ConflictUseDisk => self.conflict_use_disk(),
+            Message::DraftDue => self.draft_due(),
+            Message::DraftKept(result) => self.draft_kept(result),
+            Message::DraftRestore => self.draft_restore(),
+            Message::DraftDiscard => self.draft_discard(),
             Message::RevealLocalHistory => self.reveal_local_history(),
             Message::LocalHistoryFailed(e) => {
                 self.show_error_toast(format!("Couldn't keep local history: {e}"))
@@ -2715,13 +2683,9 @@ impl App {
             Message::EditorUndo => {
                 let mut changed = false;
                 if let Some(ed) = self.editor.as_mut() {
-                    if let Some(prev) = self.edit_history.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &prev);
-                        self.edit_redo.push(current);
-                        self.editor_text = None;
-                        self.dirty = prev != self.saved_source;
-                        changed = true;
+                    changed = self.edit_history.undo(ed);
+                    if changed {
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
                     }
                 }
                 if changed {
@@ -2733,13 +2697,9 @@ impl App {
             Message::EditorRedo => {
                 let mut changed = false;
                 if let Some(ed) = self.editor.as_mut() {
-                    if let Some(next) = self.edit_redo.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &next);
-                        self.edit_history.push(current);
-                        self.editor_text = None;
-                        self.dirty = next != self.saved_source;
-                        changed = true;
+                    changed = self.edit_history.redo(ed);
+                    if changed {
+                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
                     }
                 }
                 if changed {
@@ -2769,6 +2729,7 @@ impl App {
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
                     Task::perform(
                         async move {
@@ -2780,8 +2741,10 @@ impl App {
                                     }
                                 }
                             }
-                            tokio::fs::write(&path, text)
-                                .await
+                            // `None`: a newer save is on disk already.
+                            ticket
+                                .run(|path| crate::doc_save::write(path, &text))
+                                .map(|_| ())
                                 .map_err(|e| e.to_string())
                         },
                         move |result| Message::FileSaved {
@@ -3192,6 +3155,16 @@ impl App {
             Message::DocumentPrepared { generation, result } => {
                 self.accept_prepared_document(generation, result)
             }
+            Message::CodeColored { generation, spans } => {
+                if generation == self.prepare_generation {
+                    for (index, colors) in spans {
+                        if let Some((_, Block::CodeBlock { spans, .. })) = self.ast.get_mut(index) {
+                            *spans = colors;
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
@@ -3452,12 +3425,10 @@ impl App {
                     }),
                 ),
             },
-            Message::UpdateAvailable(ready) => {
-                self.pending_update = Some(ready);
-                Task::none()
-            }
+            Message::CheckForUpdate { manual } => self.check_for_update(manual),
+            Message::UpdateChecked { manual, result } => self.update_checked(manual, result),
             Message::DismissUpdate => {
-                self.pending_update = None;
+                self.update_later = self.pending_update.take().map(|update| update.version);
                 Task::none()
             }
             Message::InstallUpdate => {
@@ -3775,6 +3746,7 @@ impl App {
                 if left == 0.0 {
                     return Task::none();
                 }
+                self.reader_scroll_expected = true;
                 iced::widget::operation::scroll_by(
                     Self::scroll_id(),
                     iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: left },
@@ -3854,8 +3826,10 @@ impl App {
                     self.matches.clear();
                     self.match_idx = 0;
                     self.search_pending = false;
+                    self.release_match();
                     self.restore_body_scroll()
                 } else {
+                    self.search_from_here();
                     Task::batch([
                         iced::widget::operation::focus(Self::search_input_id()),
                         self.restore_body_scroll(),
@@ -3864,6 +3838,7 @@ impl App {
             }
             Message::QueryChanged(q) => {
                 self.query = q;
+                self.release_match();
                 if self.query.is_empty() || self.source.len() < SEARCH_DEBOUNCE_MIN_BYTES {
                     self.rebuild_matches();
                     return self.scroll_to_current_match();
@@ -3971,7 +3946,7 @@ impl App {
                 if bounds_changed {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         full.preview_generation = full.preview_generation.wrapping_add(1);
-                        full.preview_height_cache.clear();
+                        full.preview_height_cache.forget_measured();
                         // A viewport-bounds event is itself a geometry
                         // invalidation; do not let sparse corrections from
                         // the old width/height distort the new prefix.
@@ -4013,16 +3988,64 @@ impl App {
             }
             Message::BodyScrolled(v) => {
                 // A width change reflows text, invalidating measured heights;
-                // a height change alters the window padding. Either way the
+                // any change alters the window padding. Either way the
                 // window must be rebuilt around the (possibly new) offset.
                 let bounds_changed = self
                     .body_viewport
                     .as_ref()
                     .is_some_and(|p| p.bounds().size() != v.bounds().size());
-                if bounds_changed {
-                    self.height_cache.clear();
+                let same_content = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.content_bounds().size() == v.content_bounds().size());
+                // Another width reflows the text: the line being read stays
+                // at the top, unless a jump already holds its target.
+                let reflowed = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.bounds().width != v.bounds().width);
+                let kept = if reflowed
+                    && self.body_restore.is_none()
+                    && self.smooth_scroll.jump().is_none()
+                {
+                    self.place_now()
+                } else {
+                    None
+                };
+                // A wide window can change without the reading column in it.
+                let column = |v: &iced::widget::scrollable::Viewport| {
+                    self.reading_column_width(v.bounds().width)
+                };
+                if self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| column(p) != column(&v))
+                {
+                    self.height_cache.forget_measured();
                 }
                 self.body_viewport = Some(v);
+                let expected = std::mem::take(&mut self.reader_scroll_expected);
+                let held = self
+                    .smooth_scroll
+                    .jump()
+                    .filter(|_| !self.smooth_scroll.is_active());
+                let hold = match (held, kept) {
+                    (None, Some(place)) => self.go_to_place(place),
+                    (None, None) => Task::none(),
+                    // Nothing but the offset changed, and not by the app:
+                    // the reader moved on.
+                    (Some(_), _) if same_content && !bounds_changed && !expected => {
+                        self.smooth_scroll.stop();
+                        Task::none()
+                    }
+                    (Some(jump), _) => aim_jump(jump),
+                };
+                let content_h = self
+                    .body_viewport
+                    .as_ref()
+                    .map_or(0.0, |v| v.content_bounds().height);
+                let unmeasured = self.measured_content_h.is_some_and(|h| h != content_h);
+                self.measured_content_h = Some(content_h);
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
@@ -4046,12 +4069,25 @@ impl App {
                         .unwrap_or(0.0);
                     if max > 0.0 {
                         self.body_restore = None;
-                        Some(self.restore_body_position(position))
+                        Some(match position.place {
+                            Some(place) => self.go_to_place(place),
+                            None => self.restore_body_position(position.fraction),
+                        })
                     } else {
                         None
                     }
                 });
                 let offset = self.body_offset();
+                // A jump can unmount the hovered link's block, and a widget
+                // that is gone reports no leave.
+                if self
+                    .hovered_link
+                    .as_ref()
+                    .is_some_and(|h| (offset - h.at_offset).abs() > self.body_viewport_h())
+                {
+                    self.hovered_link = None;
+                    self.link_preview = None;
+                }
                 let anchor = self.nav_anchor.take();
                 if bounds_changed || self.virt_window.needs_rebuild(offset) {
                     // A scroll event during an in-flight nav jump comes from
@@ -4066,8 +4102,12 @@ impl App {
                     let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                     let spy = self.update_outline_spy(jumping);
                     let diagrams = self.prime_diagram_cache();
+                    if self.virt_window.active {
+                        self.measured_content_h = None;
+                    }
                     return Task::batch([
                         checkpoint,
+                        hold,
                         restore.unwrap_or_else(Task::none),
                         self.measure_window_heights(),
                         spy,
@@ -4079,9 +4119,17 @@ impl App {
                 let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                 let spy = self.update_outline_spy(jumping);
                 let diagrams = self.prime_diagram_cache();
+                // The page's height changed: some block's did.
+                let measure = if unmeasured {
+                    self.measure_window_heights()
+                } else {
+                    Task::none()
+                };
                 Task::batch([
                     checkpoint,
+                    hold,
                     restore.unwrap_or_else(Task::none),
+                    measure,
                     spy,
                     diagrams,
                 ])
@@ -4346,13 +4394,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RestoreBodySnap(y) => {
-                self.smooth_scroll.stop();
-                iced::widget::operation::snap_to(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::RelativeOffset { x: 0.0, y },
-                )
-            }
             Message::RestoreBodyScroll(y) => {
                 self.smooth_scroll.stop();
                 iced::widget::operation::scroll_to(
@@ -4379,6 +4420,9 @@ impl App {
                 }
                 let mut delta_above = 0.0f32;
                 let mut any = false;
+                // Where every block is laid out, an estimate never held a
+                // place on the page: only a block that changed moves it.
+                let spaced = self.virt_window.active;
                 for (bid, h) in measured {
                     let Some(&dpos) = by_id.get(&bid) else {
                         continue;
@@ -4391,7 +4435,9 @@ impl App {
                     // Estimate error in blocks fully above the viewport shifts
                     // everything on screen once corrected; track it so the
                     // offset can be compensated (scroll anchoring).
-                    if self.virt_window.block_top(dpos) + old <= body_off {
+                    if (spaced || self.height_cache.is_measured(bid))
+                        && self.virt_window.block_top(dpos) + old <= body_off
+                    {
                         delta_above += h - old;
                     }
                     self.height_cache.set_measured(bid, h);
@@ -4400,21 +4446,45 @@ impl App {
                     return Task::none();
                 }
                 self.rebuild_virt_here();
-                if offset_stable && delta_above.abs() > 0.5 {
-                    return iced::widget::operation::scroll_by(
+                // The place and the section at the top are known only now.
+                let settled = if self.body_restore.is_none() {
+                    let jumping = self.smooth_scroll.is_sliding();
+                    Task::batch([
+                        self.checkpoint_active_tab(),
+                        self.update_outline_spy(jumping),
+                    ])
+                } else {
+                    Task::none()
+                };
+                // A jump holds its own target in place.
+                let held = self.smooth_scroll.jump().is_some();
+                if offset_stable && !held && delta_above.abs() > 0.5 {
+                    let shift = iced::widget::operation::scroll_by(
                         Self::scroll_id(),
                         iced::widget::scrollable::AbsoluteOffset {
                             x: 0.0,
                             y: delta_above,
                         },
                     );
+                    return Task::batch([settled, shift]);
                 }
+                settled
+            }
+            Message::ReaderRowsShifted(dy) => {
+                self.reader_scroll_expected = true;
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                )
+            }
+            Message::ReaderTopLine(top) => {
+                self.top_line = top;
+                self.checkpoint_active_tab()
+            }
+            Message::IpcCurrentRead(id, tx, top) => {
+                self.answer_current(id, &tx, top);
                 Task::none()
             }
-            Message::ReaderRowsShifted(dy) => iced::widget::operation::scroll_by(
-                Self::scroll_id(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-            ),
             Message::FullMindmapPreviewBlockHeightsMeasured {
                 path,
                 namespace,
@@ -4565,7 +4635,12 @@ impl App {
                     label = format!("Not found: {label}");
                 }
                 let preview = self.begin_link_preview(&url);
-                self.hovered_link = Some(HoveredLink { url, label, source });
+                self.hovered_link = Some(HoveredLink {
+                    url,
+                    label,
+                    source,
+                    at_offset: self.body_offset(),
+                });
                 preview
             }
             Message::LinkPreviewDue(token) => self.load_link_preview(token),

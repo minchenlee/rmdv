@@ -14,6 +14,8 @@ Measured by `rmdv --benchmark-startup`. Median of 5 runs. All deltas are from pr
 | `first_view` — first `App::view()` call (window can paint) | ~150 ms |
 | `fonts_loaded` — system font scan complete (runs lazily after first paint) | ~157 ms |
 
+These are v0.2.0 numbers. Since MDV-071 the system fonts are scanned once, on a thread started before the window, and `fonts_loaded` marks when the first view has them.
+
 `first_view < fonts_loaded` because v0.2 defers `load_system_fonts` to the first frame, so the window appears with bundled fonts (Inter, JetBrains Mono, Lucide) and the system-font fallback table is built lazily on the render thread.
 
 ## Parse + highlight
@@ -40,7 +42,7 @@ Since MDV-061 the rows inside one long list, table, or code block are windowed t
 ## Reproducing
 
     cargo bench --bench cold_start
-    cargo bench --bench reader_frame              # open, idle, and scroll frames per kind of document
+    cargo bench --bench reader_frame              # cold start, open, scroll, resize, find, reload, edit, type, and heap per kind of document
     cargo bench --bench reader_frame -- list      # only matching documents
     RMDV_BENCH_FILE=note.md cargo bench --bench reader_frame
     ./target/release/rmdv --benchmark-startup

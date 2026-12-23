@@ -1689,3 +1689,8 @@ mod vault_search;
 // --- Reading without losing your place (MDV-058) -------------------------------
 
 mod reading;
+mod recovery;
+
+/// Jumps, search hits, and remembered places land on the line itself.
+#[path = "pointer_tests/landing.rs"]
+mod landing;
