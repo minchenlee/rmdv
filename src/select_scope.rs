@@ -27,7 +27,7 @@ use iced_selection::text::{Dragging, RichState};
 use std::any::Any;
 use std::collections::HashSet;
 
-type TextState = RichState<Message>;
+pub(crate) type TextState = RichState<Message>;
 
 /// Text widgets are numbered within their block in layout order. In a block
 /// that mounts only some of its rows ([`crate::row_window`]) the numbering
@@ -56,7 +56,7 @@ impl Pos {
 }
 
 /// What [`BlockMark`] hands to [`Operation::custom`].
-struct BlockIndex(usize);
+pub(crate) struct BlockIndex(pub(crate) usize);
 
 /// Wraps a block row; transparent to layout, events, and the widget tree.
 pub struct BlockMark<'a> {

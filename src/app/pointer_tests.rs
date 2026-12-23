@@ -1690,3 +1690,7 @@ mod vault_search;
 
 mod reading;
 mod recovery;
+
+/// Jumps, search hits, and remembered places land on the line itself.
+#[path = "pointer_tests/landing.rs"]
+mod landing;

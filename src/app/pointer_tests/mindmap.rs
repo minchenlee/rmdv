@@ -930,8 +930,8 @@ fn a_document_mindmap_double_click_drops_a_pending_scroll_restore() {
                 .and_then(|node| node.id)
                 .expect("the Child heading")
         };
-        app.body_restore = Some(0.7);
-        app.history.arriving = Some(0.7);
+        app.body_restore = Some(0.7.into());
+        app.history.arriving = Some(0.7.into());
         let _ = app.update(Message::MindmapActivateNode(id));
         assert_eq!(app.view_mode, ViewMode::Rendered, "{target}");
         assert_eq!(app.body_restore, None, "{target}");

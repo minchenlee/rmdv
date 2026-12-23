@@ -282,6 +282,16 @@ pub enum Message {
     /// How far a sliding jump still has to go, measured from the laid-out
     /// page.
     JumpAimed(super::scroll_tasks::Jump, f32),
+    /// The reader's top line, read off the page after a scroll came to rest.
+    ReaderTopLine(Option<super::scroll_tasks::TopLine>),
+    /// The same for a waiting `rmdv current`: its request id and reply.
+    IpcCurrentRead(
+        u64,
+        std::sync::Arc<
+            std::sync::Mutex<Option<iced::futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+        >,
+        Option<super::scroll_tasks::TopLine>,
+    ),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.
@@ -360,9 +370,7 @@ pub enum Message {
     /// A double click on the sidebar divider: back to the default width.
     SidebarResetWidth,
     /// Deferred body scroll restore. Emitted after a toggle that reinitialises
-    /// the body scrollable. `RestoreBodySnap(y)` uses relative offset [0..1];
-    /// `RestoreBodyScroll(y)` uses absolute px offset.
-    RestoreBodySnap(f32),
+    /// the body scrollable, with its offset in px.
     RestoreBodyScroll(f32),
     /// Real laid-out heights for windowed blocks, harvested by a widget
     /// operation after a virt-window rebuild. Feeds `HeightCache` so prefix

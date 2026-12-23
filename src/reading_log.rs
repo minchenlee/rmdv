@@ -17,12 +17,49 @@ const STARTED: f32 = 0.01;
 /// Scrolled past this: the file is finished, and opens at its top again.
 const FINISHED: f32 = 0.985;
 
+/// A place in a document, by its content: it stays the same line when the
+/// window, the font, or text elsewhere in the file changes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// The block at the reader's top line: the hash of its content.
+    pub block: u64,
+    /// The source line it started on: tells equal blocks apart, and stands
+    /// in for a block that was edited since.
+    pub line: u32,
+    /// The row at the top, inside a long list, table, or listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    /// How far into that block or row the top line is, as a share of its
+    /// height.
+    pub within: f32,
+}
+
+/// Where the reader is in a document.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Position {
+    /// Share of the scrollable range, 0 to 1. It shifts with every height
+    /// that turns out different, so it only stands in for a missing place.
+    pub fraction: f32,
+    pub place: Option<Place>,
+}
+
+impl From<f32> for Position {
+    fn from(fraction: f32) -> Self {
+        Self {
+            fraction,
+            place: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub path: PathBuf,
     /// Reader position as a [0, 1] fraction of the scrollable range.
     #[serde(default)]
     pub position: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -46,6 +83,7 @@ impl ReadingLog {
             None => Entry {
                 path: path.to_path_buf(),
                 position: 0.0,
+                place: None,
             },
         };
         self.entries.insert(0, entry);
@@ -55,12 +93,13 @@ impl ReadingLog {
 
     /// The reader of `path` is scrolled to `position`. Files the log does
     /// not hold are left out.
-    pub fn set_position(&mut self, path: &Path, position: f32) {
-        let position = crate::tabs::normalize_position(position);
+    pub fn set_position(&mut self, path: &Path, position: impl Into<Position>) {
+        let Position { fraction, place } = position.into();
+        let fraction = crate::tabs::normalize_position(fraction);
         if let Some(index) = self.index_of(path) {
             let entry = &mut self.entries[index];
-            if entry.position != position {
-                entry.position = position;
+            if (entry.position, entry.place) != (fraction, place) {
+                (entry.position, entry.place) = (fraction, place);
                 self.unsaved = true;
             }
         }
@@ -71,6 +110,14 @@ impl ReadingLog {
     pub fn resume(&self, path: &Path) -> Option<f32> {
         let position = self.entries.get(self.index_of(path)?)?.position;
         (STARTED..FINISHED).contains(&position).then_some(position)
+    }
+
+    /// [`ReadingLog::resume`] with the place, when the log holds one.
+    pub fn resume_at(&self, path: &Path) -> Option<Position> {
+        Some(Position {
+            fraction: self.resume(path)?,
+            place: self.entries.get(self.index_of(path)?)?.place,
+        })
     }
 
     /// The files, newest first.
