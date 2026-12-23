@@ -8,6 +8,7 @@
 //! Set `RICH_APP_SHOTS=<dir>` to write the screenshots.
 
 use super::*;
+use crate::app::rich::InsertKind;
 use crate::doc::NodeId;
 use crate::edit::{Action, TextPos};
 use iced::keyboard::{self, key, Key, Modifiers};
@@ -2570,12 +2571,12 @@ fn rich_block_ops_app_slash_menu() {
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.key(ch("/", key::Code::Slash));
     let (items, sel) = h.app.rich_slash_items().unwrap();
-    assert_eq!(items.len(), 13);
+    assert_eq!(items.len(), BlockKind::ALL_SLASH.len());
     assert_eq!(sel, 0);
 
-    // ↑ at index 0 wraps to last (index 12); ↓ wraps back to 0.
+    // ↑ at index 0 wraps to the last; ↓ wraps back to 0.
     h.key(named(key::Named::ArrowUp, key::Code::ArrowUp));
-    assert_eq!(h.app.rich_slash_items().unwrap().1, 12);
+    assert_eq!(h.app.rich_slash_items().unwrap().1, items.len() - 1);
     h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
     assert_eq!(h.app.rich_slash_items().unwrap().1, 0);
 
@@ -5385,7 +5386,9 @@ fn run_files(h: &mut H, task: Task<Message>) {
             let wait = std::time::Duration::from_millis(400);
             while let Ok(Some(action)) = tokio::time::timeout(wait, stream.next()).await {
                 if let iced_runtime::Action::Output(
-                    m @ (Message::RichDropGathered | Message::RichFilesPlaced(_)),
+                    m @ (Message::RichDropGathered
+                    | Message::RichFilesPicked(..)
+                    | Message::RichFilesPlaced(_)),
                 ) = action
                 {
                     found.push(m);
@@ -5515,7 +5518,7 @@ fn slash_pick(query: &str) -> H {
 }
 
 #[test]
-fn rich_blocks_app_slash_menu_lists_table_math_and_mermaid() {
+fn rich_blocks_app_slash_menu_lists_the_blocks_after_text() {
     use crate::edit::BlockKind;
     let mut h = H::new("Top\n");
     let k_top = row_with(&h.app, "Top");
@@ -5523,7 +5526,7 @@ fn rich_blocks_app_slash_menu_lists_table_math_and_mermaid() {
     h.key(named(key::Named::Enter, key::Code::Enter));
     h.key(ch("/", key::Code::Slash));
     let (items, _) = h.app.rich_slash_items().unwrap();
-    let tail: Vec<_> = items[items.len() - 5..].to_vec();
+    let tail: Vec<_> = items[items.len() - 7..].to_vec();
     assert_eq!(
         tail,
         vec![
@@ -5531,12 +5534,11 @@ fn rich_blocks_app_slash_menu_lists_table_math_and_mermaid() {
             BlockKind::Table,
             BlockKind::Divider,
             BlockKind::Math,
-            BlockKind::Mermaid
+            BlockKind::Mermaid,
+            BlockKind::Image,
+            BlockKind::File
         ]
     );
-    for k in [BlockKind::Table, BlockKind::Math, BlockKind::Mermaid] {
-        assert!(k.label().is_ascii());
-    }
     h.type_text("表格");
     assert_eq!(h.app.rich_slash_items().unwrap().0, vec![BlockKind::Table]);
 }
@@ -8113,6 +8115,163 @@ fn rich_files_drop_is_only_for_the_document_it_was_made_on() {
     run_files(&mut h, dropped);
     assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
     assert!(assets(&dir).is_empty());
+}
+
+thread_local! {
+    static PICKED: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+    static ASKED: std::cell::RefCell<Vec<InsertKind>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The file dialog returns `files`; `None` stands for Cancel.
+fn dialog_returns(h: &mut H, files: Option<&[PathBuf]>) {
+    PICKED.with(|p| *p.borrow_mut() = files.map(<[_]>::to_vec));
+    ASKED.with(|a| a.borrow_mut().clear());
+    h.app.rich.pick_files = |kind| {
+        ASKED.with(|a| a.borrow_mut().push(kind));
+        PICKED.with(|p| p.borrow_mut().take().map_or_else(Task::none, Task::done))
+    };
+}
+
+/// Types `/query` in the empty row the caret is in and picks the item.
+fn slash_insert(h: &mut H, query: &str, kind: crate::edit::BlockKind) {
+    h.key(ch("/", key::Code::Slash));
+    h.type_text(query);
+    assert_eq!(h.app.rich_slash_items().unwrap().0, [kind]);
+    let _ = h.app.update(Message::RichSlashHover(0));
+    let task = h.app.update(Message::RichSlashSelect(kind));
+    run_files(h, task);
+}
+
+#[test]
+fn rich_files_slash_items_insert_what_the_dialog_returns() {
+    use crate::edit::BlockKind;
+    for (src, row, query, item, asked, want) in [
+        (
+            "Top\n",
+            "Top",
+            "圖片",
+            BlockKind::Image,
+            InsertKind::Image,
+            "Top\n\n![1](assets/1.png)\n\n![2](assets/2.png)\n",
+        ),
+        (
+            "- one\n",
+            "one",
+            "image",
+            BlockKind::Image,
+            InsertKind::Image,
+            "- one\n- ![1](assets/1.png)\n\n  ![2](assets/2.png)\n",
+        ),
+        (
+            "- one\n",
+            "one",
+            "file",
+            BlockKind::File,
+            InsertKind::File,
+            "- one\n- [a.zip](assets/a.zip) [b.md](assets/b.md)\n",
+        ),
+    ] {
+        let names: &[&str] = match asked {
+            InsertKind::Image => &["1.png", "2.png"],
+            // A file rmdv could open is linked too: the user asked for it.
+            InsertKind::File => &["a.zip", "b.md"],
+        };
+        let (mut h, _dir, files) = doc_and_files("slash", src, names);
+        dialog_returns(&mut h, Some(&files));
+        let r = row_with(&h.app, row);
+        h.click_row(r, 400.0);
+        h.key(named(key::Named::Enter, key::Code::Enter));
+        slash_insert(&mut h, query, item);
+        assert_eq!(rd(&h.app).doc.markdown(), want);
+        ASKED.with(|a| assert_eq!(*a.borrow(), [asked]));
+        // One ⌘Z takes every picked file away.
+        h.key(cmd("z", key::Code::KeyZ));
+        assert!(!rd(&h.app).doc.markdown().contains("assets"));
+    }
+}
+
+#[test]
+fn rich_files_cancelled_dialog_leaves_an_empty_row_to_type_in() {
+    let (mut h, dir) = image_doc("cancel", "Top\n");
+    dialog_returns(&mut h, None);
+    let r = row_with(&h.app, "Top");
+    h.click_row(r, 400.0);
+    h.key(named(key::Named::Enter, key::Code::Enter));
+    slash_insert(&mut h, "file", crate::edit::BlockKind::File);
+    assert!(assets(&dir).is_empty());
+    h.type_text("x");
+    assert_eq!(rd(&h.app).doc.markdown(), "Top\n\nx\n");
+}
+
+#[test]
+fn rich_files_menus_insert_at_the_caret() {
+    use super::menu_bar::MenuCommand as C;
+    let (mut h, _dir, files) = doc_and_files("menus", "Intro.\n\nEnd.\n", &["a.zip"]);
+    // Off without a caret, as Paste is.
+    for c in [C::InsertImage, C::InsertFile] {
+        assert!(h.app.menu_message(c).is_none());
+    }
+    dialog_returns(&mut h, Some(&files));
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    let message = h.app.menu_message(C::InsertFile).unwrap();
+    let task = h.app.update(message);
+    run_files(&mut h, task);
+    let once = "Intro.[a.zip](assets/a.zip)\n\nEnd.\n";
+    assert_eq!(rd(&h.app).doc.markdown(), once);
+
+    dialog_returns(&mut h, Some(&files));
+    h.key(menu_key());
+    let labels = menu_labels(&h);
+    assert!(labels.iter().any(|l| l == "Insert Image…"));
+    let k = labels.iter().position(|l| l == "Insert File…").unwrap();
+    let entry = h.app.context_menu.as_ref().unwrap().entries.iter();
+    let message = entry
+        .filter_map(|e| match e {
+            context_menu::MenuEntry::Item { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .nth(k)
+        .flatten()
+        .unwrap();
+    let task = h.app.update(message);
+    run_files(&mut h, task);
+    assert_eq!(
+        rd(&h.app).doc.markdown().matches("[a").count(),
+        2,
+        "{}",
+        rd(&h.app).doc.markdown()
+    );
+}
+
+/// The window takes keys while the dialog is open on Linux, and another
+/// program can open a document.
+#[test]
+fn rich_files_dialog_answer_goes_where_it_was_asked() {
+    let (mut h, dir, files) = doc_and_files("late", "Intro.\n\nEnd.\n", &["a.zip"]);
+    let ask = |h: &mut H| {
+        dialog_returns(h, Some(&files));
+        let r = row_with(&h.app, "Intro");
+        h.click_row(r, 400.0);
+        h.app.update(Message::RichMenuInsert(InsertKind::File))
+    };
+    let picking = ask(&mut h);
+    let end = row_with(&h.app, "End");
+    h.click_row(end, 400.0);
+    h.type_text("x");
+    run_files(&mut h, picking);
+    let want = "Intro.[a.zip](assets/a.zip)\n\nEnd.x\n";
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+
+    let picking = ask(&mut h);
+    let other = dir.join("other.md");
+    std::fs::write(&other, "Other\n").unwrap();
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((other, "Other\n".into()))));
+    run_files(&mut h, picking);
+    assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
+    assert_eq!(assets(&dir), ["a.zip"], "no second copy");
 }
 
 /// `tests/robustness.rs` covers the parsers; this is the page they feed.

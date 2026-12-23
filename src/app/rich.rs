@@ -31,7 +31,7 @@ use std::time::Duration;
 mod files;
 #[cfg(test)]
 pub(super) use files::drop_opens;
-pub use files::AddFiles;
+pub use files::{AddFiles, InsertKind};
 
 /// Debounce of the derived views after the last edit (spec 4.3).
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
@@ -93,6 +93,9 @@ pub(crate) struct Rich {
     pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
     /// Reads the files on the clipboard (tests swap it).
     pub(super) clipboard_files: fn() -> Vec<PathBuf>,
+    /// Asks for files in the system's dialog (tests swap it); no message
+    /// when the user cancels.
+    pub(super) pick_files: fn(InsertKind) -> Task<Vec<PathBuf>>,
     /// The files of a drop, until all have arrived.
     dropped: Vec<PathBuf>,
     /// The document they were dropped on: its path and `RichDoc::epoch`.
@@ -294,6 +297,7 @@ impl Default for Rich {
             src: None,
             clipboard_image: clipboard_png,
             clipboard_files: files::clipboard_files,
+            pick_files: files::pick_files,
             dropped: Vec::new(),
             dropped_on: None,
             now: local_timestamp,
@@ -706,7 +710,11 @@ fn to_doc_block_kind(kind: edit::BlockKind) -> Option<doc::BlockKind> {
         edit::BlockKind::Quote => doc::BlockKind::Quote,
         edit::BlockKind::Code => doc::BlockKind::Code,
         edit::BlockKind::Divider => doc::BlockKind::Rule,
-        edit::BlockKind::Table | edit::BlockKind::Math | edit::BlockKind::Mermaid => return None,
+        edit::BlockKind::Table
+        | edit::BlockKind::Math
+        | edit::BlockKind::Mermaid
+        | edit::BlockKind::Image
+        | edit::BlockKind::File => return None,
     })
 }
 
@@ -1628,6 +1636,19 @@ impl App {
                 Some(self.rich_file_dropped(path.clone()))
             }
             Message::RichDropGathered => Some(self.rich_drop_gathered()),
+            Message::RichContextInsert(kind) => {
+                let target = self.rich_menu_target();
+                Some(self.rich_pick_files(*kind, target))
+            }
+            // Edit › Insert: no menu opened on the document, so at the
+            // selection.
+            Message::RichMenuInsert(kind) => {
+                self.rich.pending_menu = None;
+                Some(self.update(Message::RichContextInsert(*kind)))
+            }
+            Message::RichFilesPicked(add, files) => {
+                Some(self.rich_files_picked((**add).clone(), files.clone()))
+            }
             Message::RichFilesPlaced(Ok(add)) => Some(self.rich_files_placed((**add).clone())),
             Message::RichFilesPlaced(Err(e)) => {
                 Some(self.show_error_toast(format!("Could not copy the files: {e}")))
@@ -2242,6 +2263,15 @@ impl App {
             context_menu::MenuEntry::Separator,
             context_menu::MenuEntry::item("Select All", Message::RichContextSelectAll)
                 .shortcut(Some("⌘A")),
+            context_menu::MenuEntry::Separator,
+            context_menu::MenuEntry::item(
+                "Insert Image…",
+                Message::RichContextInsert(InsertKind::Image),
+            ),
+            context_menu::MenuEntry::item(
+                "Insert File…",
+                Message::RichContextInsert(InsertKind::File),
+            ),
         ];
         let mut entries = entries;
         if let Some((n, lo, hi)) = rows {
@@ -3045,6 +3075,11 @@ impl App {
         };
         if let Some(caret) = rd.view.caret() {
             rd.doc.set_selection(Some(Selection::caret(pos(caret))));
+        }
+        match kind {
+            edit::BlockKind::Image => return self.rich_slash_insert(InsertKind::Image),
+            edit::BlockKind::File => return self.rich_slash_insert(InsertKind::File),
+            _ => {}
         }
         let Some(kind_doc) = to_doc_block_kind(kind) else {
             return self.rich_slash_rich_block(kind);

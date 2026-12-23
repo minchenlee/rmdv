@@ -10,6 +10,7 @@
 //! The menu never takes those keys itself (see `crate::native_menu`).
 
 use super::*;
+use crate::app::rich::InsertKind;
 use crate::native_menu::{self, Action, Entry, Key, Menu, Mods, Native, Role, Shortcut};
 
 /// An Open Recent title: the name, then the folder it is in.
@@ -110,6 +111,8 @@ pub(super) enum MenuCommand {
     Copy,
     Paste,
     SelectAll,
+    InsertImage,
+    InsertFile,
     Find,
     FindInVault,
     View(ToolbarView),
@@ -184,7 +187,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 52] = [
+    pub(super) const ALL: [MenuCommand; 54] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -200,6 +203,8 @@ impl MenuCommand {
         MenuCommand::Copy,
         MenuCommand::Paste,
         MenuCommand::SelectAll,
+        MenuCommand::InsertImage,
+        MenuCommand::InsertFile,
         MenuCommand::Find,
         MenuCommand::FindInVault,
         MenuCommand::View(ToolbarView::Read),
@@ -312,6 +317,8 @@ impl MenuCommand {
             C::Copy => pointer(own("Copy"), Some(Shortcut::cmd('c'))),
             C::Paste => pointer(own("Paste"), Some(Shortcut::cmd('v'))),
             C::SelectAll => pointer(own("Select All"), Some(Shortcut::cmd('a'))),
+            C::InsertImage => pointer(own("Insert Image…"), None),
+            C::InsertFile => pointer(own("Insert File…"), None),
             C::Find => keyed(p("Find in Document"), Shortcut::cmd('f'), |m| {
                 matches!(m, Message::ToggleSearch)
             }),
@@ -590,6 +597,9 @@ impl App {
                 item(C::Paste),
                 item(C::SelectAll),
                 Entry::Separator,
+                item(C::InsertImage),
+                item(C::InsertFile),
+                Entry::Separator,
                 item(C::Find),
                 item(C::FindInVault),
             ],
@@ -741,6 +751,12 @@ impl App {
             && !context.overlay_open
             && !context.vault_open
             && !context.settings_open;
+        // The WYSIWYG surface, while it has the caret.
+        let surface_keys = context.rich_editing
+            && !context.focused
+            && !context.overlay_open
+            && !context.vault_open
+            && !context.settings_open;
         // The cursor, not the selected text: a whole-file selection would
         // be copied on every update.
         let editor_selected = editor_keys
@@ -758,13 +774,9 @@ impl App {
             C::Copy => matches!(key(Shortcut::cmd('c')), Message::CopyDocument)
                 .then_some(Message::CopyDocument),
             C::Paste if editor_keys => Some(Message::EditorMenuPaste),
-            // The WYSIWYG surface, while it has the caret.
-            C::Paste => (context.rich_editing
-                && !context.focused
-                && !context.overlay_open
-                && !context.vault_open
-                && !context.settings_open)
-                .then_some(Message::RichMenuPaste),
+            C::Paste => surface_keys.then_some(Message::RichMenuPaste),
+            C::InsertImage => surface_keys.then_some(Message::RichMenuInsert(InsertKind::Image)),
+            C::InsertFile => surface_keys.then_some(Message::RichMenuInsert(InsertKind::File)),
             C::SelectAll if editor_keys => Some(Message::EditorAction(
                 iced::widget::text_editor::Action::SelectAll,
             )),

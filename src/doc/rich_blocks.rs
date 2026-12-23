@@ -16,17 +16,15 @@ use super::model::{
 use super::rich::{MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind};
 
-/// Returns `true` if `path` has a supported image extension (case-insensitive):
-/// `png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`.
+/// The extensions of the images a document can show.
+pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+
+/// Returns `true` if `path` has an extension of [`IMAGE_EXTS`]
+/// (case-insensitive).
 pub fn is_supported_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
-            )
-        })
+        .is_some_and(|ext| IMAGE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 fn unique_asset_path(

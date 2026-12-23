@@ -4800,6 +4800,9 @@ impl App {
             | Message::RichContextPaste
             | Message::RichMenuPaste
             | Message::RichDropGathered
+            | Message::RichContextInsert(_)
+            | Message::RichMenuInsert(_)
+            | Message::RichFilesPicked(..)
             | Message::RichFilesPlaced(_)
             | Message::RichPasteText(_)
             | Message::RichContextSelectAll

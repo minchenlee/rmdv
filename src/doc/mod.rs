@@ -41,5 +41,5 @@ pub use model::{
     TableSelection, TableSyntax, TaskBox,
 };
 pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
-pub use rich_blocks::{is_supported_image_ext, linked_file_asset, pasted_image_asset};
+pub use rich_blocks::{is_supported_image_ext, linked_file_asset, pasted_image_asset, IMAGE_EXTS};
 pub use transaction::{Change, EditKind, Transaction};
