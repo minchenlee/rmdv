@@ -39,6 +39,9 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
         if matches!(ev, Event::Start(_)) && state.stack.is_empty() {
             pending_offset = Some(range.start as u32);
         }
+        if state.flatten(&ev) {
+            continue;
+        }
         let before_len = state.blocks.len();
         let take_offset = pending_offset;
         state.handle(ev, range.start as u32);
@@ -582,6 +585,9 @@ struct ParseState {
     /// The open paragraph held an image. Images become their own blocks, so
     /// a paragraph left with only the spaces between badges is dropped.
     image_in_paragraph: bool,
+    /// The open containers of the source, innermost last: whether each was
+    /// left out for being nested too deep ([`ParseState::flatten`]).
+    left_out: Vec<bool>,
 }
 
 enum Frame {
@@ -639,6 +645,46 @@ enum Frame {
 }
 
 impl ParseState {
+    /// Whether to leave out `ev`, the start or end of a container nested
+    /// deeper than [`crate::ast::MAX_NESTING`]. Its content joins the
+    /// container around it.
+    fn flatten(&mut self, ev: &Event<'_>) -> bool {
+        match ev {
+            Event::Start(tag) => {
+                let frames = match tag {
+                    // A list and its item are kept or left out together.
+                    Tag::Item => {
+                        let list_left_out = self.left_out.last().copied().unwrap_or(false);
+                        self.left_out.push(list_left_out);
+                        return list_left_out;
+                    }
+                    Tag::List(_) => 2,
+                    Tag::BlockQuote(_)
+                    | Tag::FootnoteDefinition(_)
+                    | Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Link { .. } => 1,
+                    _ => return false,
+                };
+                let deep = self.stack.len() + frames > crate::ast::MAX_NESTING;
+                self.left_out.push(deep);
+                deep
+            }
+            Event::End(
+                TagEnd::Item
+                | TagEnd::List(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::FootnoteDefinition
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link,
+            ) => self.left_out.pop().unwrap_or(false),
+            _ => false,
+        }
+    }
+
     /// Remove this parse's synthetic CJK-emphasis marker from a payload before
     /// it enters the AST. The per-line preprocessor cannot see inside multiline
     /// inline-code, math, or link destinations, so this is the backstop that
@@ -763,6 +809,9 @@ impl ParseState {
             match piece {
                 HtmlPiece::Text(t) => text.push_str(&t),
                 HtmlPiece::Break => text.push_str("\n\n"),
+                // Too deep: the content joins the block around it.
+                HtmlPiece::OpenAside | HtmlPiece::OpenDetails(_)
+                    if self.stack.len() >= crate::ast::MAX_NESTING => {}
                 HtmlPiece::OpenAside => self.stack.push(Frame::Callout {
                     kind: "aside".into(),
                     title: Vec::new(),
@@ -1111,6 +1160,15 @@ impl ParseState {
                     }
                 }
                 Frame::Item { loose_inlines, .. } => loose_inlines.push(inl),
+                // The text of a list item that was left out (`flatten`).
+                Frame::Blockquote(blocks) | Frame::Callout { blocks, .. }
+                    if self.left_out.last() == Some(&true) =>
+                {
+                    match blocks.last_mut() {
+                        Some(Block::Paragraph(inlines)) => inlines.push(inl),
+                        _ => blocks.push(Block::Paragraph(vec![inl])),
+                    }
+                }
                 _ => {}
             }
         }

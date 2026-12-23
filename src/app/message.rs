@@ -380,7 +380,15 @@ pub enum Message {
     /// Result of the asynchronous CLI installation attempt.
     CliInstallFinished(Result<(), String>),
     /// An update was downloaded + verified and is ready to install.
-    UpdateAvailable(crate::update::ReadyUpdate),
+    /// Look for a new version. A check the person asked for reports what it
+    /// found; one the app makes by itself speaks up only for an update.
+    CheckForUpdate {
+        manual: bool,
+    },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Outcome>, String>,
+    },
     /// User confirmed install: self-replace + relaunch.
     InstallUpdate,
     /// User dismissed the update banner.
@@ -653,6 +661,14 @@ pub enum Message {
     ConflictKeepMine,
     /// The file changed on disk under unsaved edits: take the disk text.
     ConflictUseDisk,
+    /// Unsaved edits have waited long enough for a draft.
+    DraftDue,
+    /// A draft was written, or could not be.
+    DraftKept(Result<(), String>),
+    /// Put back the edits an earlier run left unsaved.
+    DraftRestore,
+    /// Leave the edits an earlier run left unsaved.
+    DraftDiscard,
     /// Reveal the open file's local history snapshots.
     RevealLocalHistory,
     /// A local history snapshot could not be written.

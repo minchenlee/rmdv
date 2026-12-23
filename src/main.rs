@@ -1,5 +1,5 @@
 use rmdv::app::App;
-use rmdv::cli::{parse_with_flags, ParsedCli, Stateless};
+use rmdv::cli::{self, parse_with_flags, ParsedCli, Stateless};
 use rmdv::ipc;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -68,6 +68,8 @@ fn main() -> iced::Result {
                     }
                 }
             }
+            // After `-` was read, which is not a path.
+            cli::make_paths_absolute(&mut req.cmd);
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             if offline {
                 // A running instance must go offline before it is handed the
@@ -111,6 +113,8 @@ fn main() -> iced::Result {
 }
 
 fn launch_instance(initial: Option<ipc::Request>) -> iced::Result {
+    rmdv::crash_log::install();
+
     // Rapid render bursts (mindmap arrow-nav) churn GBs of multi-MB
     // allocations through malloc; libmalloc's large-entry cache holds the
     // freed pages as empty MALLOC_LARGE regions for ~a minute, so footprint

@@ -1,0 +1,52 @@
+name: Rerun unstarted jobs
+
+# GitHub gives up on a job after about 15 minutes without a free runner, and
+# the run then counts as failed although nothing was tested. This happens to
+# the macOS jobs when GitHub is short of machines. Queue such jobs again. A
+# run with a job that started and failed is left alone, so a real failure is
+# never retried away.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: Rerun
+    # A run replaced by a newer push ends as "cancelled", not "failure".
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
+            .jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+            | [(.steps | length), .conclusion, .name] | @tsv')
+          printf 'Jobs that did not pass (steps run, conclusion, name):\n%s\n' "$JOBS"
+          if [ -z "$JOBS" ] || cut -f1 <<<"$JOBS" | grep -qvx 0; then
+            echo "A job started and failed; leaving the run as it is."
+            exit 0
+          fi
+          # Rerunning an old commit would cancel the run of a newer one.
+          TIP=$(gh api "repos/$HEAD_REPO/git/ref/heads/$HEAD_BRANCH" --jq .object.sha || true)
+          if [ "$TIP" != "$HEAD_SHA" ]; then
+            echo "$HEAD_BRANCH has moved on or is gone; nothing to rerun."
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Queued the unstarted jobs again."

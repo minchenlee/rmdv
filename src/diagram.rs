@@ -461,6 +461,26 @@ fn rasterize_scaled(
     Ok((pixmap.take(), pw, ph))
 }
 
+/// The renderers recurse into brackets; deeper than this they would run out of
+/// stack, which no `catch_unwind` can stop.
+const MAX_SOURCE_NESTING: usize = 100;
+
+/// How deep `source` nests its brackets at most.
+fn nesting(source: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for byte in source.bytes() {
+        match byte {
+            b'{' | b'[' | b'(' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' | b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// Blocking renderer. Wraps the inner work in `catch_unwind` so a panic in a
 /// third-party crate doesn't take down the UI thread.
 pub fn render_blocking(
@@ -471,6 +491,10 @@ pub fn render_blocking(
 ) -> Result<String, String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("diagram too large".to_string());
+    }
+
+    if nesting(source) > MAX_SOURCE_NESTING {
+        return Err("diagram nested too deeply".to_string());
     }
 
     // Clone inputs we need inside the unwind boundary.

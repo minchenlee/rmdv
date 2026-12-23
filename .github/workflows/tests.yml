@@ -5,6 +5,11 @@ name: Tests
 # from a commit whose tests fail on a platform it ships.
 on:
   workflow_call:
+    inputs:
+      macos:
+        description: 'Run the macOS tests'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -44,6 +49,7 @@ jobs:
 
   macos:
     name: macOS tests
+    if: inputs.macos
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

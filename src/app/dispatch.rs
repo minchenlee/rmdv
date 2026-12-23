@@ -59,6 +59,9 @@ impl App {
         }
         // ⌘Q reads this from AppKit, outside the update loop.
         crate::macos_quit::set_unsaved(self.dirty);
+        if let Some(draft) = self.sync_draft() {
+            task = Task::batch([task, draft]);
+        }
         // The two-finger swipe bridge reads its state from AppKit too.
         crate::native_swipe::set_armed(self.swipe_directions());
         self.sync_toolbar_band();
@@ -2684,6 +2687,10 @@ impl App {
             }
             Message::ConflictKeepMine => self.conflict_keep_mine(),
             Message::ConflictUseDisk => self.conflict_use_disk(),
+            Message::DraftDue => self.draft_due(),
+            Message::DraftKept(result) => self.draft_kept(result),
+            Message::DraftRestore => self.draft_restore(),
+            Message::DraftDiscard => self.draft_discard(),
             Message::RevealLocalHistory => self.reveal_local_history(),
             Message::LocalHistoryFailed(e) => {
                 self.show_error_toast(format!("Couldn't keep local history: {e}"))
@@ -2769,6 +2776,7 @@ impl App {
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
                     Task::perform(
                         async move {
@@ -2780,8 +2788,10 @@ impl App {
                                     }
                                 }
                             }
-                            tokio::fs::write(&path, text)
-                                .await
+                            // `None`: a newer save is on disk already.
+                            ticket
+                                .run(|path| crate::doc_save::write(path, &text))
+                                .map(|_| ())
                                 .map_err(|e| e.to_string())
                         },
                         move |result| Message::FileSaved {
@@ -3452,12 +3462,10 @@ impl App {
                     }),
                 ),
             },
-            Message::UpdateAvailable(ready) => {
-                self.pending_update = Some(ready);
-                Task::none()
-            }
+            Message::CheckForUpdate { manual } => self.check_for_update(manual),
+            Message::UpdateChecked { manual, result } => self.update_checked(manual, result),
             Message::DismissUpdate => {
-                self.pending_update = None;
+                self.update_later = self.pending_update.take().map(|update| update.version);
                 Task::none()
             }
             Message::InstallUpdate => {

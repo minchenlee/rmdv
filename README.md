@@ -39,7 +39,8 @@ machine-readable IPC control interface.
 - Go to a heading (`⌘⇧O`) or follow a link (`f`) by typing part of its text
 - Live reload: edits in your editor reflect instantly
 - Edit mode (`⌘E`)
-- Zen editing with unsaved-edit protection across navigation
+- Zen editing with unsaved-edit protection across navigation; unsaved edits
+  come back after a crash or a power cut
 - 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does
@@ -52,7 +53,9 @@ machine-readable IPC control interface.
   rmdv reopens the last tabs at their reading positions. With the panel
   hidden, move the pointer to the left window edge and it slides out over the
   page; `⌘\` shows or hides it
-- Auto-update: checks GitHub releases, SHA-256 verifies; signed + notarized on macOS
+- Auto-update: checks GitHub releases at launch and every few hours, or with
+  `Check for Updates` in the command palette; SHA-256 verifies; signed +
+  notarized on macOS
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
 - Reads notes exported from Notion, Obsidian, Bear, Typora and Apple Notes: callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
@@ -74,20 +77,31 @@ More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
 
 ## Install
 
+### One line (macOS and Linux)
+
+    curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh
+
+This installs the latest release and the `rmdv` command for your account,
+without `sudo`, after checking the download against the release's checksums.
+Run it again to update, or add `-s -- --uninstall` after `sh` to remove it.
+[Read the script](scripts/install.sh) first if you like.
+
 ### Homebrew (macOS)
 
     brew install --cask minchenlee/rmdv/rmdv
 
 This installs `rmdv.app` and the `rmdv` command.
 
+Not published yet; until it is, use the line above.
+
 ### Cargo
 
     cargo install rmdv --locked
 
 A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
-library that the app bundles ship).
+library that the app bundles ship). Not published yet either.
 
-### macOS / Linux
+### By hand
 
 Download the latest build from [Releases](https://github.com/minchenlee/rmdv/releases):
 
