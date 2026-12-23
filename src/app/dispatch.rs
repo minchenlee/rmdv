@@ -4649,6 +4649,9 @@ impl App {
             | Message::RichContextCopy
             | Message::RichContextCut
             | Message::RichContextPaste
+            | Message::RichMenuPaste
+            | Message::RichDropGathered
+            | Message::RichFilesPlaced(_)
             | Message::RichPasteText(_)
             | Message::RichContextSelectAll
             | Message::RichSlashSelect(_)

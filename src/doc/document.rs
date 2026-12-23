@@ -15,6 +15,7 @@ use super::model::{
     TableSelection, TaskBox,
 };
 use super::rich::{HardBreak, MarkKind, Marks, Rich};
+use super::rich_blocks::push_links;
 use super::transaction::{Change, EditKind, Transaction};
 
 /// A step of the caret along the text: ← or →.
@@ -2670,34 +2671,38 @@ impl Document {
     /// `url`, in one transaction. With a range selection it is `set_link`.
     /// Typing after it is not part of the link.
     pub fn insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
+        self.insert_links(&[(text.to_string(), url.to_string())])
+    }
+
+    /// [`Document::insert_link`] for several links, each `(text, url)`, with
+    /// a space between them. `None` for several links over a selection.
+    pub fn insert_links(&mut self, links: &[(String, String)]) -> Option<Change> {
         let Some(sel) = self.selection else {
-            return self.table_insert_link(text, url);
+            return self.table_insert_links(links);
         };
         if !sel.is_collapsed() {
-            return self.set_link(url);
-        }
-        if text.is_empty() || url.is_empty() {
-            return None;
+            return match links {
+                [(_, url)] => self.set_link(url),
+                _ => None,
+            };
         }
         let (i, at) = self.caret_pos()?;
         let node = &self.nodes[i];
         let (_, rich) = text_node(node)?;
         let at = floor_boundary(rich.text(), at);
-        let mut marks = rich.marks_at(at);
-        marks.code = false;
         let after = Marks {
             link: None,
-            ..marks.clone()
+            code: false,
+            ..rich.marks_at(at)
         };
-        marks.link = Some(Arc::from(url));
         let mut rich = rich.clone();
-        rich.insert(at, text, marks);
+        let end = push_links(&mut rich, at, links, &after)?;
         let id = node.id;
         let new = with_rich(node, rich);
         let tx = self.build(
             i..i + 1,
             vec![new],
-            self.caret_at(id, at + text.len()),
+            self.caret_at(id, end),
             EditKind::Format,
         );
         let c = self.apply_at(tx, Instant::now());

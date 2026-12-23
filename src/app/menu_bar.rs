@@ -745,7 +745,14 @@ impl App {
             // partial selection is its text widget's own.
             C::Copy => matches!(key(Shortcut::cmd('c')), Message::CopyDocument)
                 .then_some(Message::CopyDocument),
-            C::Paste => editor_keys.then_some(Message::EditorMenuPaste),
+            C::Paste if editor_keys => Some(Message::EditorMenuPaste),
+            // The WYSIWYG surface, while it has the caret.
+            C::Paste => (context.rich_editing
+                && !context.focused
+                && !context.overlay_open
+                && !context.vault_open
+                && !context.settings_open)
+                .then_some(Message::RichMenuPaste),
             C::SelectAll if editor_keys => Some(Message::EditorAction(
                 iced::widget::text_editor::Action::SelectAll,
             )),

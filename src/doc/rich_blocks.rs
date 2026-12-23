@@ -10,7 +10,7 @@ use std::time::Instant;
 use super::document::{text_node, Dir, Document};
 use super::input_rules;
 use super::model::{
-    Alignment, CellPos, Container, DiagramKind, DroppedImage, Ids, ImageTimestamp, Kind, Node,
+    Alignment, CellPos, Container, DiagramKind, Ids, ImageTimestamp, Kind, LinkedFile, Node,
     NodeId, Pos, Role, Selection, Syntax, Table, TableSelection, TableSyntax,
 };
 use super::rich::{MarkKind, Marks, Rich};
@@ -37,11 +37,14 @@ fn unique_asset_path(
 ) -> (PathBuf, String) {
     let mut n = 1usize;
     loop {
-        let file_name = if n == 1 {
-            format!("{stem}.{ext}")
+        let mut file_name = if n == 1 {
+            stem.to_string()
         } else {
-            format!("{stem}-{n}.{ext}")
+            format!("{stem}-{n}")
         };
+        if !ext.is_empty() {
+            file_name = format!("{file_name}.{ext}");
+        }
         let candidate = assets_dir.join(&file_name);
         if !exists(&candidate) {
             return (candidate, format!("assets/{file_name}"));
@@ -73,63 +76,65 @@ pub fn pasted_image_asset(
 }
 
 /// Resolves the Markdown URL and optional `assets/` copy destination for a
-/// dropped image file relative to `doc_path`.
-/// Returns `None` if the extension is not supported or `doc_path` has no parent.
-pub fn dropped_image_asset(
+/// file added to the document at `doc_path`: linked in place when it sits in
+/// the document's folder, else copied into `assets/`.
+/// Returns `None` if `doc_path` has no file name or `file_path` has none.
+pub fn linked_file_asset(
     doc_path: &Path,
-    image_path: &Path,
+    file_path: &Path,
     exists: impl FnMut(&Path) -> bool,
-) -> Option<DroppedImage> {
-    if !is_supported_image_ext(image_path) {
-        return None;
-    }
+) -> Option<LinkedFile> {
     doc_path.file_name()?;
     let doc_dir = doc_path.parent()?;
-    // The reader joins a relative URL to the document folder as written
-    // (`app::paths::resolve_image_path`, no percent-decoding), so a name
-    // is linked in place only when it is UTF-8 without `#`, `?` or `%`;
-    // `write_url` takes care of spaces and parentheses (decision R1-11).
-    let portable = |s: &str| !s.contains(['#', '?', '%']);
-    if let Ok(rel) = image_path.strip_prefix(doc_dir) {
-        let mut parts = Vec::new();
-        let mut clean = true;
-        for comp in rel.components() {
-            match comp {
-                Component::Normal(os) if os.to_str().is_some_and(portable) => {
-                    parts.push(os.to_str().unwrap_or_default());
-                }
-                Component::CurDir => {}
-                _ => {
-                    clean = false;
-                    break;
-                }
-            }
-        }
-        if clean && !parts.is_empty() {
-            return Some(DroppedImage {
+    if let Ok(rel) = file_path.strip_prefix(doc_dir) {
+        let parts: Option<Vec<String>> = rel
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .map(|c| match c {
+                Component::Normal(os) => os.to_str().map(encode_url_segment),
+                _ => None,
+            })
+            .collect();
+        if let Some(parts) = parts.filter(|p| !p.is_empty()) {
+            return Some(LinkedFile {
                 url: parts.join("/"),
                 copy_to: None,
             });
         }
     }
-    let ext = image_path.extension()?.to_str()?;
-    let stem = image_path.file_stem()?;
-    let stem: Cow<'_, str> = match stem.to_str() {
-        Some(s) if portable(s) => Cow::Borrowed(s),
-        _ => Cow::Owned(safe_file_stem(&stem.to_string_lossy())),
+    let part = |os: &std::ffi::OsStr| match os.to_str() {
+        Some(s) => s.to_string(),
+        None => safe_file_stem(&os.to_string_lossy()),
     };
-    if stem.is_empty() || ext.is_empty() {
-        return None;
-    }
-    let (dest, url) = unique_asset_path(&doc_dir.join("assets"), &stem, ext, exists);
-    Some(DroppedImage {
-        url,
+    let stem = part(file_path.file_stem()?);
+    let ext = file_path.extension().map(part).unwrap_or_default();
+    let (dest, _) = unique_asset_path(&doc_dir.join("assets"), &stem, &ext, exists);
+    let name = dest.file_name()?.to_str()?;
+    Some(LinkedFile {
+        url: format!("assets/{}", encode_url_segment(name)),
         copy_to: Some(dest),
     })
 }
 
+/// A file or folder name as a segment of a link URL. The reader
+/// percent-decodes destinations (`app::paths::resolve_image_path`), so only
+/// the characters with a meaning of their own there are encoded: `%`, the
+/// `#` and `?` that end a path, the `:` of a scheme, `\\` and control
+/// characters. `write_url` takes care of spaces and parentheses.
+fn encode_url_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '%' | '#' | '?' | ':' | '\\') || c.is_ascii_control() {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A copied file's stem with only letters, digits, `-`, `_` and `.`:
-/// anything else becomes `-`; an empty stem becomes `image`.
+/// anything else becomes `-`; an empty stem becomes `file`.
 fn safe_file_stem(stem: &str) -> String {
     let s: String = stem
         .chars()
@@ -142,7 +147,7 @@ fn safe_file_stem(stem: &str) -> String {
         })
         .collect();
     if s.is_empty() {
-        "image".to_string()
+        "file".to_string()
     } else {
         s
     }
@@ -1457,60 +1462,88 @@ impl Document {
 
     /// Inserts a standalone `Kind::Image` paragraph after `after` (or the current
     /// caret when `None`), replacing an empty paragraph if positioned on one.
+    /// In a list item the image stays in the item.
     pub fn insert_image(&mut self, after: Option<Pos>, url: &str, alt: &str) -> Option<Change> {
         if url.is_empty() {
             return None;
         }
+        let kind = Kind::Image {
+            url: url.to_string(),
+            alt: alt.to_string(),
+            title: String::new(),
+            link: None,
+        };
+        self.insert_leaf(after, kind, 0)
+    }
+
+    /// Inserts a paragraph of links, each `(text, url)`, after `after`: for
+    /// a place that holds no text (an image, a diagram, a code block). The
+    /// caret goes to its end. Placed as [`Document::insert_image`] is.
+    pub fn insert_link_paragraph(
+        &mut self,
+        after: Option<Pos>,
+        links: &[(String, String)],
+    ) -> Option<Change> {
+        let mut rich = Rich::default();
+        push_links(&mut rich, 0, links, &Marks::default())?;
+        let end = rich.len();
+        let kind = Kind::Text {
+            role: Role::Paragraph,
+            rich,
+        };
+        self.insert_leaf(after, kind, end)
+    }
+
+    /// A new leaf of `kind` after the block of `after` (the caret's when
+    /// `None`), the caret at its byte `caret`.
+    fn insert_leaf(&mut self, after: Option<Pos>, kind: Kind, caret: usize) -> Option<Change> {
         let target_node = after
             .map(|p| p.node)
             .or_else(|| self.selection.map(|s| s.head.node))
             .or_else(|| self.table_selection.map(|t| t.node))?;
         let i = self.index_of(target_node)?;
         let orig = &self.nodes[i];
-        let is_empty_para = orig.role() == Some(Role::Paragraph)
-            && orig.rich().is_some_and(Rich::is_empty)
-            && !orig.is_item();
-        let img_id = if is_empty_para {
+        let is_empty_para =
+            orig.role() == Some(Role::Paragraph) && orig.rich().is_some_and(Rich::is_empty);
+        let id = if is_empty_para {
             orig.id
         } else {
             self.ids.node()
         };
-        let target_path = strip_outer_list(&orig.path);
-        let mut img_node = Node {
-            id: img_id,
-            path: target_path,
-            kind: Kind::Image {
-                url: url.to_string(),
-                alt: alt.to_string(),
-                title: String::new(),
-                link: None,
-            },
-            raw: String::new(),
-            gap: orig.gap.clone(),
-            dirty: true,
-            syntax: Syntax {
-                crlf: orig.syntax.crlf,
-                no_eol: orig.syntax.no_eol,
-                ..Syntax::default()
-            },
-        };
         let nodes = if is_empty_para {
-            vec![img_node]
+            // Its place in the list, marker and task box included, stays.
+            let mut leaf = orig.clone();
+            leaf.kind = kind;
+            leaf.dirty = true;
+            vec![leaf]
         } else {
+            let mut leaf = Node {
+                id,
+                path: orig.path.clone(),
+                kind,
+                raw: String::new(),
+                gap: String::new(),
+                dirty: true,
+                syntax: Syntax {
+                    crlf: orig.syntax.crlf,
+                    no_eol: orig.syntax.no_eol,
+                    ..Syntax::default()
+                },
+            };
             let mut prev = orig.clone();
             if prev.syntax.no_eol {
                 prev.syntax.no_eol = false;
                 prev.dirty = true;
             }
-            img_node.gap = std::mem::take(&mut prev.gap);
-            vec![prev, img_node]
+            leaf.gap = std::mem::take(&mut prev.gap);
+            vec![prev, leaf]
         };
         let tx = self.build(
             i..i + 1,
             nodes,
             Some(Selection::caret(Pos {
-                node: img_id,
-                byte: 0,
+                node: id,
+                byte: caret,
             })),
             EditKind::Structure,
         );
@@ -1776,13 +1809,13 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
-    pub(super) fn table_insert_link(&mut self, text: &str, url: &str) -> Option<Change> {
+    pub(super) fn table_insert_links(&mut self, links: &[(String, String)]) -> Option<Change> {
         let tsel = self.table_selection?;
         if !tsel.is_collapsed() {
-            return self.table_set_link(url);
-        }
-        if text.is_empty() || url.is_empty() {
-            return None;
+            return match links {
+                [(_, url)] => self.table_set_link(url),
+                _ => None,
+            };
         }
         let i = self.index_of(tsel.node)?;
         let mut node = self.nodes[i].clone();
@@ -1795,23 +1828,21 @@ impl Document {
         if !cell.text().is_char_boundary(at) {
             return None;
         }
-        let clean = single_line(text);
+        let links: Vec<(String, String)> = links
+            .iter()
+            .map(|(text, url)| (single_line(text).to_string(), url.clone()))
+            .collect();
         let mut marks = cell.marks_at(at);
         marks.code = false;
         let after_marks = Marks {
             link: None,
-            ..marks.clone()
+            ..marks
         };
-        marks.link = Some(Arc::from(url));
-        cell.insert(at, &clean, marks);
+        let end = push_links(cell, at, &links, &after_marks)?;
         mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
         node.dirty = true;
         let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Format);
-        tx.after_table = Some(TableSelection::caret(
-            tsel.node,
-            tsel.cell,
-            at + clean.len(),
-        ));
+        tx.after_table = Some(TableSelection::caret(tsel.node, tsel.cell, end));
         let c = self.apply_at(tx, Instant::now());
         self.pending = Some(after_marks);
         Some(c)
@@ -1823,6 +1854,34 @@ impl Document {
             .and_then(|(i, _)| text_node(&self.nodes[i]))
             .is_some()
     }
+}
+
+/// Inserts `links`, each `(text, url)`, into `rich` at byte `at` with a space
+/// between them, the text around the links with the marks `around`. Returns
+/// the byte after the last one; `None`, with `rich` unchanged, when there is
+/// no link or one has no text or URL.
+pub(super) fn push_links(
+    rich: &mut Rich,
+    mut at: usize,
+    links: &[(String, String)],
+    around: &Marks,
+) -> Option<usize> {
+    if links.is_empty() || links.iter().any(|(t, u)| t.is_empty() || u.is_empty()) {
+        return None;
+    }
+    for (k, (text, url)) in links.iter().enumerate() {
+        if k > 0 {
+            rich.insert(at, " ", around.clone());
+            at += 1;
+        }
+        let marks = Marks {
+            link: Some(Arc::from(url.as_str())),
+            ..around.clone()
+        };
+        rich.insert(at, text, marks);
+        at += text.len();
+    }
+    Some(at)
 }
 
 /// Removes table row `row` (0: the header, whose place the first body row

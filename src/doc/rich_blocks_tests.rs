@@ -234,21 +234,21 @@ fn rich_blocks_doc_image_insert_and_pure_asset_paths() {
     );
     assert_eq!(rel, "assets/image-20261117-153042-2.png");
 
-    let inside = dropped_image_asset(doc_path, Path::new("/vault/notes/sub/shot.webp"), |_| false)
+    let inside = linked_file_asset(doc_path, Path::new("/vault/notes/sub/shot.webp"), |_| false)
         .expect("inside tree");
     assert_eq!(
         inside,
-        DroppedImage {
+        LinkedFile {
             url: "sub/shot.webp".to_string(),
             copy_to: None,
         }
     );
 
     let outside =
-        dropped_image_asset(doc_path, Path::new("/tmp/photo.jpg"), |_| false).expect("outside");
+        linked_file_asset(doc_path, Path::new("/tmp/photo.jpg"), |_| false).expect("outside");
     assert_eq!(
         outside,
-        DroppedImage {
+        LinkedFile {
             url: "assets/photo.jpg".to_string(),
             copy_to: Some(PathBuf::from("/vault/notes/assets/photo.jpg")),
         }
@@ -990,6 +990,8 @@ fn rich_blocks_doc_forward_delete_keeps_empty_code_block() {
 /// The reader joins a relative image URL to the document folder as is
 /// (`src/app/paths.rs` `resolve_image_path`).
 fn reader_image_path(url: &str, doc_path: &Path) -> PathBuf {
+    let url = crate::compat::percent_decoded(url);
+    let url = url.as_ref();
     let p = Path::new(url);
     if p.is_absolute() {
         return p.to_path_buf();
@@ -1008,15 +1010,17 @@ fn rich_blocks_doc_dropped_image_url_resolves_to_same_file() {
         "a#1.png",
         "q?.png",
         "50%.png",
+        "a%20b.png",
+        "12:30.png",
+        "back\\slash.png",
+        "<b>.png",
     ];
     for name in names {
         let img = Path::new("/vault/notes/img").join(name);
-        let r = dropped_image_asset(doc_path, &img, |_| false).unwrap();
-        let target = r.copy_to.clone().unwrap_or_else(|| img.clone());
-        if name.contains(['#', '?', '%']) {
-            assert!(r.copy_to.is_some(), "{name}: not portable, must be copied");
-            assert!(!r.url.contains(['#', '?', '%']), "{}", r.url);
-        }
+        let r = linked_file_asset(doc_path, &img, |_| false).unwrap();
+        let target = img.clone();
+        assert_eq!(r.copy_to, None, "{name}: linked where it is");
+        assert!(!r.url.contains(['#', '?']), "{}", r.url);
         let mut d = doc("Para\n");
         let id = d.nodes()[0].id();
         assert!(d
@@ -1037,7 +1041,7 @@ fn rich_blocks_doc_dropped_image_url_resolves_to_same_file() {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"bad\xff name.png");
         let img = Path::new("/vault/notes/img").join(name);
-        let r = dropped_image_asset(doc_path, &img, |_| false).expect("non-UTF-8 name");
+        let r = linked_file_asset(doc_path, &img, |_| false).expect("non-UTF-8 name");
         let dest = r.copy_to.clone().expect("non-UTF-8 name is copied");
         assert!(dest.starts_with("/vault/notes/assets"));
         let file = dest.file_name().unwrap().to_str().expect("safe UTF-8 name");
@@ -1503,5 +1507,52 @@ fn rich_blocks_edit_block_source_tab_before_an_inner_quote_marker() {
         let again = doc(&d.markdown());
         assert!(again.nodes()[0].code().is_none() && again.nodes()[0].rich().is_none());
         assert_eq!(again.block_source(again.nodes()[0].id()), Some(edited));
+    }
+}
+
+#[test]
+fn rich_blocks_doc_image_stays_in_its_list_item() {
+    for (src, item, want) in [
+        (
+            "- one\n- two\n- three\n",
+            "two",
+            "- one\n- two\n\n  ![a](a.png)\n- three\n",
+        ),
+        (
+            "1. one\n2. two\n",
+            "one",
+            "1. one\n\n   ![a](a.png)\n2. two\n",
+        ),
+        (
+            "- one\n  - deep\n- two",
+            "deep",
+            "- one\n  - deep\n\n    ![a](a.png)\n- two",
+        ),
+    ] {
+        let mut d = doc(src);
+        let id = d
+            .nodes()
+            .iter()
+            .find(|n| n.rich().is_some_and(|r| r.text() == item))
+            .unwrap()
+            .id();
+        d.insert_image(Some(Pos { node: id, byte: 0 }), "a.png", "a")
+            .expect("inserted");
+        assert_eq!(d.markdown(), want);
+        // The written text reads back as the same blocks.
+        let shape = |d: &Document| {
+            d.nodes()
+                .iter()
+                .map(|n| (n.path().len(), n.image().is_some()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&doc(want)), shape(&d), "{want:?}");
+        // A second one goes below it, in the same item.
+        d.insert_image(None, "b.png", "b").expect("inserted");
+        let two = d.markdown();
+        assert_eq!(shape(&doc(&two)), shape(&d), "{two:?}");
+        d.undo();
+        d.undo();
+        assert_eq!(d.markdown(), src);
     }
 }
