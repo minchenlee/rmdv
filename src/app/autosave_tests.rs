@@ -716,6 +716,86 @@ fn rich_app_view_only_follows_what_the_file_holds() {
     assert!(toast(&app).ends_with("view-only"));
 }
 
+/// A long file is checked on the worker that parses it.
+#[test]
+fn rich_app_view_only_long_files() {
+    let d = dir("view-only-long");
+    let line = "A line of a long note.\n\n";
+    let long = line.repeat(crate::prepare::OFF_THREAD_BYTES / line.len() + 1);
+    let is_prepared = |m: &Message| matches!(m, Message::DocumentPrepared { .. });
+    let open_long = |name: &str, bytes: &[u8]| {
+        let path = d.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = App::default();
+        app.rich.enabled = true;
+        let task = load(&mut app, &path);
+        assert!(app.file.is_none(), "{name}: still with the worker");
+        let messages = drive_for(Duration::from_secs(30), task, is_prepared);
+        let prepared = messages.into_iter().find(is_prepared).expect("prepared");
+        let _ = app.update(prepared);
+        assert_eq!(app.file.as_deref(), Some(path.as_path()));
+        (app, path)
+    };
+
+    let latin1 = [long.as_bytes(), b"Caf\xe9.\n"].concat();
+    let (mut app, path) = open_long("latin1.md", &latin1);
+    assert!(toast(&app).ends_with("view-only"));
+    assert!(app.rich.doc.is_none());
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&path).unwrap(), latin1);
+
+    let utf8 = format!("{long}A \u{fffd} sign.\n");
+    let (app, _) = open_long("utf8.md", utf8.as_bytes());
+    assert_eq!(toast(&app), "");
+    assert!(app.view_only.is_none() && app.rich.doc.is_some());
+}
+
+/// Another program converts the file between the read and the check: what is
+/// on screen is still not what the file holds.
+#[test]
+fn rich_app_view_only_when_the_file_changes_while_it_loads() {
+    let d = dir("view-only-race");
+    let path = d.join("a.md");
+    std::fs::write(&path, BIG5).unwrap();
+    let read = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_file(path.clone()));
+    std::fs::write(&path, "# 中文\n").unwrap();
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(read));
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(disk(&path), "# 中文\n");
+    // The change itself loads the file again.
+    let _ = load(&mut app, &path);
+    assert!(app.view_only.is_none() && app.rich.doc.is_some());
+}
+
+#[test]
+fn view_only_is_told_from_the_bytes_of_the_file() {
+    let d = dir("view-only-bytes");
+    let of = |name: &str, bytes: &[u8]| {
+        let path = d.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        ViewOnly::of(&path, &super::loading::document_text(bytes.to_vec()))
+    };
+    let (not_utf8, sign) = (Some(ViewOnly::NotUtf8), "\u{fffd}".as_bytes());
+    assert_eq!(of("plain.md", b"a"), None);
+    assert_eq!(of("empty.md", b""), None);
+    assert_eq!(of("sign.md", sign), None);
+    assert_eq!(of("big5.md", BIG5), not_utf8);
+    assert_eq!(of("both.md", &[sign, b"\xff"].concat()), not_utf8);
+    // Three bytes that become the three bytes of one U+FFFD.
+    assert_eq!(of("cut.md", b"\xf0\x9f\x98"), not_utf8);
+    assert_eq!(of("A.CSV", b"a,b\n"), Some(ViewOnly::Csv));
+    // Gone since it was read: nothing left to protect.
+    assert_eq!(ViewOnly::of(&d.join("gone.md"), "\u{fffd}"), None);
+}
+
 /// The table on screen is not what the renamed file holds.
 #[test]
 fn rich_app_view_only_stays_after_a_rename() {

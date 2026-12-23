@@ -60,8 +60,8 @@ impl App {
             None => self.source.clone(),
         };
         let task = self.snapshot_task(c.path.clone(), mine.clone());
-        if ViewOnly::of(&c.path, &c.disk).is_some() {
-            // Not for an editor: the file opens as any view-only one does.
+        if ViewOnly::possible(&c.path, &c.disk) {
+            // Perhaps not for an editor: opening the file again finds out.
             self.dirty = false;
             let load = self.apply_loaded_file(c.path, c.disk);
             return Task::batch([task, load]);

@@ -6174,8 +6174,12 @@ impl App {
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
         app.rich.enabled = true;
-        let _ =
-            app.apply_loaded_file_now(PathBuf::from("/tmp/rich-test.md"), source.to_string(), None);
+        let _ = app.apply_loaded_file_now(
+            PathBuf::from("/tmp/rich-test.md"),
+            source.to_string(),
+            None,
+            None,
+        );
         app
     }
 

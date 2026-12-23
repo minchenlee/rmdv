@@ -1434,9 +1434,10 @@ impl App {
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
+                        let view_only = ViewOnly::of(&path, &src);
                         let prepared =
                             crate::prepare::prepare_document(&src, kind, &hl, defer_long_code);
-                        (path, src, prepared)
+                        (path, src, view_only, prepared)
                     })
                     .await
                     .map_err(|e| e.to_string())
@@ -1447,7 +1448,8 @@ impl App {
                 },
             );
         }
-        self.apply_loaded_file_now(path, src, None)
+        let view_only = ViewOnly::of(&path, &src);
+        self.apply_loaded_file_now(path, src, view_only, None)
     }
 
     /// The prepared document of `apply_loaded_file`'s worker, when it is
@@ -1455,7 +1457,7 @@ impl App {
     pub(super) fn accept_prepared_document(
         &mut self,
         generation: u64,
-        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+        result: PreparedDocument,
     ) -> Task<Message> {
         if generation != self.prepare_generation {
             return Task::none();
@@ -1466,7 +1468,9 @@ impl App {
         }
         let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
         match result {
-            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Ok((path, src, view_only, prepared)) => {
+                self.apply_loaded_file_now(path, src, view_only, Some(prepared))
+            }
             Err(error) => {
                 self.error = Some(error);
                 Task::none()
@@ -1478,6 +1482,7 @@ impl App {
         &mut self,
         path: PathBuf,
         src: String,
+        view_only: Option<ViewOnly>,
         mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
         let uncolored = prepared
@@ -1555,8 +1560,8 @@ impl App {
         } else {
             self.place_now()
         };
-        let view_only_before = self.view_only.take().filter(|_| !switching_file);
-        self.view_only = ViewOnly::of(&path, &src);
+        let view_only_before =
+            std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());

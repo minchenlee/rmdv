@@ -111,7 +111,7 @@ pub(super) fn document_text(bytes: Vec<u8>) -> String {
 /// Why a document can be neither edited nor saved: the text on screen is not
 /// what its file holds, so writing it back would destroy the original.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ViewOnly {
+pub enum ViewOnly {
     /// Text extracted from a PDF.
     Pdf,
     /// A CSV file converted to a Markdown table.
@@ -122,18 +122,26 @@ pub(super) enum ViewOnly {
 }
 
 impl ViewOnly {
-    /// For the document at `path`, loaded as `text`.
+    /// For the document at `path`, loaded as `text`. UTF-8 text may hold a
+    /// U+FFFD of its own, so for a text with one the file is read again: ask
+    /// on a worker when the text is long.
     pub(super) fn of(path: &Path, text: &str) -> Option<Self> {
         if is_pdf_path(Some(path)) {
-            return Some(Self::Pdf);
+            Some(Self::Pdf)
+        } else if is_csv_path(Some(path)) {
+            Some(Self::Csv)
+        } else {
+            let unsure = text.contains(char::REPLACEMENT_CHARACTER);
+            (unsure && !file_is(path, text)).then_some(Self::NotUtf8)
         }
-        if is_csv_path(Some(path)) {
-            return Some(Self::Csv);
-        }
-        // UTF-8 text may hold a U+FFFD of its own, so the file decides.
-        let lossy = text.contains(char::REPLACEMENT_CHARACTER)
-            && std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err());
-        lossy.then_some(Self::NotUtf8)
+    }
+
+    /// What can be told without the file: `false` when [`Self::of`] is sure
+    /// to find `None`.
+    pub(super) fn possible(path: &Path, text: &str) -> bool {
+        is_pdf_path(Some(path))
+            || is_csv_path(Some(path))
+            || text.contains(char::REPLACEMENT_CHARACTER)
     }
 
     pub(super) fn reason(self) -> &'static str {
@@ -143,6 +151,25 @@ impl ViewOnly {
             Self::NotUtf8 => "This file isn't UTF-8 text, so it's view-only",
         }
     }
+}
+
+/// A long document read, checked and parsed on a worker.
+pub type PreparedDocument =
+    std::sync::Arc<Result<(PathBuf, String, Option<ViewOnly>, crate::prepare::Prepared), String>>;
+
+/// Whether the file at `path` holds `text`, byte for byte. When in doubt it
+/// does not, but a file that is gone has nothing left to protect.
+fn file_is(path: &Path, text: &str) -> bool {
+    use std::io::Read;
+
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    // One byte more than the text tells a longer file.
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    let read = file.take(text.len() as u64 + 1).read_to_end(&mut bytes);
+    read.is_ok() && bytes == text.as_bytes()
 }
 
 /// Build the tree and file-finder index together on a blocking worker. The
