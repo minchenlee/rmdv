@@ -273,12 +273,12 @@ fn a_paragraph_lands_on_the_line() {
     lands_everywhere("paragraph");
 }
 
-/// Sections of long, wrapping paragraphs, few enough to be laid out whole.
-/// Their heights are far from the estimate.
-fn chapters(first: usize) -> String {
+/// `sections` sections of long, wrapping paragraphs. Their heights are far
+/// from the estimate.
+fn chapters(first: usize, sections: usize) -> String {
     let mut line = first;
     let mut out = String::new();
-    for section in 0..20 {
+    for section in 0..sections {
         out.push_str(&format!("## Section {section}\n\n"));
         line += 2;
         for _ in 0..5 {
@@ -293,7 +293,8 @@ fn chapters(first: usize) -> String {
 fn top_mark(app: &App, ui: &mut PointerUi) -> (f32, String) {
     let (y, text) = drawn_lines(app, ui)
         .into_iter()
-        .find(|(y, text)| *y >= 0.0 && text.contains("mk"))
+        // A line put at the top may sit a fraction of a pixel above it.
+        .find(|(y, text)| *y >= -1.0 && text.contains("mk"))
         .expect("a marked line on screen");
     let at = text.find("mk").unwrap();
     (y, text[at..at + 6].to_string())
@@ -301,29 +302,32 @@ fn top_mark(app: &App, ui: &mut PointerUi) -> (f32, String) {
 
 #[test]
 fn the_outline_marks_the_section_on_screen() {
-    let (mut app, mut ui, dir) = opened("outline", "doc.md", &chapters(1));
-    assert!(!app.virt_window.active, "laid out whole");
-    for _ in 0..12 {
-        scroll_down(&mut app, &mut ui, 7);
-        let shown = drawn_lines(&app, &mut ui)
-            .into_iter()
-            .take_while(|(y, _)| *y <= 0.0)
-            .filter_map(|(_, text)| text.strip_prefix("Section ")?.parse().ok())
-            .last()
-            .unwrap_or(0usize);
-        assert_eq!(app.outline_cursor, shown, "at {}", offset(&app));
+    // Laid out whole, and only near the viewport.
+    for (sections, windowed) in [(10, false), (20, true)] {
+        let (mut app, mut ui, dir) = opened("outline", "doc.md", &chapters(1, sections));
+        assert_eq!(app.virt_window.active, windowed, "{sections} sections");
+        for _ in 0..12 {
+            scroll_down(&mut app, &mut ui, 7);
+            let shown = drawn_lines(&app, &mut ui)
+                .into_iter()
+                .take_while(|(y, _)| *y <= 0.0)
+                .filter_map(|(_, text)| text.strip_prefix("Section ")?.parse().ok())
+                .last()
+                .unwrap_or(0usize);
+            assert_eq!(app.outline_cursor, shown, "at {}", offset(&app));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn an_edit_elsewhere_keeps_the_place_of_a_closed_file() {
-    let (mut app, mut ui, dir) = opened("edited", "doc.md", &chapters(1));
+    let (mut app, mut ui, dir) = opened("edited", "doc.md", &chapters(1, 20));
     scroll_down(&mut app, &mut ui, 30);
     let (was, line) = top_mark(&app, &mut ui);
     open(&mut app, &mut ui, &dir.join("other.md"));
     let added = "A new paragraph above.\n\n".repeat(30);
-    std::fs::write(dir.join("doc.md"), added + &chapters(1)).expect("edit");
+    std::fs::write(dir.join("doc.md"), added + &chapters(1, 20)).expect("edit");
     open(&mut app, &mut ui, &dir.join("doc.md"));
     let y = y_of(&app, &mut ui, &line).expect("still shown");
     assert!((y - was).abs() <= 2.0, "{line} was at {was}, is at {y}");
@@ -332,7 +336,7 @@ fn an_edit_elsewhere_keeps_the_place_of_a_closed_file() {
 
 #[test]
 fn another_font_size_or_width_keeps_the_line_at_the_top() {
-    let (mut app, mut ui, dir) = opened("reflow", "doc.md", &chapters(1));
+    let (mut app, mut ui, dir) = opened("reflow", "doc.md", &chapters(1, 20));
     // A paragraph at the very top, so its first line cannot reflow away.
     goto_line(&mut app, &mut ui, 125);
     send(&mut app, &mut ui, Message::SmoothScrollStop);
@@ -394,7 +398,7 @@ fn a_row_with_only_a_sliver_showing_keeps_the_page_in_place() {
 
 #[test]
 fn a_search_starts_at_the_line_being_read() {
-    let (mut app, mut ui, dir) = opened("from-here", "doc.md", &chapters(1));
+    let (mut app, mut ui, dir) = opened("from-here", "doc.md", &chapters(1, 20));
     goto_line(&mut app, &mut ui, 121);
     let at = offset(&app);
     send(&mut app, &mut ui, Message::ToggleSearch);
