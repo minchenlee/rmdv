@@ -16,17 +16,15 @@ use super::model::{
 use super::rich::{MarkKind, Marks, Rich};
 use super::transaction::{Change, EditKind};
 
-/// Returns `true` if `path` has a supported image extension (case-insensitive):
-/// `png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`.
+/// The extensions of the images a document can show.
+pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+
+/// Returns `true` if `path` has an extension of [`IMAGE_EXTS`]
+/// (case-insensitive).
 pub fn is_supported_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
-            )
-        })
+        .is_some_and(|ext| IMAGE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 fn unique_asset_path(
@@ -1547,6 +1545,57 @@ impl Document {
             })),
             EditKind::Structure,
         );
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    /// An empty paragraph after `id` (or before it), with the caret in it.
+    /// `stay` keeps it in the list or quote of `id`, as an item of its own
+    /// where Enter would make one; without it the paragraph is outside.
+    pub fn insert_paragraph(&mut self, id: NodeId, after: bool, stay: bool) -> Option<Change> {
+        let i = self.index_of(id)?;
+        let orig = self.nodes[i].clone();
+        let mut path = if stay { orig.path.clone() } else { Vec::new() };
+        // More of the same item follows: a new item would cut it in two.
+        let item_goes_on = self.nodes.get(i + 1).is_some_and(|n| {
+            let d = orig.path.len();
+            n.path.get(..d) == Some(&orig.path[..])
+        });
+        if let Some(Container::Item { key }) = path.last_mut() {
+            if !item_goes_on {
+                *key = self.ids.key();
+            }
+        }
+        let new = self.ids.node();
+        let mut row = Node {
+            id: new,
+            path,
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: String::new(),
+            dirty: true,
+            syntax: Syntax {
+                crlf: orig.syntax.crlf,
+                ..Syntax::default()
+            },
+        };
+        let mut own = orig;
+        let nodes = if after {
+            row.syntax.no_eol = own.syntax.no_eol;
+            if own.syntax.no_eol {
+                own.syntax.no_eol = false;
+                own.dirty = true;
+            }
+            row.gap = std::mem::take(&mut own.gap);
+            vec![own, row]
+        } else {
+            vec![row, own]
+        };
+        let caret = Selection::caret(Pos { node: new, byte: 0 });
+        let tx = self.build(i..i + 1, nodes, Some(caret), EditKind::Structure);
         self.pending = None;
         Some(self.apply_at(tx, Instant::now()))
     }

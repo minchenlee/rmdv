@@ -60,11 +60,15 @@ pub enum BlockKind {
     Math,
     /// A new mermaid diagram (`/` menu only).
     Mermaid,
+    /// Images picked in the system's file dialog (`/` menu only).
+    Image,
+    /// Links to files picked in the system's file dialog (`/` menu only).
+    File,
 }
 
 impl BlockKind {
     /// Order in the `/` menu (MDV-051 decisions, 2026-11-14).
-    pub const ALL_SLASH: [BlockKind; 13] = [
+    pub const ALL_SLASH: [BlockKind; 15] = [
         BlockKind::Paragraph,
         BlockKind::Heading(1),
         BlockKind::Heading(2),
@@ -78,6 +82,8 @@ impl BlockKind {
         BlockKind::Divider,
         BlockKind::Math,
         BlockKind::Mermaid,
+        BlockKind::Image,
+        BlockKind::File,
     ];
 
     /// Convertible block targets ("Turn into..." submenu & toolbar).
@@ -109,6 +115,8 @@ impl BlockKind {
             BlockKind::Table => "Table",
             BlockKind::Math => "Math",
             BlockKind::Mermaid => "Mermaid",
+            BlockKind::Image => "Image",
+            BlockKind::File => "File",
         }
     }
 
@@ -129,6 +137,8 @@ impl BlockKind {
             BlockKind::Table => "⊞",
             BlockKind::Math => "∑",
             BlockKind::Mermaid => "◇",
+            BlockKind::Image => "▣",
+            BlockKind::File => "↗",
         }
     }
 
@@ -149,6 +159,8 @@ impl BlockKind {
             BlockKind::Table => "| |",
             BlockKind::Math => "$$",
             BlockKind::Mermaid => "```mermaid",
+            BlockKind::Image => "![]()",
+            BlockKind::File => "[]()",
         }
     }
 
@@ -201,6 +213,8 @@ impl BlockKind {
                 "方程式",
             ],
             BlockKind::Mermaid => &["mermaid", "diagram", "flowchart", "chart", "圖表", "流程圖"],
+            BlockKind::Image => &["image", "picture", "photo", "img", "圖片", "照片"],
+            BlockKind::File => &["file", "attachment", "檔案", "附件"],
         }
     }
 

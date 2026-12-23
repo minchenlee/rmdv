@@ -175,6 +175,13 @@ pub enum Request {
     OpenBlockMenu(RowKey),
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
+    /// The caret leaves the document's text past the embedded rows at its
+    /// end (`after`) or its start: it needs a row there. The key is the
+    /// last or the first row.
+    NewRow {
+        key: RowKey,
+        after: bool,
+    },
 }
 
 /// Caret motions.
@@ -1583,6 +1590,45 @@ impl Inner {
         (Pos { row: i, byte }, aff)
     }
 
+    /// An arrow with only embedded rows (images, rules, diagrams) left on
+    /// its side: they hold no caret, so without a row past them the arrow
+    /// would do nothing.
+    fn new_row(&mut self, fs: &mut ct::FontSystem, motion: Motion) -> Option<Request> {
+        let after = match motion {
+            Motion::Down | Motion::Right => true,
+            Motion::Up | Motion::Left => false,
+            _ => return None,
+        };
+        let from = match (self.block, self.caret) {
+            (Some(b), _) => b,
+            (None, Some(c)) if self.selection().is_none() => {
+                let at_edge = match motion {
+                    Motion::Left => c.byte == 0,
+                    Motion::Right => c.byte == self.len(c.row),
+                    _ => {
+                        let rect = self.caret_local(fs, c, self.caret_aff);
+                        let (up, down) = self.vertical_targets(c.row, c.byte, rect);
+                        if after { down } else { up }.is_none()
+                    }
+                };
+                if !at_edge {
+                    return None;
+                }
+                c.row
+            }
+            _ => return None,
+        };
+        let (end, text) = if after {
+            (self.rows.len() - 1, self.next_text(from))
+        } else {
+            (0, self.prev_text(from))
+        };
+        (text.is_none() && !self.is_text(end)).then(|| Request::NewRow {
+            key: self.rows[end].spec.key,
+            after,
+        })
+    }
+
     fn moved(&mut self, fs: &mut ct::FontSystem, from: Pos, motion: Motion) -> (Pos, ct::Affinity) {
         let Pos { row: i, byte: at } = from;
         let from_aff = self.caret_aff;
@@ -1976,6 +2022,10 @@ impl Inner {
                 self.scroll = y;
                 None
             }
+            Action::Move {
+                motion,
+                select: false,
+            } if self.new_row(fs, motion).is_some() => self.new_row(fs, motion),
             Action::Move { motion, select } => {
                 match (self.caret, self.block) {
                     (Some(from), _) => {
@@ -2145,6 +2195,13 @@ impl Inner {
         let (i, local) = self.locate(at)?;
         self.origin = None;
         self.granularity = Granularity::Char;
+        if !self.is_text(i) && i + 1 == self.rows.len() && local.y > self.rows[i].height {
+            // Below the last block, where a click after text goes to its end.
+            return Some(Request::NewRow {
+                key: self.rows[i].spec.key,
+                after: true,
+            });
+        }
         if !self.is_text(i) && local.y >= 0.0 {
             // A press on an embedded row the child did not take selects it,
             // but only in the editing state: in the reading state there is

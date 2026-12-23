@@ -77,6 +77,9 @@ libc = "0.2"
 # scanned image-only PDFs won't yield text, but native-text PDFs work.
 liteparse = { version = "2", optional = true, default-features = false }
 emojis = "0.9"
+# The system's file dialog. On Linux it asks the desktop portal through
+# libdbus, loaded at run time, and falls back to zenity.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow

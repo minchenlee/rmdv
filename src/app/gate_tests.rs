@@ -118,6 +118,11 @@ fn assert_app_round_trip(name: &str, src: &str) {
         .filter(|s| s.is_text())
         .map(|s| (s.key, s.text_str().len()))
         .collect();
+    let rows = view.row_count();
+    let ends_in_text = rows
+        .checked_sub(1)
+        .and_then(|i| view.spec(i))
+        .is_some_and(|s| s.is_text());
     let Some(&(first, _)) = ids.first() else {
         return;
     };
@@ -150,8 +155,15 @@ fn assert_app_round_trip(name: &str, src: &str) {
         );
     }
     // The walk still covers the whole file: it ends at the end of the last
-    // text row.
-    let (end, end_len) = *ids.last().unwrap();
+    // text row, or past the images, rules or diagrams at the end, in the
+    // empty row the caret gets there (it is not written to the file).
+    let view = &rd(&app).view;
+    let (end, end_len) = if ends_in_text {
+        *ids.last().unwrap()
+    } else {
+        assert_eq!(view.row_count(), rows + 1, "{name}: one row added");
+        (view.spec(rows).unwrap().key, 0)
+    };
     assert_eq!(
         last.0,
         Some(TextPos {

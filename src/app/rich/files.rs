@@ -1,4 +1,5 @@
-//! Images and files added to the WYSIWYG document by a paste or a drop.
+//! Images and files added to the WYSIWYG document by a paste, a drop or the
+//! system's file dialog.
 //!
 //! An image becomes a paragraph of its own; any other file becomes an inline
 //! link at the caret. A file in the document's folder is linked where it is;
@@ -13,6 +14,14 @@ const DROP_GATHER: Duration = Duration::from_millis(50);
 
 /// Copies larger than this say so while they run.
 const SLOW_COPY_BYTES: u64 = 20 * 1024 * 1024;
+
+/// What the file dialog offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertKind {
+    Image,
+    /// Any file; an image among them still goes in as an image.
+    File,
+}
 
 /// Where added files go, taken before a copy starts.
 #[derive(Clone, Debug)]
@@ -224,24 +233,102 @@ impl App {
         target: Option<Target>,
         open: Vec<PathBuf>,
     ) -> Task<Message> {
+        match self.rich_add_at(target) {
+            Ok(add) => self.rich_place_files(files, AddFiles { open, ..add }),
+            Err(task) => task,
+        }
+    }
+
+    /// An empty batch for `target` in the open document, or the task that
+    /// says why files cannot go there.
+    fn rich_add_at(&mut self, target: Option<Target>) -> Result<AddFiles, Task<Message>> {
         let Some(rd) = self.rich.doc.as_ref() else {
-            return Task::none();
+            return Err(Task::none());
         };
         if rd.path.file_name().is_none() {
-            return self.show_toast("Save the document before you add a file.".into());
+            return Err(self.show_toast("Save the document before you add a file.".into()));
         }
         let before = match &target {
             Some(Target::Caret(p)) => rd.text_before(*p),
             _ => None,
         };
-        let mut add = AddFiles {
+        Ok(AddFiles {
             doc: rd.path.clone(),
             epoch: rd.epoch,
             at: Anchor { target, before },
             placed: Vec::new(),
             errors: Vec::new(),
-            open,
+            open: Vec::new(),
+        })
+    }
+
+    /// `/` Image or File: the typed `/` text goes, then the dialog opens.
+    /// The row keeps its place in a list, and the picked files take it.
+    pub(super) fn rich_slash_insert(&mut self, kind: InsertKind) -> Task<Message> {
+        let Some(rd) = self.rich.doc.as_mut() else {
+            return Task::none();
         };
+        let Some(node) = rd.view.caret().map(|c| NodeId(c.key)) else {
+            return Task::none();
+        };
+        let len = rd
+            .doc
+            .node(node)
+            .and_then(|n| n.rich())
+            .map_or(0, |r| r.len());
+        rd.doc.set_selection(Some(Selection {
+            anchor: Pos { node, byte: 0 },
+            head: Pos { node, byte: len },
+        }));
+        let cleared = match rd.doc.delete(None) {
+            Some(change) => self.rich_apply_change(change),
+            None => Task::none(),
+        };
+        let target = self.rich.doc.as_ref().and_then(|rd| rd.view.target());
+        Task::batch([cleared, self.rich_pick_files(kind, target)])
+    }
+
+    /// Opens the system's file dialog; what it returns goes to `target`.
+    pub(super) fn rich_pick_files(
+        &mut self,
+        kind: InsertKind,
+        target: Option<Target>,
+    ) -> Task<Message> {
+        match self.rich_add_at(target) {
+            Ok(add) => (self.rich.pick_files)(kind)
+                .map(move |files| Message::RichFilesPicked(Box::new(add.clone()), files)),
+            Err(task) => task,
+        }
+    }
+
+    /// The user picked `files` for the place `add` holds.
+    pub(super) fn rich_files_picked(
+        &mut self,
+        add: AddFiles,
+        files: Vec<PathBuf>,
+    ) -> Task<Message> {
+        if files.is_empty() {
+            return Task::none();
+        }
+        if !self.rich_takes(&add) {
+            return self
+                .show_error_toast("The document changed, so the files were not added.".into());
+        }
+        self.rich_place_files(files, add)
+    }
+
+    /// Whether the document `add` was made for is still the one being edited.
+    fn rich_takes(&self, add: &AddFiles) -> bool {
+        self.rich
+            .doc
+            .as_ref()
+            .is_some_and(|rd| rd.epoch == add.epoch && rd.path == add.doc)
+            // Zen edits the source: the surface's document is out of date.
+            && self.editor.is_none()
+    }
+
+    /// Copies what has to be copied into `assets/`, then links `files`.
+    fn rich_place_files(&mut self, files: Vec<PathBuf>, mut add: AddFiles) -> Task<Message> {
         let exists = self.rich.asset_exists;
         let files: Vec<PathBuf> = files.into_iter().map(|f| beside_doc(&add.doc, f)).collect();
         let in_place: Vec<Option<String>> = files
@@ -294,15 +381,8 @@ impl App {
     /// The files are where they stay: link them, then open the others of
     /// the drop.
     pub(super) fn rich_files_placed(&mut self, add: AddFiles) -> Task<Message> {
-        let here = self
-            .rich
-            .doc
-            .as_ref()
-            .is_some_and(|rd| rd.epoch == add.epoch && rd.path == add.doc)
-            // Zen edits the source: the surface's document is out of date.
-            && self.editor.is_none();
         let mut tasks = Vec::new();
-        if !here {
+        if !self.rich_takes(&add) {
             // Made for a document that is gone; nothing links to them.
             for copy in add.placed.iter().filter_map(|p| p.copy.as_ref()) {
                 let _ = std::fs::remove_file(copy);
@@ -472,6 +552,40 @@ impl RichDoc {
         }));
         true
     }
+}
+
+/// Asks for files in the system's dialog: a sheet of the window on macOS.
+/// No message when the user cancels.
+pub(super) fn pick_files(kind: InsertKind) -> Task<Vec<PathBuf>> {
+    iced::window::latest()
+        .and_then(move |id| {
+            // Here because AppKit wants the panel made on the main thread.
+            iced::window::run(id, move |window| {
+                let dialog = rfd::AsyncFileDialog::new().set_parent(window);
+                let dialog = match kind {
+                    InsertKind::Image => dialog
+                        .set_title("Insert Image")
+                        .add_filter("Images", &image_filter()),
+                    InsertKind::File => dialog.set_title("Insert File"),
+                };
+                dialog.pick_files()
+            })
+        })
+        .then(Task::future)
+        .then(|picked| match picked {
+            Some(files) => Task::done(files.iter().map(|f| f.path().to_path_buf()).collect()),
+            None => Task::none(),
+        })
+}
+
+/// The extensions of the image dialog. The Linux dialogs match them by case,
+/// so they get both.
+fn image_filter() -> Vec<String> {
+    let mut all: Vec<String> = doc::IMAGE_EXTS.map(str::to_string).to_vec();
+    if cfg!(target_os = "linux") {
+        all.extend(doc::IMAGE_EXTS.map(str::to_ascii_uppercase));
+    }
+    all
 }
 
 /// The files on the macOS clipboard (copied in Finder).

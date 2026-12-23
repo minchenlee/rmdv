@@ -832,7 +832,13 @@ pub enum Message {
     RichMenuPaste,
     /// The files of a drop on the WYSIWYG surface have all arrived.
     RichDropGathered,
-    /// Files pasted or dropped are copied and ready to link.
+    /// WYSIWYG right-click menu: Insert Image… or Insert File….
+    RichContextInsert(crate::app::rich::InsertKind),
+    /// Edit › Insert Image… or Insert File… on the WYSIWYG surface.
+    RichMenuInsert(crate::app::rich::InsertKind),
+    /// The files picked in the system's dialog, and where they go.
+    RichFilesPicked(Box<crate::app::rich::AddFiles>, Vec<PathBuf>),
+    /// Files pasted, dropped or picked are copied and ready to link.
     RichFilesPlaced(Result<Box<crate::app::rich::AddFiles>, String>),
     /// Clipboard text arrived for WYSIWYG context-menu paste.
     RichPasteText(String),
