@@ -35,9 +35,11 @@ pub fn keep(ticket: crate::doc_save::Ticket, draft: &Draft) -> std::io::Result<(
         .map(|_| ())
 }
 
-/// Remove the draft of `file`, and any write of it still on its way.
-pub fn remove(root: &Path, file: &Path) -> std::io::Result<()> {
-    crate::doc_save::ticket(&store_for(root, file))
+/// Remove the draft behind `ticket`, and any older write of it still on its
+/// way. Take the ticket when the removal is asked for: a draft kept since
+/// then stays.
+pub fn remove(ticket: crate::doc_save::Ticket) -> std::io::Result<()> {
+    ticket
         .run(|store| match std::fs::remove_file(store) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -75,11 +77,17 @@ mod tests {
 
         // Asked for before the removal, run after it.
         let late = ticket();
-        remove(&root, file).unwrap();
+        remove(ticket()).unwrap();
         keep(late, &draft).unwrap();
         assert_eq!(load(&root, file), None);
         // Removing what is not there is not an error.
-        remove(&root, file).unwrap();
+        remove(ticket()).unwrap();
+
+        // A removal that comes up late leaves the newer draft alone.
+        let late = ticket();
+        keep(ticket(), &draft).unwrap();
+        remove(late).unwrap();
+        assert_eq!(load(&root, file), Some(draft));
         let _ = std::fs::remove_dir_all(&root);
     }
 

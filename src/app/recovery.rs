@@ -58,12 +58,13 @@ impl App {
     /// The draft timer fired: write the text as it is now.
     pub(super) fn draft_due(&mut self) -> Task<Message> {
         self.drafts.armed = false;
+        // Taking the text can find that it matches the file again.
+        let text = self.current_text();
         let (true, Some(path), Some(root)) =
             (self.dirty, self.file.clone(), self.drafts.root.clone())
         else {
             return Task::none();
         };
-        let text = self.current_text();
         self.drafts.generation = Some(self.file_refresh_generation);
         self.drafts.kept = Some(path.clone());
         let ticket = crate::doc_save::ticket(&crate::drafts::store_for(&root, &path));
@@ -87,18 +88,20 @@ impl App {
     }
 
     /// The document's text, with edits the reader has not taken yet.
-    fn current_text(&self) -> String {
-        match &self.editor {
-            Some(editor) => editor.text(),
-            None => self.source.clone(),
+    fn current_text(&mut self) -> String {
+        if let Some(editor) = &self.editor {
+            return editor.text();
         }
+        self.rich_settle_now();
+        self.source.clone()
     }
 
     fn remove_draft_task(&self, file: PathBuf) -> Task<Message> {
         let Some(root) = self.drafts.root.clone() else {
             return Task::none();
         };
-        Task::perform(async move { crate::drafts::remove(&root, &file) }, |_| {
+        let ticket = crate::doc_save::ticket(&crate::drafts::store_for(&root, &file));
+        Task::perform(async move { crate::drafts::remove(ticket) }, |_| {
             Message::Noop
         })
     }
@@ -107,7 +110,8 @@ impl App {
     /// task runs any more: remove the draft now.
     pub(super) fn drop_draft_now(&mut self) {
         if let (Some(root), Some(file)) = (self.drafts.root.as_ref(), self.drafts.kept.take()) {
-            let _ = crate::drafts::remove(root, &file);
+            let ticket = crate::doc_save::ticket(&crate::drafts::store_for(root, &file));
+            let _ = crate::drafts::remove(ticket);
         }
     }
 
