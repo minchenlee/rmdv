@@ -57,9 +57,11 @@ fn rich_app_source_keeps_the_caret_and_its_height() {
     let mut h = H::new(&long(80));
     let _ = h.pixels();
     let key = row_with(&h.app, "number 40 ");
-    rd(&h.app)
-        .view
-        .hold(key, crate::edit::HeldSpot::Start, crate::edit::HeldAt::Y(300.0));
+    rd(&h.app).view.hold(
+        key,
+        crate::edit::HeldSpot::Start,
+        crate::edit::HeldAt::Y(300.0),
+    );
     let _ = h.pixels();
     put_caret(&mut h, "number 40 ", 12);
     let y = caret_y(&h);
@@ -90,7 +92,10 @@ fn rich_app_source_keeps_the_caret_and_its_height() {
     assert!((caret_y(&h) - y).abs() < LINE, "{} / {y}", caret_y(&h));
     h.type_text("Z");
     h.app.rich_settle();
-    assert!(h.app.source.contains("Paragraph numZber 42"), "typing goes on");
+    assert!(
+        h.app.source.contains("Paragraph numZber 42"),
+        "typing goes on"
+    );
 }
 
 #[test]
@@ -103,7 +108,13 @@ fn rich_app_source_keeps_a_selection_and_a_table_cell() {
         anchor: crate::doc::Pos { node, byte: 5 },
         head: crate::doc::Pos { node, byte: 9 },
     };
-    h.app.rich.doc.as_mut().unwrap().doc.set_selection(Some(sel));
+    h.app
+        .rich
+        .doc
+        .as_mut()
+        .unwrap()
+        .doc
+        .set_selection(Some(sel));
     toggle(&mut h);
     let ed = h.app.editor.as_ref().unwrap();
     assert_eq!(ed.selection().as_deref(), Some("bold"));
@@ -119,7 +130,10 @@ fn rich_app_source_keeps_a_selection_and_a_table_cell() {
         selection: None,
     });
     toggle(&mut h);
-    let cell = rd(&h.app).doc.table_selection().expect("a caret in the cell");
+    let cell = rd(&h.app)
+        .doc
+        .table_selection()
+        .expect("a caret in the cell");
     assert_eq!((cell.head, cell.anchor), (1, 1));
     toggle(&mut h);
     assert_eq!(source_caret(&h), at);
@@ -233,6 +247,7 @@ fn rich_app_source_of_a_long_document_is_parsed_aside() {
     let _ = h.app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: saved.clone(),
+        save: 0,
     });
     assert!(!h.app.dirty);
     // Left before the parse came back: nothing is lost.

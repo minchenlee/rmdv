@@ -284,11 +284,7 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_action("⌘⇧F", "Search All Files", Message::OpenVaultSearch),
                 sheet_row("⌘A ⌘C", "Copy Whole Document"),
                 sheet_action("Home / g", "Top of the Document", Message::ScrollToTop),
-                sheet_action(
-                    "End / G",
-                    "Bottom of the Document",
-                    Message::ScrollToBottom,
-                ),
+                sheet_action("End / G", "Bottom of the Document", Message::ScrollToBottom),
                 sheet_row("j k", "Scroll down / up"),
                 sheet_row("Space ⇧Space", "Page down / up"),
                 sheet_row("↑ ↓", "Move outline / tree selection"),

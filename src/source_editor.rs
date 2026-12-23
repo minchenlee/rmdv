@@ -10,8 +10,8 @@
 
 use iced::advanced::layout;
 use iced::advanced::renderer::Headless;
-use iced::advanced::widget::Tree;
 use iced::advanced::text::LineHeight;
+use iced::advanced::widget::Tree;
 use iced::futures::FutureExt;
 use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
 use iced::{Element, Font, Length, Pixels, Point, Size};

@@ -94,7 +94,11 @@ fn round_trip(source: &str) {
         let back = d.source_offset(place).unwrap();
         assert!(source.is_char_boundary(back), "{at} -> {back}");
         // In the same block, and going there again changes nothing.
-        let block = |x: usize| offsets.partition_point(|&o| o <= x).clamp(1, d.nodes().len());
+        let block = |x: usize| {
+            offsets
+                .partition_point(|&o| o <= x)
+                .clamp(1, d.nodes().len())
+        };
         assert_eq!(block(at), block(back), "{at} -> {place:?} -> {back}");
         assert_eq!(d.place_at(back), Some(place), "{at} -> {back}");
     }

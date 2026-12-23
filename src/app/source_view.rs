@@ -231,7 +231,8 @@ impl App {
         let left = self.editor.as_ref().map(|ed| {
             let cursor = ed.cursor();
             let selection = cursor.selection.filter(|s| *s != cursor.position);
-            let stayed = entered.is_some_and(|e| e.cursor == cursor) && self.edit_history.is_empty();
+            let stayed =
+                entered.is_some_and(|e| e.cursor == cursor) && self.edit_history.is_empty();
             (
                 offset_of(ed, cursor.position),
                 selection.map(|s| offset_of(ed, s)),
@@ -525,7 +526,9 @@ impl App {
         };
         let cursor = Cursor {
             position: iced::widget::text_editor::Position {
-                line: line.saturating_sub(1).min(ed.line_count().saturating_sub(1)),
+                line: line
+                    .saturating_sub(1)
+                    .min(ed.line_count().saturating_sub(1)),
                 column: 0,
             },
             selection: None,

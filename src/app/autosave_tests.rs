@@ -270,6 +270,7 @@ fn rich_app_m5_the_source_view_autosaves() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: "TOne.\n".into(),
+        save: 0,
     });
     assert!(!app.dirty);
     assert!(app.toast.is_none(), "autosave is quiet");
