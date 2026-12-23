@@ -385,8 +385,14 @@ fn rich_gate3_app_keystroke_cost_in_the_9468_line_document() {
 rich_settle median {sm:.3} ms (max {sx:.2}; Document::markdown alone {wm:.3}), \
 both median {bm:.3} ms (max {bx:.2})"
     );
-    assert!(am < 1.0, "rich_action median {am:.3} ms");
-    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+    assert!(
+        am < crate::edit::KEY_BUDGET_MS,
+        "rich_action median {am:.3} ms"
+    );
+    assert!(
+        bm < crate::edit::KEY_BUDGET_MS,
+        "rich_action + rich_settle median {bm:.3} ms"
+    );
 }
 
 /// Gate 3 inside code (M4 WP10): a 200-line code block in the 9,468-line
@@ -455,8 +461,14 @@ fn rich_blocks_app_gate3_code_keystroke_cost_in_the_9468_line_document() {
         "rich_blocks_gate3 code: per key: rich_action median {am:.3} ms (max {ax:.2}), \
 rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
-    assert!(am < 1.0, "rich_action median {am:.3} ms");
-    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+    assert!(
+        am < crate::edit::KEY_BUDGET_MS,
+        "rich_action median {am:.3} ms"
+    );
+    assert!(
+        bm < crate::edit::KEY_BUDGET_MS,
+        "rich_action + rich_settle median {bm:.3} ms"
+    );
 }
 
 /// Gate 3 inside code with words after the language (review r1 #9):
@@ -525,8 +537,14 @@ fn rich_blocks_app_gate3_code_linenos_keystroke_cost_in_the_9468_line_document()
         "rich_blocks_gate3 code_linenos: per key: rich_action median {am:.3} ms (max {ax:.2}), \
 rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
-    assert!(am < 1.0, "rich_action median {am:.3} ms");
-    assert!(bm < 1.0, "rich_action + rich_settle median {bm:.3} ms");
+    assert!(
+        am < crate::edit::KEY_BUDGET_MS,
+        "rich_action median {am:.3} ms"
+    );
+    assert!(
+        bm < crate::edit::KEY_BUDGET_MS,
+        "rich_action + rich_settle median {bm:.3} ms"
+    );
 }
 
 // ---- gate 4: reader parity ----
@@ -1119,7 +1137,10 @@ fn rich_blocks_app_gate3_table_keystroke_cost_in_the_9468_line_document() {
         "rich_blocks_gate3 table: per key: rich_action median {am:.3} ms (max {ax:.2}), \
          rich_settle median {sm:.3} ms (max {sx:.2}), both median {bm:.3} ms (max {bx:.2})"
     );
-    assert!(bm < 1.0, "a key in a table cell takes {bm:.3} ms (median)");
+    assert!(
+        bm < crate::edit::KEY_BUDGET_MS,
+        "a key in a table cell takes {bm:.3} ms (median)"
+    );
 }
 
 // ---- M5 acceptance: edit one block, save, the rest is unchanged ----

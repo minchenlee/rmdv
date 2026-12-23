@@ -1185,9 +1185,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let role = row.spec.role().unwrap_or(super::rows::TextRole::Paragraph);
                         let m = text_layout::metrics(role, "", &st.typ);
                         let font = if role == super::rows::TextRole::Code {
-                            iced::Font::MONOSPACE
+                            crate::fonts::MONO
                         } else {
-                            iced::Font::DEFAULT
+                            iced::Font::with_name("Inter")
                         };
                         let color = Color {
                             a: 0.45,
@@ -1921,7 +1921,7 @@ fn draw_marker(
                     bounds: column.size(),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
-                    font: iced::Font::DEFAULT,
+                    font: iced::Font::with_name("Inter"),
                     align_x: Alignment::Default,
                     align_y: iced::alignment::Vertical::Top,
                     shaping: Shaping::Auto,

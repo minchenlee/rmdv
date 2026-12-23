@@ -1177,7 +1177,10 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
         view.row_count(),
         moves[moves.len() / 2]
     );
-    assert!(median < 1.0, "keystroke median {median:.3} ms");
+    assert!(
+        median < super::KEY_BUDGET_MS,
+        "keystroke median {median:.3} ms"
+    );
     assert!(open < 100.0, "open {open:.2} ms");
 }
 
