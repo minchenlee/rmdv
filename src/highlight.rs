@@ -135,14 +135,22 @@ fn point_at(text: &str, byte: usize) -> tree_sitter::Point {
 }
 
 impl Incremental {
-    /// The spans of `code` in `lang`, the same as `highlight(lang, code)`
-    /// gives, up to spans that the renderer's cursor walk drops.
     /// How many times this highlighter parsed from scratch.
     pub fn full_parses(&self) -> u32 {
         self.full_parses
     }
 
+    /// The spans of `code` in `lang`, the same as `highlight(lang, code)`
+    /// gives, up to spans that the renderer's cursor walk drops.
     pub fn update(&mut self, lang: &str, code: &str) -> &[HlSpan] {
+        if indents_too_deep(lang, code) {
+            // The next code that is safe to parse starts afresh.
+            *self = Self {
+                full_parses: self.full_parses,
+                ..Self::default()
+            };
+            return &self.spans;
+        }
         let key = lang.trim().to_ascii_lowercase();
         if key != self.lang {
             self.lang = key.clone();
@@ -440,6 +448,17 @@ mod incremental_tests {
             cursor = s.range.end;
         }
         out
+    }
+
+    /// `robustness` covers the same limit for a block that is only read.
+    #[test]
+    fn deep_indents_are_edited_without_colors() {
+        let deep = "- ".repeat(5_000) + "a";
+        let mut inc = Incremental::default();
+        assert!(inc.update("yaml", &deep).is_empty());
+        assert!(!inc.update("yaml", "a: 1").is_empty());
+        assert!(inc.update("yaml", &deep).is_empty());
+        assert!(!inc.update("yaml", "a: 1").is_empty());
     }
 
     #[test]

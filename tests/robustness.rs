@@ -106,6 +106,33 @@ fn hostile_markdown_opens() {
     }
 }
 
+/// The editable document of the same files: it opens, writes back what it
+/// read, and takes a key in its first and last text.
+#[test]
+fn hostile_markdown_can_be_edited() {
+    use rmdv::doc::{Document, Kind, Markdown, Pos, Selection};
+    for (name, src) in markdown_cases() {
+        on_worker_stack(name, move || {
+            let mut doc = Document::parse(&src, std::sync::Arc::new(Markdown));
+            assert_eq!(doc.markdown(), src, "{name}");
+            let texts: Vec<_> = doc
+                .nodes()
+                .iter()
+                .filter(|n| matches!(n.kind(), Kind::Text { .. }))
+                .map(|n| n.id())
+                .collect();
+            for node in texts.first().into_iter().chain(texts.last()) {
+                doc.set_selection(Some(Selection::caret(Pos {
+                    node: *node,
+                    byte: 0,
+                })));
+                doc.insert_text("x");
+            }
+            doc.markdown();
+        });
+    }
+}
+
 #[test]
 fn hostile_tex_opens() {
     let n = 5_000;

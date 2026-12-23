@@ -8104,3 +8104,22 @@ fn rich_files_drop_is_only_for_the_document_it_was_made_on() {
     assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
     assert!(assets(&dir).is_empty());
 }
+
+/// `tests/robustness.rs` covers the parsers; this is the page they feed.
+#[test]
+fn rich_app_deeply_nested_files_open_and_take_a_key() {
+    let n = 2_000;
+    for src in [
+        format!("top\n\n{} a\n\nend\n", ">".repeat(n)),
+        format!("top\n\n{}a\n\nend\n", "- ".repeat(n)),
+        format!("top\n\n{}a\n\nend\n", "> - ".repeat(n)),
+        format!("top\n\n{}[!note] a\n\nend\n", "> ".repeat(n)),
+    ] {
+        let mut h = H::new(&src);
+        let k = row_with(&h.app, "top");
+        h.click_row(k, 2.0);
+        h.type_text("x");
+        let _ = h.app.rich_settle();
+        assert_eq!(rd(&h.app).doc.markdown().len(), src.len() + 1);
+    }
+}
