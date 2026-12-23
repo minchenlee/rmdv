@@ -1106,7 +1106,7 @@ fn code_rows(code: &str) -> Option<Rc<[usize]>> {
     }
     let mut lines = 1;
     let mut starts = vec![0];
-    for (i, _) in code.match_indices('\n') {
+    for i in memchr::memchr_iter(b'\n', code.as_bytes()) {
         // A trailing line break does not start a row of its own.
         if i + 1 == code.len() {
             break;

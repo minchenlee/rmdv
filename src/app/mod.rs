@@ -28,6 +28,9 @@ pub use image_cache::{ImageCache, ImageState};
 /// scrolling.
 const SHAPED_RUNS_TRIM_EVERY: u32 = 256;
 
+/// A replaced document with more blocks than this is freed on another thread.
+const FREE_ON_WORKER_BLOCKS: usize = 512;
+
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
 /// Viewports below the reader viewport whose diagrams are rendered ahead;
 /// one viewport above is always included (MDV-034).
@@ -55,6 +58,8 @@ const ZEN_EDITOR_OVERLAY_CLEARANCE: f32 = 2.0;
 /// Bottom padding of the body scrollable's content. Its top padding is
 /// `App::body_top_pad`.
 const BODY_BOTTOM_PAD: f32 = 56.0;
+/// Space on either side of the reading column.
+const BODY_SIDE_PAD: f32 = 32.0;
 const TREE_INDENT: f32 = 14.0;
 const SCROLLER_FADE_MS: u64 = 1200;
 /// How long a block's copy button shows its check after a copy.
@@ -466,10 +471,6 @@ pub struct App {
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
     pub editor: Option<iced::widget::text_editor::Content>,
-    /// `editor`'s text as read right after the last edit action. The next edit
-    /// reuses it as its undo snapshot instead of reading the whole document
-    /// again. Cleared wherever `editor` is replaced.
-    pub editor_text: Option<String>,
     pub zen_restore: Option<ZenRestoreState>,
     /// The pointer is in the toolbar's top band (Toolbar: On hover).
     toolbar_hovered: bool,
@@ -494,8 +495,8 @@ pub struct App {
     /// may contain an unsaved Zen edit after switching back to rendered mode.
     pub saved_source: String,
     pub dirty: bool,
-    pub edit_history: crate::history::SnapshotStack,
-    pub edit_redo: crate::history::SnapshotStack,
+    /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
+    pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
@@ -901,7 +902,6 @@ impl Default for App {
             zoom_url: None,
             view_mode: ViewMode::Rendered,
             editor: None,
-            editor_text: None,
             zen_restore: None,
             toolbar_hovered: false,
             toolbar_revealed: false,
@@ -913,8 +913,7 @@ impl Default for App {
             sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
-            edit_history: crate::history::SnapshotStack::default(),
-            edit_redo: crate::history::SnapshotStack::default(),
+            edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
             reader_select_all: false,
             folded: HashSet::new(),
@@ -1040,73 +1039,6 @@ impl Default for App {
     }
 }
 
-/// Turn `ed` (showing `current`) into `target` by replacing only the span
-/// that differs, the way an editor's own undo does. Rebuilding the content
-/// would reset its scroll and put the cursor on the first line; a splice keeps
-/// the view where it was and leaves the cursor at the restored text.
-fn restore_editor_text(ed: &mut iced::widget::text_editor::Content, current: &str, target: &str) {
-    use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
-    let (start, current_end, target_end) = changed_span(current, target);
-    let position = |offset: usize| {
-        let before = &current[..offset];
-        let line = before.matches('\n').count();
-        let column = offset - before.rfind('\n').map_or(0, |i| i + 1);
-        Position { line, column }
-    };
-    // Line endings other than `\n` do not map to (line, column) one to one.
-    if !current.contains('\r') && !target.contains('\r') {
-        let insert = &target[start..target_end];
-        if start == current_end && insert.is_empty() {
-            return;
-        }
-        // Always pass an anchor: `move_to` keeps any earlier selection when
-        // given none, and an empty one replaces nothing.
-        ed.move_to(Cursor {
-            position: position(current_end),
-            selection: Some(position(start)),
-        });
-        ed.perform(Action::Edit(if insert.is_empty() {
-            Edit::Delete
-        } else {
-            Edit::Paste(Arc::new(insert.to_string()))
-        }));
-        if ed.text() == target {
-            return;
-        }
-    }
-    *ed = Content::with_text(target);
-    let before = &target[..target_end];
-    ed.move_to(Cursor {
-        position: Position {
-            line: before.matches('\n').count(),
-            column: target_end - before.rfind('\n').map_or(0, |i| i + 1),
-        },
-        selection: None,
-    });
-}
-
-/// Byte span where `a` and `b` differ: the shared prefix length, then where
-/// the shared suffix starts in `a` and in `b`. Both ends sit on char
-/// boundaries of both strings.
-fn changed_span(a: &str, b: &str) -> (usize, usize, usize) {
-    let mut start = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    while !a.is_char_boundary(start) || !b.is_char_boundary(start) {
-        start -= 1;
-    }
-    let max_suffix = (a.len() - start).min(b.len() - start);
-    let mut suffix = a
-        .bytes()
-        .rev()
-        .zip(b.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(x, y)| x == y)
-        .count();
-    while !a.is_char_boundary(a.len() - suffix) || !b.is_char_boundary(b.len() - suffix) {
-        suffix -= 1;
-    }
-    (start, a.len() - suffix, b.len() - suffix)
-}
-
 impl App {
     /// Record a new theme-provided typography base and re-apply the current
     /// font-zoom factor on top of it.
@@ -1122,6 +1054,11 @@ impl App {
         self.prefs
             .reading_width
             .max_width(self.typography.body_size)
+    }
+
+    /// Width of the reading column in a reader `width` wide.
+    fn reading_column_width(&self, width: f32) -> f32 {
+        (width - 2.0 * BODY_SIDE_PAD).min(self.reading_max_width())
     }
 
     fn rebuild_typography(&mut self) {
@@ -1171,7 +1108,7 @@ impl App {
     /// keeping the line being read at the top.
     fn remeasure_reader(&mut self) -> Task<Message> {
         self.keeping_place(|app| {
-            app.height_cache.clear();
+            app.height_cache.forget_measured();
             app.rebuild_virt_here();
             app.measure_window_heights()
         })
@@ -1299,12 +1236,8 @@ impl App {
         self.search_open = false;
         self.overlay = Overlay::None;
         self.mindmap_panel_drag = None;
-        self.editor = Some(iced::widget::text_editor::Content::with_text(
-            self.source.as_str(),
-        ));
-        self.editor_text = None;
+        self.editor = Some(crate::source_editor::content(&self.source));
         self.edit_history.clear();
-        self.edit_redo.clear();
         self.view_mode = ViewMode::Raw;
         // The editor handles keys only while focused; focus it so typing
         // works right after ⌘E.
@@ -1316,9 +1249,7 @@ impl App {
             self.sync_editor_to_source();
         }
         self.editor = None;
-        self.editor_text = None;
         self.edit_history.clear();
-        self.edit_redo.clear();
         self.view_mode = ViewMode::Rendered;
         self.restore_zen_chrome();
     }
@@ -1471,17 +1402,18 @@ impl App {
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
         // MDV-032: a large file is parsed and highlighted on a worker; the
         // open document stays on screen until it is ready.
-        if src.len() >= crate::prepare::OFF_THREAD_BYTES
-            && data_lang_for(Some(path.as_path())).is_none()
-        {
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES {
             self.prepare_generation = self.prepare_generation.wrapping_add(1);
             let generation = self.prepare_generation;
             let hl = self.hl_cache.clone();
-            let is_tex = is_tex_path(Some(path.as_path()));
+            let kind = document_kind(Some(path.as_path()));
+            // A reload keeps the colors on screen rather than blink them off.
+            let defer_long_code = self.file.as_deref() != Some(path.as_path());
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
+                        let prepared =
+                            crate::prepare::prepare_document(&src, kind, &hl, defer_long_code);
                         (path, src, prepared)
                     })
                     .await
@@ -1524,8 +1456,12 @@ impl App {
         &mut self,
         path: PathBuf,
         src: String,
-        prepared: Option<crate::prepare::Prepared>,
+        mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
+        let uncolored = prepared
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.uncolored))
+            .unwrap_or_default();
         let pending_candidate = self.pending_tab_restore.clone();
         let pending_tab_restore = pending_candidate
             .clone()
@@ -1627,6 +1563,7 @@ impl App {
         self.mindmap_focus_first_child();
         self.reveal_current_file();
         let mut fetches = self.prime_document_images();
+        fetches.push(self.color_long_code(uncolored));
         self.refresh_diagram_theme_id();
         let prime = self.prime_diagram_cache();
         let nav_task: Task<Message> = if let Some(nav) = self.pending_nav.take() {
@@ -1671,6 +1608,43 @@ impl App {
             fetches.push(self.begin_full_mindmap_preview_source(path, source));
         }
         Task::batch(fetches)
+    }
+
+    /// Work out the colors of these code blocks of the open document.
+    fn color_long_code(&self, blocks: Vec<usize>) -> Task<Message> {
+        let code: Vec<(usize, String, String)> = blocks
+            .into_iter()
+            .filter_map(|i| match self.ast.get(i) {
+                Some((
+                    _,
+                    Block::CodeBlock {
+                        lang: Some(lang),
+                        code,
+                        ..
+                    },
+                )) => Some((i, lang.clone(), code.clone())),
+                _ => None,
+            })
+            .collect();
+        if code.is_empty() {
+            return Task::none();
+        }
+        let hl = self.hl_cache.clone();
+        let generation = self.prepare_generation;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    code.into_iter()
+                        .map(|(i, lang, code)| {
+                            (i, crate::prepare::highlight_later(&lang, &code, &hl))
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |spans| Message::CodeColored { generation, spans },
+        )
     }
 
     fn replace_workspace_snapshot(&mut self, path: PathBuf, snapshot: tree::WorkspaceSnapshot) {
@@ -2867,18 +2841,6 @@ impl App {
         self.jump_to(idx, spot, Landing::Top)
     }
 
-    fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
-        let lang = data_lang_for(self.file.as_deref())?;
-        let code = prettify_data(lang, &self.source);
-        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
-        let block = Block::CodeBlock {
-            lang: Some(lang.to_string()),
-            code,
-            spans,
-        };
-        Some(vec![(crate::ast::BlockId(0), block)])
-    }
-
     /// Cached `mindmap::build_layout` result, rebuilt on first read after an
     /// invalidation. Pure function of (ast, file, mindmap_collapsed); see the
     /// field doc on `mindmap_layout` for the invalidation contract.
@@ -3023,27 +2985,9 @@ impl App {
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        if let Some(ast) = self.synthesize_data_ast() {
-            self.source_words = self.source.split_whitespace().count();
-            self.source_chars = self.source.chars().count();
-            self.ast = ast;
-            // Data docs are one synthesized block at line 1; reset block_lines
-            // and the outline so a stale map from a prior file can't misroute
-            // line-nav.
-            self.block_lines = vec![1];
-            self.outline_sections.clear();
-            self.ast_identity.clear();
-            self.ast_identity_file = None;
-            self.broken_links.clear();
-            self.rebuild_virt_here();
-            return;
-        }
+        let kind = document_kind(self.file.as_deref());
         let prepared = prepared.unwrap_or_else(|| {
-            crate::prepare::prepare(
-                &self.source,
-                is_tex_path(self.file.as_deref()),
-                &self.hl_cache,
-            )
+            crate::prepare::prepare_document(&self.source, kind, &self.hl_cache, false)
         });
         let crate::prepare::Prepared {
             mut blocks,
@@ -3052,13 +2996,24 @@ impl App {
             outline,
             words,
             chars,
+            uncolored: _,
         } = prepared;
         self.source_words = words;
         self.source_chars = chars;
-        self.carry_block_ids(&mut blocks, keys);
-        self.resolve_wiki_urls(&mut blocks);
+        if matches!(kind, crate::prepare::Kind::Data(_)) {
+            // One synthesized block: no identity to carry, no links.
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
+        } else {
+            self.carry_block_ids(&mut blocks, keys);
+            self.resolve_wiki_urls(&mut blocks);
+        }
         self.block_lines = block_lines;
-        self.ast = blocks;
+        let old = std::mem::replace(&mut self.ast, blocks);
+        if old.len() > FREE_ON_WORKER_BLOCKS {
+            // Freeing a long document takes longer than a frame has.
+            std::thread::spawn(move || drop(old));
+        }
         self.outline_sections = outline;
         self.check_links();
         // New AST → new display list/prefix sums. Ids carried over by
@@ -4019,14 +3974,11 @@ impl App {
                     }
                 });
             }
-            // Deferred from main(): first view pays ~270ms font scan instead of blocking window paint.
             static FONTS_LOADED: OnceLock<()> = OnceLock::new();
             FONTS_LOADED.get_or_init(|| {
-                let fs = iced::advanced::graphics::text::font_system();
-                if let Ok(mut guard) = fs.write() {
-                    guard.raw().db_mut().load_system_fonts();
-                }
-                crate::fonts::forget_shaped_runs();
+                // iced scans the system fonts when its font system is first
+                // used; `fonts::load` has started that already.
+                let _ = iced::advanced::graphics::text::font_system();
                 if std::env::var_os("RMDV_BENCH_STARTUP").is_some() {
                     if let Some(d) = crate::bench::since_process_start() {
                         eprintln!("startup: fonts_loaded={:?}", d);
@@ -4322,9 +4274,9 @@ impl App {
                     container(column)
                         .padding(Padding {
                             top: reader_top_pad,
-                            right: 32.0,
+                            right: BODY_SIDE_PAD,
                             bottom: BODY_BOTTOM_PAD,
-                            left: 32.0,
+                            left: BODY_SIDE_PAD,
                         })
                         .center_x(Length::Fill)
                         .width(Length::Fill),

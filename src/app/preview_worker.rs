@@ -57,17 +57,6 @@ pub(super) fn build_full_mindmap_preview_asset_index(
     FullMindmapPreviewAssetIndex { by_block }
 }
 
-pub(super) fn prettify_data(lang: &str, src: &str) -> String {
-    if lang == "json" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(src) {
-            if let Ok(s) = serde_json::to_string_pretty(&v) {
-                return s;
-            }
-        }
-    }
-    src.to_string()
-}
-
 pub(super) fn truncate_preview_source(mut source: String) -> (String, bool) {
     if source.len() <= MIND_PANEL_MAX_TEXT_BYTES {
         return (source, false);
@@ -89,7 +78,8 @@ pub(super) fn parse_full_mindmap_preview_blocking(
 ) -> FullMindmapPreview {
     if let Some(lang) = data_lang_for(Some(&path)) {
         let (source, source_truncated) = truncate_preview_source(source);
-        let (pretty, pretty_truncated) = truncate_preview_source(prettify_data(lang, &source));
+        let (pretty, pretty_truncated) =
+            truncate_preview_source(crate::prepare::prettify_data(lang, &source));
         return FullMindmapPreview::Data {
             path,
             source: pretty,

@@ -22,9 +22,10 @@ const TABLE_ROW_PX: f32 = 28.0;
 const PARAGRAPH_CHARS_PER_LINE: f32 = 80.0;
 
 /// Docs with at most this many fold-visible blocks render in full; above it
-/// the window + spacers path engages. Keeps small/typical documents on the
-/// zero-risk path while bounding widget-tree size for big ones.
-pub const VIRT_MIN_BLOCKS: usize = 256;
+/// the window + spacers path engages. A document around the limit fills four
+/// or five viewports, about what the window itself holds, so a lower limit
+/// would save nothing.
+pub const VIRT_MIN_BLOCKS: usize = 64;
 
 /// Extra space above and below a top-level block that has a frame or a line
 /// of its own, on top of [`BLOCK_GAP_PX`]: boxes need more room between them
@@ -96,12 +97,34 @@ pub(crate) fn inline_chars(i: &Inline) -> f32 {
     }
 }
 
+/// Block ids are content hashes already, so they need no hashing of their
+/// own: a window rebuild looks up every block of the document.
+#[derive(Default, Clone)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*b);
+        }
+    }
+    fn write_u64(&mut self, id: u64) {
+        // Small sequential ids spread over the table's control bits too.
+        self.0 = id.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(26);
+    }
+}
+
+type HeightMap = HashMap<BlockId, f32, std::hash::BuildHasherDefault<IdHasher>>;
+
 #[derive(Default, Clone)]
 pub struct HeightCache {
-    measured: HashMap<BlockId, f32>,
+    measured: HeightMap,
     /// Estimates made so far. A window rebuild asks for every block of the
     /// document, and an estimate walks the block's whole text.
-    estimated: RefCell<HashMap<BlockId, f32>>,
+    estimated: RefCell<HeightMap>,
 }
 
 /// The immutable, estimate-based shape of a document. Large previews build
@@ -143,6 +166,13 @@ impl HeightCache {
     pub fn retain(&mut self, ids: &HashSet<BlockId>) {
         self.measured.retain(|k, _| ids.contains(k));
         self.estimated.get_mut().retain(|k, _| ids.contains(k));
+    }
+
+    /// Forget what was laid out at another width or font size. Estimates
+    /// depend on neither, and making them again walks the whole document:
+    /// too slow for every frame of a window resize.
+    pub fn forget_measured(&mut self) {
+        self.measured.clear();
     }
 
     pub fn clear(&mut self) {

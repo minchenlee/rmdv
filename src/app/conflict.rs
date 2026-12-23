@@ -61,12 +61,10 @@ impl App {
         };
         let task = self.snapshot_task(c.path.clone(), mine.clone());
         if let Some(ed) = self.editor.as_mut() {
-            restore_editor_text(ed, &mine, &c.disk);
-            self.edit_history.push(mine);
-            self.edit_redo.clear();
+            crate::history::replace_text(ed, &c.disk);
+            self.edit_history.replaced(ed, mine);
         }
         self.bump_file_refresh_generation();
-        self.editor_text = None;
         self.source = c.disk.clone();
         self.saved_source = c.disk;
         self.dirty = false;

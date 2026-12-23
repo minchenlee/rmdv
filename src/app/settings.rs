@@ -250,7 +250,7 @@ impl App {
         self.save_prefs();
         // Every measured block height changed with the line height.
         self.keeping_place(|app| {
-            app.height_cache.clear();
+            app.height_cache.forget_measured();
             app.rebuild_virt_here();
             let preview_measure = app.refresh_full_mindmap_preview_heights();
             Task::batch([app.measure_window_heights(), preview_measure])
@@ -264,11 +264,7 @@ impl App {
         self.prefs.reading_width = width;
         self.save_prefs();
         // Every measured block height changed with the column width.
-        self.keeping_place(|app| {
-            app.height_cache.clear();
-            app.rebuild_virt_here();
-            app.measure_window_heights()
-        })
+        self.remeasure_reader()
     }
 
     pub(super) fn set_toolbar_mode(&mut self, mode: crate::prefs::ToolbarMode) -> Task<Message> {

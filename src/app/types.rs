@@ -415,6 +415,8 @@ pub(super) struct HoveredLink {
     pub(super) label: String,
     /// The widget that reported the hover; only its leave hides the pill.
     pub(super) source: u64,
+    /// The reader's scroll position at the hover.
+    pub(super) at_offset: f32,
 }
 
 /// What the reader shows under the pointer. When it changes (another

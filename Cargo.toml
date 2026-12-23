@@ -67,6 +67,7 @@ iced_selection = { package = "rmdv-iced-selection", version = "0.5.0", path = "v
 # shaping goes run by run, and CJK text is one run per character.
 cosmic-text = { version = "0.15", features = ["shape-run-cache"] }
 lru = "0.12"
+memchr = "2"
 clap = { version = "4", features = ["derive"] }
 interprocess = { version = "2", features = ["tokio"] }
 futures = "0.3"

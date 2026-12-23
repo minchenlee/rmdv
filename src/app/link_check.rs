@@ -21,10 +21,16 @@ impl App {
             self.broken_links.clear();
             return;
         }
-        let anchors = Anchors::new(
-            &self.source,
-            self.outline_sections.iter().map(|s| s.title.as_str()),
-        );
+        // Gathering them reads the whole source, and few documents link to a
+        // place within themselves.
+        let anchors = if urls.iter().any(|url| url.starts_with(['#', '?'])) {
+            Anchors::new(
+                &self.source,
+                self.outline_sections.iter().map(|s| s.title.as_str()),
+            )
+        } else {
+            Anchors::default()
+        };
         self.broken_links = urls
             .into_iter()
             .take(MAX_CHECKED_URLS)
@@ -36,6 +42,7 @@ impl App {
 /// What a `#fragment` in this document can name, gathered once: heading
 /// slugs, footnote labels (`[^label]:`) and Obsidian block ids (a line
 /// ending in ` ^label`). Matches [`line_for_fragment`].
+#[derive(Default)]
 pub(super) struct Anchors {
     slugs: HashSet<String>,
     labels: HashSet<String>,
