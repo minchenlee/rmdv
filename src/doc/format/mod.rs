@@ -235,6 +235,15 @@ impl Traced {
         }
     }
 
+    /// The written offset where the character at `byte` of the text starts,
+    /// for the start of a selection.
+    pub fn starts_at(&self, byte: usize) -> usize {
+        let k = self.chars.partition_point(|c| c.0 < byte);
+        self.chars
+            .get(k)
+            .map_or_else(|| self.written_at(byte), |c| c.1.start)
+    }
+
     /// The byte of the text a caret at written offset `at` stands at: in
     /// front of the first character that ends after it.
     pub fn text_at(&self, at: usize) -> usize {

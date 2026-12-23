@@ -15,6 +15,8 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::{mouse, Event, Point, Rectangle, Size, Vector};
 use iced_runtime::user_interface::{Cache, UserInterface};
 
+mod source_view;
+
 const SIZE: Size = Size::new(1280.0, 800.0);
 
 #[derive(Default)]

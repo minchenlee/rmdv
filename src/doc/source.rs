@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use super::document::Document;
+use super::format::Traced;
 use super::model::{CellPos, Container, Kind, Node, NodeId, Pos};
 use super::transaction::{Change, EditKind, Transaction};
 
@@ -25,6 +26,23 @@ pub enum SourcePlace {
 impl Document {
     /// The byte offset of `place` in `markdown()`.
     pub fn source_offset(&self, place: SourcePlace) -> Option<usize> {
+        self.offset_by(place, Traced::written_at)
+    }
+
+    /// The offsets of the two ends of a selection, without the marks
+    /// around the selected text.
+    pub fn source_selection(
+        &self,
+        anchor: SourcePlace,
+        head: SourcePlace,
+    ) -> Option<(usize, usize)> {
+        let (a, h) = (self.source_offset(anchor)?, self.source_offset(head)?);
+        let (start, end) = if a < h { (anchor, h) } else { (head, a) };
+        let start = self.offset_by(start, Traced::starts_at)?.min(end);
+        Some(if a < h { (start, end) } else { (end, start) })
+    }
+
+    fn offset_by(&self, place: SourcePlace, at: fn(&Traced, usize) -> usize) -> Option<usize> {
         let (id, part, byte) = match place {
             SourcePlace::Text(pos) => (pos.node, 0, pos.byte),
             SourcePlace::Cell { node, cell, byte } => {
@@ -37,7 +55,7 @@ impl Document {
         let node = &self.nodes()[i];
         let written = self.written(node);
         let traced = self.format().trace(node, &written);
-        let within = traced.get(part).map_or(0, |t| t.written_at(byte));
+        let within = traced.get(part).map_or(0, |t| at(t, byte));
         let before: usize = self.nodes()[..i]
             .iter()
             .map(|n| self.written(n).len() + n.gap().len())
@@ -73,7 +91,7 @@ impl Document {
             }
             Kind::Table(table) if !traced.is_empty() => {
                 // The last cell that starts at or before the caret.
-                let begins = |t: &super::format::Traced| t.chars.first().map_or(t.start, |c| c.1.start);
+                let begins = |t: &Traced| t.chars.first().map_or(t.start, |c| c.1.start);
                 let k = traced
                     .partition_point(|t| begins(t) <= at)
                     .saturating_sub(1);

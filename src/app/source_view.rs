@@ -30,7 +30,7 @@ pub(super) struct SourceView {
     /// Edits made before the switch that ⌘Z took back from here.
     undone_before: usize,
     /// Bumped per parse on a worker: only the newest one lands.
-    parse: u64,
+    pub(super) parse: u64,
     pub(super) seen: Seen,
 }
 
@@ -150,11 +150,17 @@ impl App {
                 let block = SourcePlace::Block(crate::doc::NodeId(key));
                 (block, block)
             };
+            let (anchor, head) = if anchor == head {
+                (None, offset(head)?)
+            } else {
+                let (anchor, head) = rd.doc.source_selection(anchor, head)?;
+                (Some(anchor), head)
+            };
             let height = rd.view.viewport_height();
             let editing = rd.view.editing();
             Some(Start {
-                head: offset(head)?,
-                anchor: (anchor != head).then(|| offset(anchor)).flatten(),
+                head,
+                anchor,
                 y: Some(
                     rd.view
                         .caret_rect()
