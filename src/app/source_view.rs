@@ -607,6 +607,7 @@ impl App {
                 crate::md_highlight::Settings {
                     palette: pal,
                     query: self.query.clone(),
+                    current: (self.matches.get(self.match_idx)).map(|m| (m.block, m.in_block)),
                 },
                 |hl, _theme| hl.to_format(),
             )

@@ -14,8 +14,12 @@ use crate::theme::Palette;
 #[derive(Clone, PartialEq)]
 pub struct Settings {
     pub palette: Palette,
-    /// The find bar's query: its matches stand out.
+    /// The find bar's query. While there is one, only its matches keep
+    /// their full color.
     pub query: String,
+    /// The current match, by line and place in it. It has its own color: the
+    /// editor shows no selection while the find field has the focus.
+    pub current: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +39,7 @@ impl Highlight {
 pub struct MdHighlighter {
     palette: Palette,
     query: String,
+    current: Option<(usize, usize)>,
     in_fence: bool,
     /// Index of the line we will highlight next.
     line: usize,
@@ -49,6 +54,7 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
         Self {
             palette: settings.palette,
             query: settings.query.clone(),
+            current: settings.current,
             in_fence: false,
             line: 0,
         }
@@ -57,6 +63,7 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
     fn update(&mut self, new_settings: &Self::Settings) {
         self.palette = new_settings.palette;
         self.query.clone_from(&new_settings.query);
+        self.current = new_settings.current;
         self.in_fence = false;
         self.line = 0;
     }
@@ -79,10 +86,21 @@ impl iced::advanced::text::Highlighter for MdHighlighter {
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
         let mut toks = tokenize_line(line, &self.palette, &mut self.in_fence);
-        // Later spans win.
         if !self.query.is_empty() {
-            for range in crate::search::find_ranges(line, &self.query) {
-                push(&mut toks, range, self.palette.syntax.variable);
+            toks.clear();
+            push(&mut toks, 0..line.len(), self.palette.muted);
+            // Later spans win.
+            let matches = crate::search::find_ranges(line, &self.query);
+            for (k, range) in matches.into_iter().enumerate() {
+                let color = if self.current == Some((self.line, k)) {
+                    Color {
+                        a: 1.0,
+                        ..self.palette.match_current_bg
+                    }
+                } else {
+                    self.palette.fg
+                };
+                push(&mut toks, range, color);
             }
         }
         self.line = self.line.saturating_add(1);

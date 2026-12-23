@@ -284,3 +284,28 @@ fn rich_app_source_key_works_in_every_view() {
     toggle(&mut h);
     assert!(matches!(shift(&h.app), Message::ToggleViewMode), "source");
 }
+
+#[test]
+fn rich_app_source_shows_which_match_is_the_current_one() {
+    use iced::advanced::text::Highlighter;
+    let pal = App::default().palette;
+    let settings = crate::md_highlight::Settings {
+        palette: pal,
+        query: "a".into(),
+        current: Some((1, 1)),
+    };
+    let mut highlighter = crate::md_highlight::MdHighlighter::new(&settings);
+    let mut colors = |line: &str| -> Vec<iced::Color> {
+        highlighter
+            .highlight_line(line)
+            .map(|t| t.1.color)
+            .collect()
+    };
+    let current = iced::Color {
+        a: 1.0,
+        ..pal.match_current_bg
+    };
+    assert_eq!(colors("# a"), [pal.muted, pal.fg]);
+    assert_eq!(colors("a a"), [pal.muted, pal.fg, current]);
+    assert_eq!(colors("b"), [pal.muted]);
+}

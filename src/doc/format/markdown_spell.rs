@@ -519,12 +519,12 @@ fn spelling_of(node: &Node) -> Option<Spelling> {
     map(&sp, Place::of(node)).is_some().then_some(sp)
 }
 
+/// Each character of a text: its byte there and its range in the source.
+pub(super) type CharSources = Vec<(usize, Range<usize>)>;
+
 /// The source of `rich`, the text of `node`, and where each character of
 /// it is there: its byte in the text and its range in the source.
-pub(super) fn char_sources(
-    node: &Node,
-    rich: &Rich,
-) -> Option<(String, Vec<(usize, Range<usize>)>)> {
+pub(super) fn char_sources(node: &Node, rich: &Rich) -> Option<(String, CharSources)> {
     if rich.is_empty() {
         return Some((String::new(), Vec::new()));
     }
