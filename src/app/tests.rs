@@ -1309,6 +1309,11 @@ fn key_caps_keep_a_digit_range_in_one_cap() {
     assert_eq!(key_cap_labels("⌘K 0–6"), vec!["⌘", "K", "0–6"]);
     assert_eq!(key_cap_labels("Home / g"), vec!["Home", "/", "g"]);
     assert_eq!(key_cap_labels("⌘⇧W"), vec!["⌘", "⇧", "W"]);
+    assert_eq!(
+        key_cap_labels("Space ⇧Space"),
+        vec!["Space", "⇧", "Space"],
+        "a named key after a modifier stays whole"
+    );
 }
 
 #[test]
@@ -1619,9 +1624,7 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
     app.vault_results.push(crate::vault_search::VaultHit {
         path: std::path::PathBuf::from("new.md"),
         line: 7,
-        col_start: 0,
-        col_end: 4,
-        context: Vec::new(),
+        ..Default::default()
     });
 
     let _ = app.update(Message::VaultOpenHit(0));
@@ -4578,6 +4581,7 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
             url: url.clone(),
             alt: "permanent failure".into(),
             link: None,
+            width: None,
         },
     )];
     let mut by_block = HashMap::new();
@@ -4678,6 +4682,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range A".into(),
                 link: None,
+                width: None,
             },
         ),
         (
@@ -4686,6 +4691,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range B".into(),
                 link: None,
+                width: None,
             },
         ),
     ];
@@ -6554,7 +6560,7 @@ fn sidebar_rows_near_builds_only_the_overscanned_viewport() {
 }
 
 #[test]
-fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
+fn undo_and_redo_step_through_edits_and_track_unsaved() {
     use iced::widget::text_editor::{Action, Content, Edit, Motion};
     let text = |app: &App| app.editor.as_ref().unwrap().text();
     let mut app = App::default();
@@ -6564,18 +6570,15 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('c'))));
     assert!(app.dirty);
-    assert_eq!(app.editor_text.as_deref(), Some(text(&app).as_str()));
 
-    // Cursor moves between edits do not change the text, so the cache stays.
+    // Cursor moves between edits are no steps.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Left)));
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Right)));
-    assert!(app.editor_text.is_some());
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('d'))));
     assert_eq!(text(&app), "abcd");
 
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "abc");
-    assert!(app.editor_text.is_none());
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "ab");
     assert!(!app.dirty);
@@ -6583,7 +6586,7 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     assert_eq!(text(&app), "abc");
     assert!(app.dirty);
 
-    // The first edit after a redo reads the replaced editor, not a stale cache.
+    // An edit after a redo takes back only itself.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
     assert_eq!(text(&app), "abcx");
@@ -6758,29 +6761,6 @@ fn undo_and_redo_keep_the_cursor_at_the_restored_edit() {
     assert!(ed(&app).contains("line中 150"));
     assert_eq!(line(&app), 150);
     assert!(app.dirty);
-}
-
-#[test]
-fn restore_editor_text_splices_inserts_deletes_and_replacements() {
-    use iced::widget::text_editor::Content;
-    for (from, to) in [
-        ("abc\ndef\n", "abc\nXdef\n"),
-        ("abc\nXdef\n", "abc\ndef\n"),
-        ("héllo wörld", "héllo wörld!"),
-        ("一二三四", "一二X三四"),
-        ("一二X三四", "一二三四"),
-        ("aaa\nbbb\nccc", "aaa\nccc"),
-        ("same", "same"),
-        ("", "new\ntext"),
-        ("old\ntext", ""),
-        ("crlf\r\nline", "crlf\r\nline2"),
-    ] {
-        let mut ed = Content::with_text(from);
-        restore_editor_text(&mut ed, from, to);
-        assert_eq!(ed.text(), to, "{from:?} -> {to:?}");
-    }
-    assert_eq!(changed_span("一二三", "一X二三"), (3, 3, 4));
-    assert_eq!(changed_span("aa", "aaa"), (2, 2, 3));
 }
 
 #[test]
@@ -7457,15 +7437,16 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
 
 /// Drives the reader view of a loaded document headlessly, the way the
 /// event loop does: one batch of events per cursor position.
-struct ReaderUi<'a> {
-    ui: iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
-    renderer: iced::Renderer,
+pub(super) struct ReaderUi<'a> {
+    pub(super) ui:
+        iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
+    pub(super) renderer: iced::Renderer,
     clipboard: ReaderClipboard,
-    messages: Vec<Message>,
+    pub(super) messages: Vec<Message>,
 }
 
 #[derive(Default)]
-struct ReaderClipboard(Option<String>);
+pub(super) struct ReaderClipboard(Option<String>);
 
 impl iced::advanced::Clipboard for ReaderClipboard {
     fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
@@ -7476,7 +7457,7 @@ impl iced::advanced::Clipboard for ReaderClipboard {
     }
 }
 
-fn reader_app(source: &str) -> App {
+pub(super) fn reader_app(source: &str) -> App {
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
@@ -7488,7 +7469,7 @@ fn reader_app(source: &str) -> App {
 const READER_SIZE: iced::Size = iced::Size::new(1280.0, 800.0);
 
 impl<'a> ReaderUi<'a> {
-    fn new(app: &'a App) -> Self {
+    pub(super) fn new(app: &'a App) -> Self {
         use iced::advanced::renderer::Headless;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             iced::Font::DEFAULT,
@@ -7510,7 +7491,7 @@ impl<'a> ReaderUi<'a> {
         }
     }
 
-    fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
+    pub(super) fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
         let _ = self.ui.update(
             &events,
             iced::mouse::Cursor::Available(at),
@@ -7520,18 +7501,18 @@ impl<'a> ReaderUi<'a> {
         );
     }
 
-    fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
+    pub(super) fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
         self.send(at, vec![iced::Event::Mouse(event)]);
     }
 
-    fn click(&mut self, at: iced::Point) {
+    pub(super) fn click(&mut self, at: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(at, Event::CursorMoved { position: at });
         self.mouse(at, Event::ButtonPressed(Button::Left));
         self.mouse(at, Event::ButtonReleased(Button::Left));
     }
 
-    fn drag(&mut self, from: iced::Point, to: iced::Point) {
+    pub(super) fn drag(&mut self, from: iced::Point, to: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(from, Event::CursorMoved { position: from });
         self.mouse(from, Event::ButtonPressed(Button::Left));
@@ -7545,7 +7526,7 @@ impl<'a> ReaderUi<'a> {
 
     /// Presses ⌘ and a key whose character is `key` on the physical C key,
     /// then returns the clipboard.
-    fn cmd_c_as(&mut self, key: &str) -> String {
+    pub(super) fn cmd_c_as(&mut self, key: &str) -> String {
         use iced::keyboard::{self, Key, Modifiers};
         let k = Key::Character(key.into());
         let at = iced::Point::ORIGIN;
@@ -7567,12 +7548,12 @@ impl<'a> ReaderUi<'a> {
         self.clipboard.0.clone().unwrap_or_default()
     }
 
-    fn cmd_c(&mut self) -> String {
+    pub(super) fn cmd_c(&mut self) -> String {
         self.cmd_c_as("c")
     }
 
     /// Layout bounds of every selectable reader text widget, top to bottom.
-    fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
+    pub(super) fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
         struct Collect(Vec<iced::Rectangle>);
         impl iced::advanced::widget::Operation for Collect {
             fn traverse(
@@ -7600,7 +7581,7 @@ impl<'a> ReaderUi<'a> {
         op.0
     }
 
-    fn shot(&mut self) -> Vec<u8> {
+    pub(super) fn shot(&mut self) -> Vec<u8> {
         self.ui.draw(
             &mut self.renderer,
             &iced::Theme::Light,
@@ -7624,7 +7605,7 @@ fn on_first_line(r: iced::Rectangle, fx: f32) -> iced::Point {
 }
 
 /// Pixels that differ between two screenshots inside a horizontal band.
-fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
+pub(super) fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
     let w = READER_SIZE.width as usize;
     let (top, bottom) = (top.max(0.0) as usize, bottom as usize);
     (top..bottom)
@@ -8131,9 +8112,8 @@ fn ipc_search_replies_when_results_arrive() {
     assert!(app.vault_open);
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq: app.vault_seq,
+            ..Default::default()
         },
     ));
     let reply = rx.try_recv().unwrap().expect("reply after results");
@@ -8166,9 +8146,8 @@ fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate:
 fn ipc_search_reply_is_tied_to_its_own_search() {
     let done = |seq| {
         Message::VaultSearchDone(crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq,
+            ..Default::default()
         })
     };
     let mut app = App {
@@ -8195,6 +8174,27 @@ fn ipc_search_reply_is_tied_to_its_own_search() {
     let reply = rx.try_recv().unwrap().expect("cancelled at once");
     assert!(!reply.ok);
     assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn closing_the_page_answers_a_waiting_ipc_search_with_an_error() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        ..App::default()
+    };
+    let mut rx = start_ipc_search(&mut app);
+    let stopped = app.vault_seq;
+    let _ = app.update(Message::VaultClose);
+    let reply = rx.try_recv().unwrap().expect("answered at once");
+    assert!(!reply.ok);
+    // The stopped run's empty result is not taken for "No matches".
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            seq: stopped,
+            ..Default::default()
+        },
+    ));
+    assert!(app.vault_searched_query.is_none());
 }
 
 #[test]

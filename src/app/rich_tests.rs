@@ -39,6 +39,13 @@ struct H {
 
 fn renderer() -> iced::Renderer {
     use iced::advanced::renderer::Headless;
+    // The bundled faces, as `main` registers them: where a click lands in a
+    // line must not depend on the fonts this machine has.
+    static FONTS: std::sync::Once = std::sync::Once::new();
+    FONTS.call_once(|| {
+        crate::fonts::load();
+        crate::fonts::forget_shaped_runs();
+    });
     iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
         iced::Font::DEFAULT,
         iced::Pixels(16.0),
@@ -140,6 +147,11 @@ fn clipboard_writes(task: Task<Message>) -> Vec<String> {
         }
     }
     out
+}
+
+/// Indent of an item in a list without long numbers.
+fn item_indent(app: &App) -> f32 {
+    crate::edit::text_layout::item_indent(1, app.typography.body_size)
 }
 
 fn rd(app: &App) -> &rich::RichDoc {
@@ -478,6 +490,8 @@ fn rich_app_escape_returns_to_reading() {
 #[test]
 fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
     let mut h = H::new(&long(80));
+    // Without the glide: a key scrolls at once.
+    h.app.prefs.smooth_scroll = false;
     let _ = h.shot("04-long");
     assert_eq!(rd(&h.app).view.scroll(), 0.0);
     h.key(ch("j", key::Code::KeyJ));
@@ -695,11 +709,8 @@ fn rich_app_outline_and_goto_lines_with_frontmatter() {
     let beta_line = src.lines().position(|l| l == "## Beta").unwrap() as u32 + 1;
     assert_eq!(lines, vec![5, beta_line]);
     assert_eq!(h.app.block_lines[0], 5);
-    let r = apply_goto(&mut h.app, 1, Some(beta_line), None);
-    assert!(
-        format!("{r:?}").contains("Ok") || format!("{r:?}").contains("ok"),
-        "{r:?}"
-    );
+    let (idx, spot) = h.app.spot_of_line(beta_line).unwrap();
+    let _ = h.app.jump_to(idx, spot, Landing::Top);
     let beta = row_with(&h.app, "Beta");
     let (top, _) = rd(&h.app).view.row_extent(beta).unwrap();
     let scroll = rd(&h.app).view.scroll();
@@ -1612,7 +1623,9 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         let p = at(x, y);
         (0..3).any(|c| (p[c] as i32 - bg[c] as i32).abs() > 64)
     };
-    // The box: runs of at least 3 box-coloured pixels, below the toolbar.
+    // The box: runs of at least 12 box-coloured pixels (its rows above and
+    // below the letters), under the toolbar. The soft edge of a letter can
+    // have the box's colour for a few pixels.
     let (mut left, mut right, mut rows) = (usize::MAX, 0, Vec::new());
     for y in 40..SIZE.height as usize - 40 {
         let mut run = 0;
@@ -1620,7 +1633,7 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         for x in 200..w - 24 {
             if is_chip(x, y) {
                 run += 1;
-                if run >= 3 {
+                if run >= 12 {
                     left = left.min(x + 1 - run);
                     right = right.max(x);
                     hit = true;
@@ -1634,6 +1647,7 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
         }
     }
     assert!(!rows.is_empty(), "no code box in the shot");
+    let rows: Vec<usize> = (rows[0]..=rows[rows.len() - 1]).collect();
     let ink_before = rows
         .iter()
         .flat_map(|&y| (200..left).filter(move |&x| is_ink(x, y)))
@@ -1708,7 +1722,10 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
     use crate::edit::{Level, Marker};
     let h =
         H::new("3. three\n4. four\n\n- [ ] todo\n- [x] done\n\n- outer\n  - inner\n\n> - quoted\n");
-    let item = |m| Level::Item { marker: Some(m) };
+    let item = |m| Level::Item {
+        marker: Some(m),
+        digits: 1,
+    };
     assert_eq!(
         spec_of(&h.app, "three").levels,
         vec![item(Marker::Number(3))]
@@ -1727,7 +1744,13 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
     );
     assert_eq!(
         spec_of(&h.app, "inner").levels,
-        vec![Level::Item { marker: None }, item(Marker::Bullet)]
+        vec![
+            Level::Item {
+                marker: None,
+                digits: 1,
+            },
+            item(Marker::Bullet)
+        ]
     );
     assert_eq!(
         spec_of(&h.app, "quoted").levels,
@@ -1741,10 +1764,7 @@ fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
     let mut h = H::new(src);
     let k = row_with(&h.app, "todo");
     let r = h.row_rect(k);
-    h.click(Point::new(
-        r.x - crate::edit::text_layout::ITEM_INDENT + 7.0,
-        r.y + 10.0,
-    ));
+    h.click(Point::new(r.x - item_indent(&h.app) + 7.0, r.y + 10.0));
     assert_eq!(rd(&h.app).doc.markdown(), "- [x] todo\n");
     assert!(!h.app.rich_editing(), "a box click places no caret");
     assert!(h.app.dirty);
@@ -1886,7 +1906,7 @@ fn rich_text_structure_app_embed_in_a_list_item_is_indented() {
         "{code:?} vs {code_box:?}"
     );
     assert!(
-        code.x - top.x > crate::edit::text_layout::ITEM_INDENT - 0.5,
+        code.x - top.x > item_indent(&h.app) - 0.5,
         "{code:?} vs {top:?}"
     );
 }
@@ -1921,6 +1941,7 @@ fn rich_text_structure_app_numbers_follow_an_inserted_item() {
     let n = |v| {
         vec![Level::Item {
             marker: Some(Marker::Number(v)),
+            digits: 1,
         }]
     };
     assert_eq!(label("x"), n(2), "{}", rd(&h.app).doc.markdown());
@@ -5346,6 +5367,45 @@ fn image_doc(tag: &str, source: &str) -> (H, PathBuf) {
     (H::with(app), dir)
 }
 
+/// Runs `task` and the file messages it leads to, copies included.
+fn run_files(h: &mut H, task: Task<Message>) {
+    use iced::futures::StreamExt;
+    let mut tasks = vec![task];
+    while let Some(task) = tasks.pop() {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("tokio test runtime");
+        let mut found = Vec::new();
+        runtime.block_on(async {
+            // Timers of toasts and autosave run longer: they are not waited for.
+            let wait = std::time::Duration::from_millis(400);
+            while let Ok(Some(action)) = tokio::time::timeout(wait, stream.next()).await {
+                if let iced_runtime::Action::Output(
+                    m @ (Message::RichDropGathered | Message::RichFilesPlaced(_)),
+                ) = action
+                {
+                    found.push(m);
+                }
+            }
+        });
+        for m in found {
+            tasks.push(h.app.update(m));
+        }
+    }
+}
+
+fn drop_files(h: &mut H, files: &[PathBuf]) {
+    let tasks: Vec<_> = files
+        .iter()
+        .map(|f| h.app.update(Message::FileDropped(f.clone())))
+        .collect();
+    run_files(h, Task::batch(tasks));
+}
+
 fn fake_png() -> Option<Vec<u8>> {
     Some(b"\x89PNG fake".to_vec())
 }
@@ -5402,10 +5462,10 @@ fn rich_blocks_app_image_drop_inside_the_folder_links_in_place() {
     std::fs::write(dir.join("pics/a.png"), b"x").unwrap();
     let intro = row_with(&h.app, "Intro");
     h.click_row(intro, 400.0);
-    let _ = h.app.update(Message::FileDropped(dir.join("pics/a.png")));
+    drop_files(&mut h, &[dir.join("pics/a.png")]);
     assert_eq!(
         rd(&h.app).doc.markdown(),
-        "Intro.\n\n![](pics/a.png)\n\nEnd.\n"
+        "Intro.\n\n![a](pics/a.png)\n\nEnd.\n"
     );
     assert!(assets(&dir).is_empty());
     assert!(!h.app.drop_hover);
@@ -5418,10 +5478,10 @@ fn rich_blocks_app_image_drop_from_elsewhere_copies_into_assets() {
     std::fs::write(other.join("b.jpg"), b"jpeg").unwrap();
     let intro = row_with(&h.app, "Intro");
     h.click_row(intro, 400.0);
-    let _ = h.app.update(Message::FileDropped(other.join("b.jpg")));
+    drop_files(&mut h, &[other.join("b.jpg")]);
     assert_eq!(
         rd(&h.app).doc.markdown(),
-        "Intro.\n\n![](assets/b.jpg)\n\nEnd.\n"
+        "Intro.\n\n![b](assets/b.jpg)\n\nEnd.\n"
     );
     assert_eq!(std::fs::read(dir.join("assets/b.jpg")).unwrap(), b"jpeg");
 }
@@ -5432,7 +5492,8 @@ fn rich_blocks_app_image_drop_of_a_markdown_file_does_not_edit() {
     std::fs::write(dir.join("other.md"), "# Other\n").unwrap();
     let intro = row_with(&h.app, "Intro");
     h.click_row(intro, 400.0);
-    let _ = h.app.update(Message::FileDropped(dir.join("other.md")));
+    drop_files(&mut h, &[dir.join("other.md")]);
+    assert_eq!(h.app.pending_new_tab, Some(dir.join("other.md")));
     assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\nEnd.\n");
     assert!(assets(&dir).is_empty());
 }
@@ -5630,7 +5691,7 @@ fn rich_blocks_app_select_across_rich_blocks_backspace_and_typing() {
 }
 
 #[test]
-fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
+fn rich_blocks_app_alt_arrows_move_code_blocks_not_tables() {
     let mut h = H::new(BLOCKS);
     let code = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Code { .. }));
     rd(&h.app)
@@ -5647,18 +5708,13 @@ fn rich_blocks_app_alt_arrows_move_code_and_table_blocks() {
     assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(code));
     alt_arrow(&mut h, true);
     assert_eq!(rd(&h.app).doc.markdown(), BLOCKS);
-    // In a table cell.
-    let table = kind_key(&h.app, |k| matches!(k, crate::doc::Kind::Table(_)));
+    // In a table cell the keys move the table's row; the header row stays.
     let table_row = row_with(&h.app, "a\tb");
     h.click_row(table_row, 30.0);
     assert!(rd(&h.app).doc.table_selection().is_some());
     alt_arrow(&mut h, true);
-    let md = rd(&h.app).doc.markdown();
-    assert!(
-        md.find("| a |").unwrap() < md.find("```rust").unwrap(),
-        "{md:?}"
-    );
-    assert_eq!(rd(&h.app).view.caret().map(|c| c.key), Some(table));
+    alt_arrow(&mut h, false);
+    assert_eq!(rd(&h.app).doc.markdown(), BLOCKS);
 }
 
 #[test]
@@ -6066,7 +6122,7 @@ fn rich_blocks_app_image_paste_refuses_a_symlinked_assets_folder() {
     // A dropped file is not copied there either.
     let img = dir.with_extension("png");
     std::fs::write(&img, b"\x89PNG drop").unwrap();
-    let _ = h.app.update(Message::FileDropped(img));
+    drop_files(&mut h, &[img]);
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\nEnd.\n");
 }
@@ -7799,4 +7855,281 @@ fn rich_blocks_app_menu_key_offers_deleting_the_selected_rows() {
     h.key(shift_arrow(true));
     h.key(menu_key());
     assert!(menu_labels(&h).iter().any(|l| l == "Delete 2 rows"));
+}
+
+// ---- Files pasted and dropped into the document ----
+
+thread_local! {
+    static CLIP_FILES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Puts files on the test clipboard, their names as its text (as Finder does).
+fn copy_in_finder(h: &mut H, files: &[PathBuf]) {
+    CLIP_FILES.with(|c| *c.borrow_mut() = files.to_vec());
+    h.app.rich.clipboard_files = || CLIP_FILES.with(|c| c.borrow().clone());
+    let names: Vec<_> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    h.clip = Clip(Some(names.join("\n")));
+}
+
+/// A document, and files `names` in a folder outside its own.
+fn doc_and_files(tag: &str, source: &str, names: &[&str]) -> (H, PathBuf, Vec<PathBuf>) {
+    let (h, dir) = image_doc(tag, source);
+    let other = image_doc(&format!("{tag}-src"), "x\n").1;
+    let files = names
+        .iter()
+        .map(|n| {
+            std::fs::write(other.join(n), b"PK\x03\x04\0binary").unwrap();
+            other.join(n)
+        })
+        .collect();
+    (h, dir, files)
+}
+
+#[test]
+fn rich_files_pasted_file_becomes_a_link_at_the_caret() {
+    for (src, row, want) in [
+        (
+            "Intro.\n\nEnd.\n",
+            "Intro",
+            "Intro.[r 1.pdf](<pics/r 1.pdf>)\n\nEnd.\n",
+        ),
+        (
+            "- one\n- two\n",
+            "one",
+            "- one[r 1.pdf](<pics/r 1.pdf>)\n- two\n",
+        ),
+    ] {
+        let (mut h, dir) = image_doc("paste-file", src);
+        std::fs::create_dir_all(dir.join("pics")).unwrap();
+        std::fs::write(dir.join("pics/r 1.pdf"), b"%PDF").unwrap();
+        copy_in_finder(&mut h, &[dir.join("pics/r 1.pdf")]);
+        let r = row_with(&h.app, row);
+        h.click_row(r, 400.0);
+        h.key(cmd("v", key::Code::KeyV));
+        assert_eq!(rd(&h.app).doc.markdown(), want);
+        assert!(assets(&dir).is_empty());
+        h.key(cmd("z", key::Code::KeyZ));
+        assert_eq!(rd(&h.app).doc.markdown(), src);
+    }
+}
+
+#[test]
+fn rich_files_every_paste_command_adds_the_file() {
+    for message in [Message::RichMenuPaste, Message::RichContextPaste] {
+        let (mut h, dir, files) = doc_and_files("paste-menu", "Intro.\n", &["a.zip"]);
+        copy_in_finder(&mut h, &files);
+        let r = row_with(&h.app, "Intro");
+        h.click_row(r, 400.0);
+        let task = h.app.update(message);
+        run_files(&mut h, task);
+        assert_eq!(rd(&h.app).doc.markdown(), "Intro.[a.zip](assets/a.zip)\n");
+        assert_eq!(assets(&dir), ["a.zip"]);
+    }
+}
+
+#[test]
+fn rich_files_edit_menu_paste_is_on_while_the_surface_has_the_caret() {
+    use super::menu_bar::MenuCommand as C;
+    let (mut h, _dir) = image_doc("menu-on", "Intro.\n");
+    assert!(h.app.menu_message(C::Paste).is_none());
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    assert!(matches!(
+        h.app.menu_message(C::Paste),
+        Some(Message::RichMenuPaste)
+    ));
+}
+
+#[test]
+fn rich_files_menu_paste_without_text_pastes_the_image() {
+    let (mut h, dir) = image_doc("menu-img", "Intro.\n");
+    h.app.rich.clipboard_image = fake_png;
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    let _ = h.app.update(Message::RichPasteText(String::new()));
+    assert_eq!(assets(&dir).len(), 1);
+    assert!(rd(&h.app)
+        .doc
+        .markdown()
+        .starts_with("Intro.\n\n![](assets/"));
+}
+
+#[test]
+fn rich_files_paste_in_code_stays_text() {
+    let (mut h, _dir, files) = doc_and_files("code", "```\nlet x;\n```\n", &["a.zip"]);
+    copy_in_finder(&mut h, &files);
+    let r = row_with(&h.app, "let x");
+    h.click_row(r, 400.0);
+    h.key(cmd("v", key::Code::KeyV));
+    assert_eq!(rd(&h.app).doc.markdown(), "```\nlet x;a.zip\n```\n");
+}
+
+#[test]
+fn rich_files_drop_is_one_undo_step_in_order() {
+    let src = "Intro.\n\nEnd.\n";
+    let (mut h, dir, files) = doc_and_files("multi", src, &["1.png", "a.zip", "2.png", "b.docx"]);
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    drop_files(&mut h, &files);
+    let want = "Intro.[a.zip](assets/a.zip) [b.docx](assets/b.docx)\n\n\
+                ![1](assets/1.png)\n\n![2](assets/2.png)\n\nEnd.\n";
+    assert_eq!(rd(&h.app).doc.markdown(), want);
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+    // The copies stay, so a redo has its files.
+    assert_eq!(assets(&dir).len(), 4);
+}
+
+#[test]
+fn rich_files_drop_opens_what_rmdv_shows() {
+    let (mut h, dir) = image_doc("opens", "Intro.\n");
+    let write = |n: &str, b: &[u8]| {
+        std::fs::write(dir.join(n), b).unwrap();
+        dir.join(n)
+    };
+    let opens = super::rich::drop_opens;
+    assert!(opens(&write("n.md", b"# hi")));
+    assert!(opens(&write("n.csv", b"a,b")));
+    assert!(opens(&write("n.txt", "文字".as_bytes())));
+    assert!(opens(&dir));
+    assert!(!opens(&write("n.png", b"x")));
+    assert!(!opens(&write("n.zip", b"PK\x03\x04\0")));
+    let pdf = write("n.pdf", b"%PDF-1.7\n\xff\0");
+    assert_eq!(opens(&pdf), cfg!(feature = "pdf"));
+    // A mixed drop links first, then opens the rest.
+    drop_files(&mut h, &[dir.join("n.md"), dir.join("n.zip")]);
+    assert_eq!(rd(&h.app).doc.markdown(), "Intro.\n\n[n.zip](n.zip)\n");
+    assert_eq!(h.app.pending_new_tab, Some(dir.join("n.md")));
+}
+
+#[test]
+fn rich_files_copy_lands_where_it_started_and_leaves_the_caret() {
+    let (mut h, _dir, files) = doc_and_files("moved", "Intro.\n\nEnd.\n", &["a.zip"]);
+    copy_in_finder(&mut h, &files);
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    let copying = h.app.update(Message::RichMenuPaste);
+    // Typing goes on in another block while the file copies.
+    let end = row_with(&h.app, "End");
+    h.click_row(end, 400.0);
+    h.type_text("x");
+    run_files(&mut h, copying);
+    h.type_text("y");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "Intro.[a.zip](assets/a.zip)\n\nEnd.xy\n"
+    );
+}
+
+#[test]
+fn rich_files_copy_for_a_closed_document_is_removed() {
+    let (mut h, dir, files) = doc_and_files("closed", "Intro.\n", &["a.zip"]);
+    copy_in_finder(&mut h, &files);
+    let r = row_with(&h.app, "Intro");
+    h.click_row(r, 400.0);
+    let copying = h.app.update(Message::RichMenuPaste);
+    let other = dir.join("other.md");
+    std::fs::write(&other, "Other\n").unwrap();
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((other, "Other\n".into()))));
+    run_files(&mut h, copying);
+    assert!(assets(&dir).is_empty());
+    assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
+}
+
+#[test]
+fn rich_files_paste_in_a_table_cell_and_over_a_selection() {
+    let (mut h, dir) = image_doc("cell", "| a | b |\n| --- | --- |\n| c | d |\n");
+    std::fs::write(dir.join("z.zip"), b"PK\0").unwrap();
+    copy_in_finder(&mut h, &[dir.join("z.zip")]);
+    let key = rd(&h.app).doc.nodes()[0].id().get();
+    let row = h.row_rect(key);
+    h.click(Point::new(row.x + 20.0, row.y + row.height - 12.0));
+    h.key(cmd("v", key::Code::KeyV));
+    let md = rd(&h.app).doc.markdown();
+    assert!(
+        md.contains("[z.zip](z.zip)") && md.lines().count() == 3,
+        "{md}"
+    );
+
+    let (mut h, dir) = image_doc("over", "Report\n");
+    std::fs::write(dir.join("z.zip"), b"PK\0").unwrap();
+    copy_in_finder(&mut h, &[dir.join("z.zip")]);
+    let r = row_with(&h.app, "Report");
+    h.click_row(r, 400.0);
+    h.key(cmd("a", key::Code::KeyA));
+    h.key(cmd("v", key::Code::KeyV));
+    assert_eq!(rd(&h.app).doc.markdown(), "[Report](z.zip)\n");
+}
+
+/// The caret or the selection made in the same paragraph during the copy
+/// still covers the same text after the link goes in before it.
+#[test]
+fn rich_files_copy_keeps_the_selection_in_the_same_paragraph() {
+    for select in [false, true] {
+        let (mut h, _dir, files) = doc_and_files("same-row", "Intro words\n", &["a.zip"]);
+        copy_in_finder(&mut h, &files);
+        let r = row_with(&h.app, "Intro");
+        h.click_row(r, 0.0);
+        let at = |byte| crate::edit::TextPos { key: r, byte };
+        let view = |h: &H, a: usize, b: usize| {
+            if a == b {
+                rd(&h.app).view.set_caret(Some(at(a)));
+            } else {
+                rd(&h.app).view.set_selection(at(a), at(b));
+            }
+        };
+        view(&h, 0, 0);
+        let copying = h.app.update(Message::RichMenuPaste);
+        if select {
+            view(&h, 6, 11);
+        } else {
+            view(&h, 11, 11);
+        }
+        run_files(&mut h, copying);
+        h.type_text("!");
+        let want = if select { "Intro !" } else { "Intro words!" };
+        assert_eq!(
+            rd(&h.app).doc.markdown(),
+            format!("[a.zip](assets/a.zip){want}\n")
+        );
+    }
+}
+
+/// Another document opened before the drop was gathered: it is not edited.
+#[test]
+fn rich_files_drop_is_only_for_the_document_it_was_made_on() {
+    let (mut h, dir, files) = doc_and_files("switched", "Intro.\n", &["a.zip"]);
+    let dropped = h.app.update(Message::FileDropped(files[0].clone()));
+    let other = dir.join("other.md");
+    std::fs::write(&other, "Other\n").unwrap();
+    let _ = h
+        .app
+        .update(Message::FileLoaded(Ok((other, "Other\n".into()))));
+    run_files(&mut h, dropped);
+    assert_eq!(rd(&h.app).doc.markdown(), "Other\n");
+    assert!(assets(&dir).is_empty());
+}
+
+/// `tests/robustness.rs` covers the parsers; this is the page they feed.
+#[test]
+fn rich_app_deeply_nested_files_open_and_take_a_key() {
+    let n = 2_000;
+    for src in [
+        format!("top\n\n{} a\n\nend\n", ">".repeat(n)),
+        format!("top\n\n{}a\n\nend\n", "- ".repeat(n)),
+        format!("top\n\n{}a\n\nend\n", "> - ".repeat(n)),
+        format!("top\n\n{}[!note] a\n\nend\n", "> ".repeat(n)),
+    ] {
+        let mut h = H::new(&src);
+        let k = row_with(&h.app, "top");
+        h.click_row(k, 2.0);
+        h.type_text("x");
+        h.app.rich_settle();
+        assert_eq!(rd(&h.app).doc.markdown().len(), src.len() + 1);
+    }
 }

@@ -18,6 +18,7 @@
 
 use crate::app::{Message, ReaderHit, ReaderTarget};
 use crate::ast::{Block, BlockId};
+use crate::row_window::{RowStart, RowsWanted};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell};
 use iced::{keyboard, window, Element, Event, Length, Point, Rectangle, Size, Vector};
@@ -26,10 +27,16 @@ use iced_selection::text::{Dragging, RichState};
 use std::any::Any;
 use std::collections::HashSet;
 
-type TextState = RichState<Message>;
+pub(crate) type TextState = RichState<Message>;
+
+/// Text widgets are numbered within their block in layout order. In a block
+/// that mounts only some of its rows ([`crate::row_window`]) the numbering
+/// starts over at each row, at the row's index times this, so a widget keeps
+/// its number whichever rows are mounted.
+const SUBS_PER_ROW: usize = 1 << 16;
 
 /// A position in the document: block index, text widget within the block
-/// (in layout order), then line and grapheme inside that widget.
+/// (see [`SUBS_PER_ROW`]), then line and grapheme inside that widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Pos {
     block: usize,
@@ -49,7 +56,7 @@ impl Pos {
 }
 
 /// What [`BlockMark`] hands to [`Operation::custom`].
-struct BlockIndex(usize);
+pub(crate) struct BlockIndex(pub(crate) usize);
 
 /// Wraps a block row; transparent to layout, events, and the widget tree.
 pub struct BlockMark<'a> {
@@ -128,6 +135,8 @@ impl State {
 struct Visit<F: FnMut(usize, usize, Rectangle, &mut TextState) + Send> {
     block: Option<usize>,
     sub: usize,
+    /// The rows of a block to visit even when they are not mounted.
+    rows: Option<(Pos, Pos)>,
     f: F,
 }
 
@@ -140,6 +149,20 @@ impl<F: FnMut(usize, usize, Rectangle, &mut TextState) + Send> Operation for Vis
         if let Some(BlockIndex(i)) = state.downcast_ref::<BlockIndex>() {
             self.block = Some(*i);
             self.sub = 0;
+        } else if let Some(RowStart(row)) = state.downcast_ref::<RowStart>() {
+            self.sub = row * SUBS_PER_ROW;
+        } else if let Some(ask) = state.downcast_mut::<RowsWanted>() {
+            if let (Some((start, end)), Some(block)) = (self.rows, self.block) {
+                if block == start.block || block == end.block {
+                    let first = if block == start.block { start.sub } else { 0 };
+                    let last = if block == end.block {
+                        end.sub
+                    } else {
+                        usize::MAX
+                    };
+                    ask.wanted = Some(first / SUBS_PER_ROW..last / SUBS_PER_ROW + 1);
+                }
+            }
         } else if let Some(text) = state.downcast_mut::<TextState>() {
             // Text outside any marked block (none in the reader) is skipped.
             if let Some(block) = self.block {
@@ -157,9 +180,23 @@ fn visit(
     renderer: &iced::Renderer,
     f: impl FnMut(usize, usize, Rectangle, &mut TextState) + Send,
 ) {
+    visit_rows(content, tree, layout, renderer, None, f);
+}
+
+/// [`visit`], which also reaches the unmounted rows between two positions in
+/// the blocks those positions are in.
+fn visit_rows(
+    content: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &iced::Renderer,
+    rows: Option<(Pos, Pos)>,
+    f: impl FnMut(usize, usize, Rectangle, &mut TextState) + Send,
+) {
     let mut op = Visit {
         block: None,
         sub: 0,
+        rows,
         f,
     };
     content
@@ -358,33 +395,41 @@ fn copy_text(
     let mut head: Vec<String> = Vec::new();
     let mut tail: Vec<String> = Vec::new();
     let mut seen = (false, false);
-    visit(content, tree, layout, renderer, |block, sub, _, text| {
-        let here = (block, sub);
-        if here < start.widget() || here > end.widget() {
-            return;
-        }
-        if block != start.block && block != end.block {
-            return;
-        }
-        let lo = if here == start.widget() {
-            start.end()
-        } else {
-            SelectionEnd::new(0, 0)
-        };
-        let hi = if here == end.widget() {
-            end.end()
-        } else {
-            text.end()
-        };
-        let part = text.text_between(lo, hi);
-        if block == start.block {
-            seen.0 = true;
-            head.push(part);
-        } else {
-            seen.1 = true;
-            tail.push(part);
-        }
-    });
+    let rows = Some((start, end));
+    visit_rows(
+        content,
+        tree,
+        layout,
+        renderer,
+        rows,
+        |block, sub, _, text| {
+            let here = (block, sub);
+            if here < start.widget() || here > end.widget() {
+                return;
+            }
+            if block != start.block && block != end.block {
+                return;
+            }
+            let lo = if here == start.widget() {
+                start.end()
+            } else {
+                SelectionEnd::new(0, 0)
+            };
+            let hi = if here == end.widget() {
+                end.end()
+            } else {
+                text.end()
+            };
+            let part = text.text_between(lo, hi);
+            if block == start.block {
+                seen.0 = true;
+                head.push(part);
+            } else {
+                seen.1 = true;
+                tail.push(part);
+            }
+        },
+    );
     let whole = |i: usize| {
         blocks
             .get(i)

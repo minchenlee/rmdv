@@ -209,12 +209,12 @@ fn every_sheet_row_fits_on_the_sheet() {
         let label = ui
             .text_bounds(&app, label_text)
             .unwrap_or_else(|| panic!("{label_text} is drawn"));
-        // Every cap label for these rows should fit cleanly to the left of `label.x`.
+        // Every cap label for these rows should fit cleanly to the right of the label.
         for cap in crate::app::view::key_cap_labels(keys) {
             if let Some(b) = ui.text_bounds(&app, &cap) {
                 if (b.center_y() - label.center_y()).abs() < 16.0 {
                     assert!(
-                        b.x + b.width < label.x,
+                        b.x >= label.x + label.width,
                         "key cap `{cap}` ({b:?}) overlaps label `{label_text}` ({label:?})"
                     );
                 }

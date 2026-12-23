@@ -40,6 +40,9 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
 - `cli.rs` and the nested [`ipc/AGENTS.md`](ipc/AGENTS.md) guide the
   process-control boundary. IPC requests are handled by `App`, not by direct
   rendering or filesystem mutations in transport code.
+- Document writes go through `doc_save.rs`, never `fs::write`; recursion over
+  document content needs a depth limit and a case in `tests/robustness.rs`
+  ([reliability](../docs/reliability.md)).
 - New parser/model code should remain independent of `App` and Iced (checked by `tests/arch.rs`). Preserve
   the existing render-to-app cache/message seam, and keep large preview reads,
   parses, and measurements off the Iced update thread.

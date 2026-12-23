@@ -13,11 +13,9 @@
 //! It does not save while Zen mode edits the source (Zen keeps ⌘S), while the
 //! conflict bar waits for a choice (decision 9), or for a file the surface
 //! does not edit (`.tex`, PDF, data files). Every save writes through a
-//! temporary file and a rename ([`write_atomic`]).
+//! temporary file and a rename ([`crate::doc_save`]).
 
 use super::*;
-use std::io::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Time from the last edit to the autosave.
@@ -118,7 +116,8 @@ impl App {
         let text = self.source.clone();
         // A read or a write started before this one must not land after it.
         self.bump_file_refresh_generation();
-        if let Err(e) = write_saved(&path, &text, save_ticket()) {
+        let saved = crate::doc_save::ticket(&path).run(|path| crate::doc_save::write(path, &text));
+        if let Err(e) = saved {
             let message = format!("save failed: {e}");
             self.set_error_for(message.clone(), path);
             return Err(message);
@@ -172,104 +171,4 @@ impl App {
         }
         false
     }
-}
-
-/// A save's place in the order the user made the saves; taken when a save
-/// is dispatched, on the update thread.
-pub(crate) fn save_ticket() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-/// [`write_atomic`], unless a newer save of the same file already wrote:
-/// a background save that runs late never replaces a newer text. Saves of
-/// one file are written one at a time.
-pub(crate) fn write_saved(path: &Path, text: &str, ticket: u64) -> std::io::Result<()> {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    static DONE: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
-    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-    let done = done.get_or_insert_with(HashMap::new);
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if done.get(&key).is_some_and(|&newest| newest > ticket) {
-        return Ok(());
-    }
-    write_atomic(path, text)?;
-    done.insert(key, ticket);
-    Ok(())
-}
-
-/// Writes `text` to `path` through a temporary file in the same folder and
-/// a rename, so a crash or a full disk never leaves half a file. The file
-/// keeps its permissions. A symbolic link stays a link: the file it points
-/// to is replaced. A read-only file is not written, as before. A file with
-/// more than one hard link or another owner, a folder where no temporary
-/// file can be made, or a rename that fails (Windows, while another program
-/// holds the file) is written in place.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let meta = std::fs::metadata(&target).ok();
-    if meta.as_ref().is_some_and(|m| m.permissions().readonly()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the file is read-only",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: getuid has no preconditions.
-        let me = unsafe { libc::getuid() };
-        if meta
-            .as_ref()
-            .is_some_and(|m| m.nlink() > 1 || m.uid() != me)
-        {
-            return std::fs::write(&target, text);
-        }
-    }
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return std::fs::write(&target, text);
-    };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut file = None;
-    for _ in 0..8 {
-        let tmp = dir.join(format!(
-            ".{}.rmdv-save-{}-{}",
-            name.to_string_lossy(),
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(f) => {
-                file = Some((f, tmp));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => break,
-        }
-    }
-    let Some((mut f, tmp)) = file else {
-        return std::fs::write(&target, text);
-    };
-    let staged = (|| {
-        if let Some(m) = &meta {
-            f.set_permissions(m.permissions())?;
-        }
-        f.write_all(text.as_bytes())?;
-        f.sync_all()
-    })();
-    drop(f);
-    if let Err(e) = staged {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if std::fs::rename(&tmp, &target).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return std::fs::write(&target, text);
-    }
-    Ok(())
 }

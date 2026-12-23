@@ -214,7 +214,24 @@ jobs:
     name: Linux x86_64
     needs: tests
     runs-on: ubuntu-latest
+    # The binary runs on the glibc it was built with or a newer one, so it is
+    # built on the oldest supported system, not on whatever `ubuntu-latest`
+    # is today.
+    container: ubuntu:22.04
     steps:
+      - name: Install system deps
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates curl git wget \
+            binutils file desktop-file-utils pkg-config libgtk-3-dev \
+            libxkbcommon-dev libwayland-dev libssl-dev
+
+      # The workspace belongs to another user than the container's root.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - uses: actions/checkout@v4
 
       - name: Install Rust
@@ -225,13 +242,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-unknown-linux-gnu
-
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev \
-            libssl-dev pkg-config fuse libfuse2 file desktop-file-utils
+          key: x86_64-unknown-linux-gnu-22.04
 
       - name: Build release
         # PDF support is on (default feature). PDFium's libpdfium.so is
@@ -243,8 +254,10 @@ jobs:
           # Clean this target so the build script refreshes target/*/deps.
           cargo clean --target x86_64-unknown-linux-gnu
           cargo build --release --target x86_64-unknown-linux-gnu
+          scripts/check-linux-abi.sh target/x86_64-unknown-linux-gnu/release/rmdv
 
       - name: Build AppImage
+        shell: bash
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |

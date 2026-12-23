@@ -17,7 +17,16 @@ pub use rows::{
 };
 pub use surface::Surface;
 pub use text_layout::SurfaceStyle;
-pub use view::{Action, DropSlot, Edit, Mark, Motion, Request, TableGrip, Target, TextPos, View};
+pub use view::{
+    Action, DropSlot, Edit, HeldAt, HeldSpot, Mark, Motion, Request, TableGrip, Target, TextPos,
+    View,
+};
 
 #[cfg(test)]
 mod tests;
+
+/// Gate 3: a key costs less than a millisecond in the build people run. The
+/// budget of an unoptimized build only catches work that grows with the
+/// document's size: the same key takes ten times as long there.
+#[cfg(test)]
+pub(crate) const KEY_BUDGET_MS: f64 = if cfg!(debug_assertions) { 60.0 } else { 1.0 };

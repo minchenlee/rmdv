@@ -102,7 +102,7 @@ fn sidebar_header_moves_the_window() {
     let (app, dir) = tree_fixture("window-drag-sidebar");
     let mut ui = PointerUi::new();
     let title = ui
-        .text_containing(&app, "RMDV-TREE-WINDOW-DRAG-SIDEBAR")
+        .text_containing(&app, "rmdv-tree-window-drag-sidebar")
         .and_then(|label| ui.text_bounds(&app, &label))
         .expect("workspace title");
     // The workspace title and the strip above it.

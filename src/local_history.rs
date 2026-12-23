@@ -74,7 +74,7 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
         path = dir.join(format!("{} {millis}-{n}.{ext}", stamp(millis)));
         n += 1;
     }
-    crate::fs_atomic::write_atomic(&path, text.as_bytes())?;
+    crate::fs_atomic::write_private(&path, text.as_bytes())?;
     let mut all = existing;
     all.push(path.clone());
     if all.len() > MAX_PER_FILE {

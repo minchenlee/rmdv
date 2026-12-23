@@ -21,10 +21,16 @@ impl App {
             self.broken_links.clear();
             return;
         }
-        let anchors = Anchors::new(
-            &self.source,
-            self.outline_sections.iter().map(|s| s.title.as_str()),
-        );
+        // Gathering them reads the whole source, and few documents link to a
+        // place within themselves.
+        let anchors = if urls.iter().any(|url| url.starts_with(['#', '?'])) {
+            Anchors::new(
+                &self.source,
+                self.outline_sections.iter().map(|s| s.title.as_str()),
+            )
+        } else {
+            Anchors::default()
+        };
         self.broken_links = urls
             .into_iter()
             .take(MAX_CHECKED_URLS)
@@ -36,9 +42,12 @@ impl App {
 /// What a `#fragment` in this document can name, gathered once: heading
 /// slugs, footnote labels (`[^label]:`) and Obsidian block ids (a line
 /// ending in ` ^label`). Matches [`line_for_fragment`].
+#[derive(Default)]
 pub(super) struct Anchors {
     slugs: HashSet<String>,
     labels: HashSet<String>,
+    /// The document has notes written `^[note]`, which the reader numbers.
+    inline_notes: bool,
 }
 
 impl Anchors {
@@ -58,13 +67,20 @@ impl Anchors {
                 }
             }
         }
-        Self { slugs, labels }
+        Self {
+            slugs,
+            labels,
+            inline_notes: source.contains("^["),
+        }
     }
 
     fn has(&self, fragment: &str) -> bool {
         let fragment = crate::compat::percent_decoded(fragment);
         match fragment.strip_prefix('^') {
-            Some(label) => self.labels.contains(label),
+            Some(label) => {
+                self.labels.contains(label)
+                    || self.inline_notes && label.bytes().all(|b| b.is_ascii_digit())
+            }
             None => self.slugs.contains(&slugify(&fragment)),
         }
     }
@@ -128,10 +144,12 @@ fn collect_inline_urls(inlines: &[Inline], out: &mut HashSet<String>) {
                 out.insert(url.clone());
                 collect_inline_urls(children, out);
             }
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                collect_inline_urls(c, out)
-            }
-            Inline::Text(_) | Inline::Code(_) | Inline::Math { .. } => {}
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => collect_inline_urls(c, out),
+            Inline::Text(_) | Inline::Code(_) | Inline::Math { .. } | Inline::Image { .. } => {}
         }
     }
 }
@@ -150,7 +168,7 @@ fn collect_block_urls(b: &Block, out: &mut HashSet<String>) {
             .iter()
             .flat_map(|i| i.blocks.iter())
             .for_each(|b| collect_block_urls(b, out)),
-        Block::Table { headers, rows } => {
+        Block::Table { headers, rows, .. } => {
             headers.iter().for_each(|c| collect_inline_urls(c, out));
             rows.iter()
                 .flat_map(|r| r.iter())
@@ -213,6 +231,9 @@ mod tests {
         assert!(!b("#^n1"));
         assert!(!b("#^blk"));
         assert!(b("#^gone"));
+        assert!(b("#^1"));
+        let a = anchors("Text^[An inline note.]\n");
+        assert!(!is_broken("#^1", &a, None));
     }
 
     #[test]

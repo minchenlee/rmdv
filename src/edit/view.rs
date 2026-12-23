@@ -361,6 +361,8 @@ pub(crate) struct Inner {
     /// Bumped whenever the caret or the selection changes; the widget
     /// restarts the caret blink on a change.
     pub epoch: u64,
+    /// The spot that stays put while rows are laid out around it.
+    hold: Option<Hold>,
 }
 
 fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
@@ -395,6 +397,38 @@ fn estimate(spec: &RowSpec, width: f32, style: &SurfaceStyle) -> f32 {
     }
 }
 
+/// A spot kept in place in the viewport ([`View::hold`]).
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    key: RowKey,
+    spot: HeldSpot,
+    landing: HeldAt,
+}
+
+/// What of a row is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HeldSpot {
+    /// The row itself, with the space over it.
+    Start,
+    /// This share of its height.
+    Part(f32),
+    /// The line that holds this byte of its text.
+    Byte(usize),
+}
+
+/// Where in the viewport it is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HeldAt {
+    Top,
+    Center,
+}
+
+/// How far down the viewport a centered spot sits: a little above the
+/// middle, where the eye rests.
+const CENTER_AT: f32 = 0.38;
+/// Space kept above a line that lands at the top from inside a row.
+const LINE_MARGIN: f32 = 8.0;
+
 impl Inner {
     fn new(rows: Vec<RowSpec>, style: SurfaceStyle) -> Self {
         let mut inner = Self {
@@ -421,6 +455,7 @@ impl Inner {
             highlights: HashMap::new(),
             folded_rows: HashSet::new(),
             epoch: 0,
+            hold: None,
         };
         inner.rows = rows.into_iter().map(Self::row).collect();
         inner.reindex();
@@ -450,34 +485,13 @@ impl Inner {
         self.index.get(&key).copied()
     }
 
-    /// Effective list marker for `rows[i]` at nesting depth `depth`
-    /// (continuation leaves inherit the marker from the item's first leaf).
-    pub fn level_marker(&self, i: usize, depth: usize) -> Option<super::rows::Marker> {
-        match self.rows[i].spec.levels.get(depth)? {
-            Level::Item { marker: Some(m) } => Some(*m),
-            Level::Item { marker: None } => {
-                for j in (0..i).rev() {
-                    match self.rows[j].spec.levels.get(depth) {
-                        Some(Level::Item { marker: Some(m) }) => return Some(*m),
-                        Some(Level::Item { marker: None }) => continue,
-                        _ => break,
-                    }
-                }
-                None
-            }
-            Level::Quote => None,
-        }
-    }
-
     /// Horizontal step added by `rows[i].spec.levels[depth]`.
     pub fn level_indent(&self, i: usize, depth: usize) -> f32 {
         match self.rows[i].spec.levels.get(depth) {
             Some(Level::Quote) => text_layout::QUOTE_INDENT,
-            Some(Level::Item { .. }) => self
-                .level_marker(i, depth)
-                .map_or(text_layout::ITEM_INDENT, |m| {
-                    text_layout::marker_indent(m, self.style.typ.body_size)
-                }),
+            Some(Level::Item { digits, .. }) => {
+                text_layout::item_indent(*digits, self.style.typ.body_size)
+            }
             None => 0.0,
         }
     }
@@ -1046,6 +1060,7 @@ impl Inner {
         let column_w = avail.min(self.max_width);
         let column_x = self.padding.left + (avail - column_w) / 2.0;
         if column_w != self.column_w {
+            self.hold_top();
             for row in &mut self.rows {
                 row.shaped = None;
                 row.measured = false;
@@ -1077,10 +1092,73 @@ impl Inner {
         (self.scroll - margin)..(self.scroll + self.size.height + margin)
     }
 
+    /// Places every row, and brings the held spot back to where it belongs:
+    /// the rows shaped on the way there may move it, so a few rounds.
+    pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
+        self.place_rows(fs);
+        for _ in 0..4 {
+            let Some(y) = self.held_scroll(fs) else {
+                return;
+            };
+            let y = y.clamp(0.0, self.max_scroll());
+            if (y - self.scroll).abs() < 0.5 {
+                return;
+            }
+            self.scroll = y;
+            self.place_rows(fs);
+        }
+    }
+
+    /// The scroll offset that puts the held spot where it was asked for.
+    fn held_scroll(&mut self, fs: &mut ct::FontSystem) -> Option<f32> {
+        let Hold { key, spot, landing } = self.hold?;
+        let Some(i) = self.find(key) else {
+            self.hold = None;
+            return None;
+        };
+        let (from_row, height) = match spot {
+            HeldSpot::Start => (0.0, self.rows[i].height),
+            HeldSpot::Part(share) => (share * self.rows[i].height, 0.0),
+            HeldSpot::Byte(byte) => {
+                let byte = self.clamp_byte(i, byte);
+                let c = self.caret_local(fs, Pos { row: i, byte }, ct::Affinity::After);
+                (c.y, c.height)
+            }
+        };
+        let row = &self.rows[i];
+        Some(match (landing, spot) {
+            (HeldAt::Center, _) => row.top + from_row + height * 0.5 - self.size.height * CENTER_AT,
+            // The first row's gap is the page's own top padding.
+            (HeldAt::Top, HeldSpot::Start) if i == 0 => 0.0,
+            (HeldAt::Top, HeldSpot::Start) => row.top - row.gap,
+            (HeldAt::Top, HeldSpot::Part(_)) => row.top + from_row,
+            (HeldAt::Top, HeldSpot::Byte(_)) => row.top + from_row - LINE_MARGIN,
+        })
+    }
+
+    /// The row at the top of the viewport and how much of it is above.
+    fn top_spot(&self) -> Option<(RowKey, f32)> {
+        let row = &self.rows[self.row_at(self.scroll)?];
+        let height = row.height.max(1.0);
+        Some((row.spec.key, (self.scroll - row.top) / height))
+    }
+
+    /// The rows are about to be laid out in another way (type, width): what
+    /// is at the top now stays there.
+    fn hold_top(&mut self) {
+        if self.hold.is_none() && self.scroll > 0.0 {
+            self.hold = self.top_spot().map(|(key, share)| Hold {
+                key,
+                spot: HeldSpot::Part(share),
+                landing: HeldAt::Top,
+            });
+        }
+    }
+
     /// Places every row and shapes the text rows in the band. A row above
     /// the viewport whose height changes moves the scroll by the same amount,
     /// so what is on screen does not jump.
-    pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
+    fn place_rows(&mut self, fs: &mut ct::FontSystem) {
         let mut y = self.padding.top;
         for i in 0..self.rows.len() {
             let (gap_base, heading_space) = text_layout::gap_above_parts(
@@ -1110,7 +1188,11 @@ impl Inner {
             row.top = row_top;
             y += heading_space + row.height;
         }
-        self.total = y + self.padding.bottom;
+        let below = self
+            .rows
+            .last()
+            .map_or(0.0, |r| text_layout::gap_below(&r.spec));
+        self.total = y + below + self.padding.bottom;
         self.clamp_scroll();
     }
 
@@ -1554,6 +1636,7 @@ impl Inner {
                 };
                 let doc_y = self.rows[i].top + c.y + c.height / 2.0 + dy;
                 self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll());
+                self.hold = None;
                 self.point(fs, Point::new(x, doc_y - self.scroll))
                     .unwrap_or((from, from_aff))
             }
@@ -1813,8 +1896,8 @@ impl Inner {
             .as_ref()
             .map(|s| s.line_height)
             .unwrap_or(row.height);
-        let x0 = -text_layout::ITEM_INDENT;
-        local.x >= x0 && local.x < x0 + text_layout::ITEM_MARKER_W && local.y >= 0.0 && local.y < lh
+        let column = self.level_indent(i, row.spec.levels.len() - 1);
+        local.x >= -column && local.x < 0.0 && local.y >= 0.0 && local.y < lh
     }
 
     /// Link URL under widget-local point `p`, if the pointer sits over a link glyph.
@@ -1853,6 +1936,9 @@ impl Inner {
     }
 
     fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
+        if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
+            self.hold = None;
+        }
         self.next_inside = false;
         if !matches!(
             action,
@@ -2174,7 +2260,11 @@ impl Inner {
             self.scroll = top + c.height - self.size.height + REVEAL_MARGIN;
         }
         self.clamp_scroll();
-        self.scroll != before
+        let moved = self.scroll != before;
+        if moved {
+            self.hold = None;
+        }
+        moved
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -2428,6 +2518,7 @@ impl View {
 
     pub fn set_style(&self, style: SurfaceStyle) {
         let mut inner = self.0.borrow_mut();
+        inner.hold_top();
         inner.style = style;
         for row in &mut inner.rows {
             row.shaped = None;
@@ -2453,6 +2544,10 @@ impl View {
     /// Replaces rows `range` with `specs` (the rows a transaction touched).
     pub fn splice(&self, range: Range<usize>, specs: Vec<RowSpec>) {
         let mut inner = self.0.borrow_mut();
+        // While the text is edited the caret leads, not a place held.
+        if inner.caret.is_some() || inner.block.is_some() {
+            inner.hold = None;
+        }
         inner.splice(range, specs);
         Self::relayout(&mut inner);
     }
@@ -2669,11 +2764,40 @@ impl View {
 
     /// Scrolls so row `key` is at the top of the viewport.
     pub fn scroll_to_row(&self, key: RowKey) {
+        self.hold(key, HeldSpot::Start, HeldAt::Top);
+    }
+
+    /// Scrolls to a spot of row `key` and keeps it there, while rows around
+    /// it are shaped and images load, until the reader scrolls or types.
+    pub fn hold(&self, key: RowKey, spot: HeldSpot, landing: HeldAt) {
         let mut inner = self.0.borrow_mut();
-        if let Some(i) = inner.find(key) {
-            inner.scroll = inner.rows[i].top - inner.rows[i].gap;
+        if inner.find(key).is_some() {
+            inner.hold = Some(Hold { key, spot, landing });
             Self::relayout(&mut inner);
         }
+    }
+
+    /// The row at the top of the viewport and which share of it is above
+    /// (negative: the viewport starts in the gap over it).
+    pub fn top_spot(&self) -> Option<(RowKey, f32)> {
+        self.0.borrow().top_spot()
+    }
+
+    /// The first text byte of row `key` shown `below` px under the
+    /// viewport's top.
+    pub fn byte_at_top(&self, key: RowKey, below: f32) -> Option<usize> {
+        let mut inner = self.0.borrow_mut();
+        let i = inner.find(key)?;
+        if !inner.rows[i].spec.is_text() {
+            return None;
+        }
+        let y = (inner.scroll + below - inner.rows[i].top).max(0.0);
+        let mut fs = font_system().write().expect("font system");
+        Some(inner.hit(fs.raw(), i, 0.0, y).0)
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        self.0.borrow().max_scroll()
     }
 
     pub fn caret_rect(&self) -> Option<Rectangle> {
@@ -2689,6 +2813,7 @@ impl View {
         if inner.max_width == max_width && inner.padding == padding {
             return;
         }
+        inner.hold_top();
         inner.max_width = max_width;
         inner.padding = padding;
         for row in &mut inner.rows {
@@ -2811,6 +2936,7 @@ impl View {
     /// The scroll offset, set directly (the app's bare keys, goto).
     pub fn scroll_to(&self, y: f32) {
         let mut inner = self.0.borrow_mut();
+        inner.hold = None;
         inner.scroll = y.clamp(0.0, inner.max_scroll());
         Self::relayout(&mut inner);
     }

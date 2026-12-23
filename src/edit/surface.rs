@@ -1049,27 +1049,31 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             && row.spec.lead != super::rows::Lead::Block
                             && inner.rows[i - 1].spec.levels.get(..=depth)
                                 == row.spec.levels.get(..=depth);
-                        let up = if shared_prev {
-                            row.gap
-                        } else {
-                            text_layout::QUOTE_PAD_Y
-                        };
+                        // The padding of this quote, of those inside it, and
+                        // of a code box.
+                        let ends = text_layout::quote_ends(&row.spec, depth);
+                        let up = if shared_prev { row.gap } else { ends };
                         let shared_next = inner.rows.get(i + 1).is_some_and(|n| {
                             n.spec.lead != super::rows::Lead::Block
                                 && n.spec.levels.get(..=depth) == row.spec.levels.get(..=depth)
                         });
-                        let down = if shared_next {
-                            0.0
-                        } else {
-                            text_layout::QUOTE_PAD_Y
-                        };
-                        quad(
-                            renderer,
-                            Rectangle::new(
-                                Point::new(level_x, row.top - up) + origin,
-                                Size::new(text_layout::QUOTE_RULE, row.height + up + down),
-                            ),
-                            0.0,
+                        let down = if shared_next { 0.0 } else { ends };
+                        // One pill over all the quote's rows.
+                        let round = text_layout::QUOTE_RULE / 2.0;
+                        let top = if shared_prev { 0.0 } else { round };
+                        let bottom = if shared_next { 0.0 } else { round };
+                        renderer.fill_quad(
+                            renderer::Quad {
+                                bounds: Rectangle::new(
+                                    Point::new(level_x, row.top - up) + origin,
+                                    Size::new(text_layout::QUOTE_RULE, row.height + up + down),
+                                ),
+                                border: iced::Border {
+                                    radius: iced::border::top(top).bottom(bottom),
+                                    ..iced::Border::default()
+                                },
+                                ..renderer::Quad::default()
+                            },
                             st.accent,
                         );
                         level_x += text_layout::QUOTE_INDENT;
@@ -1112,11 +1116,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     draw_table_back(renderer, grid, at, &st);
                 }
                 if let Some(marker) = row.spec.marker() {
+                    let width = inner.level_indent(i, row.spec.levels.len() - 1);
                     draw_marker(
                         renderer,
                         marker,
-                        at,
-                        shaped.line_height,
+                        Rectangle::new(
+                            Point::new(at.x - width, at.y),
+                            Size::new(width, shaped.line_height),
+                        ),
                         &st,
                         clip,
                         state.hover_task == Some(row.spec.key),
@@ -1178,9 +1185,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let role = row.spec.role().unwrap_or(super::rows::TextRole::Paragraph);
                         let m = text_layout::metrics(role, "", &st.typ);
                         let font = if role == super::rows::TextRole::Code {
-                            iced::Font::MONOSPACE
+                            crate::fonts::MONO
                         } else {
-                            iced::Font::DEFAULT
+                            iced::Font::with_name("Inter")
                         };
                         let color = Color {
                             a: 0.45,
@@ -1840,23 +1847,25 @@ fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {
     }
 }
 
+/// Draws `marker` in `column`: the marker column beside the item's first
+/// line.
 fn draw_marker(
     renderer: &mut iced::Renderer,
     marker: Marker,
-    at: Point,
-    line: f32,
+    column: Rectangle,
     st: &text_layout::SurfaceStyle,
     clip: Rectangle,
     hovered: bool,
 ) {
     use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
     use iced::advanced::Renderer as _;
-    let marker_w = text_layout::marker_col_width(marker, st.typ.body_size);
-    let x = at.x - (marker_w + text_layout::ITEM_MARKER_GAP);
     match marker {
         Marker::Task(checked) => {
             let b = text_layout::TASK_BOX;
-            let r = Rectangle::new(Point::new(x, at.y + (line - b) / 2.0), Size::new(b, b));
+            let r = Rectangle::new(
+                Point::new(column.x, column.y + (column.height - b) / 2.0),
+                Size::new(b, b),
+            );
             renderer.fill_quad(
                 renderer::Quad {
                     bounds: r,
@@ -1891,11 +1900,13 @@ fn draw_marker(
                         line_height: LineHeight::default(),
                         font: crate::icon::font(),
                         align_x: Alignment::Center,
-                        align_y: iced::alignment::Vertical::Center,
+                        // Its line is a little taller than the box, so the
+                        // reader's layout puts it at the box's top.
+                        align_y: iced::alignment::Vertical::Top,
                         shaping: Shaping::Advanced,
                         wrapping: Wrapping::None,
                     },
-                    r.center(),
+                    Point::new(r.center_x(), r.y),
                     st.accent_fg,
                     clip,
                 );
@@ -1907,17 +1918,17 @@ fn draw_marker(
             renderer.fill_text(
                 Text {
                     content: label,
-                    bounds: Size::new(marker_w, line),
+                    bounds: column.size(),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
-                    font: iced::Font::DEFAULT,
+                    font: iced::Font::with_name("Inter"),
                     align_x: Alignment::Default,
                     align_y: iced::alignment::Vertical::Top,
                     shaping: Shaping::Auto,
                     wrapping: Wrapping::None,
                 },
-                Point::new(x, at.y),
-                st.accent,
+                column.position(),
+                st.muted,
                 clip,
             );
         }

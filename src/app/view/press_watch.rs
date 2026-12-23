@@ -46,6 +46,7 @@ pub(in crate::app) fn double_click_interval() -> Duration {
 pub(in crate::app) struct PressWatch<'a> {
     content: Element<'a, Message>,
     on_press: Option<fn(bool) -> Message>,
+    on_press_inside: Option<Message>,
     on_right_press: Option<fn(Point) -> Message>,
     swallow_double: bool,
 }
@@ -55,6 +56,7 @@ impl<'a> PressWatch<'a> {
         Self {
             content: content.into(),
             on_press: None,
+            on_press_inside: None,
             on_right_press: None,
             swallow_double: false,
         }
@@ -64,6 +66,13 @@ impl<'a> PressWatch<'a> {
     /// press completes a double-click. `None` publishes nothing.
     pub(in crate::app) fn on_press(mut self, on_press: Option<fn(bool) -> Message>) -> Self {
         self.on_press = on_press;
+        self
+    }
+
+    /// Publishes `message` for each left press over the content, whatever
+    /// the content does with it. A press on a layer above does not count.
+    pub(in crate::app) fn on_press_inside(mut self, message: Option<Message>) -> Self {
+        self.on_press_inside = message;
         self
     }
 
@@ -173,6 +182,11 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for PressWatch<'a> {
             state.last = (!double).then_some((at, now));
             if let Some(on_press) = self.on_press {
                 shell.publish(on_press(double));
+            }
+            if let Some(message) = &self.on_press_inside {
+                if cursor.is_over(layout.bounds()) {
+                    shell.publish(message.clone());
+                }
             }
             if double && self.swallow_double {
                 shell.capture_event();

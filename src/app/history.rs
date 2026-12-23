@@ -22,7 +22,7 @@ impl App {
         let position = self
             .body_restore
             .or(self.history.arriving)
-            .unwrap_or_else(|| Self::scroll_fraction(self.body_viewport.as_ref()));
+            .unwrap_or_else(|| self.position_now());
         Some(HistoryEntry {
             path,
             position,
@@ -82,10 +82,10 @@ impl App {
         }
         // The body scrollable keeps its offset across files, so a stop saved
         // at the top still needs the scroll to the top.
-        if entry.position > 0.0 {
+        if entry.position.fraction > 0.0 {
             self.body_restore = Some(entry.position);
         }
-        self.history.arriving = Some(entry.position.max(0.0));
+        self.history.arriving = Some(entry.position);
         // It also reports a viewport only when it changes. Coming back past
         // a file too short to scroll, the old viewport repeats exactly and
         // no report would come, so start from the top: that change always
@@ -112,7 +112,10 @@ impl App {
         });
         if max > 0.0 {
             self.body_restore = None;
-            return self.restore_body_position(entry.position);
+            return match entry.position.place {
+                Some(place) => self.go_to_place(place),
+                None => self.restore_body_position(entry.position.fraction),
+            };
         }
         self.body_restore = Some(entry.position);
         Task::none()

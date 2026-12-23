@@ -105,6 +105,16 @@ pub(super) fn is_view_only_path(path: Option<&std::path::Path>) -> bool {
     is_pdf_path(path) || is_csv_path(path)
 }
 
+/// How to read the text of the file at `path`.
+pub(super) fn document_kind(path: Option<&std::path::Path>) -> crate::prepare::Kind {
+    use crate::prepare::Kind;
+    match data_lang_for(path) {
+        Some(lang) => Kind::Data(lang),
+        None if is_tex_path(path) => Kind::Tex,
+        None => Kind::Markdown,
+    }
+}
+
 pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static str> {
     let ext = path.and_then(|p| p.extension()).and_then(|e| e.to_str())?;
     match ext.to_ascii_lowercase().as_str() {
@@ -252,7 +262,12 @@ pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32>
                 let t = l.trim();
                 t.starts_with(&def) || t.ends_with(&block)
             })
-            .map(|i| i as u32 + 1);
+            .map(|i| i as u32 + 1)
+            // The reader puts the notes written `^[note]` after the last line.
+            .or_else(|| {
+                crate::parser::inline_footnote(src, label)?;
+                Some(src.lines().count() as u32)
+            });
     }
     let want = slugify(&fragment);
     // A heading's own text (`#Some Heading`, as wikilinks write it) works

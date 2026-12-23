@@ -1123,6 +1123,12 @@ impl Walk<'_, '_> {
                         None => self.opaque(range.clone()),
                     }
                 }
+                // Deeper than the reader nests: shown, and edited as source.
+                Tag::BlockQuote(_) | Tag::List(_)
+                    if self.stack.len() + 2 > crate::ast::MAX_NESTING =>
+                {
+                    self.opaque(range.clone())
+                }
                 Tag::BlockQuote(_) if !inner.is_empty() => {
                     let key = self.ids.key();
                     self.stack.push(Open {

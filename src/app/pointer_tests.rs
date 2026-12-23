@@ -64,7 +64,7 @@ impl Operation for Find<'_> {
 /// Registers the bundled Lucide font once, as `main` does, so toolbar
 /// icons measure as they draw. Without it a glyph falls back to whatever
 /// system font covers its private-use code point, or to nothing.
-fn load_icon_font() {
+pub(super) fn load_icon_font() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let fonts = iced::advanced::graphics::text::font_system();
@@ -72,6 +72,8 @@ fn load_icon_font() {
         fonts.load_font(std::borrow::Cow::Borrowed(include_bytes!(
             "../assets/fonts/lucide.ttf"
         )));
+        drop(fonts);
+        crate::fonts::forget_shaped_runs();
     });
 }
 
@@ -604,17 +606,19 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         ("Find in Document", "⌘F", Message::ToggleSearch),
         ("Cycle Theme", "⌘T", Message::ToggleTheme),
         ("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
-        ("Fold to Level (then 0–6)", "⌘K", Message::WelcomeNeedsFile),
+        ("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
         ("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
     ];
     let app = App::default();
     for (label, key, expected) in rows {
         let mut ui = PointerUi::new();
-        assert!(
-            ui.text_bounds(&app, key).is_some(),
-            "the {key} hint stays visible"
-        );
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
+        for cap in key_cap_labels(key) {
+            assert!(
+                ui.text_bounds(&app, &cap).is_some(),
+                "the {key} hint stays visible"
+            );
+        }
         let messages = ui.click(&app, center(bounds));
         let expected = format!("{expected:?}");
         assert!(
@@ -663,9 +667,7 @@ fn vault_hover_moves_cursor_only_after_pointer_motion() {
         app.vault_results.push(crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -703,7 +705,7 @@ fn file_finder_more_label_counts_hidden_results() {
 #[test]
 fn welcome_rows_that_need_a_file_say_so() {
     // Edit and Fold act on an open document; the welcome page has none.
-    for label in ["Edit / Select Text", "Fold to Level (then 0–6)"] {
+    for label in ["Edit / Select Text", "Fold to Level"] {
         let mut app = App::default();
         let mut ui = PointerUi::new();
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
@@ -739,16 +741,14 @@ fn new_vault_results_do_not_take_the_cursor_from_a_still_pointer() {
         .map(|line| crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         })
         .collect();
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
             seq: app.vault_seq,
             hits,
-            truncated: false,
+            ..Default::default()
         },
     ));
     // The new row under the parked pointer reports a hover with no motion.
@@ -1558,11 +1558,11 @@ mod group3 {
                 "{label} opens after a sweep-proof delay, got {delay:?}"
             );
         }
-        // Chrome icon buttons keep their instant tooltips.
+        // Chrome icon buttons wait too, as macOS tooltips do.
         assert!(delays
             .iter()
             .filter(|(tip, _)| tip.starts_with("Hide Sidebar") || tip.starts_with("Settings"))
-            .all(|(_, delay)| delay.is_zero()));
+            .all(|(_, delay)| *delay == CHROME_TIP_DELAY));
     }
 }
 
@@ -1662,6 +1662,10 @@ mod sidebar_divider;
 
 mod hit_targets;
 
+// --- MDV-062: the app beside the rest of the system ---------------------------
+
+mod native_look;
+
 // --- P7: footer pill, shortcut sheet, palette caps, and clear buttons -----
 
 mod chrome_affordances;
@@ -1681,3 +1685,16 @@ mod goto;
 // --- Smooth scrolling ----------------------------------------------------------
 
 mod glide;
+
+// --- Folder search: live results, "more", row heights ------------------------
+
+mod vault_search;
+
+// --- Reading without losing your place (MDV-058) -------------------------------
+
+mod reading;
+mod recovery;
+
+/// Jumps, search hits, and remembered places land on the line itself.
+#[path = "pointer_tests/landing.rs"]
+mod landing;

@@ -145,14 +145,13 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         app.vault_results.push(crate::vault_search::VaultHit {
             path: beta.clone(),
             line,
-            col_start: 0,
-            col_end: 6,
             context: vec![crate::vault_search::ContextLine {
                 number: line,
                 text: format!("needle on line {line}"),
                 is_match: true,
-                spans: Vec::new(),
+                ..Default::default()
             }],
+            ..Default::default()
         });
     }
     app.vault_file_count = 1;
@@ -222,9 +221,7 @@ fn a_vault_hit_menu_opens_the_hit_it_was_opened_on() {
     let hit = |path: &Path, line: u32| crate::vault_search::VaultHit {
         path: path.to_path_buf(),
         line,
-        col_start: 0,
-        col_end: 6,
-        context: Vec::new(),
+        ..Default::default()
     };
     app.vault_results = vec![hit(&alpha, 2), hit(&beta, 9)];
     let _ = app.update(Message::PointerRightPress(Point::new(400.0, 300.0)));

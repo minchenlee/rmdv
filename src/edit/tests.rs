@@ -95,7 +95,8 @@ fn flatten(inlines: &[Inline], st: &InlineStyle, out: &mut Vec<(String, InlineSt
                 },
                 out,
             ),
-            Inline::Highlight(c) => flatten(c, st, out),
+            Inline::Highlight(c) | Inline::Tag { children: c, .. } => flatten(c, st, out),
+            Inline::Image { .. } => {}
             Inline::Math { shown, .. } => out.push((shown.clone(), st.clone())),
         }
     }
@@ -155,7 +156,7 @@ fn doc(source: &str) -> Doc {
                         };
                         rows.push(
                             RowSpec::rich(key(), TextRole::Paragraph, runs(inlines))
-                                .with_levels(vec![Level::Item { marker }], lead),
+                                .with_levels(vec![Level::Item { marker, digits: 1 }], lead),
                         );
                     }
                 }
@@ -635,15 +636,18 @@ fn rich_edit_embed_state_survives_the_sliding_band() {
         "code block off screen: {c:?}"
     );
     h.drag(
-        Point::new(c.x + 13.0, c.y + 18.0),
-        Point::new(c.x + 120.0, c.y + 18.0),
+        Point::new(c.x + 17.0, c.y + 26.0),
+        Point::new(c.x + 120.0, c.y + 26.0),
     );
     let band0 = h.m.view.band();
 
     // Scroll the surface in small steps; the table and the code block stay
     // in the band while other embeds enter and leave it.
     let mut slid = false;
-    for _ in 0..6 {
+    for step in 0..20 {
+        if slid && step >= 6 {
+            break;
+        }
         h.wheel(Point::new(500.0, 400.0), 0.0, -40.0);
         slid |= h.m.view.band() != band0;
     }
@@ -863,7 +867,10 @@ fn rich_edit_link_click_opens_and_task_click_toggles() {
     assert!(!h.m.view.editing(), "a link click places no caret (D12)");
     let task = h.key(1);
     let r = h.row_rect(task);
-    h.click(Point::new(r.x - text_layout::ITEM_INDENT + 7.0, r.y + 12.0));
+    h.click(Point::new(
+        r.x - text_layout::item_indent(1, 16.0) + 7.0,
+        r.y + 12.0,
+    ));
     assert_eq!(h.requests.last(), Some(&Request::ToggleTask(task)));
 }
 
@@ -1170,7 +1177,10 @@ fn rich_edit_open_and_keystroke_cost_in_the_9468_line_document() {
         view.row_count(),
         moves[moves.len() / 2]
     );
-    assert!(median < 1.0, "keystroke median {median:.3} ms");
+    assert!(
+        median < super::KEY_BUDGET_MS,
+        "keystroke median {median:.3} ms"
+    );
     assert!(open < 100.0, "open {open:.2} ms");
 }
 

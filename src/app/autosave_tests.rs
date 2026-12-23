@@ -2,9 +2,10 @@
 //! flag. Names start with `rich_app_m5_` so `cargo test --lib rich_` runs
 //! them.
 
-use super::autosave::{write_atomic, AUTOSAVE_DELAY};
+use super::autosave::AUTOSAVE_DELAY;
 use super::*;
 use crate::doc::NodeId;
+use crate::doc_save::write;
 use crate::edit::{Action, Edit, TextPos};
 use std::time::{Duration, Instant};
 
@@ -214,7 +215,7 @@ fn rich_app_m5_back_saves_first() {
     let mut app = open(&b, "B.\n");
     app.history.back.push(HistoryEntry {
         path: a.clone(),
-        position: 0.0,
+        position: 0.0.into(),
         mode: ViewMode::Rendered,
     });
     let _ = type_at_start(&mut app, "w");
@@ -281,7 +282,7 @@ fn rich_app_m5_save_writes_through_a_rename_and_keeps_the_mode() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     }
-    write_atomic(&path, "new\n").unwrap();
+    write(&path, "new\n").unwrap();
     assert_eq!(disk(&path), "new\n");
     #[cfg(unix)]
     {
@@ -291,7 +292,7 @@ fn rich_app_m5_save_writes_through_a_rename_and_keeps_the_mode() {
         // A link stays a link; the file it points to changes.
         let link = d.join("link.md");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        write_atomic(&link, "via link\n").unwrap();
+        write(&link, "via link\n").unwrap();
         assert!(std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
@@ -459,13 +460,19 @@ fn rich_app_m5_r1_a_late_background_save_does_not_break_the_next_open() {
 
 #[test]
 fn rich_app_m5_r1_a_read_only_file_is_not_replaced() {
+    // Root ignores permission bits, so there is nothing to refuse.
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let d = dir("r1-ro");
     let path = d.join("a.md");
     std::fs::write(&path, "Locked.\n").unwrap();
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_readonly(true);
     std::fs::set_permissions(&path, perms).unwrap();
-    assert!(write_atomic(&path, "New.\n").is_err());
+    assert!(write(&path, "New.\n").is_err());
     assert_eq!(disk(&path), "Locked.\n");
 }
 

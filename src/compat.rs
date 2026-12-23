@@ -9,7 +9,7 @@
 //!   `<img>`, `<br>`)
 //! - CSV (Notion databases) as a Markdown table
 
-use crate::ast::Inline;
+use crate::ast::{Align, Inline, InlineTag};
 use std::path::{Path, PathBuf};
 
 /// URL scheme the parser gives `[[wikilinks]]` and `![[embeds]]`; the app
@@ -99,6 +99,355 @@ pub fn display_path(path: &str) -> String {
         .map(|part| display_file_name(part).into_owned())
         .collect::<Vec<_>>()
         .join(std::path::MAIN_SEPARATOR_STR)
+}
+
+// ---------------------------------------------------------------------------
+// Source rewrites that keep every byte offset
+// ---------------------------------------------------------------------------
+
+/// Stands in for a source byte that must not show: the parser drops it from
+/// all text. One byte wide, so offsets into the source stay valid.
+pub const FILLER: char = '\u{3}';
+
+/// Hide `%%comments%%` and write `\(…\)` and `\[…\]` math with dollar signs,
+/// each in the bytes it had. Code and `$$` blocks are left alone.
+pub fn mask_source(src: &str) -> std::borrow::Cow<'_, str> {
+    if !(src.contains("%%") || src.contains(r"\(") || src.contains(r"\[")) {
+        return src.into();
+    }
+    let mut out = src.as_bytes().to_vec();
+    let mut changed = false;
+    let mut from = 0;
+    for code in protected_ranges(src)
+        .into_iter()
+        .chain(std::iter::once(src.len()..src.len()))
+    {
+        let part = from..code.start.max(from);
+        from = code.end;
+        changed |= mask_comments(src, part.clone(), &mut out);
+        changed |= mask_tex(src, part, &mut out);
+    }
+    if !changed {
+        return src.into();
+    }
+    // Only whole characters are ever overwritten, with ASCII.
+    String::from_utf8(out).map_or(src.into(), Into::into)
+}
+
+/// Fenced and indented code, inline code and `$$…$$`, in order.
+fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut fence: Option<(usize, char, usize)> = None;
+    let mut span: Option<(usize, usize)> = None;
+    let mut math: Option<usize> = None;
+    let mut indented = IndentedCode::default();
+    let mut at = 0;
+    for line in src.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        if fence.is_none() && indented.holds(line) {
+            out.push(start..at);
+            continue;
+        }
+        let body = line.trim_start_matches([' ', '\t', '>']);
+        let mark = body.chars().next().unwrap_or(' ');
+        let run = body.chars().take_while(|c| *c == mark).count();
+        if let Some((open, c, len)) = fence {
+            if mark == c && run >= len && body[run..].trim().is_empty() {
+                out.push(open..at);
+                fence = None;
+            }
+            continue;
+        }
+        // A fence may open inside a list item (`- ```sh`).
+        let inner = body
+            .strip_prefix("- ")
+            .or_else(|| body.strip_prefix("* "))
+            .unwrap_or(body);
+        let mark = inner.chars().next().unwrap_or(' ');
+        let run = inner.chars().take_while(|c| *c == mark).count();
+        if math.is_none()
+            && matches!(mark, '`' | '~')
+            && run >= 3
+            && !(mark == '`' && inner[run..].contains('`'))
+        {
+            fence = Some((start, mark, run));
+            span = None;
+            continue;
+        }
+        if line.trim().is_empty() {
+            // Inline code does not cross a blank line.
+            span = None;
+            math = None;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let run = |most: usize| {
+                let same = bytes[i..].iter().take(most);
+                same.take_while(|x| **x == b).count()
+            };
+            match b {
+                b'`' => {
+                    let run = run(usize::MAX);
+                    match span {
+                        Some((open, len)) if len == run => {
+                            out.push(open..start + i + run);
+                            span = None;
+                        }
+                        None if math.is_none() => span = Some((start + i, run)),
+                        _ => {}
+                    }
+                    i += run;
+                }
+                b'\\' if span.is_none() => i += 2,
+                b'$' if span.is_none() && run(3) == 2 => {
+                    match math.take() {
+                        Some(open) => out.push(open..start + i + 2),
+                        None => math = Some(start + i),
+                    }
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    if let Some((open, ..)) = fence {
+        out.push(open..src.len());
+    }
+    out
+}
+
+/// Tells the lines of code blocks indented by four columns, read in order.
+#[derive(Default)]
+struct IndentedCode {
+    /// The line before is text that an indented line would continue.
+    in_text: bool,
+    /// The column where the text of the open list item starts.
+    item: usize,
+}
+
+impl IndentedCode {
+    fn holds(&mut self, line: &str) -> bool {
+        let mut rest = line;
+        let mut indent = 0;
+        loop {
+            match rest.bytes().next() {
+                Some(b' ') => indent += 1,
+                Some(b'\t') => indent += 4 - indent % 4,
+                // A quote's own marker and the space after it.
+                Some(b'>') if indent < 4 => {
+                    rest = rest[1..].strip_prefix(' ').unwrap_or(&rest[1..]);
+                    indent = 0;
+                    continue;
+                }
+                _ => break,
+            }
+            rest = &rest[1..];
+        }
+        if rest.trim().is_empty() {
+            self.in_text = false;
+            return false;
+        }
+        if !self.in_text && indent >= self.item + 4 {
+            return true;
+        }
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = match rest.as_bytes().get(digits) {
+            Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+            Some(b'.' | b')') if digits > 0 => digits + 1,
+            _ => 0,
+        };
+        if marker > 0 && rest[marker..].starts_with([' ', '\t', '\r', '\n']) {
+            self.item = indent + marker + 1;
+        } else if !self.in_text {
+            self.item = self.item.min(indent);
+        }
+        self.in_text = true;
+        false
+    }
+}
+
+fn mask_comments(src: &str, part: std::ops::Range<usize>, out: &mut [u8]) -> bool {
+    let mut changed = false;
+    let mut from = part.start;
+    while let Some(open) = src[from..part.end].find("%%").map(|o| from + o) {
+        let Some(close) = src[open + 2..part.end].find("%%").map(|c| open + 2 + c) else {
+            break;
+        };
+        let end = close + 2;
+        // `%%{init: …}%%` is a Mermaid directive someone writes about.
+        if src[open + 2..].starts_with('{') {
+            from = end;
+            continue;
+        }
+        // A comment on lines of its own goes with them; one inside a line
+        // leaves no width behind.
+        let before = src[..open].rsplit('\n').next().unwrap_or("").trim();
+        let after = src[end..].split('\n').next().unwrap_or("").trim();
+        let blank = if before.is_empty() && after.is_empty() {
+            b' '
+        } else {
+            FILLER as u8
+        };
+        for b in &mut out[open..end] {
+            if *b != b'\n' && *b != b'\r' {
+                *b = blank;
+            }
+        }
+        changed = true;
+        from = end;
+    }
+    changed
+}
+
+/// Bytes between `\\(` or `\\[` and its end that are still looked at.
+const LONGEST_FORMULA: usize = 8192;
+
+fn mask_tex(src: &str, part: std::ops::Range<usize>, out: &mut [u8]) -> bool {
+    let text = &src[part.clone()];
+    let mut changed = false;
+    let mut from = 0;
+    while let Some(open) = text[from..].find('\\').map(|o| from + o) {
+        let close = match text[open + 1..].chars().next() {
+            Some('(') => r"\)",
+            Some('[') => r"\]",
+            // `\\[4pt]` and other escapes.
+            other => {
+                from = open + 1 + other.map_or(0, char::len_utf8);
+                continue;
+            }
+        };
+        from = open + 2;
+        // A formula ends in its own paragraph; look no further than it could.
+        let mut limit = text.len().min(from + LONGEST_FORMULA);
+        while !text.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        let Some(len) = text[from..limit].find(close) else {
+            continue;
+        };
+        let body = &text[from..from + len];
+        let end = from + len;
+        if body.contains("\n\n") || body.contains("\n\r\n") || body.trim().is_empty() {
+            continue;
+        }
+        let at = part.start;
+        if close == r"\)" {
+            if body.contains('$') || !reads_as_math(body) {
+                continue;
+            }
+            // `\( x \)` as `$x$`: the dollars sit against the formula.
+            let lead = body.len() - body.trim_start().len();
+            let tail = body.len() - body.trim_end().len();
+            out[at + open..at + from + lead].fill(FILLER as u8);
+            out[at + from + lead - 1] = b'$';
+            out[at + end - tail..at + end + 2].fill(FILLER as u8);
+            out[at + end - tail] = b'$';
+        } else {
+            let line_before = src[..at + open].rsplit('\n').next().unwrap_or("");
+            let line_after = src[at + end + 2..].split('\n').next().unwrap_or("");
+            let alone = line_before
+                .chars()
+                .all(|c| c.is_whitespace() || c.is_ascii_digit() || ">-*+.".contains(c))
+                && line_after
+                    .chars()
+                    .all(|c| c.is_whitespace() || ".,;".contains(c));
+            if !alone || !has_tex(body) {
+                continue;
+            }
+            out[at + open..at + from].fill(b'$');
+            out[at + end..at + end + 2].fill(b'$');
+        }
+        changed = true;
+        from = end + 2;
+    }
+    changed
+}
+
+/// A command, a script or an equation: what brackets escaped by a
+/// converter (`\[1\]`, `\[draft\]`) do not hold.
+fn has_tex(body: &str) -> bool {
+    body.contains(['^', '_', '='])
+        || body
+            .match_indices('\\')
+            .any(|(i, _)| body[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// Like [`has_tex`], or a short expression such as `x` or `f(x)`.
+fn reads_as_math(body: &str) -> bool {
+    let b = body.trim();
+    has_tex(b)
+        || b.is_ascii()
+            && !b.contains(char::is_whitespace)
+            && (b.len() <= 2 || !b.chars().all(|c| c.is_ascii_alphabetic()))
+        || b.contains([' '])
+            && b.is_ascii()
+            && b.contains(['+', '<', '>', '/', '-'])
+            && b.split_whitespace().all(|w| w.len() <= 3)
+}
+
+/// The bare web addresses in `src`, as GitHub links them: from `https://`,
+/// `http://` or `www.` to the next space, less trailing punctuation.
+pub fn bare_urls(src: &str) -> Vec<std::ops::Range<usize>> {
+    if !(src.contains("://") || src.contains("www.")) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut web = src.match_indices("http").map(|(i, _)| i).peekable();
+    let mut www = src.match_indices("www.").map(|(i, _)| i).peekable();
+    loop {
+        while web.next_if(|i| *i < from).is_some() {}
+        while www.next_if(|i| *i < from).is_some() {}
+        let Some(start) = web.peek().into_iter().chain(www.peek()).min().copied() else {
+            break;
+        };
+        from = start + 4;
+        let rest = &src[start..];
+        let scheme = ["https://", "http://", "www."]
+            .into_iter()
+            .find(|s| rest.starts_with(s));
+        let Some(scheme) = scheme else { continue };
+        let before = src[..start].chars().next_back();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '@')) {
+            continue;
+        }
+        let end = rest
+            .find(|c: char| {
+                c.is_whitespace()
+                    || c.is_control()
+                    || matches!(c, '<' | '>' | '"' | '`' | '|' | ']' | '\\')
+                    || ('\u{E000}'..='\u{F8FF}').contains(&c)
+                    || matches!(c, '\u{3001}'..='\u{303F}' | '\u{FF01}'..='\u{FF60}' | '\u{2018}'..='\u{201F}')
+            })
+            .unwrap_or(rest.len());
+        let mut url = &rest[..end];
+        while let Some(last) = url.chars().next_back() {
+            let closes = |open, close| {
+                last == close && url.matches(close).count() > url.matches(open).count()
+            };
+            if matches!(
+                last,
+                '?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '~' | '\''
+            ) || closes('(', ')')
+            {
+                url = &url[..url.len() - last.len_utf8()];
+            } else {
+                break;
+            }
+        }
+        let host = url.get(scheme.len()..).unwrap_or("");
+        if !host.starts_with(|c: char| c.is_alphanumeric() || c == '[')
+            || (scheme == "www." && !host.contains('.'))
+        {
+            continue;
+        }
+        out.push(start..start + url.len());
+        from = start + url.len();
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -274,11 +623,11 @@ fn merge_texts(v: Vec<Inline>) -> Vec<Inline> {
     out
 }
 
-/// Turn `[[wikilinks]]` into links and `==text==` into highlights,
-/// recursively. `![[embeds]]` of images are returned separately (their
-/// targets, as `wiki:` urls, with the label) so the caller can place them
-/// as image blocks; other embeds stay links.
-pub fn enrich_inlines(v: Vec<Inline>, embeds: &mut Vec<(String, String)>) -> Vec<Inline> {
+/// Turn `[[wikilinks]]`, `[text](a path.md)`, `:shortcodes:` and `**bold **`
+/// into what they mean, and `==text==` into highlights, recursively.
+/// `![[embeds]]` of images become [`Inline::Image`]s, which the caller places
+/// as blocks; other embeds stay links.
+pub fn enrich_inlines(v: Vec<Inline>) -> Vec<Inline> {
     if !needs_enrich(&v) {
         return v;
     }
@@ -286,70 +635,423 @@ pub fn enrich_inlines(v: Vec<Inline>, embeds: &mut Vec<(String, String)>) -> Vec
     let mut linked = Vec::with_capacity(v.len());
     for i in v {
         match i {
-            Inline::Text(t) => match split_wikilinks(&t) {
+            Inline::Text(t) => match split_wikilinks(&t).or_else(|| split_spaced_links(&t)) {
                 Some(pieces) => {
                     for p in pieces {
                         match p {
                             WikiPiece::Text(s) => linked.push(Inline::Text(s)),
-                            WikiPiece::Link { url, label } => linked.push(Inline::Link {
-                                url,
-                                children: vec![Inline::Text(label)],
-                            }),
-                            WikiPiece::Embed { url, label } => {
-                                let ext = Path::new(&url[WIKI_SCHEME.len()..])
-                                    .extension()
-                                    .map(|e| e.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                if is_image_ext(&ext) {
-                                    let target = url[WIKI_SCHEME.len()..].to_string();
-                                    let alt = if label == target {
-                                        Path::new(&target)
-                                            .file_name()
-                                            .map(|n| n.to_string_lossy().into_owned())
-                                            .unwrap_or(label)
-                                    } else {
-                                        label
-                                    };
-                                    embeds.push((url, alt));
-                                } else {
-                                    linked.push(Inline::Link {
-                                        url,
-                                        children: vec![Inline::Text(label)],
-                                    });
-                                }
+                            WikiPiece::Embed { url, label } if is_image_url(&url) => {
+                                linked.push(embedded_image(url, label))
+                            }
+                            WikiPiece::Link { url, label } | WikiPiece::Embed { url, label } => {
+                                linked.push(Inline::Link {
+                                    url,
+                                    children: vec![Inline::Text(label)],
+                                })
                             }
                         }
                     }
                 }
                 None => linked.push(Inline::Text(t)),
             },
-            Inline::Emph(c) => linked.push(Inline::Emph(enrich_inlines(c, embeds))),
-            Inline::Strong(c) => linked.push(Inline::Strong(enrich_inlines(c, embeds))),
-            Inline::Strike(c) => linked.push(Inline::Strike(enrich_inlines(c, embeds))),
-            Inline::Highlight(c) => linked.push(Inline::Highlight(enrich_inlines(c, embeds))),
+            Inline::Emph(c) => linked.push(Inline::Emph(enrich_inlines(c))),
+            Inline::Strong(c) => linked.push(Inline::Strong(enrich_inlines(c))),
+            Inline::Strike(c) => linked.push(Inline::Strike(enrich_inlines(c))),
+            Inline::Highlight(c) => linked.push(Inline::Highlight(enrich_inlines(c))),
+            Inline::Tag { tag, children } => linked.push(Inline::Tag {
+                tag,
+                children: enrich_inlines(children),
+            }),
             other => linked.push(other),
         }
     }
-    highlight_pass(linked)
+    let linked = highlight_pass(subscripts(loose_bold(linked)));
+    linked
+        .into_iter()
+        .map(|i| match i {
+            Inline::Text(t) => Inline::Text(emoji_shortcodes(t)),
+            other => other,
+        })
+        .collect()
 }
 
 fn needs_enrich(v: &[Inline]) -> bool {
-    v.iter().any(|i| match i {
-        Inline::Text(t) => t.contains("[[") || t.contains("=="),
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-            needs_enrich(c)
+    // Markers may be split between texts: single characters say enough.
+    let pairs = |c| {
+        v.iter()
+            .filter_map(|i| match i {
+                Inline::Text(t) => Some(t.matches(c).take(2).count()),
+                _ => None,
+            })
+            .sum::<usize>()
+            > 1
+    };
+    pairs(':')
+        || pairs('~')
+        || v.iter().any(|i| match i {
+            Inline::Text(t) => ["[[", "==", "](", "**"].iter().any(|s| t.contains(s)),
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => needs_enrich(c),
+            _ => false,
+        })
+        || has_split_brackets(v)
+}
+
+fn is_image_url(url: &str) -> bool {
+    let path = url.strip_prefix(WIKI_SCHEME).unwrap_or(url);
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| is_image_ext(&e.to_string_lossy()))
+}
+
+/// An embedded image. Its label is a description, a size, or both; without
+/// a description it takes the file's name.
+fn embedded_image(url: String, label: String) -> Inline {
+    let target = url.strip_prefix(WIKI_SCHEME).unwrap_or(&url);
+    let (alt, width) = split_image_size(&label);
+    let alt = if alt.is_empty() || alt == target {
+        Path::new(target)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        alt.to_string()
+    };
+    Inline::Image {
+        url,
+        alt,
+        link: None,
+        width,
+    }
+}
+
+/// `[doc](My Notes.md)` and `![](my shot.png)`: destinations with spaces,
+/// which CommonMark leaves as text. Only destinations that name a file count.
+fn split_spaced_links(text: &str) -> Option<Vec<WikiPiece>> {
+    let mut out = Vec::new();
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(mid) = text[from..].find("](").map(|m| from + m) {
+        from = mid + 2;
+        let Some(open) = text[done..mid].rfind('[').map(|o| done + o) else {
+            continue;
+        };
+        let Some(close) = text[from..].find(')').map(|c| from + c) else {
+            break;
+        };
+        let dest = text[from..close].trim();
+        let path = dest.split('#').next().unwrap_or(dest);
+        let names_a_file = Path::new(path).extension().is_some_and(|e| {
+            let e = e.to_string_lossy();
+            is_image_ext(&e) || matches!(&*e, "md" | "markdown" | "pdf" | "csv")
+        });
+        if !dest.contains(' ') || dest.contains('\n') || !names_a_file {
+            continue;
         }
-        _ => false,
-    }) || has_split_brackets(v)
+        let label = text[open + 1..mid].to_string();
+        let embed = text[done..open].ends_with('!');
+        let start = open - usize::from(embed);
+        if start > done {
+            out.push(WikiPiece::Text(text[done..start].to_string()));
+        }
+        let url = dest.to_string();
+        out.push(if embed {
+            WikiPiece::Embed { url, label }
+        } else {
+            WikiPiece::Link { url, label }
+        });
+        done = close + 1;
+        from = done;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if done < text.len() {
+        out.push(WikiPiece::Text(text[done..].to_string()));
+    }
+    Some(out)
+}
+
+/// `**Note: **text`: a space before the closing `**` keeps CommonMark from
+/// closing the bold, and rich-text exports write it often.
+fn loose_bold(v: Vec<Inline>) -> Vec<Inline> {
+    let mut out = Vec::with_capacity(v.len());
+    for i in v {
+        let Inline::Text(t) = i else {
+            out.push(i);
+            continue;
+        };
+        let mut rest = t.as_str();
+        while let Some((open, close)) = rest.find("**").and_then(|open| {
+            let inner = &rest[open + 2..];
+            let len = inner.find("**")?;
+            let bold = &inner[..len];
+            (bold.ends_with(' ') && !bold.starts_with([' ', '*']) && !bold.contains('\n'))
+                .then_some((open, open + 2 + len))
+        }) {
+            if open > 0 {
+                out.push(Inline::Text(rest[..open].to_string()));
+            }
+            out.push(Inline::Strong(vec![Inline::Text(
+                rest[open + 2..close].to_string(),
+            )]));
+            rest = &rest[close + 2..];
+        }
+        if !rest.is_empty() {
+            out.push(Inline::Text(rest.to_string()));
+        }
+    }
+    out
+}
+
+/// `H~2~O`: a short run between single tildes right after a letter or
+/// digit. `~this~` standing apart is strikethrough, which the parser reads.
+fn subscripts(v: Vec<Inline>) -> Vec<Inline> {
+    let mut out = Vec::with_capacity(v.len());
+    for i in v {
+        let Inline::Text(t) = i else {
+            out.push(i);
+            continue;
+        };
+        let mut done = 0;
+        let mut from = 0;
+        while let Some(open) = t[from..].find('~').map(|o| from + o) {
+            from = open + 1;
+            let Some(len) = t[from..].find('~') else {
+                break;
+            };
+            let sub = &t[from..from + len];
+            let after_word = t[..open].ends_with(|c: char| c.is_ascii_alphanumeric() || c == ')');
+            if !after_word
+                || sub.is_empty()
+                || sub.chars().count() > 8
+                || !sub
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "+-=()".contains(c))
+            {
+                continue;
+            }
+            if open > done {
+                out.push(Inline::Text(t[done..open].to_string()));
+            }
+            out.push(Inline::Tag {
+                tag: InlineTag::Sub,
+                children: vec![Inline::Text(sub.to_string())],
+            });
+            done = from + len + 1;
+            from = done;
+        }
+        if done < t.len() {
+            out.push(Inline::Text(t[done..].to_string()));
+        }
+    }
+    out
+}
+
+/// Whether the `^[` after `before` opens a footnote rather than a regular
+/// expression (`/^[a-z]/`): it follows a word or the end of a sentence.
+fn opens_footnote(before: &str) -> bool {
+    before
+        .trim_end_matches(' ')
+        .ends_with(|c: char| c.is_alphanumeric() || ".,;:!?)」』）。，；：！？”’".contains(c))
+}
+
+/// Take the first `^[note]` out of `v`, leaving a link to footnote `label`.
+/// Returns the note. A note has words in it, unlike `^[a-z]`.
+pub fn take_inline_footnote(v: &mut Vec<Inline>, label: &str) -> Option<Vec<Inline>> {
+    if !v
+        .iter()
+        .any(|i| matches!(i, Inline::Text(t) if t.contains('^')))
+    {
+        return None;
+    }
+    let merged = merge_texts(std::mem::take(v));
+    let open = merged.iter().enumerate().find_map(|(n, i)| match i {
+        Inline::Text(t) => t
+            .match_indices("^[")
+            .map(|(at, _)| at)
+            .find(|&at| match at {
+                0 => n > 0,
+                _ => opens_footnote(&t[..at]),
+            })
+            .map(|at| (n, at)),
+        _ => None,
+    });
+    // The `]` that closes it: brackets inside the note come in pairs.
+    let close = open.and_then(|(first, at)| {
+        let mut depth = 0;
+        merged.iter().enumerate().skip(first).find_map(|(n, i)| {
+            let Inline::Text(t) = i else { return None };
+            let from = if n == first { at + 1 } else { 0 };
+            t[from..].char_indices().find_map(|(i, c)| {
+                depth += match c {
+                    '[' => 1,
+                    ']' => -1,
+                    _ => 0,
+                };
+                (c == ']' && depth == 0).then_some((n, from + i))
+            })
+        })
+    });
+    let close = close.filter(|&(last, close)| {
+        let (first, open) = open.unwrap_or_default();
+        first != last
+            || matches!(&merged[first], Inline::Text(t) if t[open + 2..close]
+                .contains(|c: char| c == ' ' || (!c.is_ascii() && c.is_alphabetic())))
+    });
+    let (Some((first, open)), Some((last, close))) = (open, close) else {
+        *v = merged;
+        return None;
+    };
+    let mut note = Vec::new();
+    let text = |s: &str, out: &mut Vec<Inline>| {
+        if !s.is_empty() {
+            out.push(Inline::Text(s.to_string()));
+        }
+    };
+    for (n, i) in merged.into_iter().enumerate() {
+        let Inline::Text(t) = &i else {
+            if n > first && n < last {
+                note.push(i);
+            } else {
+                v.push(i);
+            }
+            continue;
+        };
+        let (from, to) = (
+            if n == first { open + 2 } else { 0 },
+            if n == last { close } else { t.len() },
+        );
+        if n < first || n > last {
+            v.push(i);
+            continue;
+        }
+        if n == first {
+            text(&t[..open], v);
+            v.push(Inline::Link {
+                url: format!("#^{label}"),
+                children: vec![Inline::Text(format!("[{label}]"))],
+            });
+        }
+        text(&t[from..to], &mut note);
+        if n == last {
+            text(&t[close + 1..], v);
+        }
+    }
+    Some(note)
+}
+
+/// `:white_check_mark:` as ✅. The colons must stand apart from words, so
+/// `10:30:00` and `a:b:c` stay as written.
+fn emoji_shortcodes(t: String) -> String {
+    if !t.contains(':') {
+        return t;
+    }
+    let mut out = String::new();
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(open) = t[from..].find(':').map(|o| from + o) {
+        from = open + 1;
+        let Some(len) = t[from..].find(|c: char| {
+            !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '+' | '-'))
+        }) else {
+            break;
+        };
+        let end = from + len;
+        let apart = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric() && c != ':');
+        if len == 0
+            || !t[end..].starts_with(':')
+            || !apart(t[..open].chars().next_back())
+            || !apart(t[end + 1..].chars().next())
+        {
+            continue;
+        }
+        if let Some(e) = emojis::get_by_shortcode(&t[from..end]) {
+            out.push_str(&t[done..open]);
+            out.push_str(e.as_str());
+            done = end + 1;
+            from = done;
+        }
+    }
+    if done == 0 {
+        return t;
+    }
+    out.push_str(&t[done..]);
+    out
+}
+
+/// Drop Logseq's block properties (`id:: 64f0…`, `collapsed:: true`), which
+/// it writes under a block's text and does not show.
+pub fn strip_block_properties(v: Vec<Inline>) -> Vec<Inline> {
+    let is_property = |line: &str| {
+        let line = line.trim();
+        line.strip_prefix("id:: ")
+            .is_some_and(|id| id.len() == 36 && id.bytes().filter(|b| *b == b'-').count() == 4)
+            || matches!(line, "collapsed:: true" | "collapsed:: false")
+    };
+    if !v
+        .iter()
+        .any(|i| matches!(i, Inline::Text(t) if t.lines().any(is_property)))
+    {
+        return v;
+    }
+    let mut out = Vec::new();
+    for i in merge_texts(v) {
+        match i {
+            Inline::Text(t) => {
+                let kept: Vec<&str> = t.split('\n').filter(|l| !is_property(l)).collect();
+                let kept = kept.join("\n");
+                if !kept.is_empty() {
+                    out.push(Inline::Text(kept));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `[/] text` at the start of a list item: a task state from a theme or a
+/// plugin. Returns whether the box is checked and the text without the mark;
+/// a dropped task (`[-]`) reads as done and struck through.
+pub fn custom_task(v: &[Inline]) -> Option<(bool, Vec<Inline>)> {
+    let Some(Inline::Text(first)) = v.first() else {
+        return None;
+    };
+    if !first.starts_with('[') {
+        return None;
+    }
+    let mut v = merge_texts(v.to_vec());
+    let Some(Inline::Text(first)) = v.first_mut() else {
+        return None;
+    };
+    let mut chars = first.chars();
+    let (Some('['), Some(mark), Some(']'), Some(' ')) =
+        (chars.next(), chars.next(), chars.next(), chars.next())
+    else {
+        return None;
+    };
+    if !matches!(mark, '/' | '-' | '>' | '<' | '!' | '?' | '*') {
+        return None;
+    }
+    *first = chars.as_str().to_string();
+    if mark == '-' {
+        return Some((true, vec![Inline::Strike(v)]));
+    }
+    Some((false, v))
 }
 
 /// pulldown-cmark emits `[[x]]` as five text runs; `[` alone in one run
-/// still needs a merge.
+/// still needs a merge, as do the other two-character markers.
 fn has_split_brackets(v: &[Inline]) -> bool {
     v.windows(2).any(|w| {
         matches!((&w[0], &w[1]), (Inline::Text(a), Inline::Text(b))
-            if (a.ends_with('[') && b.starts_with('['))
-                || (a.ends_with('=') && b.starts_with('=')))
+            if [('[', '['), ('=', '='), (']', '('), ('*', '*')]
+                .iter()
+                .any(|(end, start)| a.ends_with(*end) && b.starts_with(*start)))
     })
 }
 
@@ -588,25 +1290,154 @@ pub fn callout_default_title(kind: &str) -> String {
 /// One piece of an HTML block, in order.
 #[derive(Debug, PartialEq)]
 pub enum HtmlPiece {
-    /// Markdown text between tags.
+    /// Markdown text between tags. Inline tags (`<b>`, `<img>`, `<a>`) stay
+    /// in it; the Markdown parser hands them back one by one.
     Text(String),
-    OpenAside,
-    CloseAside,
-    /// `<details>`; `true` when it has the `open` attribute.
-    OpenDetails(bool),
-    CloseDetails,
-    /// `<summary>…</summary>` text.
+    /// A block tag that holds others.
+    Open(BlockTag, Attrs),
+    Close(BlockTag),
+    /// `<summary>…</summary>` text, its inline tags kept.
     Summary(String),
-    Image {
-        src: String,
-        alt: String,
+    /// `<pre>`: the language its class names, and its text.
+    Pre {
+        lang: Option<String>,
+        code: String,
     },
+    Rule,
+    /// `<iframe>`, `<video>`, `<audio>`: shown as a link to its source.
+    Media(String),
     /// `<br>`, `<p>`, `</p>`, `<div>`: a paragraph or line break.
     Break,
 }
 
+/// The block tags whose structure is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockTag {
+    Aside,
+    Details,
+    Heading(u8),
+    Quote,
+    List,
+    OrderedList,
+    Item,
+    Table,
+    Row,
+    Cell,
+    HeadCell,
+}
+
+/// The attributes that change how a [`BlockTag`] reads.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attrs {
+    /// `<details open>`.
+    pub open: bool,
+    /// `<ol start="3">`.
+    pub start: Option<u64>,
+    pub align: Align,
+    pub colspan: usize,
+    pub rowspan: usize,
+    /// `<table header-row="true">`.
+    pub header_row: bool,
+}
+
+impl BlockTag {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "aside" => Self::Aside,
+            "details" => Self::Details,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Self::Heading(name.as_bytes()[1] - b'0'),
+            "blockquote" => Self::Quote,
+            "ul" | "menu" => Self::List,
+            "ol" => Self::OrderedList,
+            "li" => Self::Item,
+            "table" => Self::Table,
+            "tr" => Self::Row,
+            "td" => Self::Cell,
+            "th" => Self::HeadCell,
+            _ => return None,
+        })
+    }
+}
+
+/// Inline tags left in a block's text for the Markdown parser.
+fn is_inline_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "abbr"
+            | "b"
+            | "big"
+            | "br"
+            | "cite"
+            | "code"
+            | "del"
+            | "dfn"
+            | "em"
+            | "font"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "mark"
+            | "q"
+            | "s"
+            | "samp"
+            | "small"
+            | "span"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "time"
+            | "tt"
+            | "u"
+            | "var"
+            | "wbr"
+    )
+}
+
+/// The lowercase name of the tag whose inside is `tag` (`/td`, `img src=…`).
+pub fn tag_name(tag: &str) -> String {
+    tag.trim_start_matches('/')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Where the tag that starts `tail` ends: its `>`, outside quotes.
+fn tag_end(tail: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in tail.char_indices() {
+        match (quote, c) {
+            (None, '>') => return Some(i),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            _ => {}
+        }
+    }
+    // An unbalanced quote: the first `>` ends it.
+    tail.find('>')
+}
+
+/// Split `html` after the closing tag `</name…>`: what comes before it, and
+/// what comes after.
+fn until_close<'a>(html: &'a str, name: &str) -> (&'a str, &'a str) {
+    let close = html.match_indices("</").find(|(at, _)| {
+        html.get(at + 2..at + 2 + name.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    match close {
+        Some((at, _)) => {
+            let after = html[at..].find('>').map_or(html.len(), |g| at + g + 1);
+            (&html[..at], &html[after..])
+        }
+        None => (html, ""),
+    }
+}
+
 /// Tokenize an HTML block into the pieces rmdv understands. Every other
-/// tag is dropped and its text kept; comments are dropped.
+/// tag is dropped and its text kept; comments, scripts and styles are
+/// dropped whole.
 pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
     let mut out = Vec::new();
     let mut text = String::new();
@@ -628,69 +1459,76 @@ pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
             };
             continue;
         }
-        let Some(gt) = tail.find('>') else {
-            text.push_str(tail);
-            rest = "";
+        let Some(gt) = tag_end(tail) else {
+            rest = tail;
             break;
         };
         let tag = &tail[1..gt];
-        rest = &tail[gt + 1..];
-        let closing = tag.starts_with('/');
-        let name: String = tag
-            .trim_start_matches('/')
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_lowercase();
+        let name = tag_name(tag);
         if name.is_empty() {
             // `a < b>` and the like: not a tag.
-            text.push_str(&tail[..gt + 1]);
+            text.push('<');
+            rest = &tail[1..];
+            continue;
+        }
+        rest = &tail[gt + 1..];
+        if is_inline_tag(&name) {
+            // A tag written over several lines must not look like
+            // Markdown lines of its own.
+            text.push_str(&tail[..gt + 1].replace('\n', " "));
+            continue;
+        }
+        let closing = tag.starts_with('/');
+        if let Some(block) = BlockTag::from_name(&name) {
+            flush(&mut text, &mut out);
+            out.push(if closing {
+                HtmlPiece::Close(block)
+            } else {
+                HtmlPiece::Open(block, attrs(tag))
+            });
             continue;
         }
         match (name.as_str(), closing) {
-            ("aside", false) => {
-                flush(&mut text, &mut out);
-                out.push(HtmlPiece::OpenAside);
-            }
-            ("aside", true) => {
-                flush(&mut text, &mut out);
-                out.push(HtmlPiece::CloseAside);
-            }
-            ("details", false) => {
-                flush(&mut text, &mut out);
-                let open = tag
-                    .split_whitespace()
-                    .skip(1)
-                    .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case("open"));
-                out.push(HtmlPiece::OpenDetails(open));
-            }
-            ("details", true) => {
-                flush(&mut text, &mut out);
-                out.push(HtmlPiece::CloseDetails);
-            }
             ("summary", false) => {
                 flush(&mut text, &mut out);
-                let end = rest.to_ascii_lowercase().find("</summary");
-                let (inner, after) = match end {
-                    Some(e) => {
-                        let close = rest[e..].find('>').map(|g| e + g + 1).unwrap_or(rest.len());
-                        (&rest[..e], &rest[close..])
-                    }
-                    None => (rest, ""),
-                };
-                out.push(HtmlPiece::Summary(strip_tags(inner).trim().to_string()));
+                let (inner, after) = until_close(rest, "summary");
+                out.push(HtmlPiece::Summary(inner.trim().to_string()));
                 rest = after;
             }
-            ("img", false) => {
+            ("pre", false) => {
+                flush(&mut text, &mut out);
+                let (inner, after) = until_close(rest, "pre");
+                let lang = language(tag).or_else(|| {
+                    let code = inner.trim_start().strip_prefix("<code")?;
+                    language(&code[..code.find('>')?])
+                });
+                let code = decode_entities(&strip_tags(inner));
+                let code = code.strip_prefix('\n').unwrap_or(&code);
+                out.push(HtmlPiece::Pre {
+                    lang,
+                    code: format!("{}\n", code.trim_end_matches('\n')),
+                });
+                rest = after;
+            }
+            ("script" | "style" | "template" | "head" | "noscript", false) => {
+                rest = until_close(rest, &name).1;
+            }
+            ("hr", _) => {
+                flush(&mut text, &mut out);
+                out.push(HtmlPiece::Rule);
+            }
+            ("iframe" | "video" | "audio" | "embed", false) => {
                 flush(&mut text, &mut out);
                 if let Some(src) = attr(tag, "src") {
-                    out.push(HtmlPiece::Image {
-                        src,
-                        alt: attr(tag, "alt").unwrap_or_default(),
-                    });
+                    out.push(HtmlPiece::Media(src));
                 }
             }
-            ("br", _) | ("p", _) | ("div", _) | ("hr", _) => {
+            (
+                "p" | "div" | "center" | "section" | "article" | "header" | "footer" | "main"
+                | "nav" | "figure" | "figcaption" | "caption" | "dl" | "dt" | "dd" | "address"
+                | "columns" | "column" | "form" | "fieldset",
+                _,
+            ) => {
                 flush(&mut text, &mut out);
                 out.push(HtmlPiece::Break);
             }
@@ -700,6 +1538,149 @@ pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
     text.push_str(rest);
     flush(&mut text, &mut out);
     out
+}
+
+fn attrs(tag: &str) -> Attrs {
+    let number = |name| attr(tag, name).and_then(|v| v.trim().parse::<u64>().ok());
+    let span = |name| number(name).unwrap_or(1).clamp(1, 100) as usize;
+    let style = attr(tag, "style").unwrap_or_default().to_ascii_lowercase();
+    let align = attr(tag, "align").or_else(|| {
+        let (_, v) = style.split_once("text-align")?;
+        let v = v.trim_start().strip_prefix(':')?;
+        Some(v.split(';').next()?.trim().to_string())
+    });
+    Attrs {
+        open: tag
+            .split_whitespace()
+            .skip(1)
+            .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case("open")),
+        start: number("start"),
+        align: match align.map(|a| a.to_ascii_lowercase()).as_deref() {
+            Some("left") => Align::Left,
+            Some("center") => Align::Center,
+            Some("right") => Align::Right,
+            _ => Align::None,
+        },
+        colspan: span("colspan"),
+        rowspan: span("rowspan"),
+        header_row: attr(tag, "header-row").is_some_and(|v| v == "true"),
+    }
+}
+
+/// The language in `class="language-rust"` or `class="lang-rust"`.
+fn language(tag: &str) -> Option<String> {
+    let class = attr(tag, "class")?;
+    class
+        .split_whitespace()
+        .find_map(|c| {
+            c.strip_prefix("language-")
+                .or_else(|| c.strip_prefix("lang-"))
+        })
+        .map(str::to_string)
+}
+
+/// `&lt;`, `&gt;`, `&amp;`, quotes, `&nbsp;` and numeric references, as code
+/// and attribute values need them.
+pub fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest.find(';').filter(|end| *end <= 10).and_then(|end| {
+            let c = match &rest[1..end] {
+                "lt" => '<',
+                "gt" => '>',
+                "amp" => '&',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => '\u{a0}',
+                name => {
+                    let n = name.strip_prefix('#')?;
+                    let code = match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => n.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, end))
+        });
+        match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An `<img>` tag's source, description and width.
+pub fn image_tag(tag: &str) -> Option<(String, String, Option<u32>)> {
+    let src = decode_entities(&attr(tag, "src")?);
+    let alt = decode_entities(&attr(tag, "alt").unwrap_or_default());
+    let width = attr(tag, "width").or_else(|| {
+        let style = attr(tag, "style")?.to_ascii_lowercase();
+        style.split(';').find_map(|rule| {
+            let (name, value) = rule.split_once(':')?;
+            (name.trim() == "width").then(|| value.trim().to_string())
+        })
+    });
+    Some((src, alt, width.and_then(|w| pixels(&w))))
+}
+
+/// `300`, `300px` → 300; a percentage has no width of its own.
+fn pixels(w: &str) -> Option<u32> {
+    let w = w.trim();
+    let w = w.strip_suffix("px").unwrap_or(w).trim();
+    let n = w.parse::<f32>().ok()?.round() as u32;
+    (n > 0).then_some(n)
+}
+
+/// The width an app wrote after an image: Bear's
+/// `<!-- {"width":300} -->`, Logseq's `{:height 200, :width 400}`.
+pub fn trailing_width(note: &str) -> Option<u32> {
+    let note = note.trim();
+    let after = if let Some(json) = note.strip_prefix("<!--") {
+        json.split_once("\"width\"")?
+            .1
+            .trim_start()
+            .strip_prefix(':')?
+    } else if note.starts_with("{:") && note.ends_with('}') {
+        note.split_once(":width")?.1
+    } else {
+        return None;
+    };
+    let digits: String = after
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    pixels(&digits)
+}
+
+/// Split Obsidian's size off an image description: `Cat|300`, `Cat|300x200`,
+/// or the size alone.
+pub fn split_image_size(alt: &str) -> (&str, Option<u32>) {
+    let (text, size) = match alt.rsplit_once('|') {
+        Some((t, s)) => (t.trim_end(), s.trim()),
+        None => ("", alt.trim()),
+    };
+    let (w, h) = size.split_once('x').unwrap_or((size, "1"));
+    let digits = |s: &str| !s.is_empty() && s.len() < 5 && s.bytes().all(|b| b.is_ascii_digit());
+    // `![1](a.png)` is a description, not a one-pixel image.
+    let wide_enough = alt.contains('|') || w.len() > 1;
+    if digits(w) && digits(h) && wide_enough {
+        (text, pixels(w))
+    } else {
+        (alt, None)
+    }
 }
 
 /// Text of `html` with every tag removed.
@@ -721,7 +1702,7 @@ pub fn strip_tags(html: &str) -> String {
 }
 
 /// The value of attribute `name` in a tag's inside (`img src="a.png"`).
-fn attr(tag: &str, name: &str) -> Option<String> {
+pub fn attr(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
     while let Some(at) = lower[from..].find(name) {
@@ -736,19 +1717,14 @@ fn attr(tag: &str, name: &str) -> Option<String> {
         return Some(match v.chars().next() {
             Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or("").to_string(),
             _ => v
-                .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .split(|c: char| c.is_whitespace() || c == '>')
                 .next()
                 .unwrap_or("")
+                .trim_end_matches('/')
                 .to_string(),
         });
     }
     None
-}
-
-/// The text an inline HTML tag stands for: a line break for `<br>`.
-pub fn inline_html_text(html: &str) -> Option<&'static str> {
-    let t = html.trim().to_ascii_lowercase();
-    (t.starts_with("<br")).then_some("\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -929,8 +1905,7 @@ mod tests {
 
     #[test]
     fn highlights_pair_and_leave_comparisons() {
-        let mut e = Vec::new();
-        let v = enrich_inlines(vec![Inline::Text("a ==b== c".into())], &mut e);
+        let v = enrich_inlines(vec![Inline::Text("a ==b== c".into())]);
         assert_eq!(
             v,
             vec![
@@ -939,39 +1914,36 @@ mod tests {
                 Inline::Text(" c".into()),
             ]
         );
-        let v = enrich_inlines(vec![Inline::Text("x == y and z == w".into())], &mut e);
+        let v = enrich_inlines(vec![Inline::Text("x == y and z == w".into())]);
         assert_eq!(v, vec![Inline::Text("x == y and z == w".into())]);
-        let v = enrich_inlines(vec![Inline::Text("a === b".into())], &mut e);
+        let v = enrich_inlines(vec![Inline::Text("a === b".into())]);
         assert_eq!(v, vec![Inline::Text("a === b".into())]);
         // Across inline formatting.
-        let v = enrich_inlines(
-            vec![
-                Inline::Text("==".into()),
-                Inline::Strong(vec![Inline::Text("bold".into())]),
-                Inline::Text("==".into()),
-            ],
-            &mut e,
-        );
+        let v = enrich_inlines(vec![
+            Inline::Text("==".into()),
+            Inline::Strong(vec![Inline::Text("bold".into())]),
+            Inline::Text("==".into()),
+        ]);
         assert_eq!(
             v,
             vec![Inline::Highlight(vec![Inline::Strong(vec![Inline::Text(
                 "bold".into()
             )])])]
         );
-        assert!(e.is_empty());
     }
 
     #[test]
-    fn image_embeds_are_returned_and_note_embeds_stay_links() {
-        let mut e = Vec::new();
-        let v = enrich_inlines(
-            vec![Inline::Text("![[a b.png|200]] ![[Note]]".into())],
-            &mut e,
-        );
-        assert_eq!(e, vec![("wiki:a b.png".to_string(), "200".to_string())]);
+    fn image_embeds_become_images_and_note_embeds_stay_links() {
+        let v = enrich_inlines(vec![Inline::Text("![[a b.png|200]] ![[Note]]".into())]);
         assert_eq!(
             v,
             vec![
+                Inline::Image {
+                    url: "wiki:a b.png".into(),
+                    alt: "a b.png".into(),
+                    link: None,
+                    width: Some(200),
+                },
                 Inline::Text(" ".into()),
                 Inline::Link {
                     url: "wiki:Note".into(),
@@ -1010,35 +1982,163 @@ mod tests {
 
     #[test]
     fn html_pieces_cover_notion_callouts_and_toggles() {
+        let open = |tag| HtmlPiece::Open(tag, attrs(""));
         assert_eq!(
             html_pieces("<aside>\n💡 Tip text\n"),
             vec![
-                HtmlPiece::OpenAside,
+                open(BlockTag::Aside),
                 HtmlPiece::Text("\n💡 Tip text\n".into())
             ]
         );
         assert_eq!(
             html_pieces("<details>\n<summary>Title <b>x</b></summary>\nBody\n"),
             vec![
-                HtmlPiece::OpenDetails(false),
-                HtmlPiece::Summary("Title x".into()),
+                open(BlockTag::Details),
+                HtmlPiece::Summary("Title <b>x</b>".into()),
                 HtmlPiece::Text("\nBody\n".into())
             ]
         );
+        let Some(HtmlPiece::Open(BlockTag::Details, a)) = html_pieces("<details open>").pop()
+        else {
+            panic!("details");
+        };
+        assert!(a.open);
+    }
+
+    #[test]
+    fn html_pieces_keep_inline_tags_and_drop_what_does_not_show() {
         assert_eq!(
-            html_pieces("<!-- c --><img width=200 src=\"a b.png\" alt='A'/>"),
-            vec![HtmlPiece::Image {
-                src: "a b.png".into(),
-                alt: "A".into()
+            html_pieces("<!-- c --><style>p{}</style><center>a <img\n src='x>y.png'></center>"),
+            vec![
+                HtmlPiece::Break,
+                HtmlPiece::Text("a <img  src='x>y.png'>".into()),
+                HtmlPiece::Break,
+            ]
+        );
+        assert_eq!(
+            html_pieces("<pre class=\"lang-c\">a &lt; <b>b</b>\n</pre>"),
+            vec![HtmlPiece::Pre {
+                lang: Some("c".into()),
+                code: "a < b\n".into()
             }]
         );
+        assert_eq!(html_pieces("a < b"), vec![HtmlPiece::Text("a < b".into())]);
+    }
+
+    #[test]
+    fn image_tags_give_source_text_and_width() {
+        let img = |t| image_tag(t).unwrap();
         assert_eq!(
-            html_pieces("<span style=\"color:red\">red</span>"),
-            vec![HtmlPiece::Text("red".into())]
+            img("img width=200 src=\"a b.png\" alt='A &amp; B'/"),
+            ("a b.png".into(), "A & B".into(), Some(200))
         );
+        assert_eq!(img("img src='?a&#x3D;1&#38;b&c;'").0, "?a=1&b&c;");
+        assert_eq!(img("img src=http://x.y/a/b.png/").0, "http://x.y/a/b.png");
+        assert_eq!(img("img src=a.png style=\"width: 40px; x:y\"").2, Some(40));
+        assert_eq!(img("img src=a.png width=\"50%\"").2, None);
+        assert_eq!(image_tag("img alt=x"), None);
+    }
+
+    #[test]
+    fn image_sizes_come_off_the_description() {
+        assert_eq!(split_image_size("Cat|300"), ("Cat", Some(300)));
+        assert_eq!(split_image_size("300x200"), ("", Some(300)));
+        assert_eq!(split_image_size("Fig 3"), ("Fig 3", None));
+        assert_eq!(split_image_size("a|b"), ("a|b", None));
+        assert_eq!(split_image_size("1"), ("1", None));
+        assert_eq!(trailing_width("<!-- {\"width\":300} -->"), Some(300));
+        assert_eq!(trailing_width("{:height 20, :width 40}"), Some(40));
+        assert_eq!(trailing_width("<!-- width -->"), None);
+    }
+
+    #[test]
+    fn source_masks_keep_every_offset() {
+        for src in [
+            r"a \( x^2 \) b",
+            "\\[\nx = 1\n\\]\n",
+            "中 %%註解%% 文\r\n%%\nx\n%%\n",
+        ] {
+            let masked = mask_source(src);
+            assert_ne!(masked, src);
+            assert_eq!(masked.len(), src.len());
+            let lines = |s: &str| s.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>();
+            assert_eq!(lines(&masked), lines(src));
+        }
+    }
+
+    #[test]
+    fn indented_text_that_is_no_code_is_masked() {
+        for src in [
+            "text\n    %%gone%%\n",
+            "- item\n\n    %%gone%%\n",
+            "- a\n  - b\n\n    %%gone%%\n",
+            "10. item\n\n    \\( x^2 \\)\n",
+        ] {
+            assert_ne!(mask_source(src), src);
+        }
+    }
+
+    /// One long line of the same character took quadratic time.
+    #[test]
+    fn a_long_run_of_one_character_is_scanned_once() {
+        for c in ["a", "$", "`", " "] {
+            let src = format!("%%\nx{}\n", c.repeat(2_000_000));
+            let started = std::time::Instant::now();
+            mask_source(&src);
+            assert!(started.elapsed().as_secs() < 10, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn source_masks_leave_text_and_code_alone() {
+        for src in [
+            r"see \[1\] and \(as before\)",
+            r"`\(x\)` and ``%%a%%``",
+            "```\n%%a%%\n\\[ x^2 \\]\n```\n",
+            "~~~\n%%a%%\n~~~\n",
+            "$$\na \\\\[4pt] b = c \\]\n$$\n",
+            r"escaped \\(x\\)",
+            "50%% off",
+            "about %%{init: x}%% here",
+            "text\n\n    printf(\"%%keep%%\");\n\n\t\\( x^2 \\)\n",
+            "- item\n\n      %%keep%%\n",
+            "> quote\n>\n>     %%keep%%\n",
+        ] {
+            assert_eq!(mask_source(src), src);
+        }
+    }
+
+    #[test]
+    fn bare_urls_end_where_the_sentence_goes_on() {
+        let urls = |s: &str| -> Vec<String> {
+            bare_urls(s).into_iter().map(|r| s[r].to_string()).collect()
+        };
+        assert_eq!(urls("(see http://a.b/c_(d))."), ["http://a.b/c_(d)"]);
         assert_eq!(
-            html_pieces("<details open>"),
-            vec![HtmlPiece::OpenDetails(true)]
+            urls("看https://a.b/文。www.c.d！"),
+            ["https://a.b/文", "www.c.d"]
+        );
+        assert!(urls("https:// http://. www. xhttp://a.b wwww.x.y").is_empty());
+    }
+
+    #[test]
+    fn shortcodes_and_subscripts_need_their_context() {
+        let one = |s: &str| enrich_inlines(vec![Inline::Text(s.into())]);
+        let same = |s: &str| assert_eq!(one(s), vec![Inline::Text(s.into())]);
+        assert_eq!(one("ok :tada:!"), vec![Inline::Text("ok 🎉!".into())]);
+        same("at 10:30:00");
+        same("std:tada:x, std::hash::Hash and :not_an_emoji:");
+        same("~/a and ~/b");
+        same("a~long words here~ b");
+        assert_eq!(
+            one("CO~2~"),
+            vec![
+                Inline::Text("CO".into()),
+                Inline::Tag {
+                    tag: InlineTag::Sub,
+                    children: vec![Inline::Text("2".into())]
+                }
+            ]
         );
     }
 

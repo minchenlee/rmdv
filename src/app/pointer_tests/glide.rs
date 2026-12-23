@@ -34,6 +34,24 @@ fn offset(app: &App) -> f32 {
         .map_or(0.0, |viewport| viewport.absolute_offset().y)
 }
 
+/// Where the block of source `line` is drawn, in window coordinates.
+fn top_of_line(app: &App, ui: &mut PointerUi, line: u32) -> f32 {
+    let idx = crate::ipc::lines::block_for_line(line, &app.block_lines).unwrap();
+    let (id, _) = app.ast[idx];
+    ui.find(
+        app,
+        Find {
+            text: None,
+            contains: None,
+            id: Some(crate::render::block_anchor_id(id)),
+            found: None,
+            found_text: None,
+        },
+    )
+    .map(|(bounds, _)| bounds.y - offset(app))
+    .expect("heading built")
+}
+
 #[test]
 fn a_key_step_glides_then_lands_on_the_full_distance() {
     let (mut app, mut ui, dir) = fixture("step");
@@ -96,22 +114,41 @@ fn an_outline_jump_far_down_glides_its_last_stretch_to_the_heading() {
         "the jump glides its last stretch"
     );
     settle(&mut app, &mut ui);
-    let idx = crate::ipc::lines::block_for_line(line, &app.block_lines).unwrap();
-    let (id, _) = app.ast[idx];
-    let found = ui
-        .find(
-            &app,
-            Find {
-                text: None,
-                contains: None,
-                id: Some(crate::render::block_anchor_id(id)),
-                found: None,
-                found_text: None,
-            },
-        )
-        .map(|(bounds, _)| bounds.y - offset(&app))
-        .expect("heading built");
+    let found = top_of_line(&app, &mut ui, line);
     let top = app.body_viewport.as_ref().unwrap().bounds().y;
     assert!((found - top).abs() < 2.0, "heading at {found}, top {top}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The rows between the view and the target are laid out only as the slide
+/// nears them, at heights the estimate gets wrong.
+#[test]
+fn a_jump_past_a_long_block_lands_on_the_heading() {
+    super::load_icon_font();
+    let (mut app, mut ui, dir) = fixture("long-block");
+    let rows: String = (0..600)
+        .map(|i| format!("| {i} | {} |\n", "ill ".repeat(i % 7 * 20)))
+        .collect();
+    let doc = format!(
+        "# Doc\n\n| Id | Notes |\n|---|---|\n{rows}\n## After\n\n{}",
+        "Paragraph.\n\n".repeat(60)
+    );
+    std::fs::write(dir.join("long.md"), &doc).expect("long.md");
+    for smooth in [true, false] {
+        app.prefs.smooth_scroll = smooth;
+        send(&mut app, &mut ui, Message::Open(dir.join("doc.md")));
+        settle(&mut app, &mut ui);
+        send(&mut app, &mut ui, Message::Open(dir.join("long.md")));
+        settle(&mut app, &mut ui);
+        let line = app.outline_sections.last().expect("sections").line;
+        send(&mut app, &mut ui, Message::ScrollToLine(line));
+        settle(&mut app, &mut ui);
+        let found = top_of_line(&app, &mut ui, line);
+        let top = app.body_viewport.as_ref().unwrap().bounds().y;
+        assert!(
+            (found - top).abs() < 2.0,
+            "smooth {smooth}: heading at {found}, top {top}"
+        );
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

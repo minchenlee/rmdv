@@ -7,7 +7,7 @@ use crate::theme::{LineSpacing, ReadingWidth};
 use iced::widget::column;
 
 /// Theme cards per line on the Theme row.
-const THEME_CARDS_PER_LINE: usize = 5;
+const THEME_CARDS_PER_LINE: usize = 4;
 
 /// Full reader-area page. One centered column with section headers and one
 /// row per setting; the row under the keyboard cursor is highlighted.
@@ -20,17 +20,21 @@ pub(in crate::app) fn settings_page<'a>(
     let rows = SettingsRow::visible();
     let mut page = Column::new().spacing(0);
     page = page.push(
-        irow![
-            container(text("Settings").size(22).color(pal.fg)).width(Length::Fill),
-            action_tip(
-                ghost_lu(ic::X, pal).on_press(Message::CloseSettings),
-                "Close Settings",
-                Some("Esc"),
-                iced::widget::tooltip::Position::Bottom,
-                pal,
-            ),
-        ]
-        .align_y(iced::Alignment::Center),
+        container(
+            irow![
+                container(text("Settings").size(24).font(semibold()).color(pal.fg))
+                    .width(Length::Fill),
+                action_tip(
+                    ghost_lu(ic::X, pal).on_press(Message::CloseSettings),
+                    "Close Settings",
+                    Some("Esc"),
+                    iced::widget::tooltip::Position::Bottom,
+                    pal,
+                ),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(Padding::from([0, 14])),
     );
 
     let mut section = None;
@@ -39,7 +43,7 @@ pub(in crate::app) fn settings_page<'a>(
         if section != Some(title) {
             section = Some(title);
             page = page.push(
-                container(text(title.to_uppercase()).size(11).color(pal.muted)).padding(Padding {
+                container(text(title).size(13).font(semibold()).color(pal.fg)).padding(Padding {
                     top: 26.0,
                     right: 14.0,
                     bottom: 6.0,
@@ -109,7 +113,8 @@ pub(in crate::app) fn settings_page<'a>(
 
 fn section_title(row: SettingsRow) -> &'static str {
     match row {
-        SettingsRow::Theme
+        SettingsRow::MatchSystem
+        | SettingsRow::Theme
         | SettingsRow::SoftSyntax
         | SettingsRow::Glass
         | SettingsRow::GlassOpacity
@@ -144,7 +149,7 @@ fn settings_row<'a>(
             .width(Length::Fill)
             .padding(Padding::from([12, 14]))
             .style(move |_| container::Style {
-                background: cursor.then(|| pal.active().into()),
+                background: cursor.then(|| pal.hover().into()),
                 border: Border {
                     radius: theme::radius::SM.into(),
                     ..Default::default()
@@ -162,6 +167,7 @@ fn settings_row<'a>(
 /// The message a switch row's switch sends; `None` for other rows.
 fn switch_toggle(row: SettingsRow) -> Option<Message> {
     Some(match row {
+        SettingsRow::MatchSystem => Message::ToggleMatchSystem,
         SettingsRow::SoftSyntax => Message::ToggleSoftSyntax,
         SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
         SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
@@ -198,6 +204,12 @@ fn labeled<'a>(
 fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Element<'a, Message> {
     match row {
         SettingsRow::Theme => theme_row(app, pal),
+        SettingsRow::MatchSystem => labeled(
+            "Match system appearance",
+            "One theme for light mode and one for dark; they switch with the system.".into(),
+            switch(app.follows_system(), Message::ToggleMatchSystem, pal),
+            pal,
+        ),
         SettingsRow::SoftSyntax => labeled(
             "Soft syntax colors",
             "Desaturated code colors on top of any theme.".into(),
@@ -311,7 +323,11 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
         ),
         SettingsRow::SmoothScroll => labeled(
             "Smooth scrolling",
-            "Keyboard scrolling and jumps glide instead of cutting.".into(),
+            if app.system.reduce_motion {
+                "Off while Reduce Motion is on in System Settings.".into()
+            } else {
+                "Keyboard scrolling and jumps glide instead of cutting.".into()
+            },
             switch(app.prefs.smooth_scroll, Message::ToggleSmoothScroll, pal),
             pal,
         ),
@@ -394,16 +410,37 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
 
 fn theme_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
     let entries = app.theme_entries();
-    let current = entries
-        .iter()
-        .find(|e| e.matches_current(&app.theme_id))
-        .map(|e| e.label().to_string())
-        .unwrap_or_default();
+    // While matching the system, the two themes it switches between.
+    let pair = app
+        .follows_system()
+        .then(|| [app.system_theme(false), app.system_theme(true)]);
+    let current = if pair.is_some() {
+        let themes = app.system_themes();
+        format!("Light: {}    Dark: {}", themes.light, themes.dark)
+    } else {
+        entries
+            .iter()
+            .find(|e| e.matches_current(&app.theme_id))
+            .map(|e| e.label().to_string())
+            .unwrap_or_default()
+    };
     let mut grid = Column::new().spacing(10);
     for line in entries.chunks(THEME_CARDS_PER_LINE) {
         let mut cards = irow![].spacing(10);
         for entry in line {
-            cards = cards.push(theme_card(entry, entry.matches_current(&app.theme_id), pal));
+            let mark = match &pair {
+                Some([light, _]) if entry.matches_current(light) => Some(ic::SUN),
+                Some([_, dark]) if entry.matches_current(dark) => Some(ic::MOON),
+                None if entry.matches_current(&app.theme_id) => Some(ic::CHECK),
+                _ => None,
+            };
+            cards = cards.push(theme_card(
+                entry,
+                app.theme_card_message(entry),
+                entry.matches_current(&app.theme_id),
+                mark,
+                pal,
+            ));
         }
         // Pad the last line so its cards keep the same width.
         for _ in line.len()..THEME_CARDS_PER_LINE {
@@ -418,7 +455,11 @@ fn theme_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
         ]
         .align_y(iced::Alignment::Center),
         grid,
-        text("Click a theme to switch; it is saved at once. Custom themes from the themes folder follow the presets.")
+        text(if pair.is_some() {
+            "Click a light theme for light mode and a dark theme for dark mode. Custom themes from the themes folder follow the presets."
+        } else {
+            "Click a theme to switch; it is saved at once. Custom themes from the themes folder follow the presets."
+        })
             .size(12)
             .color(pal.muted),
     ]
@@ -426,8 +467,21 @@ fn theme_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
     .into()
 }
 
-/// A theme swatch: its ground, sidebar strip, accent, and text lines.
-fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'a, Message> {
+/// Width of the selected theme card's ring, and the room every card keeps
+/// for it.
+const CARD_RING: f32 = 2.0;
+const CARD_INNER_RADIUS: f32 = theme::radius::MD - CARD_RING;
+
+/// A theme swatch: its ground, sidebar strip, accent, and text lines. The
+/// `mark` says why it is chosen: the theme in use, or the one for the
+/// system's light or dark mode.
+fn theme_card<'a>(
+    entry: &ThemeEntry,
+    message: Message,
+    selected: bool,
+    mark: Option<char>,
+    pal: Palette,
+) -> Element<'a, Message> {
     let tp = entry.palette();
     let bar = |color: Color, height: f32, fill: u16, rest: u16| {
         irow![
@@ -451,6 +505,10 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(tp.sidebar.into()),
+                border: Border {
+                    radius: iced::border::top_left(CARD_INNER_RADIUS),
+                    ..Default::default()
+                },
                 ..Default::default()
             }),
         column![
@@ -465,6 +523,10 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
     .width(Length::Fill)
     .style(move |_| container::Style {
         background: Some(tp.bg.into()),
+        border: Border {
+            radius: iced::border::top(CARD_INNER_RADIUS),
+            ..Default::default()
+        },
         ..Default::default()
     });
     let mut label = irow![container(
@@ -477,20 +539,26 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
     .clip(true)]
     .align_y(iced::Alignment::Center)
     .spacing(4);
-    if selected {
-        label = label.push(icon::glyph(ic::CHECK, 12.0, tp.accent));
+    if let Some(mark) = mark {
+        label = label.push(icon::glyph(mark, 12.0, tp.accent));
     }
     let label = container(label)
         .padding(Padding::from([5, 8]))
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(tp.sidebar.into()),
+            border: Border {
+                radius: iced::border::bottom(CARD_INNER_RADIUS),
+                ..Default::default()
+            },
             ..Default::default()
         });
+    // The ring is drawn under the card's content, so the content keeps
+    // clear of it and rounds its own corners.
     button(column![preview, label])
-        .padding(0)
+        .padding(CARD_RING)
         .width(Length::Fill)
-        .on_press(entry.message())
+        .on_press(message)
         .style(move |_, status| {
             let ring = if selected {
                 pal.accent
@@ -503,7 +571,7 @@ fn theme_card<'a>(entry: &ThemeEntry, selected: bool, pal: Palette) -> Element<'
                 background: Some(tp.bg.into()),
                 border: Border {
                     color: ring,
-                    width: if selected { 2.0 } else { 1.0 },
+                    width: if selected { CARD_RING } else { 1.0 },
                     radius: theme::radius::MD.into(),
                 },
                 ..Default::default()
@@ -525,7 +593,11 @@ fn glass_row<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
     );
     let main = labeled(
         "Window glass",
-        "Let the blurred desktop show through. macOS only.".into(),
+        if app.system.reduce_transparency {
+            "Off while Reduce Transparency is on in System Settings.".into()
+        } else {
+            "Let the blurred desktop show through. macOS only.".into()
+        },
         modes,
         pal,
     );
@@ -598,34 +670,12 @@ fn segmented<'a, const N: usize>(
             button(text(label).size(12.5))
                 .padding(Padding::from([5, 12]))
                 .on_press(press)
-                .style(move |_, status| button::Style {
-                    background: if on {
-                        Some(pal.surface_alt.into())
-                    } else if matches!(status, button::Status::Hovered) {
-                        Some(pal.hover().into())
-                    } else {
-                        None
-                    },
-                    text_color: if on { pal.fg } else { pal.muted },
-                    border: Border {
-                        radius: theme::radius::SM.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_, status| segment_style(on, true, status, pal)),
         );
     }
     container(modes)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| segment_track(pal))
         .into()
 }
 

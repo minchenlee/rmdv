@@ -1423,7 +1423,7 @@ impl App {
     pub(super) fn refresh_full_mindmap_preview_heights(&mut self) -> Task<Message> {
         if let Some(full) = self.full_mindmap.as_mut() {
             full.preview_generation = full.preview_generation.wrapping_add(1);
-            full.preview_height_cache.clear();
+            full.preview_height_cache.forget_measured();
             full.preview_window.clear_height_adjustments();
             if !full.preview_measurement_pending {
                 full.preview_measurement_range = None;

@@ -230,6 +230,9 @@ pub enum Level {
     /// A list item. `marker` is `Some` only on the item's first leaf.
     Item {
         marker: Option<Marker>,
+        /// Digits of the longest number in the item's list (1 for bullets
+        /// and tasks): all its items share one marker column.
+        digits: u8,
     },
 }
 
@@ -260,6 +263,8 @@ pub enum RowContent {
         /// Byte indexes of spaces drawn as line breaks: the soft breaks of
         /// the source, as the reader draws them (sorted).
         breaks: Vec<usize>,
+        /// Alignment of a table row's columns; empty for other roles.
+        aligns: Vec<crate::ast::Align>,
     },
     /// Drawn by a child widget the owner builds for the rows in
     /// [`super::View::band`]. `plain` is what a copy of the row writes.
@@ -292,6 +297,7 @@ impl RowSpec {
                 text,
                 runs,
                 breaks: Vec::new(),
+                aligns: Vec::new(),
             },
         }
     }
@@ -316,6 +322,7 @@ impl RowSpec {
                 text,
                 runs: out,
                 breaks: Vec::new(),
+                aligns: Vec::new(),
             },
         }
     }
@@ -373,7 +380,7 @@ impl RowSpec {
     /// The marker drawn on this row, if it starts a list item.
     pub fn marker(&self) -> Option<Marker> {
         self.levels.iter().rev().find_map(|l| match l {
-            Level::Item { marker } => *marker,
+            Level::Item { marker, .. } => *marker,
             Level::Quote => None,
         })
     }

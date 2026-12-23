@@ -21,12 +21,17 @@ use crate::doc::{
     Role, Selection, TableSelection,
 };
 use crate::edit::{
-    self, Action, Edit, InlineStyle, Lead, Level, Marker, Request, RowContent, RowKey, RowSpec,
-    SurfaceStyle, Target, TextPos, TextRole, View,
+    self, Action, Edit, HeldAt, HeldSpot, InlineStyle, Lead, Level, Marker, Request, RowContent,
+    RowKey, RowSpec, SurfaceStyle, Target, TextPos, TextRole, View,
 };
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+mod files;
+#[cfg(test)]
+pub(super) use files::drop_opens;
+pub use files::AddFiles;
 
 /// Debounce of the derived views after the last edit (spec 4.3).
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
@@ -86,6 +91,12 @@ pub(crate) struct Rich {
     pub(super) src: Option<SrcEditor>,
     /// Reads a PNG from the clipboard (tests swap it).
     pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
+    /// Reads the files on the clipboard (tests swap it).
+    pub(super) clipboard_files: fn() -> Vec<PathBuf>,
+    /// The files of a drop, until all have arrived.
+    dropped: Vec<PathBuf>,
+    /// The document they were dropped on: its path and `RichDoc::epoch`.
+    dropped_on: Option<(PathBuf, u64)>,
     /// The time an image paste is named after (tests swap it).
     pub(super) now: fn() -> doc::ImageTimestamp,
     /// Whether an asset name is taken (tests swap it to stand for a file
@@ -282,6 +293,9 @@ impl Default for Rich {
             lang: None,
             src: None,
             clipboard_image: clipboard_png,
+            clipboard_files: files::clipboard_files,
+            dropped: Vec::new(),
+            dropped_on: None,
             now: local_timestamp,
             asset_exists: |p| p.exists(),
             sel_bar: None,
@@ -758,6 +772,18 @@ impl RichDoc {
         None
     }
 
+    /// The node of block `g` that holds source line `line`, and how many
+    /// lines into it.
+    fn node_of_line(&self, g: Group, line: u32) -> (usize, usize) {
+        let offsets = self.doc.offsets();
+        let first_line = |i: usize| self.lines.line_for_byte(offsets[i]);
+        let i = (g.start..g.start + g.nodes)
+            .rev()
+            .find(|i| first_line(*i) <= line)
+            .unwrap_or(g.start);
+        (i, line.saturating_sub(first_line(i)) as usize)
+    }
+
     fn rebuild_embeds(&mut self, ast: &[(BlockId, Block)]) {
         self.embeds.clear();
         let nodes = self.doc.nodes();
@@ -856,10 +882,12 @@ impl RichDoc {
         self.doc.nodes()[i]
             .path()
             .iter()
-            .filter_map(|c| match c {
+            .enumerate()
+            .filter_map(|(d, c)| match c {
                 Container::Quote { .. } => Some(Level::Quote),
                 Container::Item { .. } => Some(Level::Item {
                     marker: markers.next().flatten().map(row_marker),
+                    digits: self.doc.list_digits(i, d),
                 }),
                 Container::List { .. } => None,
             })
@@ -931,12 +959,14 @@ impl RichDoc {
                     .map(|(r, m)| (r.len(), inline_style(m)))
                     .collect(),
                 breaks: rich.breaks().to_vec(),
+                aligns: Vec::new(),
             },
             Kind::Code { text, .. } => RowContent::Text {
                 role: TextRole::Code,
                 text: text.clone(),
                 runs: code_runs(text, &self.code_spans(i, ast)),
                 breaks: Vec::new(),
+                aligns: Vec::new(),
             },
             Kind::Table(t) => table_content(t),
             // Temporary compatibility arm for M4 rich block kinds until WP10 surface/app wires dedicated rows.
@@ -1592,12 +1622,15 @@ impl App {
                 }
                 Some(self.rich_open_src(node))
             }
-            // An image file dropped on the surface goes into the document
-            // (decision rows 115, 129); other files open as before.
-            Message::FileDropped(path)
-                if self.rich_shown() && crate::doc::is_supported_image_ext(path) =>
-            {
-                Some(self.rich_drop_image(path))
+            // Files dropped on the surface: images and files rmdv cannot
+            // show go into the document, the others open.
+            Message::FileDropped(path) if self.rich_shown() => {
+                Some(self.rich_file_dropped(path.clone()))
+            }
+            Message::RichDropGathered => Some(self.rich_drop_gathered()),
+            Message::RichFilesPlaced(Ok(add)) => Some(self.rich_files_placed((**add).clone())),
+            Message::RichFilesPlaced(Err(e)) => {
+                Some(self.show_error_toast(format!("Could not copy the files: {e}")))
             }
             Message::RichSrcUndo(redo) => Some(self.rich_src_undo(*redo)),
             // A click on a drawn diagram edits its source (decision row
@@ -1703,17 +1736,29 @@ impl App {
                 }
                 Some(self.update(Message::RichDiskLoaded(result.clone())))
             }
-            Message::ScrollBy(dy) if self.rich_shown() => {
-                let dy = *dy;
-                Some(self.rich_scroll(|v| v.scroll() + dy))
+            Message::ScrollToTop | Message::ScrollToBottom if self.rich_shown() => {
+                let top = matches!(msg, Message::ScrollToTop);
+                self.smooth_scroll.stop();
+                crate::native_swipe::cut_momentum();
+                Some(self.rich_scroll(|_| if top { 0.0 } else { f32::MAX }))
             }
-            Message::ScrollToTop if self.rich_shown() => Some(self.rich_scroll(|_| 0.0)),
-            Message::ScrollToBottom if self.rich_shown() => Some(self.rich_scroll(|_| f32::MAX)),
             Message::RichCopyAsMarkdown => Some(self.rich_copy_as_markdown()),
             Message::RichBlockOp(op) => Some(self.rich_block_op(*op)),
             Message::RichContextCopy => Some(self.rich_context_copy()),
             Message::RichContextCut => Some(self.rich_context_cut()),
+            // Edit › Paste: no menu opened on the document, so at the
+            // selection.
+            Message::RichMenuPaste => {
+                self.rich.pending_menu = None;
+                Some(self.update(Message::RichContextPaste))
+            }
             Message::RichContextPaste => {
+                let menu = self.rich.pending_menu.clone();
+                let target = self.rich_menu_target();
+                if let Some(task) = self.rich_paste_files(target) {
+                    return Some(task);
+                }
+                self.rich.pending_menu = menu;
                 Some(iced::clipboard::read().map(|t| Message::RichPasteText(t.unwrap_or_default())))
             }
             Message::RichPasteText(text) => Some(self.rich_paste_from_menu(text.clone())),
@@ -2384,22 +2429,10 @@ impl App {
     }
 
     fn rich_paste_from_menu(&mut self, text: String) -> Task<Message> {
-        let menu = self.rich.pending_menu.take();
-        let Some(rd) = self.rich.doc.as_ref() else {
-            return Task::none();
-        };
-        let target = menu
-            .and_then(|m| {
-                m.target.or_else(|| {
-                    m.caret.map(|c| {
-                        Target::Caret(TextPos {
-                            key: c.node.get(),
-                            byte: c.byte,
-                        })
-                    })
-                })
-            })
-            .or_else(|| rd.view.target());
+        let target = self.rich_menu_target();
+        if text.is_empty() {
+            return self.rich_paste_image(target);
+        }
         match target {
             Some(t) => self.rich_edit(Edit::Paste(text), t),
             None => Task::none(),
@@ -2415,13 +2448,20 @@ impl App {
         Task::none()
     }
 
-    fn rich_scroll(&mut self, to: impl Fn(&View) -> f32) -> Task<Message> {
+    pub(super) fn rich_scroll(&mut self, to: impl Fn(&View) -> f32) -> Task<Message> {
         if let Some(rd) = self.rich.doc.as_ref() {
             let y = to(&rd.view);
             rd.view.scroll_to(y);
         }
+        self.rich_scrolled()
+    }
+
+    /// The reader scrolled the surface: its scroll bar shows for a while,
+    /// and the tab remembers the place.
+    fn rich_scrolled(&mut self) -> Task<Message> {
         self.last_scroll_at = Some(std::time::Instant::now());
-        self.update_outline_spy(false)
+        self.history.arriving = None;
+        Task::batch([self.checkpoint_active_tab(), self.update_outline_spy(false)])
     }
 
     /// An external change while the document has unsaved edits: read the
@@ -2490,6 +2530,7 @@ impl App {
                         url: u,
                         label,
                         source: SURFACE_LINK_SOURCE,
+                        at_offset: self.body_offset(),
                     });
                     preview
                 }
@@ -2505,8 +2546,16 @@ impl App {
                 }
             };
         }
-        if matches!(action, Action::PasteImage) {
-            return self.rich_paste_image();
+        // ⌘V: files first (Finder also writes their names as text), then
+        // text, then an image (a spreadsheet also writes its cells as one).
+        if matches!(action, Action::PasteImage | Action::Edit(Edit::Paste(_))) {
+            let target = self.rich.doc.as_ref().and_then(|rd| rd.view.target());
+            if let Some(task) = self.rich_paste_files(target.clone()) {
+                return task;
+            }
+            if matches!(action, Action::PasteImage) {
+                return self.rich_paste_image(target);
+            }
         }
         // The menu key: the right-click menu opens below the caret.
         if matches!(action, Action::KeyMenu) {
@@ -2758,6 +2807,8 @@ impl App {
         );
         // The scroll bar shows for a while, as the reader's does.
         if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
+            // The wheel takes over from a key's glide.
+            self.smooth_scroll.stop();
             self.last_scroll_at = Some(std::time::Instant::now());
         }
         // ← and → at a code edge first switch between inside and outside
@@ -2937,6 +2988,8 @@ impl App {
         let mut tasks = Vec::new();
         tasks.push(task);
         if scrolls {
+            self.history.arriving = None;
+            tasks.push(self.checkpoint_active_tab());
             tasks.push(self.update_outline_spy(false));
         }
         if let Some(t) = sel_timer {
@@ -3109,7 +3162,7 @@ impl App {
     /// ⌘V with an image on the clipboard: saves it as
     /// `assets/image-YYYYMMDD-HHMMSS.png` beside the document and inserts
     /// it as its own paragraph (decision row 115).
-    fn rich_paste_image(&mut self) -> Task<Message> {
+    fn rich_paste_image(&mut self, target: Option<Target>) -> Task<Message> {
         let Some(png) = (self.rich.clipboard_image)() else {
             return Task::none();
         };
@@ -3123,65 +3176,10 @@ impl App {
             |f| std::io::Write::write_all(f, &png),
         );
         match saved {
-            Ok(Some((_, url))) => self.rich_insert_image(&url),
+            Ok(Some((_, url))) => self.rich_insert_image(&url, target),
             Ok(None) => self.show_toast("Save the document before you paste an image.".into()),
             Err(e) => self.show_toast(format!("Could not save the image: {e}")),
         }
-    }
-
-    /// An image file dropped on the surface: linked where it is when it
-    /// sits in the document's folder, else copied into `assets/`
-    /// (decision rows 115, 129).
-    fn rich_drop_image(&mut self, path: &Path) -> Task<Message> {
-        self.drop_hover = false;
-        let Some(rd) = self.rich.doc.as_ref() else {
-            return Task::none();
-        };
-        let Some(dropped) = crate::doc::dropped_image_asset(&rd.path, path, self.rich.asset_exists)
-        else {
-            return self.show_toast("Save the document before you add an image.".into());
-        };
-        if dropped.copy_to.is_none() {
-            return self.rich_insert_image(&dropped.url);
-        }
-        let (doc_path, exists) = (rd.path.clone(), self.rich.asset_exists);
-        let saved = save_new_asset(
-            |taken| {
-                crate::doc::dropped_image_asset(&doc_path, path, taken)
-                    .and_then(|d| Some((d.copy_to?, d.url)))
-            },
-            exists,
-            |f| std::io::copy(&mut std::fs::File::open(path)?, f).map(|_| ()),
-        );
-        match saved {
-            Ok(Some((_, url))) => self.rich_insert_image(&url),
-            Ok(None) => self.show_toast("Save the document before you add an image.".into()),
-            Err(e) => self.show_toast(format!("Could not copy the image: {e}")),
-        }
-    }
-
-    /// Inserts `![](url)` as its own paragraph after the caret's block (or
-    /// the last block, with no caret).
-    fn rich_insert_image(&mut self, url: &str) -> Task<Message> {
-        let Some(rd) = self.rich.doc.as_mut() else {
-            return Task::none();
-        };
-        let after = match rd.view.target() {
-            Some(Target::Caret(p)) => Some(pos(p)),
-            Some(Target::Range { end, .. }) => Some(pos(end)),
-            Some(Target::Block(key)) => Some(Pos {
-                node: NodeId(key),
-                byte: 0,
-            }),
-            None => rd.doc.nodes().last().map(|n| Pos {
-                node: n.id(),
-                byte: 0,
-            }),
-        };
-        let Some(change) = rd.doc.insert_image(after, url, "") else {
-            return Task::none();
-        };
-        self.rich_apply_change(change)
     }
 
     pub(super) fn rich_src_input_id() -> iced::widget::Id {
@@ -4150,6 +4148,11 @@ impl App {
             self.matches.len(),
             current.is_some(),
         ));
+        if shown {
+            if let Some(position) = self.body_restore.take() {
+                self.rich_restore(position);
+            }
+        }
         let Some(rd) = self.rich.doc.as_mut() else {
             return;
         };
@@ -4202,6 +4205,22 @@ impl App {
         }
     }
 
+    /// Puts the surface where a tab, the reading log or a history stop
+    /// remembers it.
+    fn rich_restore(&mut self, position: crate::reading_log::Position) {
+        self.history.arriving = None;
+        match position.place {
+            // The surface is moved at once; what the jump returns only
+            // follows the outline.
+            Some(place) => drop(self.go_to_place(place)),
+            None => {
+                if let Some(rd) = self.rich.doc.as_ref() {
+                    rd.view.scroll_to(position.fraction * rd.view.max_scroll());
+                }
+            }
+        }
+    }
+
     /// The `ast` index of the block at the top of the surface (scroll spy).
     pub(super) fn rich_top_entry(&self) -> Option<usize> {
         let rd = self.rich.doc.as_ref()?;
@@ -4215,29 +4234,187 @@ impl App {
         Some(rd.entry_start(b))
     }
 
-    /// Scrolls so `ast` entry `entry` is centred (search, goto) or at the
-    /// top (outline).
-    pub(super) fn rich_reveal_entry(&mut self, entry: usize, center: bool) -> Task<Message> {
+    /// [`App::jump_to`] on the surface: `ast` entry `entry`, or the spot in
+    /// it, goes to where `landing` says and stays there while rows around
+    /// it are laid out.
+    pub(super) fn rich_jump(
+        &mut self,
+        entry: usize,
+        spot: Spot,
+        landing: Landing,
+    ) -> Task<Message> {
         // A fold opened for the target must be in the rows first.
         self.rich_after_update();
+        self.smooth_scroll.stop();
+        let into = match (spot, self.ast.get(entry)) {
+            (Spot::Line(at), Some((_, block))) => {
+                let source = self.block_source(entry);
+                crate::spot::source_line(block, source, None, at.text, at.line)
+            }
+            _ => 0,
+        };
         let Some(rd) = self.rich.doc.as_ref() else {
             return Task::none();
         };
         let Some(b) = rd.group_of_entry(entry) else {
             return Task::none();
         };
-        let key = rd.key_of(rd.groups[b].start);
-        if let Some((top, h)) = rd.view.row_extent(key) {
-            let vh = rd.view.viewport_height();
-            let y = if center {
-                top + h * 0.5 - vh * 0.38
-            } else {
-                rd.view.scroll_to_row(key);
-                rd.view.scroll()
-            };
-            rd.view.scroll_to(y);
+        let g = rd.groups[b];
+        let nodes = &rd.doc.nodes()[g.start..g.start + g.nodes];
+        let first = nodes[0].id().get();
+        let (key, held) = match spot {
+            Spot::Start => (first, HeldSpot::Start),
+            Spot::Part { row, within } => {
+                let node = &nodes[row.unwrap_or(0).min(nodes.len() - 1)];
+                (node.id().get(), HeldSpot::Part(within))
+            }
+            Spot::Line(_) if into == 0 => (first, HeldSpot::Start),
+            Spot::Line(_) => {
+                let line = self
+                    .block_lines
+                    .get(entry)
+                    .map_or(1, |line| line + into as u32);
+                let (i, into) = rd.node_of_line(g, line);
+                let node = &rd.doc.nodes()[i];
+                (node.id().get(), node_line_spot(node, into))
+            }
+            Spot::Match { .. } => {
+                let current = self.matches.get(self.match_idx);
+                let marks = rich_highlights(rd, &self.ast, &self.query, current);
+                match marks.into_iter().find(|(_, _, current)| *current) {
+                    Some((key, range, _)) => (key, HeldSpot::Byte(range.start)),
+                    // In a drawn block (a table, a callout): the block.
+                    None => (first, HeldSpot::Start),
+                }
+            }
+        };
+        let landing = match landing {
+            Landing::Top => HeldAt::Top,
+            Landing::Center => HeldAt::Center,
+        };
+        rd.view.hold(key, held, landing);
+        Task::batch([self.checkpoint_active_tab(), self.update_outline_spy(true)])
+    }
+
+    /// The place at the surface's top line, for [`App::place_now`].
+    pub(super) fn rich_place(&self) -> Option<crate::reading_log::Place> {
+        let rd = self.rich.doc.as_ref()?;
+        if rd.view.scroll() <= 0.0 {
+            return None;
         }
-        self.update_outline_spy(true)
+        let (key, within) = rd.view.top_spot()?;
+        let i = rd.doc.index_of(NodeId(key))?;
+        let b = rd.group_of(i);
+        let g = rd.groups[b];
+        let entry = rd.entry_start(b).min(self.ast.len().checked_sub(1)?);
+        Some(crate::reading_log::Place {
+            block: self.block_key(entry),
+            line: *self.block_lines.get(entry)?,
+            row: (g.nodes > 1).then_some((i - g.start) as u32),
+            within,
+        })
+    }
+
+    /// How far down the surface is, as a share of what it can scroll.
+    pub(super) fn rich_fraction(&self) -> f32 {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return 0.0;
+        };
+        let max = rd.view.max_scroll();
+        if max <= 0.0 {
+            return 0.0;
+        }
+        crate::tabs::normalize_position(rd.view.scroll() / max)
+    }
+
+    /// The source line at the top of the surface.
+    pub(super) fn rich_top_line(&self) -> Option<u32> {
+        let rd = self.rich.doc.as_ref()?;
+        let below = SPY_SLACK + 1.0;
+        let key = rd.view.row_at(rd.view.scroll() + below)?;
+        let i = rd.doc.index_of(NodeId(key))?;
+        let node = &rd.doc.nodes()[i];
+        let into = match (node_text(node), rd.view.byte_at_top(key, below)) {
+            (Some(text), Some(byte)) => {
+                let breaks = text[..byte.min(text.len())].matches('\n').count();
+                breaks + usize::from(breaks > 0 && is_fenced(node))
+            }
+            _ => {
+                let (top, height) = rd.view.row_extent(key)?;
+                let share = (rd.view.scroll() + below - top) / height.max(1.0);
+                (share.clamp(0.0, 0.99) * node_lines(node) as f32) as usize
+            }
+        };
+        let start = rd.doc.offsets()[i];
+        Some(rd.lines.line_for_byte(start) + into as u32)
+    }
+
+    /// Search hits in `entry` above the surface's top row, so a search
+    /// starts at the first one from the line being read.
+    pub(super) fn rich_hits_above(&self, entry: usize, row: usize) -> usize {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return 0;
+        };
+        let Some(b) = rd.group_of_entry(entry) else {
+            return 0;
+        };
+        let g = rd.groups[b];
+        rd.doc.nodes()[g.start..g.start + row.min(g.nodes)]
+            .iter()
+            .filter_map(node_text)
+            .map(|text| crate::search::find_all(text, &self.query).len())
+            .sum()
+    }
+
+    /// Whether the first row of `ast` entry `entry` is in the viewport.
+    pub(super) fn rich_entry_on_screen(&self, entry: usize) -> bool {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return false;
+        };
+        rd.group_of_entry(entry)
+            .and_then(|b| rd.view.row_extent(rd.key_of(rd.groups[b].start)))
+            .is_some_and(|(top, _)| {
+                let scroll = rd.view.scroll();
+                top >= scroll - 1.0 && top < scroll + rd.view.viewport_height()
+            })
+    }
+
+    /// Scroll offset, furthest offset and height of the surface.
+    pub(super) fn rich_extent(&self) -> Option<(f32, f32, f32)> {
+        let view = &self.rich.doc.as_ref()?.view;
+        Some((view.scroll(), view.max_scroll(), view.viewport_height()))
+    }
+}
+
+/// The text a node shows as rows of its own.
+fn node_text(node: &doc::Node) -> Option<&str> {
+    match (node.kind(), node.rich()) {
+        (Kind::Code { text, .. }, _) => Some(text),
+        (_, Some(rich)) => Some(rich.text()),
+        _ => None,
+    }
+}
+
+/// The line of ``` before a code block's text.
+fn is_fenced(node: &doc::Node) -> bool {
+    matches!(node.kind(), Kind::Code { .. }) && node.raw().trim_start().starts_with(['`', '~'])
+}
+
+fn node_lines(node: &doc::Node) -> usize {
+    node.raw().trim_end().lines().count().max(1)
+}
+
+/// The spot of a node that shows line `into` of its source.
+fn node_line_spot(node: &doc::Node, into: usize) -> HeldSpot {
+    let Some(text) = node_text(node) else {
+        return HeldSpot::Part(into as f32 / node_lines(node) as f32);
+    };
+    match into.saturating_sub(usize::from(is_fenced(node))) {
+        0 => HeldSpot::Start,
+        breaks => match text.match_indices('\n').nth(breaks - 1) {
+            Some((at, _)) => HeldSpot::Byte(at + 1),
+            None => HeldSpot::Part(into as f32 / node_lines(node) as f32),
+        },
     }
 }
 
@@ -4538,6 +4715,16 @@ fn table_content(t: &doc::Table) -> RowContent {
         text,
         runs,
         breaks: Vec::new(),
+        aligns: t
+            .align
+            .iter()
+            .map(|a| match a {
+                doc::Alignment::None => crate::ast::Align::None,
+                doc::Alignment::Left => crate::ast::Align::Left,
+                doc::Alignment::Center => crate::ast::Align::Center,
+                doc::Alignment::Right => crate::ast::Align::Right,
+            })
+            .collect(),
     }
 }
 

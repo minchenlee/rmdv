@@ -170,12 +170,12 @@ pub struct ImageTimestamp {
     pub second: u8,
 }
 
-/// Resolution result when dropping an image file into an editable document.
+/// How a file added to a document is linked.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
-pub struct DroppedImage {
+pub struct LinkedFile {
     /// Markdown link URL (relative path with forward slashes).
     pub url: String,
-    /// Destination under `assets/` when the dropped file sits outside the
+    /// Destination under `assets/` when the file sits outside the
     /// document's directory tree and needs to be copied by the app layer.
     pub copy_to: Option<PathBuf>,
 }

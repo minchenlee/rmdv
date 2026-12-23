@@ -26,21 +26,94 @@ pub struct Prepared {
     pub outline: Vec<crate::ipc::sections::Section>,
     pub words: usize,
     pub chars: usize,
+    /// Long code blocks, by index in `blocks`, left without colors for
+    /// [`highlight_later`].
+    pub uncolored: Vec<usize>,
 }
 
+/// What the text of a file is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Markdown,
+    Tex,
+    /// Structured data, shown as one block of code in this language.
+    Data(&'static str),
+}
+
+/// Code longer than this can be shown before its colors are worked out.
+pub const LONG_CODE_BYTES: usize = 16 * 1024;
+
 /// Parse and highlight `source`. `hl` is shared with the UI thread; it is
-/// locked once per code block, never across the parse.
+/// never locked across a parse.
 pub fn prepare(source: &str, is_tex: bool, hl: &Mutex<HlCache>) -> Prepared {
-    let (mut blocks, offsets) = if is_tex {
-        crate::tex::parse(source)
-    } else {
-        crate::parser::parse(source)
+    let kind = if is_tex { Kind::Tex } else { Kind::Markdown };
+    prepare_document(source, kind, hl, false)
+}
+
+/// [`prepare`] for any kind of file. With `defer_long_code`, code longer than
+/// [`LONG_CODE_BYTES`] whose colors are not known yet is only listed in
+/// [`Prepared::uncolored`], so its text can be read sooner.
+pub fn prepare_document(
+    source: &str,
+    kind: Kind,
+    hl: &Mutex<HlCache>,
+    defer_long_code: bool,
+) -> Prepared {
+    // Counting reads the whole text once more; next to the parse of a large
+    // file it costs nothing.
+    if source.len() < OFF_THREAD_BYTES {
+        let (words, chars) = count(source);
+        return parse(source, kind, hl, defer_long_code, words, chars);
+    }
+    std::thread::scope(|scope| {
+        let counting = scope.spawn(|| count(source));
+        let mut prepared = parse(source, kind, hl, defer_long_code, 0, 0);
+        (prepared.words, prepared.chars) = counting.join().unwrap_or_else(|_| count(source));
+        prepared
+    })
+}
+
+fn count(source: &str) -> (usize, usize) {
+    (source.split_whitespace().count(), source.chars().count())
+}
+
+fn parse(
+    source: &str,
+    kind: Kind,
+    hl: &Mutex<HlCache>,
+    defer_long_code: bool,
+    words: usize,
+    chars: usize,
+) -> Prepared {
+    let (mut blocks, offsets) = match kind {
+        Kind::Markdown => crate::parser::parse(source),
+        Kind::Tex => crate::tex::parse(source),
+        Kind::Data(lang) => {
+            // One block at line 1. The reader colors it by itself, from the
+            // text, so it carries no spans.
+            let block = Block::CodeBlock {
+                lang: Some(lang.to_string()),
+                code: prettify_data(lang, source),
+                spans: Vec::new(),
+            };
+            return Prepared {
+                blocks: vec![(BlockId(0), block)],
+                keys: Vec::new(),
+                block_offsets: Vec::new(),
+                block_lines: vec![1],
+                outline: Vec::new(),
+                words,
+                chars,
+                uncolored: Vec::new(),
+            };
+        }
     };
     let keys: Vec<u64> = blocks
         .iter()
         .map(|(_, b)| crate::identity::content_key(b))
         .collect();
-    for (_, b) in blocks.iter_mut() {
+    let mut uncolored = Vec::new();
+    for (i, (_, b)) in blocks.iter_mut().enumerate() {
         if let Block::CodeBlock {
             lang: Some(l),
             code,
@@ -48,7 +121,12 @@ pub fn prepare(source: &str, is_tex: bool, hl: &Mutex<HlCache>) -> Prepared {
         } = b
         {
             if spans.is_empty() {
-                *spans = lock(hl).highlight(l, code);
+                let known = lock(hl).cached(l, code);
+                match known {
+                    Some(known) => *spans = known,
+                    None if defer_long_code && code.len() > LONG_CODE_BYTES => uncolored.push(i),
+                    None => *spans = highlight_later(l, code, hl),
+                }
             }
         }
     }
@@ -66,9 +144,29 @@ pub fn prepare(source: &str, is_tex: bool, hl: &Mutex<HlCache>) -> Prepared {
         block_offsets: offsets,
         block_lines,
         outline,
-        words: source.split_whitespace().count(),
-        chars: source.chars().count(),
+        words,
+        chars,
+        uncolored,
     }
+}
+
+/// Colors of `code`, worked out without holding the cache, then kept in it.
+pub fn highlight_later(lang: &str, code: &str, hl: &Mutex<HlCache>) -> Vec<crate::ast::HlSpan> {
+    let spans = crate::highlight::highlight(lang, code);
+    lock(hl).keep(lang, code, spans.clone());
+    spans
+}
+
+/// The text a data file is shown as: JSON is laid out anew, one value a line.
+pub fn prettify_data(lang: &str, src: &str) -> String {
+    if lang == "json" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(src) {
+            if let Ok(s) = serde_json::to_string_pretty(&v) {
+                return s;
+            }
+        }
+    }
+    src.to_string()
 }
 
 /// The cache stays usable after a panic elsewhere: it holds only spans.
@@ -92,5 +190,46 @@ mod tests {
         assert_eq!(p.words, src.split_whitespace().count());
         assert!(matches!(&p.blocks[2].1, Block::CodeBlock { spans, .. } if !spans.is_empty()));
         assert_eq!(lock(&hl).len(), 1);
+    }
+
+    #[test]
+    fn long_code_can_wait_for_its_colors_until_they_are_known() {
+        let code = "fn main() {}\n".repeat(LONG_CODE_BYTES / 10);
+        let src = format!("Text\n\n```rust\n{code}```\n\n```rust\nlet a = 1;\n```\n");
+        let hl = Mutex::new(HlCache::default());
+        let spans = |p: &Prepared, i: usize| match &p.blocks[i].1 {
+            Block::CodeBlock { spans, .. } => spans.clone(),
+            other => panic!("not code: {other:?}"),
+        };
+        let p = prepare_document(&src, Kind::Markdown, &hl, true);
+        assert_eq!(p.uncolored, vec![1]);
+        assert!(spans(&p, 1).is_empty() && !spans(&p, 2).is_empty());
+
+        let now = prepare(&src, false, &hl);
+        assert!(now.uncolored.is_empty() && !spans(&now, 1).is_empty());
+        let again = prepare_document(&src, Kind::Markdown, &hl, true);
+        assert!(again.uncolored.is_empty(), "the colors are known by now");
+        assert_eq!(spans(&again, 1), spans(&now, 1));
+    }
+
+    #[test]
+    fn counts_are_the_same_on_either_side_of_the_worker_limit() {
+        let hl = Mutex::new(HlCache::default());
+        for len in [100, OFF_THREAD_BYTES] {
+            let src = "字 word\n\n".repeat(len / 8);
+            let p = prepare(&src, false, &hl);
+            assert_eq!(p.words, src.split_whitespace().count());
+            assert_eq!(p.chars, src.chars().count());
+        }
+    }
+
+    #[test]
+    fn a_data_file_is_one_block_of_laid_out_text() {
+        let hl = Mutex::new(HlCache::default());
+        let p = prepare_document("{\"a\":1}", Kind::Data("json"), &hl, true);
+        assert_eq!(p.block_lines, vec![1]);
+        assert!(
+            matches!(&p.blocks[..], [(BlockId(0), Block::CodeBlock { code, .. })] if code == "{\n  \"a\": 1\n}")
+        );
     }
 }

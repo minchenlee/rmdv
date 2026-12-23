@@ -10,6 +10,7 @@
 //! materialized.
 
 use crate::ast::{Block, BlockId, Inline, ListItem};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const LINE_PX: f32 = 24.0;
@@ -21,11 +22,35 @@ const TABLE_ROW_PX: f32 = 28.0;
 const PARAGRAPH_CHARS_PER_LINE: f32 = 80.0;
 
 /// Docs with at most this many fold-visible blocks render in full; above it
-/// the window + spacers path engages. Keeps small/typical documents on the
-/// zero-risk path while bounding widget-tree size for big ones.
-pub const VIRT_MIN_BLOCKS: usize = 256;
+/// the window + spacers path engages. A document around the limit fills four
+/// or five viewports, about what the window itself holds, so a lower limit
+/// would save nothing.
+pub const VIRT_MIN_BLOCKS: usize = 64;
+
+/// [`block_air`] of a block with a frame.
+pub const FRAMED_AIR: f32 = 4.0;
+
+/// Extra space above and below a top-level block that has a frame or a line
+/// of its own, on top of [`BLOCK_GAP_PX`]: boxes need more room between them
+/// than lines of text do.
+pub fn block_air(b: &Block) -> f32 {
+    match b {
+        Block::CodeBlock { .. }
+        | Block::Table { .. }
+        | Block::Diagram { .. }
+        | Block::Image { .. }
+        | Block::Blockquote(_) => FRAMED_AIR,
+        Block::Callout { kind, .. } if kind != "footnote" => FRAMED_AIR,
+        Block::Rule => 12.0,
+        _ => 0.0,
+    }
+}
 
 pub fn estimate_height(b: &Block) -> f32 {
+    2.0 * block_air(b) + estimate_content(b)
+}
+
+fn estimate_content(b: &Block) -> f32 {
     match b {
         Block::Heading { level, .. } => {
             // Headings are single-line in rmdv; ignore inline length.
@@ -37,8 +62,8 @@ pub fn estimate_height(b: &Block) -> f32 {
         Block::Diagram { .. } => 200.0,
         Block::Blockquote(blocks) => blocks.iter().map(estimate_height).sum::<f32>() + BLOCK_GAP_PX,
         Block::List { items, .. } => items.iter().map(estimate_item).sum::<f32>(),
-        Block::Table { headers: _, rows } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
-        Block::Rule => 12.0,
+        Block::Table { rows, .. } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
+        Block::Rule => 1.0,
         Block::Callout { blocks, fold, .. } => {
             let head = LINE_PX + BLOCK_GAP_PX;
             if *fold == Some(true) {
@@ -60,21 +85,49 @@ fn paragraph_lines(inlines: &[Inline]) -> f32 {
     (chars / PARAGRAPH_CHARS_PER_LINE).ceil().max(1.0)
 }
 
-fn inline_chars(i: &Inline) -> f32 {
+pub(crate) fn inline_chars(i: &Inline) -> f32 {
     match i {
         Inline::Text(s) | Inline::Code(s) | Inline::Math { text: s, .. } => {
             s.chars().count() as f32
         }
-        Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-            c.iter().map(inline_chars).sum()
-        }
+        Inline::Emph(c)
+        | Inline::Strong(c)
+        | Inline::Strike(c)
+        | Inline::Highlight(c)
+        | Inline::Tag { children: c, .. } => c.iter().map(inline_chars).sum(),
+        Inline::Image { .. } => 0.0,
         Inline::Link { children, .. } => children.iter().map(inline_chars).sum(),
     }
 }
 
+/// Block ids are content hashes already, so they need no hashing of their
+/// own: a window rebuild looks up every block of the document.
+#[derive(Default, Clone)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*b);
+        }
+    }
+    fn write_u64(&mut self, id: u64) {
+        // Small sequential ids spread over the table's control bits too.
+        self.0 = id.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(26);
+    }
+}
+
+type HeightMap = HashMap<BlockId, f32, std::hash::BuildHasherDefault<IdHasher>>;
+
 #[derive(Default, Clone)]
 pub struct HeightCache {
-    measured: HashMap<BlockId, f32>,
+    measured: HeightMap,
+    /// Estimates made so far. A window rebuild asks for every block of the
+    /// document, and an estimate walks the block's whole text.
+    estimated: RefCell<HeightMap>,
 }
 
 /// The immutable, estimate-based shape of a document. Large previews build
@@ -88,11 +141,13 @@ pub struct VirtShape {
 
 impl HeightCache {
     pub fn get(&self, id: BlockId, b: &Block) -> f32 {
-        // Estimating walks the block's text, so only do it on a cache miss.
-        self.measured
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| estimate_height(b))
+        self.measured.get(&id).copied().unwrap_or_else(|| {
+            *self
+                .estimated
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| estimate_height(b))
+        })
     }
 
     /// Whether this block has a layout measurement for the current viewport
@@ -108,14 +163,24 @@ impl HeightCache {
 
     pub fn remove(&mut self, id: BlockId) {
         self.measured.remove(&id);
+        self.estimated.get_mut().remove(&id);
     }
 
     pub fn retain(&mut self, ids: &HashSet<BlockId>) {
         self.measured.retain(|k, _| ids.contains(k));
+        self.estimated.get_mut().retain(|k, _| ids.contains(k));
+    }
+
+    /// Forget what was laid out at another width or font size. Estimates
+    /// depend on neither, and making them again walks the whole document:
+    /// too slow for every frame of a window resize.
+    pub fn forget_measured(&mut self) {
+        self.measured.clear();
     }
 
     pub fn clear(&mut self) {
         self.measured.clear();
+        self.estimated.get_mut().clear();
     }
 }
 
@@ -576,7 +641,7 @@ mod tests {
         let h = estimate_height(&heading(1));
         assert_eq!(h, HEADING_PX[0]);
         assert_eq!(estimate_height(&para(160)), 2.0 * LINE_PX);
-        assert_eq!(estimate_height(&Block::Rule), 12.0);
+        assert_eq!(estimate_height(&Block::Rule), 1.0 + 2.0 * 12.0);
     }
 
     #[test]
