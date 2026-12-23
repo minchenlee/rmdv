@@ -8292,3 +8292,138 @@ fn rich_app_deeply_nested_files_open_and_take_a_key() {
         assert_eq!(rd(&h.app).doc.markdown().len(), src.len() + 1);
     }
 }
+
+// ---- Getting past an image at the edge of a document ----
+
+/// An arrow, a click below or Enter makes room past an image; the file
+/// changes only when something is typed there.
+#[test]
+fn rich_past_image_arrows_reach_a_new_row() {
+    let down = (key::Named::ArrowDown, key::Code::ArrowDown);
+    let right = (key::Named::ArrowRight, key::Code::ArrowRight);
+    let up = (key::Named::ArrowUp, key::Code::ArrowUp);
+    let left = (key::Named::ArrowLeft, key::Code::ArrowLeft);
+    for (src, row, byte, keys, want) in [
+        (
+            "Top\n\n![a](a.png)\n",
+            "Top",
+            3,
+            [down, right],
+            "Top\n\n![a](a.png)\n\nx\n",
+        ),
+        (
+            "Top\n\n![a](a.png)\n\n---\n",
+            "Top",
+            3,
+            [down, right],
+            "Top\n\n![a](a.png)\n\n---\n\nx\n",
+        ),
+        (
+            "- one\n- ![a](a.png)\n",
+            "one",
+            3,
+            [down, right],
+            "- one\n- ![a](a.png)\n\nx\n",
+        ),
+        (
+            "---\nt: 1\n---\n\n![a](a.png)\n\nEnd\n",
+            "End",
+            0,
+            [up, left],
+            "---\nt: 1\n---\n\nx\n\n![a](a.png)\n\nEnd\n",
+        ),
+    ] {
+        for (name, code) in keys {
+            let (mut h, _dir) = image_doc("past", src);
+            let key = row_with(&h.app, row);
+            rd(&h.app).view.set_caret(Some(TextPos { key, byte }));
+            h.key(named(name, code));
+            assert_eq!(rd(&h.app).doc.markdown(), src, "{name:?}");
+            h.type_text("x");
+            assert_eq!(rd(&h.app).doc.markdown(), want, "{name:?}");
+        }
+    }
+}
+
+#[test]
+fn rich_past_image_arrows_between_text_add_nothing() {
+    let src = "Top\n\n![a](a.png)\n\nEnd\n";
+    let (mut h, _dir) = image_doc("between", src);
+    let (top, end) = (row_with(&h.app, "Top"), row_with(&h.app, "End"));
+    let at = |key, byte| Some(TextPos { key, byte });
+    rd(&h.app).view.set_caret(at(top, 3));
+    h.key(named(key::Named::ArrowRight, key::Code::ArrowRight));
+    assert_eq!(rd(&h.app).view.caret(), at(end, 0));
+    h.key(named(key::Named::ArrowLeft, key::Code::ArrowLeft));
+    assert_eq!(rd(&h.app).view.caret(), at(top, 3));
+    // At the edges of the document the caret stays.
+    for _ in 0..3 {
+        h.key(named(key::Named::ArrowDown, key::Code::ArrowDown));
+    }
+    assert_eq!(rd(&h.app).view.caret(), at(end, 3));
+    assert_eq!(rd(&h.app).doc.nodes().len(), 3);
+}
+
+#[test]
+fn rich_past_image_from_a_selected_image() {
+    let image = |h: &H| {
+        let nodes = rd(&h.app).doc.nodes();
+        let n = nodes
+            .iter()
+            .find(|n| matches!(n.kind(), crate::doc::Kind::Image { .. }));
+        n.unwrap().id().get()
+    };
+    // As after inserting one: the image is selected.
+    for (src, name, code, want) in [
+        (
+            "![a](a.png)\n",
+            key::Named::ArrowDown,
+            key::Code::ArrowDown,
+            "![a](a.png)\n\nx\n",
+        ),
+        (
+            "![a](a.png)\n",
+            key::Named::ArrowUp,
+            key::Code::ArrowUp,
+            "x\n\n![a](a.png)\n",
+        ),
+        (
+            "![a](a.png)\n\n![b](b.png)\n",
+            key::Named::Enter,
+            key::Code::Enter,
+            "![a](a.png)\n\nx\n\n![b](b.png)\n",
+        ),
+        (
+            "- ![a](a.png)\n- two\n",
+            key::Named::Enter,
+            key::Code::Enter,
+            "- ![a](a.png)\n- x\n- two\n",
+        ),
+        (
+            "- ![a](a.png)\n\n  more\n",
+            key::Named::Enter,
+            key::Code::Enter,
+            "- ![a](a.png)\n\n  x\n\n  more\n",
+        ),
+    ] {
+        let (mut h, _dir) = image_doc("selected", src);
+        let key = image(&h);
+        rd(&h.app).view.set_block(key);
+        h.key(named(name, code));
+        h.type_text("x");
+        assert_eq!(rd(&h.app).doc.markdown(), want, "{src:?} {name:?}");
+        h.key(cmd("z", key::Code::KeyZ));
+        h.key(cmd("z", key::Code::KeyZ));
+        assert_eq!(rd(&h.app).doc.markdown(), src);
+    }
+}
+
+#[test]
+fn rich_past_image_click_below_the_last_image() {
+    let (mut h, _dir) = image_doc("click", "Top\n\n![a](a.png)\n");
+    let last = rd(&h.app).doc.nodes().last().unwrap().id().get();
+    let r = h.row_rect(last);
+    h.click(Point::new(r.x + 30.0, r.y + r.height + 60.0));
+    h.type_text("x");
+    assert_eq!(rd(&h.app).doc.markdown(), "Top\n\n![a](a.png)\n\nx\n");
+}

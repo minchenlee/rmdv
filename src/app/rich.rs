@@ -2989,6 +2989,12 @@ impl App {
                 };
                 Task::none()
             }
+            Some(Request::NewRow { key, after }) => {
+                match rd.doc.insert_paragraph(NodeId(key), after, false) {
+                    Some(change) => self.rich_apply_change(change),
+                    None => Task::none(),
+                }
+            }
             Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
             Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
             Some(Request::Release) => {
@@ -5327,7 +5333,8 @@ fn empty_paragraph(rd: &mut RichDoc, text: &str) -> doc::Node {
 }
 
 /// An edit on an embedded row selected as a whole (spec 4.5): Backspace,
-/// Delete and Cut remove it; typing and paste replace it with a paragraph.
+/// Delete and Cut remove it; typing and paste replace it with a paragraph; Enter
+/// adds a row after it.
 fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
     let i = rd.doc.index_of(NodeId(key))?;
     let gap = rd.doc.nodes()[i].gap().to_string();
@@ -5401,6 +5408,9 @@ fn block_edit(rd: &mut RichDoc, key: RowKey, edit: &Edit) -> Option<Change> {
                 None => c,
             })
         }
+        // An image or a rule: Enter goes on below it. The others have an
+        // editor to open (`rich_edit`).
+        Edit::Enter => rd.doc.insert_paragraph(NodeId(key), true, true),
         _ => None,
     }
 }
