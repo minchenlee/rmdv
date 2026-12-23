@@ -85,6 +85,15 @@ pub fn snapshot(root: &Path, file: &Path, text: &str) -> std::io::Result<Option<
     Ok(Some(path))
 }
 
+/// Before `text` replaces what `file` holds: keep the old text, if it
+/// differs. A file that cannot be read as text has nothing to keep.
+pub fn keep_replaced(root: &Path, file: &Path, text: &str) -> std::io::Result<()> {
+    match std::fs::read_to_string(file) {
+        Ok(before) if before != text => snapshot(root, file, &before).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
 /// `file`'s snapshots, oldest first.
 pub fn list(root: &Path, file: &Path) -> Vec<PathBuf> {
     let dir = folder_for(root, file);
