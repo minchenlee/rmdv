@@ -1116,12 +1116,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     draw_table_back(renderer, grid, at, &st);
                 }
                 if let Some(marker) = row.spec.marker() {
+                    let width = inner.level_indent(i, row.spec.levels.len() - 1);
                     draw_marker(
                         renderer,
                         marker,
-                        inner.level_indent(i, row.spec.levels.len() - 1),
-                        at,
-                        shaped.line_height,
+                        Rectangle::new(
+                            Point::new(at.x - width, at.y),
+                            Size::new(width, shaped.line_height),
+                        ),
                         &st,
                         clip,
                         state.hover_task == Some(row.spec.key),
@@ -1845,23 +1847,25 @@ fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {
     }
 }
 
+/// Draws `marker` in `column`: the marker column beside the item's first
+/// line.
 fn draw_marker(
     renderer: &mut iced::Renderer,
     marker: Marker,
-    marker_w: f32,
-    at: Point,
-    line: f32,
+    column: Rectangle,
     st: &text_layout::SurfaceStyle,
     clip: Rectangle,
     hovered: bool,
 ) {
     use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
     use iced::advanced::Renderer as _;
-    let x = at.x - marker_w;
     match marker {
         Marker::Task(checked) => {
             let b = text_layout::TASK_BOX;
-            let r = Rectangle::new(Point::new(x, at.y + (line - b) / 2.0), Size::new(b, b));
+            let r = Rectangle::new(
+                Point::new(column.x, column.y + (column.height - b) / 2.0),
+                Size::new(b, b),
+            );
             renderer.fill_quad(
                 renderer::Quad {
                     bounds: r,
@@ -1914,7 +1918,7 @@ fn draw_marker(
             renderer.fill_text(
                 Text {
                     content: label,
-                    bounds: Size::new(marker_w, line),
+                    bounds: column.size(),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
                     font: iced::Font::DEFAULT,
@@ -1923,7 +1927,7 @@ fn draw_marker(
                     shaping: Shaping::Auto,
                     wrapping: Wrapping::None,
                 },
-                Point::new(x, at.y),
+                column.position(),
                 st.muted,
                 clip,
             );
