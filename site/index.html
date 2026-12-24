@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rmdv: fast native Markdown reader for macOS, Windows and Linux</title>
-<meta name="description" content="rmdv opens a folder of Markdown and draws Mermaid, LaTeX math and mind maps itself. A free, open-source Rust app with no Electron and no browser inside.">
+<meta name="description" content="rmdv opens a folder of Markdown and draws Mermaid, LaTeX math and mind maps itself. It is a free, open-source Rust app with no Electron or embedded browser.">
 <meta name="author" content="Min-Chen Lee">
 <link rel="canonical" href="https://rmdv.mclee.dev/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/">
@@ -77,7 +77,7 @@
         "Linux",
         "Windows"
       ],
-      "softwareVersion": "0.12.0",
+      "softwareVersion": "0.13.0",
       "datePublished": "2026-05-10",
       "dateModified": "2026-12-06",
       "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
@@ -146,7 +146,7 @@
           "name": "Is it free?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. rmdv is MIT-licensed, with no account and no paid tier."
+            "text": "Yes. rmdv is MIT-licensed. There is no account to create and no paid tier."
           }
         },
         {
@@ -154,7 +154,7 @@
           "name": "Can it edit files?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes, in a plain editing view (⌘E) that warns you before unsaved work is lost. rmdv is made for reading first; keep your editor for heavy writing."
+            "text": "Yes. Press ⌘E for a plain editor, and it will warn you before you lose unsaved changes. rmdv is built for reading first, so keep your usual editor for heavy writing."
           }
         },
         {
@@ -170,7 +170,7 @@
           "name": "Does it change my folder?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. It opens files where they are. There is no import step, no vault format and no hidden copy."
+            "text": "No. It opens your files right where they sit, without importing them, wrapping them in a vault format, or keeping hidden copies."
           }
         },
         {
@@ -178,15 +178,15 @@
           "name": "Will it notice changes from my editor?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. The page updates when the file is saved and stays at the block you were reading."
+            "text": "Yes. The page updates when the file is saved and stays right where you were reading."
           }
         },
         {
           "@type": "Question",
-          "name": "What does it not do?",
+          "name": "What doesn't it do?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "There are no plugins and no sync. PDF files open only on macOS and Linux, and scanned PDFs without text stay blank."
+            "text": "It does not have plugins or sync. PDF files only open on macOS and Linux, and scanned PDFs without text stay blank."
           }
         }
       ],
@@ -226,14 +226,14 @@
     <div class="hero-copy">
       <h1 id="hero-title">Folders of Markdown, read at native speed.</h1>
       <div class="hero-side">
-        <p class="hero-lead">rmdv is a desktop reader that draws Mermaid, math and mind maps itself. No Electron, no browser inside, no import step.</p>
+        <p class="hero-lead">rmdv is a desktop reader that draws Mermaid, math and mind maps itself. There is no Electron or embedded browser underneath, and nothing to import.</p>
         <div class="cta">
           <a class="btn primary" id="dl-primary" href="#install"
              data-mac="Download for macOS" data-windows="Download for Windows" data-linux="Download for Linux">Download rmdv</a>
           <a class="btn quiet" href="https://github.com/minchenlee/rmdv">View the source</a>
         </div>
-        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
-        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.12.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
+        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.13.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
       </div>
     </div>
     <figure class="tour" id="tour">
@@ -252,17 +252,17 @@
       <figcaption class="tour-steps" id="tour-steps">
         <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>Open a file</strong> <span>Press <span data-modtext>⌘P</span> and type part of its name.</span></button>
         <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>Read it</strong> <span>Diagrams, math and code in place.</span></button>
-        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>Map the folder</strong> <span>Walk it with the arrow keys.</span></button>
+        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>Map the folder</strong> <span>Move through it with the arrow keys.</span></button>
         <button class="tour-step" type="button" data-at="18.39"><progress max="1" value="0" aria-hidden="true"></progress><strong>Search every file</strong> <span>Results appear as you type.</span></button>
-        <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>Change the theme</strong> <span>Ten are built in.</span></button>
+        <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>Change the theme</strong> <span>Choose from ten built-in themes.</span></button>
       </figcaption>
     </figure>
   </section>
 
   <section class="chapter" id="rendering">
     <header class="chapter-heading">
-      <h2>Diagrams and math, drawn by the app.</h2>
-      <p>Write a code block in your file and rmdv draws the result in place. Nothing is sent to a server, and no JavaScript runs.</p>
+      <h2>Diagrams and math, rendered right in the app.</h2>
+      <p>Write a code block in your file and rmdv renders it right in the page. Nothing is sent to a server, and no JavaScript runs.</p>
     </header>
     <div class="pairs">
       <div class="pair">
@@ -286,7 +286,7 @@
     </div>
     <ul class="formats">
       <li><strong>Diagrams</strong> Mermaid and Graphviz DOT</li>
-      <li><strong>Code</strong> Tree-sitter colors for Rust, Python, TypeScript, Go, SQL and more</li>
+      <li><strong>Code</strong> Tree-sitter highlighting for Rust, Python, TypeScript, Go, SQL and more</li>
       <li><strong>Data</strong> JSON, YAML and TOML as a mind map you can fold</li>
       <li><strong>PDF</strong> Text PDFs open as Markdown on macOS and Linux</li>
     </ul>
@@ -295,7 +295,7 @@
   <section class="chapter" id="speed">
     <header class="chapter-heading">
       <h2>A 2.2 MB note opens in 40 ms.</h2>
-      <p>Only the lines near your screen are laid out, so a long file scrolls like a short one. A 120 Hz display leaves 8.3 ms for each frame. The slowest document here needs 1.6 ms.</p>
+      <p>rmdv only lays out the lines near your screen, so a long file scrolls just like a short one. A 120 Hz display gives you 8.3 ms per frame, and the slowest document here takes 1.6 ms.</p>
     </header>
     <div class="table-scroll" tabindex="0" role="region" aria-label="Speed measurements">
     <table class="bench">
@@ -311,13 +311,13 @@
       </tbody>
     </table>
     </div>
-    <p class="fine">MacBook Air, Apple M2, 16 GB, 22 December 2026, on the development build that becomes the next release. CPU time from the file's text being in memory to the first drawn frame, and for one wheel step; time on the GPU is not included. <a href="https://github.com/minchenlee/rmdv/blob/main/docs/performance.md">Method and full results</a></p>
+    <p class="fine">Measured on a MacBook Air (Apple M2, 16 GB) on 22 December 2026 with a development build of v0.13.0. Both numbers are CPU time: opening runs from text in memory to the first drawn frame, and scrolling covers one wheel step, excluding GPU time. <a href="https://github.com/minchenlee/rmdv/blob/main/docs/performance.md">Method and full results</a></p>
   </section>
 
   <section class="chapter" id="themes">
     <header class="chapter-heading">
       <h2>Ten themes. Try them here.</h2>
-      <p>Code, diagrams and tables follow the theme. By default rmdv matches the light or dark setting of your system.</p>
+      <p>Code, diagrams and tables all follow the theme. By default, rmdv matches your system's light or dark setting.</p>
     </header>
     <div class="themes">
       <div class="theme-picker" role="group" aria-label="Theme">
@@ -352,7 +352,7 @@
   <section class="chapter" id="workspace">
     <header class="chapter-heading">
       <h2>See the whole folder at once.</h2>
-      <p>Open a folder where it already is. Browse it as a file tree, or as a map with a preview beside it.</p>
+      <p>Open any folder right where it lives. You can browse it as a file tree, or lay it out as a map with a preview beside it.</p>
     </header>
     <div class="shot-pair">
       <figure class="shot">
@@ -405,8 +405,8 @@
       <div class="command-row" role="listitem" data-app-shortcut="command-palette"><span>Command Palette</span><span>every command by name</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>the document as a tree</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>the folder as a map</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="toggle-source"><span>Toggle Source View</span><span>the raw Markdown, caret kept</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>collapse headings to a depth</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">then</span><kbd>0–6</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="toggle-source"><span>Toggle Source View</span><span>raw Markdown, keeping your cursor</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>collapse headings to a level</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">then</span><kbd>0–6</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="show-tab"><span>Show tab 1 to 9</span><span>jump to an open file</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>1–9</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="toggle-panel"><span>Show / hide tabs and files</span><span>give the page the full width</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>\</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="cycle-theme"><span>Cycle Theme</span><span>the next of ten themes</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>T</kbd></span></div>
@@ -420,36 +420,40 @@
       <h2>Before you install.</h2>
     </header>
     <dl class="answer-list">
-      <div><dt>Is it free?</dt><dd>Yes. rmdv is MIT-licensed, with no account and no paid tier.</dd></div>
-      <div><dt>Can it edit files?</dt><dd>Yes, in a plain editing view (<span data-modtext>⌘E</span>) that warns you before unsaved work is lost. rmdv is made for reading first; keep your editor for heavy writing.</dd></div>
+      <div><dt>Is it free?</dt><dd>Yes. rmdv is MIT-licensed. There is no account to create and no paid tier.</dd></div>
+      <div><dt>Can it edit files?</dt><dd>Yes. Press <span data-modtext>⌘E</span> for a plain editor, and it will warn you before you lose unsaved changes. rmdv is built for reading first, so keep your usual editor for heavy writing.</dd></div>
       <div><dt>Do my files leave my computer?</dt><dd>No. Everything is rendered locally. rmdv uses the network for two things: update checks, and remote images that a document links to.</dd></div>
-      <div><dt>Does it change my folder?</dt><dd>No. It opens files where they are. There is no import step, no vault format and no hidden copy.</dd></div>
-      <div><dt>Will it notice changes from my editor?</dt><dd>Yes. The page updates when the file is saved and stays at the block you were reading.</dd></div>
-      <div><dt>What does it not do?</dt><dd>There are no plugins and no sync. PDF files open only on macOS and Linux, and scanned PDFs without text stay blank.</dd></div>
+      <div><dt>Does it change my folder?</dt><dd>No. It opens your files right where they sit, without importing them, wrapping them in a vault format, or keeping hidden copies.</dd></div>
+      <div><dt>Will it notice changes from my editor?</dt><dd>Yes. The page updates when the file is saved and stays right where you were reading.</dd></div>
+      <div><dt>What doesn't it do?</dt><dd>It does not have plugins or sync. PDF files only open on macOS and Linux, and scanned PDFs without text stay blank.</dd></div>
     </dl>
   </section>
 
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>Install rmdv.</h2>
-      <p>Free and open source. Version <span data-version>v0.12.0</span>, <a href="https://github.com/minchenlee/rmdv/releases/latest">read what's new</a>.</p>
+      <p>Free and open source. Version <span data-version>v0.13.0</span>, <a href="https://github.com/minchenlee/rmdv/releases/latest">read what's new</a>.</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
-        <div><h3>macOS</h3><p>Signed and notarized. Updates itself.</p></div>
+        <div><h3>macOS</h3><p>Signed and notarized, with automatic updates.</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_v0.12.0_x86_64.dmg">Intel</a></span>
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg">Intel</a></span>
+          <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
           <!-- Hidden until the cask is in minchenlee/homebrew-tap. Remove `hidden` here and in the other language once `brew install` works. -->
           <div class="cmd" data-brew hidden><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
         </div>
       </div>
       <div class="install-row" data-os="windows">
         <div><h3>Windows</h3><p>64-bit. The installer is not code-signed, so SmartScreen may ask you to confirm. PDF files are not supported.</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv_0.12.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv.exe">Portable .exe</a></span></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_0.13.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv.exe">Portable .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
-        <div><h3>Linux</h3><p>x86_64. Make the file executable, then run it. Updates itself.</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.12.0/rmdv-v0.12.0-x86_64.AppImage">AppImage</a></span></div>
+        <div><h3>Linux</h3><p>x86_64. Make the file executable and run it; it updates itself.</p></div>
+        <div class="install-get">
+          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv-v0.13.0-x86_64.AppImage">AppImage</a></span>
+          <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
+        </div>
       </div>
       <div class="install-row">
         <div><h3>From source</h3><p>Rust 1.95 or newer. On Windows, add <code>--no-default-features</code>.</p></div>
@@ -464,7 +468,7 @@
   <div class="footer-inner">
     <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
     <p class="footer-links">MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="https://github.com/minchenlee/rmdv/releases">changelog</a> · built with <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">by mclee.dev</a> · <a href="https://mclee.dev/#work">More apps</a></p>
-    <p class="fine footer-note" id="made-with-ai">rmdv is 100% made with AI, using <a href="https://claude.com/claude-code">Claude Code</a> and <a href="https://openai.com/codex/">Codex</a>, with taste checks and final decisions by Min-Chen Lee. That is how it is built, and it is a point of pride, not a caveat. The <a href="https://github.com/minchenlee/rmdv">source is open</a>; judge it on its merits.</p>
+    <p class="fine footer-note" id="made-with-ai">rmdv is 100% made with AI using <a href="https://claude.com/claude-code">Claude Code</a> and <a href="https://openai.com/codex/">Codex</a>, with taste checks and final decisions by Min-Chen Lee. That is something to be proud of, not a disclaimer. The <a href="https://github.com/minchenlee/rmdv">source is open</a>, so judge it for yourself.</p>
   </div>
 </footer>
 

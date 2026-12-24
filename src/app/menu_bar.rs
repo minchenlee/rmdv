@@ -87,7 +87,6 @@ impl Message {
                 | Message::BodyScrolled(_)
                 | Message::TableScrolled
                 | Message::MindmapPanelDragMove(_)
-                | Message::FullMindmapPanelDragMove(_)
                 | Message::WindowMoved(..)
         )
     }
@@ -187,7 +186,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 54] = [
+    pub(super) const ALL: [MenuCommand; 53] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -210,7 +209,6 @@ impl MenuCommand {
         MenuCommand::View(ToolbarView::Read),
         MenuCommand::View(ToolbarView::Edit),
         MenuCommand::View(ToolbarView::Mindmap),
-        MenuCommand::View(ToolbarView::FullMindmap),
         MenuCommand::ToggleSidebar,
         MenuCommand::AlwaysShowToolbar,
         MenuCommand::ToggleFooter,
@@ -329,9 +327,6 @@ impl MenuCommand {
             C::View(ToolbarView::Read) => pointer(own("Read"), None),
             C::View(ToolbarView::Edit) => pointer(own("Source"), Some(Shortcut::cmd_shift('e'))),
             C::View(ToolbarView::Mindmap) => pointer(own("Mind Map"), Some(Shortcut::cmd('m'))),
-            C::View(ToolbarView::FullMindmap) => {
-                pointer(own("Full Mindmap"), Some(Shortcut::cmd_shift('m')))
-            }
             // ⌘\ works everywhere; ⌘B is bold while the WYSIWYG surface has a
             // caret (MDV-051 decisions, 2026-11-13).
             C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('\\'), |m| {
@@ -613,7 +608,6 @@ impl App {
                 item(C::View(ToolbarView::Read)),
                 item(C::View(ToolbarView::Edit)),
                 item(C::View(ToolbarView::Mindmap)),
-                item(C::View(ToolbarView::FullMindmap)),
                 Entry::Separator,
                 item(C::ToggleSidebar),
                 item(C::AlwaysShowToolbar),
@@ -779,8 +773,8 @@ impl App {
             C::View(view) => {
                 let enabled = match view {
                     ToolbarView::Read => has_file || full_mindmap,
-                    ToolbarView::Edit | ToolbarView::Mindmap => has_file,
-                    ToolbarView::FullMindmap => has_file || self.workspace.is_some(),
+                    ToolbarView::Edit => has_file,
+                    ToolbarView::Mindmap => has_file || self.workspace.is_some(),
                 };
                 (enabled && !context.overlay_open).then_some(Message::ToolbarView(view))
             }
@@ -851,7 +845,7 @@ impl App {
         match command {
             C::View(view) => {
                 let current = match self.view_mode {
-                    _ if full_mindmap => ToolbarView::FullMindmap,
+                    _ if full_mindmap => ToolbarView::Mindmap,
                     ViewMode::Rendered => ToolbarView::Read,
                     ViewMode::Raw => ToolbarView::Edit,
                     ViewMode::Mindmap => ToolbarView::Mindmap,
@@ -1445,14 +1439,14 @@ mod tests {
             Some(Message::ToolbarView(ToolbarView::Edit))
         ));
         assert!(matches!(
-            reader.menu_message(C::View(ToolbarView::FullMindmap)),
-            Some(Message::ToolbarView(ToolbarView::FullMindmap))
+            reader.menu_message(C::View(ToolbarView::Mindmap)),
+            Some(Message::ToolbarView(ToolbarView::Mindmap))
         ));
         let mut welcome = App::default();
         welcome.workspace = None;
         assert!(welcome.menu_message(C::View(ToolbarView::Edit)).is_none());
         assert!(welcome
-            .menu_message(C::View(ToolbarView::FullMindmap))
+            .menu_message(C::View(ToolbarView::Mindmap))
             .is_none());
         assert!(matches!(
             reader.menu_message(C::AlwaysShowToolbar),
@@ -1560,7 +1554,7 @@ mod tests {
         let mut full = reader_app();
         let _ = full.update(Message::ToggleFullMindmap);
         let full = full.menu_state();
-        assert!(full.is_checked(C::View(ToolbarView::FullMindmap).tag()));
+        assert!(full.is_checked(C::View(ToolbarView::Mindmap).tag()));
 
         let mut confirm = editing_app();
         confirm.dirty = true;
@@ -1682,7 +1676,6 @@ mod tests {
                 Message::ReaderAutoScrollTick,
                 Message::TableScrolled,
                 Message::MindmapPanelDragMove(300.0),
-                Message::FullMindmapPanelDragMove(300.0),
                 Message::WindowMoved(window, Point::new(5.0, 6.0)),
             ]
         };

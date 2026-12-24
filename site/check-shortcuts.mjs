@@ -55,7 +55,7 @@ const contracts = [
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>⇧</kbd>', '<kbd>M</kbd>'],
     native: [
       'Physical::Code(Code::KeyM)',
-      '("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap)',
+      '("Toggle Folder Mindmap  ⌘⇧M", Message::ToggleFullMindmap)',
     ],
   },
   {
@@ -72,7 +72,8 @@ const contracts = [
     action: 'Fold to Level',
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>K</kbd>', 'class="key-then">then</span>', '<kbd>0–6</kbd>'],
     native: [
-      '"k" if cmd && !editing => return Message::FoldChordStart',
+      '"k" | "K"\n                if cmd',
+      'return Message::FoldChordStart',
       'kbd("Fold to Level", "⌘K 0–6"',
     ],
   },

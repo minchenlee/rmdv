@@ -529,6 +529,12 @@ pub enum Message {
     /// A double click there: zoom the window, as on a titlebar.
     WindowTitlebarDoubleClick,
     ExitFullMindmap,
+    /// Go out from a document's headings to the folder that holds it.
+    MindmapShowFolder,
+    /// Go in from the folder to the open document's headings.
+    MindmapShowDocument,
+    /// Enter on the selected heading: read it, as a double click does.
+    MindmapActivateSelected,
     FullMindmapToggleNode(WorkspaceNodeId),
     FullMindmapSelectNode(WorkspaceNodeId),
     /// A pointer click on a node: select it and show the panel.
@@ -546,12 +552,6 @@ pub enum Message {
     FullMindmapSetRoot(PathBuf),
     FullMindmapWorkspaceParent,
     FullMindmapReturnToFiles,
-    FullMindmapTogglePanel,
-    FullMindmapCyclePanelWidth,
-    FullMindmapPanelDragStart(f32),
-    FullMindmapPanelDragMove(f32),
-    FullMindmapPanelDragEnd,
-    FullMindmapPanelResetWidth,
     FullMindmapFileLoaded {
         request: PendingFullMindmapOpen,
         result: Result<(PathBuf, String), String>,

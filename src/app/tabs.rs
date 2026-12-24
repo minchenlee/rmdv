@@ -191,7 +191,12 @@ impl App {
                     || self.ast.iter().any(|(block_id, _)| block_id == id)
             });
         self.mindmap_panel_shown = self.mindmap_selected;
-        self.mindmap_panel_open = tab.context.mindmap_panel_open;
+        // The panel's state is only meaningful for a tab left in the Mindmap.
+        if self.view_mode == ViewMode::Mindmap {
+            self.mindmap_panel_open = tab.context.mindmap_panel_open;
+            // The saved heading can be gone: its id is of an earlier parse.
+            self.mindmap_focus_first_child();
+        }
         self.pending_tab_restore = None;
         self.history.arriving = None;
         let position = tab.context.position();
@@ -475,6 +480,9 @@ impl App {
     pub(super) fn open_in_new_tab(&mut self, path: PathBuf) -> Task<Message> {
         let canonical = canonicalize_existing_path(path.clone());
         if let Some(index) = self.tabs.position_of(&canonical) {
+            if self.full_mindmap.is_some() && canonical.is_file() && !self.dirty_after_autosave() {
+                self.aim_tab_at_mindmap(index);
+            }
             return self.activate_tab(index);
         }
         if self.tabs_full() {
@@ -492,6 +500,17 @@ impl App {
             return self.begin_full_mindmap_open(path);
         }
         self.load_file_unless_dirty(path)
+    }
+
+    /// A file opened from the Mindmap's folder level shows its headings,
+    /// also when it has a tab that was left in the reader.
+    fn aim_tab_at_mindmap(&mut self, index: usize) {
+        let panel_open = self.mindmap_panel_open;
+        if let Some(tab) = self.tabs.tabs.get_mut(index) {
+            tab.context.mode = TabMode::DocumentMindmap;
+            tab.context.mindmap_panel_open = panel_open;
+            self.reader_keys = true;
+        }
     }
 
     /// Close tab `index`. Closing the active tab shows the tab that takes

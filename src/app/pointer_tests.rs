@@ -618,7 +618,7 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         ("Cycle Theme", "⌘T", Message::ToggleTheme),
         ("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
         ("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
-        ("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
+        ("Mindmap of a Folder", "⌘⇧M", Message::ToggleFullMindmap),
     ];
     let app = App::default();
     for (label, key, expected) in rows {
