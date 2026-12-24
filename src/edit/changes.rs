@@ -6,7 +6,7 @@
 //! The owner says which rows changed ([`View::set_changes`]); a click on a
 //! mark comes back as [`super::Action::Change`].
 
-use super::rows::RowKey;
+use super::rows::{RowContent, RowKey, RowSpec};
 use super::surface::run_rects;
 use super::text_layout::{self, Shaped};
 use super::view::{Inner, View};
@@ -64,6 +64,8 @@ impl ChangePart {
 #[derive(Default)]
 pub(super) struct Changes {
     marks: HashMap<RowKey, Vec<ChangeMark>>,
+    /// Marks on a folded heading, for the rows under it.
+    folded: HashMap<RowKey, Vec<ChangeMark>>,
     /// The new words, as bytes of the row's text.
     words: HashMap<RowKey, Vec<Range<usize>>>,
     current: Option<usize>,
@@ -88,6 +90,55 @@ impl Changes {
     pub fn current(&self) -> Option<usize> {
         self.current
     }
+
+    fn of_row(&self, key: RowKey) -> impl Iterator<Item = &ChangeMark> {
+        let own = self.marks.get(&key).into_iter().flatten();
+        own.chain(self.folded.get(&key).into_iter().flatten())
+    }
+
+    /// A row was replaced: what was typed in it moves the marks behind it,
+    /// and takes no tint.
+    pub fn row_changed(&mut self, old: &RowSpec, new: &RowSpec) {
+        let marks = self.marks.get_mut(&new.key);
+        let words = self.words.get_mut(&new.key);
+        if marks.is_none() && words.is_none() {
+            return;
+        }
+        let (RowContent::Text { text: old, .. }, RowContent::Text { text: new, .. }) =
+            (&old.content, &new.content)
+        else {
+            return;
+        };
+        let (a, b) = (old.as_bytes(), new.as_bytes());
+        let same =
+            |pairs: &mut dyn Iterator<Item = (&u8, &u8)>| pairs.take_while(|(x, y)| x == y).count();
+        let from = same(&mut a.iter().zip(b));
+        let tail = same(&mut a[from..].iter().rev().zip(b[from..].iter().rev()));
+        let (to, to_now) = (a.len() - tail, b.len() - tail);
+        let start = |at: usize| match at {
+            at if at >= to => at - to + to_now,
+            at => at.min(from),
+        };
+        let end = |at: usize| match at {
+            at if at <= from => at,
+            at => at.max(to) - to + to_now,
+        };
+        for mark in marks.into_iter().flatten() {
+            match &mut mark.part {
+                ChangePart::Lines(bytes) => *bytes = start(bytes.start)..end(bytes.end),
+                ChangePart::AboveLine(byte) => *byte = start(*byte),
+                ChangePart::Row | ChangePart::Above | ChangePart::Below => {}
+            }
+        }
+        if let Some(words) = words {
+            for range in words.iter_mut() {
+                *range = start(range.start)..end(range.end);
+            }
+            words.retain(|r| {
+                r.start < r.end && new.is_char_boundary(r.start) && new.is_char_boundary(r.end)
+            });
+        }
+    }
 }
 
 impl Inner {
@@ -106,8 +157,10 @@ impl Inner {
             .enumerate()
             .skip(first)
             .take_while(move |(_, row)| row.top - row.gap <= bottom)
-            .filter_map(|(i, row)| Some((i, self.changes.marks.get(&row.spec.key)?)))
-            .flat_map(|(i, marks)| marks.iter().map(move |mark| (i, mark)))
+            .flat_map(|(i, row)| {
+                let marks = self.changes.of_row(row.spec.key);
+                marks.map(move |mark| (i, mark))
+            })
     }
 
     /// The marks on screen as they are drawn, from top to bottom.
@@ -256,13 +309,45 @@ impl View {
     /// has none.
     pub fn set_changes(&self, marks: Vec<ChangeMark>, words: Vec<(RowKey, Range<usize>)>) {
         let changes = &mut self.0.borrow_mut().changes;
-        changes.marks.clear();
-        changes.words.clear();
+        *changes = Changes::default();
         for mark in marks {
             changes.marks.entry(mark.key).or_default().push(mark);
         }
         for (key, range) in words {
             changes.words.entry(key).or_default().push(range);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn marked_rows(&self) -> Vec<RowKey> {
+        let changes = &self.0.borrow().changes;
+        changes
+            .marks
+            .keys()
+            .chain(changes.folded.keys())
+            .copied()
+            .collect()
+    }
+
+    /// Marks on folded headings for the changes under them, in place of the
+    /// ones before.
+    pub fn set_folded_changes(&self, marks: Vec<ChangeMark>) {
+        let changes = &mut self.0.borrow_mut().changes;
+        changes.folded.clear();
+        for mark in marks {
+            changes.folded.entry(mark.key).or_default().push(mark);
+        }
+    }
+
+    /// `change` was read: its marks turn calm.
+    pub fn set_change_read(&self, change: usize) {
+        let changes = &mut self.0.borrow_mut().changes;
+        let marks = changes
+            .marks
+            .values_mut()
+            .chain(changes.folded.values_mut());
+        for mark in marks.flatten().filter(|mark| mark.change == change) {
+            mark.read = true;
         }
     }
 
@@ -304,7 +389,7 @@ impl View {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rows::{Lead, Level, Marker, RowContent, RowSpec, TextRole};
+    use super::super::rows::{Lead, Level, Marker, TextRole};
     use super::super::SurfaceStyle;
     use super::*;
     use crate::theme::{Palette, Typography};
@@ -437,6 +522,52 @@ mod tests {
         let handle = view.row_handle_rect(2).unwrap();
         assert_eq!(at(handle.x - view.column_x() + 1.0, 2), None);
         assert_eq!(at(4.0, 2), None, "in the text");
+    }
+
+    #[test]
+    fn marks_keep_their_place_while_the_row_is_edited() {
+        let view = view(vec![
+            para(1, "Ship on Friday, not before."),
+            RowSpec::text(2, TextRole::Code, "one\ntwo\nthree"),
+        ]);
+        let marks = vec![
+            mark(0, 0, 1, ChangePart::Row),
+            mark(1, 0, 2, ChangePart::Lines(4..7)),
+            mark(2, 0, 2, ChangePart::AboveLine(8)),
+        ];
+        view.set_changes(marks, vec![(1, 8..14)]);
+        let tinted = |text: &str| -> Vec<String> {
+            view.0
+                .borrow()
+                .changes
+                .words(1)
+                .iter()
+                .map(|r| text[r.clone()].to_string())
+                .collect()
+        };
+        // Before, right before, inside, right behind, and over the new word.
+        for (text, tint) in [
+            ("We ship on Friday, not before.", "Friday"),
+            ("We ship on 週五 Friday, not before.", "Friday"),
+            ("We ship on 週五 Fri-day, not before.", "Fri-day"),
+            ("We ship on 週五 Fri-day only, not before.", "Fri-day"),
+        ] {
+            view.replace(1, para(1, text));
+            assert_eq!(tinted(text), [tint], "{text}");
+        }
+        view.replace(1, para(1, "We ship, not before."));
+        assert_eq!(tinted("We ship, not before."), [""; 0]);
+
+        view.replace(2, RowSpec::text(2, TextRole::Code, "zero\none\ntwo\nthree"));
+        let parts: Vec<_> = view.0.borrow().changes.marks[&2]
+            .iter()
+            .map(|m| m.part.clone())
+            .collect();
+        assert_eq!(
+            parts,
+            [ChangePart::Lines(9..12), ChangePart::AboveLine(13)],
+            "a line above moves them"
+        );
     }
 
     #[test]

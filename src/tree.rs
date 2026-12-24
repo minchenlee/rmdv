@@ -66,10 +66,26 @@ pub struct WorkspaceSnapshot {
     pub unlisted: HashSet<PathBuf>,
 }
 
+impl WorkspaceSnapshot {
+    /// Puts a scan of its own in place of `folder`, where this one stopped.
+    pub fn graft(&mut self, folder: &Path, scanned: WorkspaceSnapshot) {
+        if !graft_folder(&mut self.root, folder, scanned.root) {
+            return;
+        }
+        self.sidebar_files
+            .replace_subtree(folder, scanned.sidebar_files);
+        self.files.retain(|file| !file.starts_with(folder));
+        self.files.extend(scanned.files);
+        self.files.sort();
+        self.unlisted.retain(|path| !path.starts_with(folder));
+        self.unlisted.extend(scanned.unlisted);
+    }
+}
+
 /// Immutable, already-grouped sidebar file paths produced with the background
 /// workspace snapshot. Keeping the map private forces render/navigation code
 /// through parent-local lookup instead of re-grouping every frame.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SidebarFileIndex {
     by_parent: HashMap<PathBuf, Vec<PathBuf>>,
 }

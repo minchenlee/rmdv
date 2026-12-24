@@ -52,6 +52,10 @@ pub struct Prefs {
     /// (Settings → Link previews).
     #[serde(default = "default_true")]
     pub link_previews: bool,
+    /// Dots on files and marks in the document for what changed since it was
+    /// last read. Off keeps no record of what was read.
+    #[serde(default = "default_true")]
+    pub show_changes: bool,
     /// Document Mindmap keeps the selected node in view while it moves.
     #[serde(default = "default_true")]
     pub mindmap_autocenter: bool,
@@ -339,6 +343,7 @@ impl Default for Prefs {
             show_hidden: false,
             smooth_scroll: true,
             link_previews: true,
+            show_changes: true,
             mindmap_autocenter: true,
             mindmap_scroll_pans: false,
             tabs: crate::tabs::Tabs::default(),

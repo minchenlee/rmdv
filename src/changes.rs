@@ -192,20 +192,47 @@ fn slide(hunk: &mut Hunk, new: &Lines, room: Range<usize>) {
     hunk.old = by(hunk.old.start)..by(hunk.old.end);
 }
 
+/// Where the passages of the loaded text are in `now`, which may hold the
+/// reader's own edits since: the text line each starts at. `None` for one the
+/// reader edited.
+pub fn follow(hunks: &[Hunk], loaded: &Lines, now: &Lines) -> Vec<Option<usize>> {
+    let own = if loaded.hashes == now.hashes {
+        Vec::new()
+    } else {
+        self::hunks(&loaded.hashes, &now.hashes)
+    };
+    hunks
+        .iter()
+        .map(|hunk| {
+            let at = &hunk.new;
+            let edited = own
+                .iter()
+                .any(|o| o.old.start < at.end && at.start < o.old.end);
+            let shift: isize = own
+                .iter()
+                .take_while(|o| o.old.end <= at.start)
+                .map(|o| o.new.len() as isize - o.old.len() as isize)
+                .sum();
+            (!edited).then_some((at.start as isize + shift) as usize)
+        })
+        .collect()
+}
+
 /// The version read so far, as a mix of the old one and the one on screen:
 /// `now` with the hunks that are still unread taken back.
 ///
-/// `hunks` lead from `base` to `loaded`; `now` may hold the reader's own
-/// edits since. A passage the reader edited is read.
+/// `hunks` lead from `base` to the text that was loaded, and `unread` says
+/// which text line of `now` an unread one starts at (see [`follow`]).
 pub fn fold(
     base: &Version,
     hunks: &[Hunk],
-    loaded: &Lines,
     now: &str,
-    unread: impl Fn(usize) -> bool,
+    lines: Lines,
+    unread: impl Fn(usize) -> Option<usize>,
 ) -> Version {
-    let lines = Lines::of(now);
-    let kept = still_there(hunks, loaded, &lines, unread);
+    let kept: Vec<(usize, usize)> = (0..hunks.len())
+        .filter_map(|k| Some((k, unread(k)?)))
+        .collect();
     if kept.is_empty() {
         return Version {
             hashes: lines.hashes,
@@ -275,37 +302,6 @@ pub fn fold(
         hashes: Lines::of(&out).hashes,
         text: Some(out),
     }
-}
-
-/// The unread hunks the reader did not edit, each with the text line of `now`
-/// it starts at.
-fn still_there(
-    hunks: &[Hunk],
-    loaded: &Lines,
-    now: &Lines,
-    unread: impl Fn(usize) -> bool,
-) -> Vec<(usize, usize)> {
-    let own = self::hunks(&loaded.hashes, &now.hashes);
-    let mut out = Vec::new();
-    for (k, hunk) in hunks.iter().enumerate() {
-        if !unread(k) {
-            continue;
-        }
-        let at = &hunk.new;
-        let edited = own
-            .iter()
-            .any(|o| o.old.start < at.end && at.start < o.old.end);
-        if edited {
-            continue;
-        }
-        let shift: isize = own
-            .iter()
-            .take_while(|o| o.old.end <= at.start)
-            .map(|o| o.new.len() as isize - o.old.len() as isize)
-            .sum();
-        out.push((k, (at.start as isize + shift) as usize));
-    }
-    out
 }
 
 /// A version of a document: its line hashes, and its text where rmdv may
@@ -557,17 +553,22 @@ mod tests {
 
     fn folded(base: &str, loaded: &str, now: &str, unread: &[usize]) -> String {
         let base = Version::of(base);
-        let lines = lines(loaded);
-        let hunks = diff(&base.hashes, &lines);
-        let version = fold(&base, &hunks, &lines, now, |k| unread.contains(&k));
+        let loaded = lines(loaded);
+        let hunks = diff(&base.hashes, &loaded);
+        let places = follow(&hunks, &loaded, &lines(now));
+        let fold = |base: &Version| {
+            fold(base, &hunks, now, lines(now), |k| {
+                places[k].filter(|_| unread.contains(&k))
+            })
+        };
+        let version = fold(&base);
         assert_eq!(
             version.hashes,
             Lines::of(version.text.as_deref().unwrap()).hashes
         );
         // Without the text the same lines come out.
         let bare = Version { text: None, ..base };
-        let hashes = fold(&bare, &hunks, &lines, now, |k| unread.contains(&k)).hashes;
-        assert_eq!(hashes, version.hashes);
+        assert_eq!(fold(&bare).hashes, version.hashes);
         version.text.unwrap()
     }
 

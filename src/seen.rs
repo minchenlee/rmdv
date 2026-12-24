@@ -15,6 +15,7 @@ use crate::tree::{Node, WorkspaceSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ const MAX_TEXTS_BYTES: u64 = 64 * 1024 * 1024;
 /// A document with more lines has a dot, but no marks.
 const MAX_LINES: usize = 50_000;
 /// Files past this are told apart by size and time alone.
-const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 /// Records of files that are gone are kept this long: a git branch that is
 /// checked out again must not bring all its files back as new.
 const GONE_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -249,17 +250,26 @@ struct Store {
     texts: HashMap<String, Arc<str>>,
     /// Texts no record names any more.
     unused: Vec<String>,
-    /// Counts changes, for views that cache what they read here.
-    revision: u64,
+    /// See [`Seen::revision`].
+    revision: Arc<AtomicU64>,
     swept: bool,
 }
 
 /// The shared store. A clone is another handle to the same one.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Seen {
     store: Arc<Mutex<Store>>,
+    revision: Arc<AtomicU64>,
+    on_disk: bool,
     /// One writer at a time, so an older state never lands last.
     writing: Arc<Mutex<()>>,
+}
+
+impl Default for Seen {
+    /// Kept in memory only.
+    fn default() -> Self {
+        Self::at(None)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -269,17 +279,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Seen {
     /// The store in `root`. Folders load when they are first asked for.
     pub fn at(root: Option<PathBuf>) -> Self {
+        let store = Store {
+            root,
+            ..Store::default()
+        };
         Self {
-            store: Arc::new(Mutex::new(Store {
-                root,
-                ..Store::default()
-            })),
+            on_disk: store.root.is_some(),
+            revision: store.revision.clone(),
+            store: Arc::new(Mutex::new(store)),
             writing: Arc::default(),
         }
     }
 
+    /// Whether there is anything to [`Seen::save`] to.
+    pub fn on_disk(&self) -> bool {
+        self.on_disk
+    }
+
+    /// Counts the changes to the store, for views that cache what they read
+    /// here and for whoever saves it. Never waits for a worker.
     pub fn revision(&self) -> u64 {
-        lock(&self.store).revision
+        self.revision.load(Ordering::Acquire)
     }
 
     /// The documents among `files` with something unread.
@@ -292,6 +312,16 @@ impl Seen {
             .into_iter()
             .filter_map(|file| Some((file.to_path_buf(), store.entry(file)?.unseen()?)))
             .collect()
+    }
+
+    /// Whether what is known of `file` takes no reading of a folder's
+    /// records, which may be long.
+    pub fn has_at_hand(&self, file: &Path) -> bool {
+        let store = lock(&self.store);
+        store.root.is_none()
+            || file
+                .parent()
+                .is_some_and(|dir| store.folders.contains_key(dir))
     }
 
     /// What was read of `file` before now. `root` is the folder open in the
@@ -550,9 +580,10 @@ impl Seen {
         let root = {
             let mut store = lock(&self.store);
             let root = store.root.take();
+            store.revision.fetch_add(1, Ordering::AcqRel);
             *store = Store {
                 root: root.clone(),
-                revision: store.revision + 1,
+                revision: store.revision.clone(),
                 ..Store::default()
             };
             root
@@ -718,7 +749,7 @@ impl Store {
 
     fn touch(&mut self, dir: &Path) {
         self.unsaved.insert(dir.to_path_buf());
-        self.revision += 1;
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
     fn put(&mut self, dir: &Path, name: &str, entry: Entry) {
@@ -944,7 +975,7 @@ fn is_local(_: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     /// A folder with documents and a store beside it, removed at the end.
     struct Bench {

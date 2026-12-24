@@ -275,6 +275,8 @@ impl App {
         }
         if is_dir {
             self.tree_new_folders.push(path.clone());
+        } else {
+            self.changes.seen.adopt([path.as_path()]);
         }
         for ancestor in tree::ancestors_of(&root, &path) {
             self.expanded.insert(ancestor);
@@ -463,6 +465,7 @@ impl App {
         }
         self.reading_log.rewire(old, new);
         self.persist_reading_log();
+        self.changes_rewire(old, new);
         for (_, tab) in &mut self.closed_tabs {
             if let Some(path) = rewire(&tab.path) {
                 tab.path = path;

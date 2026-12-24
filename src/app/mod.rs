@@ -5,6 +5,7 @@ use crate::parser;
 use crate::picker::{self, Picker, PickerMode};
 use crate::render::Highlight;
 use crate::search::{self, Matches};
+use crate::seen::Listing;
 use crate::theme::{self, Palette, ThemeMode, ThemePreset, Typography};
 use crate::tree::{self, Node};
 use crate::workspace_mindmap::{self, WorkspaceGraph, WorkspaceNodeId, WorkspaceNodeKind};
@@ -149,6 +150,7 @@ fn editor_font() -> iced::Font {
 
 mod appearance;
 mod autosave;
+mod changes;
 mod conflict;
 mod context_menu;
 mod dispatch;
@@ -190,6 +192,7 @@ mod updates;
 mod view;
 mod wiki;
 mod zoom_raster;
+use changes::ChangesMessage;
 use context_menu::*;
 use full_mindmap_state::*;
 
@@ -723,6 +726,7 @@ pub struct App {
     pub pending_update: Option<crate::update::ReadyUpdate>,
     /// The WYSIWYG document (MDV-051, `RMDV_WYSIWYG=1`); empty when off.
     rich: rich::Rich,
+    changes: changes::Changes,
     /// The version the person put off; not offered again until the next
     /// launch.
     update_later: Option<String>,
@@ -1037,6 +1041,7 @@ impl Default for App {
             pending_watcher_reload: None,
             pending_update: None,
             rich: rich::Rich::default(),
+            changes: changes::Changes::default(),
             update_later: None,
             glass_capable,
             glass_window: None,
@@ -1563,8 +1568,8 @@ impl App {
         let view_only_before =
             std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
         self.source = src;
-        self.saved_source = self.source.clone();
-        self.file = Some(path.clone());
+        let text_before = std::mem::replace(&mut self.saved_source, self.source.clone());
+        let file_before = self.file.replace(path.clone());
         self.dirty = false;
         self.external_conflict = None;
         let recovered = if switching_file {
@@ -1583,6 +1588,7 @@ impl App {
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
         self.load_ast_with(prepared);
+        self.document_loaded(file_before.as_deref(), text_before);
         self.error = None;
         // A glide belongs to the document it started in.
         self.smooth_scroll.stop();
@@ -1690,6 +1696,7 @@ impl App {
         }
         let _ = self.checkpoint_active_tab();
         self.persist_tabs_now();
+        self.folder_listed(Listing::of(&path, &snapshot, self.show_hidden));
         self.workspace_files = snapshot.files;
         self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -1758,18 +1765,19 @@ impl App {
         let Some(root) = self.workspace_tree.as_mut() else {
             return Task::none();
         };
+        let listing = Listing::of(&root.path, &snapshot, self.workspace_snapshot_show_hidden);
         if !tree::graft_folder(root, &folder, snapshot.root) {
             return Task::none();
         }
+        self.folder_listed(listing);
         self.keep_new_folders_in_tree();
         self.workspace_sidebar_files
             .replace_subtree(&folder, snapshot.sidebar_files);
-        if !snapshot.files.is_empty() {
-            self.workspace_files.extend(snapshot.files);
-            self.workspace_files.sort();
-            self.workspace_files.dedup();
-            self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
-        }
+        self.workspace_files
+            .retain(|file| !file.starts_with(&folder));
+        self.workspace_files.extend(snapshot.files);
+        self.workspace_files.sort();
+        self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         let row_count = self
             .workspace_tree
             .as_ref()
@@ -1813,30 +1821,8 @@ impl App {
         path: PathBuf,
         snapshot: tree::WorkspaceSnapshot,
     ) {
-        let expanded = self.expanded.clone();
         self.replace_workspace_snapshot(path, snapshot);
-        let root = self
-            .workspace_tree
-            .as_ref()
-            .expect("workspace snapshot was just installed")
-            .path
-            .clone();
-        let retained: HashSet<PathBuf> = expanded
-            .into_iter()
-            .filter(|folder| {
-                *folder == root
-                    || self.workspace_tree.as_ref().is_some_and(|tree| {
-                        // Folders inside a lazily scanned branch are absent
-                        // from the fresh bounded snapshot until that branch
-                        // is rescanned; keep them while they still exist.
-                        tree::deepest_folder(tree, folder).is_some_and(|found| {
-                            found.path == *folder || (found.scan_incomplete() && folder.is_dir())
-                        })
-                    })
-            })
-            .collect();
-        self.expanded = retained;
-        self.expanded.insert(root);
+        self.drop_gone_expanded_folders();
         let row_count = self
             .workspace_tree
             .as_ref()
@@ -1856,6 +1842,23 @@ impl App {
         {
             self.tree_rename = None;
         }
+    }
+
+    /// After a new tree is in place: folders that are gone are no longer
+    /// open in it.
+    fn drop_gone_expanded_folders(&mut self) {
+        let Some(tree) = self.workspace_tree.as_ref() else {
+            return;
+        };
+        self.expanded.retain(|folder| {
+            // Folders inside a lazily scanned branch are absent from the
+            // fresh bounded snapshot until that branch is rescanned; keep
+            // them while they still exist.
+            tree::deepest_folder(tree, folder).is_some_and(|found| {
+                found.path == *folder || (found.scan_incomplete() && folder.is_dir())
+            })
+        });
+        self.expanded.insert(tree.path.clone());
     }
 
     fn begin_refresh_workspace_load(&mut self, path: PathBuf, id: u64) -> Task<Message> {
@@ -2516,6 +2519,7 @@ impl App {
         let mut app = Self::default();
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
+        app.changes.seen = crate::seen::Seen::at(crate::seen::default_root());
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
         combined.extend(crate::theme_load::discover(&mut errs));
@@ -3917,6 +3921,13 @@ impl App {
         let watcher = crate::watch::watch_subscription(self.file.clone()).map(Message::FileChanged);
         let theme_watcher =
             crate::theme_watch::watch_subscription().map(|()| Message::ThemeFilesChanged);
+        let folder_watcher = crate::folder_watch::subscription(self.watched_folder())
+            .map(|()| Message::Changes(ChangesMessage::FolderHint));
+        let reading = if self.unread_on_screen() {
+            changes::reading_ticks()
+        } else {
+            iced::Subscription::none()
+        };
         let full_mindmap = self.full_mindmap.is_some();
         let keys = iced::event::listen_with(|ev, status, _id| {
             let is_keyboard = matches!(
@@ -4077,6 +4088,8 @@ impl App {
             select_all_clear,
             watcher,
             theme_watcher,
+            folder_watcher,
+            reading,
             keys,
             scroller,
             reader_autoscroll,

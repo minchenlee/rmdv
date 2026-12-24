@@ -2436,6 +2436,7 @@ impl Inner {
                 .all(|(s, r)| s.key == r.spec.key)
         {
             for (row, spec) in self.rows[range].iter_mut().zip(specs) {
+                self.changes.row_changed(&row.spec, &spec);
                 if row.spec == spec {
                     row.spec = spec;
                 } else if !spec.is_text() && !row.spec.is_text() {
@@ -2473,6 +2474,11 @@ impl Inner {
             .splice(range, std::iter::empty())
             .map(|r| (r.spec.key, r))
             .collect();
+        for spec in &specs {
+            if let Some(row) = old.get(&spec.key) {
+                self.changes.row_changed(&row.spec, spec);
+            }
+        }
         let new_rows: Vec<Row> = specs
             .into_iter()
             .map(|spec| match old.remove(&spec.key) {

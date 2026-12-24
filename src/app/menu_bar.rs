@@ -89,6 +89,7 @@ impl Message {
                 | Message::MindmapPanelDragMove(_)
                 | Message::FullMindmapPanelDragMove(_)
                 | Message::WindowMoved(..)
+                | Message::Changes(ChangesMessage::Tick)
         )
     }
 }
