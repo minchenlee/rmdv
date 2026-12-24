@@ -198,7 +198,7 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
                 "Reveal in Finder",
                 "-",
                 "Read",
-                "Edit",
+                "Source",
                 "Mind Map",
             ],
             "{at:?}"
@@ -214,10 +214,10 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
         );
         assert_eq!(menu_line(&app, "Read").2, None, "the reader is current");
         assert_eq!(
-            menu_line(&app, "Edit"),
+            menu_line(&app, "Source"),
             (
-                "Edit".to_string(),
-                Some("⌘E"),
+                "Source".to_string(),
+                Some("⌘⇧E"),
                 runs(Message::ToolbarView(ToolbarView::Edit))
             )
         );

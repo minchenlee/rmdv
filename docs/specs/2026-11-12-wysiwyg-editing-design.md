@@ -136,7 +136,7 @@ handed out by a counter when the document is parsed, so an edit or an insert
 changes no other id. `HeightCache`, row keys, `folded` and the mindmap state
 keep their entries across edits.
 
-When the file is reloaded from disk (watcher, Zen mode exit), the new parse is
+When the file is reloaded from disk (watcher), the new parse is
 matched against the old nodes by `raw` text with a longest-common-subsequence
 pass over the two node lists. A matched node keeps its id. Unmatched nodes get
 new ids. The pass is linear when the documents are equal and is bounded to the
@@ -321,7 +321,7 @@ syntax, else inserted as text.
 - **Tables (M4):** each cell is a text row of the surface; Tab moves between
   cells.
 
-## 7. Saving, reloading and Zen mode
+## 7. Saving, reloading and the source view
 
 - **Dirty** means: the document has a transaction after the last save. Undoing
   back to the saved point clears it.
@@ -334,9 +334,13 @@ syntax, else inserted as text.
   node ids (4.2), the caret and the scroll position. When it is dirty, show a
   bar with two actions, "Keep mine" and "Load the version on disk". Nothing is
   discarded without one of these two clicks.
-- **Zen mode (D1):** stays as the source view. Entering it serializes the
-  document into `source`. Leaving it parses `source` and matches ids (4.2).
-  The undo history of the document is cleared when Zen mode changed the text.
+- **Source view (D1):** one key shows the document as raw Markdown and one
+  key goes back (`src/app/source_view.rs`). The caret or selection stays at
+  its character and at its height on screen (`Document::source_offset`,
+  `Document::place_at`). A visit that changed the text is one undo entry of
+  the document (`Document::take_source`), which keeps the nodes of the blocks
+  it left alone; ⌘Z in the source goes on into the document's own history.
+  Autosave runs there as well.
 
 ## 8. Features that read the document
 

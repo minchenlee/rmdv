@@ -323,7 +323,7 @@ impl App {
             .doc
             .as_ref()
             .is_some_and(|rd| rd.epoch == add.epoch && rd.path == add.doc)
-            // Zen edits the source: the surface's document is out of date.
+            // The source view is open: the surface's document is out of date.
             && self.editor.is_none()
     }
 

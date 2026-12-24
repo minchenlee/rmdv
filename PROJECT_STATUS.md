@@ -1,6 +1,6 @@
 # rmdv — project status
 
-Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@8fd75d9`
+Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@3e46c80`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
@@ -20,14 +20,16 @@ manual evidence before mutation.
   Windows assets, `latest.json` and `SHA256SUMS`. The previous snapshot
   (v0.12.0, last verified 2026-12-06) is archived in
   [`docs/status-history/2026-12-06-v0.12.0-project-status.md`](docs/status-history/2026-12-06-v0.12.0-project-status.md).
-- The rebuilt website (MDV-069, #134) and its v0.13.0 version strings are on
-  `main`. It is not deployed yet: the owner runs `wrangler deploy`.
+- The rebuilt website (MDV-069, #134) names v0.13.0. Until the next release,
+  deploy it from `e360e42`: since #147 the shortcut table on `main` lists
+  `⌘⇧E`, which v0.13.0 does not have. Check the live site for what is deployed.
 
 ## Live workstreams
 
 - `MDV-051` WYSIWYG editing: published and on by default (`RMDV_WYSIWYG=0`
-  turns it off). Next: a source toggle that replaces Zen, then the removal of Zen
-  and of the reading mode.
+  turns it off). Next: the removal of the reading mode.
+- `MDV-076` source view: `⌘⇧E` replaces the Zen editor. It is on `main` (#147)
+  and not in v0.13.0.
 - `MDV-056` distribution: the Homebrew tap and crates.io are not live.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback).
@@ -54,9 +56,9 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Owner deploys the website, then check `MDV-043` (404 page) on the live site.
+1. With the v0.13.0 website live, check `MDV-043` (404 page) on it.
 2. Finish the Homebrew tap (PR #126).
-3. Start the `MDV-051` follow-up: the source toggle that replaces Zen.
+3. Owner trial of the source view (`MDV-076`) on a Mac.
 
 ## Verification state
 
@@ -65,7 +67,7 @@ manual evidence before mutation.
 - Tag `v0.13.0` points at `8fd75d9`; `Cargo.toml` version is `0.13.0`.
 - Release run 51500356847 (tag push) succeeded; the GitHub release `v0.13.0`
   is published (not a draft) and is the latest release.
-- Open PRs: #126 only.
+- Open PRs: #126, #148, #149.
 
 ### Not verified / follow-up
 

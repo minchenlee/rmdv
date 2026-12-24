@@ -41,7 +41,7 @@ impl App {
             self.tree_rename = None;
         }
         // Every way out of the viewer (Esc, a click beside the image, an
-        // open from Finder or the CLI, Zen) frees what it holds: the sharper
+        // open from Finder or the CLI, the source view) frees what it holds: the sharper
         // raster alone can be 64 MB.
         if self.overlay != Overlay::ImageZoom {
             self.drop_image_zoom();
@@ -193,7 +193,7 @@ impl App {
     }
 
     fn dispatch_message(&mut self, msg: Message) -> Task<Message> {
-        // A clean Zen editor can keep focus under the replace confirmation
+        // The source editor can keep focus under the replace confirmation
         // or a context menu; its Enter must not type into the buffer. The
         // menu's items run after it closes.
         if (self.close_confirm.is_some() || self.context_menu.is_some())
@@ -255,7 +255,7 @@ impl App {
                 if data_lang_for(Some(path.as_path())).is_some() {
                     return self.show_toast("Only Markdown documents export to HTML".into());
                 }
-                // Zen edit holds the newest text in the editor.
+                // The source view holds the newest text in its editor.
                 self.sync_editor_to_source();
                 let src = self.source.clone();
                 let style = crate::export_html::ExportStyle {
@@ -1162,9 +1162,9 @@ impl App {
                 }
                 let checkpoint = self.checkpoint_active_tab();
                 match self.view_mode {
-                    ViewMode::Raw => Task::batch([checkpoint, self.exit_zen_edit_mode()]),
+                    ViewMode::Raw => Task::batch([checkpoint, self.exit_source_view()]),
                     ViewMode::Rendered | ViewMode::Mindmap => {
-                        Task::batch([checkpoint, self.enter_zen_edit_mode()])
+                        Task::batch([checkpoint, self.enter_source_view()])
                     }
                 }
             }
@@ -1180,10 +1180,7 @@ impl App {
                         self.view_mode = ViewMode::Rendered;
                     }
                     ViewMode::Raw => {
-                        self.sync_editor_to_source();
-                        self.editor = None;
-                        self.edit_history.clear();
-                        self.restore_zen_chrome();
+                        self.leave_source_view();
                         self.view_mode = ViewMode::Mindmap;
                     }
                     ViewMode::Rendered => self.view_mode = ViewMode::Mindmap,
@@ -1678,8 +1675,8 @@ impl App {
                         // Full Mindmap file activation always hands the file
                         // back to the document mindmap, whose normal load path
                         // then focuses the first content child. Let that path
-                        // clean up a pre-existing Raw/Zen editor first; its
-                        // leave_zen_edit_mode helper restores Rendered, so the
+                        // clean up an open source view first; that
+                        // restores Rendered, so the
                         // bridge reapplies Mindmap only after delegation.
                         let task = self.update(Message::FileLoaded(Ok((path, source))));
                         self.view_mode = ViewMode::Mindmap;
@@ -2619,22 +2616,8 @@ impl App {
                 };
                 self.show_toast(label.into())
             }
-            Message::EditorAction(action) => {
-                let edits = action.is_edit();
-                if edits {
-                    self.bump_file_refresh_generation();
-                }
-                if let Some(ed) = self.editor.as_mut() {
-                    if edits {
-                        self.edit_history.edit(ed, action);
-                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
-                    } else {
-                        ed.perform(action);
-                    }
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
+            Message::EditorAction(action) => self.source_action(action),
+            Message::SourceParsed { generation, result } => self.source_parsed(generation, result),
             Message::ConflictKeepMine => self.conflict_keep_mine(),
             Message::ConflictUseDisk => self.conflict_use_disk(),
             Message::DraftDue => self.draft_due(),
@@ -2670,34 +2653,8 @@ impl App {
             Message::EditorMenuCopy => self.editor_menu_copy(),
             Message::EditorMenuPaste => iced::clipboard::read().map(Message::EditorPasted),
             Message::EditorPasted(text) => self.editor_pasted(text),
-            Message::EditorUndo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    changed = self.edit_history.undo(ed);
-                    if changed {
-                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
-            Message::EditorRedo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    changed = self.edit_history.redo(ed);
-                    if changed {
-                        self.dirty = self.edit_history.differs(ed, &self.saved_source);
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
+            Message::EditorUndo => self.source_undo(false),
+            Message::EditorRedo => self.source_undo(true),
             Message::SaveFile => {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
@@ -2716,9 +2673,13 @@ impl App {
                     Some(ed) => ed.text(),
                     None => self.source.clone(),
                 };
-                self.source = text.clone();
-                self.reparse_source();
-                self.dirty = self.source != self.saved_source;
+                let settle = if self.editor.is_some() {
+                    self.source_settled(text.clone())
+                } else {
+                    self.reparse_source();
+                    Task::none()
+                };
+                self.dirty = text != self.saved_source;
                 let saved_source = text.clone();
                 let prime = self.prime_diagram_cache();
                 // A save settles any conflict: the disk text it replaces
@@ -2731,6 +2692,7 @@ impl App {
                 self.rich.last_written = Some(saved_source.clone());
                 let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
+                    settle,
                     Task::perform(
                         async move {
                             if let Some(root) = history_root {
@@ -2768,24 +2730,25 @@ impl App {
                 ..
             } => {
                 let quiet = self.rich_take_autosave(&saved_source);
+                let newest = self.save_is_newest(&saved_source);
                 // A save the text has moved past (more typing, a newer save,
                 // a switch whose open is still loading) leaves the reads and
                 // loads begun since alone: the newer save owns them (M5).
-                if self.source == saved_source {
+                if newest {
                     self.bump_file_refresh_generation();
                     // The file now holds a text of ours: a disk version the
                     // bar offered is gone (D9).
                     self.rich_wrote();
                 }
                 // An older write may finish after a newer save was queued. Only
-                // advance the persisted baseline when this is still the source
-                // shown by the app; otherwise the newer write owns the state.
+                // advance the persisted baseline when this is still the text
+                // saved last; otherwise the newer write owns the state.
                 // A close confirmed with Save waits on this write.
                 let close_waits = self
                     .close_after_save
                     .as_ref()
                     .is_some_and(|pending| pending.text == saved_source);
-                if self.source == saved_source {
+                if newest {
                     self.saved_source = saved_source;
                     let current = self
                         .editor
@@ -2820,7 +2783,7 @@ impl App {
                 self.bump_file_refresh_generation();
                 // Keep the guard armed if the failed write is still the active
                 // document state. A later save may already have superseded it.
-                if self.source == saved_source {
+                if self.save_is_newest(&saved_source) {
                     self.dirty = true;
                 }
                 // The close waiting on a save does not happen.
@@ -3248,14 +3211,24 @@ impl App {
                 // Our own save coming back (M5 autosaves often): the text is
                 // the one shown; reloading would only reset the view.
                 if let Ok((path, source)) = &result {
+                    let same_file = *path == request.path && self.file.as_ref() == Some(path);
+                    if !self.dirty && same_file && *source == self.saved_source {
+                        let shown = match self.editor.as_ref() {
+                            Some(ed) => !self.edit_history.differs(ed, source),
+                            None => *source == self.source,
+                        };
+                        if shown {
+                            return Task::none();
+                        }
+                    }
+                    // Another program's change shows in the source view, unless
+                    // the text may not be the file's own: opening it finds out.
                     if !self.dirty
-                        && *path == request.path
-                        && self.file.as_ref() == Some(path)
-                        && *source == self.source
-                        && *source == self.saved_source
-                        && self.editor.is_none()
+                        && same_file
+                        && self.editor.is_some()
+                        && !ViewOnly::possible(path, source)
                     {
-                        return Task::none();
+                        return self.source_reload(source.clone());
                     }
                 }
                 let commit = match self.rich_resolve_src(false) {
@@ -3269,8 +3242,8 @@ impl App {
                 };
                 if self.dirty {
                     // Edits began while the file was read: WYSIWYG uses its
-                    // conflict bar (D9); Zen uses the local-history conflict
-                    // banner.
+                    // conflict bar (D9); the source view uses the local-history
+                    // conflict banner.
                     let task = match result {
                         Ok((path, source)) if path == request.path && self.rich_shown() => {
                             self.update(Message::RichDiskLoaded(Ok((path, source))))
@@ -3916,11 +3889,11 @@ impl App {
             Message::ToggleSearch => {
                 self.search_open = !self.search_open;
                 if !self.search_open {
-                    self.query.clear();
-                    self.matches.clear();
-                    self.match_idx = 0;
-                    self.search_pending = false;
-                    self.release_match();
+                    self.close_find();
+                    if self.editor.is_some() {
+                        // The match stays selected in the source.
+                        return iced::widget::operation::focus(Self::editor_id());
+                    }
                     self.restore_body_scroll()
                 } else {
                     self.search_from_here();
@@ -3956,8 +3929,7 @@ impl App {
                     return Task::none();
                 }
                 self.rebuild_matches();
-                // Zen edit mode hides the find bar without clearing the
-                // query; keep results current but leave the scroll alone.
+                // The bar closed meanwhile: leave the scroll alone.
                 if !self.search_open {
                     return Task::none();
                 }

@@ -97,6 +97,9 @@ impl App {
             return Task::none();
         };
         let block = *id;
+        if self.view_mode == ViewMode::Raw && self.editor.is_some() {
+            return self.source_jump(idx, spot);
+        }
         self.unfold_to_reveal(idx);
         if self.rich_shown() {
             self.nav_anchor = Some(idx);
@@ -288,6 +291,10 @@ impl App {
 
     /// The find bar opens: matches count from the line being read.
     pub(super) fn search_from_here(&mut self) {
+        if let Some(ed) = self.editor.as_ref() {
+            self.search_from = Some((ed.cursor().position.line, 0));
+            return;
+        }
         if self.rich_shown() {
             self.search_from = self.rich_place().and_then(|place| {
                 let block = self.block_of(&place)?;
@@ -322,6 +329,9 @@ impl App {
             };
             return if index < self.matches.len() { index } else { 0 };
         }
+        if self.editor.is_some() {
+            return index;
+        }
         while let Some(found) = self.matches.get(index).filter(|m| m.block == block) {
             let block = &self.ast[block].1;
             if row == 0 || crate::spot::row_of_hit(block, &self.query, found.in_block) >= row {
@@ -350,6 +360,9 @@ impl App {
             self.release_match();
             return Task::none();
         };
+        if self.editor.is_some() {
+            return self.source_show_match();
+        }
         let Some((_, block)) = self.ast.get(found.block) else {
             return Task::none();
         };

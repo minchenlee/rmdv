@@ -53,7 +53,7 @@ Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development buil
   ⌘⇧[/⌘⇧] cycle tabs;
   reader and Document Mindmap depth fold ⌘K 0–6
 - Edit mode (⌘E)
-- Zen editing with unsaved-edit protection across navigation
+- Markdown source view with unsaved-edit protection across navigation
 - IPC CLI: `rmdv open <path>`, `rmdv goto --line N`, `rmdv goto --section <name>`, `rmdv mode mindmap`, `rmdv current`, `rmdv list-sections <path>`; all return one-line JSON
 
 ## IPC / agent control
