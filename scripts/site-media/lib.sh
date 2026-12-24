@@ -9,7 +9,7 @@ SCALE=${SCALE:-2}
 # The app shows this path, so pick one that reads well in a picture.
 vault=${VAULT_PARENT:-$WORK}/tidepool
 export DISPLAY=${SITE_DISPLAY:-:97}
-export XDG_CONFIG_HOME=$WORK/config XDG_CACHE_HOME=$WORK/cache RMDV_SOCKET=$WORK/rmdv.sock
+export XDG_CONFIG_HOME=$WORK/config XDG_CACHE_HOME=$WORK/cache XDG_DATA_HOME=$WORK/data RMDV_SOCKET=$WORK/rmdv.sock
 export WINIT_X11_SCALE_FACTOR=$SCALE RMDV_OFFLINE=1
 export LANG=C.UTF-8
 unset WAYLAND_DISPLAY
@@ -24,8 +24,8 @@ start_display() {
 # start_app THEME: a fresh profile, so every picture starts from the same state.
 start_app() {
   [ -z "${app:-}" ] || { kill "$app"; wait "$app" 2>/dev/null || true; }
-  rm -rf "$WORK/config" "$vault" "$RMDV_SOCKET"
-  mkdir -p "$WORK/config/rmdv" "$WORK/cache" "$(dirname "$vault")"
+  rm -rf "$WORK/config" "$WORK/data" "$vault" "$RMDV_SOCKET"
+  mkdir -p "$WORK/config/rmdv" "$WORK/cache" "$WORK/data" "$(dirname "$vault")"
   cp -r "$here/vault" "$vault"
   printf '{"theme":"%s"}' "$1" >"$WORK/config/rmdv/prefs.json"
   "$RMDV" "$vault" >"$WORK/app.log" 2>&1 &

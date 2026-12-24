@@ -77,9 +77,9 @@
         "Linux",
         "Windows"
       ],
-      "softwareVersion": "0.13.0",
+      "softwareVersion": "0.14.0",
       "datePublished": "2026-05-10",
-      "dateModified": "2026-12-06",
+      "dateModified": "2026-12-24",
       "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -96,8 +96,9 @@
         "Mermaid diagram rendering (native, no browser)",
         "Graphviz DOT diagram rendering (native, no browser)",
         "Block LaTeX math rendering via pure-Rust layout engine (no JavaScript)",
-        "Mindmap view for Markdown, JSON, YAML, and TOML documents (Cmd+M)",
-        "Full Mindmap workspace navigation for folders and files (Cmd+Shift+M)",
+        "See what changed since you last read: new files, changed passages and removed text (n / N, b)",
+        "Mindmap of a Markdown, JSON, YAML, or TOML document (Cmd+M)",
+        "Mindmap of the folder, with a preview of each file (Cmd+Shift+M)",
         "Native mindmap zoom with keyboard, wheel, touch, and trackpad input",
         "PDF viewing as rendered Markdown via local PDFium text extraction, no cloud or LLM (macOS and Linux)",
         "Vault-wide search with full-page results (Cmd+Shift+F)",
@@ -111,10 +112,11 @@
         "Rounded Markdown tables and reading typography with an adjustable Line spacing setting",
         "Selectable and copyable text: one drag can cross paragraphs, headings, lists and quotes; Cmd+A selects the whole document; Cmd+C works under any input source",
         "Chinese reading with a bundled Noto Sans TC font, taller CJK lines, and squeezed full-width punctuation",
-        "Ten built-in theme presets (One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night)",
+        "Twelve built-in theme presets (One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night)",
         "Keyboard-first navigation (vim j/k/g/G)",
-        "Edit mode (Cmd+E)",
-        "Markdown source view with unsaved-edit protection across navigation",
+        "Edit in place: click into the page and type, saved as plain Markdown",
+        "Markdown source view that keeps the cursor in place (Cmd+Shift+E)",
+        "Opens and saves notes in Big5, GB18030, UTF-16 and other older encodings",
         "Reader heading and Document Mindmap depth folding (Cmd+K 0-6)",
         "IPC socket API, controllable by AI coding agents via the rmdv CLI returning one-line JSON"
       ],
@@ -154,7 +156,7 @@
           "name": "Can it edit files?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Press ⌘E for a plain editor, and it will warn you before you lose unsaved changes. rmdv is built for reading first, so keep your usual editor for heavy writing."
+            "text": "Yes. Click into the page and type. The file stays plain Markdown and saves itself. Press ⌘⇧E to see the source."
           }
         },
         {
@@ -170,7 +172,7 @@
           "name": "Does it change my folder?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. It opens your files right where they sit, without importing them, wrapping them in a vault format, or keeping hidden copies."
+            "text": "Only when you edit. Files open right where they sit, with no import and no vault format. To show what changed and to undo a bad save, rmdv keeps earlier text in its own data folder on your computer."
           }
         },
         {
@@ -178,7 +180,7 @@
           "name": "Will it notice changes from my editor?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. The page updates when the file is saved and stays right where you were reading."
+            "text": "Yes. The page updates when the file is saved, stays right where you were reading, and marks what is new."
           }
         },
         {
@@ -211,6 +213,7 @@
       <a href="#agents">Scripting</a>
       <a href="#controls">Shortcuts</a>
       <a href="#faq">FAQ</a>
+      <a href="/changelog/">What's new</a>
       <a href="#install" class="keep">Install</a>
       <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
       <a href="/zh-tw/" class="keep lang" lang="zh-Hant" hreflang="zh-Hant">中文</a>
@@ -232,8 +235,8 @@
              data-mac="Download for macOS" data-windows="Download for Windows" data-linux="Download for Linux">Download rmdv</a>
           <a class="btn quiet" href="https://github.com/minchenlee/rmdv">View the source</a>
         </div>
-        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
-        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.13.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple silicon." data-mac-intel="Intel Mac." data-windows="64-bit installer." data-linux="x86_64 AppImage.">macOS, Windows and Linux.</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_x86_64.dmg" hidden>Intel Mac? Get the Intel build.</a> <a href="#install">Other downloads</a></p>
+        <p class="cta-note"><a href="/changelog/"><span data-version>v0.14.0</span>: what's new</a> · MIT license · <a href="#made-with-ai">100% made with AI</a></p>
       </div>
     </div>
     <figure class="tour" id="tour">
@@ -251,10 +254,10 @@
       </div>
       <figcaption class="tour-steps" id="tour-steps">
         <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>Open a file</strong> <span>Press <span data-modtext>⌘P</span> and type part of its name.</span></button>
-        <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>Read it</strong> <span>Diagrams, math and code in place.</span></button>
-        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>Map the folder</strong> <span>Move through it with the arrow keys.</span></button>
-        <button class="tour-step" type="button" data-at="18.39"><progress max="1" value="0" aria-hidden="true"></progress><strong>Search every file</strong> <span>Results appear as you type.</span></button>
-        <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>Change the theme</strong> <span>Choose from ten built-in themes.</span></button>
+        <button class="tour-step" type="button" data-at="4.53"><progress max="1" value="0" aria-hidden="true"></progress><strong>Read it</strong> <span>Diagrams, math and code in place.</span></button>
+        <button class="tour-step" type="button" data-at="10.10"><progress max="1" value="0" aria-hidden="true"></progress><strong>Map the folder</strong> <span>Move through it with the arrow keys.</span></button>
+        <button class="tour-step" type="button" data-at="18.20"><progress max="1" value="0" aria-hidden="true"></progress><strong>Search every file</strong> <span>Results appear as you type.</span></button>
+        <button class="tour-step" type="button" data-at="24.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>Change the theme</strong> <span>Choose from twelve built-in themes.</span></button>
       </figcaption>
     </figure>
   </section>
@@ -292,6 +295,20 @@
     </ul>
   </section>
 
+  <section class="chapter" id="changes">
+    <header class="chapter-heading">
+      <h2>See what changed since you last read.</h2>
+      <p>An AI agent, a colleague or <code>git pull</code> changed your folder. New files show up in the sidebar by themselves, a dot marks each changed file, and a green bar marks each changed passage.</p>
+    </header>
+    <figure class="shot">
+      <button class="shot-trigger" type="button" aria-label="View the change marks screenshot at full size">
+        <img class="themed-light" src="/assets/shot-changes-light-1x.webp" srcset="/assets/shot-changes-light-1x.webp 1x, /assets/shot-changes-light.webp 2x" alt="A note in rmdv with green bars beside changed passages, the new words tinted, and a card with the text from before" loading="lazy" decoding="async" width="1280" height="800">
+        <img class="themed-dark" src="/assets/shot-changes-dark-1x.webp" srcset="/assets/shot-changes-dark-1x.webp 1x, /assets/shot-changes-dark.webp 2x" alt="A note in rmdv with green bars beside changed passages, the new words tinted, and a card with the text from before" loading="lazy" decoding="async" width="1280" height="800">
+      </button>
+      <figcaption>Press <kbd>n</kbd> to go from change to change, and <kbd>b</kbd> to see what was there before.</figcaption>
+    </figure>
+  </section>
+
   <section class="chapter" id="speed">
     <header class="chapter-heading">
       <h2>A 2.2 MB note opens in 40 ms.</h2>
@@ -316,7 +333,7 @@
 
   <section class="chapter" id="themes">
     <header class="chapter-heading">
-      <h2>Ten themes. Try them here.</h2>
+      <h2>Twelve themes. Try ten of them here.</h2>
       <p>Code, diagrams and tables all follow the theme. By default, rmdv matches your system's light or dark setting.</p>
     </header>
     <div class="themes">
@@ -356,18 +373,18 @@
     </header>
     <div class="shot-pair">
       <figure class="shot">
-        <button class="shot-trigger" type="button" aria-label="View the Full Mindmap screenshot at full size">
-          <img class="themed-light" src="/assets/shot-full-mindmap-light-1x.webp" srcset="/assets/shot-full-mindmap-light-1x.webp 1x, /assets/shot-full-mindmap-light.webp 2x" alt="Full Mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
-          <img class="themed-dark" src="/assets/shot-full-mindmap-dark-1x.webp" srcset="/assets/shot-full-mindmap-dark-1x.webp 1x, /assets/shot-full-mindmap-dark.webp 2x" alt="Full Mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
+        <button class="shot-trigger" type="button" aria-label="View the folder mindmap screenshot at full size">
+          <img class="themed-light" src="/assets/shot-full-mindmap-light-1x.webp" srcset="/assets/shot-full-mindmap-light-1x.webp 1x, /assets/shot-full-mindmap-light.webp 2x" alt="The folder as a mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-full-mindmap-dark-1x.webp" srcset="/assets/shot-full-mindmap-dark-1x.webp 1x, /assets/shot-full-mindmap-dark.webp 2x" alt="The folder as a mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
         </button>
-        <figcaption><strong>Full Mindmap</strong> maps the folder: every folder and file, with a live preview.</figcaption>
+        <figcaption><strong>The folder</strong>: every folder and file on one map, with a live preview.</figcaption>
       </figure>
       <figure class="shot">
         <button class="shot-trigger" type="button" aria-label="View the document mind map screenshot at full size">
           <img class="themed-light" src="/assets/shot-mindmap-light-1x.webp" srcset="/assets/shot-mindmap-light-1x.webp 1x, /assets/shot-mindmap-light.webp 2x" alt="A release plan shown as a mind map, one node for each heading" loading="lazy" decoding="async" width="1280" height="800">
           <img class="themed-dark" src="/assets/shot-mindmap-dark-1x.webp" srcset="/assets/shot-mindmap-dark-1x.webp 1x, /assets/shot-mindmap-dark.webp 2x" alt="A release plan shown as a mind map, one node for each heading" loading="lazy" decoding="async" width="1280" height="800">
         </button>
-        <figcaption><strong>Mindmap</strong> maps one document: each heading becomes a node.</figcaption>
+        <figcaption><strong>One document</strong>: each heading becomes a node. <kbd>→</kbd> goes from a file into its headings, and <kbd>←</kbd> goes back out.</figcaption>
       </figure>
     </div>
   </section>
@@ -404,12 +421,14 @@
       <div class="command-row" role="listitem" data-app-shortcut="find-in-document"><span>Find in Document</span><span>the open file</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>F</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="command-palette"><span>Command Palette</span><span>every command by name</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>the document as a tree</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>the folder as a map</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="folder-mindmap"><span>Toggle Folder Mindmap</span><span>the folder as a map</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="toggle-source"><span>Toggle Source View</span><span>raw Markdown, keeping your cursor</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="next-change"><span>Next / previous change</span><span>and on to the next changed file</span><span class="cap"><kbd>n</kbd><kbd>N</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="show-before"><span>Show Text Before Change</span><span>what was there when you last read it</span><span class="cap"><kbd>b</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>collapse headings to a level</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">then</span><kbd>0–6</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="show-tab"><span>Show tab 1 to 9</span><span>jump to an open file</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>1–9</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="toggle-panel"><span>Show / hide tabs and files</span><span>give the page the full width</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>\</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="cycle-theme"><span>Cycle Theme</span><span>the next of ten themes</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>T</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="cycle-theme"><span>Cycle Theme</span><span>the next of twelve themes</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>T</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="scroll-document"><span>Scroll Document</span><span>down, up, top, bottom</span><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span></div>
     </div>
     <p class="fine">These shortcuts belong to the app and are not captured by this website. This page has its own: press <kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd> for website shortcuts, or <button class="palette-hint" id="palette-hint" type="button"><span>Run a page command</span><kbd data-key="p">p</kbd></button></p>
@@ -421,10 +440,10 @@
     </header>
     <dl class="answer-list">
       <div><dt>Is it free?</dt><dd>Yes. rmdv is MIT-licensed. There is no account to create and no paid tier.</dd></div>
-      <div><dt>Can it edit files?</dt><dd>Yes. Press <span data-modtext>⌘E</span> for a plain editor, and it will warn you before you lose unsaved changes. rmdv is built for reading first, so keep your usual editor for heavy writing.</dd></div>
+      <div><dt>Can it edit files?</dt><dd>Yes. Click into the page and type. The file stays plain Markdown and saves itself. Press <span data-modtext>⌘⇧E</span> to see the source.</dd></div>
       <div><dt>Do my files leave my computer?</dt><dd>No. Everything is rendered locally. rmdv uses the network for two things: update checks, and remote images that a document links to.</dd></div>
-      <div><dt>Does it change my folder?</dt><dd>No. It opens your files right where they sit, without importing them, wrapping them in a vault format, or keeping hidden copies.</dd></div>
-      <div><dt>Will it notice changes from my editor?</dt><dd>Yes. The page updates when the file is saved and stays right where you were reading.</dd></div>
+      <div><dt>Does it change my folder?</dt><dd>Only when you edit. Files open right where they sit, with no import and no vault format. To show what changed and to undo a bad save, rmdv keeps earlier text in its own data folder on your computer.</dd></div>
+      <div><dt>Will it notice changes from my editor?</dt><dd>Yes. The page updates when the file is saved, stays right where you were reading, and marks what is new.</dd></div>
       <div><dt>What doesn't it do?</dt><dd>It does not have plugins or sync. PDF files only open on macOS and Linux, and scanned PDFs without text stay blank.</dd></div>
     </dl>
   </section>
@@ -432,13 +451,13 @@
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>Install rmdv.</h2>
-      <p>Free and open source. Version <span data-version>v0.13.0</span>, <a href="https://github.com/minchenlee/rmdv/releases/latest">read what's new</a>.</p>
+      <p>Free and open source. Version <span data-version>v0.14.0</span>, <a href="/changelog/">read what's new</a>.</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
         <div><h3>macOS</h3><p>Signed and notarized, with automatic updates.</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg">Intel</a></span>
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_aarch64.dmg">Apple silicon</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_x86_64.dmg">Intel</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
           <!-- Hidden until the cask is in minchenlee/homebrew-tap. Remove `hidden` here and in the other language once `brew install` works. -->
           <div class="cmd" data-brew hidden><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
@@ -446,12 +465,12 @@
       </div>
       <div class="install-row" data-os="windows">
         <div><h3>Windows</h3><p>64-bit. The installer is not code-signed, so SmartScreen may ask you to confirm. PDF files are not supported.</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_0.13.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv.exe">Portable .exe</a></span></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_0.14.0_x64-setup.exe">Installer</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv.exe">Portable .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
         <div><h3>Linux</h3><p>x86_64. Make the file executable and run it; it updates itself.</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv-v0.13.0-x86_64.AppImage">AppImage</a></span>
+          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv-v0.14.0-x86_64.AppImage">AppImage</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="Copied">Copy</button></div>
         </div>
       </div>
@@ -467,7 +486,7 @@
 <footer class="site-footer">
   <div class="footer-inner">
     <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
-    <p class="footer-links">MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="https://github.com/minchenlee/rmdv/releases">changelog</a> · built with <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">by mclee.dev</a> · <a href="https://mclee.dev/#work">More apps</a></p>
+    <p class="footer-links">MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="/changelog/">changelog</a> · built with <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">by mclee.dev</a> · <a href="https://mclee.dev/#work">More apps</a></p>
     <p class="fine footer-note" id="made-with-ai">rmdv is 100% made with AI using <a href="https://claude.com/claude-code">Claude Code</a> and <a href="https://openai.com/codex/">Codex</a>, with taste checks and final decisions by Min-Chen Lee. That is something to be proud of, not a disclaimer. The <a href="https://github.com/minchenlee/rmdv">source is open</a>, so judge it for yourself.</p>
   </div>
 </footer>

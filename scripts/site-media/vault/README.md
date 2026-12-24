@@ -2,7 +2,6 @@
 
 Tidepool collects water-level readings from small coastal sensors and turns them into tide forecasts that anyone can read.
 
-> [!note]
 > This folder is plain Markdown. There is no import step and no database.
 
 ## Where to start

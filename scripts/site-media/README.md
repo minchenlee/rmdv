@@ -14,6 +14,7 @@ system font.
     scripts/site-media/tour.sh      # about 45 seconds, in real time
     scripts/site-media/encode.sh
 
+- `operator-guide-changed.md` replaces a note of the folder for the change marks picture.
 - `vault/` is the sample folder in the pictures. Tidepool is made up.
 - `VAULT_PARENT` is where the folder is copied to. The app shows this path.
   **A `tidepool` folder that is already there is replaced.**

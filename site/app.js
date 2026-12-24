@@ -12,7 +12,7 @@
       if (k.textContent === '⌘') k.textContent = 'Ctrl';
     });
     document.querySelectorAll('[data-modtext]').forEach((t) => {
-      t.textContent = t.textContent.replace('⌘', 'Ctrl+');
+      t.textContent = t.textContent.replace('⌘', 'Ctrl+').replace('⇧', 'Shift+');
     });
   }
 
@@ -111,7 +111,7 @@
   // rate-limits anonymous callers, and a refusal must not cost a page load.
   let releasesResolved = false;
   function resolveReleases() {
-    if (releasesResolved) return;
+    if (releasesResolved || !document.querySelector('[data-asset]')) return;
     releasesResolved = true;
     fetch('https://api.github.com/repos/minchenlee/rmdv/releases/latest',
       typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(5000) } : {})
@@ -262,14 +262,15 @@
     run: () => s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }),
   }));
   const go = (url) => () => { location.href = url; };
+  const home = zh ? '/zh-tw/' : '/';
   const commands = [
     { label: say('Switch light or dark', '切換深淺色'), hint: 't', run: toggleTheme },
     { label: say('Go to top', '回到最上面'), hint: 'g', run: () => window.scrollTo({ top: 0 }) },
     ...sections,
-    { label: say('Download rmdv', '下載 rmdv'), hint: '', run: () => primary.click() },
+    { label: say('Download rmdv', '下載 rmdv'), hint: '', run: () => (primary ? primary.click() : go(home + '#install')()) },
     { label: say('Open the GitHub repository', '打開 GitHub'), hint: '', run: go('https://github.com/minchenlee/rmdv') },
-    { label: say('Read the changelog', '看更新紀錄'), hint: '', run: go('https://github.com/minchenlee/rmdv/releases') },
-    { label: say('中文版', 'English version'), hint: '', run: go(zh ? '/' : '/zh-tw/') },
+    { label: say('Read the changelog', '看更新紀錄'), hint: '', run: go(home + 'changelog/') },
+    { label: say('中文版', 'English version'), hint: '', run: go($('.top-nav .lang').href) },
     { label: say('Keyboard shortcuts', '快捷鍵'), hint: mac ? '⌘/' : 'Ctrl+/', run: () => openOverlay(cheat) },
   ];
 

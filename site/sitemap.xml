@@ -12,4 +12,16 @@
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/"/>
     <lastmod>2026-12-24</lastmod>
   </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
 </urlset>
