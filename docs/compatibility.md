@@ -27,6 +27,10 @@ the source and the outline it should have, then run the test.
 
 ## What is read
 
+This is what the parser behind the read-only reader and HTML export reads, and
+what the scores above measure. Markdown files open in the page you edit, which
+has its own parser and draws less: see the first known gap.
+
 - **Tables**: column alignment, images and display math in cells, tables
   without a header.
 - **HTML**: `<table>` with `colspan`, `rowspan` and `align`, lists, headings,
@@ -52,9 +56,11 @@ HTML export keeps the same things.
 
 ## Known gaps
 
-- In the page you edit, a `> [!note]` callout shows as a plain quote, and a
-  `<details>` toggle does not hide its text (MDV-081). HTML export and the
-  read-only reader draw both.
+- In the page you edit, these show as typed: `[[wikilinks]]` (they can still be
+  followed), `![[image.png]]`, `==highlights==`, `:emoji:`, `%%comments%%`,
+  `H~2~O`, footnotes and `^[inline footnotes]`, `\[…\]`, and `math` fences. A
+  `> [!note]` callout shows as a plain quote, and a `<details>` toggle does not
+  hide its text. HTML export and the read-only reader draw them (MDV-081).
 - `![[Other note]]` is a link to the note, not its content.
 - `<p align>` and `<div align>` do not center text.
 - Display math: `\cancel`, `CD` diagrams and `\qty(…)` show their source.

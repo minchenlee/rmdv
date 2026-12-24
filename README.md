@@ -82,7 +82,7 @@ machine-readable IPC control interface.
   encodings, each in its own encoding ([details](docs/reliability.md))
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
-- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
+- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names. Callouts, `<details>` toggles, footnotes, `[[wikilinks]]`, `![[image]]` embeds and `==highlights==` are drawn in HTML export, but still show as typed in the page you edit (MDV-081)
 
 ## Screenshots
 
