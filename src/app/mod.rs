@@ -339,7 +339,8 @@ pub struct App {
     /// The reader has the arrow keys, Space, and Enter instead of the open
     /// sidebar, until the sidebar is used again. Opening a file gives them
     /// to the reader, and so does a press in it; a single click on a file
-    /// row leaves them in the tree, to go on from there.
+    /// row leaves them in the tree, to go on from there. The document
+    /// Mindmap counts as the reader, and takes them when it opens.
     reader_keys: bool,
     /// The file a single click in the tree is opening, if it is not the
     /// open one.
@@ -4178,7 +4179,12 @@ impl App {
                     let handle = mindmap_panel_resize_handle(reader_fill, pal);
                     body = body.push(handle).push(panel);
                 }
-                body.into()
+                // A press in the map takes the keys, as one in the page.
+                PressWatch::new(body)
+                    .on_press_inside(
+                        (self.sidebar_open && !self.reader_keys).then_some(Message::ReaderPressed),
+                    )
+                    .into()
             } else if self.view_mode == ViewMode::Raw {
                 if let Some(ed) = self.editor.as_ref() {
                     self.source_body(ed, pal)

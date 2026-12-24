@@ -1106,8 +1106,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         return Message::Noop;
     }
     let m: Option<Message> = match key {
-        // Sidebar wins arrow keys when open: keyboard file nav
-        // takes priority over mindmap node nav (handled below).
+        // The open sidebar wins the arrow keys only while it has them
+        // (`App::reader_keys`): the Mindmap takes them when it opens.
         Key::Named(Named::ArrowDown)
             if mindmap && !overlay_open && !tree_active && !outline_active =>
         {

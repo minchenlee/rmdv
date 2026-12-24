@@ -1344,3 +1344,44 @@ fn text_typed_in_the_source_view_survives_the_way_into_the_mindmap() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A click in the open sidebar leaves the arrow keys there; `⌘M` and a press
+/// in the map take them, so `←` still leads out to the folder.
+#[test]
+fn the_mindmap_takes_the_arrow_keys_from_the_open_sidebar() {
+    use iced::keyboard::key::Named;
+    let (mut app, dir) = document_mindmap_app("levels-sidebar-keys");
+    let _ = app.update(Message::ToggleMindmap);
+    let row = Message::TreeRowClicked {
+        path: dir.join("alpha.md"),
+        is_dir: false,
+    };
+    app.sidebar_open = true;
+    for tab in [SidebarTab::Files, SidebarTab::Outline] {
+        let _ = app.update(row.clone());
+        let _ = app.update(Message::SetSidebarTab(tab));
+        assert!(!app.reader_keys, "the sidebar has the keys");
+        let _ = app.update(Message::ToggleMindmap);
+        press(&mut app, Named::ArrowLeft);
+        assert!(app.full_mindmap.is_some(), "Left goes out to the folder");
+        let _ = app.update(Message::MindmapShowDocument);
+        let _ = app.update(Message::ToggleMindmap);
+        assert_eq!(app.view_mode, ViewMode::Rendered);
+    }
+
+    // The sidebar takes the keys back, and a press in the map returns them.
+    let _ = app.update(Message::ToggleMindmap);
+    let _ = app.update(Message::SetSidebarTab(SidebarTab::Files));
+    assert!(app.tree_keys_active());
+    let mut ui = PointerUi::new();
+    let messages = ui.click(&app, Point::new(60.0, 700.0));
+    assert!(!has(&messages, |m| matches!(m, Message::ReaderPressed)));
+    let messages = ui.click(&app, Point::new(600.0, 600.0));
+    assert!(has(&messages, |m| matches!(m, Message::ReaderPressed)));
+    for message in messages {
+        let _ = app.update(message);
+    }
+    press(&mut app, Named::ArrowLeft);
+    assert!(app.full_mindmap.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

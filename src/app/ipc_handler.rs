@@ -203,12 +203,7 @@ impl App {
                     Mode::Edit => {
                         follow_up = self.enter_source_view();
                     }
-                    Mode::Mindmap => {
-                        if self.view_mode == ViewMode::Raw {
-                            self.leave_source_view();
-                        }
-                        self.view_mode = ViewMode::Mindmap;
-                    }
+                    Mode::Mindmap => self.set_document_mindmap(),
                 }
                 nav_focus = Some(focus);
                 Response::ok(id)
