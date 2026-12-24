@@ -341,8 +341,8 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
         ),
         SettingsRow::ChangeMarks => labeled(
             "Mark what changed",
-            "Dots on files and bars beside text that changed since you read them. Turning this \
-             off forgets what was read."
+            "Dots on files and bars beside text that changed since you read them. Off clears \
+             the record."
                 .into(),
             switch(
                 app.prefs.show_changes,
