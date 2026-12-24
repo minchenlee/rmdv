@@ -22,12 +22,14 @@ pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<
     let label = text_w(format!("rmdv {version} ready to install"))
         .size(13.0)
         .color(pal.fg);
-    // Primary action uses the shared accent-pill button; "Later" is a quiet
-    // ghost so the two read as primary/secondary, not two competing buttons.
+    // Primary action uses the shared accent-pill button; the others are quiet
+    // ghosts so they read as secondary, not as competing buttons.
+    let news = secondary_button("What's New", pal)
+        .on_press(Message::OpenLink(crate::update::CHANGELOG_URL.into()));
     let install = primary_button("Install & Restart", pal).on_press(Message::InstallUpdate);
     let later = secondary_button("Later", pal).on_press(Message::DismissUpdate);
     let bar = container(
-        row![dot, label, Space::new().width(8), install, later]
+        row![dot, label, Space::new().width(8), install, news, later]
             .spacing(10)
             .align_y(iced::alignment::Vertical::Center),
     )

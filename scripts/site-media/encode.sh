@@ -6,7 +6,7 @@ A=$(cd "$(dirname "$0")/../../site/assets" && pwd)
 webp() { ffmpeg -y -loglevel error -i "$1" ${4:+-vf "$4"} -c:v libwebp -quality "$3" -compression_level 6 "$A/$2.webp"; }
 
 for side in dark light; do
-  for n in chinese mindmap full-mindmap; do
+  for n in chinese mindmap full-mindmap changes edit; do
     webp "$OUT/$n-$side.png" "shot-$n-$side" 82
     webp "$OUT/$n-$side.png" "shot-$n-$side-1x" 86 scale=1280:-1:flags=lanczos
   done

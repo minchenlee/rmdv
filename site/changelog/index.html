@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What's new in rmdv</title>
+<meta name="description" content="What each version of rmdv brings, in a few sentences and pictures.">
+<meta name="author" content="Min-Chen Lee">
+<link rel="canonical" href="https://rmdv.mclee.dev/changelog/">
+<link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/">
+<link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/">
+<link rel="alternate" hreflang="x-default" href="https://rmdv.mclee.dev/changelog/">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="What's new in rmdv">
+<meta property="og:description" content="What each version of rmdv brings, in a few sentences and pictures.">
+<meta property="og:url" content="https://rmdv.mclee.dev/changelog/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="rmdv">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_TW">
+<meta property="og:image" content="https://rmdv.mclee.dev/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:alt" content="rmdv showing a design note with a rendered flowchart beside the folder's file tree.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+<script>
+// Set the theme before first paint so there is no flash.
+(function () {
+  var t = localStorage.getItem('rmdv-theme');
+  if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  document.documentElement.classList.add('js');
+})();
+</script>
+</head>
+<body>
+<a class="skip" href="#top">Skip to content</a>
+
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/">
+      <img src="/assets/icon-64.png" alt="" width="22" height="22">
+      <span>rmdv</span>
+    </a>
+    <nav class="top-nav" aria-label="Page">
+      <a href="/" class="keep">Home</a>
+      <a href="/#install" class="keep">Install</a>
+      <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
+      <a href="/zh-tw/changelog/" class="keep lang" lang="zh-Hant" hreflang="zh-Hant">中文</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch between light and dark">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <header class="changelog-heading">
+    <h1>What's new</h1>
+    <p>What each version brings, newest first.</p>
+  </header>
+
+  <section class="release" id="v0.14.0">
+    <div class="release-meta">
+      <a href="#v0.14.0">v0.14.0</a>
+      <time datetime="2026-12-24">24 December 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>See what changed since you last read</h2>
+      <p>Let an AI agent, a colleague or <code>git pull</code> work in your folder, then look at what is new. New files appear in the sidebar by themselves, changed files get a dot, and a green bar marks each changed passage. <span class="cap"><kbd>n</kbd></span> goes to the next change, and <span class="cap"><kbd>b</kbd></span> shows the text from before. What you type yourself is never marked.</p>
+      <p>The two mind maps are now one. <span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span> shows the headings of your document, <span class="cap"><kbd>←</kbd></span> goes out to the folder, and <span class="cap"><kbd>→</kbd></span> goes into a file.</p>
+      <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span> switches to the Markdown source and back with your cursor in the same place. Notes in Big5, GB18030 and UTF-16 can be read, edited and saved as they are, and Chinese and Japanese are counted by the character.</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the change marks screenshot at full size">
+          <img class="themed-light" src="/assets/shot-changes-light-1x.webp" srcset="/assets/shot-changes-light-1x.webp 1x, /assets/shot-changes-light.webp 2x" alt="A note with green bars beside changed passages, the new words tinted, and a card with the text from before" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-changes-dark-1x.webp" srcset="/assets/shot-changes-dark-1x.webp 1x, /assets/shot-changes-dark.webp 2x" alt="A note with green bars beside changed passages, the new words tinted, and a card with the text from before" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>Bars mark what is new. The card shows what was there before.</figcaption>
+      </figure>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the Mindmap screenshot at full size">
+          <img class="themed-light" src="/assets/shot-full-mindmap-light-1x.webp" srcset="/assets/shot-full-mindmap-light-1x.webp 1x, /assets/shot-full-mindmap-light.webp 2x" alt="The folder level of the Mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-full-mindmap-dark-1x.webp" srcset="/assets/shot-full-mindmap-dark-1x.webp 1x, /assets/shot-full-mindmap-dark.webp 2x" alt="The folder level of the Mindmap: folders and files as a graph, with a preview of the selected note" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>The folder level of the Mindmap.</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.13.0">
+    <div class="release-meta">
+      <a href="#v0.13.0">v0.13.0</a>
+      <time datetime="2026-12-24">24 December 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Edit right where you read</h2>
+      <p>Click into a paragraph, list, table or code block and type. <span class="cap"><kbd>/</kbd></span> opens a menu of blocks, blocks can be dragged, and images can be dropped in. Your file stays plain Markdown and saves itself.</p>
+      <p>Unsaved edits survive a crash, and every file opens where you left it. Folder search shows the best note first while you type. Footnotes, highlights, tables and wikilinks from Notion and Obsidian show as they should. On a Mac, rmdv follows the system appearance and accent color.</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the editing screenshot at full size">
+          <img class="themed-light" src="/assets/shot-edit-light-1x.webp" srcset="/assets/shot-edit-light-1x.webp 1x, /assets/shot-edit-light.webp 2x" alt="A note being edited in place, with the menu of blocks open" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-edit-dark-1x.webp" srcset="/assets/shot-edit-dark-1x.webp 1x, /assets/shot-edit-dark.webp 2x" alt="A note being edited in place, with the menu of blocks open" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>Type / to add a block.</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.13.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.12.0">
+    <div class="release-meta">
+      <a href="#v0.12.0">v0.12.0</a>
+      <time datetime="2026-12-06">6 December 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Tabs and smooth scrolling</h2>
+      <p>Open files stack as tabs down the left side and come back at the next launch. Keys, jumps and search glide instead of cutting. Rest the pointer on a link to preview the note behind it. Large files open without a stall, and a file that changes on disk keeps your place.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.12.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.11.0">
+    <div class="release-meta">
+      <a href="#v0.11.0">v0.11.0</a>
+      <time datetime="2026-11-11">11 November 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Everything by mouse, too</h2>
+      <p>A toolbar, right-click menus, back and forward, and a full macOS menu bar. Click and drag in the mind map, and pinch to zoom images and diagrams. You can choose the reading width, and Mermaid diagrams look closer to the official ones.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.11.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.10.1">
+    <div class="release-meta">
+      <a href="#v0.10.1">v0.10.1</a>
+      <time datetime="2026-10-19">19 October 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Very large folders in the mind map</h2>
+      <p>The folder mind map lists up to 10,000 items per folder, page by page. Folders no longer look empty by mistake.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.1">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.10.0">
+    <div class="release-meta">
+      <a href="#v0.10.0">v0.10.0</a>
+      <time datetime="2026-10-17">17 October 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Select text, read Chinese</h2>
+      <p>Select text across paragraphs, lists and quotes, and copy it. Chinese has its own bundled font, taller lines and tighter full-width punctuation.</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the Chinese reading screenshot at full size">
+          <img class="themed-light" src="/assets/shot-chinese-light-1x.webp" srcset="/assets/shot-chinese-light-1x.webp 1x, /assets/shot-chinese-light.webp 2x" alt="A long Chinese note about tides in rmdv, with a quote and a table" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-chinese-dark-1x.webp" srcset="/assets/shot-chinese-dark-1x.webp 1x, /assets/shot-chinese-dark.webp 2x" alt="A long Chinese note about tides in rmdv, with a quote and a table" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>Chinese with the bundled font.</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.9.0">
+    <div class="release-meta">
+      <a href="#v0.9.0">v0.9.0</a>
+      <time datetime="2026-10-16">16 October 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Rounder tables, calmer pages</h2>
+      <p>Tables have rounded corners and more room. Body text and headings have a steadier rhythm, and you can choose the line spacing.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.9.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.8.0">
+    <div class="release-meta">
+      <a href="#v0.8.0">v0.8.0</a>
+      <time datetime="2026-10-09">9 October 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>A Settings page</h2>
+      <p>Every preference is on one page (<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>). macOS gets an optional window glass, and nine Quick Slots keep files one key away. Search and the sidebar are much faster in large files and folders.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.8.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.7.0">
+    <div class="release-meta">
+      <a href="#v0.7.0">v0.7.0</a>
+      <time datetime="2026-08-14">14 August 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Refresh, and fold the mind map</h2>
+      <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> refreshes the file and the folder. The mind map of a document folds to the level you choose, and wide tables scroll sideways.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.7.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.6.0">
+    <div class="release-meta">
+      <a href="#v0.6.0">v0.6.0</a>
+      <time datetime="2026-07-21">21 July 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>The command line, installed from the app</h2>
+      <p>Install the <code>rmdv</code> command from the app on macOS and Linux. On a Mac, open Markdown, text, JSON, YAML, TOML and LaTeX files from Finder.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.6.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.5.0">
+    <div class="release-meta">
+      <a href="#v0.5.0">v0.5.0</a>
+      <time datetime="2026-07-18">18 July 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>The folder as a map</h2>
+      <p>See a whole folder as a mind map and preview files in it. Mind maps zoom with the keyboard, wheel or trackpad.</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.5.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <p class="fine release-older">Versions 0.1.0 to 0.4.0 (May and June 2026) brought the first Markdown reader, diagrams, math, mind maps, folder search, the command line and automatic updates. Their notes are on <a href="https://github.com/minchenlee/rmdv/releases">GitHub</a>.</p>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
+    <p class="footer-links">MIT licensed · <a href="https://github.com/minchenlee/rmdv">source</a> · <a href="/changelog/">changelog</a> · built with <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">by mclee.dev</a> · <a href="https://mclee.dev/#work">More apps</a></p>
+    <p class="fine footer-note" id="made-with-ai">rmdv is 100% made with AI using <a href="https://claude.com/claude-code">Claude Code</a> and <a href="https://openai.com/codex/">Codex</a>, with taste checks and final decisions by Min-Chen Lee. That is something to be proud of, not a disclaimer. The <a href="https://github.com/minchenlee/rmdv">source is open</a>, so judge it for yourself.</p>
+  </div>
+</footer>
+
+<div class="overlay" id="palette" hidden>
+  <div class="panel" role="dialog" aria-modal="true" aria-label="Command palette">
+    <input id="palette-input" type="text" placeholder="Run a command…" aria-label="Command" autocomplete="off" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+    <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
+  </div>
+</div>
+
+<div class="overlay" id="cheat" hidden>
+  <div class="panel cheat-panel" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabindex="-1">
+    <h2>Keyboard shortcuts for this website</h2>
+    <div class="cheat-rows">
+      <div class="keyrow"><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd></span><span>scroll down, up</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span><span>go to top, bottom</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="t">t</kbd></span><span>switch light or dark</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="p">p</kbd></span><span>command palette</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd></span><span>this list</span></div>
+      <div class="keyrow"><span class="cap"><kbd>Esc</kbd></span><span>close</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot" hidden>
+  <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close image">×</button>
+  <div class="lightbox-stage" id="lightbox-stage"><img id="lightbox-img" alt=""></div>
+  <p class="lightbox-hint">Click the image to zoom. Esc closes it.</p>
+</div>
+
+<script src="/app.js" defer></script>
+<script src="/ghost.js" defer></script>
+<!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
+</body>
+</html>

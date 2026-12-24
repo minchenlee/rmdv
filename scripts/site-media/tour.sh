@@ -23,7 +23,7 @@ sleep 1; t0=$(date +%s.%N)
 step open;   sleep 1.2; key ctrl+p; sleep .7; say ingest; sleep .8; key Return
 sleep 1.4
 step draw;   sleep 1.2; key space; sleep 1.5; key space; sleep 1.6; key g; sleep 1.2
-step map;    key ctrl+shift+m; sleep .9; key ctrl+alt+b; sleep .5; sleep .7
+step map;    key ctrl+shift+m; sleep 2.1
 key Down; sleep 1.2; key Down; sleep 1.4; key Return; sleep 2; key ctrl+m; sleep 1.2
 step search; key ctrl+shift+f; sleep .7; say retry; sleep 2; key Down; sleep .7; key Down; sleep .7; key Return; sleep 1.8
 step theme;  r open "$v/design/tide-model.md"; sleep 1.2

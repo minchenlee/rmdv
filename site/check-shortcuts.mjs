@@ -50,8 +50,8 @@ const contracts = [
     ],
   },
   {
-    id: 'full-mindmap',
-    action: 'Toggle Full Mindmap Mode',
+    id: 'folder-mindmap',
+    action: 'Toggle Folder Mindmap',
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>⇧</kbd>', '<kbd>M</kbd>'],
     native: [
       'Physical::Code(Code::KeyM)',
@@ -65,6 +65,25 @@ const contracts = [
     native: [
       '"e" | "E" if cmd => return Message::ToggleViewMode',
       '("⌘⇧E", "Toggle Source View")',
+    ],
+  },
+  {
+    id: 'next-change',
+    action: 'Next / previous change',
+    html: ['<kbd>n</kbd>', '<kbd>N</kbd>'],
+    native: [
+      '"n" => Some(Message::Changes(ChangesMessage::Step(1)))',
+      '"N" => Some(Message::Changes(ChangesMessage::Step(-1)))',
+      '("n N", "Next / previous change")',
+    ],
+  },
+  {
+    id: 'show-before',
+    action: 'Show Text Before Change',
+    html: ['<kbd>b</kbd>'],
+    native: [
+      '"b" if !mods.shift() => Some(Message::Changes(ChangesMessage::Before))',
+      '"Show Text Before Change  b"',
     ],
   },
   {
@@ -217,11 +236,11 @@ for (const fragment of [
 }
 for (const feature of [
   'Fuzzy file finder (Cmd+P)',
-  'Mindmap view for Markdown, JSON, YAML, and TOML documents (Cmd+M)',
-  'Full Mindmap workspace navigation for folders and files (Cmd+Shift+M)',
+  'Mindmap of a Markdown, JSON, YAML, or TOML document (Cmd+M)',
+  'Mindmap of the folder, with a preview of each file (Cmd+Shift+M)',
   'Vault-wide search with full-page results (Cmd+Shift+F)',
   'In-document search (Cmd+F)',
-  'Edit mode (Cmd+E)',
+  'Markdown source view that keeps the cursor in place (Cmd+Shift+E)',
   'Reader heading and Document Mindmap depth folding (Cmd+K 0-6)',
 ]) {
   if (!html.includes(feature)) failures.push(`structured feature shortcut is missing ${feature}`);

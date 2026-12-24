@@ -1,6 +1,6 @@
 # MDV-077 — Show what changed since you last read
 
-State: submitted
+State: done (merged to `main` at `db1cf03`, PR #148; ships in v0.14.0)
 Owner / accountable lead: Min
 Active writer: branch `claude/project-thread-wl2sam`
 Created: 2026-12-24
@@ -163,10 +163,11 @@ Completion check, repeatable in a cloud container:
   lint baseline, and type checks for macOS and Windows pass. Timings are in
   `docs/performance.md`. The window was looked at on a virtual display in light
   and dark themes, wide and narrow.
-- [ ] macOS and Windows by hand
+- [x] macOS by hand: the owner tried a release build of `5baa898` on Apple
+  silicon and approved it (2026-12-24)
 - [x] README
-- [ ] Website: the shortcut table and a picture, with the release, because the
-  site describes the released app
+- [x] Website: the shortcut table and a picture, prepared with v0.14.0
+- [ ] Not covered: Windows by hand. CI compiles it there and runs no window
 
 ## Decision log
 

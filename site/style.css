@@ -253,6 +253,20 @@ pre.code code { padding: 0; background: transparent; font-size: inherit; }
 .copy { min-height: 44px; padding: 0 16px; border: 0; border-left: 1px solid var(--rule); background: none; color: var(--accent-text); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .copy:hover { color: var(--fg); }
 
+/* What's new */
+.changelog-heading { padding: 56px 0 16px; }
+.changelog-heading p { margin: 14px 0 0; color: var(--muted); font-size: 19px; }
+.release { padding: 44px 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px 48px; border-top: 1px solid var(--rule); }
+.release-meta { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 15px; }
+.release-meta a { color: var(--fg); font-weight: 650; text-decoration: none; }
+.release-meta a:hover { text-decoration: underline; }
+.release-body h2 { font-size: clamp(22px, 2.4vw, 28px); }
+.release-body > p { max-width: 68ch; margin: 14px 0 0; text-wrap: pretty; }
+.release-body .shot { margin-top: 28px; }
+.release-more { font-size: 15px; }
+.release-more a { color: var(--muted); }
+.release-older { padding-top: 28px; border-top: 1px solid var(--rule); max-width: none; }
+
 /* Footer */
 .site-footer { margin-top: 104px; padding: 24px 0 44px; background: rgb(20, 23, 28); color: rgb(173, 179, 190); font-size: 15px; }
 .footer-wordmark {
@@ -380,6 +394,8 @@ pre.code code { padding: 0; background: transparent; font-size: inherit; }
   .theme-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .themes { gap: 18px; }
   .chapter { padding-top: 68px; }
+  .release { padding: 34px 0; grid-template-columns: minmax(0, 1fr); }
+  .release-meta { flex-direction: row; gap: 14px; }
 }
 
 @media (max-width: 700px) {
