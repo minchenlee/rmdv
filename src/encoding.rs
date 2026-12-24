@@ -355,6 +355,12 @@ pub fn read_document(path: &Path, bytes: Vec<u8>) -> String {
     decoded.text
 }
 
+/// The text of the file at `path`, read as `bytes` to compare it with the
+/// document there. The next save goes by neither.
+pub fn text_of(path: &Path, bytes: Vec<u8>) -> String {
+    decode_as(bytes, Some(of_document(path)), 0).text
+}
+
 /// The app now shows `text`, read from the document at `path`: its saves use
 /// the encoding of that read. A text that is not the file's own, such as a
 /// table made from a CSV file, changes nothing.

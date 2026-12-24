@@ -140,7 +140,7 @@ impl Desk {
     /// Opens the file, or loads it again after it changed.
     fn open(&mut self, name: &str) {
         let path = self.path(name);
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = loading::document_text(&path, std::fs::read(&path).unwrap());
         self.send(Message::FileLoaded(Ok((path, text))));
         self.settle();
         self.draw();
@@ -663,6 +663,35 @@ fn a_change_under_a_fold_is_marked_on_its_heading() {
     assert!(!marked(&desk, keys[1]));
     desk.read(LONG_LOOK);
     assert_eq!(desk.marks(), ["New text."]);
+}
+
+#[test]
+fn a_note_in_big5_is_compared_by_its_text() {
+    let big5 = |text: &str| encoding_rs::BIG5.encode(text).0.into_owned();
+    let old = "# 會議記錄\n\n星期一上線。\n\n其他不變。\n";
+    let mut desk = Desk::new(&[("b.md", "B.\n")]);
+    desk.write("a.md", big5(old));
+    desk.look();
+    desk.open("a.md");
+    desk.read(LONG_LOOK);
+    desk.open("b.md");
+    desk.look();
+    assert_eq!(desk.dots(), [""; 0]);
+
+    desk.write("a.md", big5(&old.replace("星期一", "星期五")));
+    desk.look();
+    assert_eq!(desk.dots(), ["a.md"]);
+    desk.open("a.md");
+    assert_eq!(desk.marks(), ["[星期五上線。]"]);
+    desk.read(LONG_LOOK);
+    assert_eq!(desk.dots(), [""; 0]);
+    desk.look();
+    assert_eq!(desk.dots(), [""; 0], "the next look agrees");
+
+    // The same text as UTF-8 is nothing new.
+    desk.write("a.md", old.replace("星期一", "星期五"));
+    desk.look();
+    assert_eq!(desk.dots(), [""; 0]);
 }
 
 #[test]

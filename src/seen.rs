@@ -954,7 +954,7 @@ impl Stat {
                 lines: None,
             });
         }
-        let lines = Lines::of(&String::from_utf8_lossy(&bytes));
+        let lines = Lines::of(&crate::encoding::text_of(file, bytes));
         Some(Look {
             disk: disk(changes::digest(lines.hashes())),
             lines: (lines.len() <= MAX_LINES).then(|| lines.hashes().to_vec()),

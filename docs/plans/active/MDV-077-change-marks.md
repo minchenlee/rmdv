@@ -28,8 +28,9 @@ changed since you last read it."
 
 - No accept or reject, no restore of old text, no comments back to an agent.
 - No comparison with git commits: the reference is what you last read here.
-- No bars in the plain reader (PDF, CSV, TeX, data files, not UTF-8). These
-  files get the dot only.
+- No bars in the plain reader (PDF, CSV, TeX, data files, files whose text
+  can't be written back). These files get the dot only. A note in Big5,
+  GB18030 or UTF-16 opens as a document and gets the bars.
 - No sync of the read state between computers.
 
 ## Rules
