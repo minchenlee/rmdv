@@ -7,6 +7,37 @@ Hardware for all numbers: MacBook Pro (Apple M2), macOS 26.x, `--release` build.
 Status note: commits from 2026-06-10 onward are on `perf/render-path`, not yet
 merged to `main`.
 
+## Following the folder and marking changes (MDV-077, 2026-12-24)
+
+A new feature, so there is no "before". Scans, comparisons and store writes run
+on workers. A 4-core cloud Linux container, optimized without LTO, **not** the
+M2 used elsewhere in this file.
+
+A folder with 5,000 documents of 1.9 KB in 100 subfolders:
+
+| Step | Where | ms |
+| --- | --- | ---: |
+| Scan of the folder after an event | worker | 11 |
+| First look: read and hash every document | worker | 50 |
+| Later looks: compare sizes and times | worker | 7 |
+| New listing compared with the one shown | interface | 0.5 |
+| Dots worked out again, 1 and 1,000 of them | interface | 1.2, 3.3 |
+| Store written, all folders and one | worker | 39, 1 |
+
+- In the real window a dot appears 0.31 to 0.33 s after another program writes
+  the file (eight times). 0.25 s of that is the pause that tells a burst of
+  writes is over.
+- The store takes 3.1 MB on disk for that folder.
+
+A document with 40 changes:
+
+| Step | Where | 94 KB | 948 KB | 1.7 MB |
+| --- | --- | ---: | ---: | ---: |
+| Comparison with the version last read | worker | 4.0 | 24 | 38 |
+| Marks put up | interface | 0.04 | 0.25 | 0.56 |
+| What was read noted, at each autosave | interface | 0.5 | 3.8 | 2.6 |
+| One key typed, with and without marks | interface | 0.20, 0.30 | 0.62, 0.66 | 1.15, 1.77 |
+
 ## Editing, opening, and long documents (MDV-071, 2026-12-22)
 
 - **Source editor.** `Content::with_text` lays out every line of a note, twice.

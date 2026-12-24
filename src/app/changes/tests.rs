@@ -106,9 +106,9 @@ impl Desk {
             let next = self.runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(20), self.running.next()).await
             });
-            match next.expect("the work ends").expect("there is work") {
-                iced_runtime::Action::Output(message @ Message::Changes(_)) => self.send(message),
-                _ => {}
+            let done = next.expect("the work ends").expect("there is work");
+            if let iced_runtime::Action::Output(message @ Message::Changes(_)) = done {
+                self.send(message);
             }
         }
     }

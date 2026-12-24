@@ -18,7 +18,7 @@ is new:
    new words are tinted, and a red mark shows where something was removed. A
    click shows what was there before.
 4. `n` and `N` jump to the next and previous change, and on to the next file
-   with changes.
+   with changes. `b` shows what the change replaced.
 5. A file, a folder, or everything can be marked as read.
 
 This is the headline of v0.14: "A native Markdown reader that shows what
@@ -47,6 +47,8 @@ What counts as read:
 - Bars stay while the file is open, so they do not vanish while you look at
   them. Leaving the file (another file, closing the tab, quitting) folds the
   read changes into the baseline; unread ones keep their mark and the dot.
+- A step to the next change counts as having read the one before it, however
+  short the look was.
 - When another change arrives after you left the window, the changes read
   before that are folded first: only what is new since then has a mark.
 - What you type yourself never gets a mark. Editing a changed passage counts
@@ -66,11 +68,26 @@ What is kept, and where:
   64 MB in total, oldest first out). This is what "before" shows.
 - Records of deleted files stay for 30 days, so a file that an agent deletes and
   writes again, or a branch switched back, does not come back as new.
-- Settings › Reading › "Show changes since you last read" turns all of it off
-  and removes the records.
+- Settings › "Mark what changed" turns all of it off and removes the records.
+  Turned on again, it starts from what is there then.
 
 Files that are not on this computer (iCloud Drive, OneDrive) are never read in
 the background: that would download them.
+
+Going from change to change:
+
+- `n` / `N`, `F7` / `⇧F7` (also with a caret in the text), or the arrows in the
+  pill at the bottom. A walk starts at the first change on screen or below it,
+  with a caret at the first one after the caret, and leaves none out.
+- Past the last change it goes on to the next file with a dot, in the order of
+  the sidebar, and lands on its first change (backwards on its last).
+- A change in a folded section shows on the heading, and a step unfolds it.
+- `b`, or a click on a bar, opens a card with the text from before under the
+  change. The words that went are tinted. The card stays open from change to
+  change; `Esc` closes it first and then ends the walk.
+- The pill shows while something in the document is unread, during a walk, and
+  for four seconds after the last change was read. "Mark as Read" is in it only
+  while something unread is out of sight, "Next: file" once this one is read.
 
 ## Design
 
@@ -79,9 +96,10 @@ the background: that would download them.
 | Line hashes, hunks, fold, word differences | `src/changes.rs` | Pure; `similar` for the diff, with a deadline |
 | Baselines on disk | `src/seen.rs` | One JSON file per listed folder, one text file per opened document |
 | Folder events | `src/folder_watch.rs` | `notify`; an event only asks for a new bounded scan |
-| State, read timer, jumps, pill, "before" card | `src/app/changes.rs` | Small hooks elsewhere |
-| Bars, removed marks, word tints | `src/edit/view.rs`, `src/edit/surface.rs` | Drawn in the left margin; no layout change |
-| Dots | `src/app/view/sidebar.rs`, `src/app/view/tab_list.rs` | In place of the file icon |
+| State, scans, read timer | `src/app/changes.rs` | Small hooks elsewhere |
+| Bars, removed marks, word tints | `src/edit/changes.rs`, `src/edit/surface.rs` | Drawn in the left margin; no layout change |
+| Which rows and words a change covers, and its text from before | `src/app/changes/compare.rs` | Runs on a worker for long documents |
+| Dots, pill, card | `src/app/changes/view.rs`, `src/app/changes/walk.rs` | A dot takes the place of the file icon; on a closed folder and on Show Sidebar it is a small badge |
 
 - A scan runs on a worker, at most one at a time, after 250 ms without events
   (at the latest one second after the first). Its result replaces the tree only
@@ -124,14 +142,16 @@ Completion check, repeatable in a cloud container:
 ## Progress
 
 - [x] Read the code paths for reload, sidebar, tabs, and the editing surface.
-- [ ] `src/changes.rs`
-- [ ] `src/seen.rs`
-- [ ] `src/folder_watch.rs` and the scan that applies its events
-- [ ] Dots
-- [ ] Bars, removed marks, word tints, "before" card
-- [ ] Pill, `n`/`N`, mark as read, setting, menus, shortcut sheet
+- [x] `src/changes.rs`
+- [x] `src/seen.rs`
+- [x] `src/folder_watch.rs` and the scan that applies its events
+- [x] Dots
+- [x] Bars, removed marks, word tints, "before" card
+- [x] Pill, `n`/`N`, mark as read, setting, menus, shortcut sheet
 - [ ] Tests, measurements, pictures
-- [ ] README, CHANGELOG, site shortcut list
+- [x] README
+- [ ] Website: the shortcut table and a picture, with the release, because the
+  site describes the released app
 
 ## Decision log
 
@@ -144,3 +164,10 @@ Completion check, repeatable in a cloud container:
   Copying every file of a folder into the app's data would surprise people.
 - 2026-12-24 — Line hashes for documents never opened: a first run then shows
   bars too, only without the old text.
+- 2026-12-24 — A walk starts at the first change on screen, also when that one
+  was on screen long enough to count as read. Starting at the first unread one
+  went from "6 changes" to "5 of 6", which reads as four lost.
+- 2026-12-24 — `b` for "before". `o` (old) and `d` (diff) are closer to editors,
+  but the card is titled "Before".
+- 2026-12-24 — `F7` / `⇧F7` beside `n` / `N`: with a caret in the text the
+  letters type, and F7 is "next change" in other editors.

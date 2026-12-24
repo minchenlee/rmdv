@@ -487,7 +487,7 @@ impl Seen {
         {
             let store = lock(&self.store);
             looks.retain(|(file, stat)| {
-                store.entry(file).map_or(true, |entry| {
+                store.entry(file).is_none_or(|entry| {
                     let same = entry
                         .disk
                         .is_some_and(|disk| (disk.len, disk.time) == (stat.len, stat.time));
@@ -735,7 +735,7 @@ impl Store {
         };
         for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
             let file = entry.path();
-            if file.extension().map_or(true, |e| e != "json") {
+            if file.extension().is_none_or(|e| e != "json") {
                 continue;
             }
             let folder: Option<Folder> = std::fs::read(file)
