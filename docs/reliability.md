@@ -19,10 +19,19 @@ how to check that it still does.
   opens, a banner offers *Restore Edits* or *Discard*. Either way a copy goes
   to Local History.
 - **View-only files** (`ViewOnly` in `src/app/loading.rs`). A PDF and a CSV are
-  shown as converted text; a file that is not UTF-8 (a Word document, an image,
-  an older encoding) is shown with `U+FFFD` for what could not be read. That
+  shown as converted text; a file that is not text (a Word document, an image,
+  a damaged file) is shown with `U+FFFD` for what could not be read. That
   text is not what the file holds, so it cannot be edited and ⌘S never writes
   it.
+- **Encodings** (`src/encoding.rs`). A file in Big5, GB18030 (GBK, GB2312),
+  UTF-16 or another encoding browsers know is edited like any other and saved
+  in the encoding it came in. It opens for editing only if encoding the
+  decoded text gives the file's bytes again. When you type a character the
+  encoding lacks (an emoji in Big5), the file is saved as UTF-8 instead and a
+  message says so; the version before that is in Local History. Except for
+  UTF-16 with a byte order mark, nothing in such a file names its encoding, so
+  it is guessed. The guess is reliable from about 16 Chinese characters on; a
+  wrong one shows wrong characters but still keeps the file's bytes.
 
 `<data dir>` is `~/Library/Application Support` on macOS and
 `~/.local/share` on Linux.

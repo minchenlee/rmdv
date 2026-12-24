@@ -235,16 +235,16 @@ impl App {
                 self.error_path = None;
                 Task::none()
             }
-            Message::RevealPath(path) => match Self::reveal_file_in_finder(&reveal_target(&path)) {
-                Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+            Message::RevealPath(path) => match crate::platform::reveal(&reveal_target(&path)) {
+                Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                 Err(error) => self.show_error_toast(error),
             },
             Message::RevealFileInFinder => {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
                 };
-                match Self::reveal_file_in_finder(&path) {
-                    Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+                match crate::platform::reveal(&path) {
+                    Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                     Err(error) => self.show_error_toast(error),
                 }
             }
@@ -2686,6 +2686,7 @@ impl App {
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                self.widen_encoding(&path, &text);
                 // The answer is matched to its file; the write knows its
                 // place in the order of saves.
                 let save = self.rich_begin_save(path.clone());
@@ -2763,6 +2764,9 @@ impl App {
                 } else {
                     Task::none()
                 };
+                if let Some(widened) = self.widened.take() {
+                    return Task::batch([self.show_toast(widened), close]);
+                }
                 // An autosave says nothing; the title's dot goes.
                 if quiet {
                     return close;

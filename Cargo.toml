@@ -80,6 +80,9 @@ emojis = "0.9"
 # The system's file dialog. On Linux it asks the desktop portal through
 # libdbus, loaded at run time, and falls back to zenity.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# Notes in Big5, GB18030 and other encodings: one guesses, one converts.
+chardetng = "0.1"
+encoding_rs = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow

@@ -252,6 +252,12 @@ fn sheet_action(keys: &'static str, label: &'static str, action: Message) -> She
 /// A row runs an action on click only where the keys do one thing
 /// everywhere; context-bound keys (arrows, Esc, the mindmap panel) do not.
 pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow>)> {
+    // The editor's own keys that differ from macOS (`edit::input`).
+    let (delete_keys, menu_keys) = if cfg!(target_os = "macos") {
+        ("⌥⌫ ⌘⌫", "⌃↩ ⇧F10")
+    } else {
+        ("⌘⌫ ⌘⇧⌫", "⇧F10")
+    };
     vec![
         (
             "General",
@@ -266,7 +272,11 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             vec![
                 sheet_action("⌘O", "Open Folder", Message::OpenFolderPicker),
                 sheet_action("⌘R", "Refresh File / Folder", Message::Refresh),
-                sheet_action("⌘⌥R", "Reveal File in Finder", Message::RevealFileInFinder),
+                sheet_action(
+                    "⌘⌥R",
+                    crate::platform::REVEAL_FILE,
+                    Message::RevealFileInFinder,
+                ),
                 sheet_action("⌘⌥C", "Copy Focused File Path", Message::CopyFilePath),
                 sheet_action("⌘P", "Find File in Workspace", Message::OpenFileFinder),
                 sheet_action("⌘S", "Save", Message::SaveFile),
@@ -313,8 +323,8 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_row("⌘⇧X /", "Strike / block menu"),
                 sheet_row("⌥↑ ⌥↓", "Move block up / down"),
                 sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
-                sheet_row("⌥⌫ ⌘⌫", "Delete word / line"),
-                sheet_row("⌃↩ ⇧F10", "Context menu at caret"),
+                sheet_row(delete_keys, "Delete word / line"),
+                sheet_row(menu_keys, "Context menu at caret"),
                 sheet_row("⇧↑ ⇧↓", "Select table rows"),
                 sheet_row("⌘← ⌘→", "Line start / end"),
                 sheet_row("⌘↑ ⌘↓", "Document start / end"),
@@ -513,6 +523,10 @@ pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
                 // A named key after its modifiers: ⇧Space.
                 caps.push(chars[i..].iter().collect());
                 i = chars.len();
+            } else if chars[i] == 'F' && chars[i + 1..].iter().any(char::is_ascii_digit) {
+                // A function key: ⇧F10.
+                caps.push(chars[i..].iter().collect());
+                i = chars.len();
             } else {
                 caps.push(chars[i].to_string());
                 i += 1;
@@ -542,7 +556,8 @@ pub(in crate::app) fn key_caps_sized<'a>(
     // The caps of one combo sit close; the next combo stands apart.
     let mut combos = irow![].spacing(cap / 3.0).align_y(iced::Alignment::Center);
     for combo in keys.split(' ').filter(|combo| !combo.is_empty()) {
-        if combo == "/" {
+        // Between two keys a slash means "or"; as the last one it is a key.
+        if combo == "/" && !keys.ends_with(" /") {
             combos = combos.push(text("/").size(cap / 2.0).color(pal.subtle));
             continue;
         }
@@ -557,6 +572,7 @@ pub(in crate::app) fn key_caps_sized<'a>(
 
 /// One key cap: square for single glyphs, wider for words.
 fn key_cap<'a>(label: String, pal: Palette, cap: f32) -> Element<'a, Message> {
+    let label = crate::platform::cap(&label).into_owned();
     let multi = label.chars().count() > 1;
     container(text(label).size(cap * 0.55).color(pal.muted))
         .width(if multi {
@@ -908,7 +924,7 @@ pub(in crate::app) fn theme_overlay<'a>(
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {
     let hint = |k: &'static str, label: &'static str| -> Element<'a, Message> {
         irow![
-            container(text(k).size(11).color(pal.fg))
+            container(text(crate::platform::keys(k)).size(11).color(pal.fg))
                 .padding(Padding::from([2, 6]))
                 .style(move |_| container::Style {
                     background: Some(pal.chip().into()),
@@ -943,7 +959,7 @@ pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Messag
         // A click on a folder row descends; a double-click opens it, as ↵.
         hint("↵", "open / double-click"),
         Space::new().width(Length::Fill),
-        hint("⎋", "close"),
+        hint("Esc", "close"),
     ]
     .align_y(iced::Alignment::Center);
     column![
@@ -968,7 +984,7 @@ pub(in crate::app) fn hint_pills<'a>(
             row = row.push(Space::new().width(12));
         }
         let pill = irow![
-            container(text(k.to_string()).size(11).color(pal.fg))
+            container(text(crate::platform::keys(k)).size(11).color(pal.fg))
                 .padding(Padding::from([2, 6]))
                 .style(move |_| container::Style {
                     background: Some(pal.chip().into()),

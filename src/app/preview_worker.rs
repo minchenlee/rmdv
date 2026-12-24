@@ -225,7 +225,7 @@ pub(super) fn read_full_mindmap_preview_source_blocking(
     {
         return Err(FULL_MINDMAP_PREVIEW_CANCELLED.to_string());
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(crate::encoding::decode_start(bytes).text)
 }
 
 /// Complete read with a single cooperative worker. A newer selection bumps
@@ -328,7 +328,7 @@ pub(super) async fn load_full_mindmap_preview(p: PathBuf) -> Result<(PathBuf, St
             limited
                 .read_to_end(&mut bytes)
                 .map_err(|error| error.to_string())?;
-            Ok::<String, String>(String::from_utf8_lossy(&bytes).into_owned())
+            Ok::<String, String>(crate::encoding::decode_start(bytes).text)
         })
         .await
         .map_err(|error| error.to_string())??
@@ -336,7 +336,7 @@ pub(super) async fn load_full_mindmap_preview(p: PathBuf) -> Result<(PathBuf, St
         tokio::fs::read(&p)
             .await
             .map_err(|error| error.to_string())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?
+            .map(|bytes| crate::encoding::decode(bytes).text)?
     };
     Ok((p, source))
 }

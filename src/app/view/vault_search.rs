@@ -366,9 +366,11 @@ pub(in crate::app) fn vault_search_page<'a>(
     });
 
     let footer = container(
-        text("↑↓ move · ⏎ open · ⇥ more from the file · esc exit")
-            .size(11)
-            .color(pal.subtle),
+        text(crate::platform::keys(
+            "↑↓ move · ⏎ open · ⇥ more from the file · esc exit",
+        ))
+        .size(11)
+        .color(pal.subtle),
     )
     .padding(Padding::from([6, 14]))
     .width(Length::Fill);

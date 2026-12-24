@@ -233,7 +233,7 @@ pub struct App {
     pub source: String,
     /// Whitespace-separated word count of `source`, refreshed on every parse
     /// so the footer never scans the whole document inside `view()`.
-    source_words: usize,
+    source_words: crate::word_count::Words,
     /// Characters in `source`, for the footer pill.
     source_chars: usize,
     pub ast: Vec<(BlockId, Block)>,
@@ -502,6 +502,8 @@ pub struct App {
     /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
     pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
+    /// What to say once a save that changed the file's encoding is through.
+    widened: Option<String>,
     /// Set when the open document cannot be edited or saved. It goes with
     /// the text that was loaded, so a rename of the file does not change it.
     view_only: Option<ViewOnly>,
@@ -776,7 +778,7 @@ impl Default for App {
         let app = Self {
             file: None,
             source: String::new(),
-            source_words: 0,
+            source_words: crate::word_count::Words::default(),
             source_chars: 0,
             ast: Vec::new(),
             theme_mode: mode,
@@ -924,6 +926,7 @@ impl Default for App {
             dirty: false,
             edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
+            widened: None,
             view_only: None,
             reader_select_all: false,
             folded: HashSet::new(),
@@ -1583,8 +1586,12 @@ impl App {
             fetches.push(measure_reader(Self::scroll_id()));
         }
         // Nothing else tells why such a file takes no typing.
-        if self.view_only == Some(ViewOnly::NotUtf8) && view_only_before != self.view_only {
-            fetches.push(self.show_error_toast(ViewOnly::NotUtf8.reason().into()));
+        if self.view_only == Some(ViewOnly::NotText) && view_only_before != self.view_only {
+            fetches.push(self.show_error_toast(ViewOnly::NotText.reason().into()));
+        }
+        // The document left behind was saved without a message.
+        if let Some(widened) = self.widened.take() {
+            fetches.push(self.show_toast(widened));
         }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
@@ -2109,6 +2116,19 @@ impl App {
                 message: Message::InstallCli,
             }),
         )
+    }
+
+    /// Before `text` is saved: when the file's encoding has no code for one
+    /// of its characters, the file becomes UTF-8 rather than lose it. A toast
+    /// says so once the save is through.
+    fn widen_encoding(&mut self, path: &Path, text: &str) {
+        if let Some((before, missing)) = crate::encoding::widen(path, text) {
+            self.widened = Some(format!(
+                "“{}” is now UTF-8: {} has no “{missing}”",
+                conflict::shown_name(path),
+                before.name()
+            ));
+        }
     }
 
     fn show_error_toast(&mut self, text: String) -> Task<Message> {
@@ -3548,7 +3568,10 @@ impl App {
             ("Open Settings  ⌘,", Message::OpenSettings),
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
-            ("Reveal File in Finder  ⌘⌥R", Message::RevealFileInFinder),
+            (
+                crate::platform::REVEAL_FILE_COMMAND,
+                Message::RevealFileInFinder,
+            ),
             (
                 "Show Local History of This File",
                 Message::RevealLocalHistory,
@@ -3751,23 +3774,6 @@ impl App {
         };
         for a in tree::ancestors_of(ws, file) {
             self.expanded.insert(a);
-        }
-    }
-
-    fn reveal_file_in_finder(path: &Path) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open")
-                .arg("-R")
-                .arg(path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("couldn't launch Finder: {error}"))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = path;
-            Err("Finder reveal is only supported on macOS".to_string())
         }
     }
 
@@ -4105,7 +4111,7 @@ impl App {
                     .align_y(iced::Alignment::Center);
             if let Some(path) = self.error_reveal_path() {
                 actions = actions.push(
-                    secondary_button("Reveal in Finder", pal)
+                    secondary_button(crate::platform::REVEAL, pal)
                         .on_press(Message::RevealPath(path.to_path_buf())),
                 );
             }

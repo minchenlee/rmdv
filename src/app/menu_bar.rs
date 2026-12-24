@@ -297,11 +297,11 @@ impl MenuCommand {
             C::Refresh => keyed(p("Refresh File / Folder"), Shortcut::cmd('r'), |m| {
                 matches!(m, Message::Refresh)
             }),
-            C::RevealInFinder => {
-                keyed(p("Reveal File in Finder"), Shortcut::cmd_option('r'), |m| {
-                    matches!(m, Message::RevealFileInFinder)
-                })
-            }
+            C::RevealInFinder => keyed(
+                p(crate::platform::REVEAL_FILE),
+                Shortcut::cmd_option('r'),
+                |m| matches!(m, Message::RevealFileInFinder),
+            ),
             C::CopyPath => keyed(
                 p("Copy Focused File Path"),
                 Shortcut::cmd_option('c'),

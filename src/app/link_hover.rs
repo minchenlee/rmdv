@@ -90,7 +90,7 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             file.take(crate::link_preview::MAX_READ_BYTES)
                 .read_to_end(&mut bytes)
                 .ok()?;
-            let text = String::from_utf8_lossy(&bytes);
+            let text = crate::encoding::decode_start(bytes).text;
             let is_tex = is_tex_path(Some(&path));
             let line = match fragment.as_deref() {
                 Some(fragment) => Some(line_for_fragment(&text, fragment, is_tex)?),

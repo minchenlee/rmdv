@@ -412,6 +412,7 @@ impl App {
     /// Point everything that names `old` (or something inside it) at `new`:
     /// the open document, open folders, history, recent files, and tabs.
     pub(super) fn rewire_renamed(&mut self, old: &Path, new: &Path) {
+        crate::encoding::renamed(old, new);
         let rewire = |path: &Path| rewire_path(path, old, new);
         if let Some(file) = self.file.as_deref().and_then(rewire) {
             // The WYSIWYG document follows its file, or autosave stops.

@@ -94,7 +94,7 @@ fn the_menu_key_opens_the_file_finder_rows_menu() {
     // The finder's query field has the focus; ⇧F10 still reaches the app
     // (the field does nothing with it).
     menu_key(&mut app);
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -116,7 +116,7 @@ impl App {
             Some(newest) => newest,
             None => return self.show_toast("No local history for this file yet".into()),
         };
-        match Self::reveal_file_in_finder(&target) {
+        match crate::platform::reveal(&target) {
             Ok(()) => Task::none(),
             Err(error) => self.show_error_toast(error),
         }

@@ -108,13 +108,10 @@ pub(in crate::app) fn drop_opens(path: &Path) -> bool {
     }
 }
 
-/// UTF-8 without NUL bytes; a character cut off at the end is fine.
+/// Text in an encoding rmdv knows; a character cut off at the end is fine.
 fn looks_like_text(head: &[u8]) -> bool {
-    !head.contains(&0)
-        && match std::str::from_utf8(head) {
-            Ok(_) => true,
-            Err(e) => e.error_len().is_none(),
-        }
+    let start = crate::encoding::decode_start(head.to_vec());
+    start.exact && !start.text.contains('\0')
 }
 
 /// Copies `source` into the `assets` folder of the document at `doc_path`.

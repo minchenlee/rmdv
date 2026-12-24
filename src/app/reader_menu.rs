@@ -144,7 +144,7 @@ impl App {
         };
         vec![
             copy.shortcut(same.then_some("⌘⌥C")),
-            MenuEntry::item("Reveal in Finder", Message::RevealPath(file))
+            MenuEntry::item(crate::platform::REVEAL, Message::RevealPath(file))
                 .shortcut(same.then_some("⌘⌥R")),
         ]
     }

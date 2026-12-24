@@ -84,12 +84,13 @@ impl App {
         let Ok(bytes) = std::fs::read(&path) else {
             return false;
         };
-        // Not UTF-8 any more, though it was when it was opened (such a file
+        let disk = crate::encoding::read_document(&path, bytes);
+        // Not text any more, though it was when it was opened (such a file
         // opens as `ViewOnly`). Only ⌘S may write over it (review r2 d);
         // local history keeps its bytes.
-        let Ok(disk) = String::from_utf8(bytes) else {
+        if !crate::encoding::is_exact(&path) {
             return true;
-        };
+        }
         if disk == self.saved_source
             || (self.editor.is_none() && disk == self.source)
             || (self.editor.as_ref()).is_some_and(|ed| !self.edit_history.differs(ed, &disk))
@@ -120,6 +121,7 @@ impl App {
         };
         self.sync_editor_to_source();
         let text = self.source.clone();
+        self.widen_encoding(&path, &text);
         // As ⌘S does: the text this write replaces goes to local history.
         if let Some(root) = self.history_root.as_ref() {
             if let Err(e) = crate::local_history::keep_replaced(root, &path, &text) {

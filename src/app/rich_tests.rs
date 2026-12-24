@@ -1185,7 +1185,7 @@ fn rich_app_settle_counts_and_lines_match_a_full_rebuild() {
     let check = |app: &App, what: &str| {
         assert_eq!(
             app.source_words,
-            app.source.split_whitespace().count(),
+            crate::word_count::count(&app.source),
             "{what}: words"
         );
         assert_eq!(

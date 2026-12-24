@@ -614,6 +614,7 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         let mut ui = PointerUi::new();
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
         for cap in key_cap_labels(key) {
+            let cap = crate::platform::cap(&cap);
             assert!(
                 ui.text_bounds(&app, &cap).is_some(),
                 "the {key} hint stays visible"
@@ -1047,7 +1048,7 @@ mod group2 {
 
         let mut ui = PointerUi::new();
         let reveal = ui
-            .text_bounds(&app, "Reveal in Finder")
+            .text_bounds(&app, crate::platform::REVEAL)
             .expect("the error card has Reveal in Finder");
         let messages = ui.click(&app, center(reveal));
         assert!(

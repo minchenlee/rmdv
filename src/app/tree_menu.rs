@@ -50,8 +50,11 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
         ));
     }
     entries.push(
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf()))
-            .shortcut(focused.then_some("⌘⌥R")),
+        MenuEntry::item(
+            crate::platform::REVEAL,
+            Message::RevealPath(path.to_path_buf()),
+        )
+        .shortcut(focused.then_some("⌘⌥R")),
     );
     entries.push(
         copy("Copy Path", path.to_str().map(str::to_owned)).shortcut(focused.then_some("⌘⌥C")),

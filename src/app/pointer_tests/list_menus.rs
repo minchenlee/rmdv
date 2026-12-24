@@ -84,14 +84,14 @@ fn a_file_finder_row_offers_open_reveal_and_copy_path() {
         )),
         "the row asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::OpenFileFinderPath(beta.clone())),
         "the same as a click"
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(beta.clone()))
     );
     assert_eq!(
@@ -178,7 +178,7 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         has(&messages, |m| matches!(m, Message::VaultHitContextMenu(1))),
         "the hit asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::VaultOpenHitAt {
@@ -188,7 +188,7 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         "the same as a click on it"
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(beta.clone()))
     );
     assert_eq!(

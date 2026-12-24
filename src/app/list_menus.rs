@@ -64,7 +64,10 @@ impl App {
 fn file_row_entries(open: Message, path: &Path) -> Vec<MenuEntry> {
     vec![
         MenuEntry::item("Open", open),
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf())),
+        MenuEntry::item(
+            crate::platform::REVEAL,
+            Message::RevealPath(path.to_path_buf()),
+        ),
         menu_item(
             "Copy Path",
             path.to_str().map(|text| Message::CopyPath(text.to_owned())),

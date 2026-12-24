@@ -91,11 +91,13 @@ pub fn snapshot(
 }
 
 /// Before `text` replaces what `file` holds: keep that, if it differs, byte
-/// for byte (another program may have written something that is not UTF-8).
+/// for byte, in its own encoding.
 /// A file that cannot be read has nothing to keep.
 pub fn keep_replaced(root: &Path, file: &Path, text: &str) -> std::io::Result<()> {
     match std::fs::read(file) {
-        Ok(before) if before != text.as_bytes() => snapshot(root, file, before).map(|_| ()),
+        Ok(before) if before != crate::encoding::document_bytes(file, text) => {
+            snapshot(root, file, before).map(|_| ())
+        }
         _ => Ok(()),
     }
 }

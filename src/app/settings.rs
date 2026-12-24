@@ -334,7 +334,7 @@ impl App {
         if !path.exists() {
             self.save_prefs();
         }
-        match Self::reveal_file_in_finder(&path) {
+        match crate::platform::reveal(&path) {
             Ok(()) => Task::none(),
             Err(error) => self.show_error_toast(error),
         }

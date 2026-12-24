@@ -28,7 +28,7 @@ pub fn spool_root() -> PathBuf {
     std::env::temp_dir().join("rmdv-stdin")
 }
 
-/// Read all of `reader` (at most [`MAX_STDIN_BYTES`]) as UTF-8 text.
+/// Read all of `reader` (at most [`MAX_STDIN_BYTES`]) as text.
 pub fn read_text(reader: impl Read) -> Result<String, String> {
     let mut buf = Vec::new();
     reader
@@ -38,7 +38,7 @@ pub fn read_text(reader: impl Read) -> Result<String, String> {
     if buf.len() as u64 > MAX_STDIN_BYTES {
         return Err(format!("stdin is larger than {} MB", MAX_STDIN_BYTES >> 20));
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(crate::encoding::decode(buf).text)
 }
 
 /// Write `text` to a fresh `stdin.md` under `root` and return its path.

@@ -561,13 +561,13 @@ fn rich_app_m5_r2_autosave_follows_a_renamed_file() {
 }
 
 #[test]
-fn rich_app_m5_r2_a_file_that_is_no_longer_utf8_is_not_autosaved() {
+fn rich_app_m5_r2_a_file_that_is_no_longer_text_is_not_autosaved() {
     let d = dir("r2-latin1");
     let path = d.join("a.md");
     let mut app = open(&path, "Café.\n");
     let _ = type_at_start(&mut app, "x");
-    // Another program writes the file in an older encoding meanwhile.
-    let bytes = b"Caf\xe9.\n".to_vec();
+    // Another program writes something that is not text meanwhile.
+    let bytes = b"Caf\xe9.\x01\n".to_vec();
     std::fs::write(&path, &bytes).unwrap();
     let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
     assert!(!saves(task));
@@ -629,7 +629,8 @@ fn toast(app: &App) -> &str {
     app.toast.as_ref().map_or("", |t| t.text.as_str())
 }
 
-const BIG5: &[u8] = b"# \xa4\xa4\xa4\xe5\n";
+/// Big5 text with a control character, which no text file holds.
+const DAMAGED: &[u8] = b"# \xa4\xa4\xa4\xe5\n\x01";
 
 #[test]
 fn rich_app_view_only_save_leaves_the_file_as_it_is() {
@@ -637,8 +638,8 @@ fn rich_app_view_only_save_leaves_the_file_as_it_is() {
     let files: [(&str, &[u8]); 6] = [
         ("report.docx", b"PK\x03\x04\x14\0\x06\0\x08\0\xa2\xfe\x8c"),
         ("photo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
-        ("big5.md", BIG5),
-        ("latin1.tex", b"Caf\xe9.\n"),
+        ("damaged.md", DAMAGED),
+        ("damaged.tex", b"Caf\xe9.\x01\n"),
         ("table.csv", b"Name,Tags\nA,b\n"),
         ("paper.pdf", b"%PDF-1.7\n"),
     ];
@@ -675,8 +676,8 @@ fn rich_app_view_only_save_leaves_the_file_as_it_is() {
 fn rich_app_view_only_no_editor_opens_and_the_reason_shows() {
     let d = dir("view-only-edit");
     let path = d.join("a.md");
-    std::fs::write(&path, BIG5).unwrap();
-    let why = "This file isn't UTF-8 text, so it's view-only";
+    std::fs::write(&path, DAMAGED).unwrap();
+    let why = "This file isn't plain text rmdv can save, so it's view-only";
     let mut app = open_as_is(&path);
     assert_eq!(toast(&app), why, "said when it opens");
 
@@ -717,7 +718,7 @@ fn rich_app_view_only_is_not_for_utf8_that_holds_a_replacement_character() {
 fn rich_app_view_only_follows_what_the_file_holds() {
     let d = dir("view-only-converted");
     let path = d.join("a.md");
-    std::fs::write(&path, BIG5).unwrap();
+    std::fs::write(&path, DAMAGED).unwrap();
     let mut app = open_as_is(&path);
     // Converted to UTF-8: it can be edited now.
     std::fs::write(&path, "# 中文\n").unwrap();
@@ -727,7 +728,7 @@ fn rich_app_view_only_follows_what_the_file_holds() {
     finish_save(&mut app, task);
     assert_eq!(disk(&path), "# x中文\n");
     // And back: it is view-only again, and says so.
-    std::fs::write(&path, BIG5).unwrap();
+    std::fs::write(&path, DAMAGED).unwrap();
     let _ = load(&mut app, &path);
     assert!(app.rich.doc.is_none());
     assert!(toast(&app).ends_with("view-only"));
@@ -754,14 +755,14 @@ fn rich_app_view_only_long_files() {
         (app, path)
     };
 
-    let latin1 = [long.as_bytes(), b"Caf\xe9.\n"].concat();
-    let (mut app, path) = open_long("latin1.md", &latin1);
+    let damaged = [long.as_bytes(), b"Caf\xe9.\x01\n"].concat();
+    let (mut app, path) = open_long("damaged.md", &damaged);
     assert!(toast(&app).ends_with("view-only"));
     assert!(app.rich.doc.is_none());
     let task = app.update(Message::SaveFile);
     let messages = drive_for(Duration::from_millis(500), task, is_saved);
     assert!(!messages.iter().any(is_saved));
-    assert_eq!(std::fs::read(&path).unwrap(), latin1);
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
 
     let utf8 = format!("{long}A \u{fffd} sign.\n");
     let (app, _) = open_long("utf8.md", utf8.as_bytes());
@@ -775,7 +776,7 @@ fn rich_app_view_only_long_files() {
 fn rich_app_view_only_when_the_file_changes_while_it_loads() {
     let d = dir("view-only-race");
     let path = d.join("a.md");
-    std::fs::write(&path, BIG5).unwrap();
+    std::fs::write(&path, DAMAGED).unwrap();
     let read = tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(load_file(path.clone()));
@@ -798,16 +799,16 @@ fn view_only_is_told_from_the_bytes_of_the_file() {
     let of = |name: &str, bytes: &[u8]| {
         let path = d.join(name);
         std::fs::write(&path, bytes).unwrap();
-        ViewOnly::of(&path, &super::loading::document_text(bytes.to_vec()))
+        ViewOnly::of(&path, &super::loading::document_text(&path, bytes.to_vec()))
     };
-    let (not_utf8, sign) = (Some(ViewOnly::NotUtf8), "\u{fffd}".as_bytes());
+    let (not_text, sign) = (Some(ViewOnly::NotText), "\u{fffd}".as_bytes());
     assert_eq!(of("plain.md", b"a"), None);
     assert_eq!(of("empty.md", b""), None);
     assert_eq!(of("sign.md", sign), None);
-    assert_eq!(of("big5.md", BIG5), not_utf8);
-    assert_eq!(of("both.md", &[sign, b"\xff"].concat()), not_utf8);
+    assert_eq!(of("damaged.md", DAMAGED), not_text);
+    assert_eq!(of("both.md", &[sign, sign, b"\xff"].concat()), not_text);
     // Three bytes that become the three bytes of one U+FFFD.
-    assert_eq!(of("cut.md", b"\xf0\x9f\x98"), not_utf8);
+    assert_eq!(of("cut.md", b"\xf0\x9f\x98"), not_text);
     assert_eq!(of("A.CSV", b"a,b\n"), Some(ViewOnly::Csv));
     // Gone since it was read: nothing left to protect.
     assert_eq!(ViewOnly::of(&d.join("gone.md"), "\u{fffd}"), None);
@@ -829,8 +830,8 @@ fn rich_app_view_only_stays_after_a_rename() {
     assert_eq!(std::fs::read(&new).unwrap(), bytes);
 }
 
-/// The source view holds unsaved edits when another program writes the file in an older
-/// encoding, and the user takes that version.
+/// The source view holds unsaved edits when another program writes something that is
+/// not text, and the user takes that version.
 #[test]
 fn rich_app_view_only_disk_version_closes_the_editor() {
     let d = dir("view-only-conflict");
@@ -841,9 +842,9 @@ fn rich_app_view_only_disk_version_closes_the_editor() {
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
     ));
     assert!(app.dirty);
-    std::fs::write(&path, BIG5).unwrap();
+    std::fs::write(&path, DAMAGED).unwrap();
     let request = app.begin_watcher_reload(path.clone()).unwrap();
-    let theirs = super::loading::document_text(BIG5.to_vec());
+    let theirs = super::loading::document_text(&path, DAMAGED.to_vec());
     let _ = app.update(Message::FileChangedLoaded {
         request,
         result: Ok((path.clone(), theirs.clone())),
@@ -857,7 +858,7 @@ fn rich_app_view_only_disk_version_closes_the_editor() {
     let task = app.update(Message::SaveFile);
     let messages = drive_for(Duration::from_millis(500), task, is_saved);
     assert!(!messages.iter().any(is_saved));
-    assert_eq!(std::fs::read(&path).unwrap(), BIG5);
+    assert_eq!(std::fs::read(&path).unwrap(), DAMAGED);
     let edits = crate::local_history::list(&root, &path);
     assert_eq!(disk(edits.last().expect("the edits are kept")), "xMine.\n");
 }
@@ -869,16 +870,93 @@ fn rich_app_view_only_change_closes_a_clean_source_view() {
     let path = d.join("a.md");
     let mut app = open(&path, "Mine.\n");
     let _ = app.enter_source_view();
-    std::fs::write(&path, BIG5).unwrap();
+    std::fs::write(&path, DAMAGED).unwrap();
     let request = app.begin_watcher_reload(path.clone()).unwrap();
     let _ = app.update(Message::FileChangedLoaded {
         request,
-        result: Ok((path.clone(), super::loading::document_text(BIG5.to_vec()))),
+        result: Ok((
+            path.clone(),
+            super::loading::document_text(&path, DAMAGED.to_vec()),
+        )),
     });
     assert!(app.editor.is_none());
-    assert_eq!(app.view_only, Some(ViewOnly::NotUtf8));
+    assert_eq!(app.view_only, Some(ViewOnly::NotText));
     let task = app.update(Message::SaveFile);
     let messages = drive_for(Duration::from_millis(500), task, is_saved);
     assert!(!messages.iter().any(is_saved));
-    assert_eq!(std::fs::read(&path).unwrap(), BIG5);
+    assert_eq!(std::fs::read(&path).unwrap(), DAMAGED);
+}
+
+// ---- files in other encodings are saved in their own ----
+
+fn big5(text: &str) -> Vec<u8> {
+    let (bytes, _, failed) = encoding_rs::BIG5.encode(text);
+    assert!(!failed);
+    bytes.into_owned()
+}
+
+const NOTE: &str = "# 中文標題\n\n這是一份用舊編碼存的筆記。\n";
+
+#[test]
+fn rich_app_a_big5_file_is_edited_and_saved_as_big5() {
+    let d = dir("encoding-big5");
+    let path = d.join("a.md");
+    std::fs::write(&path, big5(NOTE)).unwrap();
+    let mut app = open_as_is(&path);
+    assert_eq!(app.source, NOTE);
+    assert_eq!(toast(&app), "", "nothing to warn about");
+    let _ = type_at_start(&mut app, "許");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    finish_save(&mut app, task);
+    let edited = NOTE.replace("# ", "# 許");
+    assert_eq!(std::fs::read(&path).unwrap(), big5(&edited));
+    assert!(!app.dirty);
+    // The original is in local history, byte for byte.
+    let root = app.history_root.clone().unwrap();
+    let kept = crate::local_history::list(&root, &path);
+    assert_eq!(std::fs::read(kept.last().unwrap()).unwrap(), big5(NOTE));
+    // The save coming back is no change, and closing saves the same way.
+    let _ = load(&mut app, &path);
+    assert_eq!(app.source, edited);
+    let _ = type_at_start(&mut app, "功");
+    assert_eq!(app.rich_autosave_blocking(), Ok(true));
+    let edited = edited.replace("# ", "# 功");
+    assert_eq!(std::fs::read(&path).unwrap(), big5(&edited));
+}
+
+#[test]
+fn rich_app_a_character_the_encoding_lacks_saves_as_utf8_and_says_so() {
+    let d = dir("encoding-widen");
+    let path = d.join("a.md");
+    std::fs::write(&path, big5(NOTE)).unwrap();
+    let mut app = open_as_is(&path);
+    let _ = type_at_start(&mut app, "😀");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), NOTE.replace("# ", "# 😀"));
+    assert_eq!(toast(&app), "“a.md” is now UTF-8: Big5 has no “😀”");
+    // Said once.
+    app.toast = None;
+    let _ = type_at_start(&mut app, "x");
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    finish_save(&mut app, task);
+    assert_eq!(toast(&app), "");
+    assert_eq!(disk(&path), NOTE.replace("# ", "# x😀"));
+}
+
+/// Another program changes the Big5 file while it has unsaved edits: the
+/// question shows its text, and keeping the edits writes Big5.
+#[test]
+fn rich_app_an_outside_change_in_big5_is_compared_as_text() {
+    let d = dir("encoding-conflict");
+    let path = d.join("a.md");
+    std::fs::write(&path, big5(NOTE)).unwrap();
+    let mut app = open_as_is(&path);
+    let _ = type_at_start(&mut app, "甲");
+    let theirs = NOTE.replace("筆記", "日記");
+    std::fs::write(&path, big5(&theirs)).unwrap();
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(!saves(task));
+    assert_eq!(std::fs::read(&path).unwrap(), big5(&theirs));
+    assert_eq!(rd(&app).disk.as_deref(), Some(theirs.as_str()));
 }
