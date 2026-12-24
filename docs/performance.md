@@ -38,6 +38,17 @@ A document with 40 changes:
 | What was read noted, at each autosave | interface | 0.5 | 3.8 | 2.6 |
 | One key typed, with and without marks | interface | 0.20, 0.30 | 0.62, 0.66 | 1.15, 1.77 |
 
+A document under 64 KB is compared on the interface thread, where it is parsed
+too. The most changes that fit in one, about 50 KB each:
+
+| Document | Changed | ms |
+| --- | --- | ---: |
+| Table of 1,000 rows | 500 rows | 10 to 12 |
+| List of 1,000 items | 500 items | 11 |
+| Code block of 1,500 lines | 750 lines | 14 |
+| 100 paragraphs | every other word | 15 |
+| 10 very long paragraphs | every other word | 25, the limit |
+
 ## Editing, opening, and long documents (MDV-071, 2026-12-22)
 
 - **Source editor.** `Content::with_text` lays out every line of a note, twice.

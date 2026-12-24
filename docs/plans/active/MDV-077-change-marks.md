@@ -1,6 +1,6 @@
 # MDV-077 — Show what changed since you last read
 
-State: in_progress
+State: submitted
 Owner / accountable lead: Min
 Active writer: branch `claude/project-thread-wl2sam`
 Created: 2026-12-24
@@ -128,7 +128,7 @@ Going from change to change:
   results carry a request identity. Documents under 64 KB are compared on it,
   as they are parsed on it; both parts of a comparison have a time limit.
 - Merge, tag, release, and announcements need Min's own yes. The pull request
-  opens after v0.13.0 is published.
+  opened after v0.13.0 was published.
 - New dependencies: `notify` 9 (CC0-1.0) and `similar` (Apache-2.0; already in
   the lock file through `insta`).
 
