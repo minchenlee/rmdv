@@ -1,36 +1,36 @@
 # rmdv — project status
 
-Last verified: 2026-12-06 (Asia/Taipei), against `origin/main@a566662`
+Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@3e46c80`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Latest published release: `v0.12.0` → `a566662` (2026-12-06, Release run
-47592735489). It shipped multi-file tabs (MDV-052, #97), smoother open and
-scroll (MDV-032/033/034, #107), smooth scrolling, link previews and the
-`goto` fix (MDV-053/054/042, #109), the preview panel (#95) and the
-Simplified Chinese font fix (#94); notes:
-[`docs/releases/v0.12.0-release-notes.md`](docs/releases/v0.12.0-release-notes.md).
-`Cargo.toml` on `main` is `0.12.0`.
+Latest published release: `v0.13.0` → `8fd75d9` (2026-12-24, Release run
+51500356847). It shipped WYSIWYG editing (MDV-051, #98), crash safety and the
+install script (MDV-066, #136), remembered reading positions (MDV-058/067),
+folder search (MDV-057), the macOS look (MDV-062), note-app compatibility
+(MDV-055/068) and faster scrolling and editing (MDV-061/071); notes:
+[`docs/releases/v0.13.0-release-notes.md`](docs/releases/v0.13.0-release-notes.md).
+`Cargo.toml` on `main` is `0.13.0`.
 Authority: This is a routing snapshot. Verify Git, GitHub, runtime identity, and
 manual evidence before mutation.
 
 ## Current outcome
 
-- `v0.12.0` is published with macOS (aarch64, x86_64), Linux AppImage and
+- `v0.13.0` is published with macOS (aarch64, x86_64), Linux AppImage and
   Windows assets, `latest.json` and `SHA256SUMS`. The previous snapshot
-  (v0.11.0, last verified 2026-12-05) is archived in
-  [`docs/status-history/2026-12-05-v0.11.0-project-status.md`](docs/status-history/2026-12-05-v0.11.0-project-status.md).
-- Site version strings (`site/index.html`, `site/llms.txt`,
-  `site/sitemap.xml`) say v0.12.0 on `main` (#111, `f2a203f`). The site was
-  deployed from `f2a203f` with local `wrangler deploy` on 2026-12-07 (version
-  `b22aa9e5`); rmdv.mclee.dev, `llms.txt` and `sitemap.xml` show v0.12.0.
+  (v0.12.0, last verified 2026-12-06) is archived in
+  [`docs/status-history/2026-12-06-v0.12.0-project-status.md`](docs/status-history/2026-12-06-v0.12.0-project-status.md).
+- The rebuilt website (MDV-069, #134) names v0.13.0. Until the next release,
+  deploy it from `e360e42`: since #147 the shortcut table on `main` lists
+  `⌘⇧E`, which v0.13.0 does not have. Check the live site for what is deployed.
 
 ## Live workstreams
 
-- `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`).
-  M1–M5 implemented, plus the owner's M5 trial feedback. Not in v0.12.0. M5
-  waits for an owner trial on a Mac and the gate-3 keystroke timing there.
-  The ⌘E "Edit" button becomes the source view (`MDV-076`).
+- `MDV-051` WYSIWYG editing: published and on by default (`RMDV_WYSIWYG=0`
+  turns it off). Next: the removal of the reading mode.
+- `MDV-076` source view: `⌘⇧E` replaces the Zen editor. It is on `main` (#147)
+  and not in v0.13.0.
+- `MDV-056` distribution: the Homebrew tap and crates.io are not live.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback).
 
@@ -41,7 +41,10 @@ manual evidence before mutation.
   roadmap work.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
-- Phase-5: `MDV-032`, `MDV-033`, `MDV-034` done (PR #107, 2026-12-05); `MDV-035` still starts with a design for the owner.
+- `MDV-035` still starts with a design for the owner.
+- Homebrew: PR #126, the tap `minchenlee/homebrew-tap` and the secret
+  `HOMEBREW_TAP_TOKEN` wait for the owner. crates.io publishing does too
+  ([`docs/distribution.md`](docs/distribution.md)).
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
 - Website deploys run locally with `wrangler deploy` by the owner;
@@ -53,28 +56,29 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Get PR #98 tests green on Linux and macOS; owner trials M5 on a Mac.
-2. Pick the next ready P2 item (`MDV-003` or `MDV-002`).
+1. With the v0.13.0 website live, check `MDV-043` (404 page) on it.
+2. Finish the Homebrew tap (PR #126).
+3. Owner trial of the source view (`MDV-076`) on a Mac.
 
 ## Verification state
 
-### Verified now (2026-12-06)
+### Verified now (2026-12-24)
 
-- `origin/main` is `a566662` (merge of #110); annotated tag `v0.12.0` points
-  at `a566662`; `Cargo.toml` version is `0.12.0`.
-- Release run 47592735489 (tag push) succeeded; the GitHub release `v0.12.0`
+- Tag `v0.13.0` points at `8fd75d9`; `Cargo.toml` version is `0.13.0`.
+- Release run 51500356847 (tag push) succeeded; the GitHub release `v0.13.0`
   is published (not a draft) and is the latest release.
-- Open PRs: #98 only (draft). Open issues: none.
+- Open PRs: #126, #148, #149.
 
 ### Not verified / follow-up
 
-- The x86_64, Linux, and Windows installers of recent releases were checked by
-  SHA-256 only, not opened.
+- The x86_64, Linux, and Windows installers were not opened by hand.
+- WYSIWYG keystroke time was not measured on a Mac. In release builds on a
+  4-core cloud machine the medians were 1.1–2.1 ms in a 9,468-line file,
+  against a budget of 1 ms.
 - `MDV-044`: the >10,000-item behavior is inferred from source, not tested on
   a real folder.
 - `MDV-038`: a table row clipped at the viewport top can render without text
-  after `goto` (pre-existing; not reproduced on Linux/Xvfb, needs a macOS
-  capture).
+  after `goto`; not reproduced on screen since MDV-061.
 - Cold start and parse numbers still need a quiet-machine re-run (`MDV-046`).
 
 ### Stale remote branches (listed 2026-12-05, not re-checked)
