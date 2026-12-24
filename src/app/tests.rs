@@ -1310,6 +1310,7 @@ fn key_caps_keep_a_digit_range_in_one_cap() {
     assert_eq!(key_cap_labels("⌘K 0–6"), vec!["⌘", "K", "0–6"]);
     assert_eq!(key_cap_labels("Home / g"), vec!["Home", "/", "g"]);
     assert_eq!(key_cap_labels("⌘⇧W"), vec!["⌘", "⇧", "W"]);
+    assert_eq!(key_cap_labels("⇧F10"), vec!["⇧", "F10"]);
     assert_eq!(
         key_cap_labels("Space ⇧Space"),
         vec!["Space", "⇧", "Space"],
@@ -6278,8 +6279,17 @@ fn native_pinch_is_scoped_to_the_visible_mindmap_surface() {
 
 #[test]
 fn document_text_keeps_valid_utf8_and_repairs_invalid_bytes() {
-    assert_eq!(document_text(b"# Title".to_vec()), "# Title");
-    assert_eq!(document_text(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    assert_eq!(
+        document_text(Path::new("/a.md"), b"# Title".to_vec()),
+        "# Title"
+    );
+    assert_eq!(
+        document_text(
+            Path::new("/b.md"),
+            "段落\u{0}".bytes().chain([0xff]).collect()
+        ),
+        "段落\0\u{fffd}"
+    );
 }
 
 #[test]

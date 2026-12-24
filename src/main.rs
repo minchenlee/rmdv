@@ -205,7 +205,7 @@ fn view(app: &App) -> iced::Element<'_, rmdv::app::Message> {
 }
 
 fn run_list_sections(file: &std::path::Path, pretty: bool) -> i32 {
-    let src = match std::fs::read_to_string(file) {
+    let src = match rmdv::encoding::read_text(file) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{{\"error\":\"read {}: {}\"}}", file.display(), e);
@@ -259,7 +259,7 @@ fn run_export(
             }
         }
     } else {
-        match std::fs::read_to_string(file) {
+        match rmdv::encoding::read_text(file) {
             Ok(s) => (
                 s,
                 file.parent().map(std::path::Path::to_path_buf),

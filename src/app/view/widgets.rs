@@ -156,7 +156,7 @@ fn tip<'a>(
         .align_y(iced::Alignment::Center);
     if let Some(shortcut) = shortcut {
         label = label.push(
-            text(shortcut)
+            text(crate::platform::keys(shortcut))
                 .size(11)
                 .color(pal.muted)
                 .shaping(iced::widget::text::Shaping::Advanced),

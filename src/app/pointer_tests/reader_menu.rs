@@ -195,7 +195,7 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
                 "Select All",
                 "-",
                 "Copy Path",
-                "Reveal in Finder",
+                crate::platform::REVEAL,
                 "-",
                 "Read",
                 "Source",
@@ -209,7 +209,7 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
             runs(Message::CopyPath(doc.to_string_lossy().into_owned()))
         );
         assert_eq!(
-            menu_line(&app, "Reveal in Finder").2,
+            menu_line(&app, crate::platform::REVEAL).2,
             runs(Message::RevealPath(doc.clone()))
         );
         assert_eq!(menu_line(&app, "Read").2, None, "the reader is current");

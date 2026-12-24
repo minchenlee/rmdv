@@ -56,8 +56,10 @@ impl Ticket {
     }
 }
 
-/// Replace the text of the document at `path`.
+/// Replace the text of the document at `path`, in the encoding its file was
+/// read in ([`crate::encoding`]).
 pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    let bytes = crate::encoding::document_bytes(path, text);
     // The note itself, not a symlink to it, is replaced.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let old = match std::fs::OpenOptions::new()
@@ -67,22 +69,22 @@ pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
     {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return crate::fs_atomic::write_atomic(&target, text.as_bytes());
+            return crate::fs_atomic::write_atomic(&target, &bytes);
         }
         // A rename would replace a read-only file; the save must fail.
         Err(e) => return Err(e),
     };
     let meta = old.metadata()?;
     if !replaceable(&meta) {
-        return write_in_place(old, text);
+        return write_in_place(old, &bytes);
     }
     let tmp = temp_beside(&target);
     let file = match create_private(&tmp) {
         Ok(file) => file,
         // The file is writable but its folder is not.
-        Err(_) => return write_in_place(old, text),
+        Err(_) => return write_in_place(old, &bytes),
     };
-    let staged = stage(file, &old, &meta, text);
+    let staged = stage(file, &old, &meta, &bytes);
     drop(old);
     let result = staged.and_then(|()| std::fs::rename(&tmp, &target));
     if result.is_err() {
@@ -96,9 +98,9 @@ fn stage(
     mut file: std::fs::File,
     old: &std::fs::File,
     meta: &std::fs::Metadata,
-    text: &str,
+    bytes: &[u8],
 ) -> std::io::Result<()> {
-    file.write_all(text.as_bytes())?;
+    file.write_all(bytes)?;
     carry_attributes(old, &file, meta);
     file.set_permissions(meta.permissions())?;
     file.sync_all()
@@ -144,9 +146,9 @@ fn replaceable(meta: &std::fs::Metadata) -> bool {
 }
 
 /// The fallback for files a rename cannot replace.
-fn write_in_place(mut file: std::fs::File, text: &str) -> std::io::Result<()> {
+fn write_in_place(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     file.set_len(0)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(bytes)?;
     file.sync_all()
 }
 

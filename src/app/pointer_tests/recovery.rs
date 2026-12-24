@@ -281,7 +281,7 @@ fn the_deepest_nesting_the_parsers_keep_can_be_drawn() {
         let app = super::super::tests::reader_app(&source);
         let mut ui = PointerUi::new();
         let _ = ui.move_to(&app, Point::new(640.0, 400.0));
-        assert!(app.source_words > 0);
+        assert!(app.source_words.all > 0);
     }
 }
 

@@ -1213,5 +1213,59 @@ fn a_command_click_on_a_note_link_opens_it_in_a_new_tab_at_its_heading() {
     );
     assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
     assert!(offset(&app) > 0.0, "the reader moved to the heading");
+
+    // Again, now that the note has a tab that was left at its top.
+    send(&mut app, &mut ui, Message::ScrollToTop);
+    settle(&mut app, &mut ui);
+    assert_eq!(offset(&app), 0.0);
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    settle(&mut app, &mut ui);
+    app.primary_modifier_held = true;
+    send(&mut app, &mut ui, Message::OpenLink("b.md#part".into()));
+    settle(&mut app, &mut ui);
+    app.primary_modifier_held = false;
+    assert_eq!(app.tabs.active, 1);
+    assert!(offset(&app) > 0.0, "its tab shows the heading");
+
+    // From the preview of the folder's mind map, too.
+    send(&mut app, &mut ui, Message::ScrollToTop);
+    settle(&mut app, &mut ui);
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    settle(&mut app, &mut ui);
+    let preview_link = |url: &str| Message::FullMindmapPreviewLink {
+        base: dir.join("a.md"),
+        url: url.into(),
+    };
+    send(&mut app, &mut ui, Message::ToggleFullMindmap);
+    settle(&mut app, &mut ui);
+    assert!(app.full_mindmap.is_some());
+    send(&mut app, &mut ui, preview_link("b.md#part"));
+    settle(&mut app, &mut ui);
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    assert!(offset(&app) > 0.0, "the reader moved to the heading");
+
+    // A heading that is not there shows the file as a link without one does.
+    send(&mut app, &mut ui, Message::TabActivate(0));
+    settle(&mut app, &mut ui);
+    send(&mut app, &mut ui, Message::ToggleFullMindmap);
+    settle(&mut app, &mut ui);
+    send(&mut app, &mut ui, preview_link("b.md#gone"));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+
+    // The same without a tab for the note.
+    send(&mut app, &mut ui, Message::TabClose(1));
+    settle(&mut app, &mut ui);
+    assert_eq!(tab_paths(&app), vec![dir.join("a.md")]);
+    send(&mut app, &mut ui, Message::ToggleFullMindmap);
+    settle(&mut app, &mut ui);
+    send(&mut app, &mut ui, preview_link("b.md#part"));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    assert!(offset(&app) > 0.0, "the reader moved to the heading");
     let _ = std::fs::remove_dir_all(dir);
 }

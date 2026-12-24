@@ -79,6 +79,7 @@ impl App {
             self.edit_history.replaced(ed, mine);
         }
         self.bump_file_refresh_generation();
+        crate::encoding::accept(&c.path, &c.disk);
         self.source = c.disk.clone();
         let text_before = std::mem::replace(&mut self.saved_source, c.disk);
         self.dirty = false;
@@ -117,7 +118,7 @@ impl App {
             Some(newest) => newest,
             None => return self.show_toast("No local history for this file yet".into()),
         };
-        match Self::reveal_file_in_finder(&target) {
+        match crate::platform::reveal(&target) {
             Ok(()) => Task::none(),
             Err(error) => self.show_error_toast(error),
         }

@@ -19,13 +19,14 @@ pub(super) async fn load_file(p: PathBuf) -> Result<(PathBuf, String), String> {
     let bytes = read_document_bytes(&p).await?;
     if is_csv_path(Some(&p)) {
         let path = p.clone();
-        let text = document_text(bytes);
+        let text = document_text(&path, bytes);
         let md = tokio::task::spawn_blocking(move || csv_document(&path, &text))
             .await
             .map_err(|e| e.to_string())?;
         return Ok((p, md));
     }
-    Ok((p, document_text(bytes)))
+    let text = document_text(&p, bytes);
+    Ok((p, text))
 }
 
 /// A CSV file (a Notion database export) as a Markdown table. First-column
@@ -101,11 +102,11 @@ pub(super) fn too_large_message(len: u64) -> String {
     )
 }
 
-/// Decode without copying valid UTF-8; only invalid input pays for a lossy
-/// conversion.
-pub(super) fn document_text(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+/// The text of the document at `path`, whose encoding its saves keep once
+/// the text is accepted ([`crate::encoding::accept`]).
+/// Valid UTF-8 is not copied.
+pub(super) fn document_text(path: &Path, bytes: Vec<u8>) -> String {
+    crate::encoding::read_document(path, bytes)
 }
 
 /// Why a document can be neither edited nor saved: the text on screen is not
@@ -116,15 +117,17 @@ pub enum ViewOnly {
     Pdf,
     /// A CSV file converted to a Markdown table.
     Csv,
-    /// Not UTF-8 (a Word document, an image, an older encoding):
-    /// [`document_text`] put U+FFFD where it could not read the bytes.
-    NotUtf8,
+    /// Not text in an encoding rmdv knows (a Word document, an image, a
+    /// damaged file): encoding what is shown would not give its bytes.
+    NotText,
 }
 
 impl ViewOnly {
-    /// For the document at `path`, loaded as `text`. UTF-8 text may hold a
-    /// U+FFFD of its own, so for a text with one the file is read again: ask
-    /// on a worker when the text is long.
+    /// For the document at `path`, loaded as `text`. The read tells whether
+    /// the text can be written back, but a later read of a changed file may
+    /// have replaced its answer. So for a text with a U+FFFD, which text may
+    /// also hold by itself, the file is read again: ask on a worker when the
+    /// text is long.
     pub(super) fn of(path: &Path, text: &str) -> Option<Self> {
         if is_pdf_path(Some(path)) {
             Some(Self::Pdf)
@@ -132,7 +135,8 @@ impl ViewOnly {
             Some(Self::Csv)
         } else {
             let unsure = text.contains(char::REPLACEMENT_CHARACTER);
-            (unsure && !file_is(path, text)).then_some(Self::NotUtf8)
+            (!crate::encoding::is_exact(path, text) || unsure && !file_is(path, text))
+                .then_some(Self::NotText)
         }
     }
 
@@ -142,13 +146,14 @@ impl ViewOnly {
         is_pdf_path(Some(path))
             || is_csv_path(Some(path))
             || text.contains(char::REPLACEMENT_CHARACTER)
+            || !crate::encoding::is_exact(path, text)
     }
 
     pub(super) fn reason(self) -> &'static str {
         match self {
             Self::Pdf => "PDFs are view-only",
             Self::Csv => "CSV files are view-only",
-            Self::NotUtf8 => "This file isn't UTF-8 text, so it's view-only",
+            Self::NotText => "This file isn't plain text rmdv can save, so it's view-only",
         }
     }
 }
@@ -157,7 +162,7 @@ impl ViewOnly {
 pub type PreparedDocument =
     std::sync::Arc<Result<(PathBuf, String, Option<ViewOnly>, crate::prepare::Prepared), String>>;
 
-/// Whether the file at `path` holds `text`, byte for byte. When in doubt it
+/// Whether the file at `path` holds `text`, byte for byte, in its encoding. When in doubt it
 /// does not, but a file that is gone has nothing left to protect.
 fn file_is(path: &Path, text: &str) -> bool {
     use std::io::Read;
@@ -166,10 +171,11 @@ fn file_is(path: &Path, text: &str) -> bool {
         Ok(file) => file,
         Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
-    // One byte more than the text tells a longer file.
-    let mut bytes = Vec::with_capacity(text.len() + 1);
-    let read = file.take(text.len() as u64 + 1).read_to_end(&mut bytes);
-    read.is_ok() && bytes == text.as_bytes()
+    let expected = crate::encoding::bytes_read(path, text);
+    // One byte more than expected tells a longer file.
+    let mut bytes = Vec::with_capacity(expected.len() + 1);
+    let read = file.take(expected.len() as u64 + 1).read_to_end(&mut bytes);
+    read.is_ok() && bytes == expected
 }
 
 /// Build the tree and file-finder index together on a blocking worker. The

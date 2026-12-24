@@ -1743,12 +1743,15 @@ impl App {
                 let Some(rd) = self.rich.doc.as_mut() else {
                     return Some(Task::none());
                 };
+                if self.file.as_ref() != Some(path) {
+                    return Some(Task::none());
+                }
                 // Our own write, or the text we hold: nothing to decide.
-                if self.file.as_ref() != Some(path)
-                    || *text == self.saved_source
+                if *text == self.saved_source
                     || *text == rd.doc.markdown()
                     || self.rich.last_written.as_deref() == Some(text.as_str())
                 {
+                    crate::encoding::accept(path, text);
                     return Some(Task::none());
                 }
                 if !self.dirty {
@@ -4114,8 +4117,8 @@ impl App {
         let old = std::mem::replace(&mut self.source, new);
         let (start, old_end, new_end) = changed_span(&old, &self.source);
         let (was, now) = (&old[start..old_end], &self.source[start..new_end]);
-        self.source_words = (self.source_words + now.split_whitespace().count())
-            .saturating_sub(was.split_whitespace().count());
+        self.source_words =
+            self.source_words + crate::word_count::count(now) - crate::word_count::count(was);
         self.source_chars =
             (self.source_chars + now.chars().count()).saturating_sub(was.chars().count());
         if rd.lines_len == old.len() {

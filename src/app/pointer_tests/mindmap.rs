@@ -673,10 +673,11 @@ fn activate_and_load(app: &mut App, path: &Path, source: &str) -> Vec<Message> {
 }
 
 fn has_goto(messages: &[Message]) -> bool {
-    has(
-        messages,
-        |m| matches!(m, Message::Ipc(request, _) if matches!(request.cmd, crate::ipc::Cmd::Goto { .. })),
-    )
+    has(messages, |m| match m {
+        Message::ScrollToLine(_) => true,
+        Message::Ipc(request, _) => matches!(request.cmd, crate::ipc::Cmd::Goto { .. }),
+        _ => false,
+    })
 }
 
 #[test]

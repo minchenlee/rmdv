@@ -222,7 +222,7 @@ fn menu_item<'a>(
         );
     } else if let Some(shortcut) = shortcut {
         content = content.push(
-            text(shortcut)
+            text(crate::platform::keys(shortcut))
                 .size(MENU_HINT_SIZE)
                 .color(hint)
                 .shaping(text::Shaping::Advanced),

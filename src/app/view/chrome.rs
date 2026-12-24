@@ -57,17 +57,16 @@ pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<
 /// The document counts the footer pill can show.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app) struct FooterCounts {
-    pub(in crate::app) words: usize,
+    pub(in crate::app) words: crate::word_count::Words,
     pub(in crate::app) characters: usize,
 }
 
-/// The footer pill's text for `stat`. Reading time assumes ~200 wpm.
+/// The footer pill's text for `stat`.
 pub(in crate::app) fn footer_label(counts: FooterCounts, stat: crate::prefs::FooterStat) -> String {
     use crate::prefs::FooterStat;
     let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    let words = plural(counts.words, "word");
-    let minutes = ((counts.words as f32) / 200.0).ceil().max(1.0) as usize;
-    let time = format!("{minutes} min read");
+    let words = plural(counts.words.all, "word");
+    let time = format!("{} min read", counts.words.minutes());
     match stat {
         FooterStat::WordsAndTime => format!("{words} · {time}"),
         FooterStat::Words => words,
@@ -312,9 +311,11 @@ pub(in crate::app) fn toast_action_style(status: button::Status, pal: Palette) -
 
 pub(in crate::app) fn toast_overlay<'a>(toast: &Toast, pal: Palette) -> Element<'a, Message> {
     use iced::widget::{button, container, text as text_w};
-    let mut content = irow![text_w(toast.text.clone()).size(13.5).color(pal.fg)]
-        .spacing(10)
-        .align_y(iced::alignment::Vertical::Center);
+    let mut content = irow![text_w(crate::platform::keys(&toast.text).into_owned())
+        .size(13.5)
+        .color(pal.fg)]
+    .spacing(10)
+    .align_y(iced::alignment::Vertical::Center);
     if let Some(action) = &toast.action {
         let action_button = button(text_w(action.label.clone()).size(12.5).color(pal.accent_fg))
             .padding(Padding::from([5, 10]))

@@ -320,7 +320,7 @@ jobs:
           name: linux-x86_64
           path: dist/*
 
-  # ── Windows: NSIS installer (no in-app updater on Windows). Best-effort —
+  # ── Windows: NSIS installer (rmdv only links to a new one). Best-effort —
   #    Windows is out of the mac+linux release scope and must not block the
   #    publish job, so a build failure here is tolerated.
   build-windows:
@@ -441,6 +441,9 @@ jobs:
           AARCH64="rmdv_${TAG}_aarch64.app.tar.gz"
           X86_64="rmdv_${TAG}_x86_64.app.tar.gz"
           LINUX="rmdv-${TAG}-x86_64.AppImage"
+          # Empty when the best-effort Windows job made no installer: rmdv on
+          # Windows then says nothing about this release.
+          WINDOWS="$(find . -maxdepth 1 -name '*-setup.exe' -printf '%f\n' | sort | head -n 1)"
           BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           NOTES="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
 
@@ -455,12 +458,18 @@ jobs:
             }
           }
           MANIFEST
+          if [ -n "$WINDOWS" ]; then
+            jq --arg url "${BASE}/${WINDOWS}" --arg sha256 "$(sha_of "$WINDOWS")" \
+              '.platforms["windows-x86_64"] = {url: $url, sha256: $sha256}' \
+              latest.json > latest.json.new
+            mv latest.json.new latest.json
+          fi
           cat latest.json
           # The manifest must parse and point at the artifacts above.
-          python3 - "$AARCH64" "$X86_64" "$LINUX" <<'PY'
+          python3 - "$AARCH64" "$X86_64" "$LINUX" ${WINDOWS:+"$WINDOWS"} <<'PY'
           import hashlib, json, sys
           m = json.load(open("latest.json"))
-          for (key, name) in zip(("darwin-aarch64", "darwin-x86_64", "linux-x86_64"), sys.argv[1:]):
+          for (key, name) in zip(("darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"), sys.argv[1:]):
               entry = m["platforms"][key]
               digest = hashlib.sha256(open(name, "rb").read()).hexdigest()
               assert entry["url"].endswith("/" + name), (key, entry["url"])

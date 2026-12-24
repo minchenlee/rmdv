@@ -236,7 +236,7 @@ pub struct App {
     pub source: String,
     /// Whitespace-separated word count of `source`, refreshed on every parse
     /// so the footer never scans the whole document inside `view()`.
-    source_words: usize,
+    source_words: crate::word_count::Words,
     /// Characters in `source`, for the footer pill.
     source_chars: usize,
     pub ast: Vec<(BlockId, Block)>,
@@ -506,6 +506,8 @@ pub struct App {
     /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
     pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
+    /// What to say once a save that changed the file's encoding is through.
+    widened: Option<String>,
     /// Set when the open document cannot be edited or saved. It goes with
     /// the text that was loaded, so a rename of the file does not change it.
     view_only: Option<ViewOnly>,
@@ -786,7 +788,7 @@ impl Default for App {
         let app = Self {
             file: None,
             source: String::new(),
-            source_words: 0,
+            source_words: crate::word_count::Words::default(),
             source_chars: 0,
             ast: Vec::new(),
             theme_mode: mode,
@@ -934,6 +936,7 @@ impl Default for App {
             dirty: false,
             edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
+            widened: None,
             view_only: None,
             #[cfg(test)]
             view_only_for_test: None,
@@ -1441,6 +1444,15 @@ impl App {
         }
     }
 
+    /// The line `nav` names in the open document.
+    fn nav_line(&self, nav: &PendingNav) -> Option<u32> {
+        let is_tex = is_tex_path(self.file.as_deref());
+        nav.fragment
+            .as_deref()
+            .and_then(|fragment| line_for_fragment(&self.source, fragment, is_tex))
+            .or(nav.line)
+    }
+
     fn apply_loaded_file_now(
         &mut self,
         path: PathBuf,
@@ -1528,6 +1540,7 @@ impl App {
         };
         let view_only_before =
             std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
+        crate::encoding::accept(&path, &src);
         self.source = src;
         let text_before = std::mem::replace(&mut self.saved_source, self.source.clone());
         let file_before = self.file.replace(path.clone());
@@ -1563,24 +1576,22 @@ impl App {
         self.refresh_diagram_theme_id();
         let prime = self.prime_diagram_cache();
         let nav_task: Task<Message> = if let Some(nav) = self.pending_nav.take() {
-            let line = nav
-                .fragment
-                .as_deref()
-                .and_then(|fragment| {
-                    line_for_fragment(&self.source, fragment, is_tex_path(self.file.as_deref()))
-                })
-                .or(nav.line);
-            Task::done(Message::Ipc(
-                crate::ipc::Request {
-                    id: 0,
-                    cmd: crate::ipc::Cmd::Goto {
-                        line,
-                        section: nav.section,
-                        focus: crate::ipc::FocusBehavior::Default,
+            let line = self.nav_line(&nav);
+            match line {
+                // A link's heading is there to be read: also from the Mindmap.
+                Some(line) if nav.fragment.is_some() => Task::done(goto_line_message(line)),
+                _ => Task::done(Message::Ipc(
+                    crate::ipc::Request {
+                        id: 0,
+                        cmd: crate::ipc::Cmd::Goto {
+                            line,
+                            section: nav.section,
+                            focus: crate::ipc::FocusBehavior::Default,
+                        },
                     },
-                },
-                std::sync::Arc::new(std::sync::Mutex::new(None)),
-            ))
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                )),
+            }
         } else {
             Task::none()
         };
@@ -1600,8 +1611,12 @@ impl App {
             fetches.push(measure_reader(Self::scroll_id()));
         }
         // Nothing else tells why such a file takes no typing.
-        if self.view_only == Some(ViewOnly::NotUtf8) && view_only_before != self.view_only {
-            fetches.push(self.show_error_toast(ViewOnly::NotUtf8.reason().into()));
+        if self.view_only == Some(ViewOnly::NotText) && view_only_before != self.view_only {
+            fetches.push(self.show_error_toast(ViewOnly::NotText.reason().into()));
+        }
+        // The document left behind was saved without a message.
+        if let Some(widened) = self.widened.take() {
+            fetches.push(self.show_toast(widened));
         }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
@@ -2123,6 +2138,19 @@ impl App {
                 message: Message::InstallCli,
             }),
         )
+    }
+
+    /// Before `text` is saved: when the file's encoding has no code for one
+    /// of its characters, the file becomes UTF-8 rather than lose it. A toast
+    /// says so once the save is through.
+    fn widen_encoding(&mut self, path: &Path, text: &str) {
+        if let Some((before, missing)) = crate::encoding::widen(path, text) {
+            self.widened = Some(format!(
+                "“{}” is now UTF-8: {} has no “{missing}”",
+                conflict::shown_name(path),
+                before.name()
+            ));
+        }
     }
 
     fn show_error_toast(&mut self, text: String) -> Task<Message> {
@@ -3550,7 +3578,10 @@ impl App {
             ("Open Settings  ⌘,", Message::OpenSettings),
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
-            ("Reveal File in Finder  ⌘⌥R", Message::RevealFileInFinder),
+            (
+                crate::platform::REVEAL_FILE_COMMAND,
+                Message::RevealFileInFinder,
+            ),
             (
                 "Show Local History of This File",
                 Message::RevealLocalHistory,
@@ -3771,23 +3802,6 @@ impl App {
         };
         for a in tree::ancestors_of(ws, file) {
             self.expanded.insert(a);
-        }
-    }
-
-    fn reveal_file_in_finder(path: &Path) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open")
-                .arg("-R")
-                .arg(path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("couldn't launch Finder: {error}"))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = path;
-            Err("Finder reveal is only supported on macOS".to_string())
         }
     }
 
@@ -4116,7 +4130,7 @@ impl App {
                     .align_y(iced::Alignment::Center);
             if let Some(path) = self.error_reveal_path() {
                 actions = actions.push(
-                    secondary_button("Reveal in Finder", pal)
+                    secondary_button(crate::platform::REVEAL, pal)
                         .on_press(Message::RevealPath(path.to_path_buf())),
                 );
             }

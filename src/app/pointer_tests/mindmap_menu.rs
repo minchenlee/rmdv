@@ -285,7 +285,7 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_new_tab() {
         labels(&app),
         [
             "Open",
-            "Reveal in Finder",
+            crate::platform::REVEAL,
             "Copy Path",
             "-",
             "Open in New Tab"
@@ -297,7 +297,7 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_new_tab() {
         "the same as a double click"
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(file.clone()))
     );
     assert_eq!(
@@ -320,7 +320,7 @@ fn a_full_mindmap_node_offers_open_reveal_copy_and_new_tab() {
         &mut app,
         Message::FullMindmapContextMenu(Some(folder.clone())),
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::FullMindmapActivateNode(folder))

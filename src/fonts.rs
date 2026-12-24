@@ -12,8 +12,10 @@
 //! the macOS system fallback resolves to Arial Unicode MS. They are static
 //! 400/700 instances of Noto Sans TC (SIL OFL 1.1, see
 //! `assets/fonts/NotoSansTC-OFL.txt`) subset to Big5 common hanzi, GB2312
-//! level-1 hanzi, CJK and fullwidth punctuation, kana and bopomofo; rarer
-//! characters still fall back to the system.
+//! level-1 hanzi, CJK and fullwidth punctuation, kana and bopomofo, and 60
+//! more hanzi that are common in Traditional Chinese web text but not among
+//! Big5's common ones (`EXTRA_TC` in the tests: 饋, 裏, 啲 …). Rarer characters
+//! still fall back to the system.
 //!
 //! Noto Sans TC lacks many common Simplified hanzi (阶, 计, 时, 这 …): 3078 of
 //! the 6763 GB2312 hanzi are not in the bundled TC subset (964 of them in
@@ -429,6 +431,24 @@ mod tests {
                 missing.is_empty(),
                 "weight {weight}: {} missing: {missing}",
                 missing.chars().count()
+            );
+        }
+    }
+
+    /// Outside Big5's common hanzi, yet in everyday text.
+    const EXTRA_TC: &str = "丼佢冇凈咁咗咲哋啱啲喎喺嗰嘅嘢噁噠嚟囍囧埗孖屌峇峯崐巿搵攞旻欸滙焗瑄瑋癇碁磡粧糬紓綫緋舖菓蔘蔦薈裏説諗謾遶邨鈦鈺銹靚飆饋";
+
+    #[test]
+    fn everyday_hanzi_outside_big5s_common_ones_are_in_the_tc_face() {
+        assert_eq!(EXTRA_TC.chars().count(), 60);
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            let faces = shaped_bundled_faces(super::CJK_FAMILY, EXTRA_TC, weight);
+            assert_eq!(faces.len(), 60);
+            assert!(
+                faces
+                    .iter()
+                    .all(|(f, w)| f == "Noto Sans TC" && *w == weight.0),
+                "weight {weight:?} shaped with {faces:?}"
             );
         }
     }

@@ -238,16 +238,16 @@ impl App {
                 self.error_path = None;
                 Task::none()
             }
-            Message::RevealPath(path) => match Self::reveal_file_in_finder(&reveal_target(&path)) {
-                Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+            Message::RevealPath(path) => match crate::platform::reveal(&reveal_target(&path)) {
+                Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                 Err(error) => self.show_error_toast(error),
             },
             Message::RevealFileInFinder => {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
                 };
-                match Self::reveal_file_in_finder(&path) {
-                    Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+                match crate::platform::reveal(&path) {
+                    Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                     Err(error) => self.show_error_toast(error),
                 }
             }
@@ -1346,18 +1346,24 @@ impl App {
                     return self.show_toast(format!("File not found: {name}"));
                 }
                 if link_opens_in_app(&path) && path.is_file() {
+                    let path = canonicalize_existing_path(path);
+                    let has_tab = self.tabs.position_of(&path).is_some();
                     let open = self.update(Message::OpenFileFinderPath(path.clone()));
-                    // The heading waits on the navigator until this open is
-                    // accepted, so a blocked, failed, or superseded open
-                    // cannot move a later document.
-                    if let (Some(fragment), Some(full)) = (fragment, self.full_mindmap.as_mut()) {
-                        full.link_nav = Some((
-                            canonicalize_existing_path(path),
-                            PendingNav {
-                                fragment: Some(fragment.to_string()),
-                                ..Default::default()
-                            },
-                        ));
+                    let Some(fragment) = fragment else {
+                        return open;
+                    };
+                    let nav = PendingNav {
+                        fragment: Some(fragment.to_string()),
+                        ..Default::default()
+                    };
+                    // The heading waits with this open until it is accepted:
+                    // on the switch to the file's tab, else on the navigator.
+                    // So a blocked, failed, or superseded open cannot move a
+                    // later document.
+                    if has_tab {
+                        self.go_there_in_tab(&path, nav);
+                    } else if let Some(full) = self.full_mindmap.as_mut() {
+                        full.link_nav = Some((path, nav));
                     }
                     return open;
                 }
@@ -2654,6 +2660,7 @@ impl App {
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                self.widen_encoding(&path, &text);
                 // The answer is matched to its file; the write knows its
                 // place in the order of saves.
                 let save = self.rich_begin_save(path.clone());
@@ -2731,6 +2738,9 @@ impl App {
                 } else {
                     Task::none()
                 };
+                if let Some(widened) = self.widened.take() {
+                    return Task::batch([self.show_toast(widened), close]);
+                }
                 // An autosave says nothing; the title's dot goes.
                 if quiet {
                     return close;
@@ -3186,6 +3196,7 @@ impl App {
                             None => *source == self.source,
                         };
                         if shown {
+                            crate::encoding::accept(path, source);
                             return Task::none();
                         }
                     }
@@ -3196,6 +3207,7 @@ impl App {
                         && self.editor.is_some()
                         && !ViewOnly::possible(path, source)
                     {
+                        crate::encoding::accept(path, source);
                         return self.source_reload(source.clone());
                     }
                 }
@@ -3290,13 +3302,21 @@ impl App {
                     if self.primary_modifier_held {
                         let canonical = canonicalize_existing_path(path.clone());
                         let has_tab = self.tabs.position_of(&canonical).is_some();
-                        if let (Some(f), false) = (fragment, has_tab) {
-                            self.pending_nav = Some(PendingNav {
-                                fragment: Some(f.to_string()),
-                                ..Default::default()
-                            });
+                        let nav = fragment.map(|f| PendingNav {
+                            fragment: Some(f.to_string()),
+                            ..Default::default()
+                        });
+                        if !has_tab {
+                            if nav.is_some() {
+                                self.pending_nav = nav;
+                            }
+                            return self.open_in_new_tab(path);
                         }
-                        return self.open_in_new_tab(path);
+                        let open = self.open_in_new_tab(path);
+                        if let Some(nav) = nav {
+                            self.go_there_in_tab(&canonical, nav);
+                        }
+                        return open;
                     }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
                         return blocked;

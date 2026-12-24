@@ -116,7 +116,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
         labels(&app)[..5],
         [
             "Open",
-            "Reveal in Finder",
+            crate::platform::REVEAL,
             "Copy Path",
             "Copy Relative Path",
             "Open in Current Tab",
@@ -127,7 +127,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
         runs(Message::OpenInNewTab(beta.clone()))
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(beta.clone()))
     );
     assert_eq!(
@@ -143,7 +143,7 @@ fn right_clicking_a_file_row_opens_its_menu_without_moving_the_cursor() {
         runs(Message::Open(beta.clone()))
     );
     // Beta is not the focused file: ⌘⌥R / ⌘⌥C would act on something else.
-    assert_eq!(menu_line(&app, "Reveal in Finder").1, None);
+    assert_eq!(menu_line(&app, crate::platform::REVEAL).1, None);
     assert_eq!(menu_line(&app, "Copy Path").1, None);
 
     // Choosing Open runs it and closes the menu.
@@ -168,7 +168,7 @@ fn the_focused_file_row_menu_shows_the_reveal_and_copy_shortcuts() {
 
     let _ = right_press_row(&mut app, &mut ui, "alpha.md");
 
-    assert_eq!(menu_line(&app, "Reveal in Finder").1, Some("⌘⌥R"));
+    assert_eq!(menu_line(&app, crate::platform::REVEAL).1, Some("⌘⌥R"));
     assert_eq!(menu_line(&app, "Copy Path").1, Some("⌘⌥C"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -196,7 +196,7 @@ fn right_clicking_a_folder_row_offers_folder_actions() {
     assert!(!labels.iter().any(|l| l == "Open"), "{labels:?}");
     assert!(!labels.iter().any(|l| l == "Open in New Tab"), "{labels:?}");
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(sub.clone()))
     );
     assert_eq!(
@@ -222,7 +222,7 @@ fn right_clicking_empty_tree_space_opens_the_workspace_menu() {
     let menu = app.context_menu.as_ref().expect("the menu opens");
     assert_eq!(menu.tree_target, None);
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(dir.clone()))
     );
     assert_eq!(

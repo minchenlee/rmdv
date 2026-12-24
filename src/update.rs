@@ -1,6 +1,6 @@
 //! In-app auto-update for rmdv.
 //!
-//! Flow (mac + linux only):
+//! Flow on macOS and Linux:
 //!  1. On launch and every few hours after, [`check`] queries the GitHub
 //!     Releases `latest.json` manifest.
 //!  2. If a newer version exists, rmdv downloads the matching artifact in the
@@ -8,7 +8,8 @@
 //!  3. A toast/banner invites the user to install. On confirm, [`apply`]
 //!     self-replaces the running app bundle/binary and relaunches.
 //!
-//! Windows is intentionally excluded: it ships the NSIS installer instead.
+//! On Windows rmdv only says that there is a newer version and links to its
+//! installer.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -51,8 +52,8 @@ pub enum Outcome {
     /// Downloaded and verified; [`apply`] can install it.
     Ready(ReadyUpdate),
     /// There is a newer version, but this copy cannot replace itself: it was
-    /// built with Cargo, or it sits where this user cannot write (a disk
-    /// image, another account's folder).
+    /// built with Cargo, it sits where this user cannot write (a disk image,
+    /// another account's folder), or it runs on Windows.
     Elsewhere {
         version: String,
         url: String,
@@ -83,13 +84,14 @@ const ARTIFACT_URL_PREFIX: &str = "https://github.com/minchenlee/rmdv/releases/d
 const MAX_ARTIFACT_BYTES: u64 = 200 * 1024 * 1024;
 
 /// The `platforms` key for the current OS + arch, matching the keys the
-/// release workflow writes. Returns `None` on unsupported platforms (Windows),
-/// which disables auto-update entirely.
+/// release workflow writes. Returns `None` on systems without a release, which
+/// disables update checks entirely.
 fn platform_key() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Some("darwin-aarch64"),
         ("macos", "x86_64") => Some("darwin-x86_64"),
         ("linux", "x86_64") => Some("linux-x86_64"),
+        ("windows", "x86_64") => Some("windows-x86_64"),
         _ => None,
     }
 }
@@ -116,7 +118,7 @@ fn is_newer(remote: &str, current: &str) -> bool {
 
 /// Check for an update and, if one exists and this copy can install it,
 /// download and verify it. `None` when no check was made: offline mode, or a
-/// platform without in-app updates.
+/// system without a release.
 pub async fn check() -> Result<Option<Outcome>> {
     if crate::net::is_offline() {
         return Ok(None);
@@ -146,6 +148,10 @@ pub async fn check() -> Result<Option<Outcome>> {
 
     if !is_newer(&manifest.version, current) {
         return Ok(Some(Outcome::UpToDate));
+    }
+    if cfg!(windows) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        return Ok(Some(on_windows(&manifest, key, &exe)));
     }
     let target = install_target();
     if !target.as_deref().is_some_and(is_replaceable) {
@@ -183,6 +189,30 @@ pub async fn check() -> Result<Option<Outcome>> {
         artifact,
         sha256: entry.sha256,
     })))
+}
+
+/// What the newer version in `manifest` means for the copy at `exe`. A
+/// release can come without its Windows installer; then there is nothing to
+/// tell yet.
+fn on_windows(manifest: &Manifest, key: &str, exe: &Path) -> Outcome {
+    if !manifest.platforms.contains_key(key) {
+        return Outcome::UpToDate;
+    }
+    Outcome::Elsewhere {
+        version: manifest.version.clone(),
+        url: RELEASES_URL.to_string(),
+        packaged: !built_with_cargo(exe),
+    }
+}
+
+/// Whether `exe` is where `cargo build` or `cargo install` puts it.
+fn built_with_cargo(exe: &Path) -> bool {
+    let has = |level: usize, name: &str| {
+        exe.ancestors()
+            .nth(level)
+            .is_some_and(|dir| dir.join(name).exists())
+    };
+    has(1, ".cargo-lock") || has(2, ".crates.toml")
 }
 
 /// The artifact's bytes, checked against the manifest.
@@ -486,6 +516,39 @@ fn relaunch(target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_is_told_of_a_release_that_has_an_installer() {
+        let dir = std::env::temp_dir().join(format!("rmdv-update-windows-{}", std::process::id()));
+        let (app, target) = (dir.join("app"), dir.join("target/release"));
+        for dir in [&app, &target] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(target.join(".cargo-lock"), "").unwrap();
+        let manifest = |key: &str| -> Manifest {
+            serde_json::from_str(&format!(
+                r#"{{"version":"9.0.0","platforms":{{"{key}":{{"url":"u","sha256":"s"}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let told = |key: &str, dir: &Path| {
+            on_windows(&manifest(key), "windows-x86_64", &dir.join("rmdv.exe"))
+        };
+        let packaged = |outcome| match outcome {
+            Outcome::Elsewhere {
+                version, packaged, ..
+            } => Some((version, packaged)),
+            _ => None,
+        };
+        let nine = || "9.0.0".to_string();
+        assert_eq!(packaged(told("windows-x86_64", &app)), Some((nine(), true)));
+        assert_eq!(
+            packaged(told("windows-x86_64", &target)),
+            Some((nine(), false))
+        );
+        assert!(matches!(told("linux-x86_64", &app), Outcome::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn sha256_known_vectors() {

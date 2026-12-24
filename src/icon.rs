@@ -29,7 +29,12 @@ pub mod ic {
     pub const CHECK: char = '\u{e06c}';
     pub const MOON: char = '\u{e11e}';
     pub const SUN: char = '\u{e178}';
-    pub const COMMAND: char = '\u{e09a}';
+    /// The Command Palette: ⌘ on macOS, a prompt where no key has that sign.
+    pub const COMMAND: char = if cfg!(target_os = "macos") {
+        '\u{e09a}'
+    } else {
+        '\u{e181}'
+    };
     /// Lucide "settings" — open the Settings page.
     pub const SETTINGS: char = '\u{e154}';
     pub const PANEL_LEFT: char = '\u{e12a}';

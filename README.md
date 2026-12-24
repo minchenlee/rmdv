@@ -77,7 +77,10 @@ machine-readable IPC control interface.
   page; `⌘\` shows or hides it
 - Auto-update: checks GitHub releases at launch and every few hours, or with
   `Check for Updates` in the command palette; SHA-256 verifies; signed +
-  notarized on macOS
+  notarized on macOS. On Windows it tells you about a new version and links to
+  its installer
+- Opens and saves text files in Big5, GB18030 (GBK), UTF-16 and other older
+  encodings, each in its own encoding ([details](docs/reliability.md))
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
 - Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
@@ -203,11 +206,13 @@ or opens the selected file, and `Esc` goes back to reading from either level.
 `⌘⇧M` goes straight to the folder. Looking around the folder does not replace
 the document you are reading.
 
+On Linux and Windows, `⌘` is `Ctrl` and `⌥` is `Alt`; the app shows them that way.
+
 | Key | Action | | Key | Action |
 |---|---|---|---|---|
 | `⌘P` | File finder | | `⌘M` | Mindmap |
 | `⌘⇧M` | Mindmap of the folder | | `⌘⌥W` | Cycle Mindmap panel width |
-| `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
+| `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder / file manager |
 | `⌘⌥C` | Copy focused file path | | `⌘⇧E` | Toggle the source view |
 | `⌘⇧P` | Command palette | | `⌘S` | Save now |
 | `⌘O` | Open folder | | `⌘T` | Toggle theme |
@@ -248,7 +253,8 @@ The [`demo/`](demo) folder is a sample vault exercising every feature: Mermaid, 
 
 - [x] Code signing (mac notarization)
 - [x] Auto-update
-- [ ] Export to PDF / HTML
+- [x] Export to HTML
+- [ ] Export to PDF
 - [ ] More tree-sitter grammars
 
 ## How this was built

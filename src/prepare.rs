@@ -6,6 +6,7 @@
 
 use crate::ast::{Block, BlockId};
 use crate::highlight::HlCache;
+use crate::word_count::Words;
 use std::sync::Mutex;
 
 /// Files at least this large are prepared off the UI thread when opened or
@@ -24,7 +25,7 @@ pub struct Prepared {
     /// 1-based source line of each block.
     pub block_lines: Vec<u32>,
     pub outline: Vec<crate::ipc::sections::Section>,
-    pub words: usize,
+    pub words: Words,
     pub chars: usize,
     /// Long code blocks, by index in `blocks`, left without colors for
     /// [`highlight_later`].
@@ -67,14 +68,14 @@ pub fn prepare_document(
     }
     std::thread::scope(|scope| {
         let counting = scope.spawn(|| count(source));
-        let mut prepared = parse(source, kind, hl, defer_long_code, 0, 0);
+        let mut prepared = parse(source, kind, hl, defer_long_code, Words::default(), 0);
         (prepared.words, prepared.chars) = counting.join().unwrap_or_else(|_| count(source));
         prepared
     })
 }
 
-fn count(source: &str) -> (usize, usize) {
-    (source.split_whitespace().count(), source.chars().count())
+fn count(source: &str) -> (Words, usize) {
+    (crate::word_count::count(source), source.chars().count())
 }
 
 fn parse(
@@ -82,7 +83,7 @@ fn parse(
     kind: Kind,
     hl: &Mutex<HlCache>,
     defer_long_code: bool,
-    words: usize,
+    words: Words,
     chars: usize,
 ) -> Prepared {
     let (mut blocks, offsets) = match kind {
@@ -187,7 +188,7 @@ mod tests {
         assert_eq!(p.keys.len(), 3);
         assert_eq!(p.block_lines, vec![1, 3, 5]);
         assert_eq!(p.outline.len(), 1);
-        assert_eq!(p.words, src.split_whitespace().count());
+        assert_eq!(p.words, crate::word_count::count(src));
         assert!(matches!(&p.blocks[2].1, Block::CodeBlock { spans, .. } if !spans.is_empty()));
         assert_eq!(lock(&hl).len(), 1);
     }
@@ -218,7 +219,7 @@ mod tests {
         for len in [100, OFF_THREAD_BYTES] {
             let src = "字 word\n\n".repeat(len / 8);
             let p = prepare(&src, false, &hl);
-            assert_eq!(p.words, src.split_whitespace().count());
+            assert_eq!(p.words, crate::word_count::count(&src));
             assert_eq!(p.chars, src.chars().count());
         }
     }

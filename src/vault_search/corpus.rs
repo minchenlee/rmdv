@@ -62,7 +62,7 @@ impl Corpus {
     }
 
     /// The text of `path` as it is on disk now; `None` if it is missing, not
-    /// UTF-8, or over [`MAX_FILE_BYTES`].
+    /// text, or over [`MAX_FILE_BYTES`].
     pub fn load(&self, path: &Path) -> Option<Arc<Doc>> {
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
@@ -100,7 +100,8 @@ fn read(path: &Path, len: u64) -> Option<Arc<Doc>> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return None;
     }
-    let text = String::from_utf8(bytes).ok()?;
+    let decoded = crate::encoding::decode(bytes);
+    let text = decoded.exact.then_some(decoded.text)?;
     let markdown = path.extension().is_some_and(|ext| {
         ["md", "markdown", "mdown", "mkdn", "mkd"]
             .iter()

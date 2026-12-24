@@ -74,9 +74,11 @@ pub(in crate::app) fn settings_page<'a>(
 
     page = page.push(
         container(
-            text("↑ ↓ move    Space / Enter toggle    ← → adjust    Esc or ⌘, close")
-                .size(12)
-                .color(pal.subtle),
+            text(crate::platform::keys(
+                "↑ ↓ move    Space / Enter toggle    ← → adjust    Esc or ⌘, close",
+            ))
+            .size(12)
+            .color(pal.subtle),
         )
         .padding(Padding {
             top: 24.0,
@@ -192,7 +194,9 @@ fn labeled<'a>(
     irow![
         column![
             text(label).size(14).color(pal.fg),
-            text(hint).size(12.5).color(pal.muted),
+            text(crate::platform::keys(&hint).into_owned())
+                .size(12.5)
+                .color(pal.muted),
         ]
         .spacing(3)
         .width(Length::Fill),
@@ -412,11 +416,7 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
             crate::prefs::store_path()
                 .map(|p| tilde_path(&p))
                 .unwrap_or_else(|| "Not available on this system".into()),
-            outline_button(
-                "Reveal in Finder",
-                cfg!(target_os = "macos").then_some(Message::RevealPrefsFile),
-                pal,
-            ),
+            outline_button(crate::platform::REVEAL, Some(Message::RevealPrefsFile), pal),
             pal,
         ),
     }
