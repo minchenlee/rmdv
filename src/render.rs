@@ -1725,8 +1725,7 @@ fn push_span<'a>(
         Inline::Code(t) => {
             // Gaps beside inline code, the same as the edit surface
             // (`edit::text_layout`): a figure space on each side, and the
-            // box reaches CODE_INNER_EM into each gap. This applies with
-            // the WYSIWYG flag off too (decision 2026-11-13).
+            // box reaches CODE_INNER_EM into each gap (decision 2026-11-13).
             use crate::edit::text_layout::{CODE_GAP_EM, CODE_INNER_EM, PAD_SIZE_PER_EM};
             let gap = || {
                 span(iced_selection::selection::GAP)

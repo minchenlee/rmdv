@@ -54,7 +54,9 @@ machine-readable IPC control interface.
   before the switch, and `⌘F` finds in the raw text. `⌘E` works as well while
   no caret is in the document, and `Esc` leaves
 - Unsaved edits are protected when you open another file and come back after a
-  crash or a power cut. Start rmdv with `RMDV_WYSIWYG=0` to turn editing in place off
+  crash or a power cut
+- Files rmdv cannot write back as they are (PDFs, CSV tables, text that is not
+  UTF-8) open read-only
 - 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does

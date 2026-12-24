@@ -1,10 +1,14 @@
 //! Smooth scrolling: keyboard steps, pages, and jumps glide over frames
 //! and land where an instant scroll would.
 
-use super::history::{finish_glide, send, settle};
+use super::history::{finish_glide, offset, send, settle};
 use super::*;
 
 fn fixture(tag: &str) -> (App, PointerUi, PathBuf) {
+    fixture_in(App::default(), tag)
+}
+
+fn fixture_in(mut app: App, tag: &str) -> (App, PointerUi, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rmdv-glide-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("fixture dir");
@@ -19,19 +23,12 @@ fn fixture(tag: &str) -> (App, PointerUi, PathBuf) {
     }
     std::fs::write(dir.join("doc.md"), &doc).expect("doc.md");
     let dir = canonicalize_existing_path(dir);
-    let mut app = App::default();
     app.set_workspace(dir.clone(), false);
     app.prefs.smooth_scroll = true;
     let mut ui = PointerUi::new();
     send(&mut app, &mut ui, Message::Open(dir.join("doc.md")));
     settle(&mut app, &mut ui);
     (app, ui, dir)
-}
-
-fn offset(app: &App) -> f32 {
-    app.body_viewport
-        .as_ref()
-        .map_or(0.0, |viewport| viewport.absolute_offset().y)
 }
 
 /// Where the block of source `line` is drawn, in window coordinates.
@@ -71,7 +68,7 @@ fn a_key_step_glides_then_lands_on_the_full_distance() {
 #[test]
 fn a_page_is_the_view_less_an_overlap() {
     let (mut app, mut ui, dir) = fixture("page");
-    let view_h = app.body_viewport_h();
+    let view_h = app.rich_extent().expect("the surface").2;
     send(&mut app, &mut ui, Message::ScrollPage(1.0));
     settle(&mut app, &mut ui);
     let expected = super::super::smooth_scroll::page_distance(view_h);
@@ -106,7 +103,7 @@ fn a_wheel_takes_over_from_a_glide() {
 
 #[test]
 fn an_outline_jump_far_down_glides_its_last_stretch_to_the_heading() {
-    let (mut app, mut ui, dir) = fixture("outline");
+    let (mut app, mut ui, dir) = fixture_in(App::reader_for_test(), "outline");
     let line = 15 * 14 + 1;
     send(&mut app, &mut ui, Message::ScrollToLine(line));
     assert!(
@@ -125,7 +122,7 @@ fn an_outline_jump_far_down_glides_its_last_stretch_to_the_heading() {
 #[test]
 fn a_jump_past_a_long_block_lands_on_the_heading() {
     super::load_icon_font();
-    let (mut app, mut ui, dir) = fixture("long-block");
+    let (mut app, mut ui, dir) = fixture_in(App::reader_for_test(), "long-block");
     let rows: String = (0..600)
         .map(|i| format!("| {i} | {} |\n", "ill ".repeat(i % 7 * 20)))
         .collect();

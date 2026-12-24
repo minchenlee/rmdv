@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn doc_app(tag: &str, source: &str) -> App {
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from(format!("/tmp/pointer-affordance-{tag}.md")),
         source.to_string(),
@@ -342,7 +342,7 @@ fn an_idle_reader_runs_no_scroller_tick() {
 
 #[test]
 fn the_reader_scrollbar_takes_presses_12px_from_the_edge() {
-    let app = long_doc_app();
+    let app = long_reader_app();
     let mut ui = PointerUi::new();
     let track = Point::new(WINDOW.width - 11.5, WINDOW.height - 120.0);
     let messages = ui.click(&app, track);
@@ -354,7 +354,7 @@ fn the_reader_scrollbar_takes_presses_12px_from_the_edge() {
 
 #[test]
 fn the_reader_scrollbar_strip_reports_hover() {
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     let _ = ui.move_to(&app, Point::new(640.0, 400.0));
     let messages = ui.move_to(&app, Point::new(WINDOW.width - 4.0, 400.0)).0;

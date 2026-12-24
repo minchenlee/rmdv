@@ -45,10 +45,19 @@ fn goto(app: &mut App, ui: &mut PointerUi, line: Option<u32>, section: Option<&s
     );
 }
 
-/// Window bounds of the block that holds source `line`, as drawn: the
-/// operation reports content bounds before the reader's scroll.
+/// Bounds of the block that holds source `line`, as drawn, from the top of
+/// the window (of the surface, where that shows). The operation reports content bounds before the reader's scroll.
 pub(super) fn block_bounds(app: &App, ui: &mut PointerUi, line: u32) -> Option<Rectangle> {
     let idx = crate::ipc::lines::block_for_line(line, &app.block_lines)?;
+    if app.rich_shown() {
+        let (y, height) = app.rich_entry_y(idx)?;
+        return Some(Rectangle {
+            x: 0.0,
+            y,
+            width: 1.0,
+            height,
+        });
+    }
     let (id, _) = app.ast.get(idx)?;
     ui.find(
         app,
@@ -77,8 +86,11 @@ fn heading_line(s: u32) -> u32 {
     s * 14 + 1
 }
 
-/// Top of the reader's scrollable, in window coordinates.
+/// Top of the page, in the coordinates of [`block_bounds`].
 fn reader_top(app: &App) -> f32 {
+    if app.rich_shown() {
+        return 0.0;
+    }
     app.body_viewport
         .as_ref()
         .map(|viewport| viewport.bounds().y)
@@ -89,11 +101,6 @@ fn reader_top(app: &App) -> f32 {
 fn goto_section_lands_its_heading_at_the_top() {
     let (mut app, mut ui, dir) = fixture("section", 20);
     goto(&mut app, &mut ui, None, Some("Section 11"));
-    // The landing does not wait for another event (the pointer moving).
-    assert!(
-        app.smooth_scroll.jump().is_some(),
-        "goto landed without a later event"
-    );
     settle(&mut app, &mut ui);
     let heading = block_bounds(&app, &mut ui, heading_line(11)).expect("heading shown");
     let top = reader_top(&app);

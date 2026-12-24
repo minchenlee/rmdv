@@ -126,7 +126,7 @@ fn a_press_outside_the_menu_closes_it_and_goes_no_further() {
 
 #[test]
 fn the_wheel_hover_and_cursor_stop_at_an_open_menu() {
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     // Reader text, left of where the menu opens.
     let over_text = Point::new(500.0, 300.0);

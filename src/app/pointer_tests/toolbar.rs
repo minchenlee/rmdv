@@ -236,12 +236,12 @@ fn toolbar_sidebar_toggle_shows_only_while_the_sidebar_is_hidden() {
 
 #[test]
 fn always_toolbar_reserves_its_height_without_moving_the_text() {
-    let hover = on_hover(long_doc_app());
+    let hover = on_hover(long_reader_app());
     let mut ui = PointerUi::new();
     let before = ui
         .id_bounds(&hover, "reader-column")
         .expect("reading column");
-    let fixed = always(long_doc_app());
+    let fixed = always(long_reader_app());
     let mut ui = PointerUi::new();
     let after = ui
         .id_bounds(&fixed, "reader-column")
@@ -929,7 +929,7 @@ fn always_toolbar_clicks_keep_the_source_view_focused() {
 
 #[test]
 fn always_mode_body_offset_matches_the_reader_padding() {
-    let mut app = always(long_doc_app());
+    let mut app = always(long_reader_app());
     let mut ui = PointerUi::new();
     let column = ui.id_bounds(&app, "reader-column").expect("reading column");
     for _ in 0..4 {

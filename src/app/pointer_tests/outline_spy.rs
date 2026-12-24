@@ -37,6 +37,15 @@ fn fixture(tag: &str, sections: usize) -> (App, PathBuf) {
 /// The section whose heading is the last one at or above the reader's top
 /// line, computed from the outline and the reader's block positions.
 fn section_at_top(app: &App) -> Option<usize> {
+    if app.rich_shown() {
+        let passed = app.outline_sections.iter().rposition(|section| {
+            let block = crate::ipc::lines::block_for_line(section.line, &app.block_lines).unwrap();
+            app.rich_entry_y(block)
+                .is_some_and(|(y, _)| y <= OUTLINE_SPY_SLACK)
+        });
+        // The page's top padding is above the first heading.
+        return passed.or(Some(0));
+    }
     let top = app.body_offset();
     app.outline_sections.iter().rposition(|section| {
         let block = crate::ipc::lines::block_for_line(section.line, &app.block_lines).unwrap();

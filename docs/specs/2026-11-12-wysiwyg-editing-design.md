@@ -369,6 +369,7 @@ src/edit/     surface.rs  rows.rs  text_layout.rs  input.rs  input_rules.rs
 Until M5 the feature is off unless the environment variable
 `RMDV_WYSIWYG=1` is set, and the code lives on `feat/wysiwyg` only (D2, D5).
 There is no entry in Settings before M5.
+The variable was removed on 2026-12-24: the surface is always on.
 
 ## 10. Gates and tests
 
