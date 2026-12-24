@@ -3,3 +3,4 @@
 AGENTS.md
 check-shortcuts.mjs
 check-pages.mjs
+build-docs.mjs

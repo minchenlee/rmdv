@@ -6,10 +6,11 @@
   const $ = (s) => document.querySelector(s);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // Non-mac: show Ctrl instead of ⌘ on every keycap marked data-mod.
+  // Non-mac: show Ctrl and Alt instead of ⌘ and ⌥ on every keycap marked data-mod.
   if (!mac) {
     document.querySelectorAll('kbd[data-mod]').forEach((k) => {
       if (k.textContent === '⌘') k.textContent = 'Ctrl';
+      if (k.textContent === '⌥') k.textContent = 'Alt';
     });
     document.querySelectorAll('[data-modtext]').forEach((t) => {
       t.textContent = t.textContent.replace('⌘', 'Ctrl+');
@@ -262,14 +263,19 @@
     run: () => s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }),
   }));
   const go = (url) => () => { location.href = url; };
+  // On a documentation page: every other page.
+  const docs = [...document.querySelectorAll('.docs-nav a')].map((a) => ({
+    label: a.textContent, hint: '', run: go(a.href),
+  }));
   const commands = [
+    ...docs,
     { label: say('Switch light or dark', '切換深淺色'), hint: 't', run: toggleTheme },
     { label: say('Go to top', '回到最上面'), hint: 'g', run: () => window.scrollTo({ top: 0 }) },
     ...sections,
-    { label: say('Download rmdv', '下載 rmdv'), hint: '', run: () => primary.click() },
+    { label: say('Download rmdv', '下載 rmdv'), hint: '', run: () => (primary ? primary.click() : go(zh ? '/zh-tw/#install' : '/#install')()) },
     { label: say('Open the GitHub repository', '打開 GitHub'), hint: '', run: go('https://github.com/minchenlee/rmdv') },
     { label: say('Read the changelog', '看更新紀錄'), hint: '', run: go('https://github.com/minchenlee/rmdv/releases') },
-    { label: say('中文版', 'English version'), hint: '', run: go(zh ? '/' : '/zh-tw/') },
+    { label: say('中文版', 'English version'), hint: '', run: go(document.querySelector('.top-nav .lang')?.href ?? (zh ? '/' : '/zh-tw/')) },
     { label: say('Keyboard shortcuts', '快捷鍵'), hint: mac ? '⌘/' : 'Ctrl+/', run: () => openOverlay(cheat) },
   ];
 
