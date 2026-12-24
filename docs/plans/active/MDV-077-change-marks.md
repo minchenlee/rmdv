@@ -155,7 +155,7 @@ Completion check, repeatable in a cloud container:
 - [x] Dots
 - [x] Bars, removed marks, word tints, "before" card
 - [x] Pill, `n`/`N`, mark as read, setting, menus, shortcut sheet
-- [x] Tests, measurements, pictures: 1,860 unit and 106 integration tests, the
+- [x] Tests, measurements, pictures: 1,863 unit and 106 integration tests, the
   lint baseline, and type checks for macOS and Windows pass. Timings are in
   `docs/performance.md`. The window was looked at on a virtual display in light
   and dark themes, wide and narrow.

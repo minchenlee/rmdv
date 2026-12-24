@@ -520,10 +520,7 @@ impl Seen {
             store.file_of(dir)
         };
         let folder = Folder::read(file.as_deref(), dir);
-        lock(&self.store)
-            .folders
-            .entry(dir.to_path_buf())
-            .or_insert(folder);
+        lock(&self.store).add(folder);
     }
 
     /// Write what changed. Blocking.
@@ -578,21 +575,19 @@ impl Seen {
         }
     }
 
-    /// Forget everything, on disk too. Blocking.
+    /// Starts anew with nothing read, and returns the store so far. Workers
+    /// that still have that one change nothing here.
+    pub fn renew(&mut self) -> Self {
+        let root = lock(&self.store).root.clone();
+        std::mem::replace(self, Self::at(root))
+    }
+
+    /// Removes what the store wrote. It writes nothing from then on, also not
+    /// what a worker still adds. Blocking.
     pub fn clear(&self) {
         let _one = lock(&self.writing);
-        let root = {
-            let mut store = lock(&self.store);
-            let root = store.root.take();
-            store.revision.fetch_add(1, Ordering::AcqRel);
-            *store = Store {
-                root: root.clone(),
-                revision: store.revision.clone(),
-                ..Store::default()
-            };
-            root
-        };
-        if let Some(root) = root {
+        let store = std::mem::take(&mut *lock(&self.store));
+        if let Some(root) = store.root {
             // Only what the store wrote: the folder may be shared one day.
             for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -727,9 +722,20 @@ impl Store {
 
     fn load(&mut self, dir: &Path) {
         if !self.folders.contains_key(dir) {
-            let folder = Folder::read(self.file_of(dir).as_deref(), dir);
-            self.folders.insert(dir.to_path_buf(), folder);
+            self.add(Folder::read(self.file_of(dir).as_deref(), dir));
         }
+    }
+
+    /// Takes in records from disk. They are news to a view, but nothing to
+    /// save.
+    fn add(&mut self, folder: Folder) {
+        if self.folders.contains_key(&folder.path) {
+            return;
+        }
+        if !folder.files.is_empty() {
+            self.revision.fetch_add(1, Ordering::AcqRel);
+        }
+        self.folders.insert(folder.path.clone(), folder);
     }
 
     /// Loads the records of every folder inside `dir`.
@@ -746,7 +752,7 @@ impl Store {
                 .ok()
                 .and_then(|json| serde_json::from_slice(&json).ok());
             if let Some(folder) = folder.filter(|f| f.format == FORMAT && f.path.starts_with(dir)) {
-                self.folders.entry(folder.path.clone()).or_insert(folder);
+                self.add(folder);
             }
         }
     }
@@ -1357,6 +1363,24 @@ mod tests {
         bench.seen.clear();
         assert!(bench.stored().is_empty());
         assert_eq!(bench.known("a.md"), Known::First);
+        // A worker that was not done yet.
+        bench.survey();
+        bench.seen.save();
+        assert!(bench.stored().is_empty());
+    }
+
+    #[test]
+    fn records_from_disk_are_news() {
+        let mut bench = Bench::new();
+        bench.write("a.md", "one");
+        bench.survey();
+        bench.restart();
+        let before = bench.seen.revision();
+        bench.known("a.md");
+        let loaded = bench.seen.revision();
+        assert_ne!(loaded, before);
+        bench.known("a.md");
+        assert_eq!(bench.seen.revision(), loaded, "only the first time");
     }
 
     #[cfg(unix)]

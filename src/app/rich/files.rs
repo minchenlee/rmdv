@@ -391,8 +391,7 @@ impl App {
                 "The document closed before the files were copied, so they were not added.".into(),
             ));
         } else {
-            let copies = add.placed.iter().filter_map(|p| p.copy.as_deref());
-            self.changes.seen.adopt(copies);
+            self.made_here(add.placed.iter().filter_map(|p| p.copy.as_deref()));
             if !add.placed.is_empty() {
                 tasks.push(self.rich_link_files(&add.placed, &add.at));
             }

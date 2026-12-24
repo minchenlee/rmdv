@@ -442,7 +442,6 @@ impl App {
     pub(super) fn toggle_changes(&mut self) -> Task<Message> {
         self.prefs.show_changes = !self.prefs.show_changes;
         self.save_prefs();
-        self.changes.dots_of = None;
         self.changes.open = None;
         if self.prefs.show_changes {
             self.look_at_folder();
@@ -453,14 +452,32 @@ impl App {
         if let Some(rd) = self.rich.doc.as_ref() {
             rd.view.set_changes(Vec::new(), Vec::new());
         }
-        let seen = self.changes.seen.clone();
-        let forget = Task::perform(
+        let forget = self.forget_seen();
+        Task::batch([forget, self.show_toast("Change marks off".into())])
+    }
+
+    /// Opens the records in `root`. With the marks off there are none, unless
+    /// the run before ended too soon to remove them.
+    pub(in crate::app) fn open_seen(&mut self, root: Option<PathBuf>) -> Task<Message> {
+        self.changes.seen = Seen::at(root);
+        if self.prefs.show_changes {
+            Task::none()
+        } else {
+            self.forget_seen()
+        }
+    }
+
+    /// Starts with nothing read. The task removes what is on disk.
+    fn forget_seen(&mut self) -> Task<Message> {
+        let seen = self.changes.seen.renew();
+        self.changes.saved = self.changes.seen.revision();
+        self.changes.dots_of = None;
+        Task::perform(
             async move {
                 let _ = tokio::task::spawn_blocking(move || seen.clear()).await;
             },
             |()| Message::Noop,
-        );
-        Task::batch([forget, self.show_toast("Change marks off".into())])
+        )
     }
 }
 

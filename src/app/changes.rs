@@ -734,6 +734,16 @@ impl App {
         self.changes.open = Some(open);
     }
 
+    /// Files made in rmdv are not new to the reader.
+    pub(super) fn made_here<'a>(&self, files: impl IntoIterator<Item = &'a Path>) {
+        if self.prefs.show_changes {
+            let documents = files.into_iter().filter(|file| {
+                crate::picker::is_markdown_path(file) && !crate::stdin_doc::is_spooled(file)
+            });
+            self.changes.seen.adopt(documents);
+        }
+    }
+
     /// A file or folder has a new name: what was read of it stays read.
     pub(super) fn changes_rewire(&mut self, old: &Path, new: &Path) {
         self.changes.seen.rewire(old, new);

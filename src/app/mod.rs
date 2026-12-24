@@ -2520,7 +2520,7 @@ impl App {
         let mut app = Self::default();
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
-        app.changes.seen = crate::seen::Seen::at(crate::seen::default_root());
+        let seen = app.open_seen(crate::seen::default_root());
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
         combined.extend(crate::theme_load::discover(&mut errs));
@@ -2539,7 +2539,7 @@ impl App {
             } else {
                 Task::none()
             };
-        (app, Task::batch([task, update_check, cli_prompt]))
+        (app, Task::batch([task, seen, update_check, cli_prompt]))
     }
 
     /// Returns the next theme in cycle order: all built-in presets followed

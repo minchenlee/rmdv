@@ -276,7 +276,7 @@ impl App {
         if is_dir {
             self.tree_new_folders.push(path.clone());
         } else {
-            self.changes.seen.adopt([path.as_path()]);
+            self.made_here([path.as_path()]);
         }
         for ancestor in tree::ancestors_of(&root, &path) {
             self.expanded.insert(ancestor);

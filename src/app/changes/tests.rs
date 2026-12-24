@@ -23,6 +23,7 @@ struct Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(self.store());
     }
 }
 
@@ -74,6 +75,22 @@ impl Desk {
 
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+
+    /// Where the records are, once the app was restarted.
+    fn store(&self) -> PathBuf {
+        self.dir.with_extension("store")
+    }
+
+    /// Writes the records to disk, and starts again from there.
+    fn restart(&mut self) {
+        self.app.changes.seen.save();
+        self.app.changes = Changes {
+            seen: Seen::at(Some(self.store())),
+            ..Changes::default()
+        };
+        self.app.set_workspace(self.dir.clone(), true);
+        self.settle();
     }
 
     /// Another program writes the file.
@@ -496,6 +513,46 @@ fn the_sidebar_stays_where_it_is_while_files_come_and_go() {
 }
 
 #[test]
+fn dots_are_there_again_after_a_restart() {
+    let mut desk = Desk::new(&[("a.md", "A.\n"), ("notes/b.md", "B.\n")]);
+    desk.restart();
+    desk.write("a.md", "A 2.\n");
+    desk.write("notes/c.md", "C.\n");
+    // Long enough ago that the next look has nothing to add.
+    let written = std::time::SystemTime::now() - Duration::from_secs(60);
+    for name in ["a.md", "notes/c.md"] {
+        let file = std::fs::File::options().write(true).open(desk.path(name));
+        file.unwrap().set_modified(written).unwrap();
+    }
+    desk.look();
+    assert_eq!(desk.dots(), ["notes/c.md", "a.md"]);
+    desk.restart();
+    assert_eq!(desk.dots(), ["notes/c.md", "a.md"]);
+}
+
+#[test]
+fn switched_off_it_keeps_no_records() {
+    let mut desk = Desk::new(&[("a.md", "A.\n")]);
+    desk.restart();
+    desk.app.prefs_persistence_path = Some(desk.path(".settings/prefs.json"));
+    desk.send(Message::Changes(ChangesMessage::Toggle));
+    let folder = desk.dir.clone();
+    let _ = desk.app.create_tree_item(folder, false);
+    desk.app.tree_rename = None;
+    desk.look();
+    desk.app.changes.seen.save();
+    assert!(!desk.store().exists());
+
+    // Records that a run before did not get to remove.
+    std::fs::create_dir_all(desk.store()).unwrap();
+    std::fs::write(desk.store().join("0.json"), "{}").unwrap();
+    let task = desk.app.open_seen(Some(desk.store()));
+    let work = iced_runtime::task::into_stream(task).expect("work to do");
+    desk.runtime.block_on(work.collect::<Vec<_>>());
+    assert!(!desk.store().exists());
+}
+
+#[test]
 fn a_folder_that_takes_long_to_scan_gets_a_rest() {
     let mut desk = Desk::new(&[("a.md", "One.\n")]);
     desk.look();
@@ -858,8 +915,6 @@ fn the_switch_turns_the_marks_off_and_starts_afresh() {
     desk.app.prefs_persistence_path = Some(desk.path(".settings/prefs.json"));
     let toggle = |desk: &mut Desk| {
         desk.send(Message::Changes(ChangesMessage::Toggle));
-        // The store forgets on a worker.
-        desk.app.changes.seen.clear();
         desk.settle();
     };
     toggle(&mut desk);
