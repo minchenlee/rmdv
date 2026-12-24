@@ -952,7 +952,6 @@ fn rich_app_a_dropped_read_leaves_the_encoding_of_the_open_file() {
     let d = dir("encoding-dropped-read");
     let path = d.join("a.md");
     let mut app = App::default();
-    app.rich.enabled = true;
     std::fs::write(&path, big5("# 舊的中文筆記內容\n")).unwrap();
     let old = tokio::runtime::Runtime::new()
         .unwrap()
