@@ -28,7 +28,7 @@ fn fixture(tag: &str) -> (App, PathBuf) {
     let path = dir.join("doc.md");
     std::fs::write(&path, long_doc("")).expect("doc.md");
     let dir = canonicalize_existing_path(dir);
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(dir.clone(), false);
     (app, dir)
 }

@@ -2,7 +2,7 @@
 //! the left window edge shows it over the content; it hides as soon as the
 //! pointer leaves it.
 
-use super::group3::{assert_tips, full_mindmap_app, tips, tree_fixture};
+use super::group3::{assert_tips, full_mindmap_app, tips, tree_fixture_in};
 use super::toolbar::wait_outputs;
 use super::*;
 use iced::Vector;
@@ -14,7 +14,11 @@ const READER: Point = Point::new(900.0, 400.0);
 
 /// `tree_fixture` with a long `alpha.md` open and the sidebar hidden.
 fn peek_app(tag: &str) -> (App, PathBuf) {
-    let (mut app, dir) = tree_fixture(tag);
+    peek_in(App::default(), tag)
+}
+
+fn peek_in(app: App, tag: &str) -> (App, PathBuf) {
+    let (mut app, dir) = tree_fixture_in(app, tag);
     let mut source = String::new();
     for i in 0..200 {
         source.push_str(&format!(
@@ -73,7 +77,7 @@ fn reveal(app: &mut App, ui: &mut PointerUi) {
 
 #[test]
 fn left_edge_reveals_the_sidebar_over_the_content() {
-    let (mut app, dir) = peek_app("reveal");
+    let (mut app, dir) = peek_in(App::reader_for_test(), "reveal");
     let mut ui = PointerUi::new();
     let _ = ui.move_to(&app, READER);
     assert!(ui.text_bounds(&app, "beta.md").is_none(), "hidden at first");

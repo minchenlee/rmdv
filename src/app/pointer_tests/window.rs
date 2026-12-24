@@ -152,9 +152,14 @@ fn window_keeps_a_minimum_size() {
 
 // --- 2. Close protection --------------------------------------------------------
 
-/// `long_doc_app` in edit mode with one typed character.
+/// A `.tex` file, which saves only on ⌘S, with one character typed in its
+/// source.
 fn dirty_app() -> App {
-    let mut app = long_doc_app();
+    let mut app = App::default();
+    let _ = app.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/pointer-long.tex"),
+        "\\section{One}\n\nText.\n".into(),
+    ))));
     let _ = app.update(Message::ToggleViewMode);
     let _ = app.update(Message::EditorAction(
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
@@ -295,7 +300,7 @@ fn close_confirmation_buttons_and_backdrop() {
     let _ = app.update(Message::WindowCloseRequested(iced::window::Id::unique()));
     let mut ui = PointerUi::new();
     assert!(
-        ui.text_containing(&app, "pointer-long.md").is_some(),
+        ui.text_containing(&app, "pointer-long.tex").is_some(),
         "the confirmation names the file"
     );
     for (label, expect) in [

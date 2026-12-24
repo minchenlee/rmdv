@@ -1,8 +1,8 @@
 //! The WYSIWYG document in the app (MDV-051 M1 WP3, spec §4.2–§4.3, §6–§8).
 //!
-//! On by default since M5; `RMDV_WYSIWYG=0` turns it off. With the flag off
-//! nothing here runs: `Rich` stays empty and every hook returns at its
-//! first line.
+//! Every Markdown file rmdv can write back opens here. `.tex` and data files
+//! and [`ViewOnly`] documents have no [`Document`]: they show in the
+//! read-only reader ([`crate::render`]).
 //!
 //! The app owns a [`Document`] and an [`edit::View`] for the open Markdown
 //! file. The surface reports [`edit::Action`]s; this module turns them into
@@ -40,24 +40,6 @@ const SEL_TOOLBAR_DELAY: Duration = Duration::from_millis(300);
 /// Space below the top line the scroll spy looks at (as the reader's).
 const SPY_SLACK: f32 = 8.0;
 
-/// The environment flag (spec 9, D2): on unless `RMDV_WYSIWYG=0` (M5).
-/// Tests set [`Rich::enabled`].
-fn flag_on() -> bool {
-    #[cfg(test)]
-    {
-        false
-    }
-    #[cfg(not(test))]
-    {
-        flag_from_env(std::env::var("RMDV_WYSIWYG").ok().as_deref())
-    }
-}
-
-/// The flag from the value of `RMDV_WYSIWYG`: only `0` turns it off.
-pub(super) fn flag_from_env(value: Option<&str>) -> bool {
-    value.map(str::trim) != Some("0")
-}
-
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 /// Source editor edits, across editors: a timer of an editor that closed
 /// never matches the next one.
@@ -65,8 +47,7 @@ static SRC_GEN: AtomicU64 = AtomicU64::new(1);
 
 /// WYSIWYG state of the app.
 pub(crate) struct Rich {
-    /// The flag. When false, `doc` is always `None`.
-    pub enabled: bool,
+    /// `None` for a document the surface does not edit.
     pub doc: Option<RichDoc>,
     /// The text changed in the source view: the document takes it, as one
     /// undo entry, once that view has ended, however it ended.
@@ -286,7 +267,6 @@ struct RichPendingMenu {
 impl Default for Rich {
     fn default() -> Self {
         Self {
-            enabled: flag_on(),
             doc: None,
             source_stale: false,
             virt_stale: false,
@@ -1328,9 +1308,6 @@ impl App {
     /// document, keys `ast` by node ids, and fixes `block_lines` and the
     /// outline for frontmatter (spec 4.3).
     pub(super) fn rich_after_parse(&mut self, offsets: &[u32]) {
-        if !self.rich.enabled {
-            return;
-        }
         // The document takes the source view's text when that view ends.
         if self.editor.is_some() {
             self.rich.source_stale = true;
@@ -1976,10 +1953,6 @@ impl App {
     pub(super) fn rich_capture_palette_markdown(&mut self) {
         self.rich_dismiss_popups();
         self.rich.pending_menu = None;
-        if !self.rich.enabled {
-            self.rich.pending_markdown = None;
-            return;
-        }
         let md = self.rich.doc.as_mut().map(|rd| {
             if matches!(
                 rd.view.target(),
@@ -2741,6 +2714,10 @@ impl App {
             )
         {
             self.rich.lang = None;
+        }
+        // A press in the page gives it the keys the open file tree has.
+        if matches!(action, Action::Press { .. }) {
+            self.reader_keys = true;
         }
         // A press on a diagram or math block (on an opaque block: a double
         // press) opens its source editor; a press elsewhere commits and
@@ -6217,11 +6194,10 @@ impl App {
         self.rich.doc.as_ref().map_or(0, |rd| rd.generation)
     }
 
-    /// An app with the flag on and `source` open as `/tmp/rich-test.md`,
+    /// An app with `source` open as `/tmp/rich-test.md`,
     /// in the reading state.
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
-        app.rich.enabled = true;
         let _ = app.apply_loaded_file_now(
             PathBuf::from("/tmp/rich-test.md"),
             source.to_string(),
@@ -6229,6 +6205,23 @@ impl App {
             None,
         );
         app
+    }
+
+    /// An app that opens every document read-only, as it does the text of a
+    /// PDF: Markdown then shows in the reader, not on the surface.
+    pub(crate) fn reader_for_test() -> App {
+        App {
+            view_only_for_test: Some(ViewOnly::Pdf),
+            ..App::default()
+        }
+    }
+
+    /// Where `ast` entry `entry` is drawn, from the top of the surface.
+    pub(super) fn rich_entry_y(&self, entry: usize) -> Option<(f32, f32)> {
+        let rd = self.rich.doc.as_ref()?;
+        let b = rd.group_of_entry(entry)?;
+        let (top, height) = rd.view.row_extent(rd.key_of(rd.groups[b].start))?;
+        Some((top - rd.view.scroll(), height))
     }
 
     /// Pins One Dark. `App::default` follows the system appearance, so a

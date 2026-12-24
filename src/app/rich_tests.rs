@@ -373,25 +373,37 @@ fn save(name: &str, rgba: &[u8]) {
         .expect("write png");
 }
 
-// ---- flag and reading state ----
+// ---- what opens on the surface, and the reading state ----
 
+/// Every file the surface can write back opens on it; what it cannot write
+/// back shows in the read-only reader.
 #[test]
-fn rich_app_flag_off_leaves_the_reader_unchanged() {
-    let source = "# Title\n\nSome text.\n\n- a\n- b\n";
-    let mut app = App::default();
-    assert!(!app.rich.enabled);
-    let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
-        source.to_string(),
-    ))));
-    assert!(app.rich.doc.is_none());
-    assert!(!app.rich_shown());
-    let (parsed, _) = parser::parse(source);
-    let want: Vec<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
-    let have: Vec<BlockId> = app.ast.iter().map(|(id, _)| *id).collect();
-    assert_eq!(have, want, "flag off: content-hashed ids as before");
-    let ctx = app.key_context();
-    assert!(!ctx.rich_editing && !ctx.rich_reading);
+fn rich_app_every_editable_markdown_file_opens_on_the_surface() {
+    let open = |name: &str, source: &str| {
+        let mut app = App::default();
+        let _ = app.update(Message::FileLoaded(Ok((
+            PathBuf::from("/tmp").join(name),
+            source.to_string(),
+        ))));
+        app
+    };
+    for name in ["note.md", "note.markdown", "README"] {
+        let app = open(name, "# Title\n\nSome text.\n");
+        assert!(app.rich_shown(), "{name}");
+        assert!(app.key_context().rich_reading, "{name}");
+    }
+    for (name, source) in [
+        ("paper.tex", "\\section{One}\n\nText.\n"),
+        ("data.json", "{\"a\": 1}\n"),
+        ("table.csv", "| a |\n|---|\n| 1 |\n"),
+        ("paper.pdf", "Extracted text.\n"),
+    ] {
+        let app = open(name, source);
+        assert!(!app.rich_shown(), "{name}");
+        assert!(app.reader_shows_document(), "{name}");
+        let ctx = app.key_context();
+        assert!(!ctx.rich_editing && !ctx.rich_reading, "{name}");
+    }
 }
 
 #[test]
@@ -1288,7 +1300,7 @@ fn rich_app_m1keys_cmd_backslash_toggles_the_sidebar_while_editing() {
     assert_eq!(
         sidebar_menu_shortcut(&h.app),
         Some(crate::native_menu::Shortcut::cmd('\\')),
-        "the menu shows ⌘\\ with the flag on"
+        "the menu shows ⌘\\"
     );
     assert!(
         matches!(
@@ -1338,12 +1350,11 @@ fn rich_app_m1keys_cmd_b_toggles_the_sidebar_while_reading() {
 }
 
 #[test]
-fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
+fn rich_app_m1keys_cmd_b_and_cmd_backslash_in_the_read_only_reader() {
     let mut app = App::default();
-    assert!(!app.rich.enabled);
     let _ = app.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
-        "# A\n\nText.\n".to_string(),
+        PathBuf::from("/tmp/reader.tex"),
+        "\\section{A}\n\nText.\n".to_string(),
     ))));
     let open = app.sidebar_open;
     let key = |app: &App, ev: Event| key_message(app.key_context(), ev, false);
@@ -1366,11 +1377,6 @@ fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
         key(&app, cmd_backslash("\\")),
         Message::ToggleSidebar
     ));
-    assert_eq!(
-        sidebar_menu_shortcut(&app),
-        Some(crate::native_menu::Shortcut::cmd('b')),
-        "the menu keeps ⌘B with the flag off"
-    );
 }
 
 // ---- M1 trial: gaps beside inline code (2026-11-13) ----
@@ -1671,24 +1677,23 @@ fn box_gaps(app: &App, px: &[u8]) -> (f32, f32) {
 }
 
 #[test]
-fn rich_app_m1pad_reader_code_has_gaps_with_the_flag_off_and_on() {
+fn rich_app_m1pad_code_has_gaps_on_the_surface_and_in_the_reader() {
     // No spaces: any room between the box and the letters is the gap.
     let src = "ab`cd`ef\n";
-    let mut off = App::default();
-    assert!(!off.rich.enabled);
-    let _ = off.update(Message::FileLoaded(Ok((
-        PathBuf::from("/tmp/rich-off.md"),
+    let mut reader = App::reader_for_test();
+    let _ = reader.update(Message::FileLoaded(Ok((
+        PathBuf::from("/tmp/reader.md"),
         src.to_string(),
     ))));
-    let on = App::rich_for_test(src);
-    assert!(on.rich_shown());
-    for (name, app) in [("off", &off), ("on", &on)] {
-        let px = shot_of(app, &format!("m1pad-05-reader-{name}"));
+    let surface = App::rich_for_test(src);
+    assert!(surface.rich_shown());
+    for (name, app) in [("reader", &reader), ("surface", &surface)] {
+        let px = shot_of(app, &format!("m1pad-05-{name}"));
         let em = app.typography.body_size;
         let (before, after) = box_gaps(app, &px);
         assert!(
             before >= 0.15 * em && after >= 0.15 * em,
-            "flag {name}: {before} px before the box, {after} px after it (em {em})"
+            "{name}: {before} px before the box, {after} px after it (em {em})"
         );
     }
 }
@@ -2168,14 +2173,6 @@ fn rich_block_ops_app_fold_chevron_and_arrow_auto_unfold() {
 
 #[test]
 fn rich_block_ops_app_context_menu_submenu_block_menu_and_palette() {
-    let off = App::default();
-    assert!(
-        !off.command_items()
-            .iter()
-            .any(|(label, _)| *label == "Copy as Markdown"),
-        "D13: Copy as Markdown must stay hidden when RMDV_WYSIWYG is off"
-    );
-
     let mut h = H::new("# Title\n\nAlpha **bold** beta\n");
     assert!(
         h.app
@@ -5368,7 +5365,6 @@ fn image_doc(tag: &str, source: &str) -> (H, PathBuf) {
     let path = dir.join("doc.md");
     std::fs::write(&path, source).unwrap();
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(Ok((path, source.to_string()))));
     (H::with(app), dir)
 }
@@ -7231,7 +7227,6 @@ fn rich_ux_autosave_keeps_cmd_k_link_card_open() {
     let path = dir.join("note.md");
     std::fs::write(&path, "Hello world\n").expect("write");
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(Ok((
         path.clone(),
         "Hello world\n".to_string(),

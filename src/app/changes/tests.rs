@@ -46,7 +46,6 @@ impl Desk {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::default();
-        app.rich.enabled = true;
         app.window_active = true;
         let mut desk = Self {
             app,

@@ -447,7 +447,12 @@ fn go_to_heading_opens_at_the_section_being_read_and_back_returns() {
     assert_eq!(top_heading(&app), "Part 1.5");
     send(&mut app, &mut ui, Message::HistoryGo(HistoryDir::Back));
     settle(&mut app, &mut ui);
-    assert!((offset(&app) - left_at).abs() < 2.0, "Back returns");
+    // The heading comes back at the top, without the gap over it.
+    assert!(
+        (offset(&app) - left_at).abs() < 40.0,
+        "Back returns to {left_at}: {}",
+        offset(&app)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

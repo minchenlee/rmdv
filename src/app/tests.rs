@@ -1499,7 +1499,7 @@ fn dirty_file_loaded_while_in_source_view_keeps_editor_and_current_file() {
 #[test]
 fn leaving_the_source_and_coming_back_preserve_unsaved_document_state() {
     let mut app = App::default();
-    let old_path = std::path::PathBuf::from("old.md");
+    let old_path = std::path::PathBuf::from("old.tex");
     app.file = Some(old_path.clone());
     app.source = "saved text".into();
     app.saved_source = app.source.clone();
@@ -7324,7 +7324,7 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
     }
 
     let source = "alpha one two\n\nbravo three four\n\ncharlie five six\n".to_string();
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
         source,
@@ -7441,7 +7441,7 @@ impl iced::advanced::Clipboard for ReaderClipboard {
 }
 
 pub(super) fn reader_app(source: &str) -> App {
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
         source.to_string(),

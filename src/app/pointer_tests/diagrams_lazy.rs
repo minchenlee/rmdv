@@ -142,7 +142,7 @@ fn scrolling_through_renders_every_diagram_and_keeps_visible_ones() {
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("many.md");
     std::fs::write(&path, doc()).expect("many.md");
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(canonicalize_existing_path(dir.clone()), false);
     let mut ui = PointerUi::new();
     send(

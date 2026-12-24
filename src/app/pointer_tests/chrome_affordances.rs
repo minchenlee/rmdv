@@ -232,12 +232,12 @@ fn every_sheet_row_fits_on_the_sheet() {
 fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
     let mut app = App::default();
     let _ = app.update(Message::OpenCommandPalette);
-    // One row, so its cap is the only "B" in the palette.
+    // One row, so its cap is the only "\" in the palette.
     let _ = app.update(Message::OverlayQueryChanged("toggle sidebar".into()));
     assert_eq!(app.filtered_commands().len(), 1);
     let mut ui = PointerUi::new();
     assert!(
-        ui.text_bounds(&app, "Toggle Sidebar  ⌘B").is_none(),
+        ui.text_bounds(&app, "Toggle Sidebar  ⌘\\").is_none(),
         "the shortcut is not part of the label"
     );
     let label = ui
@@ -246,7 +246,7 @@ fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
     let input = ui
         .id_bounds(&app, "overlay-input")
         .expect("the query field");
-    let cap = ui.overlay_text_bounds(&app, "B").expect("the B key cap");
+    let cap = ui.overlay_text_bounds(&app, "\\").expect("the \\ key cap");
     assert!(
         (cap.center_y() - label.center_y()).abs() < 4.0,
         "the cap is on the label's row: {cap:?} vs {label:?}"

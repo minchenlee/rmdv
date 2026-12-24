@@ -116,7 +116,6 @@ fn a_draft_holds_wysiwyg_typing_that_has_not_settled() {
     let desk = Desk::new("unsettled");
     let mut ui = PointerUi::new();
     let mut app = desk.app();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(Ok((
         desk.note.clone(),
         "# Saved\n".into(),

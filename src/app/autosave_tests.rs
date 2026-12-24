@@ -22,11 +22,10 @@ fn dir(name: &str) -> PathBuf {
     std::fs::canonicalize(d).unwrap()
 }
 
-/// The app with the WYSIWYG flag on and `path` (written with `text`) open.
+/// The app with `path` (written with `text`) open.
 fn open(path: &Path, text: &str) -> App {
     std::fs::write(path, text).unwrap();
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), text.into()))));
     assert!(app.rich.doc.is_some());
     app
@@ -117,17 +116,6 @@ fn finish_save(app: &mut App, task: Task<Message>) {
 
 fn disk(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
-}
-
-// ---- the flag ----
-
-#[test]
-fn rich_app_m5_flag_is_on_unless_set_to_zero() {
-    assert!(rich::flag_from_env(None), "on by default (M5)");
-    assert!(rich::flag_from_env(Some("1")));
-    assert!(rich::flag_from_env(Some("")));
-    assert!(!rich::flag_from_env(Some("0")));
-    assert!(!rich::flag_from_env(Some(" 0 ")));
 }
 
 // ---- autosave timing ----
@@ -612,7 +600,6 @@ fn rich_app_m5_r2_an_old_write_of_ours_restored_by_another_program_asks() {
 /// The app after opening the file at `path` through the real loader.
 fn open_as_is(path: &Path) -> App {
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = load(&mut app, path);
     app
 }
@@ -650,7 +637,6 @@ fn rich_app_view_only_save_leaves_the_file_as_it_is() {
         let mut app = if name == "paper.pdf" {
             // Its text comes from PDFium, which not every build has.
             let mut app = App::default();
-            app.rich.enabled = true;
             let _ = app.update(Message::FileLoaded(Ok((path, "Extracted.\n".into()))));
             app
         } else {
@@ -745,7 +731,6 @@ fn rich_app_view_only_long_files() {
         let path = d.join(name);
         std::fs::write(&path, bytes).unwrap();
         let mut app = App::default();
-        app.rich.enabled = true;
         let task = load(&mut app, &path);
         assert!(app.file.is_none(), "{name}: still with the worker");
         let messages = drive_for(Duration::from_secs(30), task, is_prepared);
@@ -782,7 +767,6 @@ fn rich_app_view_only_when_the_file_changes_while_it_loads() {
         .block_on(load_file(path.clone()));
     std::fs::write(&path, "# 中文\n").unwrap();
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(read));
     let task = app.update(Message::SaveFile);
     let messages = drive_for(Duration::from_millis(500), task, is_saved);

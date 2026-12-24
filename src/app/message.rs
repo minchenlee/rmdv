@@ -770,7 +770,7 @@ pub enum Message {
         result: Result<crate::diagram::RenderOutput, String>,
     },
     Noop,
-    /// An action of the WYSIWYG surface (MDV-051, `RMDV_WYSIWYG=1`).
+    /// An action of the WYSIWYG surface (MDV-051).
     Rich(crate::edit::Action),
     /// The ⌘K link field's text changed.
     RichLinkInput(String),
