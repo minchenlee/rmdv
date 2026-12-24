@@ -103,7 +103,7 @@ impl ThemeEntry {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingNav {
     pub line: Option<u32>,
     pub section: Option<String>,
@@ -213,6 +213,8 @@ pub(super) struct PendingTabRestore {
     pub(super) generation: u64,
     pub(super) index: usize,
     pub(super) tab: crate::tabs::Tab,
+    /// Where to go in the file instead of the tab's own position.
+    pub(super) nav: Option<PendingNav>,
 }
 
 /// A drag of the line between the tab list and the file tree.
@@ -240,6 +242,8 @@ pub(super) struct TabPress {
 pub(super) struct PendingTabSwitch {
     pub(super) index: usize,
     pub(super) path: PathBuf,
+    /// As in [`PendingTabRestore`].
+    pub(super) nav: Option<PendingNav>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

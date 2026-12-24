@@ -1431,6 +1431,15 @@ impl App {
         }
     }
 
+    /// The line `nav` names in the open document.
+    fn nav_line(&self, nav: &PendingNav) -> Option<u32> {
+        let is_tex = is_tex_path(self.file.as_deref());
+        nav.fragment
+            .as_deref()
+            .and_then(|fragment| line_for_fragment(&self.source, fragment, is_tex))
+            .or(nav.line)
+    }
+
     fn apply_loaded_file_now(
         &mut self,
         path: PathBuf,
@@ -1550,13 +1559,7 @@ impl App {
         self.refresh_diagram_theme_id();
         let prime = self.prime_diagram_cache();
         let nav_task: Task<Message> = if let Some(nav) = self.pending_nav.take() {
-            let line = nav
-                .fragment
-                .as_deref()
-                .and_then(|fragment| {
-                    line_for_fragment(&self.source, fragment, is_tex_path(self.file.as_deref()))
-                })
-                .or(nav.line);
+            let line = self.nav_line(&nav);
             Task::done(Message::Ipc(
                 crate::ipc::Request {
                     id: 0,

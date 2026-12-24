@@ -1333,18 +1333,24 @@ impl App {
                     return self.show_toast(format!("File not found: {name}"));
                 }
                 if link_opens_in_app(&path) && path.is_file() {
+                    let path = canonicalize_existing_path(path);
+                    let has_tab = self.tabs.position_of(&path).is_some();
                     let open = self.update(Message::OpenFileFinderPath(path.clone()));
-                    // The heading waits on the navigator until this open is
-                    // accepted, so a blocked, failed, or superseded open
-                    // cannot move a later document.
-                    if let (Some(fragment), Some(full)) = (fragment, self.full_mindmap.as_mut()) {
-                        full.link_nav = Some((
-                            canonicalize_existing_path(path),
-                            PendingNav {
-                                fragment: Some(fragment.to_string()),
-                                ..Default::default()
-                            },
-                        ));
+                    let Some(fragment) = fragment else {
+                        return open;
+                    };
+                    let nav = PendingNav {
+                        fragment: Some(fragment.to_string()),
+                        ..Default::default()
+                    };
+                    // The heading waits with this open until it is accepted:
+                    // on the switch to the file's tab, else on the navigator.
+                    // So a blocked, failed, or superseded open cannot move a
+                    // later document.
+                    if has_tab {
+                        self.go_there_in_tab(&path, nav);
+                    } else if let Some(full) = self.full_mindmap.as_mut() {
+                        full.link_nav = Some((path, nav));
                     }
                     return open;
                 }
@@ -3328,13 +3334,21 @@ impl App {
                     if self.primary_modifier_held {
                         let canonical = canonicalize_existing_path(path.clone());
                         let has_tab = self.tabs.position_of(&canonical).is_some();
-                        if let (Some(f), false) = (fragment, has_tab) {
-                            self.pending_nav = Some(PendingNav {
-                                fragment: Some(f.to_string()),
-                                ..Default::default()
-                            });
+                        let nav = fragment.map(|f| PendingNav {
+                            fragment: Some(f.to_string()),
+                            ..Default::default()
+                        });
+                        if !has_tab {
+                            if nav.is_some() {
+                                self.pending_nav = nav;
+                            }
+                            return self.open_in_new_tab(path);
                         }
-                        return self.open_in_new_tab(path);
+                        let open = self.open_in_new_tab(path);
+                        if let Some(nav) = nav {
+                            self.go_there_in_tab(&canonical, nav);
+                        }
+                        return open;
                     }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
                         return blocked;

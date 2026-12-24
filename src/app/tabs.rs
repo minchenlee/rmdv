@@ -69,6 +69,7 @@ impl App {
             generation: self.tab_activation_generation,
             index,
             tab,
+            nav: None,
         };
         self.pending_tab_restore = Some(pending.clone());
         pending
@@ -192,8 +193,13 @@ impl App {
             });
         self.mindmap_panel_shown = self.mindmap_selected;
         self.mindmap_panel_open = tab.context.mindmap_panel_open;
-        self.pending_tab_restore = None;
+        let nav = self.pending_tab_restore.take().and_then(|tab| tab.nav);
         self.history.arriving = None;
+        // A link to a heading; without that heading the tab keeps its place.
+        if let Some(line) = nav.and_then(|nav| self.nav_line(&nav)) {
+            self.body_restore = None;
+            return Task::done(goto_line_message(line));
+        }
         let position = tab.context.position();
         if position.fraction <= 0.0 {
             // The top needs no wait for the new content's size.
@@ -307,6 +313,7 @@ impl App {
                 self.pending_tab_switch = Some(PendingTabSwitch {
                     index,
                     path: tab.path.clone(),
+                    nav: None,
                 });
                 // The switch keeps the sidebar as it is. A plain workspace
                 // loads at once, so the file follows here; Full Mindmap
@@ -467,7 +474,25 @@ impl App {
         let Some(pending) = self.pending_tab_switch.take() else {
             return Task::none();
         };
-        self.activate_tab(pending.index)
+        let switch = self.activate_tab(pending.index);
+        if let Some(nav) = pending.nav {
+            self.go_there_in_tab(&pending.path, nav);
+        }
+        switch
+    }
+
+    /// The switch just begun to the tab of `path` goes to `nav` once the file
+    /// is there. A blocked switch has nothing waiting, so nothing moves.
+    pub(super) fn go_there_in_tab(&mut self, path: &Path, nav: PendingNav) {
+        if let Some(switch) = self.pending_tab_switch.as_mut() {
+            if switch.path == path {
+                switch.nav = Some(nav);
+            }
+        } else if let Some(restore) = self.pending_tab_restore.as_mut() {
+            if restore.tab.path == path {
+                restore.nav = Some(nav);
+            }
+        }
     }
 
     /// A file opened from the tree or ⌘P: open `path` in a new tab after the
