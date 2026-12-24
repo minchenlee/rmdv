@@ -121,7 +121,7 @@ fn a_sheet_row_runs_its_action_and_a_plain_row_does_nothing() {
 
     let mut app = sheet_app();
     let row = ui
-        .text_bounds(&app, "Navigate nodes")
+        .text_bounds(&app, "Move, out to folder, into file")
         .expect("a row without an action");
     let messages = ui.click(&app, center(row));
     apply(&mut app, messages);

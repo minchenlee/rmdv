@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rmdv：macOS、Windows、Linux 的原生 Markdown 閱讀器</title>
-<meta name="description" content="rmdv 打開整個資料夾的 Markdown，Mermaid 圖表、LaTeX 數學式和心智圖都由程式自己畫。用 Rust 寫成，免費開源，不用 Electron，裡面也沒有瀏覽器。">
+<meta name="description" content="rmdv 可以打開整個資料夾的 Markdown，直接畫出 Mermaid 圖表、LaTeX 數學式和心智圖。免費開源，用 Rust 寫成，不靠 Electron，也沒有內嵌瀏覽器。">
 <meta name="author" content="Min-Chen Lee">
 <link rel="canonical" href="https://rmdv.mclee.dev/zh-tw/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/">
@@ -14,7 +14,7 @@
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="rmdv：整個資料夾的 Markdown，打開就能讀">
-<meta property="og:description" content="原生桌面閱讀器，Mermaid 圖表、數學式、心智圖都由它自己畫。免費、開源。">
+<meta property="og:description" content="原生桌面閱讀器，直接畫出 Mermaid 圖表、數學式和心智圖。免費開源。">
 <meta property="og:url" content="https://rmdv.mclee.dev/zh-tw/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="rmdv">
@@ -146,7 +146,7 @@
           "name": "要付錢嗎？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "不用。rmdv 採 MIT 授權，不用註冊帳號，也沒有付費版。"
+            "text": "不用。rmdv 採 MIT 授權，免註冊帳號，也沒有付費版。"
           }
         },
         {
@@ -178,7 +178,7 @@
           "name": "別的編輯器改了檔案，會更新嗎？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "會。檔案一存檔畫面就更新，而且停在你正在讀的那一段。"
+            "text": "會。你一存檔，畫面就會自動更新，而且還停在你原本看到的地方。"
           }
         },
         {
@@ -226,7 +226,7 @@
     <div class="hero-copy">
       <h1 id="hero-title">整個資料夾的 Markdown，打開就能讀。</h1>
       <div class="hero-side">
-        <p class="hero-lead">rmdv 是原生的桌面閱讀器，Mermaid 圖表、數學式、心智圖都由它自己畫。不用 Electron，裡面沒有瀏覽器，也不必匯入檔案。</p>
+        <p class="hero-lead">rmdv 是原生桌面閱讀器，直接畫出 Mermaid 圖表、數學式和心智圖。不用 Electron，沒有內嵌瀏覽器，檔案也不必先匯入。</p>
         <div class="cta">
           <a class="btn primary" id="dl-primary" href="#install"
              data-mac="下載 macOS 版" data-windows="下載 Windows 版" data-linux="下載 Linux 版">下載 rmdv</a>
@@ -250,9 +250,9 @@
         <button class="tour-play" id="tour-play" type="button" hidden data-play="播放錄影" data-pause="暫停錄影"></button>
       </div>
       <figcaption class="tour-steps" id="tour-steps">
-        <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>打開檔案</strong> <span>按 <span data-modtext>⌘P</span>，打檔名的一部分。</span></button>
-        <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>開始讀</strong> <span>圖表、數學式、程式碼都在原位。</span></button>
-        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>攤開資料夾</strong> <span>用方向鍵在地圖上走。</span></button>
+        <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>打開檔案</strong> <span>按 <span data-modtext>⌘P</span>，輸入部分檔名。</span></button>
+        <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>開始讀</strong> <span>圖表、數學式和程式碼直接顯示在內文裡。</span></button>
+        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>攤開資料夾</strong> <span>用方向鍵瀏覽整張地圖。</span></button>
         <button class="tour-step" type="button" data-at="18.39"><progress max="1" value="0" aria-hidden="true"></progress><strong>搜尋所有檔案</strong> <span>邊打字邊出結果。</span></button>
         <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>換主題</strong> <span>內建十種。</span></button>
       </figcaption>
@@ -261,8 +261,8 @@
 
   <section class="chapter" id="rendering">
     <header class="chapter-heading">
-      <h2>圖表和數學式，程式直接畫。</h2>
-      <p>檔案裡寫的是一段文字，rmdv 就在原位畫出結果。不會送到任何伺服器，也不跑 JavaScript。</p>
+      <h2>圖表和數學式，直接幫你畫好。</h2>
+      <p>在檔案裡寫好程式碼區塊，rmdv 就直接畫在內文裡。資料不會送到伺服器，也不跑 JavaScript。</p>
     </header>
     <div class="pairs">
       <div class="pair">
@@ -295,7 +295,7 @@
   <section class="chapter" id="speed">
     <header class="chapter-heading">
       <h2>2.2 MB 的長文，40 毫秒打開。</h2>
-      <p>rmdv 只排你看得到的那幾行，所以長檔案捲起來跟短檔案一樣順。120 Hz 螢幕每一格有 8.3 毫秒，這裡最慢的文件只用掉 1.6 毫秒。</p>
+      <p>rmdv 只排版螢幕看得到的那幾行，所以長檔案捲起來跟短檔案一樣順。120 Hz 螢幕每張畫面有 8.3 毫秒，這裡最慢的文件只花 1.6 毫秒。</p>
     </header>
     <div class="table-scroll" tabindex="0" role="region" aria-label="速度實測">
     <table class="bench">
@@ -311,13 +311,13 @@
       </tbody>
     </table>
     </div>
-    <p class="fine">MacBook Air（Apple M2、16 GB），2026 年 12 月 22 日，用下一版的開發版本測量。數字是 CPU 時間：「打開」從文字讀進記憶體算到畫出第一格，「捲動」是滾輪動一下。不含 GPU 的時間。 <a href="https://github.com/minchenlee/rmdv/blob/main/docs/performance.md">測量方法和完整結果</a></p>
+    <p class="fine">2026 年 12 月 22 日在 MacBook Air（Apple M2、16 GB）上用 v0.13.0 的開發版本測量。數字都是 CPU 時間：「打開」從文字讀進記憶體算到畫出第一個畫面，「捲動」是滾輪捲一下，不含 GPU 時間。<a href="https://github.com/minchenlee/rmdv/blob/main/docs/performance.md">測量方法和完整結果</a></p>
   </section>
 
   <section class="chapter" id="themes">
     <header class="chapter-heading">
       <h2>十種主題，直接在這裡試。</h2>
-      <p>程式碼、圖表、表格都會跟著主題變色。預設跟著系統的深色或淺色設定。</p>
+      <p>程式碼、圖表和表格會跟著主題一起換色，預設依照系統的深色或淺色設定。</p>
     </header>
     <div class="themes">
       <div class="theme-picker" role="group" aria-label="主題">
@@ -375,7 +375,7 @@
   <section class="chapter" id="agents">
     <header class="chapter-heading">
       <h2>讓腳本幫你翻頁。</h2>
-      <p><code>rmdv</code> 指令可以直接控制開著的視窗。腳本或寫程式的 AI 能把你帶到它正在講的那一段，每次回應都是一行 JSON。</p>
+      <p><code>rmdv</code> 指令可以直接操作開著的視窗。腳本或寫程式的 AI 能帶你跳到它正在講的那一段，每次回應都是一行 JSON。</p>
     </header>
     <pre class="code session" data-lang="bash" tabindex="0"><code><span class="c"># 打開檔案，直接到正在討論的那一段</span>
 <span class="p">$</span> rmdv open "$PWD/design/ingest.md" --section <span class="s">"Ingest pipeline/Range check"</span>
@@ -399,7 +399,7 @@
       <p>Windows 和 Linux 把 <kbd>⌘</kbd> 換成 Ctrl。在 app 裡按 <kbd data-mod>⌘</kbd><kbd>/</kbd> 可以看全部快捷鍵。</p>
     </header>
     <div class="command-table" role="list" aria-label="rmdv 快捷鍵">
-      <div class="command-row" role="listitem" data-app-shortcut="open-file"><span>Find File in Workspace</span><span>打檔名的一部分就找得到</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="open-file"><span>Find File in Workspace</span><span>輸入部分檔名就能找到</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="search-all"><span>Search All Files</span><span>搜尋資料夾裡的每個檔案</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="find-in-document"><span>Find in Document</span><span>搜尋目前的檔案</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>F</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="command-palette"><span>Command Palette</span><span>用名稱找任何指令</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span></div>
@@ -420,11 +420,11 @@
       <h2>安裝之前。</h2>
     </header>
     <dl class="answer-list">
-      <div><dt>要付錢嗎？</dt><dd>不用。rmdv 採 MIT 授權，不用註冊帳號，也沒有付費版。</dd></div>
+      <div><dt>要付錢嗎？</dt><dd>不用。rmdv 採 MIT 授權，免註冊帳號，也沒有付費版。</dd></div>
       <div><dt>可以編輯嗎？</dt><dd>可以，按 <span data-modtext>⌘E</span> 就能改文字，沒存檔之前離開會先提醒你。不過 rmdv 是以閱讀為主，大量寫作還是用你習慣的編輯器。</dd></div>
       <div><dt>檔案會傳出去嗎？</dt><dd>不會，全部在你的電腦上處理。rmdv 只有兩件事會用到網路：檢查更新，以及載入文件裡引用的網路圖片。</dd></div>
       <div><dt>會動到我的資料夾嗎？</dt><dd>不會。檔案在哪裡就在哪裡打開，不用匯入，沒有專屬格式，也不會偷偷留副本。</dd></div>
-      <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。檔案一存檔畫面就更新，而且停在你正在讀的那一段。</dd></div>
+      <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。你一存檔，畫面就會自動更新，而且還停在你原本看到的地方。</dd></div>
       <div><dt>有什麼做不到？</dt><dd>沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。</dd></div>
     </dl>
   </section>
@@ -432,11 +432,11 @@
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>安裝 rmdv。</h2>
-      <p>免費、開源。目前版本 <span data-version>v0.13.0</span> 。<a href="https://github.com/minchenlee/rmdv/releases/latest">看更新內容</a>。</p>
+      <p>免費開源。目前版本 <span data-version>v0.13.0</span>，<a href="https://github.com/minchenlee/rmdv/releases/latest">看更新內容</a>。</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
-        <div><h3>macOS</h3><p>有簽章，也通過 Apple 公證。會自動更新。</p></div>
+        <div><h3>macOS</h3><p>有簽章並通過 Apple 公證，會自動更新。</p></div>
         <div class="install-get">
           <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg">Intel</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
@@ -449,7 +449,7 @@
         <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_0.13.0_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv.exe">免安裝 .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
-        <div><h3>Linux</h3><p>x86_64。把檔案設成可執行就能打開。會自動更新。</p></div>
+        <div><h3>Linux</h3><p>x86_64。把檔案設成可執行就能打開，也會自動更新。</p></div>
         <div class="install-get">
           <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv-v0.13.0-x86_64.AppImage">AppImage</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
@@ -468,7 +468,7 @@
   <div class="footer-inner">
     <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
     <p class="footer-links">MIT 授權 · <a href="https://github.com/minchenlee/rmdv">原始碼</a> · <a href="https://github.com/minchenlee/rmdv/releases">更新紀錄</a> · 使用 <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">mclee.dev 出品</a> · <a href="https://mclee.dev/#work">其他作品</a></p>
-    <p class="fine footer-note" id="made-with-ai">rmdv 100% 由 AI 製作，用的是 <a href="https://claude.com/claude-code">Claude Code</a> 和 <a href="https://openai.com/codex/">Codex</a>，由 Min-Chen Lee 把關品味、做最後決定。這就是它的做法，我們引以為傲，不需要遮掩。<a href="https://github.com/minchenlee/rmdv">原始碼是公開的</a>，好不好請你自己看。</p>
+    <p class="fine footer-note" id="made-with-ai">rmdv 100% 由 AI 製作，用的是 <a href="https://claude.com/claude-code">Claude Code</a> 和 <a href="https://openai.com/codex/">Codex</a>，品味把關和最後決定由 Min-Chen Lee 負責。這是值得驕傲的做法，沒什麼好遮掩的。<a href="https://github.com/minchenlee/rmdv">原始碼是公開的</a>，好不好你自己看。</p>
   </div>
 </footer>
 

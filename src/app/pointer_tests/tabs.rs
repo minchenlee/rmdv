@@ -1243,10 +1243,10 @@ fn a_command_click_on_a_note_link_opens_it_in_a_new_tab_at_its_heading() {
     settle(&mut app, &mut ui);
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
-    let at_heading = offset(&app);
-    assert!(at_heading > 0.0, "the reader moved to the heading");
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    assert!(offset(&app) > 0.0, "the reader moved to the heading");
 
-    // A heading that is not there leaves the tab where it was.
+    // A heading that is not there shows the file as a link without one does.
     send(&mut app, &mut ui, Message::TabActivate(0));
     settle(&mut app, &mut ui);
     send(&mut app, &mut ui, Message::ToggleFullMindmap);
@@ -1254,6 +1254,18 @@ fn a_command_click_on_a_note_link_opens_it_in_a_new_tab_at_its_heading() {
     send(&mut app, &mut ui, preview_link("b.md#gone"));
     settle(&mut app, &mut ui);
     assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
-    assert!((offset(&app) - at_heading).abs() < 2.0, "{}", offset(&app));
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+
+    // The same without a tab for the note.
+    send(&mut app, &mut ui, Message::TabClose(1));
+    settle(&mut app, &mut ui);
+    assert_eq!(tab_paths(&app), vec![dir.join("a.md")]);
+    send(&mut app, &mut ui, Message::ToggleFullMindmap);
+    settle(&mut app, &mut ui);
+    send(&mut app, &mut ui, preview_link("b.md#part"));
+    settle(&mut app, &mut ui);
+    assert_eq!(app.file.as_deref(), Some(dir.join("b.md").as_path()));
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    assert!(offset(&app) > 0.0, "the reader moved to the heading");
     let _ = std::fs::remove_dir_all(dir);
 }

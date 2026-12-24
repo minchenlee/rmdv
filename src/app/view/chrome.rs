@@ -668,7 +668,7 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
         // Source and Fold act on an open document; here they explain that.
         kbd("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
         kbd("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
-        kbd("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
+        kbd("Mindmap of a Folder", "⌘⇧M", Message::ToggleFullMindmap),
     ]
     .spacing(1);
     let title = column![

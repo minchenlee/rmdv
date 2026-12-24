@@ -14,8 +14,8 @@ pub enum ViewMode {
 pub enum ToolbarView {
     Read,
     Edit,
+    /// Either level: the open document's headings or its folder.
     Mindmap,
-    FullMindmap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
