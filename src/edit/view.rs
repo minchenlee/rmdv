@@ -251,6 +251,9 @@ pub enum Action {
     },
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
+    /// The mark of this change clicked: the owner shows what was there
+    /// before. The view does nothing.
+    Change(usize),
     /// A table's add-column bar clicked: a column after the last. The owner
     /// edits the table; the view does nothing.
     TableAddColumn(RowKey),
@@ -363,6 +366,8 @@ pub(crate) struct Inner {
     origin: Option<(Pos, Pos)>,
     /// Search highlights per row: byte range, is the current match.
     highlights: HashMap<RowKey, Vec<(Range<usize>, bool)>>,
+    /// What changed since the document was last read.
+    pub(super) changes: super::changes::Changes,
     /// Visible heading rows currently folded (to paint their chevron in rest state).
     pub folded_rows: HashSet<RowKey>,
     /// Bumped whenever the caret or the selection changes; the widget
@@ -460,6 +465,7 @@ impl Inner {
             granularity: Granularity::Char,
             origin: None,
             highlights: HashMap::new(),
+            changes: Default::default(),
             folded_rows: HashSet::new(),
             epoch: 0,
             hold: None,
@@ -2161,6 +2167,10 @@ impl Inner {
                     },
                     target: Target::Block(source),
                 })
+            }
+            Action::Change(_) => {
+                follow = false;
+                None
             }
             Action::ToggleFold(key) => {
                 follow = false;

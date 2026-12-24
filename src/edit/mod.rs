@@ -5,6 +5,7 @@
 //! [`View`], builds the reader widgets for the embedded rows in
 //! [`View::band`], and turns [`Request`]s into document transactions.
 
+mod changes;
 mod embed;
 pub mod input;
 pub mod rows;
@@ -12,6 +13,7 @@ pub mod surface;
 pub mod text_layout;
 pub mod view;
 
+pub use changes::{ChangeMark, ChangePart};
 pub use rows::{
     BlockKind, InlineStyle, Lead, Level, Marker, RowContent, RowKey, RowSpec, TextRole,
 };

@@ -127,6 +127,8 @@ pub(crate) struct State {
     hover_row: Option<RowKey>,
     hover_handle: Option<RowKey>,
     hover_chevron: Option<RowKey>,
+    /// The change whose mark is under the pointer.
+    hover_change: Option<usize>,
     hover_link: Option<std::sync::Arc<str>>,
     hover_task: Option<RowKey>,
     /// The table whose add-column bar is under the pointer.
@@ -159,6 +161,7 @@ impl Default for State {
             hover_row: None,
             hover_handle: None,
             hover_chevron: None,
+            hover_change: None,
             hover_link: None,
             hover_task: None,
             hover_add: None,
@@ -362,9 +365,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         {
             if let Some(p) = cursor.position_over(bounds) {
                 let lp = local(p);
-                let (chev, handle, add, add_row) = {
+                let (change, chev, handle, add, add_row) = {
                     let inner = self.view.0.borrow();
                     (
+                        inner.change_at(lp),
                         inner.chevron_at(lp),
                         if editing { inner.handle_at(lp) } else { None },
                         if editing {
@@ -419,6 +423,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         return;
                     }
                     None => {}
+                }
+                if let Some(change) = change {
+                    publish(shell, Action::Change(change));
+                    shell.capture_event();
+                    return;
                 }
                 if let Some(key) = add {
                     publish(shell, Action::TableAddColumn(key));
@@ -593,6 +602,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     || state.hover_row.is_some()
                     || state.hover_handle.is_some()
                     || state.hover_chevron.is_some()
+                    || state.hover_change.is_some()
                     || state.hover_task.is_some()
                     || state.hover_add.is_some()
                     || state.hover_cell.is_some()
@@ -601,6 +611,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 state.hover_row = None;
                 state.hover_handle = None;
                 state.hover_chevron = None;
+                state.hover_change = None;
                 state.hover_task = None;
                 state.hover_add = None;
                 state.hover_cell = None;
@@ -698,6 +709,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     if state.hover_link != new_link {
                         state.hover_link = new_link.clone();
                         publish(shell, Action::HoverLink(new_link.map(|u| (u, *position))));
+                    }
+                    let new_change = (bounds.contains(*position) && !on_bar)
+                        .then(|| self.view.0.borrow().change_at(lp))
+                        .flatten();
+                    if state.hover_change != new_change {
+                        state.hover_change = new_change;
+                        shell.request_redraw();
                     }
                     let (new_cell, new_grip) = if editing && bounds.contains(*position) && !on_bar {
                         let inner = self.view.0.borrow();
@@ -1129,7 +1147,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         state.hover_task == Some(row.spec.key),
                     );
                 }
-                // Search highlights, then chips, then the selection.
+                // New words, search highlights, chips, then the selection.
+                for range in inner.changes.words(row.spec.key) {
+                    for r in run_rects(shaped, range.start, range.end) {
+                        quad(
+                            renderer,
+                            r + Vector::new(at.x, at.y),
+                            crate::theme::radius::MARK,
+                            st.added_tint,
+                        );
+                    }
+                }
                 for (range, current) in inner.highlights(row.spec.key) {
                     let color = if *current {
                         st.match_current_bg
@@ -1594,6 +1622,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     quad(renderer, line, 1.0, st.accent);
                 }
             }
+            let inner = self.view.0.borrow();
+            for drawn in inner.drawn_changes() {
+                let hot = state.hover_change == Some(drawn.change)
+                    || inner.changes.current() == Some(drawn.change);
+                let color = if drawn.removed { st.removed } else { st.added };
+                let r = inner.change_rect(&drawn, hot) + Vector::new(bounds.x, bounds.y);
+                quad(
+                    renderer,
+                    r,
+                    r.width.min(r.height) / 2.0,
+                    Color {
+                        a: if drawn.read && !hot { 0.45 } else { 1.0 },
+                        ..color
+                    },
+                );
+            }
+            drop(inner);
             let bar_shown = self
                 .bar_recent
                 .is_none_or(|recent| recent || state.bar_hover || state.bar_grab.is_some());
@@ -1628,6 +1673,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             return mouse::Interaction::default();
         }
         if state.hover_chevron.is_some()
+            || state.hover_change.is_some()
             || state.hover_task.is_some()
             || (state.hover_link.is_some() && (!self.view.editing() || state.modifiers.command()))
             || (self.view.editing() && (state.hover_add.is_some() || state.hover_add_row.is_some()))
