@@ -6762,6 +6762,8 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
     let mut app = App::default();
     let snapshot = tree::build_workspace_with_limits(&dir, false, 12, 8, 100, 5).unwrap();
     app.apply_workspace_snapshot(dir.clone(), snapshot, true);
+    // The look at what changed in the new folder starts here.
+    let _ = app.update(Message::Noop);
     let epoch = app.workspace_epoch;
     assert!(app.workspace_sidebar_files.files_for(&late).is_empty());
 

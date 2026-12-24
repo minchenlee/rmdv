@@ -781,6 +781,46 @@ impl Palette {
         }
     }
 
+    /// The bar beside text that is new since it was last read.
+    pub fn added(&self) -> Color {
+        let green = if self.is_dark() {
+            rgb(63, 185, 80)
+        } else {
+            rgb(26, 127, 55)
+        };
+        legible(green, &[self.bg, self.popover()], 3.0)
+    }
+
+    /// The mark where text was removed.
+    pub fn removed(&self) -> Color {
+        let red = if self.is_dark() {
+            rgb(248, 81, 73)
+        } else {
+            rgb(207, 34, 46)
+        };
+        legible(red, &[self.bg, self.popover()], 3.0)
+    }
+
+    /// Fill behind new words in the document.
+    pub fn added_tint(&self) -> Color {
+        self.change_tint(self.added(), self.bg)
+    }
+
+    /// Fill behind removed words, on a floating card.
+    pub fn removed_tint(&self) -> Color {
+        self.change_tint(self.removed(), self.popover())
+    }
+
+    /// `color` as thin as the text over it needs.
+    fn change_tint(&self, color: Color, ground: Color) -> Color {
+        let readable = contrast_ratio(self.fg, ground).min(4.5) * 0.95;
+        let mut a = if self.is_dark() { 0.24 } else { 0.16 };
+        while a > 0.08 && contrast_ratio(self.fg, mix(ground, color, a)) < readable {
+            a -= 0.01;
+        }
+        Color { a, ..color }
+    }
+
     /// Fill of keycaps and static chips.
     pub fn chip(&self) -> Color {
         self.ink(0.06)
@@ -1277,6 +1317,29 @@ mod tests {
                 hint_ratio >= 3.0,
                 "{preset:?} floating_menu muted/popover = {hint_ratio:.2}"
             );
+        }
+    }
+
+    #[test]
+    fn change_marks_stand_out_and_text_over_them_stays_readable() {
+        let presets = ThemePreset::ALL.iter().map(|p| palette_for(*p));
+        let bundled = crate::theme_load::bundled().iter().map(|t| t.palette);
+        for pal in presets.chain(bundled) {
+            for color in [pal.added(), pal.removed()] {
+                assert!(contrast_ratio(color, pal.bg) >= 3.0, "{pal:?}");
+                assert!(contrast_ratio(color, pal.popover()) >= 3.0, "{pal:?}");
+            }
+            for (tint, ground) in [
+                (pal.added_tint(), pal.bg),
+                (pal.removed_tint(), pal.popover()),
+            ] {
+                let filled = mix(ground, tint, tint.a);
+                let plain = contrast_ratio(pal.fg, ground);
+                let over = contrast_ratio(pal.fg, filled);
+                assert!(over >= plain.min(4.5) * 0.95, "{over} {plain} {pal:?}");
+                let shift = (filled.r - ground.r).abs() + (filled.g - ground.g).abs();
+                assert!(shift >= 0.05, "{tint:?} can't be seen: {pal:?}");
+            }
         }
     }
 

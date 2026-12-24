@@ -289,10 +289,11 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
                 sheet_action("⌘⇧O", "Go to Heading", Message::OpenHeadingList),
                 sheet_row("[ ]", "Previous / next heading"),
                 sheet_row("{ }", "Previous / next file in folder"),
+                sheet_row("n N", "Next / previous change"),
+                sheet_row("b", "Show text before the change"),
                 sheet_action("f", "Follow Link", Message::OpenLinkList),
                 sheet_action("⌘F", "Find in Document", Message::ToggleSearch),
                 sheet_action("⌘⇧F", "Search All Files", Message::OpenVaultSearch),
-                sheet_row("⌘A ⌘C", "Copy Whole Document"),
                 sheet_action("Home / g", "Top of the Document", Message::ScrollToTop),
                 sheet_action("End / G", "Bottom of the Document", Message::ScrollToBottom),
                 sheet_row("j k", "Scroll down / up"),
@@ -318,6 +319,7 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "Edit",
             vec![
+                sheet_row("⌘A ⌘C", "Copy Whole Document"),
                 sheet_row("⌘B ⌘I", "Bold / italic"),
                 sheet_row("⌘E ⌘K", "Inline code / edit link"),
                 sheet_row("⌘⇧X /", "Strike / block menu"),
@@ -379,7 +381,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     let (general, file, navigation, view, edit, mindmap, tabs) =
         (next(), next(), next(), next(), next(), next(), next());
 
-    // Three balanced columns (20 or 21 rows each) so nothing clips on desktop
+    // Three balanced columns (20 to 22 rows each) so nothing clips on desktop
     // windows, wrapped in a sleek scrollable for shorter windows:
     // General + View + Mindmap | File + Navigation | Edit + Tabs.
     let columns = [

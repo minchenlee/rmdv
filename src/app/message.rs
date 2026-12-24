@@ -860,6 +860,8 @@ pub enum Message {
     RichSelectionToolbarShow(u64),
     /// Floating selection toolbar button or "Turn into" choice.
     RichSelectionOp(RichSelectionOp),
+    /// What changed since the reader last looked (MDV-077).
+    Changes(ChangesMessage),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
     /// IPC request from the listener subscription. The sender is wrapped in

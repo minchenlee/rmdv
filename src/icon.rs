@@ -12,6 +12,7 @@ pub fn glyph<'a>(code: char, size: f32, color: Color) -> Text<'a> {
 pub mod ic {
     pub const CHEVRON_RIGHT: char = '\u{e06f}';
     pub const CHEVRON_DOWN: char = '\u{e06d}';
+    pub const CHEVRON_UP: char = '\u{e070}';
     pub const CHEVRON_LEFT: char = '\u{e06e}';
     pub const FOLDER: char = '\u{e0d7}';
     pub const FOLDER_OPEN: char = '\u{e247}';

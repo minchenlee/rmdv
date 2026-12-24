@@ -55,6 +55,10 @@ pub struct SurfaceStyle {
     pub table_border: Color,
     pub table_header_bg: Color,
     pub table_bg: Color,
+    /// Marks beside new and removed text, and the tint on new words.
+    pub added: Color,
+    pub removed: Color,
+    pub added_tint: Color,
     /// For the syntax colours of code rows (`render::style_color`).
     pub pal: Palette,
     pub typ: Typography,
@@ -82,6 +86,9 @@ impl SurfaceStyle {
             table_border: pal.rule,
             table_header_bg: pal.surface_alt,
             table_bg: pal.surface,
+            added: pal.added(),
+            removed: pal.removed(),
+            added_tint: pal.added_tint(),
             pal: *pal,
             typ: *typ,
         }

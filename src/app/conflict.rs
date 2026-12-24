@@ -81,9 +81,10 @@ impl App {
         self.bump_file_refresh_generation();
         crate::encoding::accept(&c.path, &c.disk);
         self.source = c.disk.clone();
-        self.saved_source = c.disk;
+        let text_before = std::mem::replace(&mut self.saved_source, c.disk);
         self.dirty = false;
         self.reparse_source();
+        self.document_loaded(Some(&c.path), text_before);
         // The disk text may bring images and diagrams this text did not have.
         let mut tasks = self.prime_document_images();
         tasks.push(self.prime_diagram_cache());

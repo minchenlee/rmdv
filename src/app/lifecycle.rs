@@ -286,6 +286,7 @@ impl App {
         // latest reading position when the process exits immediately.
         self.persist_tabs_now();
         self.persist_reading_log();
+        self.changes.seen.save();
         self.drop_draft_now();
         crate::launch_guard::finish();
         self.invalidate_pending_tab_restore();
