@@ -1,11 +1,11 @@
 # rmdv — project status
 
-Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@ed050bb`
+Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@8fd75d9`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Latest published release: `v0.13.0` → `ed050bb` (2026-12-24, Release run
-51390290825). It shipped WYSIWYG editing (MDV-051, #98), crash safety and the
+Latest published release: `v0.13.0` → `8fd75d9` (2026-12-24, Release run
+51500356847). It shipped WYSIWYG editing (MDV-051, #98), crash safety and the
 install script (MDV-066, #136), remembered reading positions (MDV-058/067),
 folder search (MDV-057), the macOS look (MDV-062), note-app compatibility
 (MDV-055/068) and faster scrolling and editing (MDV-061/071); notes:
@@ -62,8 +62,8 @@ manual evidence before mutation.
 
 ### Verified now (2026-12-24)
 
-- Tag `v0.13.0` points at `ed050bb`; `Cargo.toml` version is `0.13.0`.
-- Release run 51390290825 (tag push) succeeded; the GitHub release `v0.13.0`
+- Tag `v0.13.0` points at `8fd75d9`; `Cargo.toml` version is `0.13.0`.
+- Release run 51500356847 (tag push) succeeded; the GitHub release `v0.13.0`
   is published (not a draft) and is the latest release.
 - Open PRs: #126 only.
 
