@@ -543,6 +543,7 @@ impl App {
         self.dirty = false;
         self.body_viewport = None;
         self.is_data_doc = false;
+        self.view_only = None;
         self.reader_select_all = false;
         self.mindmap_collapsed.clear();
         self.mindmap_selected = None;

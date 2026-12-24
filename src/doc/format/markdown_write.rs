@@ -2121,8 +2121,8 @@ fn inline(
         // open and close, and the rule of 3 may pair it wrongly; the
         // letter on its outside becomes a reference, so the run only
         // opens (or only closes). CJK punctuation next to a run counts as
-        // a letter: the CJK emphasis rewrite puts a letter-like marker
-        // between them.
+        // a letter: after the CJK emphasis rewrite the run works both ways
+        // there too.
         let wordish = |c: &char| c.is_alphanumeric() || crate::parser::is_cjk_punct(*c);
         let star_open = |stack: &[Open]| {
             stack
@@ -2249,24 +2249,17 @@ fn inline(
 /// reference parses back to the same character. Runs that touch are one run.
 ///
 /// The reader and the model parse after the CJK emphasis rewrite
-/// (`parser::preprocess_cjk_emphasis`): it puts a non-punctuation marker
-/// between a `*` run and CJK punctuation next to it. Whether it does depends
-/// on more than this text (a backslash-escaped backtick reads to it as code,
-/// a ``` line of an earlier HTML block as a fence), so each run must flank
-/// correctly both with the marker and without it.
+/// (`parser::preprocess_cjk_emphasis`): next to a single `*`, CJK punctuation
+/// then counts as a letter. Whether it runs depends on more than this text (a
+/// backslash-escaped backtick reads to it as code, a ``` line of an earlier
+/// HTML block as a fence), so each run must flank correctly both ways. What
+/// the rewrite does for `**` only helps.
 ///
 /// Each fix puts `&` or `;` on one side of one run, and a side with ASCII
 /// punctuation is never fixed again: the loop ends.
 fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
     let ws = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    // Joiners, variation selectors and combining marks are no punctuation.
-    let joins = |c: char| {
-        matches!(c, '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}'
-            | '\u{20d0}'..='\u{20ff}' | '\u{fe00}'..='\u{fe0f}')
-    };
-    let punct = |c: Option<char>| {
-        c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace() && !joins(c))
-    };
+    let punct = |c: Option<char>| c.is_some_and(crate::parser::is_punct);
     let left = |prev: Option<char>, next: Option<char>| {
         !ws(next) && (!punct(next) || ws(prev) || punct(prev))
     };
@@ -2290,7 +2283,7 @@ fn fix_flanking(out: &mut String, delims: &mut [(usize, usize, bool)]) {
         }
         let mut fix: Option<usize> = None;
         for &(at, len, closes, opens) in &runs {
-            let star = out.as_bytes()[at] == b'*';
+            let star = len == 1 && out.as_bytes()[at] == b'*';
             let marked = |c: Option<char>| match c {
                 Some(c) if star && crate::parser::is_cjk_punct(c) => Some('a'),
                 c => c,

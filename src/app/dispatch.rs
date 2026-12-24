@@ -2702,6 +2702,10 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // The text is not the file's own: never write it back.
+                if let Some(view_only) = self.view_only {
+                    return self.show_error_toast(view_only.reason().into());
+                }
                 // WYSIWYG edits still in the debounce belong in this write.
                 self.rich_settle_now();
                 // A write can race a refresh read even when the visible text

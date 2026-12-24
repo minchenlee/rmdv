@@ -119,6 +119,11 @@ impl App {
     /// They also go to local history, so no answer can lose them.
     pub(super) fn offer_draft(&mut self, path: &Path) -> Task<Message> {
         self.drafts.recovered = None;
+        // Edits put back into a view-only document could not be saved. The
+        // draft stays for when the file can be edited.
+        if self.view_only.is_some() {
+            return Task::none();
+        }
         let Some(root) = self.drafts.root.as_ref() else {
             return Task::none();
         };

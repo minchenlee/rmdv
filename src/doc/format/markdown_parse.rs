@@ -18,6 +18,7 @@ use crate::doc::model::{
     TaskBox,
 };
 use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
+use crate::parser::Markers;
 
 /// The reader's options without smart punctuation, which would change the
 /// text.
@@ -374,9 +375,9 @@ fn inline_mapped(src: &str, events: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Optio
     Some(rich)
 }
 
-/// `ev` without the CJK rewrite's marker character `m`.
-fn unmark(ev: Md<'_>, m: char) -> Md<'_> {
-    fn strip(s: CowStr<'_>, m: char) -> CowStr<'_> {
+/// `ev` without the CJK rewrite's markers `m`.
+fn unmark(ev: Md<'_>, m: Markers) -> Md<'_> {
+    fn strip(s: CowStr<'_>, m: Markers) -> CowStr<'_> {
         if s.contains(m) {
             CowStr::from(s.replace(m, ""))
         } else {
@@ -396,6 +397,17 @@ fn unmark(ev: Md<'_>, m: char) -> Md<'_> {
             title,
             id,
         }) => Md::Start(Tag::Link {
+            link_type,
+            dest_url: strip(dest_url, m),
+            title: strip(title, m),
+            id,
+        }),
+        Md::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Md::Start(Tag::Image {
             link_type,
             dest_url: strip(dest_url, m),
             title: strip(title, m),
