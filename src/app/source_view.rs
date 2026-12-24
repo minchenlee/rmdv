@@ -70,9 +70,7 @@ impl App {
 
     /// The WYSIWYG document is that of the open file.
     fn rich_doc_open(&self) -> bool {
-        self.rich.enabled
-            && (self.rich.doc.as_ref())
-                .is_some_and(|rd| self.file.as_deref() == Some(rd.path.as_path()))
+        (self.rich.doc.as_ref()).is_some_and(|rd| self.file.as_deref() == Some(rd.path.as_path()))
     }
 
     pub(super) fn enter_source_view(&mut self) -> Task<Message> {

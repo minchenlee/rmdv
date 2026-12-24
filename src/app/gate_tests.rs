@@ -4,7 +4,7 @@
 //!
 //! Edits go through `App::update(Message::Rich(..))`, as the surface
 //! reports them. Set `RICH_GATE_SHOTS=<dir>` to write the gate 4
-//! screenshots (flag off, flag on, difference).
+//! screenshots (reader, surface, difference).
 
 use super::*;
 use crate::doc::NodeId;
@@ -603,10 +603,9 @@ impl Shots {
     }
 }
 
-/// The reader with the flag off, `src` open at the test path.
+/// The read-only reader with `src` open at the test path.
 fn reader_app(src: &str) -> App {
-    let mut app = App::default();
-    assert!(!app.rich.enabled);
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from("/tmp/rich-test.md"),
         src.to_string(),
@@ -648,7 +647,7 @@ fn diff(a: &[u8], b: &[u8]) -> Diff {
                 row_hit = true;
                 image[o..o + 4].copy_from_slice(&[255, 0, 0, 255]);
             } else {
-                // Faded flag-off pixels as the background.
+                // Faded reader pixels as the background.
                 for c in 0..3 {
                     image[o + c] = 255 - (255 - pa[c]) / 4;
                 }
@@ -685,7 +684,7 @@ fn save_sized(name: &str, rgba: &[u8], height: u32) {
         .expect("write png");
 }
 
-/// Flag off vs flag on without a caret, for `src`.
+/// The reader vs the surface without a caret, for `src`.
 fn parity(h: &mut Shots, name: &str, src: &str) -> Diff {
     let mut off = reader_app(src);
     let mut on = App::rich_for_test(src);
@@ -918,7 +917,7 @@ fn rich_text_structure_app_list_start_parity() {
 }
 
 /// The reader draws the number the author wrote first (owner decision
-/// 2026-11-13: the reader bug behind the list-start difference). Flag off.
+/// 2026-11-13: the reader bug behind the list-start difference).
 #[test]
 fn rich_text_structure_app_reader_draws_the_list_start() {
     let (blocks, _) = crate::parser::parse("3. three\n4. four\n");
@@ -1216,7 +1215,6 @@ const M5_MARK: &str = "\u{1C2}";
 fn m5_edit_one_and_save(path: &Path, src: &str, k: usize) -> Option<(String, Range<usize>)> {
     std::fs::write(path, src).unwrap();
     let mut app = App::default();
-    app.rich.enabled = true;
     let _ = app.update(Message::FileLoaded(Ok((path.to_path_buf(), src.into()))));
     let rd = app.rich.doc.as_ref()?;
     let offsets = rd.doc.offsets();
@@ -1284,7 +1282,6 @@ fn rich_m5_edit_one_block_keeps_every_other_block_byte_for_byte() {
         let n = {
             std::fs::write(&path, src).unwrap();
             let mut app = App::default();
-            app.rich.enabled = true;
             let _ = app.update(Message::FileLoaded(Ok((path.clone(), src.clone()))));
             match app.rich.doc.as_ref() {
                 Some(rd) => rd.doc.nodes().iter().filter(|n| n.is_text()).count(),
@@ -1321,7 +1318,6 @@ fn rich_m5_syntax_keeper_every_node_keeps_its_own_spelling() {
     loop {
         std::fs::write(&path, src).unwrap();
         let mut app = App::default();
-        app.rich.enabled = true;
         let _ = app.update(Message::FileLoaded(Ok((path.clone(), src.into()))));
         let count = rd(&app).doc.nodes().iter().filter(|n| n.is_text()).count();
         if k >= count {

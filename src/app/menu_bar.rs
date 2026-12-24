@@ -334,7 +334,9 @@ impl MenuCommand {
             C::View(ToolbarView::Read) => pointer(own("Read"), None),
             C::View(ToolbarView::Edit) => pointer(own("Source"), Some(Shortcut::cmd_shift('e'))),
             C::View(ToolbarView::Mindmap) => pointer(own("Mind Map"), Some(Shortcut::cmd('m'))),
-            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('b'), |m| {
+            // ⌘\ works everywhere; ⌘B is bold while the WYSIWYG surface has a
+            // caret (MDV-051 decisions, 2026-11-13).
+            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('\\'), |m| {
                 matches!(m, Message::ToggleSidebar)
             }),
             C::AlwaysShowToolbar => pointer(own("Always Show Toolbar"), None),
@@ -694,19 +696,8 @@ impl App {
         }
     }
 
-    /// `command`'s spec in this app. With the WYSIWYG flag on, ⌘B is
-    /// bold while the surface has a caret, so Toggle Sidebar shows ⌘\,
-    /// which works everywhere (MDV-051 decisions, 2026-11-13).
-    pub(super) fn command_spec(&self, command: MenuCommand) -> CommandSpec {
-        let mut spec = command.spec();
-        if self.rich.enabled && command == MenuCommand::ToggleSidebar {
-            spec.shortcut = Some(Shortcut::cmd('\\'));
-        }
-        spec
-    }
-
     fn menu_item(&self, command: MenuCommand) -> Entry {
-        let spec = self.command_spec(command);
+        let spec = command.spec();
         Entry::Item {
             title: self.menu_title(spec.title),
             shortcut: spec.shortcut,
@@ -724,7 +715,7 @@ impl App {
 
     fn menu_message_in(&self, context: KeyContext, command: MenuCommand) -> Option<Message> {
         use MenuCommand as C;
-        let spec = self.command_spec(command);
+        let spec = command.spec();
         let key = |shortcut: Shortcut| key_message(context, shortcut_event(shortcut), false);
         if let (Some(accept), Some(shortcut)) = (spec.keyed, spec.shortcut) {
             let message = key(shortcut);

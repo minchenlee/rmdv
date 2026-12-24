@@ -509,6 +509,9 @@ pub struct App {
     /// Set when the open document cannot be edited or saved. It goes with
     /// the text that was loaded, so a rename of the file does not change it.
     view_only: Option<ViewOnly>,
+    /// Opens every document read-only, in the reader ([`App::reader_for_test`]).
+    #[cfg(test)]
+    view_only_for_test: Option<ViewOnly>,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
     pub reader_select_all: bool,
@@ -728,7 +731,7 @@ pub struct App {
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
-    /// The WYSIWYG document (MDV-051, `RMDV_WYSIWYG=1`); empty when off.
+    /// The WYSIWYG document (MDV-051); empty for a document it does not edit.
     rich: rich::Rich,
     changes: changes::Changes,
     /// The version the person put off; not offered again until the next
@@ -932,6 +935,8 @@ impl Default for App {
             edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
             view_only: None,
+            #[cfg(test)]
+            view_only_for_test: None,
             reader_select_all: false,
             folded: HashSet::new(),
             hovered_heading: None,
@@ -1443,6 +1448,8 @@ impl App {
         view_only: Option<ViewOnly>,
         mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
+        #[cfg(test)]
+        let view_only = view_only.or(self.view_only_for_test);
         let uncolored = prepared
             .as_mut()
             .map(|p| std::mem::take(&mut p.uncolored))
@@ -3047,8 +3054,7 @@ impl App {
         } = prepared;
         self.source_words = words;
         self.source_chars = chars;
-        let rich_owns = self.rich.enabled
-            && self.editor.is_none()
+        let rich_owns = self.editor.is_none()
             && self.file.is_some()
             && self.view_only.is_none()
             && !is_tex_path(self.file.as_deref())
@@ -3555,11 +3561,7 @@ impl App {
             ("Go Forward  ⌘]", Message::HistoryGo(HistoryDir::Forward)),
             (
                 // As the menu: ⌘B is bold on the WYSIWYG surface.
-                if self.rich.enabled {
-                    "Toggle Sidebar  ⌘\\"
-                } else {
-                    "Toggle Sidebar  ⌘B"
-                },
+                "Toggle Sidebar  ⌘\\",
                 Message::ToggleSidebar,
             ),
             ("Toggle Hidden Files  ⌘⇧.", Message::ToggleHidden),
@@ -3669,9 +3671,7 @@ impl App {
                 ("Mindmap: Show 6 Node Levels  ⌘K 6", Message::FoldToLevel(6)),
             ]);
         }
-        if self.rich.enabled {
-            items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
-        }
+        items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if crate::cli_install::should_offer() {
             items.push(("Install CLI", Message::InstallCli));

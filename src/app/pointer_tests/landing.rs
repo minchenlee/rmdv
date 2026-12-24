@@ -123,7 +123,7 @@ fn opened(tag: &str, name: &str, source: &str) -> (App, PointerUi, PathBuf) {
     std::fs::write(dir.join(name), source).expect("fixture");
     std::fs::write(dir.join("other.md"), "# Other\n\nshort\n").expect("other");
     let dir = canonicalize_existing_path(dir);
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(dir.clone(), false);
     app.prefs.smooth_scroll = false;
     let mut ui = PointerUi::new();

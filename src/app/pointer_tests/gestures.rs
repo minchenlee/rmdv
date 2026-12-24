@@ -36,7 +36,7 @@ fn over_reader_text(ui: &mut PointerUi, app: &App) -> Point {
 fn command_wheel_over_the_reader_scrolls_and_does_not_zoom() {
     // Min (2026-12-05): ⌘+wheel no longer changes the font size; pinch
     // and ⌘+ / ⌘− still do.
-    let app = long_doc_app();
+    let app = long_reader_app();
     let mut ui = PointerUi::new();
     let at = over_reader_text(&mut ui, &app);
     let scrolled = command_wheel(&mut ui, &app, at, -120.0);
@@ -263,7 +263,7 @@ pub(super) fn wide_table_app() -> App {
             "Paragraph {i} with enough words to fill a reader line here.\n\n"
         ));
     }
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-wide-table.md"),
         source,
@@ -385,7 +385,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
 
     // Over text with nothing to go back to; a link then adds a Back stop
     // while the pointer rests. The redraw after that update refreshes it.
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     let at = over_reader_text(&mut ui, &app);
     ui.move_to(&app, at);

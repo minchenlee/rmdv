@@ -27,8 +27,7 @@ impl App {
     /// document of the open file has unsaved edits, in it or in its source
     /// view, and no external change waits for the user's choice.
     pub(super) fn rich_autosave_ready(&self) -> bool {
-        self.rich.enabled
-            && self.dirty
+        self.dirty
             && self.external_conflict.is_none()
             && !self.window_closing
             && self.rich.doc.as_ref().is_some_and(|rd| {
@@ -38,9 +37,6 @@ impl App {
 
     /// Restarts the autosave timer (after an edit, or "Keep mine").
     pub(super) fn rich_schedule_autosave(&mut self) -> Task<Message> {
-        if !self.rich.enabled {
-            return Task::none();
-        }
         self.rich.autosave_gen = self.rich.autosave_gen.wrapping_add(1);
         let generation = self.rich.autosave_gen;
         Task::perform(

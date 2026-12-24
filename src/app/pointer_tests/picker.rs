@@ -185,7 +185,7 @@ fn second_press_after_a_leaf_open_does_not_reach_the_view_below() {
     // under it must not open.
     let fx = Fixture::new("leaf-below");
     let words = vec!["word"; 600].join(" ");
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from("/tmp/pointer-picker-links.md"),
         format!("[{words}](https://example.com/below)\n"),
@@ -240,7 +240,7 @@ fn a_folder_click_before_esc_does_not_swallow_the_next_click() {
     // count as the second click of a picker double-click.
     let fx = Fixture::new("esc-below");
     let words = vec!["word"; 600].join(" ");
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from("/tmp/pointer-picker-esc-links.md"),
         format!("[{words}](https://example.com/below)\n"),

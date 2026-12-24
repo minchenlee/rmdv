@@ -263,7 +263,7 @@ pub(super) fn escape() -> Event {
 #[test]
 fn the_find_field_under_a_menu_takes_no_typing_and_keeps_focus() {
     const FIND: &str = "search-input";
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     super::group2::apply_ui(&mut app, &mut ui, vec![Message::ToggleSearch]);
     assert_eq!(ui.focused(&app, FIND), Some(true));

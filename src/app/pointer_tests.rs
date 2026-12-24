@@ -349,13 +349,21 @@ fn center(bounds: Rectangle) -> Point {
 }
 
 fn long_doc_app() -> App {
+    long_doc(App::default())
+}
+
+/// [`long_doc_app`], read-only in the reader.
+fn long_reader_app() -> App {
+    long_doc(App::reader_for_test())
+}
+
+fn long_doc(mut app: App) -> App {
     let mut source = String::new();
     for i in 0..200 {
         source.push_str(&format!(
             "Paragraph {i} with enough words to fill a reader line here.\n\n"
         ));
     }
-    let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-long.md"),
         source,
@@ -471,7 +479,10 @@ fn overlay_scrim_blocks_hover_and_wheel_to_the_reader() {
     );
     let messages = ui.wheel(&app, over_text);
     assert!(
-        !has(&messages, |m| matches!(m, Message::BodyScrolled(_))),
+        !has(&messages, |m| matches!(
+            m,
+            Message::BodyScrolled(_) | Message::Rich(crate::edit::Action::Scroll(_))
+        )),
         "wheel over the scrim must not scroll the reader: {messages:?}"
     );
 
@@ -979,7 +990,11 @@ mod group2 {
 
     #[test]
     fn dirty_guard_toast_has_a_save_button() {
-        let mut app = long_doc_app();
+        let mut app = App::default();
+        let _ = app.update(Message::FileLoaded(Ok((
+            PathBuf::from("/tmp/pointer-unsaved.tex"),
+            "Text.\n".into(),
+        ))));
         app.dirty = true;
         let _ = app.update(Message::Open(PathBuf::from("/tmp/pointer-other.md")));
         assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("⌘S")));
@@ -1126,7 +1141,9 @@ mod group2 {
         let _ = app.update(Message::FileLoaded(Ok((a, "# alpha\n".into()))));
         let _ = app.update(Message::OpenCommandPalette);
         assert_ne!(app.overlay, Overlay::None);
+        // The surface waits for the rest of the drop first.
         let _ = app.update(dropped_path_message(b));
+        let _ = app.update(Message::RichDropGathered);
         assert_eq!(app.overlay, Overlay::None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1134,9 +1151,14 @@ mod group2 {
     #[test]
     fn dropping_with_unsaved_source_edits_keeps_the_edits() {
         use iced::widget::text_editor::{Action, Edit, Motion};
-        let (dir, a, b) = drop_fixture("dirty");
+        let (dir, _, b) = drop_fixture("dirty");
+        // `.tex` saves only on ⌘S.
+        let a = dir.join("a.tex");
         let mut app = App::default();
-        let _ = app.update(Message::FileLoaded(Ok((a.clone(), "# alpha\n".into()))));
+        let _ = app.update(Message::FileLoaded(Ok((
+            a.clone(),
+            "\\section{alpha}\n".into(),
+        ))));
         let _ = app.update(Message::ToggleViewMode);
         let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
         let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('z'))));
@@ -1177,6 +1199,10 @@ mod group3 {
     /// A workspace with two files and a folder holding a third, opened with
     /// the Files sidebar showing.
     pub(super) fn tree_fixture(tag: &str) -> (App, PathBuf) {
+        tree_fixture_in(App::default(), tag)
+    }
+
+    pub(super) fn tree_fixture_in(mut app: App, tag: &str) -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rmdv-tree-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).expect("fixture dir");
@@ -1184,7 +1210,6 @@ mod group3 {
         std::fs::write(dir.join("beta.md"), "# Beta\n").expect("beta.md");
         std::fs::write(dir.join("sub").join("gamma.md"), "# Gamma\n").expect("gamma.md");
         let dir = canonicalize_existing_path(dir);
-        let mut app = App::default();
         app.set_workspace(dir.clone(), true);
         app.sidebar_tab = SidebarTab::Files;
         (app, dir)
@@ -1357,7 +1382,7 @@ mod group3 {
 
     #[test]
     fn code_copy_button_has_a_tooltip() {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-code.md"),
             "# Code\n\n```rust\nfn main() {}\n```\n".into(),
@@ -1369,7 +1394,7 @@ mod group3 {
     // --- 2. Heading rows: only the chevron folds -----------------------------
 
     fn heading_app() -> App {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-heading.md"),
             "# Fold Me\n\nbody text\n\n## Next Part\n\nmore text\n".into(),
@@ -1443,7 +1468,7 @@ mod group3 {
     #[test]
     fn reader_images_show_the_zoom_in_cursor() {
         let url = "https://example.com/pointer.png";
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-image.md"),
             format!("Intro\n\n![a picture]({url})\n\nOutro\n"),
@@ -1538,7 +1563,7 @@ mod group3 {
 
     #[test]
     fn reader_tooltips_wait_before_they_open() {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-tip-delay.md"),
             "# Heading\n\ntext\n\n```rust\nfn main() {}\n```\n".into(),

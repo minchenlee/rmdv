@@ -30,7 +30,7 @@ pub(super) fn fixture(tag: &str) -> (App, PathBuf) {
     .expect("a.md");
     let dir = canonicalize_existing_path(dir);
     let doc = dir.join("docs").join("a.md");
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(dir.clone(), false);
     let source = std::fs::read_to_string(&doc).expect("a.md");
     let _ = app.update(Message::FileLoaded(Ok((doc, source))));
