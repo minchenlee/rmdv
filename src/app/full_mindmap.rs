@@ -548,20 +548,27 @@ impl App {
         }
         self.pending_ipc_file_open = None;
         self.invalidate_pending_tab_restore();
-        let enter = if self.view_mode == ViewMode::Mindmap {
-            None
-        } else {
-            Some(Message::ToggleMindmap)
-        };
+        // Switch the view under the folder first: the exit can wait for a
+        // hidden-file refresh, and must land on the headings then too.
+        self.set_document_mindmap();
         let exit = self.exit_full_mindmap(false);
-        match enter {
-            Some(enter) if self.full_mindmap.is_none() => {
-                let enter = self.update(enter);
-                Task::batch([exit, enter])
-            }
-            // A stale hidden-file snapshot refreshes before the exit lands.
-            _ => exit,
+        let checkpoint = self.checkpoint_active_tab();
+        Task::batch([exit, checkpoint])
+    }
+
+    /// Make the open document's headings the current view, from the reader
+    /// or the Zen editor.
+    pub(super) fn set_document_mindmap(&mut self) {
+        if self.view_mode == ViewMode::Raw {
+            self.sync_editor_to_source();
+            self.editor = None;
+            self.edit_history.clear();
+            self.restore_zen_chrome();
         }
+        self.view_mode = ViewMode::Mindmap;
+        // On first open (no selection yet), focus root's first child so
+        // arrow nav and the preview panel start at the top heading.
+        self.mindmap_focus_first_child();
     }
 
     /// Exit Full Mindmap without exposing a workspace snapshot built under a

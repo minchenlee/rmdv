@@ -1182,23 +1182,12 @@ impl App {
                     };
                 }
                 let restore = self.restore_body_scroll();
-                match self.view_mode {
-                    ViewMode::Mindmap => {
-                        self.mindmap_panel_drag = None;
-                        self.view_mode = ViewMode::Rendered;
-                    }
-                    ViewMode::Raw => {
-                        self.sync_editor_to_source();
-                        self.editor = None;
-                        self.edit_history.clear();
-                        self.restore_zen_chrome();
-                        self.view_mode = ViewMode::Mindmap;
-                    }
-                    ViewMode::Rendered => self.view_mode = ViewMode::Mindmap,
+                if self.view_mode == ViewMode::Mindmap {
+                    self.mindmap_panel_drag = None;
+                    self.view_mode = ViewMode::Rendered;
+                } else {
+                    self.set_document_mindmap();
                 }
-                // On first open (no selection yet), focus root's first child so
-                // arrow nav and the preview panel start at the top heading.
-                self.mindmap_focus_first_child();
                 let checkpoint = self.checkpoint_active_tab();
                 Task::batch([checkpoint, restore])
             }

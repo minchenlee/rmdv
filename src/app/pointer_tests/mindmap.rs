@@ -1298,3 +1298,23 @@ fn both_levels_share_the_panel() {
     assert!(app.mindmap_panel_open);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_document_level_shows_after_an_exit_that_waits_for_hidden_files() {
+    let (mut app, dir) = document_level("levels-hidden-refresh");
+    let _ = app.update(Message::ToggleMindmap);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    let _ = app.update(Message::ToggleFullMindmap);
+    let _ = app.update(Message::ToggleHidden);
+    let _ = app.update(Message::MindmapShowDocument);
+    let full = app.full_mindmap.as_ref().expect("the exit waits");
+    let request = full.pending_workspace_load.clone().expect("a refresh");
+    let snapshot = tree::build_workspace(&request.path, app.show_hidden).unwrap();
+    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
+        request: request.clone(),
+        result: Ok((request.path.clone(), snapshot)),
+    });
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+    let _ = std::fs::remove_dir_all(&dir);
+}
