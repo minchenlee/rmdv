@@ -309,3 +309,24 @@ fn rich_app_source_shows_which_match_is_the_current_one() {
     assert_eq!(colors("a a"), [pal.muted, pal.fg, current]);
     assert_eq!(colors("b"), [pal.muted]);
 }
+
+#[test]
+fn rich_app_source_undone_before_its_parse_drops_that_parse() {
+    let mut h = H::new(&long(3000));
+    let original = h.app.source.clone();
+    toggle(&mut h);
+    edit(&mut h, Ed::Edit(Edit::Insert('X')));
+    let _ = h.app.update(Message::SaveFile);
+    let generation = h.app.source_view.parse;
+    // Back to the text the last parse is of, saved while the worker runs.
+    let _ = h.app.update(Message::EditorUndo);
+    let _ = h.app.update(Message::SaveFile);
+    let text = format!("X{original}");
+    let kind = document_kind(h.app.file.as_deref());
+    let prepared = crate::prepare::prepare_document(&text, kind, &h.app.hl_cache, false);
+    let _ = h.app.update(Message::SourceParsed {
+        generation,
+        result: std::sync::Arc::new(Ok((text, prepared))),
+    });
+    assert!(h.app.source == original, "the superseded text landed");
+}

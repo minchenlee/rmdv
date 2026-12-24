@@ -345,10 +345,11 @@ impl App {
     /// the outline, the counts and the find results follow it. A long text
     /// is parsed on a worker, so typing goes on meanwhile.
     pub(super) fn source_settled(&mut self, text: String) -> Task<Message> {
+        // A parse still on a worker is of an older text.
+        self.source_view.parse += 1;
         if text == self.source {
             return Task::none();
         }
-        self.source_view.parse += 1;
         if text.len() < crate::prepare::OFF_THREAD_BYTES {
             self.source = text;
             self.reparse_source();
