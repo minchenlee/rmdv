@@ -49,6 +49,16 @@ fn put_caret(h: &mut H, needle: &str, byte: usize) {
     let _ = h.pixels();
 }
 
+/// Another program writes the open file.
+fn reload(h: &mut H, text: &str) {
+    let path = h.app.file.clone().unwrap();
+    let request = h.app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = h.app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path, text.into())),
+    });
+}
+
 /// One source line, the height the switch may be off by.
 const LINE: f32 = 28.0;
 
@@ -217,12 +227,7 @@ fn rich_app_source_finds_matches_in_the_source() {
 fn rich_app_source_shows_an_outside_change_and_keeps_undo() {
     let mut h = H::new("One.\n");
     toggle(&mut h);
-    let path = h.app.file.clone().unwrap();
-    let request = h.app.begin_watcher_reload(path.clone()).unwrap();
-    let _ = h.app.update(Message::FileChangedLoaded {
-        request,
-        result: Ok((path, "Theirs.\n".into())),
-    });
+    reload(&mut h, "Theirs.\n");
     let text = |h: &H| h.app.editor.as_ref().unwrap().text();
     assert_eq!(text(&h), "Theirs.\n");
     assert!(!h.app.dirty);
@@ -335,14 +340,6 @@ fn rich_app_source_undone_before_its_parse_drops_that_parse() {
 /// goes where the caret was.
 #[test]
 fn rich_app_source_keeps_the_caret_when_the_file_changes_outside() {
-    let reload = |h: &mut H, text: &str| {
-        let path = h.app.file.clone().unwrap();
-        let request = h.app.begin_watcher_reload(path.clone()).unwrap();
-        let _ = h.app.update(Message::FileChangedLoaded {
-            request,
-            result: Ok((path, text.into())),
-        });
-    };
     let text = |h: &H| h.app.editor.as_ref().unwrap().text();
     let mut h = H::new("One.\n\nTwo.\n\nThree.\n");
     toggle(&mut h);
@@ -367,4 +364,38 @@ fn rich_app_source_keeps_the_caret_when_the_file_changes_outside() {
     let at = after.find("Paragraph number 40").unwrap() + 13;
     assert_eq!(source_caret(&h), at);
     assert!((source_y(&h) - y).abs() < LINE, "{} / {y}", source_y(&h));
+}
+
+/// The reader only looks at the source while another program writes the file:
+/// the document is back at the same text and without a caret, so the keys
+/// still scroll and step instead of typing.
+#[test]
+fn rich_app_source_puts_no_caret_when_only_the_file_changed() {
+    let before = long(80);
+    let mut h = H::new(&before);
+    let _ = h.pixels();
+    let key = row_with(&h.app, "number 30 ");
+    let y = |h: &H| {
+        let (view, row) = (&rd(&h.app).view, crate::edit::ChangePart::Row);
+        view.change_top(key, &row).expect("the row") - view.scroll()
+    };
+    let _ = h.app.update(Message::Rich(Action::Scroll(900.0)));
+    let _ = h.pixels();
+    let top = y(&h);
+    assert!((0.0..200.0).contains(&top), "{top}");
+    toggle(&mut h);
+    let once = before.replace("number 3 with", "number 3\n\nA new one\n\nwith");
+    reload(&mut h, &once);
+    let _ = h.pixels();
+    reload(&mut h, &once.replace("number 9 ", "number nine "));
+    toggle(&mut h);
+    assert_eq!(rd(&h.app).view.caret(), None);
+    assert!((y(&h) - top).abs() < 1.0, "{} / {top}", y(&h));
+
+    // Taking their change back is an edit: the caret comes along.
+    toggle(&mut h);
+    reload(&mut h, &before);
+    let _ = h.app.update(Message::EditorUndo);
+    toggle(&mut h);
+    assert!(rd(&h.app).view.caret().is_some());
 }
