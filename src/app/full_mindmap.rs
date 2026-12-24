@@ -563,6 +563,10 @@ impl App {
             self.leave_source_view();
         }
         self.view_mode = ViewMode::Mindmap;
+        // The map takes the arrow keys from an open sidebar, also when the
+        // file a click there is opening arrives later.
+        self.reader_keys = true;
+        self.tree_opening = None;
         // On first open (no selection yet), focus root's first child so
         // arrow nav and the preview panel start at the top heading.
         self.mindmap_focus_first_child();
