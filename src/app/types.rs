@@ -280,12 +280,6 @@ pub(super) enum FileRefreshSkipReason {
     DocumentChanged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ZenRestoreState {
-    pub sidebar_open: bool,
-    pub search_open: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub id: u64,
@@ -354,7 +348,7 @@ pub(super) struct HistoryEntry {
     pub(super) path: PathBuf,
     /// Where the reader was, as a tab keeps it.
     pub(super) position: crate::reading_log::Position,
-    /// `Rendered` or `Mindmap`; Zen edit maps to `Rendered`.
+    /// `Rendered` or `Mindmap`; the source view maps to `Rendered`.
     pub(super) mode: ViewMode,
 }
 

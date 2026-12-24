@@ -664,8 +664,8 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
         kbd("Toggle Sidebar", "⌘B", Message::ToggleSidebar),
         kbd("Find in Document", "⌘F", Message::ToggleSearch),
         kbd("Cycle Theme", "⌘T", Message::ToggleTheme),
-        // Edit and Fold act on an open document; here they explain that.
-        kbd("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
+        // Source and Fold act on an open document; here they explain that.
+        kbd("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
         kbd("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
         kbd("Mindmap of a Folder", "⌘⇧M", Message::ToggleFullMindmap),
     ]

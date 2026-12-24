@@ -265,19 +265,36 @@ fn rich_app_m5_a_failed_save_keeps_the_edits_and_asks() {
 }
 
 #[test]
-fn rich_app_m5_zen_is_not_autosaved() {
-    let d = dir("zen");
+fn rich_app_m5_the_source_view_autosaves() {
+    use iced::widget::text_editor::{Action, Edit};
+    let d = dir("source");
     let path = d.join("a.md");
     let mut app = open(&path, "One.\n");
     let _ = app.update(Message::ToggleViewMode);
-    assert!(app.editor.is_some());
-    app.editor = Some(iced::widget::text_editor::Content::with_text("Two.\n"));
-    app.dirty = true;
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('T'))));
+    assert!(app.dirty);
+    let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
+    assert!(saves(task), "the timer saves the source");
+    let _ = app.update(Message::FileSaved {
+        result: Ok(()),
+        saved_source: "TOne.\n".into(),
+        save: 0,
+    });
+    assert!(!app.dirty);
+    assert!(app.toast.is_none(), "autosave is quiet");
+    // Leaving the file writes what was typed since.
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('w'))));
+    assert!(!app.dirty_after_autosave());
+    assert_eq!(disk(&path), "TwOne.\n");
+    // Not while the banner waits for a choice.
+    let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('o'))));
+    app.external_conflict = Some(super::conflict::ExternalConflict {
+        path: path.clone(),
+        disk: "theirs\n".into(),
+    });
     let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
     assert!(!saves(task));
-    let task = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
-    assert!(!saves(task));
-    assert_eq!(disk(&path), "One.\n");
+    assert!(app.dirty_after_autosave());
 }
 
 #[test]
@@ -812,14 +829,14 @@ fn rich_app_view_only_stays_after_a_rename() {
     assert_eq!(std::fs::read(&new).unwrap(), bytes);
 }
 
-/// Zen holds unsaved edits when another program writes the file in an older
+/// The source view holds unsaved edits when another program writes the file in an older
 /// encoding, and the user takes that version.
 #[test]
 fn rich_app_view_only_disk_version_closes_the_editor() {
     let d = dir("view-only-conflict");
     let path = d.join("a.md");
     let mut app = open(&path, "Mine.\n");
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     let _ = app.update(Message::EditorAction(
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
     ));
@@ -843,4 +860,25 @@ fn rich_app_view_only_disk_version_closes_the_editor() {
     assert_eq!(std::fs::read(&path).unwrap(), BIG5);
     let edits = crate::local_history::list(&root, &path);
     assert_eq!(disk(edits.last().expect("the edits are kept")), "xMine.\n");
+}
+
+/// The same without unsaved edits: the change alone closes the source view.
+#[test]
+fn rich_app_view_only_change_closes_a_clean_source_view() {
+    let d = dir("view-only-source");
+    let path = d.join("a.md");
+    let mut app = open(&path, "Mine.\n");
+    let _ = app.enter_source_view();
+    std::fs::write(&path, BIG5).unwrap();
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), super::loading::document_text(BIG5.to_vec()))),
+    });
+    assert!(app.editor.is_none());
+    assert_eq!(app.view_only, Some(ViewOnly::NotUtf8));
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&path).unwrap(), BIG5);
 }

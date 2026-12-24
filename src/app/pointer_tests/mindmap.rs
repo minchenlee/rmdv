@@ -1318,3 +1318,29 @@ fn the_document_level_shows_after_an_exit_that_waits_for_hidden_files() {
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Text typed in the source view is part of the document the Mindmap shows,
+/// whichever way the Mindmap opens.
+#[test]
+fn text_typed_in_the_source_view_survives_the_way_into_the_mindmap() {
+    use iced::widget::text_editor::{Action, Edit};
+    for by_folder in [false, true] {
+        let (mut app, dir) = document_level(&format!("levels-source-{by_folder}"));
+        let _ = app.update(Message::ToggleViewMode);
+        assert_eq!(app.view_mode, ViewMode::Raw);
+        for c in "typed ".chars() {
+            let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+        }
+        if by_folder {
+            let _ = app.update(Message::ToggleFullMindmap);
+            let _ = app.update(Message::MindmapShowDocument);
+        } else {
+            let _ = app.update(Message::ToggleMindmap);
+        }
+        assert!(app.full_mindmap.is_none());
+        assert_eq!(app.view_mode, ViewMode::Mindmap);
+        assert!(app.editor.is_none());
+        assert!(app.source.contains("typed "), "{:?}", app.source);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

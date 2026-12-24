@@ -679,6 +679,11 @@ pub enum Message {
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),
+    /// A worker parsed the source view's text (`App::source_settled`).
+    SourceParsed {
+        generation: u64,
+        result: std::sync::Arc<Result<(String, crate::prepare::Prepared), String>>,
+    },
     /// The file changed on disk under unsaved edits: keep the edits.
     ConflictKeepMine,
     /// The file changed on disk under unsaved edits: take the disk text.
@@ -703,9 +708,9 @@ pub enum Message {
     LinkCompletePick(usize),
     /// Link completion: close the popup, leaving the text as typed.
     LinkCompleteDismiss,
-    /// Focus the Zen editor (a click in the margin beside it).
+    /// Focus the source editor (a click in the margin beside it).
     FocusEditor,
-    /// A right press in the Zen editor: open its context menu.
+    /// A right press in the source editor: open its context menu.
     EditorContextMenu,
     /// ⌃↩, ⇧F10 or the Menu key: the menu of what the keyboard is on.
     KeyContextMenu,

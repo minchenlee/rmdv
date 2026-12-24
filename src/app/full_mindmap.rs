@@ -557,13 +557,10 @@ impl App {
     }
 
     /// Make the open document's headings the current view, from the reader
-    /// or the Zen editor.
+    /// or the source view.
     pub(super) fn set_document_mindmap(&mut self) {
         if self.view_mode == ViewMode::Raw {
-            self.sync_editor_to_source();
-            self.editor = None;
-            self.edit_history.clear();
-            self.restore_zen_chrome();
+            self.leave_source_view();
         }
         self.view_mode = ViewMode::Mindmap;
         // On first open (no selection yet), focus root's first child so

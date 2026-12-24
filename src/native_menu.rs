@@ -16,7 +16,7 @@
 //! open (`menuWillOpen:` sets it, `menuDidClose:` clears it). A key
 //! pressed with the menus closed finds no app item, so it goes on to the
 //! window as it did before the menu bar existed. The app's key handler
-//! keeps every shortcut and its per-focus behavior (text fields, the Zen
+//! keeps every shortcut and its per-focus behavior (text fields, the source
 //! editor, reader selections, modal cards), and no shortcut fires twice.
 //! A delegate that answers `menuHasKeyEquivalent:forEvent:target:action:`
 //! with NO does not do this: AppKit still finds the item, and it takes the

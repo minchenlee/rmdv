@@ -10,11 +10,12 @@
 //! - when the window closes or the app quits, synchronously: the close asks
 //!   first only when the write failed.
 //!
-//! It does not save while Zen mode edits the source (Zen keeps ⌘S), while the
-//! conflict bar waits for a choice (decision 9), or for a file the surface
+//! The source view of the document saves the same way. Nothing is saved while
+//! a conflict bar waits for a choice (decision 9), or for a file the surface
 //! does not edit (`.tex`, data files, [`ViewOnly`]). Every save writes through a
 //! temporary file and a rename ([`crate::doc_save`]).
 
+use super::conflict::ExternalConflict;
 use super::*;
 use std::time::Duration;
 
@@ -23,12 +24,12 @@ pub(crate) const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
 
 impl App {
     /// Whether the document may be saved without asking: the WYSIWYG
-    /// document of the open file has unsaved edits, Zen is closed, and no
-    /// external change waits for the user's choice.
+    /// document of the open file has unsaved edits, in it or in its source
+    /// view, and no external change waits for the user's choice.
     pub(super) fn rich_autosave_ready(&self) -> bool {
         self.rich.enabled
             && self.dirty
-            && self.editor.is_none()
+            && self.external_conflict.is_none()
             && !self.window_closing
             && self.rich.doc.as_ref().is_some_and(|rd| {
                 rd.disk.is_none() && self.file.as_deref() == Some(rd.path.as_path())
@@ -68,7 +69,7 @@ impl App {
         // A pending timer has nothing left to do.
         self.rich.autosave_gen = self.rich.autosave_gen.wrapping_add(1);
         let task = self.update(Message::SaveFile);
-        self.rich.autosave_text = Some(self.source.clone());
+        self.rich.autosave_text = self.rich.last_written.clone();
         task
     }
 
@@ -90,12 +91,15 @@ impl App {
             return true;
         };
         if disk == self.saved_source
-            || disk == self.source
+            || (self.editor.is_none() && disk == self.source)
+            || (self.editor.as_ref()).is_some_and(|ed| !self.edit_history.differs(ed, &disk))
             || self.rich.last_written.as_deref() == Some(disk.as_str())
         {
             return false;
         }
-        if let Some(rd) = self.rich.doc.as_mut() {
+        if self.editor.is_some() {
+            self.external_conflict = Some(ExternalConflict { path, disk });
+        } else if let Some(rd) = self.rich.doc.as_mut() {
             rd.disk = Some(disk);
         }
         true
@@ -103,7 +107,7 @@ impl App {
 
     /// Saves now and waits for the write, before the document goes away
     /// (another file opens, the window closes). `Ok(true)`: it saved;
-    /// `Ok(false)`: nothing to do or not allowed (Zen, the conflict bar, a
+    /// `Ok(false)`: nothing to do or not allowed (a conflict bar, a
     /// change on disk that the bar now offers); `Err`: the write failed and
     /// the document keeps its edits.
     pub(super) fn rich_autosave_blocking(&mut self) -> Result<bool, String> {
@@ -114,6 +118,7 @@ impl App {
         let Some(path) = self.file.clone() else {
             return Ok(false);
         };
+        self.sync_editor_to_source();
         let text = self.source.clone();
         // As ⌘S does: the text this write replaces goes to local history.
         if let Some(root) = self.history_root.as_ref() {
@@ -141,7 +146,7 @@ impl App {
     }
 
     /// For a guard before the document goes away: saves first when
-    /// autosave may. True while edits stay unsaved (Zen, the conflict bar,
+    /// autosave may. True while edits stay unsaved (a conflict bar,
     /// a failed write), so the guard blocks as before.
     pub(super) fn dirty_after_autosave(&mut self) -> bool {
         // An open source editor's draft goes into the document first

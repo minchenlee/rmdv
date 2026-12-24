@@ -59,12 +59,12 @@ const contracts = [
     ],
   },
   {
-    id: 'toggle-zen',
-    action: 'Toggle Zen Edit',
-    html: ['<kbd data-mod>⌘</kbd>', '<kbd>E</kbd>'],
+    id: 'toggle-source',
+    action: 'Toggle Source View',
+    html: ['<kbd data-mod>⌘</kbd>', '<kbd>⇧</kbd>', '<kbd>E</kbd>'],
     native: [
-      '"e" if cmd => return Message::ToggleViewMode',
-      '("⌘E", "Toggle Zen Edit")',
+      '"e" | "E" if cmd => return Message::ToggleViewMode',
+      '("⌘⇧E", "Toggle Source View")',
     ],
   },
   {

@@ -49,9 +49,12 @@ machine-readable IPC control interface.
   editor) changes the file while you have unsaved edits, a bar asks whether to
   keep yours or load the version on disk; without unsaved edits the file just
   reloads
-- Zen source mode (`⌘E`): the raw Markdown, saved with `⌘S`. Unsaved edits are
-  protected when you open another file and come back after a crash or a power
-  cut. Start rmdv with `RMDV_WYSIWYG=0` to turn editing in place off
+- Source view (`⌘⇧E`): the same document as raw Markdown, and back, with the
+  caret where it was. It saves itself too, `⌘Z` goes on into the edits made
+  before the switch, and `⌘F` finds in the raw text. `⌘E` works as well while
+  no caret is in the document, and `Esc` leaves
+- Unsaved edits are protected when you open another file and come back after a
+  crash or a power cut. Start rmdv with `RMDV_WYSIWYG=0` to turn editing in place off
 - 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does
@@ -197,7 +200,7 @@ the document you are reading.
 | `⌘P` | File finder | | `⌘M` | Mindmap |
 | `⌘⇧M` | Mindmap of the folder | | `⌘⌥W` | Cycle Mindmap panel width |
 | `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
-| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle Zen source mode |
+| `⌘⌥C` | Copy focused file path | | `⌘⇧E` | Toggle the source view |
 | `⌘⇧P` | Command palette | | `⌘S` | Save now |
 | `⌘O` | Open folder | | `⌘T` | Toggle theme |
 | `⌘B` | Toggle sidebar | | `⌘K 0–6` | Fold headings to level |

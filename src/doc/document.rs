@@ -204,19 +204,24 @@ impl Document {
 
     fn ensure_node(&mut self) {
         if self.nodes.is_empty() {
-            let id = self.ids.node();
-            self.nodes.push(Node {
-                id,
-                path: Vec::new(),
-                kind: Kind::Text {
-                    role: Role::Paragraph,
-                    rich: Rich::default(),
-                },
-                raw: String::new(),
-                gap: String::new(),
-                dirty: false,
-                syntax: Syntax::default(),
-            });
+            let node = self.empty_node();
+            self.nodes.push(node);
+        }
+    }
+
+    /// The paragraph a document without text holds.
+    pub(super) fn empty_node(&mut self) -> Node {
+        Node {
+            id: self.ids.node(),
+            path: Vec::new(),
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: Rich::default(),
+            },
+            raw: String::new(),
+            gap: String::new(),
+            dirty: false,
+            syntax: Syntax::default(),
         }
     }
 
@@ -491,28 +496,21 @@ impl Document {
         Some(self.splice(&tx).2)
     }
 
-    /// Replaces the content with a new parse of `source` (watcher, Zen
-    /// exit). Matched nodes keep their ids (spec 4.2); the history is
+    /// Replaces the content with a new parse of `source` (the file changed
+    /// on disk). Matched nodes keep their ids (spec 4.2); the history is
     /// cleared and the new state is the saved point. The caret is kept
     /// when its node survives.
     pub fn reload(&mut self, source: &str) -> Change {
-        let mut parsed = self.format.parse(source, &mut self.ids);
-        // A dirty node is matched by the text it writes, not its old raw.
-        let old: Vec<(NodeId, String)> = self
-            .nodes
-            .iter()
-            .map(|n| (n.id, self.written(n).into_owned()))
-            .collect();
-        match_ids(&old, &mut parsed.nodes);
-        let new_ids: HashSet<NodeId> = parsed.nodes.iter().map(|n| n.id).collect();
+        let (prefix, nodes) = self.parse_beside(source);
+        let new_ids: HashSet<NodeId> = nodes.iter().map(|n| n.id).collect();
         let removed = self
             .nodes
             .iter()
             .map(|n| n.id)
             .filter(|id| !new_ids.contains(id))
             .collect();
-        self.prefix = parsed.prefix;
-        self.nodes = parsed.nodes;
+        self.prefix = prefix;
+        self.nodes = nodes;
         self.ensure_node();
         self.history.clear();
         self.pending = None;
@@ -535,6 +533,20 @@ impl Document {
             removed,
             inserted: self.nodes.iter().map(|n| n.id).collect(),
         }
+    }
+
+    /// `source` parsed: the text before the first node, and the nodes,
+    /// with the ids of the nodes here that write the same text.
+    pub(super) fn parse_beside(&mut self, source: &str) -> (String, Vec<Node>) {
+        let mut parsed = self.format.parse(source, &mut self.ids);
+        // A dirty node is matched by the text it writes, not its old raw.
+        let old: Vec<(NodeId, String)> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id, self.written(n).into_owned()))
+            .collect();
+        match_ids(&old, &mut parsed.nodes);
+        (parsed.prefix, parsed.nodes)
     }
 
     // ---- Building transactions.

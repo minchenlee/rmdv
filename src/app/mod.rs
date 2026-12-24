@@ -46,7 +46,7 @@ const SEARCH_DEBOUNCE_MS: u64 = 80;
 const FILE_FINDER_RESULT_CAP: usize = 200;
 /// Rows the file finder renders; keyboard selection stays within them.
 const FILE_FINDER_ROW_CAP: usize = 80;
-/// The Zen editor's line height, relative to its font size.
+/// The source editor's line height, relative to its font size.
 const EDITOR_LINE_HEIGHT: f32 = 1.55;
 /// Radius of the reader panel's top-left corner next to the sidebar.
 const READER_CORNER_RADIUS: f32 = 24.0;
@@ -55,7 +55,7 @@ const READER_TOP_PAD: f32 = 56.0;
 const KEYBOARD_BUTTON_HEIGHT: f32 = 26.0; // 14px text at 1.3 line-height + 4px vertical padding on each side.
 const KEYBOARD_BUTTON_BOTTOM_PAD: f32 = 12.0;
 const KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD: f32 = 44.0;
-const ZEN_EDITOR_OVERLAY_CLEARANCE: f32 = 2.0;
+const SOURCE_VIEW_OVERLAY_CLEARANCE: f32 = 2.0;
 /// Bottom padding of the body scrollable's content. Its top padding is
 /// `App::body_top_pad`.
 const BODY_BOTTOM_PAD: f32 = 56.0;
@@ -90,20 +90,20 @@ const MINDMAP_PANEL_SETTLE_MS: u64 = 75;
 /// Keep the raw editor's final line above the floating keyboard shortcut
 /// button. Its footer-aware bottom offset is also the clearance needed for
 /// the status footer beneath it.
-fn zen_editor_bottom_inset(footer_visible: bool) -> f32 {
+fn source_view_bottom_inset(footer_visible: bool) -> f32 {
     let shortcut_bottom_pad = if footer_visible {
         KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD
     } else {
         KEYBOARD_BUTTON_BOTTOM_PAD
     };
-    shortcut_bottom_pad + KEYBOARD_BUTTON_HEIGHT + ZEN_EDITOR_OVERLAY_CLEARANCE
+    shortcut_bottom_pad + KEYBOARD_BUTTON_HEIGHT + SOURCE_VIEW_OVERLAY_CLEARANCE
 }
 
 /// Space above the raw editor's first line: it clears the hover toolbar's
 /// band, so reaching for the first line does not reveal the toolbar over it.
 /// Always mode lays the editor out below the toolbar, so the line stays put
 /// when the mode changes.
-fn zen_editor_top_inset(mode: crate::prefs::ToolbarMode) -> f32 {
+fn source_view_top_inset(mode: crate::prefs::ToolbarMode) -> f32 {
     match mode {
         crate::prefs::ToolbarMode::OnHover => TOOLBAR_BAND_H,
         crate::prefs::ToolbarMode::Always => TOOLBAR_BAND_H - TOOLBAR_H,
@@ -181,6 +181,7 @@ mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
 mod smooth_scroll;
+mod source_view;
 mod tabs;
 mod toolbar;
 mod tree_menu;
@@ -216,7 +217,7 @@ use types::*;
 pub use types::{
     HistoryDir, MindmapDir, Overlay, PendingNav, PendingRefreshFile, PendingRefreshWorkspace,
     PendingWatcherReload, ReaderHit, ReaderTarget, ScrollerFade, SidebarTab, ThemeEntry, Toast,
-    ToastAction, ToolbarView, ViewMode, ZenRestoreState,
+    ToastAction, ToolbarView, ViewMode,
 };
 use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
@@ -386,7 +387,7 @@ pub struct App {
     picker_click: PickerClick,
     /// Opt-in workspace navigator. Kept separate from the document's
     /// `ViewMode::Mindmap` state so entering/exiting it cannot disturb an open
-    /// document mindmap or Zen editor.
+    /// document mindmap or source view.
     pub full_mindmap: Option<FullMindmapState>,
     /// Monotonic across Full Mindmap sessions so a result from a mode that was
     /// exited cannot collide with a new same-path request after re-entry.
@@ -474,7 +475,7 @@ pub struct App {
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
     pub editor: Option<iced::widget::text_editor::Content>,
-    pub zen_restore: Option<ZenRestoreState>,
+    source_view: source_view::SourceView,
     /// The pointer is in the toolbar's top band (Toolbar: On hover).
     toolbar_hovered: bool,
     /// The hover toolbar is shown: while hovered, and for a short delay after.
@@ -495,7 +496,7 @@ pub struct App {
     /// The peek is sliding back out: it still draws, but takes no input.
     sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
-    /// may contain an unsaved Zen edit after switching back to rendered mode.
+    /// may contain unsaved edits after the source view was left.
     pub saved_source: String,
     pub dirty: bool,
     /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
@@ -912,7 +913,7 @@ impl Default for App {
             zoom_url: None,
             view_mode: ViewMode::Rendered,
             editor: None,
-            zen_restore: None,
+            source_view: Default::default(),
             toolbar_hovered: false,
             toolbar_revealed: false,
             toolbar_hover_generation: 0,
@@ -1228,57 +1229,6 @@ impl App {
         true
     }
 
-    fn enter_zen_edit_mode(&mut self) -> Task<Message> {
-        if self.file.is_none() {
-            return Task::none();
-        }
-        if let Some(view_only) = self.view_only {
-            return self.show_toast(view_only.reason().into());
-        }
-        // Zen edits the source: WYSIWYG edits still in the debounce first.
-        self.rich_settle_now();
-        if self.zen_restore.is_none() {
-            self.zen_restore = Some(ZenRestoreState {
-                sidebar_open: self.sidebar_open,
-                search_open: self.search_open,
-            });
-        }
-        self.sidebar_open = false;
-        self.search_open = false;
-        self.overlay = Overlay::None;
-        self.mindmap_panel_drag = None;
-        self.editor = Some(crate::source_editor::content(&self.source));
-        self.edit_history.clear();
-        self.view_mode = ViewMode::Raw;
-        // The editor handles keys only while focused; focus it so typing
-        // works right after ⌘E.
-        iced::widget::operation::focus(Self::editor_id())
-    }
-
-    fn leave_zen_edit_mode(&mut self, sync_editor: bool) {
-        if sync_editor {
-            self.sync_editor_to_source();
-        }
-        self.editor = None;
-        // The WYSIWYG document skipped the Zen reparses; take the text now.
-        self.rich_sync_after_zen();
-        self.edit_history.clear();
-        self.view_mode = ViewMode::Rendered;
-        self.restore_zen_chrome();
-    }
-
-    fn exit_zen_edit_mode(&mut self) -> Task<Message> {
-        self.leave_zen_edit_mode(true);
-        self.restore_body_scroll()
-    }
-
-    fn restore_zen_chrome(&mut self) {
-        if let Some(restore) = self.zen_restore.take() {
-            self.sidebar_open = restore.sidebar_open;
-            self.search_open = restore.search_open;
-        }
-    }
-
     fn unsaved_edits_open_message(&self) -> String {
         format!(
             "unsaved edits in {}; save or discard before opening another",
@@ -1518,7 +1468,7 @@ impl App {
             self.reader_keys = self.tree_opening.take().as_ref() != Some(&path);
         }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         if self.workspace.is_none() {
             if let Some(parent) = path.parent().map(PathBuf::from) {
@@ -2234,7 +2184,7 @@ impl App {
         iced::widget::Id::new("overlay")
     }
     fn editor_id() -> iced::widget::Id {
-        iced::widget::Id::new("zen-editor")
+        iced::widget::Id::new("source-editor")
     }
     fn toast_close_id() -> iced::widget::Id {
         iced::widget::Id::new("toast-close")
@@ -2372,7 +2322,7 @@ impl App {
     }
 
     /// Runs after every update. A list that left the screen (the sidebar
-    /// hidden, another tab, Zen, Full Mindmap) reports no pointer exit, so
+    /// hidden, another tab, Full Mindmap) reports no pointer exit, so
     /// it is no longer hovered. A list shown again is a new scrollable whose
     /// last viewport is stale, so it scrolls to the marked section, which
     /// the spy kept moving while it was hidden.
@@ -2920,15 +2870,12 @@ impl App {
     }
 
     fn scroll_to_spot(&mut self, idx: usize, spot: Spot) -> Task<Message> {
-        // The scroll Operation walks the body scrollable, which only exists in
-        // Rendered view — outline/fragment nav fired from Raw or Mindmap would
-        // otherwise no-op. Leave Zen through the normal cleanup path so editor
-        // text and chrome state do not remain stranded.
-        if self.view_mode == ViewMode::Raw {
-            self.leave_zen_edit_mode(true);
-        } else {
-            self.view_mode = ViewMode::Rendered;
+        if self.view_mode == ViewMode::Raw && self.editor.is_some() {
+            return self.source_jump(idx, spot);
         }
+        // The scroll Operation walks the body scrollable, which only exists in
+        // Rendered view — nav fired from Mindmap would otherwise no-op.
+        self.view_mode = ViewMode::Rendered;
         // The jump replaces a scroll restore still waiting for the reader's
         // first viewport report; that report would scroll away from it.
         self.body_restore = None;
@@ -3342,7 +3289,10 @@ impl App {
     }
 
     fn rebuild_matches(&mut self) {
-        self.matches = search::find_in_blocks(&self.ast, &self.query);
+        self.matches = match self.editor.as_ref() {
+            Some(ed) => self.source_matches(ed),
+            None => search::find_in_blocks(&self.ast, &self.query),
+        };
         self.match_idx = self.first_match();
         self.search_pending = false;
     }
@@ -3615,7 +3565,7 @@ impl App {
             ("Previous Heading  [", Message::HeadingStep(-1)),
             ("Next File in Folder  }", Message::FileStep(1)),
             ("Previous File in Folder  {", Message::FileStep(-1)),
-            ("Toggle Zen Edit  ⌘E", Message::ToggleViewMode),
+            ("Toggle Source View  ⌘⇧E", Message::ToggleViewMode),
             ("Increase Font Size  ⌘+", Message::FontSizeUp),
             ("Decrease Font Size  ⌘-", Message::FontSizeDown),
             ("Reset Font Size  ⌘0", Message::FontSizeReset),
@@ -3883,7 +3833,7 @@ impl App {
                 vault_open,
                 focused,
                 editing,
-                self.dirty,
+                self.dirty && !self.source_autosaves(),
             ),
             settings_open: self.settings_open,
             select_all: self.reader_select_all,
@@ -4231,71 +4181,7 @@ impl App {
                 body.into()
             } else if self.view_mode == ViewMode::Raw {
                 if let Some(ed) = self.editor.as_ref() {
-                    let editor = iced::widget::text_editor(ed)
-                        .id(Self::editor_id())
-                        .on_action(Message::EditorAction)
-                        // Filter cmd/ctrl combos so global shortcuts (⌘B, ⌘T,
-                        // ⌘E, ⌘K, ⌘M, ⌘P, ⌘O, etc.) don't ALSO get inserted
-                        // as text by the editor. Keep ⌘C/⌘X/⌘V/⌘A/⌘Z/⌘Y for
-                        // standard editor bindings — those have explicit
-                        // handlers upstream that we want to preserve.
-                        .key_binding(if self.link_complete.is_some() {
-                            editor_key_binding_completing
-                        } else {
-                            editor_key_binding
-                        })
-                        .font(editor_font())
-                        .size(self.typography.code_size)
-                        .line_height(iced::widget::text::LineHeight::Relative(EDITOR_LINE_HEIGHT))
-                        .height(Length::Fill)
-                        .padding(iced::Padding {
-                            top: zen_editor_top_inset(self.prefs.toolbar),
-                            right: 32.0,
-                            bottom: zen_editor_bottom_inset(footer_visible),
-                            left: 64.0,
-                        })
-                        .highlight_with::<crate::md_highlight::MdHighlighter>(
-                            crate::md_highlight::Settings { palette: pal },
-                            |hl, _theme| hl.to_format(),
-                        )
-                        .style(move |_, _| iced::widget::text_editor::Style {
-                            background: reader_fill.into(),
-                            border: Border {
-                                color: iced::Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 0.0.into(),
-                            },
-                            placeholder: pal.subtle,
-                            value: pal.fg,
-                            selection: pal.selection,
-                        })
-                        .height(Length::Fill);
-                    // A trackpad scrolls the editor by the finger distance.
-                    let editor = WheelGate::new(
-                        editor,
-                        Gate::EditorScroll {
-                            line_height: self.typography.code_size * EDITOR_LINE_HEIGHT,
-                        },
-                    );
-                    // A click in the empty margin beside the editor column
-                    // focuses the editor; clicks inside it are captured by the
-                    // editor and never reach this area.
-                    iced::widget::mouse_area(
-                        container(
-                            container(editor)
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .max_width(self.reading_max_width()),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill),
-                    )
-                    .on_press(Message::FocusEditor)
-                    // The editor ignores right presses: they open its menu
-                    // and leave its focus and selection alone.
-                    .on_right_press(Message::EditorContextMenu)
-                    .into()
+                    self.source_body(ed, pal)
                 } else {
                     let fallback = text(self.source.as_str())
                         .font(crate::fonts::MONO)
@@ -4502,7 +4388,7 @@ impl App {
         // Always: the toolbar sits above everything in the reader panel; the
         // panel's own fill shows through it. It is a layer over the reader's
         // reserved top strip, not a column row: a stack stops at the press
-        // the toolbar takes, so the Zen editor below keeps its focus.
+        // the toolbar takes, so the source editor below keeps its focus.
         let reader_with_search: Element<'_, Message> = if toolbar_always {
             stack![
                 container(reader_with_search)

@@ -135,7 +135,7 @@ fn always_toolbar_shows_file_name_dirty_dot_and_named_controls() {
         &tips(&mut ui, &app),
         &[
             "Read  Esc",
-            "Edit  ⌘E",
+            "Source  ⌘⇧E",
             "Mind Map  ⌘M",
             "Save  ⌘S",
             "Find  ⌘F",
@@ -406,7 +406,7 @@ fn always_mode_has_no_hover_band() {
     assert!(!has(&messages, |m| matches!(m, Message::ToolbarHover(_))));
 }
 
-// --- 4. View switching, Zen exit and save, mind maps ------------------------------
+// --- 4. View switching, leaving the source, save, mind maps ------------------------------
 
 #[test]
 fn view_switch_moves_between_read_edit_and_mind_map() {
@@ -865,14 +865,14 @@ fn hover_band_leaves_the_vault_search_bar_its_controls() {
 }
 
 #[test]
-fn zen_editor_text_starts_below_the_toolbar_in_both_modes() {
+fn source_view_text_starts_below_the_toolbar_in_both_modes() {
     use crate::prefs::ToolbarMode;
     // On hover the band lies over the editor; Always lays the editor out
     // below the toolbar. Either way the first line clears the band.
-    assert!(zen_editor_top_inset(ToolbarMode::OnHover) >= TOOLBAR_BAND_H);
+    assert!(source_view_top_inset(ToolbarMode::OnHover) >= TOOLBAR_BAND_H);
     assert_eq!(
-        zen_editor_top_inset(ToolbarMode::Always) + TOOLBAR_H,
-        zen_editor_top_inset(ToolbarMode::OnHover),
+        source_view_top_inset(ToolbarMode::Always) + TOOLBAR_H,
+        source_view_top_inset(ToolbarMode::OnHover),
         "switching modes does not move the editor text"
     );
 }
@@ -880,13 +880,13 @@ fn zen_editor_text_starts_below_the_toolbar_in_both_modes() {
 // --- Review fixes: focus, padding, and stale hover --------------------------------
 
 #[test]
-fn always_toolbar_clicks_keep_the_zen_editor_focused() {
+fn always_toolbar_clicks_keep_the_source_view_focused() {
     use super::group2::apply_ui;
     let mut app = always(long_doc_app());
     let mut ui = PointerUi::new();
     let _ = ui.move_to(&app, Point::new(640.0, 400.0));
     apply_ui(&mut app, &mut ui, vec![Message::ToggleViewMode]);
-    assert_eq!(ui.focused(&app, "zen-editor"), Some(true));
+    assert_eq!(ui.focused(&app, "source-editor"), Some(true));
     let typed = ui.type_char(&app, 'x');
     apply_ui(&mut app, &mut ui, typed);
     assert!(app.dirty, "the typed key reached the editor");
@@ -899,12 +899,12 @@ fn always_toolbar_clicks_keep_the_zen_editor_focused() {
     let name = ui.text_bounds(&app, "pointer-long.md").expect("file name");
     for (what, at) in [
         ("Save", center(save)),
-        ("Edit", center(edit)),
+        ("Source", center(edit)),
         ("blank space", center(name)),
     ] {
         let _ = ui.click(&app, at);
         assert_eq!(
-            ui.focused(&app, "zen-editor"),
+            ui.focused(&app, "source-editor"),
             Some(true),
             "a click on the toolbar's {what} keeps the editor focused"
         );
@@ -1019,7 +1019,7 @@ const VIEW_SEGMENTS: [&str; 3] = ["view-read", "view-edit", "view-mindmap"];
 fn view_switch_segments_are_equal_width_icons() {
     let app = always(long_doc_app());
     let mut ui = PointerUi::new();
-    for label in ["Read", "Edit", "Mind Map"] {
+    for label in ["Read", "Source", "Mind Map"] {
         assert!(
             ui.text_bounds(&app, label).is_none(),
             "{label} is an icon, not a word"
