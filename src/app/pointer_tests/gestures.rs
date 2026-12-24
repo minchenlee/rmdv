@@ -385,7 +385,7 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
 
     // Over text with nothing to go back to; a link then adds a Back stop
     // while the pointer rests. The redraw after that update refreshes it.
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     let at = over_reader_text(&mut ui, &app);
     ui.move_to(&app, at);
