@@ -15,6 +15,8 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::{mouse, Event, Point, Rectangle, Size, Vector};
 use iced_runtime::user_interface::{Cache, UserInterface};
 
+mod source_view;
+
 const SIZE: Size = Size::new(1280.0, 800.0);
 
 #[derive(Default)]
@@ -536,7 +538,7 @@ fn rich_app_bare_keys_scroll_while_reading_and_are_blocked_while_editing() {
     assert!(ast_text(&h.app).starts_with("jParagraph number 0 "));
 }
 
-// ---- save, Zen, reload ----
+// ---- save, source view, reload ----
 
 #[test]
 fn rich_app_save_writes_markdown_and_clears_dirty() {
@@ -564,7 +566,7 @@ fn rich_app_save_writes_markdown_and_clears_dirty() {
 }
 
 #[test]
-fn rich_app_zen_round_trip_keeps_ids() {
+fn rich_app_source_round_trip_keeps_ids() {
     let mut h = H::new("# Title\n\nOne.\n\nTwo.\n");
     let before = ids(&h.app);
     let k = row_with(&h.app, "One");
@@ -576,7 +578,7 @@ fn rich_app_zen_round_trip_keeps_ids() {
         .view
         .set_caret(Some(TextPos { key: k, byte: 0 }));
     h.type_text("Z");
-    // Zen takes the edit still in the debounce.
+    // The source view takes the edit still in the debounce.
     let _ = h.app.update(Message::ToggleViewMode);
     assert_eq!(h.app.view_mode, ViewMode::Raw);
     assert_eq!(
@@ -584,7 +586,7 @@ fn rich_app_zen_round_trip_keeps_ids() {
         "# Title\n\nZOne.\n\nTwo.\n"
     );
     assert!(!h.app.rich_shown());
-    // An edit in Zen.
+    // An edit in the source view.
     h.app.editor = Some(iced::widget::text_editor::Content::with_text(
         "# Title\n\nZOne.\n\nTwo!\n",
     ));
@@ -869,8 +871,8 @@ fn caret_at(h: &H, needle: &str, byte: usize) {
 }
 
 #[test]
-fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
-    // Every way out of Zen syncs the document: here ⌘M, twice.
+fn rich_app_review_1_source_then_mindmap_keeps_the_edits() {
+    // Every way out of the source view syncs the document: here ⌘M, twice.
     let mut h = H::new("# T\n\nOne.\n\nTwo.\n\nThree.\n");
     let _ = h.app.update(Message::ToggleViewMode);
     assert_eq!(h.app.view_mode, ViewMode::Raw);
@@ -881,7 +883,7 @@ fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
     assert_eq!(h.app.view_mode, ViewMode::Mindmap);
     let _ = h.app.update(Message::ToggleMindmap);
     assert_eq!(h.app.view_mode, ViewMode::Rendered);
-    let _ = h.shot("10-zen-mindmap-back");
+    let _ = h.shot("10-source-mindmap-back");
     assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOne!\n");
     assert_eq!(h.app.ast.len(), 2);
     assert_eq!(rd(&h.app).view.row_count(), 2);
@@ -892,7 +894,7 @@ fn rich_app_review_1_zen_then_mindmap_keeps_the_zen_edits() {
 }
 
 #[test]
-fn rich_app_review_1_ipc_mindmap_from_zen_keeps_the_zen_edits() {
+fn rich_app_review_1_ipc_mindmap_from_source_keeps_the_edits() {
     let mut h = H::new("# T\n\nOne.\n\nTwo.\n");
     let _ = h.app.update(Message::ToggleViewMode);
     h.app.editor = Some(iced::widget::text_editor::Content::with_text(
@@ -911,7 +913,7 @@ fn rich_app_review_1_ipc_mindmap_from_zen_keeps_the_zen_edits() {
     assert_eq!(h.app.view_mode, ViewMode::Mindmap);
     let _ = h.app.update(Message::ToggleMindmap);
     assert_eq!(h.app.view_mode, ViewMode::Rendered);
-    let _ = h.shot("11-zen-mindmap-zen-back");
+    let _ = h.shot("11-source-mindmap-back");
     assert_eq!(rd(&h.app).doc.markdown(), "# T\n\nOnly.\n");
     assert_eq!(h.app.ast.len(), 2);
 }
@@ -979,7 +981,7 @@ fn rich_app_review_3_save_after_a_conflict_clears_the_bar() {
 }
 
 #[test]
-fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
+fn rich_app_review_4_external_change_in_source_view_shows_the_toast() {
     let mut h = H::new("One.\n");
     let path = h.app.file.clone().unwrap();
     caret_at(&h, "One", 0);
@@ -991,18 +993,18 @@ fn rich_app_review_4_external_change_in_zen_shows_the_toast() {
         .app
         .pending_watcher_reload
         .clone()
-        .expect("Zen starts a watcher reload for the conflict banner, as with the flag off");
+        .expect("the source view starts a watcher reload for the conflict banner");
     let _ = h.app.update(Message::FileChangedLoaded {
         request,
         result: Ok((path, "External.\n".into())),
     });
     assert!(
         h.app.external_conflict.is_some(),
-        "the Zen user gets the conflict banner, as with the flag off"
+        "the source view gets the conflict banner"
     );
     assert!(
         rd(&h.app).disk.is_none(),
-        "the WYSIWYG conflict bar stays closed while Zen owns the conflict"
+        "the WYSIWYG conflict bar stays closed while the source view owns the conflict"
     );
 }
 
@@ -1353,7 +1355,7 @@ fn rich_app_m1keys_flag_off_keeps_cmd_b_and_adds_cmd_backslash() {
     }
     let _ = app.update(key(&app, cmd_backslash("\\")));
     assert_ne!(app.sidebar_open, open);
-    // Zen: ⌘B and ⌘\ both still toggle the sidebar.
+    // Source view: ⌘B and ⌘\ both still toggle the sidebar.
     let _ = app.update(Message::ToggleViewMode);
     assert!(app.editor.is_some());
     assert!(matches!(
@@ -2082,7 +2084,7 @@ fn rich_text_structure_app_mode_switch_closes_link_field_and_restores_keys() {
     h.app.view_mode = ViewMode::Rendered;
     assert!(h.app.rich_shown());
 
-    // Mouse-clicking mode switch into Zen Edit closes the link field and keeps keys working.
+    // A mode switch by mouse to the source closes the link field and keeps keys working.
     let _ = h.app.update(Message::ToggleViewMode);
     assert_eq!(h.app.view_mode, ViewMode::Raw);
     assert!(!h.app.rich_shown());

@@ -13,6 +13,7 @@
 //!   lines, about five times the finger distance at a 20 px line. A mouse
 //!   wheel (lines) keeps the editor's own speed.
 
+use crate::app::source_view::Seen;
 use crate::app::Message;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell};
@@ -58,6 +59,7 @@ pub(in crate::app) enum Gate {
 pub(in crate::app) struct WheelGate<'a> {
     content: Element<'a, Message>,
     gate: Gate,
+    seen: Option<&'a Seen>,
 }
 
 impl<'a> WheelGate<'a> {
@@ -65,7 +67,15 @@ impl<'a> WheelGate<'a> {
         Self {
             content: content.into(),
             gate,
+            seen: None,
         }
+    }
+
+    /// Notes where the editor's caret is drawn, for the switch back to the
+    /// document.
+    pub(in crate::app) fn seen(mut self, seen: &'a Seen) -> Self {
+        self.seen = Some(seen);
+        self
     }
 }
 
@@ -360,6 +370,17 @@ impl<'a> Widget<Message, iced::Theme, iced::Renderer> for WheelGate<'a> {
             shell,
             viewport,
         );
+        // The editor tells the input method where its caret is as it is
+        // redrawn, while it has the focus.
+        if let (Some(seen), Event::Window(iced::window::Event::RedrawRequested(_))) =
+            (self.seen, event)
+        {
+            let bounds = layout.bounds();
+            seen.size.set(Some(bounds.size()));
+            if let iced::advanced::InputMethod::Enabled { cursor, .. } = shell.input_method() {
+                seen.caret_y.set(Some(cursor.y - bounds.y));
+            }
+        }
     }
 
     fn mouse_interaction(

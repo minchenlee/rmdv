@@ -14,6 +14,7 @@ mod input_rules;
 mod model;
 mod rich;
 mod rich_blocks;
+mod source;
 mod transaction;
 
 #[cfg(test)]
@@ -24,6 +25,8 @@ mod fuzz_tests;
 mod gate_tests;
 #[cfg(test)]
 mod rich_blocks_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod spelling_tests;
 #[cfg(test)]
@@ -42,4 +45,5 @@ pub use model::{
 };
 pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 pub use rich_blocks::{is_supported_image_ext, linked_file_asset, pasted_image_asset, IMAGE_EXTS};
+pub use source::SourcePlace;
 pub use transaction::{Change, EditKind, Transaction};

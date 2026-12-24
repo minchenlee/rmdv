@@ -85,7 +85,7 @@ pub(super) fn tilde_path(path: &std::path::Path, home: Option<&std::path::Path>)
 }
 
 /// PDFs are extracted to markdown for viewing only; their source isn't editable
-/// text, so edit mode (⌘E / `ViewMode::Raw`) is disabled for them.
+/// text, so the source view (`ViewMode::Raw`) is disabled for them.
 pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
     path.and_then(|p| p.extension())
         .and_then(|e| e.to_str())

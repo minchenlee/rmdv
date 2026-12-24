@@ -4,9 +4,12 @@
 mod markdown;
 mod markdown_parse;
 mod markdown_spell;
+mod markdown_trace;
 mod markdown_write;
 
 pub use markdown::Markdown;
+
+use std::ops::Range;
 
 use super::model::{Container, Ids, Node, NodeId};
 use super::rich::MarkKind;
@@ -201,4 +204,50 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// Sets the item start marker at `item_depth` to ordered number `num` and
     /// marks the node dirty so display numbering stays intact when item 0 changes.
     fn set_list_number(&self, _node: &mut Node, _item_depth: usize, _num: u64) {}
+
+    /// Where the text of `node` is in `written`, the text the node is
+    /// written as: one entry for a text or code leaf, one per cell (row by
+    /// row, the header first) for a table. Empty when it is not known.
+    fn trace(&self, _node: &Node, _written: &str) -> Vec<Traced> {
+        Vec::new()
+    }
+}
+
+/// Where the characters of a text are in what a node is written as.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Traced {
+    /// Where the first character is, or would be written.
+    pub start: usize,
+    /// Each character: its byte in the text and its range as written.
+    pub chars: Vec<(usize, Range<usize>)>,
+    /// Bytes of the text.
+    pub len: usize,
+}
+
+impl Traced {
+    /// The written offset of a caret at `byte` of the text: behind the
+    /// character before it, so typing goes on in that character's style.
+    pub fn written_at(&self, byte: usize) -> usize {
+        let k = self.chars.partition_point(|c| c.0 < byte);
+        match k.checked_sub(1) {
+            Some(before) => self.chars[before].1.end,
+            None => self.chars.first().map_or(self.start, |c| c.1.start),
+        }
+    }
+
+    /// The written offset where the character at `byte` of the text starts,
+    /// for the start of a selection.
+    pub fn starts_at(&self, byte: usize) -> usize {
+        let k = self.chars.partition_point(|c| c.0 < byte);
+        self.chars
+            .get(k)
+            .map_or_else(|| self.written_at(byte), |c| c.1.start)
+    }
+
+    /// The byte of the text a caret at written offset `at` stands at: in
+    /// front of the first character that ends after it.
+    pub fn text_at(&self, at: usize) -> usize {
+        let k = self.chars.partition_point(|c| c.1.end <= at);
+        self.chars.get(k).map_or(self.len, |c| c.0)
+    }
 }

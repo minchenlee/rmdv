@@ -1,4 +1,4 @@
-//! The Zen editor's context menu (MDV-048 P6): Cut, Copy, Paste, and
+//! The source editor's context menu (MDV-048 P6): Cut, Copy, Paste, and
 //! Select All. The editor keeps its focus and selection, and the manual
 //! undo stack covers Cut and Paste.
 
@@ -7,9 +7,9 @@ use super::tree_menu::{menu_line, menu_lines, right_press, runs};
 use super::*;
 use iced::widget::text_editor::{Action, Edit};
 
-const EDITOR: &str = "zen-editor";
+const EDITOR: &str = "source-editor";
 
-/// The long document in the Zen editor, focused.
+/// The long document in the source editor, focused.
 fn editing() -> (App, PointerUi) {
     let mut app = long_doc_app();
     let mut ui = PointerUi::new();

@@ -237,12 +237,7 @@ fn an_outline_removed_under_the_pointer_does_not_stay_hovered() {
         apply(app, messages);
         assert!(app.outline_hovered);
     };
-    // Zen hides the sidebar with the pointer over the outline.
-    hover(&mut app, &mut ui);
-    send(&mut app, &mut ui, Message::ToggleViewMode);
-    assert!(!app.outline_hovered, "Zen took the outline away");
-    send(&mut app, &mut ui, Message::ToggleViewMode);
-    // Full Mindmap does too.
+    // Full Mindmap hides the sidebar with the pointer over the outline.
     hover(&mut app, &mut ui);
     send(&mut app, &mut ui, Message::ToggleFullMindmap);
     assert!(app.full_mindmap.is_some());

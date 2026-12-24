@@ -178,6 +178,26 @@ pub fn find_in_blocks(blocks: &[(BlockId, Block)], query: &str) -> Matches {
     out
 }
 
+/// The matches in `lines`; a match's block is its line.
+pub fn find_in_lines(lines: impl Iterator<Item = impl AsRef<str>>, query: &str) -> Matches {
+    let mut out = Matches::default();
+    if query.is_empty() {
+        return out;
+    }
+    let lowered = query.to_lowercase();
+    let mut lower = String::new();
+    let mut total = 0;
+    for (index, line) in lines.enumerate() {
+        let n = count_lowered_into(line.as_ref(), &lowered, &mut lower);
+        if n > 0 {
+            total += n;
+            out.blocks.push(index);
+            out.ends.push(total);
+        }
+    }
+    out
+}
+
 /// Number of case-insensitive hits of `lowered_needle` inside `block`.
 pub(crate) fn block_match_count(block: &Block, lowered_needle: &str) -> usize {
     let mut text = String::new();
