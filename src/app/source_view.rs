@@ -394,12 +394,24 @@ impl App {
     /// Another program changed the open file: the source view shows it, and
     /// ⌘Z brings the text before it back.
     pub(super) fn source_reload(&mut self, text: String) -> Task<Message> {
+        let (page, top) = (self.source_page(), self.source_top_inset());
         let Some(ed) = self.editor.as_mut() else {
             return Task::none();
         };
         let before = ed.text();
+        // The caret stays at its text: the user may be about to type there.
+        let cursor = ed.cursor();
+        let moved = |at| crate::history::follow(&before, &text, offset_of(ed, at));
+        let head = moved(cursor.position);
+        let anchor = cursor.selection.map(moved);
         crate::history::replace_text(ed, &text);
+        let cursor = Cursor {
+            position: position_at(ed, head),
+            selection: anchor.map(|at| position_at(ed, at)),
+        };
         self.edit_history.replaced(ed, before);
+        let y = (self.source_view.seen.caret_y.get()).unwrap_or(top);
+        crate::source_editor::show(ed, page, cursor, y - top);
         self.source_view.undone_before = 0;
         self.rich.last_written = None;
         self.bump_file_refresh_generation();

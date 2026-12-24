@@ -194,6 +194,41 @@ fn text_is(ed: &Content, text: &str) -> bool {
     rest.is_empty()
 }
 
+/// Where a caret at byte `at` of `current` belongs once the text has become
+/// `target`: at the same text. Between two changes it follows its line, and
+/// in a line that is gone it stays as near as it can.
+pub fn follow(current: &str, target: &str, at: usize) -> usize {
+    let (start, current_end, target_end) = changed_span(current, target);
+    if at <= start {
+        return at;
+    }
+    if at >= current_end {
+        return at - current_end + target_end;
+    }
+    let line_start = |text: &str, at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = |text: &str, at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let from = line_start(current, at);
+    let line = &current[from..line_end(current, at)];
+    let near = at.min(target_end);
+    let mut begins = line_start(target, start);
+    let mut found: Option<usize> = None;
+    if !line.is_empty() {
+        for other in target[begins..line_end(target, target_end)].split('\n') {
+            if other == line && found.is_none_or(|f| begins.abs_diff(from) < f.abs_diff(from)) {
+                found = Some(begins);
+            }
+            begins += other.len() + 1;
+        }
+    }
+    match found {
+        Some(begins) => begins + (at - from),
+        None => (0..=near)
+            .rev()
+            .find(|&i| target.is_char_boundary(i))
+            .unwrap_or(0),
+    }
+}
+
 /// Turn the whole of `ed` into `target`, as [`replace_lines`] does.
 pub fn replace_text(ed: &mut Content, target: &str) {
     let current = ed.text();

@@ -330,3 +330,41 @@ fn rich_app_source_undone_before_its_parse_drops_that_parse() {
     });
     assert!(h.app.source == original, "the superseded text landed");
 }
+
+/// Another program writes the file while the user types: the next letter
+/// goes where the caret was.
+#[test]
+fn rich_app_source_keeps_the_caret_when_the_file_changes_outside() {
+    let reload = |h: &mut H, text: &str| {
+        let path = h.app.file.clone().unwrap();
+        let request = h.app.begin_watcher_reload(path.clone()).unwrap();
+        let _ = h.app.update(Message::FileChangedLoaded {
+            request,
+            result: Ok((path, text.into())),
+        });
+    };
+    let text = |h: &H| h.app.editor.as_ref().unwrap().text();
+    let mut h = H::new("One.\n\nTwo.\n\nThree.\n");
+    toggle(&mut h);
+    reload(&mut h, "One.\n\nTwo.\n\nThree 3.\n");
+    edit(&mut h, Ed::Edit(Edit::Insert('X')));
+    assert_eq!(text(&h), "XOne.\n\nTwo.\n\nThree 3.\n");
+
+    // Changes above and below the caret, in a long note: the same letter,
+    // at the same height.
+    let before = long(80);
+    let mut h = H::new(&before);
+    let _ = h.pixels();
+    put_caret(&mut h, "number 40 ", 12);
+    toggle(&mut h);
+    let y = source_y(&h);
+    let after = before
+        .replace("number 3 ", "number three, and more of it ")
+        .replace("number 9 with", "number 9\n\nA new one\n\nwith")
+        .replace("number 60 ", "number sixty ");
+    reload(&mut h, &after);
+    let _ = h.pixels();
+    let at = after.find("Paragraph number 40").unwrap() + 13;
+    assert_eq!(source_caret(&h), at);
+    assert!((source_y(&h) - y).abs() < LINE, "{} / {y}", source_y(&h));
+}
