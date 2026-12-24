@@ -40,6 +40,8 @@ struct Entered {
     cursor: Cursor,
     /// The document had a caret, so it gets one back.
     caret: bool,
+    /// Undo entries that are changes from outside, not edits made here.
+    theirs: usize,
 }
 
 /// What the editor's gate saw of the editor as it was drawn last.
@@ -116,6 +118,7 @@ impl App {
         self.source_view.entered = Some(Entered {
             cursor: editor.cursor(),
             caret: start.caret,
+            theirs: 0,
         });
         self.editor = Some(editor);
         self.edit_history.clear();
@@ -219,6 +222,11 @@ impl App {
         }
     }
 
+    /// Nothing was moved or typed in the source view since it was `entered`.
+    fn only_looked(&self, entered: &Entered, ed: &Content) -> bool {
+        entered.cursor == ed.cursor() && entered.theirs == self.edit_history.len()
+    }
+
     /// Leaves the source view for the WYSIWYG surface or the reader, with
     /// the caret where it was in the source.
     pub(super) fn exit_source_view(&mut self) -> Task<Message> {
@@ -226,8 +234,7 @@ impl App {
         let left = self.editor.as_ref().map(|ed| {
             let cursor = ed.cursor();
             let selection = cursor.selection.filter(|s| *s != cursor.position);
-            let stayed =
-                entered.is_some_and(|e| e.cursor == cursor) && self.edit_history.is_empty();
+            let stayed = entered.is_some_and(|e| self.only_looked(&e, ed));
             (
                 offset_of(ed, cursor.position),
                 selection.map(|s| offset_of(ed, s)),
@@ -237,11 +244,19 @@ impl App {
             )
         });
         let caret_y = self.source_view.seen.caret_y.get();
+        // Another program's change: the rows are still those from before it.
+        let top = (self.rich.doc.as_ref())
+            .filter(|rd| entered.is_some_and(|e| e.theirs > 0) && rd.view.scroll() > 0.0)
+            .and_then(|rd| rd.view.top_spot());
         self.leave_source_view();
         let Some((head, anchor, had_caret, stayed, line)) = left else {
             return self.restore_body_scroll();
         };
         if stayed && !had_caret {
+            let shown = self.rich.doc.as_ref().filter(|_| self.rich_shown());
+            if let Some((rd, (key, within))) = shown.zip(top) {
+                rd.view.hold(key, HeldSpot::Part(within), HeldAt::Top);
+            }
             return self.restore_body_scroll();
         }
         if self.rich_shown() {
@@ -393,6 +408,8 @@ impl App {
     /// ⌘Z brings the text before it back.
     pub(super) fn source_reload(&mut self, text: String) -> Task<Message> {
         let (page, top) = (self.source_page(), self.source_top_inset());
+        let looked = (self.source_view.entered.as_ref().zip(self.editor.as_ref()))
+            .is_some_and(|(entered, ed)| self.only_looked(entered, ed));
         let Some(ed) = self.editor.as_mut() else {
             return Task::none();
         };
@@ -410,13 +427,20 @@ impl App {
         self.edit_history.replaced(ed, before);
         let y = (self.source_view.seen.caret_y.get()).unwrap_or(top);
         crate::source_editor::show(ed, page, cursor, y - top);
+        if let Some(entered) = self.source_view.entered.as_mut().filter(|_| looked) {
+            entered.cursor = ed.cursor();
+            entered.theirs = self.edit_history.len();
+        }
         self.source_view.undone_before = 0;
         self.rich.last_written = None;
         self.bump_file_refresh_generation();
-        self.saved_source.clone_from(&text);
+        let text_before = std::mem::replace(&mut self.saved_source, text.clone());
         self.dirty = false;
         self.refresh_link_complete();
-        self.source_settled(text)
+        let settled = self.source_settled(text);
+        let file = self.file.clone();
+        self.document_loaded(file.as_deref(), text_before);
+        settled
     }
 
     /// Whether `saved` is the text of the newest save. In the source view

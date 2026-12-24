@@ -746,6 +746,18 @@ fn row_marker(m: doc::ItemMarker) -> Marker {
 }
 
 impl RichDoc {
+    /// Tells this document apart from another one, and from itself after an
+    /// edit.
+    pub(super) fn edits(&self) -> (u64, u64) {
+        (self.epoch, self.generation)
+    }
+
+    /// The `ast` entry that holds row `key`.
+    pub(super) fn entry_of_row(&self, key: RowKey) -> Option<usize> {
+        let i = self.doc.index_of(NodeId(key))?;
+        Some(self.entry_start(self.group_of(i)))
+    }
+
     fn key_of(&self, i: usize) -> RowKey {
         self.doc.nodes()[i].id().get()
     }
@@ -1536,6 +1548,9 @@ impl App {
                 ]
                 .into();
             }
+        }
+        if let Some(card) = self.before_card() {
+            surface = iced::widget::stack![surface, card].into();
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -2457,7 +2472,7 @@ impl App {
     pub(super) fn rich_paste_place(&mut self) -> PastePlace {
         let target = self.rich_menu_target();
         PastePlace {
-            doc: self.rich.doc.as_ref().map(|rd| (rd.epoch, rd.generation)),
+            doc: self.rich.doc.as_ref().map(RichDoc::edits),
             target,
         }
     }
@@ -2465,7 +2480,7 @@ impl App {
     /// The clipboard's text arrived. It goes where the paste was asked for,
     /// or nowhere: the document may have changed since.
     fn rich_paste_from_menu(&mut self, place: &PastePlace, text: String) -> Task<Message> {
-        let now = self.rich.doc.as_ref().map(|rd| (rd.epoch, rd.generation));
+        let now = self.rich.doc.as_ref().map(RichDoc::edits);
         if now != place.doc || self.editor.is_some() {
             return self.show_error_toast("The document changed, so nothing was pasted.".into());
         }
@@ -2553,6 +2568,9 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        if self.change_action(&action) {
+            return Task::none();
+        }
         if let Action::HoverLink(hover) = action {
             const SURFACE_LINK_SOURCE: u64 = u64::MAX;
             return match hover {
@@ -4163,6 +4181,7 @@ impl App {
                 self.dirty = true;
             }
         }
+        self.document_saved();
     }
 
     /// The one sync point for every way out of the source view (Esc, ⌘M,
@@ -4469,7 +4488,7 @@ fn node_text(node: &doc::Node) -> Option<&str> {
 }
 
 /// The line of ``` before a code block's text.
-fn is_fenced(node: &doc::Node) -> bool {
+pub(super) fn is_fenced(node: &doc::Node) -> bool {
     matches!(node.kind(), Kind::Code { .. }) && node.raw().trim_start().starts_with(['`', '~'])
 }
 
@@ -4741,7 +4760,7 @@ fn table_cells(t: &doc::Table) -> impl Iterator<Item = Option<&doc::Rich>> + '_ 
 }
 
 /// The start and length of each cell in a table row's text.
-fn table_starts(t: &doc::Table) -> Vec<(usize, usize)> {
+pub(super) fn table_starts(t: &doc::Table) -> Vec<(usize, usize)> {
     let mut at = 0;
     table_cells(t)
         .map(|c| {

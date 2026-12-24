@@ -64,6 +64,9 @@ impl App {
         if let Some(draft) = self.sync_draft() {
             task = Task::batch([task, draft]);
         }
+        if let Some(changes) = self.changes_after_update() {
+            task = Task::batch([task, changes]);
+        }
         // The two-finger swipe bridge reads its state from AppKit too.
         crate::native_swipe::set_armed(self.swipe_directions());
         self.sync_toolbar_band();
@@ -2374,6 +2377,8 @@ impl App {
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
             Message::WindowFocused(id) => {
                 self.window_active = true;
+                // Not every folder says when it changes.
+                self.look_at_folder();
                 self.dispatch_message(Message::RefreshWindowMode(id))
             }
             Message::SystemLookChanged => self.set_system_look(crate::system_look::current()),
@@ -2392,6 +2397,7 @@ impl App {
                 let autosave = self.rich_autosave_now();
                 Task::batch([
                     autosave,
+                    self.window_left(),
                     self.refresh_window_mode_after_native_transition(id),
                 ])
             }
@@ -3507,6 +3513,7 @@ impl App {
                     if let Some(ws) = workspace.as_ref() {
                         match tree::build_workspace(&ws, self.show_hidden) {
                             Ok(snapshot) => {
+                                self.folder_listed(Listing::of(ws, &snapshot, self.show_hidden));
                                 self.workspace_files = snapshot.files;
                                 self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
                                 self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -4757,6 +4764,7 @@ impl App {
             | Message::ContextMenuActivate
             | Message::ContextMenuChoose(_)
             | Message::ContextMenuClose => Task::none(),
+            Message::Changes(message) => self.changes_message(message),
             Message::ToggleAutoFocusOnNav => {
                 self.prefs.auto_focus_on_nav = !self.prefs.auto_focus_on_nav;
                 self.save_prefs();

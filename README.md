@@ -37,6 +37,12 @@ machine-readable IPC control interface.
 - Every file opens where you left it, also after its tab was closed; `⌘⇧T`
   reopens closed tabs
 - Go to a heading (`⌘⇧O`) or follow a link (`f`) by typing part of its text
+- See what changed since you last read it: when an agent, a colleague or
+  `git pull` changes the open folder, new files appear in the sidebar, changed
+  ones get a dot, and in the document a bar marks each new or changed passage.
+  `n` / `N` go from change to change and on to the next file, and `b` shows
+  what was there before. What you have read is kept on your computer only, and
+  a switch in Settings turns the marks off
 - Live reload: edits in your editor reflect instantly
 - Edit in place: click into the text you are reading and type, as in a notes
   app. Typed Markdown (`# `, `- `, `**bold**`, `` `code` ``) turns into
@@ -211,6 +217,7 @@ the document you are reading.
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
 | `[` / `]` | Previous / next heading | | `{` / `}` | Previous / next file in folder |
+| `n` / `N` | Next / previous change (`F7` / `⇧F7` while editing) | | `b` | Show the text before a change |
 | `⌘⇧O` | Go to heading | | `f` | Follow a link |
 | `/` | Search in document | | `⌘⇧T` | Reopen closed tab |
 | `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |

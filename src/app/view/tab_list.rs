@@ -42,7 +42,14 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
     for (index, tab) in app.tabs.tabs.iter().enumerate() {
         let hovered = app.tab_hovered == Some(index)
             || app.tab_press.is_some_and(|press| press.index == index);
-        rows = rows.push(tab_row(index, tab, index == app.tabs.active, hovered, pal));
+        rows = rows.push(tab_row(
+            index,
+            tab,
+            index == app.tabs.active,
+            hovered,
+            app.has_unread(&tab.path),
+            pal,
+        ));
     }
     let list = scrollable(rows)
         .id(iced::widget::Id::new(TAB_LIST_SCROLL_ID))
@@ -85,6 +92,7 @@ fn tab_row<'a>(
     tab: &'a crate::tabs::Tab,
     active: bool,
     hovered: bool,
+    unread: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
     let label = container(
@@ -100,7 +108,7 @@ fn tab_row<'a>(
         .style(move |_, status| ghost_style(status, pal))
         .on_press(Message::TabClose(index));
     let content = irow![
-        icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle),
+        changes::file_icon(unread, pal),
         Space::new().width(7.0),
         label,
         close,
