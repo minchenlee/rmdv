@@ -5,6 +5,7 @@ use super::*;
 use crate::edit::{Action, Edit, TextPos};
 use iced::futures::stream::{BoxStream, SelectAll};
 use iced::futures::StreamExt;
+use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::{mouse, Event, Size};
 use iced_runtime::user_interface::{Cache, UserInterface};
 
@@ -238,6 +239,25 @@ impl Desk {
         let more = if pill.more { " [more]" } else { "" };
         let next = pill.next.map(|next| format!(" > {}", self.inside(next)));
         format!("{}{more}{}", pill.label, next.unwrap_or_default())
+    }
+
+    /// A key press, as the app gets it.
+    fn key(&mut self, key: Key, modifiers: Modifiers, repeat: bool) {
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        });
+        let message = key_message(self.app.key_context(), event, false);
+        self.send(message);
+        self.settle();
+        self.draw();
     }
 
     fn toast(&mut self) -> String {
@@ -599,6 +619,32 @@ fn a_walk_goes_from_change_to_change_and_file_to_file() {
 }
 
 #[test]
+fn a_walk_starts_with_what_is_on_screen() {
+    let old = paragraphs(60);
+    let mut desk = Desk::new(&[("a.md", &old)]);
+    let new = old
+        .replace("Paragraph 1 has", "Paragraph 1 had")
+        .replace("Paragraph 3 has", "Paragraph 3 had")
+        .replace("Paragraph 50 has", "Paragraph 50 had");
+    desk.write("a.md", new);
+    desk.look();
+    desk.open("a.md");
+    desk.read(LONG_LOOK);
+    let para = |k: usize| Some(format!("a.md: Paragraph {k} had a few words."));
+    // Two count as read by now, and the walk takes them along.
+    for k in [1, 3, 50] {
+        desk.step(1);
+        assert_eq!(desk.at(), para(k));
+    }
+    desk.send(Message::Changes(ChangesMessage::Leave));
+    desk.step(-1);
+    assert_eq!(desk.at(), para(3), "back from the middle of the screen");
+    desk.step(1);
+    desk.step(1);
+    assert_eq!(desk.toast(), "No more changes");
+}
+
+#[test]
 fn a_step_back_lands_on_the_last_change_of_the_file_before() {
     let old = paragraphs(60);
     let mut desk = Desk::new(&[("a.md", &old), ("b.md", "One.\n")]);
@@ -784,4 +830,55 @@ fn a_change_that_shows_nowhere_is_named() {
     desk.open("a.md");
     assert_eq!(desk.pill(), "Only hidden text changed");
     assert_eq!(desk.dots(), [""; 0], "there is no more to see");
+}
+
+#[test]
+fn the_keys_go_through_the_changes() {
+    let old = paragraphs(60);
+    let mut desk = Desk::new(&[("a.md", &old)]);
+    desk.open("a.md");
+    let mut new = old;
+    for k in [1, 30, 58] {
+        new = new.replace(
+            &format!("Paragraph {k} has"),
+            &format!("Paragraph {k} once had"),
+        );
+    }
+    desk.write("a.md", new);
+    desk.open("a.md");
+    let para = |k: usize| Some(format!("a.md: Paragraph {k} once had a few words."));
+    let key = |c: &str| Key::Character(c.into());
+    let (none, shift) = (Modifiers::empty(), Modifiers::SHIFT);
+    desk.key(key("n"), none, false);
+    assert_eq!(desk.at(), para(1));
+    desk.key(key("n"), none, true);
+    assert_eq!(desk.at(), para(1), "a key held down is one step");
+    desk.key(key("n"), none, false);
+    assert_eq!(desk.at(), para(30));
+    desk.key(key("n"), shift, false);
+    assert_eq!(desk.at(), para(1));
+    desk.key(Key::Named(Named::F7), none, false);
+    assert_eq!(desk.at(), para(30));
+
+    desk.key(key("b"), none, false);
+    assert!(desk.app.before_card().is_some());
+    desk.key(Key::Named(Named::Escape), none, false);
+    assert!(desk.app.before_card().is_none());
+    assert_eq!(desk.at(), para(30), "the card goes first");
+    desk.key(Key::Named(Named::Escape), none, false);
+    assert_eq!(desk.at(), None);
+    assert!(!desk.app.change_shown());
+
+    // With a caret in the text the letters type, and F7 still steps.
+    desk.type_in("Paragraph 30", "I say: ");
+    assert!(desk.app.key_context().rich_editing);
+    desk.key(key("n"), none, false);
+    assert_eq!(desk.at(), None);
+    desk.key(Key::Named(Named::F7), none, false);
+    assert_eq!(desk.at(), para(58), "the first one after the caret");
+    desk.key(Key::Named(Named::F7), shift, false);
+    assert_eq!(desk.at(), para(30));
+    desk.send(Message::Changes(ChangesMessage::Leave));
+    desk.key(Key::Named(Named::F7), shift, false);
+    assert_eq!(desk.at(), para(1), "the first one before it");
 }

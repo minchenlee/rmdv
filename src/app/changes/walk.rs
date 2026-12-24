@@ -106,22 +106,20 @@ impl App {
             let next = next.or_else(|| at.iter().find(|(k, _)| unread(*k)));
             return next.map(|(k, _)| *k);
         }
-        // Where a jump lands, so one just landed on is not the next.
-        let here = rd.view.center_line();
-        let ahead = |top: f32| {
-            if dir > 0 {
-                top > here + 1.0
-            } else {
-                top < here - 1.0
-            }
+        // A walk starts at the caret, or without one at the first change on
+        // screen or below it. That one may count as read by now, but a walk
+        // that starts further on would seem to have lost some.
+        let scroll = rd.view.scroll();
+        let caret = self.rich_editing().then(|| rd.view.caret_rect()).flatten();
+        let caret = caret.filter(|caret| (0.0..rd.view.viewport_height()).contains(&caret.y));
+        let ahead = |top: f32| match caret {
+            Some(caret) if dir > 0 => top > scroll + caret.y + 1.0,
+            Some(caret) => top < scroll + caret.y - caret.height / 2.0,
+            None if dir > 0 => top >= scroll,
+            None => top < rd.view.center_line() - 1.0,
         };
-        let on_screen = |top: f32| dir > 0 && top >= rd.view.scroll();
-        let new = at.iter().filter(|(k, _)| unread(*k));
-        let next = new
-            .clone()
-            .find(|(_, top)| ahead(*top) || on_screen(*top))
-            .or_else(|| new.clone().next())
-            .or_else(|| at.iter().find(|(_, top)| ahead(*top)));
+        let next = at.iter().find(|(_, top)| ahead(*top));
+        let next = next.or_else(|| at.iter().find(|(k, _)| unread(*k)));
         next.map(|(k, _)| *k)
     }
 
@@ -141,7 +139,7 @@ impl App {
     pub(in crate::app) fn can_step(&self) -> bool {
         let shown = |change: &Change| !change.places.is_empty();
         self.reader_shows_document()
-            && (self.next_unread(1).is_some()
+            && (self.unread_elsewhere()
                 || self
                     .open_changes()
                     .is_some_and(|(_, marked, _)| marked.changes.iter().any(shown)))
@@ -150,6 +148,11 @@ impl App {
     /// Whether anything in the open folder is unread.
     pub(in crate::app) fn any_unread(&self) -> bool {
         !self.changes.dots.is_empty()
+    }
+
+    /// Whether another document than the open one is unread.
+    pub(in crate::app) fn unread_elsewhere(&self) -> bool {
+        self.next_unread(1).is_some()
     }
 
     /// The next document with something new, in the sidebar's order, without

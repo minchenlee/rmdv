@@ -58,13 +58,16 @@ pub(in crate::app) fn toolbar<'a>(
     // history, each disabled while it has nowhere to go.
     let mut left = irow![].spacing(2).align_y(iced::Alignment::Center);
     if app.workspace.is_some() && !full_mindmap && !sidebar_visible {
+        let show = tool_button(
+            ic::PANEL_LEFT_OPEN,
+            Some(Message::ToggleSidebar),
+            false,
+            pal,
+        );
+        // The dots are in there, out of sight.
+        let unread = app.unread_elsewhere();
         left = left.push(action_tip(
-            tool_button(
-                ic::PANEL_LEFT_OPEN,
-                Some(Message::ToggleSidebar),
-                false,
-                pal,
-            ),
+            changes::badged(show, unread, Padding::from([6, 7]), pal),
             "Show Sidebar",
             Some("⌘B"),
             Position::Bottom,

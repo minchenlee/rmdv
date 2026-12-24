@@ -11,7 +11,7 @@ mod tests;
 mod view;
 mod walk;
 
-pub(super) use view::{file_icon, folder_icon};
+pub(super) use view::{badged, file_icon, folder_icon};
 
 use super::*;
 use crate::changes::{self as text, Hunk, LineHash, Lines, Version};

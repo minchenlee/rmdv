@@ -36,6 +36,9 @@ const CARD_ROOM: f32 = 180.0;
 const CARD_LEAST: f32 = 90.0;
 /// A longer passage ends in "…": the card is for a look.
 const MOST_TEXT: usize = 20_000;
+const CARD_LINE: f32 = 1.55;
+
+type Words<'a> = iced::advanced::text::Span<'a, Message, iced::Font>;
 
 fn dot<'a>(size: f32, color: Color) -> Element<'a, Message> {
     container(Space::new())
@@ -71,13 +74,25 @@ pub(in crate::app) fn folder_icon<'a>(
 ) -> Element<'a, Message> {
     let glyph = if open { ic::FOLDER_OPEN } else { ic::FOLDER };
     let glyph = icon::glyph(glyph, ICON, pal.subtle);
-    if open || !unread {
-        return glyph.into();
+    badged(glyph, !open && unread, Padding::ZERO, pal)
+}
+
+/// `icon` with a dot on its lower right corner when something in it is
+/// unread. `padding` is the room the icon has around it.
+pub(in crate::app) fn badged<'a>(
+    icon: impl Into<Element<'a, Message>>,
+    unread: bool,
+    padding: Padding,
+    pal: Palette,
+) -> Element<'a, Message> {
+    if !unread {
+        return icon.into();
     }
     let badge = container(dot(BADGE, pal.accent))
+        .padding(padding)
         .align_right(Length::Fill)
         .align_bottom(Length::Fill);
-    iced::widget::stack![glyph, badge].into()
+    iced::widget::stack![icon.into(), badge].into()
 }
 
 impl App {
@@ -277,34 +292,27 @@ fn shortened(name: &str, most: usize) -> String {
 
 /// One passage as the document showed it, the words that are gone tinted.
 fn passage_view(passage: &Passage, most: usize, pal: Palette) -> Element<'_, Message> {
-    let (size, font) = match passage.look {
-        Look::Code | Look::Source => (12.5, fonts::MONO),
-        Look::Heading => {
-            let mut bold = iced::Font::with_name("Inter");
-            bold.weight = iced::font::Weight::Semibold;
-            (14.0, bold)
-        }
-        Look::Text | Look::Item(_) | Look::Cells => (14.0, iced::Font::with_name("Inter")),
-    };
+    let code = matches!(passage.look, Look::Code | Look::Source);
+    let heading = passage.look == Look::Heading;
+    let size = if code { 12.5 } else { 14.0 };
     let mut end = passage.text.len().min(most);
     while !passage.text.is_char_boundary(end) {
         end -= 1;
     }
-    let mut spans: Vec<iced::advanced::text::Span<'_, Message, iced::Font>> = Vec::new();
+    let mut spans: Vec<Words<'_>> = Vec::new();
     let mut push = |range: Range<usize>, gone: bool| {
         // Between two cells of a table row, a rule.
         for (i, cell) in passage.text[range].split('\t').enumerate() {
             if i > 0 {
                 spans.push(span("  │  ").color(pal.floating_menu_muted()));
             }
-            if !cell.is_empty() {
-                let cell = span(cell);
+            in_faces(cell, code, heading, |words| {
                 spans.push(if gone {
-                    cell.background(pal.removed_tint())
+                    words.background(pal.removed_tint())
                 } else {
-                    cell
+                    words
                 });
-            }
+            });
         }
     };
     let mut at = 0;
@@ -320,13 +328,15 @@ fn passage_view(passage: &Passage, most: usize, pal: Palette) -> Element<'_, Mes
     }
     let words = rich_text(spans)
         .size(size)
-        .font(font)
+        .line_height(CARD_LINE)
+        .font(iced::Font::with_name("Inter"))
         .color(pal.floating_menu_fg())
         .width(Length::Fill);
     match &passage.look {
         Look::Item(marker) => iced::widget::row![
             text(marker.as_str())
                 .size(size)
+                .line_height(CARD_LINE)
                 .color(pal.floating_menu_muted()),
             words
         ]
@@ -334,4 +344,36 @@ fn passage_view(passage: &Passage, most: usize, pal: Palette) -> Element<'_, Mes
         .into(),
         _ => words.into(),
     }
+}
+
+/// `text` in the faces that the document sets it in: Chinese in the bundled
+/// ones, as another face would draw some characters another way.
+fn in_faces<'a>(text: &'a str, code: bool, heading: bool, mut push: impl FnMut(Words<'a>)) {
+    use iced::font::Weight;
+    let mut set = |part: &'a str, mut font: iced::Font, weight: Weight| {
+        if heading {
+            font.weight = weight;
+        }
+        push(span(part).font(font));
+    };
+    crate::render::for_text_runs(text, |run, cjk| {
+        if !cjk && code {
+            set(run, fonts::MONO, Weight::Normal);
+        } else if !cjk {
+            set(run, iced::Font::with_name("Inter"), Weight::Semibold);
+        } else if code {
+            for (part, sc) in fonts::sc_segments(run) {
+                let face = if sc {
+                    fonts::CjkFace::Sc
+                } else {
+                    fonts::CjkFace::Tc
+                };
+                set(part, iced::Font::with_name(face.family()), Weight::Normal);
+            }
+        } else {
+            for (part, face) in fonts::cjk_segments(run) {
+                set(part, iced::Font::with_name(face.family()), Weight::Bold);
+            }
+        }
+    });
 }
