@@ -1711,15 +1711,23 @@ fn plain_or(parts: &[(&str, Option<MarkKind>)]) -> Rich {
 
 /// The written node reads back as the model alone, and also after an HTML
 /// block whose ``` line stops the CJK emphasis rewrite for the rest of the
-/// file.
+/// file. The writer may use `_` where the model has `*`.
 fn assert_reads_back_in_both(rich: &Rich) {
+    let stars = |r: &Rich| {
+        let mut r = r.clone();
+        r.apply(0..r.len(), |m| {
+            m.delim = Delim::Star;
+            m.strong_delim = Delim::Star;
+        });
+        r
+    };
     let node = text_node(rich.clone(), Role::Paragraph, vec![], Syntax::default());
     let (back, count, written) = reparse(&node);
     assert_eq!(count, 1, "{written:?}");
-    assert_eq!(&back, rich, "alone: {written:?}");
+    assert_eq!(stars(&back), stars(rich), "alone: {written:?}");
     let after_html = doc(&format!("<div>\n```\n</div>\n\n{written}"));
-    let last = after_html.nodes().last().unwrap().rich().cloned();
-    assert_eq!(last.as_ref(), Some(rich), "after HTML: {written:?}");
+    let last = after_html.nodes().last().unwrap().rich().unwrap();
+    assert_eq!(stars(last), stars(rich), "after HTML: {written:?}");
 }
 
 #[test]
@@ -1798,6 +1806,24 @@ fn rich_doc_wp4_random_found_cjk_punct_before_a_nested_opener() {
     assert_model_matches_file(&d);
     let rich = d.node(id).unwrap().rich().unwrap().clone();
     assert_reads_back_in_both(&rich);
+}
+
+/// `***字**%**字***`: beside Chinese the third run also closes, and closed
+/// the italic.
+#[test]
+fn rich_doc_bold_and_italic_that_overlap_beside_chinese() {
+    let mut both = Marks::default();
+    both.set(MarkKind::Bold, true);
+    both.set(MarkKind::Italic, true);
+    for kind in [MarkKind::Bold, MarkKind::Italic] {
+        for middle in ["%", "，", "字", "a"] {
+            let mut rich = Rich::default();
+            rich.push("字", &both);
+            rich.push(middle, marked(&[("x", kind)]).runs().next().unwrap().1);
+            rich.push("字", &both);
+            assert_reads_back_in_both(&rich);
+        }
+    }
 }
 
 // ---- M1 trial: code is not inclusive (ProseMirror `inclusive: false`).

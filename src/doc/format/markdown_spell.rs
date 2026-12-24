@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::markdown_parse::{read_inline, Piece};
 use super::markdown_write::{full_spelling, strip_prefixed_lines, write_inline, Care, Context};
 use crate::doc::model::{Heads, Kind, Node, Role, Spelling};
-use crate::doc::rich::{HardBreak, MarkKind, Marks, Rich, StrikeDelim};
+use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
 /// What the text is written in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,32 +174,59 @@ fn alike(got: &[Cell<'_>], want: &[Cell<'_>]) -> bool {
 
 /// `source`, alone in `place`, reads as `want` (tidy).
 fn reads_as(source: &str, want: &[Cell<'_>], place: Place, strict: bool) -> bool {
-    let ok = |cjk| read_inline(source, place, cjk).is_some_and(|r| alike(&cells(&r.0), want));
     // Whether the CJK emphasis rewrite runs over a line can depend on the
     // rest of the file, so new syntax must read well with and without it.
-    ok(true) && (!strict || !source.contains('*') || source.is_ascii() || ok(false))
+    read_inline(source, place, true).is_some_and(|r| alike(&cells(&r.0), want))
+        && !(strict && needs_rewrite(source, want, place))
+}
+
+/// `source` does not read as `want` without the CJK emphasis rewrite.
+fn needs_rewrite(source: &str, want: &[Cell<'_>], place: Place) -> bool {
+    let read = || read_inline(source, place, false);
+    source.contains('*') && !source.is_ascii() && !read().is_some_and(|r| alike(&cells(&r.0), want))
 }
 
 /// The text with the fewest escapes that reads back.
 pub(super) fn canonical(rich: &Rich, place: Place) -> String {
+    spell(rich, place, true)
+}
+
+fn spell(rich: &Rich, place: Place, strict: bool) -> String {
     let rich = &tidy(rich);
     if rich.is_empty() {
         return String::new();
     }
     let want = cells(rich);
     for care in [Care::None, Care::Some] {
-        let s = write_inline(rich, place.context(), care);
-        if reads_as(&s, &want, place, true) {
+        let mut s = write_inline(rich, place.context(), care);
+        if !strict {
+            s = fewer_references(s, &want, place);
+        }
+        if reads_as(&s, &want, place, strict) {
             return s;
         }
         if care == Care::None {
-            if let Some(s) = with_few_escapes(&s, 0, &want, place) {
+            if let Some(s) = with_few_escapes(&s, 0, &want, place, strict) {
                 return s;
             }
         }
     }
     if let Some(plainer) = plainer(rich) {
-        return canonical(&plainer, place);
+        return spell(&plainer, place, strict);
+    }
+    // Bold and italic that overlap may need a delimiter each: a run of `_`
+    // never pairs with one of `*`.
+    let under: [fn(&mut Marks); 2] = [
+        |m| m.delim = Delim::Underscore,
+        |m| m.strong_delim = Delim::Underscore,
+    ];
+    for set in under {
+        let mut two = rich.clone();
+        two.apply(0..rich.len(), set);
+        let s = write_inline(&two, place.context(), Care::Some);
+        if reads_as(&s, &want, place, strict) {
+            return s;
+        }
     }
     // Styles that overlap in the middle of a word may have no spelling. It
     // is better to lose one of them than to show its delimiters as text.
@@ -216,13 +243,34 @@ pub(super) fn canonical(rich: &Rich, place: Place) -> String {
             kinds.iter().for_each(|&k| m.set(k, false))
         });
         let want = cells(&less);
-        let reads = |s: &str| reads_as(s, &want, place, true);
+        let reads = |s: &str| reads_as(s, &want, place, strict);
         out = full_spelling(&less, place.context(), reads);
         if reads(&out) {
             break;
         }
     }
     out
+}
+
+/// `source` without the character references it reads the same without.
+fn fewer_references(mut source: String, want: &[Cell<'_>], place: Place) -> String {
+    let mut from = 0;
+    while let Some(at) = source[from..].find("&#").map(|k| from + k) {
+        let Some(end) = source[at..].find(';').map(|k| at + k) else {
+            break;
+        };
+        from = end + 1;
+        let c = source[at + 2..end].parse().ok().and_then(char::from_u32);
+        if let Some(c) = c {
+            let mut plain = source.clone();
+            plain.replace_range(at..from, c.encode_utf8(&mut [0; 4]));
+            if reads_as(&plain, want, place, false) {
+                source = plain;
+                from = at + c.len_utf8();
+            }
+        }
+    }
+    source
 }
 
 /// A text that looks the same with less that is hard to write, when there is
@@ -259,6 +307,9 @@ struct Mapped<'a> {
     rich: Rich,
     /// The source of each character, its escape included.
     at: Vec<Range<usize>>,
+    /// It needs the CJK emphasis rewrite to read so. That runs here, then,
+    /// and an edit may need it too.
+    rewritten: bool,
 }
 
 /// `None`: the source does not read as `rich`.
@@ -269,6 +320,7 @@ fn map(sp: &Spelling, place: Place) -> Option<Mapped<'_>> {
     if !alike(&got, &cells(&rich)) {
         return None;
     }
+    let rewritten = needs_rewrite(&sp.source, &got, place);
     let mut at = Vec::with_capacity(got.len());
     let bytes = sp.source.as_bytes();
     let (mut piece, mut end) = (0, 0);
@@ -295,6 +347,7 @@ fn map(sp: &Spelling, place: Place) -> Option<Mapped<'_>> {
         source: &sp.source,
         rich,
         at,
+        rewritten,
     })
 }
 
@@ -305,6 +358,7 @@ const MAX: usize = 64 * 1024;
 /// came from: a head of one and a tail of one (the same, or two that merged).
 fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
     let cs = cells(new);
+    let strict = !from.iter().any(|m| m.rewritten);
     let ends: Vec<(usize, usize)> = from
         .iter()
         .map(|m| {
@@ -412,7 +466,7 @@ fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
         if care == Care::None {
             // An edit can make syntax of what was text (`x$3`).
             for out in &tried {
-                if let Some(out) = with_few_escapes(out, head_end, &cs, place) {
+                if let Some(out) = with_few_escapes(out, head_end, &cs, place, strict) {
                     return Some(out);
                 }
             }
@@ -426,7 +480,13 @@ fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
 
 /// `source` with one or two more backslashes, close to byte `near`, when that
 /// makes it read as `want`.
-fn with_few_escapes(source: &str, near: usize, want: &[Cell<'_>], place: Place) -> Option<String> {
+fn with_few_escapes(
+    source: &str,
+    near: usize,
+    want: &[Cell<'_>],
+    place: Place,
+    strict: bool,
+) -> Option<String> {
     const TRIES: usize = 12;
     let mut spots: Vec<usize> = source
         .char_indices()
@@ -442,7 +502,7 @@ fn with_few_escapes(source: &str, near: usize, want: &[Cell<'_>], place: Place) 
         for &i in at {
             out.insert(i, '\\');
         }
-        reads_as(&out, want, place, true).then_some(out)
+        reads_as(&out, want, place, strict).then_some(out)
     };
     let one = spots.iter().take(TRIES).find_map(|&i| put(&[i]));
     one.or_else(|| {
@@ -594,18 +654,18 @@ pub(super) fn respell(node: &mut Node, old: &[&Node]) {
         .collect();
     let heads = known.iter().find(|k| k.0).and_then(|k| k.1.heads.clone());
     let own = known.iter().all(|k| k.1.own);
-    let source = if own || shown.is_empty() || shown.len() > MAX {
-        None
+    let mapped: Vec<Mapped<'_>> = if own || shown.is_empty() || shown.len() > MAX {
+        Vec::new()
     } else {
         // The place may be another than that of the old leaf (`# a` in a
         // paragraph): `map` checks that the source reads there too.
-        let mapped: Vec<Mapped<'_>> = known.iter().filter_map(|k| map(&k.1, place)).collect();
-        mapped
-            .iter()
-            .find(|m| m.rich == shown)
-            .map(|m| m.source.to_string())
-            .or_else(|| splice(&shown, &mapped, place))
+        known.iter().filter_map(|k| map(&k.1, place)).collect()
     };
+    let source = mapped
+        .iter()
+        .find(|m| m.rich == shown)
+        .map(|m| m.source.to_string())
+        .or_else(|| splice(&shown, &mapped, place));
     let author = known
         .iter()
         .find(|k| k.0 && !k.1.own)
@@ -625,7 +685,8 @@ pub(super) fn respell(node: &mut Node, old: &[&Node]) {
             .filter(|t| slashes(t) < slashes(&s) && t.replace('\\', "") == s.replace('\\', ""));
         fewer.unwrap_or(s)
     });
-    let source = source.unwrap_or_else(|| canonical(rich, place));
+    let strict = !mapped.iter().any(|m| m.rewritten);
+    let source = source.unwrap_or_else(|| spell(rich, place, strict));
     node.syntax.spelling = Some(Arc::new(Spelling {
         rich: rich.clone(),
         source,

@@ -174,7 +174,6 @@ impl App {
                 }
             }
             Cmd::Mode { mode, focus } => {
-                let is_pdf = is_view_only_path(self.file.as_deref());
                 match mode {
                     // Handled by the arm above.
                     Mode::FullMindmap => {}
@@ -185,8 +184,8 @@ impl App {
                             self.view_mode = ViewMode::Rendered;
                         }
                     }
-                    // PDFs are view-only: coerce edit requests to View.
-                    Mode::Edit if is_pdf => self.view_mode = ViewMode::Rendered,
+                    // Nothing to edit: coerce the request to View.
+                    Mode::Edit if self.view_only.is_some() => self.view_mode = ViewMode::Rendered,
                     Mode::Edit => {
                         follow_up = self.enter_source_view();
                     }

@@ -502,6 +502,9 @@ pub struct App {
     /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
     pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
+    /// Set when the open document cannot be edited or saved. It goes with
+    /// the text that was loaded, so a rename of the file does not change it.
+    view_only: Option<ViewOnly>,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
     pub reader_select_all: bool,
@@ -921,6 +924,7 @@ impl Default for App {
             dirty: false,
             edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
+            view_only: None,
             reader_select_all: false,
             folded: HashSet::new(),
             hovered_heading: None,
@@ -1380,9 +1384,10 @@ impl App {
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
+                        let view_only = ViewOnly::of(&path, &src);
                         let prepared =
                             crate::prepare::prepare_document(&src, kind, &hl, defer_long_code);
-                        (path, src, prepared)
+                        (path, src, view_only, prepared)
                     })
                     .await
                     .map_err(|e| e.to_string())
@@ -1393,7 +1398,8 @@ impl App {
                 },
             );
         }
-        self.apply_loaded_file_now(path, src, None)
+        let view_only = ViewOnly::of(&path, &src);
+        self.apply_loaded_file_now(path, src, view_only, None)
     }
 
     /// The prepared document of `apply_loaded_file`'s worker, when it is
@@ -1401,7 +1407,7 @@ impl App {
     pub(super) fn accept_prepared_document(
         &mut self,
         generation: u64,
-        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+        result: PreparedDocument,
     ) -> Task<Message> {
         if generation != self.prepare_generation {
             return Task::none();
@@ -1412,7 +1418,9 @@ impl App {
         }
         let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
         match result {
-            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Ok((path, src, view_only, prepared)) => {
+                self.apply_loaded_file_now(path, src, view_only, Some(prepared))
+            }
             Err(error) => {
                 self.error = Some(error);
                 Task::none()
@@ -1424,6 +1432,7 @@ impl App {
         &mut self,
         path: PathBuf,
         src: String,
+        view_only: Option<ViewOnly>,
         mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
         let uncolored = prepared
@@ -1501,6 +1510,8 @@ impl App {
         } else {
             self.place_now()
         };
+        let view_only_before =
+            std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());
@@ -1570,6 +1581,10 @@ impl App {
         }
         if switching_file {
             fetches.push(measure_reader(Self::scroll_id()));
+        }
+        // Nothing else tells why such a file takes no typing.
+        if self.view_only == Some(ViewOnly::NotUtf8) && view_only_before != self.view_only {
+            fetches.push(self.show_error_toast(ViewOnly::NotUtf8.reason().into()));
         }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
@@ -3029,9 +3044,8 @@ impl App {
         let rich_owns = self.rich.enabled
             && self.editor.is_none()
             && self.file.is_some()
+            && self.view_only.is_none()
             && !is_tex_path(self.file.as_deref())
-            && !is_pdf_path(self.file.as_deref())
-            && !is_csv_path(self.file.as_deref())
             && !self.is_data_doc;
         if matches!(kind, crate::prepare::Kind::Data(_)) {
             // One synthesized block: no identity to carry, no links.

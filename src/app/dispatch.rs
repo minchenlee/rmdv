@@ -2659,6 +2659,10 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // The text is not the file's own: never write it back.
+                if let Some(view_only) = self.view_only {
+                    return self.show_error_toast(view_only.reason().into());
+                }
                 // WYSIWYG edits still in the debounce belong in this write.
                 self.rich_settle_now();
                 // A write can race a refresh read even when the visible text
@@ -3217,8 +3221,13 @@ impl App {
                             return Task::none();
                         }
                     }
-                    // Another program's change shows in the source view.
-                    if !self.dirty && same_file && self.editor.is_some() {
+                    // Another program's change shows in the source view, unless
+                    // the text may not be the file's own: opening it finds out.
+                    if !self.dirty
+                        && same_file
+                        && self.editor.is_some()
+                        && !ViewOnly::possible(path, source)
+                    {
                         return self.source_reload(source.clone());
                     }
                 }

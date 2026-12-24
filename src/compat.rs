@@ -389,8 +389,9 @@ fn reads_as_math(body: &str) -> bool {
 }
 
 /// The bare web addresses in `src`, as GitHub links them: from `https://`,
-/// `http://` or `www.` to the next space, less trailing punctuation.
-pub fn bare_urls(src: &str) -> Vec<std::ops::Range<usize>> {
+/// `http://` or `www.` to the next space, less trailing punctuation. An
+/// address also ends at the reader's own `markers` (`preprocess_cjk_emphasis`).
+pub fn bare_urls(src: &str, markers: Option<[char; 2]>) -> Vec<std::ops::Range<usize>> {
     if !(src.contains("://") || src.contains("www.")) {
         return Vec::new();
     }
@@ -419,7 +420,7 @@ pub fn bare_urls(src: &str) -> Vec<std::ops::Range<usize>> {
                 c.is_whitespace()
                     || c.is_control()
                     || matches!(c, '<' | '>' | '"' | '`' | '|' | ']' | '\\')
-                    || ('\u{E000}'..='\u{F8FF}').contains(&c)
+                    || markers.is_some_and(|m| m.contains(&c))
                     || matches!(c, '\u{3001}'..='\u{303F}' | '\u{FF01}'..='\u{FF60}' | '\u{2018}'..='\u{201F}')
             })
             .unwrap_or(rest.len());
@@ -2111,7 +2112,8 @@ mod tests {
     #[test]
     fn bare_urls_end_where_the_sentence_goes_on() {
         let urls = |s: &str| -> Vec<String> {
-            bare_urls(s).into_iter().map(|r| s[r].to_string()).collect()
+            let found = bare_urls(s, None).into_iter();
+            found.map(|r| s[r].to_string()).collect()
         };
         assert_eq!(urls("(see http://a.b/c_(d))."), ["http://a.b/c_(d)"]);
         assert_eq!(

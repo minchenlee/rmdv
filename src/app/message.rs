@@ -167,7 +167,7 @@ pub enum Message {
     /// only while `generation` is still the latest.
     DocumentPrepared {
         generation: u64,
-        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+        result: PreparedDocument,
     },
     /// Colors of the open document's long code blocks, by block index, worked
     /// out after its text was shown.

@@ -68,6 +68,12 @@ impl App {
             None => self.source.clone(),
         };
         let task = self.snapshot_task(c.path.clone(), mine.clone());
+        if ViewOnly::possible(&c.path, &c.disk) {
+            // Perhaps not for an editor: opening the file again finds out.
+            self.dirty = false;
+            let load = self.apply_loaded_file(c.path, c.disk);
+            return Task::batch([task, load]);
+        }
         if let Some(ed) = self.editor.as_mut() {
             crate::history::replace_text(ed, &c.disk);
             self.edit_history.replaced(ed, mine);

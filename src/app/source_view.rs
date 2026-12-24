@@ -77,11 +77,8 @@ impl App {
         if self.file.is_none() {
             return Task::none();
         }
-        if is_pdf_path(self.file.as_deref()) {
-            return self.show_toast("PDFs are view-only".into());
-        }
-        if is_csv_path(self.file.as_deref()) {
-            return self.show_toast("CSV files are view-only".into());
+        if let Some(view_only) = self.view_only {
+            return self.show_toast(view_only.reason().into());
         }
         let focus = iced::widget::operation::focus(Self::editor_id());
         if self.view_mode == ViewMode::Raw && self.editor.is_some() {

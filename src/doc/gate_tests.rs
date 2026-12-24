@@ -407,6 +407,9 @@ fn rich_gate4_cjk_emphasis_reads_as_in_the_reader() {
         ),
         ("前面**「引號」**後面\n", "「引號」"),
         ("- **列表中的中文重點。**\n", "列表中的中文重點。"),
+        ("成長 **12%**，主要來自企業方案。\n", "12%"),
+        ("進度**100%**完成\n", "100%"),
+        ("執行**`cargo build`**指令\n", "cargo build"),
     ] {
         let mut d = doc(src);
         assert_eq!(d.markdown(), src, "open");

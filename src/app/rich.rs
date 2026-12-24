@@ -1326,10 +1326,7 @@ impl App {
         }
         let from_source = std::mem::take(&mut self.rich.source_stale);
         let Some(path) = self.file.clone().filter(|_| {
-            !is_tex_path(self.file.as_deref())
-                && !is_pdf_path(self.file.as_deref())
-                && !is_csv_path(self.file.as_deref())
-                && !self.is_data_doc
+            self.view_only.is_none() && !is_tex_path(self.file.as_deref()) && !self.is_data_doc
         }) else {
             self.rich.doc = None;
             self.rich_dismiss_popups();
@@ -6203,8 +6200,12 @@ impl App {
     pub(crate) fn rich_for_test(source: &str) -> App {
         let mut app = App::default();
         app.rich.enabled = true;
-        let _ =
-            app.apply_loaded_file_now(PathBuf::from("/tmp/rich-test.md"), source.to_string(), None);
+        let _ = app.apply_loaded_file_now(
+            PathBuf::from("/tmp/rich-test.md"),
+            source.to_string(),
+            None,
+            None,
+        );
         app
     }
 

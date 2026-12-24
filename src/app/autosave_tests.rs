@@ -63,6 +63,14 @@ fn type_at_start(app: &mut App, s: &str) -> Task<Message> {
 /// Runs `task` on a real runtime until a message matches `want` (or 5 s
 /// pass). Returns the messages, in order, up to and with the match.
 fn drive(task: Task<Message>, want: impl Fn(&Message) -> bool) -> Vec<Message> {
+    drive_for(Duration::from_secs(5), task, want)
+}
+
+fn drive_for(
+    limit: Duration,
+    task: Task<Message>,
+    want: impl Fn(&Message) -> bool,
+) -> Vec<Message> {
     use iced::futures::StreamExt;
     let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return Vec::new();
@@ -74,7 +82,7 @@ fn drive(task: Task<Message>, want: impl Fn(&Message) -> bool) -> Vec<Message> {
         .unwrap();
     runtime.block_on(async move {
         let mut out = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + limit;
         while let Ok(Some(action)) = tokio::time::timeout_at(deadline, stream.next()).await {
             if let iced_runtime::Action::Output(m) = action {
                 let hit = want(&m);
@@ -553,22 +561,28 @@ fn rich_app_m5_r2_autosave_follows_a_renamed_file() {
 }
 
 #[test]
-fn rich_app_m5_r2_a_file_that_is_not_utf8_is_not_autosaved() {
+fn rich_app_m5_r2_a_file_that_is_no_longer_utf8_is_not_autosaved() {
     let d = dir("r2-latin1");
     let path = d.join("a.md");
+    let mut app = open(&path, "Café.\n");
+    let _ = type_at_start(&mut app, "x");
+    // Another program writes the file in an older encoding meanwhile.
     let bytes = b"Caf\xe9.\n".to_vec();
     std::fs::write(&path, &bytes).unwrap();
-    let text = super::loading::document_text(bytes.clone());
-    let mut app = App::default();
-    app.rich.enabled = true;
-    let _ = app.update(Message::FileLoaded(Ok((path.clone(), text))));
-    let _ = type_at_start(&mut app, "x");
     let task = app.update(Message::RichAutosave(app.rich.autosave_gen));
     assert!(!saves(task));
     let task = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
     assert!(!saves(task));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the bytes stay");
     assert!(app.dirty, "⌘S is still the way to write it");
+
+    let root = app.history_root.clone().unwrap();
+    let task = app.update(Message::SaveFile);
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), "xCafé.\n");
+    let kept = crate::local_history::list(&root, &path);
+    let kept = kept.last().expect("a snapshot of the other version");
+    assert_eq!(std::fs::read(kept).unwrap(), bytes, "byte for byte");
 }
 
 #[test]
@@ -591,4 +605,280 @@ fn rich_app_m5_r2_an_old_write_of_ours_restored_by_another_program_asks() {
     assert!(!saves(task));
     assert_eq!(disk(&path), "XOne.\n");
     assert_eq!(rd(&app).disk.as_deref(), Some("XOne.\n"));
+}
+
+// ---- view-only documents: the text shown is not the file's own ----
+
+/// The app after opening the file at `path` through the real loader.
+fn open_as_is(path: &Path) -> App {
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = load(&mut app, path);
+    app
+}
+
+/// Loads `path` from disk, as opening it or a change from outside does.
+fn load(app: &mut App, path: &Path) -> Task<Message> {
+    let loaded = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_file(path.to_path_buf()));
+    app.update(Message::FileLoaded(loaded))
+}
+
+fn toast(app: &App) -> &str {
+    app.toast.as_ref().map_or("", |t| t.text.as_str())
+}
+
+const BIG5: &[u8] = b"# \xa4\xa4\xa4\xe5\n";
+
+#[test]
+fn rich_app_view_only_save_leaves_the_file_as_it_is() {
+    let d = dir("view-only-save");
+    let files: [(&str, &[u8]); 6] = [
+        ("report.docx", b"PK\x03\x04\x14\0\x06\0\x08\0\xa2\xfe\x8c"),
+        ("photo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+        ("big5.md", BIG5),
+        ("latin1.tex", b"Caf\xe9.\n"),
+        ("table.csv", b"Name,Tags\nA,b\n"),
+        ("paper.pdf", b"%PDF-1.7\n"),
+    ];
+    let mut saving = Vec::new();
+    for (name, bytes) in files {
+        let path = d.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = if name == "paper.pdf" {
+            // Its text comes from PDFium, which not every build has.
+            let mut app = App::default();
+            app.rich.enabled = true;
+            let _ = app.update(Message::FileLoaded(Ok((path, "Extracted.\n".into()))));
+            app
+        } else {
+            open_as_is(&path)
+        };
+        assert!(app.rich.doc.is_none(), "{name}: nothing to type into");
+        saving.push(app.update(Message::SaveFile));
+        assert!(
+            toast(&app).ends_with("view-only"),
+            "{name}: {}",
+            toast(&app)
+        );
+        assert!(!app.dirty, "{name}");
+    }
+    let messages = drive_for(Duration::from_millis(500), Task::batch(saving), is_saved);
+    assert!(!messages.iter().any(is_saved), "no save ran");
+    for (name, bytes) in files {
+        assert_eq!(std::fs::read(d.join(name)).unwrap(), bytes, "{name}");
+    }
+}
+
+#[test]
+fn rich_app_view_only_no_editor_opens_and_the_reason_shows() {
+    let d = dir("view-only-edit");
+    let path = d.join("a.md");
+    std::fs::write(&path, BIG5).unwrap();
+    let why = "This file isn't UTF-8 text, so it's view-only";
+    let mut app = open_as_is(&path);
+    assert_eq!(toast(&app), why, "said when it opens");
+
+    app.toast = None;
+    let _ = app.update(Message::ToggleViewMode);
+    assert!(app.editor.is_none());
+    assert_eq!(toast(&app), why);
+
+    let _ = app.update(Message::Ipc(
+        crate::ipc::Request {
+            id: 1,
+            cmd: crate::ipc::Cmd::Mode {
+                mode: crate::ipc::Mode::Edit,
+                focus: crate::ipc::FocusBehavior::Suppress,
+            },
+        },
+        std::sync::Arc::new(std::sync::Mutex::new(None)),
+    ));
+    assert!(app.editor.is_none());
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+}
+
+/// U+FFFD can be part of a text, for example in a note about encodings.
+#[test]
+fn rich_app_view_only_is_not_for_utf8_that_holds_a_replacement_character() {
+    let d = dir("view-only-fffd");
+    let path = d.join("a.md");
+    std::fs::write(&path, "A \u{fffd} sign.\n").unwrap();
+    let mut app = open_as_is(&path);
+    assert_eq!(toast(&app), "");
+    let _ = type_at_start(&mut app, "x");
+    let task = app.update(Message::SaveFile);
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), "xA \u{fffd} sign.\n");
+}
+
+#[test]
+fn rich_app_view_only_follows_what_the_file_holds() {
+    let d = dir("view-only-converted");
+    let path = d.join("a.md");
+    std::fs::write(&path, BIG5).unwrap();
+    let mut app = open_as_is(&path);
+    // Converted to UTF-8: it can be edited now.
+    std::fs::write(&path, "# 中文\n").unwrap();
+    let _ = load(&mut app, &path);
+    let _ = type_at_start(&mut app, "x");
+    let task = app.update(Message::SaveFile);
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), "# x中文\n");
+    // And back: it is view-only again, and says so.
+    std::fs::write(&path, BIG5).unwrap();
+    let _ = load(&mut app, &path);
+    assert!(app.rich.doc.is_none());
+    assert!(toast(&app).ends_with("view-only"));
+}
+
+/// A long file is checked on the worker that parses it.
+#[test]
+fn rich_app_view_only_long_files() {
+    let d = dir("view-only-long");
+    let line = "A line of a long note.\n\n";
+    let long = line.repeat(crate::prepare::OFF_THREAD_BYTES / line.len() + 1);
+    let is_prepared = |m: &Message| matches!(m, Message::DocumentPrepared { .. });
+    let open_long = |name: &str, bytes: &[u8]| {
+        let path = d.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = App::default();
+        app.rich.enabled = true;
+        let task = load(&mut app, &path);
+        assert!(app.file.is_none(), "{name}: still with the worker");
+        let messages = drive_for(Duration::from_secs(30), task, is_prepared);
+        let prepared = messages.into_iter().find(is_prepared).expect("prepared");
+        let _ = app.update(prepared);
+        assert_eq!(app.file.as_deref(), Some(path.as_path()));
+        (app, path)
+    };
+
+    let latin1 = [long.as_bytes(), b"Caf\xe9.\n"].concat();
+    let (mut app, path) = open_long("latin1.md", &latin1);
+    assert!(toast(&app).ends_with("view-only"));
+    assert!(app.rich.doc.is_none());
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&path).unwrap(), latin1);
+
+    let utf8 = format!("{long}A \u{fffd} sign.\n");
+    let (app, _) = open_long("utf8.md", utf8.as_bytes());
+    assert_eq!(toast(&app), "");
+    assert!(app.view_only.is_none() && app.rich.doc.is_some());
+}
+
+/// Another program converts the file between the read and the check: what is
+/// on screen is still not what the file holds.
+#[test]
+fn rich_app_view_only_when_the_file_changes_while_it_loads() {
+    let d = dir("view-only-race");
+    let path = d.join("a.md");
+    std::fs::write(&path, BIG5).unwrap();
+    let read = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_file(path.clone()));
+    std::fs::write(&path, "# 中文\n").unwrap();
+    let mut app = App::default();
+    app.rich.enabled = true;
+    let _ = app.update(Message::FileLoaded(read));
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(disk(&path), "# 中文\n");
+    // The change itself loads the file again.
+    let _ = load(&mut app, &path);
+    assert!(app.view_only.is_none() && app.rich.doc.is_some());
+}
+
+#[test]
+fn view_only_is_told_from_the_bytes_of_the_file() {
+    let d = dir("view-only-bytes");
+    let of = |name: &str, bytes: &[u8]| {
+        let path = d.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        ViewOnly::of(&path, &super::loading::document_text(bytes.to_vec()))
+    };
+    let (not_utf8, sign) = (Some(ViewOnly::NotUtf8), "\u{fffd}".as_bytes());
+    assert_eq!(of("plain.md", b"a"), None);
+    assert_eq!(of("empty.md", b""), None);
+    assert_eq!(of("sign.md", sign), None);
+    assert_eq!(of("big5.md", BIG5), not_utf8);
+    assert_eq!(of("both.md", &[sign, b"\xff"].concat()), not_utf8);
+    // Three bytes that become the three bytes of one U+FFFD.
+    assert_eq!(of("cut.md", b"\xf0\x9f\x98"), not_utf8);
+    assert_eq!(of("A.CSV", b"a,b\n"), Some(ViewOnly::Csv));
+    // Gone since it was read: nothing left to protect.
+    assert_eq!(ViewOnly::of(&d.join("gone.md"), "\u{fffd}"), None);
+}
+
+/// The table on screen is not what the renamed file holds.
+#[test]
+fn rich_app_view_only_stays_after_a_rename() {
+    let d = dir("view-only-rename");
+    let (old, new) = (d.join("a.csv"), d.join("a.md"));
+    let bytes = b"Name,Tags\nA,b\n";
+    std::fs::write(&old, bytes).unwrap();
+    let mut app = open_as_is(&old);
+    std::fs::rename(&old, &new).unwrap();
+    app.rewire_renamed(&old, &new);
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&new).unwrap(), bytes);
+}
+
+/// The source view holds unsaved edits when another program writes the file in an older
+/// encoding, and the user takes that version.
+#[test]
+fn rich_app_view_only_disk_version_closes_the_editor() {
+    let d = dir("view-only-conflict");
+    let path = d.join("a.md");
+    let mut app = open(&path, "Mine.\n");
+    let _ = app.enter_source_view();
+    let _ = app.update(Message::EditorAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('x')),
+    ));
+    assert!(app.dirty);
+    std::fs::write(&path, BIG5).unwrap();
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let theirs = super::loading::document_text(BIG5.to_vec());
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), theirs.clone())),
+    });
+    let root = app.history_root.clone().unwrap();
+    let kept = app.update(Message::ConflictUseDisk);
+    let _ = drive_for(Duration::from_millis(500), kept, |_| false);
+    assert!(app.editor.is_none());
+    assert_eq!(app.source, theirs);
+    assert!(!app.dirty);
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&path).unwrap(), BIG5);
+    let edits = crate::local_history::list(&root, &path);
+    assert_eq!(disk(edits.last().expect("the edits are kept")), "xMine.\n");
+}
+
+/// The same without unsaved edits: the change alone closes the source view.
+#[test]
+fn rich_app_view_only_change_closes_a_clean_source_view() {
+    let d = dir("view-only-source");
+    let path = d.join("a.md");
+    let mut app = open(&path, "Mine.\n");
+    let _ = app.enter_source_view();
+    std::fs::write(&path, BIG5).unwrap();
+    let request = app.begin_watcher_reload(path.clone()).unwrap();
+    let _ = app.update(Message::FileChangedLoaded {
+        request,
+        result: Ok((path.clone(), super::loading::document_text(BIG5.to_vec()))),
+    });
+    assert!(app.editor.is_none());
+    assert_eq!(app.view_only, Some(ViewOnly::NotUtf8));
+    let task = app.update(Message::SaveFile);
+    let messages = drive_for(Duration::from_millis(500), task, is_saved);
+    assert!(!messages.iter().any(is_saved));
+    assert_eq!(std::fs::read(&path).unwrap(), BIG5);
 }

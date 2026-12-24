@@ -12,7 +12,7 @@
 //!
 //! The source view of the document saves the same way. Nothing is saved while
 //! a conflict bar waits for a choice (decision 9), or for a file the surface
-//! does not edit (`.tex`, PDF, data files). Every save writes through a
+//! does not edit (`.tex`, data files, [`ViewOnly`]). Every save writes through a
 //! temporary file and a rename ([`crate::doc_save`]).
 
 use super::conflict::ExternalConflict;
@@ -84,8 +84,9 @@ impl App {
         let Ok(bytes) = std::fs::read(&path) else {
             return false;
         };
-        // Not UTF-8: the document holds a lossy copy (U+FFFD for each bad
-        // byte). Only ⌘S may write it over the original (review r2 d).
+        // Not UTF-8 any more, though it was when it was opened (such a file
+        // opens as `ViewOnly`). Only ⌘S may write over it (review r2 d);
+        // local history keeps its bytes.
         let Ok(disk) = String::from_utf8(bytes) else {
             return true;
         };
