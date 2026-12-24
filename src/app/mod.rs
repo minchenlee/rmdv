@@ -1541,6 +1541,7 @@ impl App {
             && pending_tab_restore.is_none()
             && history_restore.is_none()
             && self.pending_nav.is_none()
+            && !self.changes.lands_on(&path)
         {
             resume = self.resume_reading(&path);
         }
@@ -3629,6 +3630,23 @@ impl App {
             ("Previous Heading  [", Message::HeadingStep(-1)),
             ("Next File in Folder  }", Message::FileStep(1)),
             ("Previous File in Folder  {", Message::FileStep(-1)),
+            ("Next Change  n", Message::Changes(ChangesMessage::Step(1))),
+            (
+                "Previous Change  N",
+                Message::Changes(ChangesMessage::Step(-1)),
+            ),
+            (
+                "Show Text Before Change  b",
+                Message::Changes(ChangesMessage::Before),
+            ),
+            (
+                "Mark File as Read",
+                Message::Changes(ChangesMessage::ReadOpen),
+            ),
+            (
+                "Mark All Files as Read",
+                Message::Changes(ChangesMessage::ReadAll),
+            ),
             ("Toggle Zen Edit  ⌘E", Message::ToggleViewMode),
             ("Increase Font Size  ⌘+", Message::FontSizeUp),
             ("Decrease Font Size  ⌘-", Message::FontSizeDown),
@@ -3643,6 +3661,10 @@ impl App {
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
             ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
             ("Toggle Link Previews", Message::ToggleLinkPreviews),
+            (
+                "Toggle Change Marks",
+                Message::Changes(ChangesMessage::Toggle),
+            ),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
             ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
             ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
@@ -3910,6 +3932,7 @@ impl App {
             rich_src_open: self.rich_shown() && self.rich.src.is_some(),
             rich_selection_or_caret: false,
             completing: self.link_complete.is_some(),
+            change_shown: self.change_shown(),
         }
     }
 
@@ -4793,6 +4816,7 @@ impl App {
             Element::from(main),
             arrow_cursor(footer_layer),
             arrow_cursor(kb_button_layer),
+            arrow_cursor(self.change_pill(pal, reader_left)),
             link_pill_layer,
             link_preview_layer,
             arrow_cursor(self.conflict_layer(pal)),

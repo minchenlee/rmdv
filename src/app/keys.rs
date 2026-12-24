@@ -1,6 +1,6 @@
 //! Pure keyboard classification: editor bindings, reader and tab chords, and the surface predicates that decide which shortcuts apply.
 
-use super::Message;
+use super::{ChangesMessage, Message};
 
 pub(super) fn editor_key_binding(
     kp: iced::widget::text_editor::KeyPress,
@@ -614,6 +614,8 @@ pub(super) struct KeyContext {
     pub rich_selection_or_caret: bool,
     /// The editor's link completion popup is open.
     pub completing: bool,
+    /// The reader jumped to a change, or opened what it said before.
+    pub change_shown: bool,
 }
 
 impl KeyContext {
@@ -686,6 +688,9 @@ fn rich_editing_key_message(
     if let Some(message) = reading_width_key_message(key, physical, mods) {
         return message;
     }
+    if let Some(message) = change_step_key(key, mods) {
+        return message;
+    }
     let Key::Character(c) = key else {
         return Message::Noop;
     };
@@ -703,6 +708,13 @@ fn rich_editing_key_message(
         "s" if cmd => Message::SaveFile,
         _ => Message::Noop,
     }
+}
+
+/// F7 and ⇧F7 step through the changes with a caret in the document, too.
+fn change_step_key(key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<Message> {
+    use iced::keyboard::{key::Named, Key};
+    let dir = if mods.shift() { -1 } else { 1 };
+    matches!(key, Key::Named(Named::F7)).then_some(Message::Changes(ChangesMessage::Step(dir)))
 }
 
 /// The message for one keyboard event on the surface `context` describes.
@@ -734,6 +746,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         rich_src_open,
         rich_selection_or_caret,
         completing,
+        change_shown,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -742,6 +755,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if let iced::Event::Keyboard(KEv::ModifiersChanged(modifiers)) = ev {
         return Message::PrimaryModifier(primary_modifier(modifiers));
     }
+    let held = matches!(
+        &ev,
+        iced::Event::Keyboard(KEv::KeyPressed { repeat: true, .. })
+    );
     let (key, modified_key, physical, mods, released) = match ev {
         iced::Event::Keyboard(KEv::KeyPressed {
             key,
@@ -1064,6 +1081,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         if editing {
             return Message::ToggleViewMode;
         }
+        if change_shown {
+            return Message::Changes(ChangesMessage::Leave);
+        }
     }
     if image_zoom_open {
         if let Some(message) = image_zoom_key_message(&key, mods) {
@@ -1109,7 +1129,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if editing {
         return Message::Noop;
     }
-    let m: Option<Message> = match key {
+    let m: Option<Message> = change_step_key(&key, mods).or_else(|| match key {
         // Sidebar wins arrow keys when open: keyboard file nav
         // takes priority over mindmap node nav (handled below).
         Key::Named(Named::ArrowDown)
@@ -1175,6 +1195,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             "{" => Some(Message::FileStep(-1)),
             "]" => Some(Message::HeadingStep(1)),
             "[" => Some(Message::HeadingStep(-1)),
+            "n" if mods.shift() => Some(Message::Changes(ChangesMessage::Step(-1))),
+            "N" => Some(Message::Changes(ChangesMessage::Step(-1))),
+            "n" => Some(Message::Changes(ChangesMessage::Step(1))),
+            "b" if !mods.shift() => Some(Message::Changes(ChangesMessage::Before)),
             "j" => Some(Message::ScrollBy(40.0)),
             "k" => Some(Message::ScrollBy(-40.0)),
             "g" => Some(Message::ScrollToTop),
@@ -1182,6 +1206,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             _ => None,
         },
         _ => None,
-    };
-    m.unwrap_or(Message::Noop)
+    });
+    match m {
+        // A step marks as read: a key held down must not run through a folder.
+        Some(Message::Changes(_)) if held => Message::Noop,
+        m => m.unwrap_or(Message::Noop),
+    }
 }

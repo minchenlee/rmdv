@@ -770,6 +770,12 @@ impl RichDoc {
         (self.epoch, self.generation)
     }
 
+    /// The `ast` entry that holds row `key`.
+    pub(super) fn entry_of_row(&self, key: RowKey) -> Option<usize> {
+        let i = self.doc.index_of(NodeId(key))?;
+        Some(self.entry_start(self.group_of(i)))
+    }
+
     fn key_of(&self, i: usize) -> RowKey {
         self.doc.nodes()[i].id().get()
     }
@@ -1557,6 +1563,9 @@ impl App {
                 ]
                 .into();
             }
+        }
+        if let Some(card) = self.before_card() {
+            surface = iced::widget::stack![surface, card].into();
         }
         if rd.disk.is_none() {
             return Some(surface);
@@ -2578,6 +2587,9 @@ impl App {
 
     /// One action from the surface.
     fn rich_action(&mut self, action: Action) -> Task<Message> {
+        if self.change_action(&action) {
+            return Task::none();
+        }
         if let Action::HoverLink(hover) = action {
             const SURFACE_LINK_SOURCE: u64 = u64::MAX;
             return match hover {

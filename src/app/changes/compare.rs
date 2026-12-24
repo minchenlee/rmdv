@@ -8,8 +8,8 @@ use crate::edit::ChangePart;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Old versions longer than this are not parsed: their changes have a mark,
-/// but neither tints nor the text from before.
+/// Old versions longer than this are not parsed: their changes have no tints,
+/// and show the Markdown from before.
 const MAX_OLD_BYTES: usize = 512 * 1024;
 
 /// What changed between two versions of a document. A row goes by the byte its
@@ -40,7 +40,8 @@ pub(crate) struct Change {
     /// The rows with a part in it, in order. None for a change no row shows:
     /// front matter, a link's address in its own line.
     pub places: Vec<(usize, ChangePart)>,
-    /// What stood there before.
+    /// What stood there before. None where nothing did, and where the old
+    /// text was not kept.
     pub before: Vec<Passage>,
 }
 
@@ -76,9 +77,9 @@ pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
         return Compared::same(loaded);
     }
     let mut out = Compared::default();
-    let old = base
-        .text
-        .as_deref()
+    let kept = base.text.as_deref();
+    let source = kept.map(|text| (text, Lines::of(text)));
+    let old = kept
         .filter(|text| text.len() <= MAX_OLD_BYTES)
         .map(Side::of);
     let at = changes::follow(&hunks, &loaded, &new.lines);
@@ -103,12 +104,21 @@ pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
             .as_ref()
             .map(|lines| new.places(lines))
             .unwrap_or_default();
-        let before = match (&old, &lines) {
+        let mut before = match (&old, &lines) {
             (Some(old), Some(lines)) => {
                 explain(old, &new, &hunk.old, lines, &places, &mut out.words)
             }
             _ => Vec::new(),
         };
+        if let Some((text, all)) = source.as_ref().filter(|_| before.is_empty()) {
+            // A long document, or lines the old one did not show either.
+            let bytes = lines.as_ref().and_then(|_| all.bytes(&hunk.old));
+            before.extend(bytes.map(|bytes| Passage {
+                look: Look::Source,
+                text: text[bytes].trim_end().to_string(),
+                gone: Vec::new(),
+            }));
+        }
         let row = |(i, part): (usize, ChangePart)| (new.bytes[i].start, part);
         out.changes.push(Change {
             hunk,

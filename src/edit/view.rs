@@ -2850,6 +2850,17 @@ impl View {
         }
     }
 
+    /// Whether the view still stays with the spot of [`View::hold`].
+    pub fn is_held(&self) -> bool {
+        self.0.borrow().hold.is_some()
+    }
+
+    /// Where a spot held at [`HeldAt::Center`] is now, in the document.
+    pub fn center_line(&self) -> f32 {
+        let inner = self.0.borrow();
+        inner.scroll + inner.size.height * CENTER_AT
+    }
+
     /// The row at the top of the viewport and which share of it is above
     /// (negative: the viewport starts in the gap over it).
     pub fn top_spot(&self) -> Option<(RowKey, f32)> {

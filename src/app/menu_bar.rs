@@ -132,6 +132,9 @@ pub(super) enum MenuCommand {
     Back,
     Forward,
     GoToHeading,
+    NextChange,
+    PreviousChange,
+    MarkAllRead,
     ReopenTab,
     Tab(u8),
     NextTab,
@@ -188,7 +191,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 54] = [
+    pub(super) const ALL: [MenuCommand; 57] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -227,6 +230,9 @@ impl MenuCommand {
         MenuCommand::Back,
         MenuCommand::Forward,
         MenuCommand::GoToHeading,
+        MenuCommand::NextChange,
+        MenuCommand::PreviousChange,
+        MenuCommand::MarkAllRead,
         MenuCommand::ReopenTab,
         MenuCommand::Tab(0),
         MenuCommand::Tab(1),
@@ -374,6 +380,10 @@ impl MenuCommand {
             C::GoToHeading => keyed(p("Go to Heading…"), Shortcut::cmd_shift('o'), |m| {
                 matches!(m, Message::OpenHeadingList)
             }),
+            // A menu can't have their keys, `n` and `N`: those type text.
+            C::NextChange => pointer(own("Next Change"), None),
+            C::PreviousChange => pointer(own("Previous Change"), None),
+            C::MarkAllRead => pointer(p("Mark All Files as Read"), None),
             C::ReopenTab => keyed(p("Reopen Closed Tab"), Shortcut::cmd_shift('t'), |m| {
                 matches!(m, Message::TabReopenClosed)
             }),
@@ -584,6 +594,8 @@ impl App {
                 item(C::Refresh),
                 item(C::RevealInFinder),
                 item(C::CopyPath),
+                Entry::Separator,
+                item(C::MarkAllRead),
             ],
         );
         let edit = menu(
@@ -644,6 +656,9 @@ impl App {
                 item(C::Back),
                 item(C::Forward),
                 item(C::GoToHeading),
+                Entry::Separator,
+                item(C::NextChange),
+                item(C::PreviousChange),
                 Entry::Separator,
                 Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
                 item(C::NextTab),
@@ -799,6 +814,12 @@ impl App {
             // Palette commands: where the palette could open.
             C::ToggleFooter => palette_allowed().then_some(Message::ToggleFooter),
             C::PickTheme => palette_allowed().then_some(Message::OpenThemePicker),
+            C::NextChange => (palette_allowed() && self.can_step())
+                .then_some(Message::Changes(ChangesMessage::Step(1))),
+            C::PreviousChange => (palette_allowed() && self.can_step())
+                .then_some(Message::Changes(ChangesMessage::Step(-1))),
+            C::MarkAllRead => (palette_allowed() && self.any_unread())
+                .then_some(Message::Changes(ChangesMessage::ReadAll)),
             C::Website => Some(Message::OpenLink(WEBSITE.to_string())),
             _ => None,
         }

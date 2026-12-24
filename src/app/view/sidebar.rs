@@ -243,6 +243,7 @@ pub(in crate::app) fn sidebar_files_body<'a>(
                 rename
                     .filter(|rename| rename.path == r.node.path())
                     .map(|rename| rename.value.as_str()),
+                app.has_unread(r.node.path()),
                 pal,
             )
         });
@@ -596,6 +597,7 @@ pub(in crate::app) fn tree_row<'a>(
     is_cursor: bool,
     menu_target: bool,
     rename: Option<&'a str>,
+    unread: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
     let is_dir = node.is_dir();
@@ -662,12 +664,10 @@ pub(in crate::app) fn tree_row<'a>(
             .into(),
     };
 
-    let leaf_icon: Element<'a, Message> = if is_dir {
-        let open = expanded.contains(node_path);
-        let g = if open { ic::FOLDER_OPEN } else { ic::FOLDER };
-        icon::glyph(g, 13.0, pal.subtle).into()
+    let leaf_icon = if is_dir {
+        changes::folder_icon(expanded.contains(node_path), unread, pal)
     } else {
-        icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle).into()
+        changes::file_icon(unread, pal)
     };
     let content = irow![
         indent,

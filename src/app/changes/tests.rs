@@ -150,15 +150,14 @@ impl Desk {
         self.draw();
         let mut left = time;
         while left > Duration::ZERO && self.app.unread_on_screen() {
-            self.app.read_for(TICK);
+            let _ = self.app.read_for(TICK);
             left = left.saturating_sub(TICK);
         }
         self.settle();
     }
 
     fn scroll_to_end(&mut self) {
-        let view = &self.app.rich.doc.as_ref().unwrap().view;
-        view.scroll_to_row(*view.keys().last().unwrap());
+        self.send(Message::Rich(Action::Scroll(1e6)));
         self.draw();
     }
 
@@ -204,6 +203,45 @@ impl Desk {
     fn rows(&self) -> Vec<String> {
         let rows = self.app.tree_rows().into_iter();
         rows.map(|path| self.inside(&path)).collect()
+    }
+
+    /// `n`, or `N`. A file that this opens is loaded as the app loads it.
+    fn step(&mut self, dir: i8) {
+        self.send(Message::Changes(ChangesMessage::Step(dir)));
+        if let Some((path, _)) = self.app.changes.land.clone() {
+            let name = self.inside(&path);
+            self.open(&name);
+        }
+        self.settle();
+        self.draw();
+    }
+
+    /// The change jumped to: where it is, and the text of its first row. It
+    /// has to be on screen.
+    fn at(&self) -> Option<String> {
+        let (open, marked, rd) = self.app.open_changes()?;
+        let k = open.current?;
+        let shown = rd.view.change_box(k).expect("on screen");
+        assert!(shown.y >= 0.0 && shown.y < SIZE.height, "{shown:?}");
+        let row = marked.changes[k].places[0].row;
+        let node = rd.doc.nodes().iter().find(|n| n.id().get() == row);
+        let file = self.inside(self.app.file.as_ref().unwrap());
+        Some(format!("{file}: {}", node.unwrap().raw().trim_end()))
+    }
+
+    /// What the pill says, in brackets what is out of sight, and where it
+    /// leads.
+    fn pill(&self) -> String {
+        let Some(pill) = self.app.pill() else {
+            return String::new();
+        };
+        let more = if pill.more { " [more]" } else { "" };
+        let next = pill.next.map(|next| format!(" > {}", self.inside(next)));
+        format!("{}{more}{}", pill.label, next.unwrap_or_default())
+    }
+
+    fn toast(&mut self) -> String {
+        self.app.toast.take().map_or_else(String::new, |t| t.text)
     }
 
     /// Types `text` at the start of the row that shows `row`.
@@ -498,4 +536,252 @@ fn a_conflict_marks_what_the_disk_brought() {
     let _ = desk.app.conflict_use_disk();
     desk.settle();
     assert_eq!(desk.marks(), ["[Two 2.]"]);
+}
+
+#[test]
+fn a_walk_goes_from_change_to_change_and_file_to_file() {
+    let old = paragraphs(60);
+    let mut desk = Desk::new(&[
+        ("a.md", &old),
+        ("notes/b.md", "One.\n\nTwo.\n\nThree.\n"),
+        ("d.md", "D.\n"),
+    ]);
+    let change = |text: &str, k: usize| {
+        text.replace(
+            &format!("Paragraph {k} has"),
+            &format!("Paragraph {k} once had"),
+        )
+    };
+    desk.write("a.md", change(&change(&change(&old, 1), 30), 58));
+    desk.write("notes/b.md", "One 1.\n\nTwo.\n\nThree 3.\n");
+    desk.write("c.md", "C.\n");
+    desk.look();
+    assert_eq!(desk.dots(), ["notes/b.md", "a.md", "c.md"]);
+    desk.open("a.md");
+    assert_eq!(desk.pill(), "3 changes [more]");
+    let para = |k: usize| Some(format!("a.md: Paragraph {k} once had a few words."));
+    for k in [1, 30] {
+        desk.step(1);
+        assert_eq!(desk.at(), para(k));
+    }
+    // However short the look was, going on is being done with it.
+    desk.step(1);
+    assert_eq!(desk.at(), para(58));
+    assert_eq!(desk.pill(), "3 of 3");
+    desk.read(LONG_LOOK);
+    assert_eq!(desk.pill(), "3 of 3 > c.md");
+    desk.step(-1);
+    assert_eq!(desk.at(), para(30), "one that was read already");
+    desk.step(1);
+    desk.step(1);
+    // A new file has no marks. The walk goes on from its top.
+    assert_eq!(desk.app.file, Some(desk.path("c.md")));
+    assert_eq!(desk.at(), None);
+    assert_eq!(desk.pill(), "New file > notes/b.md");
+    desk.read(LONG_LOOK);
+    assert_eq!(desk.pill(), "New file > notes/b.md", "it leads on");
+    desk.step(1);
+    assert_eq!(desk.at().unwrap(), "notes/b.md: One 1.");
+    assert_eq!(desk.pill(), "1 of 2");
+    desk.read(LONG_LOOK);
+    desk.step(1);
+    assert_eq!(desk.at().unwrap(), "notes/b.md: Three 3.");
+    assert_eq!(desk.toast(), "");
+    desk.step(1);
+    assert_eq!(desk.at().unwrap(), "notes/b.md: Three 3.");
+    assert_eq!(desk.toast(), "No more changes");
+    // Esc ends it, and the pill goes.
+    desk.send(Message::Changes(ChangesMessage::Leave));
+    assert_eq!((desk.at(), desk.pill()), (None, String::new()));
+    desk.open("d.md");
+    desk.step(1);
+    assert_eq!(desk.toast(), "Nothing new to read");
+}
+
+#[test]
+fn a_step_back_lands_on_the_last_change_of_the_file_before() {
+    let old = paragraphs(60);
+    let mut desk = Desk::new(&[("a.md", &old), ("b.md", "One.\n")]);
+    desk.open("a.md");
+    desk.scroll_to_end();
+    let new = old
+        .replace("Paragraph 2 has", "Paragraph 2 had")
+        .replace("Paragraph 30 has", "Paragraph 30 had");
+    desk.open("b.md");
+    desk.write("a.md", new);
+    desk.write("b.md", "One 1.\n");
+    desk.look();
+    desk.open("b.md");
+    desk.step(-1);
+    assert_eq!(desk.at().unwrap(), "b.md: One 1.");
+    desk.step(-1);
+    let last = "a.md: Paragraph 30 had a few words.";
+    assert_eq!(desk.at().unwrap(), last, "not where a.md was read last");
+    // What the reader scrolls away from is not the current one any more.
+    desk.scroll_to_end();
+    desk.send(Message::Noop);
+    assert_eq!(desk.at(), None);
+    desk.step(-1);
+    assert_eq!(desk.at().unwrap(), last, "the first one above");
+}
+
+#[test]
+fn a_step_opens_the_section_that_hides_the_change() {
+    let old = "# Plan\n\n## One\n\nText.\n\n## Two\n\nMore.\n";
+    let mut desk = Desk::new(&[("a.md", old)]);
+    desk.open("a.md");
+    desk.app.folded.insert(desk.app.ast[1].0);
+    desk.write("a.md", old.replace("Text.", "New text."));
+    desk.open("a.md");
+    assert!(!desk.app.folded.is_empty());
+    assert_eq!(desk.pill(), "1 change [more]");
+    desk.step(1);
+    assert!(desk.app.folded.is_empty());
+    assert_eq!(desk.at().unwrap(), "a.md: New text.");
+}
+
+#[test]
+fn the_text_from_before_is_one_key_away() {
+    let old = "# Plan\n\nShip on **Monday**.\n\nAsk.\n\nRest.\n\nThe end.\n";
+    let new = "# Plan\n\nShip on **Friday**.\n\nAsk.\n\nThe end.\n\nNew here.\n";
+    let mut desk = Desk::new(&[("a.md", old)]);
+    desk.open("a.md");
+    desk.write("a.md", new);
+    desk.open("a.md");
+    let before = |desk: &mut Desk| {
+        desk.send(Message::Changes(ChangesMessage::Before));
+        desk.draw();
+        shown(desk)
+    };
+    fn shown(desk: &Desk) -> Option<String> {
+        desk.app.before_card()?;
+        let (open, marked, _) = desk.app.open_changes()?;
+        let text = marked.changes[open.current?].before.iter();
+        Some(text.map(|passage| passage.text.as_str()).collect())
+    }
+    assert_eq!(before(&mut desk).unwrap(), "Ship on Monday.");
+    let (_, marked, _) = desk.app.open_changes().unwrap();
+    assert_eq!(marked.source_before(0).unwrap(), "Ship on **Monday**.");
+    assert_eq!(before(&mut desk), None, "the same key hides it");
+    before(&mut desk);
+    // It stays open from change to change.
+    desk.step(1);
+    assert_eq!(shown(&desk).unwrap(), "Rest.");
+    desk.step(1);
+    assert_eq!(shown(&desk), None, "there was nothing");
+    before(&mut desk);
+    assert_eq!(desk.toast(), "This is new. Nothing was here before.");
+    // A click on a mark opens it, one in the text closes it, and so does Esc
+    // before it does anything else.
+    desk.send(Message::Rich(Action::Change(0)));
+    assert!(shown(&desk).is_some());
+    desk.send(Message::Rich(Action::Scroll(1.0)));
+    assert!(shown(&desk).is_some());
+    desk.send(Message::Rich(Action::Press {
+        at: iced::Point::new(500.0, 400.0),
+        clicks: 1,
+        command: false,
+        shift: false,
+    }));
+    assert!(shown(&desk).is_none());
+    desk.send(Message::Rich(Action::Change(0)));
+    let caret = |desk: &Desk| desk.app.rich.doc.as_ref().unwrap().view.caret().is_some();
+    assert!(caret(&desk));
+    desk.send(Message::Rich(Action::Escape));
+    assert!(shown(&desk).is_none() && caret(&desk));
+    desk.send(Message::Rich(Action::Escape));
+    assert!(!caret(&desk));
+}
+
+#[test]
+fn a_document_or_a_folder_can_be_marked_as_read() {
+    let old = paragraphs(60);
+    let mut desk = Desk::new(&[
+        ("a.md", &old),
+        ("notes/b.md", "B.\n"),
+        ("notes/deep/c.md", "C.\n"),
+    ]);
+    let new = old
+        .replace("Paragraph 1 has", "Paragraph 1 had")
+        .replace("Paragraph 58 has", "Paragraph 58 had");
+    desk.write("a.md", &new);
+    desk.write("notes/b.md", "B 2.\n");
+    desk.write("notes/deep/c.md", "C 2.\n");
+    desk.write("notes/deep/d.md", "D.\n");
+    desk.look();
+    desk.open("a.md");
+    assert_eq!(desk.dots().len(), 4);
+    desk.send(Message::Changes(ChangesMessage::ReadOpen));
+    assert_eq!(
+        desk.marks(),
+        [
+            "Paragraph 1 had a few words.",
+            "Paragraph 58 had a few words."
+        ],
+        "still marked, but read"
+    );
+    assert_eq!(desk.pill(), "2 changes > notes/deep/c.md");
+    let deep = desk.path("notes/deep");
+    desk.send(Message::Changes(ChangesMessage::Read(deep)));
+    assert_eq!(desk.toast(), "Marked 2 files as read");
+    assert_eq!(desk.dots(), ["notes/b.md"], "at once");
+    desk.settle();
+    desk.look();
+    assert_eq!(desk.dots(), ["notes/b.md"], "and for good");
+    desk.write("notes/deep/c.md", "C 3.\n");
+    desk.look();
+    assert_eq!(desk.dots(), ["notes/deep/c.md", "notes/b.md"]);
+    desk.open("notes/deep/c.md");
+    assert_eq!(desk.marks(), ["[C 3.]"]);
+    let all = desk.dir.clone();
+    desk.send(Message::Changes(ChangesMessage::Read(all)));
+    assert_eq!(desk.marks(), ["C 3."]);
+    desk.settle();
+    assert_eq!(desk.dots(), [""; 0]);
+}
+
+#[test]
+fn the_switch_turns_the_marks_off_and_starts_afresh() {
+    let mut desk = Desk::new(&[("a.md", "One.\n\nTwo.\n"), ("b.md", "B.\n")]);
+    desk.open("a.md");
+    desk.write("a.md", "One 1.\n\nTwo.\n");
+    desk.write("b.md", "B 2.\n");
+    desk.look();
+    desk.open("a.md");
+    assert_eq!((desk.marks().len(), desk.dots().len()), (1, 2));
+    desk.app.prefs_persistence_path = Some(desk.path(".settings/prefs.json"));
+    let toggle = |desk: &mut Desk| {
+        desk.send(Message::Changes(ChangesMessage::Toggle));
+        // The store forgets on a worker.
+        desk.app.changes.seen.clear();
+        desk.settle();
+    };
+    toggle(&mut desk);
+    assert_eq!((desk.marks().len(), desk.dots().len()), (0, 0));
+    let marked = &desk.app.rich.doc.as_ref().unwrap().view;
+    assert!(marked.marked_rows().is_empty());
+    desk.write("c.md", "C.\n");
+    desk.look();
+    assert_eq!(desk.rows(), ["a.md", "b.md", "c.md"], "it still follows");
+    assert_eq!((desk.dots(), desk.pill()), (vec![], String::new()));
+    desk.step(1);
+    assert!(desk.toast().starts_with("Change marks are off"));
+    toggle(&mut desk);
+    assert_eq!((desk.marks().len(), desk.dots().len()), (0, 0));
+    desk.write("a.md", "One 1.\n\nTwo 2.\n");
+    desk.look();
+    desk.open("a.md");
+    assert_eq!(desk.marks(), ["[Two 2.]"]);
+}
+
+#[test]
+fn a_change_that_shows_nowhere_is_named() {
+    let old = "---\ntags: a\n---\n\nText.\n";
+    let mut desk = Desk::new(&[("a.md", old), ("b.md", "B.\n")]);
+    desk.write("a.md", old.replace("tags: a", "tags: b"));
+    desk.look();
+    assert_eq!(desk.dots(), ["a.md"]);
+    desk.open("a.md");
+    assert_eq!(desk.pill(), "Only hidden text changed");
+    assert_eq!(desk.dots(), [""; 0], "there is no more to see");
 }

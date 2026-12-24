@@ -124,6 +124,7 @@ fn section_title(row: SettingsRow) -> &'static str {
         SettingsRow::ReadingWidth
         | SettingsRow::SmoothScroll
         | SettingsRow::LinkPreviews
+        | SettingsRow::ChangeMarks
         | SettingsRow::Footer
         | SettingsRow::HiddenFiles
         | SettingsRow::MindmapAutocenter
@@ -171,6 +172,7 @@ fn switch_toggle(row: SettingsRow) -> Option<Message> {
         SettingsRow::SoftSyntax => Message::ToggleSoftSyntax,
         SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
         SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
+        SettingsRow::ChangeMarks => Message::Changes(ChangesMessage::Toggle),
         SettingsRow::Footer => Message::ToggleFooter,
         SettingsRow::HiddenFiles => Message::ToggleHidden,
         SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -335,6 +337,18 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
             "Link previews",
             "Rest on a link to a note or heading to see its first lines.".into(),
             switch(app.prefs.link_previews, Message::ToggleLinkPreviews, pal),
+            pal,
+        ),
+        SettingsRow::ChangeMarks => labeled(
+            "Mark what changed",
+            "Dots on files and bars beside text that changed since you read them. Turning this \
+             off forgets what was read."
+                .into(),
+            switch(
+                app.prefs.show_changes,
+                Message::Changes(ChangesMessage::Toggle),
+                pal,
+            ),
             pal,
         ),
         SettingsRow::MindmapScrollPans => labeled(

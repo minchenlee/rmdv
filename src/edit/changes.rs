@@ -374,6 +374,15 @@ impl View {
         out
     }
 
+    /// Where a mark starts in the document. In a row that is not laid out
+    /// yet: where the row starts.
+    pub fn change_top(&self, key: RowKey, part: &ChangePart) -> Option<f32> {
+        let inner = self.0.borrow();
+        let i = inner.find(key)?;
+        let span = inner.change_span(i, part);
+        Some(span.map_or(inner.rows[i].top, |(top, _)| top))
+    }
+
     /// The marks of `change` on screen as one box beside the text, in widget
     /// coordinates.
     pub fn change_box(&self, change: usize) -> Option<Rectangle> {

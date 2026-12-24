@@ -8,6 +8,10 @@
 mod compare;
 #[cfg(test)]
 mod tests;
+mod view;
+mod walk;
+
+pub(super) use view::{file_icon, folder_icon};
 
 use super::*;
 use crate::changes::{self as text, Hunk, LineHash, Lines, Version};
@@ -16,6 +20,7 @@ use crate::folder_watch::Watched;
 use crate::seen::{Known, Listing, Seen, Unseen};
 use crate::tree::WorkspaceSnapshot;
 use compare::{Compared, Passage};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,6 +48,25 @@ pub enum ChangesMessage {
     Compared(u64, Arc<Answer>),
     /// Time passed while something unread is on screen.
     Tick,
+    /// To the next change, or the one before.
+    Step(i8),
+    /// To the next document with something new.
+    NextFile,
+    /// Show or hide what a change said before.
+    Before,
+    CopyBefore,
+    /// Close that card, or be done with the change jumped to.
+    Leave,
+    /// The pill was there long enough after the last change was read.
+    Rested(u64),
+    /// The open document counts as read.
+    ReadOpen,
+    /// A document, or all of a folder, counts as read.
+    Read(PathBuf),
+    /// Everything in the open folder does.
+    ReadAll,
+    /// Mark changes, or don't.
+    Toggle,
 }
 
 /// One scan of the open folder.
@@ -68,11 +92,14 @@ pub(super) struct Changes {
     /// The documents of the folder with something unread, as the sidebar
     /// orders them.
     unread: Vec<PathBuf>,
+    /// How many of them come before the open one.
+    here: usize,
     dots: HashMap<PathBuf, Unseen>,
     /// The folders around them.
     around: HashSet<PathBuf>,
-    /// The state of the store and of the file list the dots are for.
-    dots_of: Option<(u64, u64)>,
+    /// The state of the store and of the file list the dots are for, and the
+    /// open file.
+    dots_of: Option<(u64, u64, Option<PathBuf>)>,
     scan: Job,
     /// Folders listed and not compared yet.
     listed: Vec<Listing>,
@@ -81,7 +108,11 @@ pub(super) struct Changes {
     saved: u64,
     saving: bool,
     open: Option<Open>,
+    /// The document that opens next shows its first change, or for a step
+    /// back its last.
+    land: Option<(PathBuf, i8)>,
     questions: u64,
+    rests: u64,
     ticked: Option<Instant>,
 }
 
@@ -92,6 +123,7 @@ impl Default for Changes {
             saved: seen.revision(),
             seen,
             unread: Vec::new(),
+            here: 0,
             dots: HashMap::new(),
             around: HashSet::new(),
             dots_of: None,
@@ -100,7 +132,9 @@ impl Default for Changes {
             surveying: false,
             saving: false,
             open: None,
+            land: None,
             questions: 0,
+            rests: 0,
             ticked: None,
         }
     }
@@ -116,8 +150,21 @@ struct Open {
     note: bool,
     /// The reader left the window since the marks came up.
     left: bool,
-    /// The folds the marks on headings stand for.
+    /// The folds the marks on headings stand for, and the heading that shows
+    /// for each hidden row.
     folded: HashSet<BlockId>,
+    under: HashMap<RowKey, RowKey>,
+    /// The change the reader jumped to, or opened the card of.
+    current: Option<usize>,
+    /// The card with the text from before it is open.
+    card: bool,
+    /// The last change was just read: the pill stays for a moment.
+    resting: Option<u64>,
+    /// The reader came here from another document, change by change: the pill
+    /// stays to go on.
+    walked: bool,
+    /// The dot it had last.
+    news: Option<Unseen>,
 }
 
 /// What is known about what was read of a document.
@@ -303,18 +350,11 @@ impl Marked {
                     change: k,
                     nth,
                     read: change.read,
-                    opens: change.opens(&self.hunks[k]),
+                    opens: self.opens(k),
                 });
             }
         }
         out
-    }
-}
-
-impl Change {
-    /// Whether there was something before, for a click to show.
-    fn opens(&self, hunk: &Hunk) -> bool {
-        !self.before.is_empty() || !hunk.old.is_empty()
     }
 }
 
@@ -362,13 +402,34 @@ impl App {
                 self.save_seen_now()
             }
             ChangesMessage::Compared(id, answer) => {
-                self.show_changes(id, Arc::unwrap_or_clone(answer));
+                self.show_changes(id, Arc::unwrap_or_clone(answer))
+            }
+            ChangesMessage::Tick => self.reading_tick(),
+            ChangesMessage::Step(dir) => self.step_change(dir),
+            ChangesMessage::NextFile => self.step_unread(1),
+            ChangesMessage::Before => self.show_before(),
+            ChangesMessage::CopyBefore => self.copy_before(),
+            ChangesMessage::Leave => {
+                self.leave_change();
                 Task::none()
             }
-            ChangesMessage::Tick => {
-                self.reading_tick();
+            ChangesMessage::Rested(rest) => {
+                let open = self.changes.open.as_mut();
+                if let Some(open) = open.filter(|open| open.resting == Some(rest)) {
+                    open.resting = None;
+                }
                 Task::none()
             }
+            ChangesMessage::ReadOpen => {
+                self.mark_open_read();
+                self.rest()
+            }
+            ChangesMessage::Read(path) => self.mark_read(&path),
+            ChangesMessage::ReadAll => {
+                let all = self.workspace.clone().or_else(|| self.file.clone());
+                all.map_or_else(Task::none, |all| self.mark_read(&all))
+            }
+            ChangesMessage::Toggle => self.toggle_changes(),
         }
     }
 
@@ -382,6 +443,7 @@ impl App {
         let mut tasks = Vec::new();
         tasks.extend(self.ask_what_changed());
         self.mark_folds();
+        self.drop_left_change();
         tasks.extend(self.scan_folder());
         tasks.extend(self.survey_folder());
         self.refresh_dots();
@@ -526,10 +588,13 @@ impl App {
 
     fn refresh_dots(&mut self) {
         let now = (self.changes.seen.revision(), self.workspace_files_rev);
-        if self.changes.dots_of == Some(now) {
+        let same = |(revision, files, open): &(u64, u64, Option<PathBuf>)| {
+            (*revision, *files) == now && *open == self.file
+        };
+        if self.changes.dots_of.as_ref().is_some_and(same) {
             return;
         }
-        self.changes.dots_of = Some(now);
+        self.changes.dots_of = Some((now.0, now.1, self.file.clone()));
         let files = self.workspace_sidebar_files.folders();
         let files = files.flat_map(|(_, files)| files).map(PathBuf::as_path);
         let dots = if self.prefs.show_changes {
@@ -542,12 +607,23 @@ impl App {
             for file in dots.keys() {
                 around.extend(tree::ancestors_of(&root.path, file));
             }
-            let rows = tree::flatten_with_files(root, &self.workspace_sidebar_files, &around);
-            let files = rows.iter().map(|row| row.node.path());
-            self.changes.unread = files
-                .filter(|path| dots.contains_key(*path))
-                .map(Path::to_path_buf)
-                .collect();
+            let open = self.file.as_deref();
+            let mut folders = around.clone();
+            folders.extend(open.map_or_else(Vec::new, |open| tree::ancestors_of(&root.path, open)));
+            let rows = tree::flatten_with_files(root, &self.workspace_sidebar_files, &folders);
+            let (mut unread, mut here) = (Vec::new(), 0);
+            for path in rows.iter().map(|row| row.node.path()) {
+                if Some(path) == open {
+                    here = unread.len();
+                }
+                if dots.contains_key(path) {
+                    unread.push(path.to_path_buf());
+                }
+            }
+            (self.changes.unread, self.changes.here) = (unread, here);
+        }
+        if let Some(open) = self.changes.open.as_mut() {
+            open.news = dots.get(&open.path).copied().or(open.news);
         }
         self.changes.dots = dots;
         self.changes.around = around;
@@ -584,16 +660,21 @@ impl App {
         let Some(path) = self.file.clone().filter(|_| self.prefs.show_changes) else {
             return;
         };
+        self.changes.land.take_if(|(land, _)| *land != path);
+        let walked = self.changes.land.is_some();
         if self.view_only.is_some() {
             // The text on screen is made from the file, it is not its own: the
             // dot says whether there is something new.
-            self.changes.open = Some(Open::new(path, Reading::Whole(Duration::ZERO)));
+            let mut open = Open::new(path, Reading::Whole(Duration::ZERO));
+            open.walked = walked;
+            self.changes.open = Some(open);
             return;
         }
         let loaded: Arc<str> = self.saved_source.as_str().into();
         let mut open = open
             .filter(|open| open.path == path && was == Some(path.as_path()))
             .unwrap_or_else(|| Open::new(path, Reading::Unknown));
+        open.walked |= walked;
         let from = match open.asked.take() {
             // Loaded twice before the answer to the first came.
             Some(asked) => asked.from,
@@ -655,8 +736,7 @@ impl App {
             && self.changes.seen.has_at_hand(&question.path)
         {
             let answer = question.answer(&self.changes.seen);
-            self.show_changes(id, answer);
-            return None;
+            return Some(self.show_changes(id, answer));
         }
         let seen = self.changes.seen.clone();
         Some(Task::perform(
@@ -672,22 +752,24 @@ impl App {
     }
 
     /// Puts up the marks an answer brings.
-    fn show_changes(&mut self, id: u64, answer: Answer) {
+    fn show_changes(&mut self, id: u64, answer: Answer) -> Task<Message> {
         let Some(open) = self.changes.open.as_mut() else {
-            return;
+            return Task::none();
         };
         let Some(asked) = open.asked.as_mut().filter(|asked| asked.sent == Some(id)) else {
-            return;
+            return Task::none();
         };
         let rows = self.rich.doc.as_ref().filter(|rd| rd.path == open.path);
         if rows.map(|rd| rd.edits()) != answer.doc {
             // Typed into since: ask again with the rows there are now.
             asked.sent = None;
-            return;
+            return Task::none();
         }
         open.asked = None;
         open.left = false;
         open.folded.clear();
+        open.under.clear();
+        (open.current, open.card, open.resting) = (None, false, None);
         let before = std::mem::replace(&mut open.known, Reading::Unknown);
         let mut words = Vec::new();
         open.known = match answer.found {
@@ -747,6 +829,25 @@ impl App {
         if done || std::mem::take(&mut open.note) {
             self.note_read();
         }
+        let hidden = self.open_changes().is_some_and(|(_, marked, _)| {
+            let placed = |change: &Change| !change.places.is_empty();
+            !marked.changes.is_empty() && !marked.changes.iter().any(placed)
+        });
+        if hidden {
+            return self.rest();
+        }
+        let Some((_, dir)) = self.changes.land.take() else {
+            return Task::none();
+        };
+        let new = self.open_changes().and_then(|(_, marked, _)| {
+            let mut new = (0..marked.changes.len()).filter(|k| !marked.changes[*k].read);
+            if dir > 0 {
+                new.next()
+            } else {
+                new.next_back()
+            }
+        });
+        new.map_or_else(Task::none, |k| self.go_to_change(k))
     }
 
     /// Writes down what was read of the open document so far.
@@ -826,20 +927,22 @@ impl App {
     }
 
     /// Time passed while the reader had something unread on screen.
-    fn reading_tick(&mut self) {
+    fn reading_tick(&mut self) -> Task<Message> {
         let now = Instant::now();
         let step = match self.changes.ticked.replace(now) {
             Some(last) if now - last <= TICK * 2 => now - last,
             _ => TICK,
         };
         if self.unread_on_screen() {
-            self.read_for(step);
+            self.read_for(step)
+        } else {
+            Task::none()
         }
     }
 
-    fn read_for(&mut self, step: Duration) {
+    fn read_for(&mut self, step: Duration) -> Task<Message> {
         let Some(open) = self.changes.open.as_mut() else {
-            return;
+            return Task::none();
         };
         let read = match &mut open.known {
             Reading::Unknown => false,
@@ -849,7 +952,7 @@ impl App {
             }
             Reading::Marked(marked) => {
                 let Some(rd) = self.rich.doc.as_ref() else {
-                    return;
+                    return Task::none();
                 };
                 let mut some = false;
                 for (k, nth) in rd.view.changes_in_view() {
@@ -868,8 +971,13 @@ impl App {
                 some
             }
         };
-        if read {
-            self.note_read();
+        if !read {
+            return Task::none();
+        }
+        self.note_read();
+        match self.open_changes() {
+            Some((_, marked, _)) if marked.unread() > 0 => Task::none(),
+            _ => self.rest(),
         }
     }
 
@@ -908,7 +1016,7 @@ impl App {
                     // No place of its own: it is not read here.
                     nth: usize::MAX,
                     read: change.read,
-                    opens: change.opens(&marked.hunks[k]),
+                    opens: marked.opens(k),
                 };
                 if marks.last() != Some(&mark) {
                     marks.push(mark);
@@ -916,6 +1024,7 @@ impl App {
             }
         }
         rd.view.set_folded_changes(marks);
+        open.under = hidden;
     }
 }
 
@@ -928,6 +1037,12 @@ impl Open {
             note: false,
             left: false,
             folded: HashSet::new(),
+            under: HashMap::new(),
+            current: None,
+            card: false,
+            resting: None,
+            walked: false,
+            news: None,
         }
     }
 
