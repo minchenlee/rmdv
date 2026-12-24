@@ -20,6 +20,8 @@ const GUARDED: &[&str] = &[
     "src/prepare.rs",
     "src/compat.rs",
     "src/spot.rs",
+    "src/changes.rs",
+    "src/seen.rs",
     "src/ipc",
 ];
 
