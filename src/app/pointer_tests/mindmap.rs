@@ -1385,3 +1385,61 @@ fn the_mindmap_takes_the_arrow_keys_from_the_open_sidebar() {
     assert!(app.full_mindmap.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The headings show also when the file has a tab already, however that tab
+/// was left: in the reader, or in the Mindmap at a heading of an old parse.
+#[test]
+fn a_file_with_a_tab_opens_at_its_headings_from_the_folder_level() {
+    use crate::tabs::TabMode;
+    use iced::keyboard::key::Named;
+    for (left_in, key) in [
+        (TabMode::Rendered, Named::ArrowRight),
+        (TabMode::Rendered, Named::Enter),
+        (TabMode::DocumentMindmap, Named::ArrowRight),
+    ] {
+        let (mut app, dir) = document_level("levels-tabs");
+        let (alpha, beta) = (dir.join("alpha.md"), dir.join("beta.md"));
+        app.pending_new_tab = Some(beta.clone());
+        let _ = app.update(Message::FileLoaded(Ok((beta.clone(), "# Beta\n".into()))));
+        assert_eq!(app.file.as_ref(), Some(&beta));
+        assert_eq!(app.tabs.len(), 2);
+        let index = app.tabs.position_of(&alpha).expect("alpha has a tab");
+        let context = &mut app.tabs.tabs[index].context;
+        context.mode = left_in;
+        context.mindmap_selection = Some(u64::MAX - 1);
+        context.mindmap_panel_open = true;
+        // The panel was closed since: it stays closed on both levels.
+        let _ = app.update(Message::ToggleMindmapPanel);
+        assert!(!app.mindmap_panel_open);
+
+        press(&mut app, Named::ArrowLeft);
+        let node = WorkspaceNodeId::File(alpha.clone());
+        let _ = app.update(Message::FullMindmapSelectNode(node));
+        press(&mut app, key);
+        let pending = app.pending_tab_restore.clone().expect("the tab's file");
+        let _ = app.update(Message::TabFileLoaded {
+            generation: pending.generation,
+            index: pending.index,
+            result: Ok((alpha.clone(), "# Alpha\n".into())),
+        });
+        assert_eq!(app.file.as_ref(), Some(&alpha));
+        assert_eq!(app.tabs.active, index);
+        assert!(app.full_mindmap.is_none());
+        assert_eq!(app.view_mode, ViewMode::Mindmap, "left in {left_in:?}");
+        assert_eq!(app.mindmap_selected, Some(app.ast[0].0));
+        assert_eq!(app.mindmap_panel_shown, app.mindmap_selected);
+        assert!(!app.mindmap_panel_open);
+
+        // Switching tabs still shows each as it was left.
+        app.tabs.tabs[1 - index].context.mode = TabMode::Rendered;
+        let _ = app.activate_tab(1 - index);
+        let pending = app.pending_tab_restore.clone().expect("beta");
+        let _ = app.update(Message::TabFileLoaded {
+            generation: pending.generation,
+            index: pending.index,
+            result: Ok((beta.clone(), "# Beta\n".into())),
+        });
+        assert_eq!(app.view_mode, ViewMode::Rendered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
