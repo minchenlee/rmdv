@@ -127,7 +127,7 @@ fn always_toolbar_shows_file_name_dirty_dot_and_named_controls() {
             .unwrap_or_else(|| panic!("{id} segment"));
         assert!(bounds.y < TOOLBAR_H, "{id} in the top strip");
     }
-    for code in [ic::SAVE, ic::SEARCH, ic::COMMAND, ic::SETTINGS, ic::NETWORK] {
+    for code in [ic::SAVE, ic::SEARCH, ic::COMMAND, ic::SETTINGS] {
         let bounds = glyph_at(&mut ui, &app, code).expect("toolbar icon");
         assert!(bounds.y < TOOLBAR_H, "{code:?} in the top strip");
     }
@@ -137,7 +137,6 @@ fn always_toolbar_shows_file_name_dirty_dot_and_named_controls() {
             "Read  Esc",
             "Edit  ⌘E",
             "Mind Map  ⌘M",
-            "Full Mindmap  ⌘⇧M",
             "Save  ⌘S",
             "Find  ⌘F",
             "Command Palette  ⌘⇧P",
@@ -489,7 +488,7 @@ fn document_mind_map_switches_back_and_toggles_its_panel_from_the_toolbar() {
 }
 
 #[test]
-fn full_mindmap_segment_enters_and_read_leaves_it() {
+fn read_leaves_the_folder_mindmap_and_the_mindmap_segment_keeps_its_level() {
     let (app, dir) = full_mindmap_app("toolbar-fmm");
     let mut app = on_hover(app);
     let _ = app.update(Message::ToolbarHover(true));
@@ -506,19 +505,15 @@ fn full_mindmap_segment_enters_and_read_leaves_it() {
 
     let alpha = dir.join("alpha.md");
     let _ = app.update(Message::FileLoaded(Ok((alpha, "# Alpha\n".into()))));
-    let _ = app.update(Message::ToolbarView(ToolbarView::FullMindmap));
-    assert!(
-        app.full_mindmap.is_some(),
-        "the Full Mindmap segment enters it"
-    );
-    let _ = app.update(Message::ToolbarView(ToolbarView::FullMindmap));
-    assert!(app.full_mindmap.is_some(), "and pressing it again stays");
     let _ = app.update(Message::ToolbarView(ToolbarView::Mindmap));
     assert!(app.full_mindmap.is_none());
-    assert_eq!(
-        app.view_mode,
-        ViewMode::Mindmap,
-        "Mind Map leaves to the document mind map"
+    assert_eq!(app.view_mode, ViewMode::Mindmap, "an open file comes first");
+    let _ = app.update(Message::ToggleFullMindmap);
+    assert!(app.full_mindmap.is_some());
+    let _ = app.update(Message::ToolbarView(ToolbarView::Mindmap));
+    assert!(
+        app.full_mindmap.is_some(),
+        "the folder level is the Mindmap already"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -592,11 +587,11 @@ fn full_mindmap_has_no_floating_nav_island() {
         match mode {
             ToolbarMode::Always => {
                 only_in_toolbar(&mut ui, &app, ic::FOLDER_UP);
-                only_in_toolbar(&mut ui, &app, ic::PANEL_RIGHT_OPEN);
+                only_in_toolbar(&mut ui, &app, ic::PANEL_RIGHT_CLOSE);
             }
             ToolbarMode::OnHover => {
                 assert!(glyphs(&mut ui, &app, ic::FOLDER_UP).is_empty());
-                assert!(glyphs(&mut ui, &app, ic::PANEL_RIGHT_OPEN).is_empty());
+                assert!(glyphs(&mut ui, &app, ic::PANEL_RIGHT_CLOSE).is_empty());
             }
         }
         // A click where the island's Back and parent buttons were (16 px
@@ -609,7 +604,7 @@ fn full_mindmap_has_no_floating_nav_island() {
                     m,
                     Message::ExitFullMindmap
                         | Message::FullMindmapWorkspaceParent
-                        | Message::FullMindmapTogglePanel
+                        | Message::ToggleMindmapPanel
                 )),
                 "{probe:?} ({mode:?}): {messages:?}"
             );
@@ -623,6 +618,7 @@ fn full_mindmap_toolbar_opens_the_parent_folder_toggles_the_panel_and_reads() {
     for mode in [ToolbarMode::Always, ToolbarMode::OnHover] {
         let (app, dir) = full_mindmap_app(&format!("p8b-toolbar-{mode:?}"));
         let mut app = toolbar_shown(app, mode);
+        app.mindmap_panel_open = false;
         let mut ui = PointerUi::new();
         assert_tips(
             &tips(&mut ui, &app),
@@ -641,17 +637,14 @@ fn full_mindmap_toolbar_opens_the_parent_folder_toggles_the_panel_and_reads() {
 
         let show = only_in_toolbar(&mut ui, &app, ic::PANEL_RIGHT_OPEN);
         let messages = ui.click(&app, center(show));
-        assert!(has(&messages, |m| matches!(
-            m,
-            Message::FullMindmapTogglePanel
-        )));
+        assert!(has(&messages, |m| matches!(m, Message::ToggleMindmapPanel)));
         apply(&mut app, messages);
-        assert!(app.full_mindmap.as_ref().unwrap().panel_open, "{mode:?}");
+        assert!(app.mindmap_panel_open, "{mode:?}");
         assert_tips(&tips(&mut ui, &app), &["Hide Panel  ⌘⌥B"]);
         let hide = only_in_toolbar(&mut ui, &app, ic::PANEL_RIGHT_CLOSE);
         let messages = ui.click(&app, center(hide));
         apply(&mut app, messages);
-        assert!(!app.full_mindmap.as_ref().unwrap().panel_open, "{mode:?}");
+        assert!(!app.mindmap_panel_open, "{mode:?}");
 
         // Back is the Read segment.
         let read = ui.id_bounds(&app, "view-read").expect("Read segment");
@@ -741,20 +734,16 @@ fn full_mindmap_read_names_esc_only_when_esc_returns_to_read() {
     let mut ui = PointerUi::new();
     assert_eq!(app.view_mode, ViewMode::Rendered);
     assert_tips(&tips(&mut ui, &app), &["Read  Esc"]);
-    // Entered from the document mind map or the editor, Esc goes back
-    // there, not to Read.
-    for mode in [ViewMode::Mindmap, ViewMode::Raw] {
-        app.view_mode = mode;
-        let tips = tips(&mut ui, &app);
-        assert_tips(&tips, &["Read"]);
-        assert!(
-            !tips.iter().any(|tip| tip == "Read  Esc"),
-            "{mode:?}: {tips:?}"
-        );
-    }
+    // Entered from the editor, Esc goes back there, not to Read.
+    app.view_mode = ViewMode::Raw;
+    let raw_tips = tips(&mut ui, &app);
+    assert_tips(&raw_tips, &["Read"]);
+    assert!(!raw_tips.iter().any(|tip| tip == "Read  Esc"));
+    // The document level is the same Mindmap, so Esc leaves both.
     app.view_mode = ViewMode::Mindmap;
+    assert_tips(&tips(&mut ui, &app), &["Read  Esc"]);
     let _ = app.update(Message::ExitFullMindmap);
-    assert_eq!(app.view_mode, ViewMode::Mindmap, "Esc's target");
+    assert_eq!(app.view_mode, ViewMode::Rendered, "Esc's target");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1024,12 +1013,7 @@ fn hover_toolbar_follows_its_band_when_the_find_bar_moves_it() {
 
 // --- Polish (MDV-048): icon view switch, window-centered file name ----------
 
-const VIEW_SEGMENTS: [&str; 4] = [
-    "view-read",
-    "view-edit",
-    "view-mindmap",
-    "view-full-mindmap",
-];
+const VIEW_SEGMENTS: [&str; 3] = ["view-read", "view-edit", "view-mindmap"];
 
 #[test]
 fn view_switch_segments_are_equal_width_icons() {
@@ -1048,10 +1032,9 @@ fn view_switch_segments_are_equal_width_icons() {
                 .unwrap_or_else(|| panic!("{id} segment"))
         })
         .collect();
-    for (id, code) in
-        VIEW_SEGMENTS
-            .iter()
-            .zip([ic::BOOK_OPEN, ic::PENCIL_LINE, ic::GIT_FORK, ic::NETWORK])
+    for (id, code) in VIEW_SEGMENTS
+        .iter()
+        .zip([ic::BOOK_OPEN, ic::PENCIL_LINE, ic::GIT_FORK])
     {
         let glyph = glyph_at(&mut ui, &app, code).unwrap_or_else(|| panic!("{id} glyph"));
         let segment = ui.id_bounds(&app, id).unwrap();
@@ -1067,8 +1050,8 @@ fn view_switch_segments_are_equal_width_icons() {
             "{id} is as large as Read: {s:?} vs {first:?}"
         );
     }
-    // The four glyphs are distinct, so no two modes look alike.
-    let codes = [ic::BOOK_OPEN, ic::PENCIL_LINE, ic::GIT_FORK, ic::NETWORK];
+    // The three glyphs are distinct, so no two modes look alike.
+    let codes = [ic::BOOK_OPEN, ic::PENCIL_LINE, ic::GIT_FORK];
     for (i, a) in codes.iter().enumerate() {
         assert!(!codes[i + 1..].contains(a));
     }

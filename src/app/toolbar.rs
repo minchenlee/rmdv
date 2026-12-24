@@ -57,7 +57,7 @@ impl App {
     }
 
     /// A toolbar segment: show `target`, through the same transitions as its
-    /// shortcut (⌘E, ⌘M, ⌘⇧M, Esc). Settings and vault search close first
+    /// shortcut (⌘E, ⌘M, Esc). Settings and vault search close first
     /// so the chosen view shows.
     pub(super) fn toolbar_view(&mut self, target: ToolbarView) -> Task<Message> {
         let mut tasks = Vec::new();
@@ -65,13 +65,11 @@ impl App {
         if self.vault_open {
             tasks.push(self.update(Message::VaultClose));
         }
-        if target == ToolbarView::FullMindmap {
-            if self.full_mindmap.is_none() {
-                tasks.push(self.update(Message::ToggleFullMindmap));
-            }
-            return Task::batch(tasks);
-        }
         if self.full_mindmap.is_some() {
+            if target == ToolbarView::Mindmap {
+                // The folder level is the Mindmap already.
+                return Task::batch(tasks);
+            }
             tasks.push(self.update(Message::ExitFullMindmap));
             if self.full_mindmap.is_some() {
                 // The exit waits for a workspace refresh; the reader shows

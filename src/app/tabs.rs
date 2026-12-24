@@ -192,7 +192,10 @@ impl App {
                     || self.ast.iter().any(|(block_id, _)| block_id == id)
             });
         self.mindmap_panel_shown = self.mindmap_selected;
-        self.mindmap_panel_open = tab.context.mindmap_panel_open;
+        // The panel's state is only meaningful for a tab left in the Mindmap.
+        if self.view_mode == ViewMode::Mindmap {
+            self.mindmap_panel_open = tab.context.mindmap_panel_open;
+        }
         self.pending_tab_restore = None;
         self.history.arriving = None;
         let position = tab.context.position();

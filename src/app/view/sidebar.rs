@@ -538,21 +538,6 @@ pub(in crate::app) fn mindmap_panel_resize_handle<'a>(
     )
 }
 
-pub(in crate::app) fn full_mindmap_panel_resize_handle<'a>(
-    fill: Color,
-    pal: Palette,
-) -> Element<'a, Message> {
-    panel_divider(
-        "full-mindmap-panel-divider",
-        crate::mindmap::PANEL_HANDLE_W,
-        fill,
-        pal,
-        Message::FullMindmapPanelDragStart(0.0),
-        Message::FullMindmapPanelDragEnd,
-        Message::FullMindmapPanelResetWidth,
-    )
-}
-
 /// The divider between the sidebar and the reader: a 5 px grab area that
 /// shows a hairline on hover, as the mind map panel divider does.
 pub(in crate::app) fn sidebar_resize_handle<'a>(pal: Palette) -> Element<'a, Message> {

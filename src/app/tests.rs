@@ -1921,6 +1921,7 @@ fn full_mindmap_verification_wave_hides_unknowns_and_reveals_positive_counts() {
 #[test]
 fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let (mut app, _root, candidates) = verification_test_app(1);
+    app.mindmap_panel_open = false;
     let _ = app.begin_full_mindmap_verification_wave();
     let request = verification_request_for(&app, &candidates[0]);
 
@@ -1928,7 +1929,7 @@ fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(full.verification_wave.is_some());
 
     let _ = app.update(Message::FullMindmapVerificationLoaded {
@@ -1947,7 +1948,7 @@ fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 }
 
 #[test]
@@ -3216,6 +3217,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     std::fs::write(&file, "# Guide\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.file = Some(file.clone());
     app.source = "# Guide\n".into();
@@ -3234,7 +3236,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 
     // A late accepted folder result must not resurrect the bridge's stale
     // file selection or schedule a read-only preview after cancellation.
@@ -3243,7 +3245,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(matches!(full.preview, FullMindmapPreview::None));
     assert!(full.pending_preview.is_none());
     assert!(full.pending_preview_settle.is_none());
@@ -3260,6 +3262,7 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     std::fs::write(other.join("note.md"), "# Other\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.file = Some(file.clone());
     app.source = "# Guide\n".into();
@@ -3285,7 +3288,7 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, Some(other_id.clone()));
     assert_eq!(full.focus_request, Some(other_id));
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(full.pending_preview.is_none());
     assert!(full.pending_preview_settle.is_none());
     assert!(matches!(full.preview, FullMindmapPreview::None));
@@ -3367,6 +3370,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
 
         let mut app = App::default();
+        let _ = app.update(Message::ToggleMindmapPanel);
         app.set_workspace(old_root.clone(), false);
         app.full_mindmap = Some(full_workspace_state(&old_root));
         let _ = app.begin_full_mindmap_workspace_load(
@@ -3390,7 +3394,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         assert!(full.pending_workspace_load.is_none());
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
-        assert!(!full.panel_open);
+        assert!(!app.mindmap_panel_open);
 
         let snapshot = tree::build_workspace(&next_root, false).unwrap();
         let _ = app.update(Message::FullMindmapWorkspaceLoaded {
@@ -3401,7 +3405,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         assert_eq!(app.workspace.as_deref(), Some(old_root.as_path()));
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
-        assert!(!full.panel_open);
+        assert!(!app.mindmap_panel_open);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -3800,6 +3804,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     std::fs::write(&hidden, "# Hidden\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     let mut full = full_workspace_state(&dir);
     let visible_id = WorkspaceNodeId::File(visible.clone());
@@ -3823,7 +3828,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     assert_eq!(full.deferred_file_selection, None);
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let accepted = complete_full_mindmap_workspace_load(&mut app);
     assert!(accepted.preserve_navigation);
@@ -3834,7 +3839,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     assert!(full.pending_workspace_load.is_none());
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4173,32 +4178,28 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
 }
 
 #[test]
-fn full_mindmap_cycles_its_own_panel_width() {
+fn the_folder_mindmap_cycles_the_shared_panel_width() {
     let dir = full_mindmap_test_dir("panel-width");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("readme.md"), "# Project\n").unwrap();
 
     let mut app = App::default();
     app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.panel_open = false;
-    full.panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
-    app.full_mindmap = Some(full);
+    app.full_mindmap = Some(full_workspace_state(&dir));
+    app.mindmap_panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
     app.window_size = Some(iced::Size::new(1200.0, 800.0));
     app.mindmap_panel_width = 333.0;
 
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    let full = app.full_mindmap.as_ref().unwrap();
-    assert!(full.panel_open);
-    assert!(full.panel_drag.is_none());
-    assert_eq!(full.panel_step, 1);
-    assert_eq!(full.panel_width, 600.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert!(app.mindmap_panel_open);
+    assert!(app.mindmap_panel_drag.is_none());
+    assert_eq!(app.mindmap_panel_step, 1);
+    assert_eq!(app.mindmap_panel_width, 600.0);
 
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 800.0);
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 400.0);
-    assert_eq!(app.mindmap_panel_width, 333.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, 800.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, 400.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4240,24 +4241,25 @@ fn full_mindmap_focus_preserves_user_panel_visibility() {
     std::fs::write(&file, "# Guide\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.full_mindmap = Some(full_workspace_state(&dir));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
         file.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
         folder.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
-    let _ = app.update(Message::FullMindmapTogglePanel);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    let _ = app.update(Message::ToggleMindmapPanel);
+    assert!(app.mindmap_panel_open);
     let _ = app.update(Message::FullMindmapDeselect);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.mindmap_panel_open);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4266,11 +4268,8 @@ fn full_mindmap_focus_preserves_user_panel_visibility() {
 fn full_mindmap_panel_width_uses_default_before_first_resize() {
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().panel_width,
-        MIND_PANEL_DEFAULT
-    );
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, MIND_PANEL_DEFAULT);
 }
 
 #[test]
@@ -8079,7 +8078,8 @@ fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
     app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
     assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
     assert!(!ipc_reply(&mut app, mode(Mode::Edit)).ok);
-    assert!(!ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
+    // The folder is a level of the Mindmap; with no file open it stays.
+    assert!(ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
     assert!(app.full_mindmap.is_some());
     assert_ne!(app.view_mode, ViewMode::Raw);
     assert!(ipc_reply(&mut app, mode(Mode::View)).ok);

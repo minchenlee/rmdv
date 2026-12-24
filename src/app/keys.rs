@@ -936,17 +936,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if cmd && mods.alt() {
         use iced::keyboard::key::{Code, Physical};
         if let Physical::Code(Code::KeyB) = physical {
-            return if full_mindmap {
-                Message::FullMindmapTogglePanel
-            } else {
-                Message::ToggleMindmapPanel
-            };
+            return Message::ToggleMindmapPanel;
         }
         if let Physical::Code(Code::KeyW) = physical {
-            if full_mindmap {
-                return Message::FullMindmapCyclePanelWidth;
-            }
-            if mindmap {
+            if mindmap || full_mindmap {
                 return Message::MindmapCyclePanelWidth;
             }
         }
@@ -983,6 +976,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
                 "." if cmd && mods.shift() => Message::ToggleHidden,
                 ">" if cmd => Message::ToggleHidden,
                 "t" if cmd && !mods.shift() => Message::ToggleTheme,
+                "m" if cmd => Message::ToggleMindmap,
                 "s" if cmd => Message::SaveFile,
                 _ => Message::Noop,
             };
@@ -1131,6 +1125,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             if mindmap && !overlay_open && !tree_active && !outline_active =>
         {
             Some(Message::MindmapNavigate(MindmapDir::Right))
+        }
+        Key::Named(Named::Escape) if mindmap => Some(Message::ToggleMindmap),
+        Key::Named(Named::Enter) if mindmap && !tree_active && !outline_active => {
+            Some(Message::MindmapActivateSelected)
         }
         Key::Named(Named::Space) if mindmap && !overlay_open && !tree_active && !outline_active => {
             Some(Message::MindmapToggleSelected)

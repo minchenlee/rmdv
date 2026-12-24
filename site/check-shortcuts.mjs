@@ -55,7 +55,7 @@ const contracts = [
     html: ['<kbd data-mod>⌘</kbd>', '<kbd>⇧</kbd>', '<kbd>M</kbd>'],
     native: [
       'Physical::Code(Code::KeyM)',
-      '("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap)',
+      '("Toggle Folder Mindmap  ⌘⇧M", Message::ToggleFullMindmap)',
     ],
   },
   {

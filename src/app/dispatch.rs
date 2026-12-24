@@ -1170,8 +1170,16 @@ impl App {
             }
             Message::ToggleMindmap => {
                 self.reader_select_all = false;
+                if self.full_mindmap.is_some() {
+                    return self.update(Message::ExitFullMindmap);
+                }
                 if self.file.is_none() {
-                    return Task::none();
+                    // No document to map: show the open folder.
+                    return if self.workspace.is_some() {
+                        self.update(Message::ToggleFullMindmap)
+                    } else {
+                        Task::none()
+                    };
                 }
                 let restore = self.restore_body_scroll();
                 match self.view_mode {
@@ -1207,9 +1215,21 @@ impl App {
                     Task::batch([checkpoint, self.enter_full_mindmap()])
                 }
             }
+            Message::MindmapShowFolder => {
+                if self.full_mindmap.is_some() || self.view_mode != ViewMode::Mindmap {
+                    return Task::none();
+                }
+                self.enter_full_mindmap_for_current_file()
+            }
+            Message::MindmapShowDocument => self.show_document_mindmap(),
             Message::ExitFullMindmap => {
                 let checkpoint = self.checkpoint_active_tab();
                 self.invalidate_pending_tab_restore();
+                // The folder and the document are two levels of one Mindmap:
+                // leaving either one goes back to reading.
+                if self.view_mode == ViewMode::Mindmap {
+                    self.view_mode = ViewMode::Rendered;
+                }
                 Task::batch([checkpoint, self.exit_full_mindmap(false)])
             }
             Message::FullMindmapToggleNode(id) => {
@@ -1287,9 +1307,7 @@ impl App {
                 }
                 // A click shows what it selected, as a document mind map
                 // click does. Keyboard selection leaves the panel as it is.
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_open = true;
-                }
+                self.mindmap_panel_open = true;
                 self.select_full_mindmap_node(id)
             }
             Message::FullMindmapActivateNode(id) => {
@@ -1358,11 +1376,11 @@ impl App {
                 let checkpoint = self.checkpoint_active_tab();
                 self.invalidate_pending_tab_restore();
                 self.reset_full_mindmap_preview_window();
+                self.mindmap_panel_drag = None;
                 if let Some(full) = self.full_mindmap.as_mut() {
                     full.selected = None;
                     full.focus_request = None;
                     full.deferred_file_selection = None;
-                    full.panel_drag = None;
                     full.pending_preview_settle = None;
                     full.pending_preview = None;
                     full.preview = FullMindmapPreview::None;
@@ -1382,6 +1400,7 @@ impl App {
                     Select(WorkspaceNodeId),
                     Dive(WorkspaceNodeId),
                     WorkspaceParent,
+                    OpenFile,
                     None,
                 }
 
@@ -1407,6 +1426,9 @@ impl App {
                                 .is_some_and(|node| node.has_hidden_children)
                             {
                                 Navigation::Dive(current)
+                            } else if matches!(current, WorkspaceNodeId::File(_)) {
+                                // Right goes on into the file's headings.
+                                Navigation::OpenFile
                             } else {
                                 graph
                                     .first_child(&current)
@@ -1423,6 +1445,7 @@ impl App {
                     Navigation::Select(id) => self.update(Message::FullMindmapSelectNode(id)),
                     Navigation::Dive(id) => self.update(Message::FullMindmapDiveWorkspace(id)),
                     Navigation::WorkspaceParent => self.update(Message::FullMindmapWorkspaceParent),
+                    Navigation::OpenFile => self.update(Message::FullMindmapActivate),
                     Navigation::None => Task::none(),
                 }
             }
@@ -1468,6 +1491,9 @@ impl App {
                 })
             }
             Message::FullMindmapActivate => {
+                if self.full_mindmap_selects_open_file() {
+                    return self.show_document_mindmap();
+                }
                 let action = (|| {
                     let full = self.full_mindmap.as_ref()?;
                     let graph = self.full_mindmap_graph()?;
@@ -1576,56 +1602,6 @@ impl App {
                 let checkpoint = self.checkpoint_active_tab();
                 self.invalidate_pending_tab_restore();
                 Task::batch([checkpoint, self.exit_full_mindmap(true)])
-            }
-            Message::FullMindmapTogglePanel => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_open = !full.panel_open;
-                    if !full.panel_open {
-                        full.panel_drag = None;
-                    }
-                }
-                Task::none()
-            }
-            Message::FullMindmapCyclePanelWidth => {
-                let window_size = self.window_size;
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    // This explicit panel-width action reveals the resized result.
-                    full.panel_open = true;
-                    full.panel_drag = None;
-                    full.panel_step = (full.panel_step + 1) % MIND_PANEL_FRACS.len();
-                    full.panel_width = mindmap_panel_width_for_step(full.panel_step, window_size);
-                }
-                self.refresh_full_mindmap_preview_heights()
-            }
-            Message::FullMindmapPanelDragStart(_) => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_drag = Some((full.panel_width, None));
-                }
-                Task::none()
-            }
-            Message::FullMindmapPanelDragMove(cursor_x) => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    if let Some((origin, anchor)) = full.panel_drag {
-                        match anchor {
-                            None => full.panel_drag = Some((origin, Some(cursor_x))),
-                            Some(anchor) => {
-                                full.panel_width = mindmap_panel_width_for_drag(
-                                    origin,
-                                    anchor,
-                                    cursor_x,
-                                    self.window_size,
-                                );
-                            }
-                        }
-                    }
-                }
-                self.refresh_full_mindmap_preview_heights()
-            }
-            Message::FullMindmapPanelDragEnd => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_drag = None;
-                }
-                Task::none()
             }
             Message::FullMindmapFileLoaded { request, result } => {
                 let current = self.full_mindmap.as_ref().is_some_and(|full| {
@@ -2343,7 +2319,6 @@ impl App {
                 if let Some(idx) = next_idx {
                     if let Some(id) = nodes[idx].id {
                         self.mindmap_selected = Some(id);
-                        self.mindmap_panel_open = true;
                         // Debounce the panel rebuild: the selection ring moves
                         // immediately, but the rendered slice only updates once
                         // navigation pauses, so key-repeat doesn't re-shape the
@@ -2542,8 +2517,12 @@ impl App {
                 self.mindmap_panel_step = (self.mindmap_panel_step + 1) % MIND_PANEL_FRACS.len();
                 self.mindmap_panel_width =
                     mindmap_panel_width_for_step(self.mindmap_panel_step, self.window_size);
-                Task::none()
+                self.refresh_full_mindmap_preview_heights()
             }
+            Message::MindmapActivateSelected => match self.mindmap_selected {
+                Some(id) => self.update(Message::MindmapActivateNode(id)),
+                None => Task::none(),
+            },
             Message::MindmapToggleSelected => {
                 if let Some(id) = self.mindmap_selected {
                     if self.mindmap_collapsed.contains(&id) {
@@ -2575,7 +2554,7 @@ impl App {
                         }
                     }
                 }
-                Task::none()
+                self.refresh_full_mindmap_preview_heights()
             }
             Message::MindmapPanelResetWidth => {
                 self.mindmap_panel_width = MIND_PANEL_DEFAULT;
@@ -2583,15 +2562,6 @@ impl App {
                 // The double click's own press started a drag; the button is
                 // still down, so end it before jitter drags the width back.
                 self.mindmap_panel_drag = None;
-                Task::none()
-            }
-            Message::FullMindmapPanelResetWidth => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_width = MIND_PANEL_DEFAULT;
-                    full.panel_step = 0;
-                    // As above: end the drag the same press started.
-                    full.panel_drag = None;
-                }
                 self.refresh_full_mindmap_preview_heights()
             }
             Message::MindmapPanelDragEnd => {
