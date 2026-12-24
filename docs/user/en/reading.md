@@ -39,10 +39,10 @@ To fold headings, press <kbd>⌘K</kbd> and then a number: <kbd>1</kbd> folds ev
 
 ## Follow a link
 
-Click a link, or press <kbd>f</kbd> and type part of its text. Links to other notes, to headings (`note.md#heading`), and `[[wikilinks]]` all work.
+Click a link, or press <kbd>f</kbd> and type part of its text. That works for links to other notes, to headings (`note.md#heading`) and to web pages. For `[[wikilinks]]`, use <kbd>f</kbd>.
 
 - Rest the pointer on a link to a note to see its first lines.
-- A link to a file or heading that does not exist is red.
+- If the file does not exist, rmdv says so when you click the link.
 - <kbd>⌘[</kbd> goes back to where you were, and <kbd>⌘]</kbd> goes forward.
 
 ## Come back to your place

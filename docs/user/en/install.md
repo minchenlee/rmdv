@@ -70,6 +70,8 @@ rmdv looks for a new version when it starts and every six hours after that. To l
 
 On macOS and Linux, rmdv downloads the update, checks it, and asks before it installs. On Windows it tells you about the new version and links to the installer. If you used the script, you can also run it again to update.
 
+The [changelog](https://rmdv.mclee.dev/changelog/) says what each version brings.
+
 rmdv does not look for updates while [offline mode](cli.md#offline-mode) is on.
 
 ## Uninstall

@@ -1,35 +1,34 @@
 # rmdv — project status
 
-Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@3e46c80`
+Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@b34c2fd`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Latest published release: `v0.13.0` → `8fd75d9` (2026-12-24, Release run
-51500356847). It shipped WYSIWYG editing (MDV-051, #98), crash safety and the
-install script (MDV-066, #136), remembered reading positions (MDV-058/067),
-folder search (MDV-057), the macOS look (MDV-062), note-app compatibility
-(MDV-055/068) and faster scrolling and editing (MDV-061/071); notes:
-[`docs/releases/v0.13.0-release-notes.md`](docs/releases/v0.13.0-release-notes.md).
-`Cargo.toml` on `main` is `0.13.0`.
+Release in progress: `v0.14.0`, approved by the owner on 2026-12-24. It is
+published once the tag and the GitHub release `v0.14.0` exist; check both. It
+holds the change marks (MDV-077, #148), one Mindmap (MDV-078, #149), the source
+view (MDV-076, #147), the removal of the plain reading mode (MDV-079, #150) and
+older encodings and platform names (MDV-080, #151); notes:
+[`docs/releases/v0.14.0-release-notes.md`](docs/releases/v0.14.0-release-notes.md).
+Release before it: `v0.13.0` → `8fd75d9` (2026-12-24, Release run 51500356847).
+`Cargo.toml` on `main` is `0.14.0`.
 Authority: This is a routing snapshot. Verify Git, GitHub, runtime identity, and
 manual evidence before mutation.
 
 ## Current outcome
 
-- `v0.13.0` is published with macOS (aarch64, x86_64), Linux AppImage and
-  Windows assets, `latest.json` and `SHA256SUMS`. The previous snapshot
-  (v0.12.0, last verified 2026-12-06) is archived in
-  [`docs/status-history/2026-12-06-v0.12.0-project-status.md`](docs/status-history/2026-12-06-v0.12.0-project-status.md).
-- The rebuilt website (MDV-069, #134) names v0.13.0. Until the next release,
-  deploy it from `e360e42`: since #147 the shortcut table on `main` lists
-  `⌘⇧E`, which v0.13.0 does not have. Check the live site for what is deployed.
+- The previous snapshot (v0.13.0) is archived in
+  [`docs/status-history/2026-12-24-v0.13.0-project-status.md`](docs/status-history/2026-12-24-v0.13.0-project-status.md).
+- The website text on `main` describes v0.14.0 and has a changelog page in
+  English and Traditional Chinese (`site/changelog/`, `site/zh-tw/changelog/`).
+  Deploy it only after the release is published: its download links name
+  v0.14.0. Check the live site for what is deployed.
+- Each release adds an entry at the top of both changelog pages.
 
 ## Live workstreams
 
-- `MDV-051` WYSIWYG editing: published and on by default (`RMDV_WYSIWYG=0`
-  turns it off). Next: the removal of the reading mode.
-- `MDV-076` source view: `⌘⇧E` replaces the Zen editor. It is on `main` (#147)
-  and not in v0.13.0.
+- `MDV-051` WYSIWYG editing: the only view for Markdown that rmdv can save.
+  Left: M6, `.tex` files.
 - `MDV-056` distribution: the Homebrew tap and crates.io are not live.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback).
@@ -56,21 +55,21 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. With the v0.13.0 website live, check `MDV-043` (404 page) on it.
-2. Finish the Homebrew tap (PR #126).
-3. Owner trial of the source view (`MDV-076`) on a Mac.
+1. Publish v0.14.0, then deploy the website.
+2. Check `MDV-043` (404 page) on the live site.
+3. Finish the Homebrew tap (PR #126).
 
 ## Verification state
 
 ### Verified now (2026-12-24)
 
-- Tag `v0.13.0` points at `8fd75d9`; `Cargo.toml` version is `0.13.0`.
-- Release run 51500356847 (tag push) succeeded; the GitHub release `v0.13.0`
-  is published (not a draft) and is the latest release.
-- Open PRs: #126, #148, #149.
+- #147 to #151 are merged; `Cargo.toml` version is `0.14.0`.
+- Open PRs before the v0.14.0 release PR: #126.
 
 ### Not verified / follow-up
 
+- The change marks and the older encodings were not tried by hand on Windows;
+  the encodings not on macOS either.
 - The x86_64, Linux, and Windows installers were not opened by hand.
 - WYSIWYG keystroke time was not measured on a Mac. In release builds on a
   4-core cloud machine the medians were 1.1–2.1 ms in a 9,468-line file,

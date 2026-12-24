@@ -49,6 +49,7 @@
       <button class="palette-hint" id="palette-hint" type="button"><span>Find a page</span><kbd data-key="p">p</kbd></button>
       <a href="/docs/" class="keep active">Docs</a>
       <a href="/#install" class="keep">Install</a>
+      <a href="/changelog/">What's new</a>
       <a href="https://github.com/minchenlee/rmdv">GitHub</a>
       <a href="/zh-tw/docs/formats/" class="keep lang" lang="zh-Hant" hreflang="zh-Hant">中文</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch between light and dark">
@@ -113,21 +114,26 @@
 flowchart LR
   Draft --&gt; Review --&gt; Publish
 ```</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
+<p>On a Linux system without the Times font, a Graphviz diagram can miss its labels.</p>
 <h2 id="math">Math</h2>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Where</th><th scope="col">Write</th></tr></thead><tbody><tr><td>In a line</td><td><code>$x^2$</code> or <code>\(x^2\)</code></td></tr>
-<tr><td>On its own</td><td><code>$$…$$</code>, <code>\[…\]</code>, or a code block marked <code>math</code></td></tr></tbody></table></div>
+<tr><td>On its own</td><td><code>$$…$$</code></td></tr></tbody></table></div>
 <p>Most LaTeX math works, including <code>align</code>, matrices, <code>\newcommand</code>, and Chinese, Japanese and Korean text. A formula that rmdv cannot draw shows its source.</p>
 <h2 id="code">Code</h2>
 <p>Code blocks are colored for Rust, Python, JavaScript, TypeScript, Go, C, C++, Java, SQL, Bash, JSON, YAML, TOML, HTML, Markdown and more.</p>
 <h2 id="notes-from-other-apps">Notes from other apps</h2>
-<p>rmdv reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes. Beyond standard Markdown, these work:</p>
-<ul><li>Callouts (<code>&gt; [!note]</code> and Notion's <code>&lt;aside&gt;</code>), foldable <code>&lt;details&gt;</code>, and footnotes</li>
-<li><code>[[wikilinks]]</code>, <code>![[image.png]]</code>, and <code>==highlights==</code></li>
+<p>rmdv reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes. Beyond standard Markdown, these show as they should:</p>
+<ul><li>Notion's <code>&lt;aside&gt;</code> boxes</li>
 <li>Image widths, such as <code>![alt|300](a.png)</code></li>
-<li>HTML tables, and tags such as <code>&lt;kbd&gt;</code>, <code>&lt;sub&gt;</code>, <code>&lt;mark&gt;</code></li>
-<li><code>:emoji:</code> codes and hidden <code>%%comments%%</code></li></ul>
+<li>HTML tables, and tags such as <code>&lt;kbd&gt;</code>, <code>&lt;sub&gt;</code>, <code>&lt;mark&gt;</code></li></ul>
 <p>rmdv hides the long ids that Notion adds to file names. A Notion database exported as <code>.csv</code> shows as a table.</p>
-<p>Two things differ from the app they came from: <code>![[Other note]]</code> shows as a link, not as the content of that note, and rmdv has no plugins.</p>
+<h3 id="shown-as-you-typed-it">Shown as you typed it</h3>
+<p>Some marks from other apps show as plain text in the page for now. Your file is not changed, and <a href="/docs/export/">HTML export</a> draws all of them:</p>
+<ul><li>Callouts (<code>&gt; [!note]</code>) show as a quote, and the text of a <code>&lt;details&gt;</code> block may show below its closed box</li>
+<li>Footnotes, <code>[[wikilinks]]</code>, <code>![[image.png]]</code> and <code>==highlights==</code></li>
+<li><code>:emoji:</code> codes and <code>%%comments%%</code></li>
+<li>Math in <code>\[…\]</code> or in a code block marked <code>math</code></li></ul>
+<p>You can still follow a wikilink: press <span class="cap"><kbd>f</kbd></span> and choose it. <code>![[Other note]]</code> is a link to that note, not its content. rmdv has no plugins.</p>
 <h2 id="pdf">PDF</h2>
 <p>rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it, so its page stays blank.</p>
 <h2 id="older-text-encodings">Older text encodings</h2>
@@ -179,7 +185,7 @@ flowchart LR
   <p class="lightbox-hint">Click the image to zoom. Esc closes it.</p>
 </div>
 
-<script src="/app.js?v=eebeb587" defer></script>
+<script src="/app.js?v=f135c0e3" defer></script>
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
 </body>

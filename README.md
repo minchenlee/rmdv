@@ -4,7 +4,7 @@ A native Rust markdown viewer, scriptable over an IPC socket.
 
 **Built with AI (Claude Code and Codex). A human sets direction, tests, and reviews.** [How this was built](#how-this-was-built).
 
-[rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · MIT
+[rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · [What's new](https://rmdv.mclee.dev/changelog/) · MIT
 
 rmdv (Rust Markdown Viewer) is a fast, read-focused desktop app for browsing folders of `.md` files. It renders Markdown, [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, block LaTeX math, and JSON/YAML mind maps without Electron, an embedded browser, or a JavaScript runtime. On macOS and Linux, it can also open text PDFs as locally extracted Markdown via PDFium.
 
@@ -25,8 +25,7 @@ machine-readable IPC control interface.
 - Mermaid diagrams rendered natively, no JS, no browser
 - Graphviz DOT diagrams rendered natively
 - Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
-- Mind-map view (`⌘M`): any Markdown, JSON, or YAML document as a collapsible tree
-- One Mindmap (`⌘M`) with two levels: the headings of a document, and the folder around it. `←` goes out, `→` goes in
+- Mindmap (`⌘M`) with two levels: any Markdown, JSON, or YAML document as a collapsible tree, and the folder around it. `←` goes out, `→` goes in
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
 - PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
@@ -61,8 +60,8 @@ machine-readable IPC control interface.
   no caret is in the document, and `Esc` leaves
 - Unsaved edits are protected when you open another file and come back after a
   crash or a power cut
-- Files rmdv cannot write back as they are (PDFs, CSV tables, text that is not
-  UTF-8) open read-only
+- Files rmdv cannot write back as they are (PDFs, CSV tables, text whose
+  encoding cannot be kept) open read-only
 - 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does
@@ -77,7 +76,7 @@ machine-readable IPC control interface.
   page; `⌘\` shows or hides it
 - Auto-update: checks GitHub releases at launch and every few hours, or with
   `Check for Updates` in the command palette; SHA-256 verifies; signed +
-  notarized on macOS. On Windows it tells you about a new version and links to
+  notarized on macOS, with a link to what the new version brings. On Windows it tells you about a new version and links to
   its installer
 - Opens and saves text files in Big5, GB18030 (GBK), UTF-16 and other older
   encodings, each in its own encoding ([details](docs/reliability.md))
@@ -89,7 +88,7 @@ machine-readable IPC control interface.
 
 | | |
 |:-:|:-:|
-| ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![rmdv Full Mindmap workspace showing a folder graph, selected Markdown file, and read-only preview panel](site/assets/shot-full-mindmap.webp) |
+| ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![The folder level of the rmdv Mindmap: folders and files as a graph, with a preview of the selected Markdown file](site/assets/shot-full-mindmap.webp) |
 | Native Mermaid / DOT / LaTeX | Mindmap of a folder (`⌘⇧M`) |
 | ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
 | Mindmap of a document (`⌘M`) | Tree-sitter highlighting |

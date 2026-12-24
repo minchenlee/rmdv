@@ -22,12 +22,14 @@ flowchart LR
 ```
 ````
 
+On a Linux system without the Times font, a Graphviz diagram can miss its labels.
+
 ## Math
 
 | Where | Write |
 |---|---|
 | In a line | `$x^2$` or `\(x^2\)` |
-| On its own | `$$…$$`, `\[…\]`, or a code block marked `math` |
+| On its own | `$$…$$` |
 
 Most LaTeX math works, including `align`, matrices, `\newcommand`, and Chinese, Japanese and Korean text. A formula that rmdv cannot draw shows its source.
 
@@ -37,17 +39,24 @@ Code blocks are colored for Rust, Python, JavaScript, TypeScript, Go, C, C++, Ja
 
 ## Notes from other apps
 
-rmdv reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes. Beyond standard Markdown, these work:
+rmdv reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes. Beyond standard Markdown, these show as they should:
 
-- Callouts (`> [!note]` and Notion's `<aside>`), foldable `<details>`, and footnotes
-- `[[wikilinks]]`, `![[image.png]]`, and `==highlights==`
+- Notion's `<aside>` boxes
 - Image widths, such as `![alt|300](a.png)`
 - HTML tables, and tags such as `<kbd>`, `<sub>`, `<mark>`
-- `:emoji:` codes and hidden `%%comments%%`
 
 rmdv hides the long ids that Notion adds to file names. A Notion database exported as `.csv` shows as a table.
 
-Two things differ from the app they came from: `![[Other note]]` shows as a link, not as the content of that note, and rmdv has no plugins.
+### Shown as you typed it
+
+Some marks from other apps show as plain text in the page for now. Your file is not changed, and [HTML export](export.md) draws all of them:
+
+- Callouts (`> [!note]`) show as a quote, and the text of a `<details>` block may show below its closed box
+- Footnotes, `[[wikilinks]]`, `![[image.png]]` and `==highlights==`
+- `:emoji:` codes and `%%comments%%`
+- Math in `\[…\]` or in a code block marked `math`
+
+You can still follow a wikilink: press <kbd>f</kbd> and choose it. `![[Other note]]` is a link to that note, not its content. rmdv has no plugins.
 
 ## PDF
 

@@ -1,11 +1,16 @@
-// The two language pages are edited by hand. This check fails when one of them
+// The pages of each language are edited by hand. This check fails when one of them
 // is changed without the other, when a local file is missing, or when an inline
 // script no longer matches the CSP hash in _headers.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 const read = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
-const pages = ['index.html', 'zh-tw/index.html', '404.html'].map((name) => [name, read(name)]);
+// Each page in English and in Traditional Chinese.
+const pairs = [
+  ['index.html', 'zh-tw/index.html'],
+  ['changelog/index.html', 'zh-tw/changelog/index.html'],
+];
+const pages = [...pairs.flat(), '404.html'].map((name) => [name, read(name)]);
 const headers = read('_headers');
 const failures = [];
 
@@ -14,11 +19,15 @@ const skeleton = (html) =>
   [...html.replace(/<head>[\s\S]*?<\/head>/, '').matchAll(
     /<(section|figure|table|tr|dt|video|button|h1|h2|h3)\b|(?:\bid|\ssrc|srcset|data-asset|data-at|data-os|data-app-shortcut)="[^"]*"|https:\/\/github\.com\/[^"<\s]*|\bv\d+\.\d+\.\d+\b|[\d.]+ ms<\/td>| hidden>/g,
   )].map((m) => m[0]);
-const [en, zh] = [skeleton(pages[0][1]), skeleton(pages[1][1])];
-const at = en.findIndex((part, i) => part !== zh[i]);
-if (at >= 0 || en.length !== zh.length) {
-  const i = at >= 0 ? at : en.length;
-  failures.push(`index.html and zh-tw/index.html differ: "${en[i] ?? '(end)'}" against "${zh[i] ?? '(end)'}"`);
+let shared = 0;
+for (const [enName, zhName] of pairs) {
+  const [en, zh] = [skeleton(read(enName)), skeleton(read(zhName))];
+  shared += en.length;
+  const at = en.findIndex((part, i) => part !== zh[i]);
+  if (at >= 0 || en.length !== zh.length) {
+    const i = at >= 0 ? at : en.length;
+    failures.push(`${enName} and ${zhName} differ: "${en[i] ?? '(end)'}" against "${zh[i] ?? '(end)'}"`);
+  }
 }
 
 for (const [name, html] of pages) {
@@ -42,5 +51,5 @@ if (failures.length) {
   console.error(`Page check: FAIL\n- ${failures.join('\n- ')}`);
   process.exitCode = 1;
 } else {
-  console.log(`Page check: PASS (${en.length} shared parts in both languages)`);
+  console.log(`Page check: PASS (${shared} shared parts in both languages)`);
 }

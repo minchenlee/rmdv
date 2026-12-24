@@ -70,6 +70,8 @@ rmdv 啟動時會檢查新版本，之後每六小時檢查一次。想馬上檢
 
 在 macOS 和 Linux 上，rmdv 會下載更新、核對內容，問過你才安裝。在 Windows 上，它會告訴你有新版本，並附上安裝檔的連結。用腳本安裝的人，再跑一次腳本也能更新。
 
+每個版本帶來什麼，看[更新內容](https://rmdv.mclee.dev/zh-tw/changelog/)。
+
 [離線模式](cli.md#offline-mode)開著的時候，rmdv 不會檢查更新。
 
 ## 移除

@@ -52,6 +52,9 @@ HTML export keeps the same things.
 
 ## Known gaps
 
+- In the page you edit, a `> [!note]` callout shows as a plain quote, and a
+  `<details>` toggle does not hide its text (MDV-081). HTML export and the
+  read-only reader draw both.
 - `![[Other note]]` is a link to the note, not its content.
 - `<p align>` and `<div align>` do not center text.
 - Display math: `\cancel`, `CD` diagrams and `\qty(…)` show their source.

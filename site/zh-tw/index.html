@@ -77,9 +77,9 @@
         "Linux",
         "Windows"
       ],
-      "softwareVersion": "0.13.0",
+      "softwareVersion": "0.14.0",
       "datePublished": "2026-05-10",
-      "dateModified": "2026-12-06",
+      "dateModified": "2026-12-24",
       "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -96,8 +96,9 @@
         "Mermaid diagram rendering (native, no browser)",
         "Graphviz DOT diagram rendering (native, no browser)",
         "Block LaTeX math rendering via pure-Rust layout engine (no JavaScript)",
-        "Mindmap view for Markdown, JSON, YAML, and TOML documents (Cmd+M)",
-        "Full Mindmap workspace navigation for folders and files (Cmd+Shift+M)",
+        "See what changed since you last read: new files, changed passages and removed text (n / N, b)",
+        "Mindmap of a Markdown, JSON, YAML, or TOML document (Cmd+M)",
+        "Mindmap of the folder, with a preview of each file (Cmd+Shift+M)",
         "Native mindmap zoom with keyboard, wheel, touch, and trackpad input",
         "PDF viewing as rendered Markdown via local PDFium text extraction, no cloud or LLM (macOS and Linux)",
         "Vault-wide search with full-page results (Cmd+Shift+F)",
@@ -111,10 +112,11 @@
         "Rounded Markdown tables and reading typography with an adjustable Line spacing setting",
         "Selectable and copyable text: one drag can cross paragraphs, headings, lists and quotes; Cmd+A selects the whole document; Cmd+C works under any input source",
         "Chinese reading with a bundled Noto Sans TC font, taller CJK lines, and squeezed full-width punctuation",
-        "Ten built-in theme presets (One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night)",
+        "Twelve built-in theme presets (One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night)",
         "Keyboard-first navigation (vim j/k/g/G)",
-        "Edit mode (Cmd+E)",
-        "Markdown source view with unsaved-edit protection across navigation",
+        "Edit in place: click into the page and type, saved as plain Markdown",
+        "Markdown source view that keeps the cursor in place (Cmd+Shift+E)",
+        "Opens and saves notes in Big5, GB18030, UTF-16 and other older encodings",
         "Reader heading and Document Mindmap depth folding (Cmd+K 0-6)",
         "IPC socket API, controllable by AI coding agents via the rmdv CLI returning one-line JSON"
       ],
@@ -154,7 +156,7 @@
           "name": "可以編輯嗎？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "可以，按 ⌘E 就能改文字，沒存檔之前離開會先提醒你。不過 rmdv 是以閱讀為主，大量寫作還是用你習慣的編輯器。"
+            "text": "可以，點進內文直接打字就好。檔案還是一般的 Markdown，會自動存檔。想看原始碼，按 ⌘⇧E。"
           }
         },
         {
@@ -170,7 +172,7 @@
           "name": "會動到我的資料夾嗎？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "不會。檔案在哪裡就在哪裡打開，不用匯入，沒有專屬格式，也不會偷偷留副本。"
+            "text": "只有你編輯的時候才會。檔案在哪裡就在哪裡打開，不用匯入，也沒有專屬格式。為了標出改動、救回存錯的內容，rmdv 會把先前的文字留在你電腦上它自己的資料夾裡。"
           }
         },
         {
@@ -178,7 +180,7 @@
           "name": "別的編輯器改了檔案，會更新嗎？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "會。你一存檔，畫面就會自動更新，而且還停在你原本看到的地方。"
+            "text": "會。你一存檔，畫面就會自動更新，停在你原本看到的地方，並標出新的內容。"
           }
         },
         {
@@ -211,6 +213,8 @@
       <a href="#agents">自動化</a>
       <a href="#controls">快捷鍵</a>
       <a href="#faq">常見問題</a>
+      <a href="/zh-tw/docs/">使用說明</a>
+      <a href="/zh-tw/changelog/">更新內容</a>
       <a href="#install" class="keep">安裝</a>
       <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
       <a href="/" class="keep lang" lang="en" hreflang="en">English</a>
@@ -232,8 +236,8 @@
              data-mac="下載 macOS 版" data-windows="下載 Windows 版" data-linux="下載 Linux 版">下載 rmdv</a>
           <a class="btn quiet" href="https://github.com/minchenlee/rmdv">看原始碼</a>
         </div>
-        <p class="cta-note"><span id="dl-note" data-mac="Apple 晶片版。" data-mac-intel="Intel Mac 版。" data-windows="64 位元安裝檔。" data-linux="x86_64 AppImage。">支援 macOS、Windows、Linux。</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg" hidden>Intel Mac 請下載這一版。</a> <a href="#install">其他下載</a></p>
-        <p class="cta-note"><a href="https://github.com/minchenlee/rmdv/releases/latest"><span data-version>v0.13.0</span> 更新內容</a> · MIT 授權 · <a href="#made-with-ai">100% 由 AI 製作</a></p>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple 晶片版。" data-mac-intel="Intel Mac 版。" data-windows="64 位元安裝檔。" data-linux="x86_64 AppImage。">支援 macOS、Windows、Linux。</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_x86_64.dmg" hidden>Intel Mac 請下載這一版。</a> <a href="#install">其他下載</a></p>
+        <p class="cta-note"><a href="/zh-tw/changelog/"><span data-version>v0.14.0</span> 更新內容</a> · MIT 授權 · <a href="#made-with-ai">100% 由 AI 製作</a></p>
       </div>
     </div>
     <figure class="tour" id="tour">
@@ -251,10 +255,10 @@
       </div>
       <figcaption class="tour-steps" id="tour-steps">
         <button class="tour-step" type="button" data-at="0"><progress max="1" value="0" aria-hidden="true"></progress><strong>打開檔案</strong> <span>按 <span data-modtext>⌘P</span>，輸入部分檔名。</span></button>
-        <button class="tour-step" type="button" data-at="4.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>開始讀</strong> <span>圖表、數學式和程式碼直接顯示在內文裡。</span></button>
-        <button class="tour-step" type="button" data-at="10.15"><progress max="1" value="0" aria-hidden="true"></progress><strong>攤開資料夾</strong> <span>用方向鍵瀏覽整張地圖。</span></button>
-        <button class="tour-step" type="button" data-at="18.39"><progress max="1" value="0" aria-hidden="true"></progress><strong>搜尋所有檔案</strong> <span>邊打字邊出結果。</span></button>
-        <button class="tour-step" type="button" data-at="24.73"><progress max="1" value="0" aria-hidden="true"></progress><strong>換主題</strong> <span>內建十種。</span></button>
+        <button class="tour-step" type="button" data-at="4.53"><progress max="1" value="0" aria-hidden="true"></progress><strong>開始讀</strong> <span>圖表、數學式和程式碼直接顯示在內文裡。</span></button>
+        <button class="tour-step" type="button" data-at="10.10"><progress max="1" value="0" aria-hidden="true"></progress><strong>攤開資料夾</strong> <span>用方向鍵瀏覽整張地圖。</span></button>
+        <button class="tour-step" type="button" data-at="18.20"><progress max="1" value="0" aria-hidden="true"></progress><strong>搜尋所有檔案</strong> <span>邊打字邊出結果。</span></button>
+        <button class="tour-step" type="button" data-at="24.56"><progress max="1" value="0" aria-hidden="true"></progress><strong>換主題</strong> <span>內建十二種。</span></button>
       </figcaption>
     </figure>
   </section>
@@ -292,6 +296,20 @@
     </ul>
   </section>
 
+  <section class="chapter" id="changes">
+    <header class="chapter-heading">
+      <h2>改了哪裡，一眼就看到。</h2>
+      <p>AI、同事或 <code>git pull</code> 動了你的資料夾之後，新檔案會自己出現在側欄，改過的檔案有圓點，改過的段落旁邊有綠線。</p>
+    </header>
+    <figure class="shot">
+      <button class="shot-trigger" type="button" aria-label="放大改動標記的截圖">
+        <img class="themed-light" src="/assets/shot-changes-light-1x.webp" srcset="/assets/shot-changes-light-1x.webp 1x, /assets/shot-changes-light.webp 2x" alt="rmdv 裡的一份筆記：改過的段落旁邊有綠線，新的字有底色，還有一張卡片顯示原本的文字" loading="lazy" decoding="async" width="1280" height="800">
+        <img class="themed-dark" src="/assets/shot-changes-dark-1x.webp" srcset="/assets/shot-changes-dark-1x.webp 1x, /assets/shot-changes-dark.webp 2x" alt="rmdv 裡的一份筆記：改過的段落旁邊有綠線，新的字有底色，還有一張卡片顯示原本的文字" loading="lazy" decoding="async" width="1280" height="800">
+      </button>
+      <figcaption>按 <kbd>n</kbd> 一處一處看改動，按 <kbd>b</kbd> 看原本寫什麼。</figcaption>
+    </figure>
+  </section>
+
   <section class="chapter" id="speed">
     <header class="chapter-heading">
       <h2>2.2 MB 的長文，40 毫秒打開。</h2>
@@ -316,7 +334,7 @@
 
   <section class="chapter" id="themes">
     <header class="chapter-heading">
-      <h2>十種主題，直接在這裡試。</h2>
+      <h2>十二種主題，這裡可以試十種。</h2>
       <p>程式碼、圖表和表格會跟著主題一起換色，預設依照系統的深色或淺色設定。</p>
     </header>
     <div class="themes">
@@ -367,7 +385,7 @@
           <img class="themed-light" src="/assets/shot-mindmap-light-1x.webp" srcset="/assets/shot-mindmap-light-1x.webp 1x, /assets/shot-mindmap-light.webp 2x" alt="一份發布計畫變成心智圖，每個標題一個節點" loading="lazy" decoding="async" width="1280" height="800">
           <img class="themed-dark" src="/assets/shot-mindmap-dark-1x.webp" srcset="/assets/shot-mindmap-dark-1x.webp 1x, /assets/shot-mindmap-dark.webp 2x" alt="一份發布計畫變成心智圖，每個標題一個節點" loading="lazy" decoding="async" width="1280" height="800">
         </button>
-        <figcaption><strong>文件心智圖</strong>：把一份文件攤開，每個標題是一個節點。</figcaption>
+        <figcaption><strong>文件心智圖</strong>：把一份文件攤開，每個標題是一個節點。按 <kbd>→</kbd> 從檔案走進標題，按 <kbd>←</kbd> 回到資料夾。</figcaption>
       </figure>
     </div>
   </section>
@@ -404,8 +422,10 @@
       <div class="command-row" role="listitem" data-app-shortcut="find-in-document"><span>Find in Document</span><span>搜尋目前的檔案</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>F</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="command-palette"><span>Command Palette</span><span>用名稱找任何指令</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="document-mindmap"><span>Toggle Mindmap</span><span>把文件變成心智圖</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span></div>
-      <div class="command-row" role="listitem" data-app-shortcut="full-mindmap"><span>Toggle Full Mindmap Mode</span><span>把資料夾攤成地圖</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="folder-mindmap"><span>Toggle Folder Mindmap</span><span>把資料夾攤成地圖</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="toggle-source"><span>Toggle Source View</span><span>切到 Markdown 原始碼，游標不動</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="next-change"><span>Next / previous change</span><span>看完再跳到下一個有改動的檔案</span><span class="cap"><kbd>n</kbd><kbd>N</kbd></span></div>
+      <div class="command-row" role="listitem" data-app-shortcut="show-before"><span>Show Text Before Change</span><span>你上次讀到的內容</span><span class="cap"><kbd>b</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="fold-headings"><span>Fold to Level</span><span>把標題收合到某一層</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd><span class="key-then">再按</span><kbd>0–6</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="show-tab"><span>Show tab 1 to 9</span><span>跳到第幾個分頁</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>1–9</kbd></span></div>
       <div class="command-row" role="listitem" data-app-shortcut="toggle-panel"><span>Show / hide tabs and files</span><span>收起側欄，讓內容用滿寬度</span><span class="cap"><kbd data-mod>⌘</kbd><kbd>\</kbd></span></div>
@@ -421,10 +441,10 @@
     </header>
     <dl class="answer-list">
       <div><dt>要付錢嗎？</dt><dd>不用。rmdv 採 MIT 授權，免註冊帳號，也沒有付費版。</dd></div>
-      <div><dt>可以編輯嗎？</dt><dd>可以，按 <span data-modtext>⌘E</span> 就能改文字，沒存檔之前離開會先提醒你。不過 rmdv 是以閱讀為主，大量寫作還是用你習慣的編輯器。</dd></div>
+      <div><dt>可以編輯嗎？</dt><dd>可以，點進內文直接打字就好。檔案還是一般的 Markdown，會自動存檔。想看原始碼，按 <span data-modtext>⌘⇧E</span>。</dd></div>
       <div><dt>檔案會傳出去嗎？</dt><dd>不會，全部在你的電腦上處理。rmdv 只有兩件事會用到網路：檢查更新，以及載入文件裡引用的網路圖片。</dd></div>
-      <div><dt>會動到我的資料夾嗎？</dt><dd>不會。檔案在哪裡就在哪裡打開，不用匯入，沒有專屬格式，也不會偷偷留副本。</dd></div>
-      <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。你一存檔，畫面就會自動更新，而且還停在你原本看到的地方。</dd></div>
+      <div><dt>會動到我的資料夾嗎？</dt><dd>只有你編輯的時候才會。檔案在哪裡就在哪裡打開，不用匯入，也沒有專屬格式。為了標出改動、救回存錯的內容，rmdv 會把先前的文字留在你電腦上它自己的資料夾裡。</dd></div>
+      <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。你一存檔，畫面就會自動更新，停在你原本看到的地方，並標出新的內容。</dd></div>
       <div><dt>有什麼做不到？</dt><dd>沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。</dd></div>
     </dl>
   </section>
@@ -432,13 +452,13 @@
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>安裝 rmdv。</h2>
-      <p>免費開源。目前版本 <span data-version>v0.13.0</span>，<a href="https://github.com/minchenlee/rmdv/releases/latest">看更新內容</a>。</p>
+      <p>免費開源。目前版本 <span data-version>v0.14.0</span>，<a href="/zh-tw/changelog/">看更新內容</a>。</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
         <div><h3>macOS</h3><p>有簽章並通過 Apple 公證，會自動更新。</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_v0.13.0_x86_64.dmg">Intel</a></span>
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_v0.14.0_x86_64.dmg">Intel</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
           <!-- Hidden until the cask is in minchenlee/homebrew-tap. Remove `hidden` here and in the other language once `brew install` works. -->
           <div class="cmd" data-brew hidden><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="已複製">複製</button></div>
@@ -446,12 +466,12 @@
       </div>
       <div class="install-row" data-os="windows">
         <div><h3>Windows</h3><p>64 位元。安裝檔沒有數位簽章，SmartScreen 可能會請你確認。不支援 PDF。</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv_0.13.0_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv.exe">免安裝 .exe</a></span></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_0.14.0_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv.exe">免安裝 .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
         <div><h3>Linux</h3><p>x86_64。把檔案設成可執行就能打開，也會自動更新。</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.13.0/rmdv-v0.13.0-x86_64.AppImage">AppImage</a></span>
+          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv-v0.14.0-x86_64.AppImage">AppImage</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
         </div>
       </div>
@@ -467,7 +487,7 @@
 <footer class="site-footer">
   <div class="footer-inner">
     <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
-    <p class="footer-links">MIT 授權 · <a href="https://github.com/minchenlee/rmdv">原始碼</a> · <a href="https://github.com/minchenlee/rmdv/releases">更新紀錄</a> · 使用 <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">mclee.dev 出品</a> · <a href="https://mclee.dev/#work">其他作品</a></p>
+    <p class="footer-links">MIT 授權 · <a href="https://github.com/minchenlee/rmdv">原始碼</a> · <a href="/zh-tw/docs/">使用說明</a> · <a href="/zh-tw/changelog/">更新紀錄</a> · 使用 <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">mclee.dev 出品</a> · <a href="https://mclee.dev/#work">其他作品</a></p>
     <p class="fine footer-note" id="made-with-ai">rmdv 100% 由 AI 製作，用的是 <a href="https://claude.com/claude-code">Claude Code</a> 和 <a href="https://openai.com/codex/">Codex</a>，品味把關和最後決定由 Min-Chen Lee 負責。這是值得驕傲的做法，沒什麼好遮掩的。<a href="https://github.com/minchenlee/rmdv">原始碼是公開的</a>，好不好你自己看。</p>
   </div>
 </footer>

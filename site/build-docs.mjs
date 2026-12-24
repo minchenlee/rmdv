@@ -38,7 +38,7 @@ const LANGS = {
       palettePlaceholder: 'Go to a page…', palette: 'Command palette', command: 'Command', commands: 'Commands',
       cheat: 'Keyboard shortcuts for this website', scroll: 'scroll down, up', ends: 'go to top, bottom',
       light: 'switch light or dark', list: 'this list', close: 'close', picture: 'Picture', closePicture: 'Close image',
-      zoomHint: 'Click the image to zoom. Esc closes it.', find: 'Find a page',
+      zoomHint: 'Click the image to zoom. Esc closes it.', news: 'What\'s new', find: 'Find a page',
     },
   },
   zh: {
@@ -51,7 +51,7 @@ const LANGS = {
       palettePlaceholder: '前往頁面…', palette: '指令面板', command: '指令', commands: '指令',
       cheat: '這個網站的快捷鍵', scroll: '往下、往上捲', ends: '到最上面、最下面',
       light: '切換深淺色', list: '這張表', close: '關閉', picture: '圖片', closePicture: '關閉圖片',
-      zoomHint: '點圖片可以放大，按 Esc 關閉。', find: '找頁面',
+      zoomHint: '點圖片可以放大，按 Esc 關閉。', news: '更新內容', find: '找頁面',
     },
   },
 };
@@ -219,6 +219,7 @@ ${boot}
       <button class="palette-hint" id="palette-hint" type="button"><span>${t.find}</span><kbd data-key="p">p</kbd></button>
       <a href="${L.base}" class="keep active">${t.docs}</a>
       <a href="${L.home}#install" class="keep">${t.install}</a>
+      <a href="${L.home}changelog/">${t.news}</a>
       <a href="https://github.com/minchenlee/rmdv">GitHub</a>
       <a href="${O.base}${page.slug ? `${page.slug}/` : ''}" class="keep lang" lang="${O.lang}" hreflang="${O.lang}">${t.other}</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="${t.theme}">
@@ -358,7 +359,10 @@ for (const [, keys] of sheet.matchAll(/(?:sheet_row|sheet_action)\(\s*"((?:[^"\\
 }
 
 if (process.argv.includes('--check')) {
+  const sitemap = read('site/sitemap.xml');
   for (const [path, html] of Object.entries(built)) {
+    const url = html.match(/rel="canonical" href="([^"]+)"/)[1];
+    if (!sitemap.includes(`<loc>${url}</loc>`)) failures.push(`site/sitemap.xml: ${url} is missing`);
     if (!fs.existsSync(file(path)) || read(path) !== html) failures.push(`${path} is out of date: run node site/build-docs.mjs`);
   }
 } else {

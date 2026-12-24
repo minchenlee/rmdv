@@ -13,10 +13,16 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 - [Home page](https://rmdv.mclee.dev/): Screen recording, features, measurements, shortcuts, FAQ, and downloads.
 - [Home page in Traditional Chinese](https://rmdv.mclee.dev/zh-tw/): The same page, 繁體中文.
 
+## Documentation
+
+- [Documentation](https://rmdv.mclee.dev/docs/): Installing, reading, editing, change marks, search, Mindmap, file formats, export, command line, shortcuts, settings. Also in [Traditional Chinese](https://rmdv.mclee.dev/zh-tw/docs/).
+- [Command line](https://rmdv.mclee.dev/docs/cli/): Every command and its output, for scripts and AI agents.
+
 ## Source and releases
 
 - [GitHub repository](https://github.com/minchenlee/rmdv): Source code, issue tracker, pull requests. MIT license.
-- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.13.0 (2026-12-24).
+- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.14.0 (2026-12-24).
+- [Changelog](https://rmdv.mclee.dev/changelog/): What each version brings, in plain words.
 
 ## Key facts
 
@@ -34,8 +40,8 @@ Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development buil
 - Mermaid diagrams rendered natively (no JS, no browser)
 - Graphviz DOT diagrams rendered natively
 - Block LaTeX math ($$…$$) via pure-Rust layout engine (iced_math); no MathJax, no KaTeX
-- Mind-map view (⌘M): any Markdown, JSON, YAML, or TOML document as a collapsible tree with depth controls
-- Full Mindmap workspace (⌘⇧M): navigate folders and files as a bounded, keyboard-first graph
+- Change marks: shows what changed since you last read a folder, for example after an AI agent or `git pull` edited it. New files appear in the sidebar, changed files get a dot, changed passages get a green bar; n / N go from change to change and b shows the text from before
+- Mindmap (⌘M) with two levels: any Markdown, JSON, YAML, or TOML document as a collapsible tree, and the folder around it as a graph of folders and files (⌘⇧M goes straight there); ← goes out, → goes in
 - Native mindmap zoom: = / − / 0, mouse wheel, touch pinch, and macOS trackpad pinch
 - Vault-wide full-text search (⌘⇧F): full-page results across all files in the workspace
 - In-document search (⌘F)
@@ -48,12 +54,13 @@ Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development buil
 - Reading typography: body size, line height and block spacing, rounded Markdown tables, and a Line spacing setting (Compact, Default, Relaxed)
 - Selectable text: drag to select, double-click a word, triple-click a line; one drag can cross paragraphs, headings, lists and quotes (visible range), ⌘A selects the whole document, ⌘C copies under any input source
 - Chinese reading: bundled Noto Sans TC, taller CJK lines, squeezed full-width punctuation
-- Themes: 10 built-in presets — One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night
+- Themes: 12 built-in presets — One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night
 - Keyboard-first navigation: j/k/g/G and Home/End for reader top/bottom;
   ⌘⇧[/⌘⇧] cycle tabs;
   reader and Document Mindmap depth fold ⌘K 0–6
-- Edit mode (⌘E)
-- Markdown source view with unsaved-edit protection across navigation
+- Edit in place: click into the page and type; the file stays plain Markdown and saves itself
+- Markdown source view (⌘⇧E) that keeps the cursor in place
+- Opens and saves notes in Big5, GB18030, UTF-16 and other older encodings
 - IPC CLI: `rmdv open <path>`, `rmdv goto --line N`, `rmdv goto --section <name>`, `rmdv mode mindmap`, `rmdv current`, `rmdv list-sections <path>`; all return one-line JSON
 
 ## IPC / agent control

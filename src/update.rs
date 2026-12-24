@@ -71,6 +71,9 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 /// Where a person downloads rmdv by hand.
 pub const RELEASES_URL: &str = "https://github.com/minchenlee/rmdv/releases/latest";
 
+/// What each version brings, newest first, in plain words and pictures.
+pub const CHANGELOG_URL: &str = "https://rmdv.mclee.dev/changelog/";
+
 /// Manifest URL. Points at the `latest.json` asset on the newest GitHub
 /// release. The `latest` redirect resolves to whatever tag is most recent.
 const MANIFEST_URL: &str =

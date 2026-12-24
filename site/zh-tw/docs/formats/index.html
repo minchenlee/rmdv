@@ -49,6 +49,7 @@
       <button class="palette-hint" id="palette-hint" type="button"><span>找頁面</span><kbd data-key="p">p</kbd></button>
       <a href="/zh-tw/docs/" class="keep active">使用說明</a>
       <a href="/zh-tw/#install" class="keep">安裝</a>
+      <a href="/zh-tw/changelog/">更新內容</a>
       <a href="https://github.com/minchenlee/rmdv">GitHub</a>
       <a href="/docs/formats/" class="keep lang" lang="en" hreflang="en">English</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切換深色或淺色">
@@ -113,21 +114,26 @@
 flowchart LR
   Draft --&gt; Review --&gt; Publish
 ```</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
+<p>在沒有 Times 字型的 Linux 系統上，Graphviz 圖表可能不會顯示文字。</p>
 <h2 id="math">數學式</h2>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">位置</th><th scope="col">寫法</th></tr></thead><tbody><tr><td>行內</td><td><code>$x^2$</code> 或 <code>\(x^2\)</code></td></tr>
-<tr><td>獨立一行</td><td><code>$$…$$</code>、<code>\[…\]</code>，或標了 <code>math</code> 的程式碼區塊</td></tr></tbody></table></div>
+<tr><td>獨立一行</td><td><code>$$…$$</code></td></tr></tbody></table></div>
 <p>大部分 LaTeX 數學式都能顯示，包括 <code>align</code>、矩陣、<code>\newcommand</code>，以及中文、日文和韓文。畫不出來的式子會顯示原始碼。</p>
 <h2 id="code">程式碼</h2>
 <p>程式碼區塊會依語言上色，支援 Rust、Python、JavaScript、TypeScript、Go、C、C++、Java、SQL、Bash、JSON、YAML、TOML、HTML、Markdown 等等。</p>
 <h2 id="notes-from-other-apps">其他 app 的筆記</h2>
-<p>rmdv 能讀從 Notion、Obsidian、Bear、Typora、Logseq 和 Apple 備忘錄匯出的筆記。除了標準 Markdown，這些也都支援：</p>
-<ul><li>Callout（<code>&gt; [!note]</code> 和 Notion 的 <code>&lt;aside&gt;</code>）、可收合的 <code>&lt;details&gt;</code>，以及註腳</li>
-<li><code>[[wikilinks]]</code>、<code>![[image.png]]</code> 和 <code>==highlights==</code></li>
+<p>rmdv 能讀從 Notion、Obsidian、Bear、Typora、Logseq 和 Apple 備忘錄匯出的筆記。除了標準 Markdown，這些也能正常顯示：</p>
+<ul><li>Notion 的 <code>&lt;aside&gt;</code> 方塊</li>
 <li>圖片寬度，例如 <code>![alt|300](a.png)</code></li>
-<li>HTML 表格，以及 <code>&lt;kbd&gt;</code>、<code>&lt;sub&gt;</code>、<code>&lt;mark&gt;</code> 這類標籤</li>
-<li><code>:emoji:</code> 代碼和隱藏的 <code>%%註解%%</code></li></ul>
+<li>HTML 表格，以及 <code>&lt;kbd&gt;</code>、<code>&lt;sub&gt;</code>、<code>&lt;mark&gt;</code> 這類標籤</li></ul>
 <p>Notion 會在檔名後面加一長串代碼，rmdv 會把它藏起來。從 Notion 資料庫匯出的 <code>.csv</code> 會顯示成表格。</p>
-<p>有兩點和原本的 app 不同：<code>![[其他筆記]]</code> 會顯示成連結，不會直接帶出那篇筆記的內容；rmdv 也沒有外掛。</p>
+<h3 id="shown-as-you-typed-it">照原樣顯示的寫法</h3>
+<p>其他 app 的有些寫法，目前在頁面上會照你打的文字顯示。檔案內容不會被更動，<a href="/zh-tw/docs/export/">匯出成 HTML</a> 時也都會正常畫出來：</p>
+<ul><li>Callout（<code>&gt; [!note]</code>）會顯示成引用，<code>&lt;details&gt;</code> 裡的文字可能會出現在收合的方塊下面</li>
+<li>註腳、<code>[[wikilinks]]</code>、<code>![[image.png]]</code> 和 <code>==highlights==</code></li>
+<li><code>:emoji:</code> 代碼和 <code>%%comments%%</code></li>
+<li>寫在 <code>\[…\]</code> 或標了 <code>math</code> 的程式碼區塊裡的數學式</li></ul>
+<p>Wikilink 還是可以前往：按 <span class="cap"><kbd>f</kbd></span> 再選它。<code>![[Other note]]</code> 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。</p>
 <h2 id="pdf">PDF</h2>
 <p>rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，所以頁面會是空白的。</p>
 <h2 id="older-text-encodings">舊式文字編碼</h2>
@@ -179,7 +185,7 @@ flowchart LR
   <p class="lightbox-hint">點圖片可以放大，按 Esc 關閉。</p>
 </div>
 
-<script src="/app.js?v=eebeb587" defer></script>
+<script src="/app.js?v=f135c0e3" defer></script>
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
 </body>

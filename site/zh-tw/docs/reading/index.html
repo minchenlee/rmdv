@@ -49,6 +49,7 @@
       <button class="palette-hint" id="palette-hint" type="button"><span>找頁面</span><kbd data-key="p">p</kbd></button>
       <a href="/zh-tw/docs/" class="keep active">使用說明</a>
       <a href="/zh-tw/#install" class="keep">安裝</a>
+      <a href="/zh-tw/changelog/">更新內容</a>
       <a href="https://github.com/minchenlee/rmdv">GitHub</a>
       <a href="/docs/reading/" class="keep lang" lang="en" hreflang="en">English</a>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切換深色或淺色">
@@ -122,9 +123,9 @@
 <p>按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>O</kbd></span>，輸入標題的一部分。側邊欄的大綱也列出同樣的標題，並標出你正在讀的那一段。</p>
 <p>要收合標題，先按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span>，再按數字：<span class="cap"><kbd>1</kbd></span> 收合所有標題，<span class="cap"><kbd>2</kbd></span> 收合第 2 層以下的標題。按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span> 再按 <span class="cap"><kbd>0</kbd></span> 就全部展開。</p>
 <h2 id="follow-a-link">打開連結</h2>
-<p>直接點連結，或按 <span class="cap"><kbd>f</kbd></span> 再輸入連結文字的一部分。連到其他筆記、連到標題（<code>note.md#heading</code>）和 <code>[[wikilinks]]</code> 都可以。</p>
+<p>直接點連結，或按 <span class="cap"><kbd>f</kbd></span> 再輸入連結文字的一部分。連到其他筆記、連到標題（<code>note.md#heading</code>）和連到網頁的都可以。<code>[[wikilinks]]</code> 要用 <span class="cap"><kbd>f</kbd></span> 打開。</p>
 <ul><li>滑鼠停在連到筆記的連結上，會先顯示前幾行。</li>
-<li>連結指向的檔案或標題不存在時，會顯示成紅色。</li>
+<li>如果檔案不存在，點下去時 rmdv 會告訴你。</li>
 <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>[</kbd></span> 回到剛才的位置，<span class="cap"><kbd data-mod>⌘</kbd><kbd>]</kbd></span> 再往前。</li></ul>
 <h2 id="come-back-to-your-place">回到上次的位置</h2>
 <p>每個檔案讀到哪裡，rmdv 都會記住，就算關了分頁或重新啟動也一樣。<span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> 的清單會顯示你讀了多少。</p>
@@ -182,7 +183,7 @@
   <p class="lightbox-hint">點圖片可以放大，按 Esc 關閉。</p>
 </div>
 
-<script src="/app.js?v=eebeb587" defer></script>
+<script src="/app.js?v=f135c0e3" defer></script>
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
 </body>
