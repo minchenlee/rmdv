@@ -15,7 +15,7 @@
 //! path: the text travels through the app as a plain `String`, and the save
 //! ([`crate::doc_save`]) looks the encoding up here.
 
-use encoding_rs::{Encoding as Legacy, GB18030, GBK};
+use encoding_rs::{Encoding as Legacy, BIG5, GB18030, GBK};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -249,9 +249,22 @@ fn guess(bytes: &[u8], whole: bool) -> &'static Legacy {
     let mut detector = chardetng::EncodingDetector::new();
     detector.feed(sample, whole && start + sample.len() == bytes.len());
     let guess = detector.guess(None, false);
-    // GB18030 is GBK with a code for every character.
+    // GB18030 is GBK with a code for every character. Codes GBK leaves to
+    // private use are ordinary hanzi in Big5, whose short texts (a small CSV
+    // file) the detector often takes for GBK.
     if guess == GBK {
-        GB18030
+        let private = |text: &str| text.contains(|c| matches!(c, '\u{E000}'..='\u{F8FF}'));
+        let big5 = || {
+            let (text, _) = BIG5.decode_without_bom_handling(sample);
+            // The sample may end in the middle of a character.
+            let end = text.trim_end_matches(char::REPLACEMENT_CHARACTER);
+            !end.contains(char::REPLACEMENT_CHARACTER) && !private(end)
+        };
+        if private(&GB18030.decode_without_bom_handling(sample).0) && big5() {
+            BIG5
+        } else {
+            GB18030
+        }
     } else {
         guess
     }
@@ -364,7 +377,6 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use encoding_rs::BIG5;
 
     const TRADITIONAL: &str = "# 中文標題\n\n這是一份用舊編碼存的筆記，內容有「引號」。\n";
     const SIMPLIFIED: &str = "# 中文标题\r\n\r\n这是一份用旧编码保存的笔记，内容有“引号”。\r\n";
@@ -395,6 +407,16 @@ mod tests {
         );
         for text in [SIMPLIFIED, TRADITIONAL] {
             check(legacy(GB18030, text), Encoding::Legacy(GB18030), text);
+        }
+    }
+
+    #[test]
+    fn a_small_big5_table_is_not_taken_for_gbk() {
+        let table = "姓名,城市\n王小明,台北\n";
+        for encoding in [BIG5, GB18030] {
+            let read = decode(legacy(encoding, table));
+            assert_eq!(read.text, table);
+            assert!(read.exact);
         }
     }
 
