@@ -18,6 +18,11 @@ how to check that it still does.
   removed once saved or discarded. If one is still there when the document
   opens, a banner offers *Restore Edits* or *Discard*. Either way a copy goes
   to Local History.
+- **View-only files** (`ViewOnly` in `src/app/loading.rs`). A PDF and a CSV are
+  shown as converted text; a file that is not UTF-8 (a Word document, an image,
+  an older encoding) is shown with `U+FFFD` for what could not be read. That
+  text is not what the file holds, so it cannot be edited and ⌘S never writes
+  it.
 
 `<data dir>` is `~/Library/Application Support` on macOS and
 `~/.local/share` on Linux.

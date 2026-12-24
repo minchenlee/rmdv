@@ -99,12 +99,6 @@ pub(super) fn is_csv_path(path: Option<&std::path::Path>) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
 }
 
-/// Files whose shown text is converted from another format (PDF, CSV), so
-/// edit mode would save the conversion over the original.
-pub(super) fn is_view_only_path(path: Option<&std::path::Path>) -> bool {
-    is_pdf_path(path) || is_csv_path(path)
-}
-
 /// How to read the text of the file at `path`.
 pub(super) fn document_kind(path: Option<&std::path::Path>) -> crate::prepare::Kind {
     use crate::prepare::Kind;

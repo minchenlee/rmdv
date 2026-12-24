@@ -113,14 +113,13 @@ fn read_blocks(src: &str, record_locs: bool) -> (Vec<Block>, Vec<u32>, Vec<Block
     let masked = crate::compat::mask_source(src);
     let src = masked.as_ref();
     // CommonMark's flanking rules refuse to close `*`/`**` when the closing
-    // delimiter sits between CJK punctuation (e.g. `）`) and a CJK letter
-    // (e.g. `的`) with no surrounding spaces — common in Chinese/Japanese/Korean
-    // prose, which doesn't use spaces. Insert a synthetic non-punctuation
-    // marker before such a delimiter so the parser closes the emphasis.
-    // `inserts` records the
+    // delimiter sits between punctuation (e.g. `）`) and a letter (e.g. `的`)
+    // with no surrounding spaces — common in Chinese/Japanese/Korean prose,
+    // which doesn't use spaces. Insert a synthetic marker next to such a
+    // delimiter so the parser closes the emphasis. `inserts` records the
     // byte positions (in the rewritten string) so block offsets can be mapped
     // back to coordinates in the original `src`. See issue #6.
-    let (cooked, inserts, synthetic_marker) = preprocess_cjk_emphasis(src);
+    let (cooked, inserts, synthetic_markers) = preprocess_cjk_emphasis(src);
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -128,12 +127,12 @@ fn read_blocks(src: &str, record_locs: bool) -> (Vec<Block>, Vec<u32>, Vec<Block
     opts.insert(Options::ENABLE_SMART_PUNCTUATION);
     opts.insert(Options::ENABLE_MATH);
     opts.insert(Options::ENABLE_FOOTNOTES);
-    let mut urls = BareUrls::find(&cooked);
+    let mut urls = BareUrls::find(&cooked, synthetic_markers);
     // Same-length rewrite, so no offset mapping is needed (see the function).
     let (cooked, dollar_marker) = mask_currency_dollars(cooked, opts);
     let parser = Parser::new_ext(&cooked, opts).into_offset_iter();
     let mut state = ParseState {
-        synthetic_marker,
+        synthetic_markers,
         dollar_marker,
         record_locs,
         ..ParseState::default()
@@ -149,7 +148,8 @@ fn read_blocks(src: &str, record_locs: bool) -> (Vec<Block>, Vec<u32>, Vec<Block
         state.here = range.start as u32;
         let before_len = state.blocks.len();
         let take_offset = pending_offset;
-        match urls.link(ev, &range, &cooked, state.may_link()) {
+        let clean = |s: &str| state.clean_synthetic_marker(s.to_string());
+        match urls.link(ev, &range, &cooked, state.may_link(), clean) {
             Linked::No(ev) => state.handle(ev, range.start as u32),
             Linked::Parts(parts) => {
                 for (part, at) in parts {
@@ -211,8 +211,8 @@ enum Linked<'a> {
 }
 
 impl BareUrls {
-    fn find(src: &str) -> Self {
-        let ranges = crate::compat::bare_urls(src);
+    fn find(src: &str, markers: Option<Markers>) -> Self {
+        let ranges = crate::compat::bare_urls(src, markers);
         Self {
             text: ranges.iter().map(|r| src[r.clone()].to_string()).collect(),
             ranges,
@@ -227,6 +227,7 @@ impl BareUrls {
         range: &std::ops::Range<usize>,
         src: &str,
         may_link: bool,
+        clean: impl Fn(&str) -> String,
     ) -> Linked<'a> {
         if range.start >= self.done.start && range.end <= self.done.end && !range.is_empty() {
             return Linked::Parts(Vec::new());
@@ -254,13 +255,14 @@ impl BareUrls {
             at = self.done.end;
         }
         let cut = at > range.start;
+        // Nothing is left of a text that was only the reader's own marks.
         let text = |r: std::ops::Range<usize>| {
-            let s = src[r].replace(DOLLAR_MARKER, "$");
-            Inline::Text(s.replace(FILLER, ""))
+            let s = clean(&src[r.clone()]);
+            (!s.is_empty()).then_some((Inline::Text(s), r.start))
         };
         while let Some(u) = self.ranges.get(self.next).filter(|u| u.start < range.end) {
             if at < u.start {
-                parts.push((text(at..u.start), at));
+                parts.extend(text(at..u.start));
             }
             let shown = self.text[self.next].clone();
             let url = if shown.starts_with("www.") {
@@ -283,18 +285,22 @@ impl BareUrls {
             return Linked::No(ev);
         }
         if at < range.end {
-            parts.push((text(at..range.end), at));
+            parts.extend(text(at..range.end));
         }
         Linked::Parts(parts)
     }
 }
 
-/// Width of the BMP private-use marker in UTF-8.
-const SYNTHETIC_MARKER_LEN: u32 = 3;
-const PUA_START: u32 = 0xE000;
-const PUA_END: u32 = 0xF8FF;
-const PUA_COUNT: usize = (PUA_END - PUA_START + 1) as usize;
-const PUA_WORDS: usize = PUA_COUNT / u64::BITS as usize;
+/// The synthetic markers of a document: one that CommonMark takes for a
+/// symbol and one that it takes for a letter.
+pub(crate) type Markers = [char; 2];
+/// Where they are taken from: SignWriting signs and private use, at the same
+/// index. No character reference has a name for one of these.
+const MARKER_STARTS: [u32; 2] = [0x1D800, 0xF0000];
+const MARKER_COUNT: usize = 512;
+const MARKER_WORDS: usize = MARKER_COUNT / u64::BITS as usize;
+/// Width of a marker in UTF-8.
+const SYNTHETIC_MARKER_LEN: u32 = 4;
 #[cfg(test)]
 const ZWSP: char = '\u{200b}';
 
@@ -388,14 +394,91 @@ pub(crate) fn is_cjk_punct(c: char) -> bool {
     )
 }
 
+/// Punctuation and symbols as pulldown-cmark's flanking rules take them. A
+/// joiner, a variation selector or a combining mark is part of the character
+/// before it.
+pub(crate) fn is_punct(c: char) -> bool {
+    !c.is_alphanumeric()
+        && !c.is_whitespace()
+        && !matches!(c,
+            '\u{300}'..='\u{36f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{302a}'..='\u{302f}'
+            | '\u{3099}'..='\u{309a}'
+            | '\u{fe00}'..='\u{fe0f}'
+        )
+}
+
+/// What is neither blank nor punctuation.
+fn is_word(c: char) -> bool {
+    !c.is_whitespace() && !is_punct(c)
+}
+
+/// A letter of Chinese, Japanese or Korean, where the next word (in Korean,
+/// a particle) follows without a space.
+fn is_cjk_letter(c: char) -> bool {
+    is_word(c)
+        && matches!(c,
+            '\u{1100}'..='\u{11ff}' // Hangul Jamo
+            | '\u{2e80}'..='\u{9fff}' // radicals, kana, Bopomofo, ideographs
+            | '\u{a960}'..='\u{a97f}'
+            | '\u{ac00}'..='\u{d7ff}' // Hangul syllables
+            | '\u{f900}'..='\u{faff}'
+            | '\u{ff00}'..='\u{ffef}' // full- and half-width forms
+            | '\u{20000}'..='\u{3ffff}'
+        )
+}
+
+/// The markers that go before and after a run of `len` stars that stands
+/// between `before` and `after`.
+///
+/// Between punctuation and a letter CommonMark lets a run work one way only:
+/// `）**的` opens, so the bold before it never closes. English has a space
+/// there, CJK text has none.
+///
+/// * Bold: where the punctuation or the letter is CJK, a symbol between the
+///   run and the letter. Then the run opens and closes, as it does between two
+///   punctuation characters (`**12%**，`).
+/// * A single star: CJK punctuation next to it counts as a letter (issue #6).
+///   Beside other punctuation it is more often a wildcard or a footnote mark
+///   (`foo-*、bar-*`) than emphasis, and stays as it is.
+///
+/// Next to a bracket the run goes the way the bracket says. So it does next
+/// to a character reference: the Markdown writer puts `&#30340;` there for
+/// that reason.
+fn run_markers(
+    before: Option<char>,
+    after: Option<char>,
+    len: usize,
+    [symbol, letter]: Markers,
+) -> (Option<char>, Option<char>) {
+    if len == 1 {
+        let beside = |c: Option<char>| c.is_some_and(is_cjk_punct).then_some(letter);
+        return (beside(before), beside(after));
+    }
+    let (Some(p), Some(n)) = (before, after) else {
+        return (None, None);
+    };
+    let cjk = |punct, letter| is_cjk_punct(punct) || is_cjk_letter(letter);
+    if is_punct(p) && is_word(n) && cjk(p, n) && !"([{<|;\\".contains(p) {
+        (None, Some(symbol))
+    } else if is_word(p) && is_punct(n) && cjk(n, p) && !")]}>|&".contains(n) {
+        (Some(symbol), None)
+    } else {
+        (None, None)
+    }
+}
+
 struct MarkerOccupancy {
-    words: [u64; PUA_WORDS],
+    words: [u64; MARKER_WORDS],
 }
 
 impl Default for MarkerOccupancy {
     fn default() -> Self {
         Self {
-            words: [0; PUA_WORDS],
+            words: [0; MARKER_WORDS],
         }
     }
 }
@@ -428,14 +511,15 @@ impl MarkerOccupancy {
     }
 
     fn mark_codepoint(&mut self, codepoint: u32) {
-        if !(PUA_START..=PUA_END).contains(&codepoint) {
-            return;
+        for start in MARKER_STARTS {
+            let index = codepoint.wrapping_sub(start) as usize;
+            if index < MARKER_COUNT {
+                self.words[index / u64::BITS as usize] |= 1 << (index % u64::BITS as usize);
+            }
         }
-        let index = (codepoint - PUA_START) as usize;
-        self.words[index / u64::BITS as usize] |= 1 << (index % u64::BITS as usize);
     }
 
-    fn first_free(&self) -> Option<char> {
+    fn first_free(&self) -> Option<Markers> {
         self.words
             .iter()
             .enumerate()
@@ -445,16 +529,17 @@ impl MarkerOccupancy {
                 }
                 let bit = (!word).trailing_zeros() as usize;
                 let index = word_index * u64::BITS as usize + bit;
-                (index < PUA_COUNT).then(|| {
-                    char::from_u32(PUA_START + index as u32)
-                        .expect("BMP private-use values are valid scalars")
+                (index < MARKER_COUNT).then(|| {
+                    MARKER_STARTS.map(|start| {
+                        char::from_u32(start + index as u32).expect("both ranges are valid scalars")
+                    })
                 })
             })
     }
 }
 
 /// Match pulldown-cmark's numeric character reference grammar closely enough
-/// to reserve any BMP private-use scalar it will decode into an event payload.
+/// to reserve any marker character it will decode into an event payload.
 fn scan_numeric_reference(bytes: &[u8]) -> Option<(u32, usize)> {
     if bytes.get(0..2) != Some(b"&#") {
         return None;
@@ -486,25 +571,19 @@ fn scan_numeric_reference(bytes: &[u8]) -> Option<(u32, usize)> {
     (i > start && bytes.get(i) == Some(&b';')).then_some((value, i + 1))
 }
 
-/// Insert a synthetic marker where a run of `*` delimiters sits flush against a
-/// CJK punctuation character, so CommonMark's flanking rules will open/close
-/// the emphasis. Two symmetric placements (see issue #6):
-///
-/// * **closer:** `CJK-punct` immediately followed by `*…` → marker *before* the
-///   run
-/// * **opener:** `*…` immediately followed by `CJK-punct` → marker *after* the
-///   run
+/// Insert a synthetic marker beside the runs of `*` delimiters that CommonMark's
+/// flanking rules read otherwise than CJK text means them ([`run_markers`]).
 ///
 /// Fenced code blocks and inline code spans are emitted verbatim so code is
-/// never polluted. The marker is selected from the BMP private-use range and is
-/// guaranteed not to occur in the source, so cleanup cannot remove authored
-/// content such as U+200B. Returns the rewritten text, sorted marker byte
-/// positions, and the selected marker. When nothing matches, the input is
-/// returned borrowed with an empty insertion list and no marker — the common
-/// ASCII / no-`*` case pays only a single scan and no allocation.
+/// never polluted. The markers are guaranteed not to occur in the source, so
+/// cleanup cannot remove authored content such as U+200B. Returns the
+/// rewritten text, sorted marker byte positions, and the markers. When nothing
+/// matches, the input is returned borrowed with an empty insertion list and no
+/// markers — the common ASCII / no-`*` case pays only a single scan and no
+/// allocation.
 pub(crate) fn preprocess_cjk_emphasis(
     src: &str,
-) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<char>) {
+) -> (std::borrow::Cow<'_, str>, Vec<u32>, Option<Markers>) {
     // Any rewrite needs both a `*` and a non-ASCII byte somewhere; bail cheaply
     // otherwise (covers virtually all English documents).
     let bytes = src.as_bytes();
@@ -512,10 +591,9 @@ pub(crate) fn preprocess_cjk_emphasis(
         return (std::borrow::Cow::Borrowed(src), Vec::new(), None);
     }
 
-    // Every BMP private-use scalar is three UTF-8 bytes, keeping offset mapping
-    // constant. Literal and entity-authored scalars are reserved in one source
-    // pass. If the range is full, preserve content and skip the rewrite.
-    let Some(synthetic_marker) = MarkerOccupancy::from_source(src).first_free() else {
+    // Literal and entity-authored scalars are reserved in one source pass. If
+    // the range is full, preserve content and skip the rewrite.
+    let Some(markers) = MarkerOccupancy::from_source(src).first_free() else {
         return (std::borrow::Cow::Borrowed(src), Vec::new(), None);
     };
 
@@ -528,17 +606,13 @@ pub(crate) fn preprocess_cjk_emphasis(
             out.push_str(line);
             continue;
         }
-        rewrite_line(line, &mut out, &mut inserts, synthetic_marker);
+        rewrite_line(line, &mut out, &mut inserts, markers);
     }
 
     if inserts.is_empty() {
         (std::borrow::Cow::Borrowed(src), Vec::new(), None)
     } else {
-        (
-            std::borrow::Cow::Owned(out),
-            inserts,
-            Some(synthetic_marker),
-        )
+        (std::borrow::Cow::Owned(out), inserts, Some(markers))
     }
 }
 
@@ -679,7 +753,7 @@ fn fence_delimiter(line: &str) -> Option<(char, usize, bool)> {
 /// Rewrite one line (known to be outside a fenced block), appending to `out` and
 /// recording marker insertion offsets (into `out`) in `inserts`. Inline code
 /// spans (matched backtick runs) are passed through untouched.
-fn rewrite_line(line: &str, out: &mut String, inserts: &mut Vec<u32>, synthetic_marker: char) {
+fn rewrite_line(line: &str, out: &mut String, inserts: &mut Vec<u32>, markers: Markers) {
     let mut chars = line.char_indices().peekable();
     let mut prev: Option<char> = None;
     let mut inline_code_run: usize = 0; // backtick run length holding an open span; 0 = outside code
@@ -708,36 +782,24 @@ fn rewrite_line(line: &str, out: &mut String, inserts: &mut Vec<u32>, synthetic_
             continue;
         }
 
-        // Closer: CJK punctuation flush against the start of a `*` run.
-        if c == '*' && prev.is_some_and(is_cjk_punct) {
-            inserts.push(out.len() as u32);
-            out.push(synthetic_marker);
-            out.push(c);
-            // Emit the rest of the `*` run, then, if it abuts CJK punctuation,
-            // also apply the opener fix after the run.
-            while matches!(chars.peek(), Some(&(_, '*'))) {
-                out.push('*');
-                chars.next();
-            }
-            if matches!(chars.peek(), Some(&(_, n)) if is_cjk_punct(n)) {
-                inserts.push(out.len() as u32);
-                out.push(synthetic_marker);
-            }
-            prev = Some('*');
-            continue;
-        }
-
-        // Opener: a `*` run flush against following CJK punctuation (and not
-        // already handled by the closer branch above).
         if c == '*' {
-            out.push(c);
+            let mut run = 1usize;
             while matches!(chars.peek(), Some(&(_, '*'))) {
-                out.push('*');
+                run += 1;
                 chars.next();
             }
-            if matches!(chars.peek(), Some(&(_, n)) if is_cjk_punct(n)) {
+            let next = chars.peek().map(|&(_, n)| n);
+            let (before, after) = run_markers(prev, next, run, markers);
+            if let Some(marker) = before {
                 inserts.push(out.len() as u32);
-                out.push(synthetic_marker);
+                out.push(marker);
+            }
+            for _ in 0..run {
+                out.push('*');
+            }
+            if let Some(marker) = after {
+                inserts.push(out.len() as u32);
+                out.push(marker);
             }
             prev = Some('*');
             continue;
@@ -903,7 +965,7 @@ struct ParseState {
     stack: Vec<Frame>,
     /// Marker selected for this parse's CJK-emphasis rewrite. It is absent from
     /// the original source, so removing it cannot remove authored content.
-    synthetic_marker: Option<char>,
+    synthetic_markers: Option<Markers>,
     /// Set when `mask_currency_dollars` replaced non-math `$` signs; `handle`
     /// turns them back into `$`.
     dollar_marker: Option<char>,
@@ -1107,7 +1169,8 @@ impl ParseState {
         } else {
             s
         };
-        let dropped = |c: char| c == FILLER || Some(c) == self.synthetic_marker;
+        let dropped =
+            |c: char| c == FILLER || self.synthetic_markers.is_some_and(|m| m.contains(&c));
         if s.contains(dropped) {
             let mut s = s;
             s.retain(|c| !dropped(c));
@@ -2863,6 +2926,144 @@ mod tests {
         assert_eq!(strong_texts(src), Vec::<String>::new());
     }
 
+    /// Bold that ends in `%`, `)`, `!` or code, before Chinese punctuation.
+    #[test]
+    fn strong_between_punctuation_on_both_sides() {
+        for (src, bold) in [
+            ("成長 **12%**，主要來自企業方案。", "12%"),
+            ("成長**12%**，主要來自企業方案。", "12%"),
+            ("這是 **(重點)**，說明。", "(重點)"),
+            ("這是 **重點!**，說明。", "重點!"),
+            ("速度 **快 3×**，很好。", "快 3×"),
+            ("執行 **`cargo build`**，然後等。", "cargo build"),
+            ("狀態 **完成 ✅**，下一步。", "完成 ✅"),
+            ("⚠️**「注意」**請看。", "「注意」"),
+            ("請看：**[連結](https://a.b)**。", "連結"),
+            ("他說，**\"好\"**。", "“好”"),
+            ("共「**12%**」。", "12%"),
+            ("**_重點_**，說明。", "重點"),
+            ("說明：**_重點_**。", "重點"),
+            ("**~重點~**，說明。", "重點"),
+        ] {
+            assert_eq!(strong_texts(src).join("|"), bold, "{src}");
+            assert!(!any_synthetic_marker_in_ast(src), "{src}");
+        }
+        let (blocks, _) = parse("| 項目 |\n| --- |\n| **12%**，主要 |\n");
+        let [(_, Block::Table { rows, .. })] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        assert!(
+            matches!(&rows[0][0][..], [Inline::Strong(_), ..]),
+            "{rows:?}"
+        );
+        assert_eq!(emph_texts("說明：**_重點_**。"), ["重點"]);
+    }
+
+    /// The same next to a letter, where English has a space.
+    #[test]
+    fn strong_with_other_punctuation_beside_a_cjk_letter() {
+        for (src, bold) in [
+            ("**100%**完成。", "100%"),
+            ("**注意:**請先備份。", "注意:"),
+            ("使用**`cargo build`**指令。", "cargo build"),
+            ("看**(重點)**的說明。", "(重點)"),
+            ("這是**\"核心\"**概念。", "“核心”"),
+            ("修改**.env**檔案。", ".env"),
+            ("見**[文件](https://a.b)**說明。", "文件"),
+            ("共**-5%**與**+3%**兩種。", "-5%|+3%"),
+            ("***100%***完成。", "100%"),
+            ("進捗は**100%**です。", "100%"),
+            ("이것은 **\"단어\"**입니다.", "“단어”"),
+            ("(**重點**)與|**重點**|。", "重點|重點"),
+        ] {
+            assert_eq!(strong_texts(src).join("|"), bold, "{src}");
+            assert!(!any_synthetic_marker_in_ast(src), "{src}");
+        }
+    }
+
+    /// Bold holds the same between two letters as it does between spaces,
+    /// where the parser needs no help.
+    #[test]
+    fn strong_reads_the_same_without_spaces_around_it() {
+        fn strong(inlines: &[Inline]) -> Option<&Inline> {
+            inlines.iter().find(|i| matches!(i, Inline::Strong(_)))
+        }
+        for text in [
+            "(重點)",
+            "\"核心\"",
+            "'核心'",
+            "他說\"好\"",
+            "\"好\"他說",
+            "it's",
+            "3.5\"",
+            "100%",
+            "$100",
+            "#標籤",
+            "C++",
+            "`cargo build`",
+            "[連結](https://a.b)",
+            "[[筆記]]",
+            "<https://a.b/c>",
+            "https://a.b/c)",
+            "見 https://a.b/c?",
+            "見 https://a.b/c）",
+            "==重點==",
+            "$x+1$",
+            "<kbd>K</kbd>",
+            "*斜*!",
+            ":tada:",
+            "完成 ✅",
+            "...",
+        ] {
+            let of = |src: String| {
+                let (blocks, _) = parse(&src);
+                let [(_, Block::Paragraph(inlines))] = &blocks[..] else {
+                    panic!("{src}: {blocks:?}");
+                };
+                assert!(!any_synthetic_marker_in_ast(&src), "{src}");
+                strong(inlines).cloned()
+            };
+            let spaced = of(format!("甲 **{text}** 乙"));
+            assert!(spaced.is_some(), "{text}");
+            assert_eq!(of(format!("甲**{text}**乙")), spaced, "{text}");
+            assert_eq!(of(format!("甲，**{text}**。乙")), spaced, "{text}");
+        }
+    }
+
+    /// What pulldown-cmark takes the markers for.
+    #[test]
+    fn a_marker_is_a_symbol_or_a_letter() {
+        let bold = |marker: char| {
+            assert_eq!(marker.len_utf8() as u32, SYNTHETIC_MARKER_LEN);
+            let src = format!("a **(b)**{marker}c");
+            Parser::new(&src).any(|e| matches!(e, Event::Start(Tag::Strong)))
+        };
+        for index in 0..MARKER_COUNT as u32 {
+            let [symbol, letter] = MARKER_STARTS.map(|s| char::from_u32(s + index).unwrap());
+            assert!(bold(symbol) && !bold(letter), "{index}");
+        }
+    }
+
+    #[test]
+    fn stars_that_are_no_emphasis_stay() {
+        for src in [
+            // Footnote marks and wildcards.
+            "價格*, 數量*",
+            "單價 100%*，運費 20%*。",
+            "套件 foo-*、bar-*、baz。",
+            // Between a Latin letter and punctuation nothing changes.
+            "中文 **(foo)**bar 中文",
+            "中文 a**(foo)** 中文",
+            // Escaped.
+            "完成\\*，真的\\*。",
+            "完成 100%\\**重點",
+        ] {
+            assert_eq!(strong_texts(src), Vec::<String>::new(), "{src}");
+            assert_eq!(emph_texts(src), Vec::<String>::new(), "{src}");
+            assert!(!any_synthetic_marker_in_ast(src), "{src}");
+        }
+    }
+
     #[test]
     fn fenced_code_block_untouched() {
         // Asterisks after CJK punctuation inside a fenced block must not get a
@@ -2999,10 +3200,10 @@ mod tests {
     }
 
     #[test]
-    fn authored_literal_pua_survives_marker_collision() {
-        let src = "保留\u{E000}字元，並且**內容（X）**的格式正確";
+    fn authored_literal_marker_survives_marker_collision() {
+        let src = "保留\u{1D800}字元，並且**內容（X）**的格式正確";
         let (_, _, marker) = preprocess_cjk_emphasis(src);
-        assert_eq!(marker, Some('\u{E001}'));
+        assert_eq!(marker, Some(['\u{1D801}', '\u{F0001}']));
 
         let (blocks, _) = parse(src);
         let rendered = blocks
@@ -3012,15 +3213,15 @@ mod tests {
                 _ => None,
             })
             .expect("paragraph");
-        assert!(rendered.contains('\u{E000}'));
+        assert!(rendered.contains('\u{1D800}'));
         assert_eq!(strong_texts(src), vec!["內容（X）".to_string()]);
     }
 
     #[test]
-    fn decoded_pua_entity_survives_cjk_emphasis_rewrite() {
-        let src = "保留 &#xE000; 字元，並且**內容（X）**的格式正確";
+    fn decoded_marker_entity_survives_cjk_emphasis_rewrite() {
+        let src = "保留 &#x1D800; 字元，並且**內容（X）**的格式正確";
         let (_, _, marker) = preprocess_cjk_emphasis(src);
-        assert_eq!(marker, Some('\u{E001}'));
+        assert_eq!(marker, Some(['\u{1D801}', '\u{F0001}']));
 
         let (blocks, _) = parse(src);
         let rendered = blocks
@@ -3030,13 +3231,13 @@ mod tests {
                 _ => None,
             })
             .expect("paragraph");
-        assert!(rendered.contains('\u{E000}'));
+        assert!(rendered.contains('\u{1D800}'));
         assert_eq!(strong_texts(src), vec!["內容（X）".to_string()]);
     }
 
     #[test]
-    fn decoded_pua_entity_survives_in_link_destination() {
-        let src = "[連結](https://example.com/a&#X0E000;b/路徑（X）**的)";
+    fn decoded_marker_entity_survives_in_link_destination() {
+        let src = "[連結](https://example.com/a&#X01D800;b/路徑（X）**的)";
         let (blocks, _) = parse(src);
         let url = blocks.iter().find_map(|(_, block)| match block {
             Block::Paragraph(inlines) => inlines.iter().find_map(|inline| match inline {
@@ -3046,24 +3247,23 @@ mod tests {
             _ => None,
         });
 
-        assert_eq!(url, Some("https://example.com/a\u{E000}b/路徑（X）**的"));
+        assert_eq!(url, Some("https://example.com/a\u{1D800}b/路徑（X）**的"));
     }
 
     #[test]
     fn marker_occupancy_uses_one_pass_fixed_map() {
-        let src = "\u{E000} &#xE001; &#X00E002; &#0057347;";
+        let src = "\u{1D800} &#xF0001; &#X01D802; &#0120835; \u{F0004}";
         assert_eq!(
             MarkerOccupancy::from_source(src).first_free(),
-            Some('\u{E004}')
+            Some(['\u{1D805}', '\u{F0005}'])
         );
     }
 
     #[test]
-    fn all_pua_scalars_fall_back_without_marker() {
-        let mut src = String::with_capacity(PUA_COUNT * 3 + 32);
-        for codepoint in PUA_START..=PUA_END {
-            src.push(char::from_u32(codepoint).unwrap());
-        }
+    fn all_marker_characters_fall_back_without_marker() {
+        let mut src = String::new();
+        let range = MARKER_STARTS[0]..MARKER_STARTS[0] + MARKER_COUNT as u32;
+        src.extend(range.filter_map(char::from_u32));
         src.push_str(" 並且**內容（X）**的格式正確");
 
         assert!(MarkerOccupancy::from_source(&src).first_free().is_none());
@@ -3296,8 +3496,13 @@ mod tests {
         blocks.iter().any(|(_, b)| block_has_synthetic_marker(b))
     }
 
+    fn is_marker(c: char) -> bool {
+        let in_range = |start| (start..start + MARKER_COUNT as u32).contains(&(c as u32));
+        MARKER_STARTS.into_iter().any(in_range)
+    }
+
     fn has_synthetic_marker(s: &str) -> bool {
-        s.chars().any(|c| matches!(c, '\u{E000}'..='\u{F8FF}'))
+        s.chars().any(is_marker)
     }
 
     fn block_has_synthetic_marker(b: &Block) -> bool {
@@ -3399,13 +3604,13 @@ mod tests {
     #[test]
     fn map_offset_back_boundary() {
         // An insertion at byte 5 (rewritten coords) means a marker occupies
-        // [5, 8). An offset exactly at 5 must NOT shift back (the marker starts
+        // [5, 9). An offset exactly at 5 must NOT shift back (the marker starts
         // at/after it); only insertions strictly before it count.
         assert_eq!(map_offset_back(5, &[5]), 5);
-        assert_eq!(map_offset_back(6, &[5]), 3); // 6 - 3
+        assert_eq!(map_offset_back(9, &[5]), 5); // right after the marker
         assert_eq!(map_offset_back(4, &[5]), 4); // before the insertion, unchanged
-        assert_eq!(map_offset_back(20, &[5, 10, 15]), 20 - 9);
-        assert_eq!(map_offset_back(10, &[5, 10, 15]), 10 - 3); // one strictly before
+        assert_eq!(map_offset_back(20, &[5, 10, 15]), 20 - 12);
+        assert_eq!(map_offset_back(10, &[5, 10, 15]), 10 - 4); // one strictly before
     }
 
     #[test]
