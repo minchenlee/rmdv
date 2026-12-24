@@ -26,7 +26,7 @@ machine-readable IPC control interface.
 - Graphviz DOT diagrams rendered natively
 - Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
 - Mind-map view (`⌘M`): any Markdown, JSON, or YAML document as a collapsible tree
-- Full Mindmap workspace (`⌘⇧M`): navigate folders and files as a bounded, keyboard-first graph
+- One Mindmap (`⌘M`) with two levels: the headings of a document, and the folder around it. `←` goes out, `→` goes in
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
 - PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
@@ -85,9 +85,9 @@ machine-readable IPC control interface.
 | | |
 |:-:|:-:|
 | ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![rmdv Full Mindmap workspace showing a folder graph, selected Markdown file, and read-only preview panel](site/assets/shot-full-mindmap.webp) |
-| Native Mermaid / DOT / LaTeX | Full Mindmap workspace (`⌘⇧M`) |
+| Native Mermaid / DOT / LaTeX | Mindmap of a folder (`⌘⇧M`) |
 | ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
-| Document Mindmap (`⌘M`) | Tree-sitter highlighting |
+| Mindmap of a document (`⌘M`) | Tree-sitter highlighting |
 | ![A deeply nested document with outline and breadcrumb navigation](site/assets/shot-search.webp) | ![The demo vault shown in a light theme](site/assets/shot-themes.webp) |
 | Vault-wide search (`⌘⇧F`) | 12 built-in theme presets |
 | ![A notes document with task lists and tables, updated live](site/assets/shot-livereload.webp) | |
@@ -193,14 +193,18 @@ Designed for coding agents (Claude Code, Codex, Cursor) to pull rmdv to the rele
 
 ## Keyboard shortcuts
 
-Full Mindmap Mode (`⌘⇧M`) is an opt-in workspace navigator for seeing folders,
-files, and their structure as one graph. It is separate from document Mindmap
-(`⌘M`), so switching surfaces does not replace the document you are reading.
+The Mindmap (`⌘M`) has two levels. With a document open it shows the document's
+headings; with only a folder open it shows the folder's files. `←` from a top
+heading goes out to the folder, `→` on a file goes into its headings, and the
+title "folder › file" switches with a click. `Enter` reads the selected heading
+or opens the selected file, and `Esc` goes back to reading from either level.
+`⌘⇧M` goes straight to the folder. Looking around the folder does not replace
+the document you are reading.
 
 | Key | Action | | Key | Action |
 |---|---|---|---|---|
-| `⌘P` | File finder | | `⌘M` | Document Mindmap |
-| `⌘⇧M` | Full Mindmap workspace | | `⌘⌥W` | Cycle Mindmap panel width |
+| `⌘P` | File finder | | `⌘M` | Mindmap |
+| `⌘⇧M` | Mindmap of the folder | | `⌘⌥W` | Cycle Mindmap panel width |
 | `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
 | `⌘⌥C` | Copy focused file path | | `⌘⇧E` | Toggle the source view |
 | `⌘⇧P` | Command palette | | `⌘S` | Save now |
@@ -217,7 +221,7 @@ files, and their structure as one graph. It is separate from document Mindmap
 | `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
 | `⌘W` | Close tab | | `⌘⌥↑` / `⌘⌥↓` | Move tab up / down (or drag it) |
 | `⌘\` | Show / hide tabs and files | | | |
-| `⌘⇧W` | Close window | | `Esc` | Exit Full Mindmap / close overlay |
+| `⌘⇧W` | Close window | | `Esc` | Leave Mindmap / close overlay |
 
 ## Historical performance benchmark
 

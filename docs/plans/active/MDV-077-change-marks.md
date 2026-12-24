@@ -118,8 +118,8 @@ Going from change to change:
   every folder in `node_modules`); macOS and Windows watch the root and drop
   events from ignored folders. Without a watcher (network folders, WSL
   `/mnt/c`), rmdv scans when the window gets the focus.
-- The Full Mindmap shows a fixed picture of the folder; updates wait until it
-  closes.
+- The Mindmap's folder level shows a fixed picture of the folder; updates wait
+  until it closes.
 - Marks are attached to document rows by node id, so typing elsewhere does not
   move them. Tables and code blocks mark the changed lines, not the whole
   block.

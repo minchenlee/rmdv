@@ -128,7 +128,7 @@ impl App {
                 match mode {
                     Mode::FullMindmap if self.full_mindmap.is_some() => Response::ok(id),
                     Mode::FullMindmap if self.workspace.is_none() => {
-                        Response::err(id, "Full Mindmap needs an open folder")
+                        Response::err(id, "the folder mindmap needs an open folder")
                     }
                     Mode::FullMindmap => {
                         follow_up = Task::done(Message::ToggleFullMindmap);
@@ -143,8 +143,13 @@ impl App {
                         follow_up = Task::done(Message::ExitFullMindmap);
                         Response::ok(id)
                     }
-                    Mode::Edit | Mode::Mindmap => {
-                        Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                    // The document level of the same Mindmap.
+                    Mode::Mindmap => {
+                        follow_up = Task::done(Message::MindmapShowDocument);
+                        Response::ok(id)
+                    }
+                    Mode::Edit => {
+                        Response::err(id, "leave the folder mindmap first (`rmdv mode view`)")
                     }
                 }
             }
@@ -152,7 +157,7 @@ impl App {
                 if self.workspace.is_none() {
                     Response::err(id, "search needs an open folder")
                 } else if self.full_mindmap.is_some() {
-                    Response::err(id, "leave Full Mindmap first (`rmdv mode view`)")
+                    Response::err(id, "leave the folder mindmap first (`rmdv mode view`)")
                 } else {
                     // Reply when the results arrive, so a following
                     // `screenshot` sees them (see `VaultSearchDone`).
@@ -172,6 +177,15 @@ impl App {
                         .chain(Task::done(Message::VaultRunSearch));
                     Response::ok(id)
                 }
+            }
+            // With no document to map, the Mindmap shows the open folder.
+            Cmd::Mode {
+                mode: Mode::Mindmap,
+                focus,
+            } if self.file.is_none() && self.workspace.is_some() => {
+                nav_focus = Some(focus);
+                follow_up = Task::done(Message::ToggleFullMindmap);
+                Response::ok(id)
             }
             Cmd::Mode { mode, focus } => {
                 match mode {

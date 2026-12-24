@@ -1,4 +1,4 @@
-//! Full Mindmap Mode canvas and side-panel views.
+//! Canvas and side-panel views of the Mindmap's folder level.
 
 use super::*;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
@@ -68,8 +68,8 @@ impl App {
             // fallback only when no request exists; a present request always
             // targets the accepted node's final layout position.
             focus: full.focus_request.clone(),
-            panel_open: full.panel_open,
-            panel_width: full.panel_width,
+            panel_open: self.mindmap_panel_open,
+            panel_width: self.mindmap_panel_width,
             autocenter: true,
             layout_generation: Some(full.layout_generation),
             // An open context menu owns the keyboard.
@@ -117,12 +117,17 @@ impl App {
         // The canvas keeps its tree position whether or not the panel is
         // shown, so a panel toggle keeps its zoom, pan, and pointer focus.
         let mut body = irow![canvas];
-        if full.panel_open {
+        if self.mindmap_panel_open {
             body = body
-                .push(full_mindmap_panel_resize_handle(self.reader_fill(), pal))
+                .push(mindmap_panel_resize_handle(self.reader_fill(), pal))
                 .push(with_panel_close(
-                    self.full_mindmap_panel_view(&graph, pal, full.panel_width, recently_scrolled),
-                    Message::FullMindmapTogglePanel,
+                    self.full_mindmap_panel_view(
+                        &graph,
+                        pal,
+                        self.mindmap_panel_width,
+                        recently_scrolled,
+                    ),
+                    Message::ToggleMindmapPanel,
                     pal,
                 ));
         }
