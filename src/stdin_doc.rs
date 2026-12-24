@@ -8,6 +8,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The path argument that means "read standard input".
@@ -25,7 +26,24 @@ pub fn is_stdin_arg(path: &str) -> bool {
 
 /// The parent directory every spooled document lives under.
 pub fn spool_root() -> PathBuf {
-    std::env::temp_dir().join("rmdv-stdin")
+    spool_in(std::env::temp_dir())
+}
+
+fn spool_in(temp: PathBuf) -> PathBuf {
+    temp.join("rmdv-stdin")
+}
+
+/// Whether `path` is a spooled document, or a directory for them. Those are
+/// gone after a day, so nothing of their text may be kept anywhere else.
+pub fn is_spooled(path: &Path) -> bool {
+    // The app opens a document by its real path, and the temporary directory
+    // can be behind a link, as on macOS.
+    static ROOTS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
+        let temp = std::env::temp_dir();
+        let real = std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.clone());
+        [temp, real].map(spool_in)
+    });
+    ROOTS.iter().any(|root| path.starts_with(root))
 }
 
 /// Read all of `reader` (at most [`MAX_STDIN_BYTES`]) as UTF-8 text.
@@ -123,6 +141,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "# One\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "# Two\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spooled_documents_are_told_by_their_path() {
+        let temp = std::env::temp_dir();
+        assert!(is_spooled(&spool_root().join("1-2").join("stdin.md")));
+        assert!(is_spooled(&spool_root()));
+        let real = std::fs::canonicalize(&temp).unwrap();
+        assert!(is_spooled(&real.join("rmdv-stdin").join("1-2")));
+        assert!(!is_spooled(&temp.join("stdin.md")));
+        assert!(!is_spooled(&temp.join("rmdv-stdin-notes").join("a.md")));
     }
 
     #[test]

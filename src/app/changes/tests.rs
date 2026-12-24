@@ -98,6 +98,7 @@ impl Desk {
             let changes = &self.app.changes;
             let asked = changes.open.as_ref().and_then(|open| open.asked.as_ref());
             let busy = changes.scan.running
+                || changes.due.is_some()
                 || changes.surveying
                 || asked.is_some_and(|asked| asked.sent.is_some());
             if !busy {
@@ -492,6 +493,65 @@ fn the_sidebar_stays_where_it_is_while_files_come_and_go() {
     desk.look();
     assert_eq!(desk.rows(), ["a", "b", "b/one.md", "c.md", "d.md"]);
     std::fs::rename(desk.dir.with_extension("away"), &desk.dir).unwrap();
+}
+
+#[test]
+fn a_folder_that_takes_long_to_scan_gets_a_rest() {
+    let mut desk = Desk::new(&[("a.md", "One.\n")]);
+    desk.look();
+    let rest = desk.app.changes.rest.clone().expect("after a scan");
+    assert_eq!(rest.0, desk.dir);
+
+    let later = Instant::now() + Duration::from_secs(600);
+    desk.app.changes.rest = Some((desk.dir.clone(), later));
+    desk.write("b.md", "Two.\n");
+    for _ in 0..2 {
+        desk.send(Message::Changes(ChangesMessage::FolderHint));
+        assert!(!desk.app.changes.scan.running);
+        assert_eq!(desk.app.changes.due, Some(later));
+    }
+    // The pause is over: nothing that came meanwhile is lost.
+    desk.app.changes.rest = None;
+    desk.send(Message::Changes(ChangesMessage::ScanDue(later)));
+    desk.settle();
+    assert_eq!(desk.dots(), ["b.md"]);
+
+    // It says nothing about another folder.
+    desk.app.changes.rest = Some((desk.path("elsewhere"), later));
+    desk.write("c.md", "Three.\n");
+    desk.look();
+    assert_eq!(desk.dots(), ["b.md", "c.md"]);
+}
+
+#[test]
+fn nothing_is_kept_of_a_piped_document() {
+    let mut desk = Desk::new(&[("a.md", "One.\n")]);
+    let own = format!("test-{}", std::process::id());
+    let spool = crate::stdin_doc::spool_root().join(own);
+    std::fs::create_dir_all(&spool).unwrap();
+    let spool = std::fs::canonicalize(spool).unwrap();
+    let file = spool.join("stdin.md");
+    std::fs::write(&file, "A password.\n").unwrap();
+    let open = Message::FileLoaded(Ok((file.clone(), "A password.\n".into())));
+
+    desk.send(open.clone());
+    desk.settle();
+    desk.read(Duration::from_secs(2));
+    assert!(desk.app.changes.open.is_none());
+
+    // Not when its folder is the one in the sidebar, either.
+    desk.app.set_workspace(spool.clone(), true);
+    desk.send(open);
+    desk.settle();
+    desk.look();
+    assert_eq!(desk.app.changes.seen.known(&file, None), Known::First);
+    assert_eq!(desk.app.changes.seen.known(&desk.path("a.md"), None), {
+        Known::Read(Version {
+            text: None,
+            ..Version::of("One.\n")
+        })
+    });
+    std::fs::remove_dir_all(&spool).unwrap();
 }
 
 #[test]

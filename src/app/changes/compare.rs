@@ -5,8 +5,10 @@ use super::super::rich::{is_fenced, table_starts};
 use crate::changes::{self, Hunk, Lines, Version, Words};
 use crate::doc::{self, CellPos, Document, Kind, Markdown, Node};
 use crate::edit::ChangePart;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Old versions longer than this are not parsed: their changes have no tints,
 /// and show the Markdown from before.
@@ -71,11 +73,11 @@ pub(crate) enum Look {
 /// of `now`: `loaded` with the reader's own edits since.
 pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
     let loaded = Lines::of(loaded);
-    let new = Side::of(now);
     let hunks = changes::diff(&base.hashes, &loaded);
     if hunks.is_empty() {
         return Compared::same(loaded);
     }
+    let new = Side::of(now);
     let mut out = Compared::default();
     let kept = base.text.as_deref();
     let source = kept.map(|text| (text, Lines::of(text)));
@@ -83,6 +85,7 @@ pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
         .filter(|text| text.len() <= MAX_OLD_BYTES)
         .map(Side::of);
     let at = changes::follow(&hunks, &loaded, &new.lines);
+    let until = Instant::now() + changes::WORD_BUDGET;
     let mut k = 0;
     while k < hunks.len() {
         let mut hunk = hunks[k].clone();
@@ -106,7 +109,8 @@ pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
             .unwrap_or_default();
         let mut before = match (&old, &lines) {
             (Some(old), Some(lines)) => {
-                explain(old, &new, &hunk.old, lines, &places, &mut out.words)
+                let tints = &mut out.words;
+                explain(old, &new, &hunk.old, lines, &places, until, tints)
             }
             _ => Vec::new(),
         };
@@ -134,10 +138,14 @@ pub(crate) fn compare(base: &Version, loaded: &str, now: &str) -> Compared {
 struct Side<'a> {
     text: &'a str,
     lines: Lines,
+    /// Where the line breaks of `text` are.
+    breaks: Vec<usize>,
     doc: Document,
     /// The bytes and the text lines of each node.
     bytes: Vec<Range<usize>>,
     rows: Vec<Range<usize>>,
+    /// The nodes that are marked line by line.
+    blocks: HashMap<usize, Block>,
 }
 
 impl<'a> Side<'a> {
@@ -151,12 +159,18 @@ impl<'a> Side<'a> {
             .map(|(&at, node)| at..at + node.raw().len())
             .collect();
         let rows = bytes.iter().map(|bytes| lines.touching(bytes)).collect();
+        let nodes = doc.nodes().iter().enumerate();
+        let blocks = nodes
+            .filter_map(|(i, node)| Some((i, Block::of(node)?)))
+            .collect();
         Self {
             text,
             lines,
+            breaks: text.match_indices('\n').map(|(at, _)| at).collect(),
             doc,
             bytes,
             rows,
+            blocks,
         }
     }
 
@@ -181,7 +195,7 @@ impl<'a> Side<'a> {
     fn one_row(&self, lines: &Range<usize>, start: usize) -> bool {
         let last = lines.end.max(lines.start + 1) - 1;
         self.node_at(last)
-            .is_some_and(|i| self.node_at(start) == Some(i) && by_line(self.node(i)).is_none())
+            .is_some_and(|i| self.node_at(start) == Some(i) && !self.blocks.contains_key(&i))
     }
 
     /// The places of a change of `lines`; none of them left means text was
@@ -217,7 +231,7 @@ impl<'a> Side<'a> {
         if line == self.rows[i].start {
             return Some((i, ChangePart::Above));
         }
-        if by_line(self.node(i)).is_none() {
+        if !self.blocks.contains_key(&i) {
             // Inside a paragraph: that paragraph changed.
             return Some((i, ChangePart::Row));
         }
@@ -232,13 +246,14 @@ impl<'a> Side<'a> {
     /// `None` for a block that shows no lines of its own, and for the lines
     /// around its text.
     fn bytes_of(&self, i: usize, lines: &Range<usize>) -> Option<Range<usize>> {
-        let by_line = by_line(self.node(i))?;
-        let from = self.bytes[i].start;
-        let nth = |line: usize| {
-            let at = self.lines.span(line).start;
-            self.text[from..at.max(from)].matches('\n').count()
+        let block = self.blocks.get(&i)?;
+        let breaks_before = |at: usize| self.breaks.partition_point(|&b| b < at);
+        let first = breaks_before(self.bytes[i].start);
+        let shown = |line: usize| {
+            let nth = breaks_before(self.lines.span(line).start).saturating_sub(first);
+            block.shown.get(nth)?.clone()
         };
-        by_line.bytes(nth(lines.start)..=nth(lines.end - 1))
+        Some(shown(lines.start)?.start..shown(lines.end - 1)?.end)
     }
 
     /// `lines` with all of the rows at their ends, where those are marked as a
@@ -246,7 +261,7 @@ impl<'a> Side<'a> {
     fn whole_rows(&self, lines: &Range<usize>) -> Range<usize> {
         let row = |line: usize| {
             let i = self.node_at(line)?;
-            by_line(self.node(i)).is_none().then(|| &self.rows[i])
+            (!self.blocks.contains_key(&i)).then(|| &self.rows[i])
         };
         let first = row(lines.start).unwrap_or(lines);
         let last = row(lines.end.max(lines.start + 1) - 1).unwrap_or(lines);
@@ -281,20 +296,21 @@ impl<'a> Side<'a> {
                 look,
                 text: text[at].to_string(),
             };
-            let bytes = self.bytes_of(i, &here);
-            match node.kind() {
-                Kind::Code { text, .. } => {
-                    out.push(piece(Look::Code, bytes.unwrap_or(0..text.len()), text));
-                }
-                Kind::Table(table) => {
-                    let (text, rows) = table_rows(table);
-                    let bytes = bytes.unwrap_or(0..text.len());
+            if let Some(block) = self.blocks.get(&i) {
+                let bytes = self.bytes_of(i, &here).unwrap_or(0..block.text.len());
+                if block.by_row {
+                    let rows = block.shown.iter().flatten();
+                    let within = |r: &&Range<usize>| r.start >= bytes.start && r.end <= bytes.end;
                     out.extend(
-                        rows.into_iter()
-                            .filter(|r| r.start >= bytes.start && r.end <= bytes.end)
-                            .map(|r| piece(Look::Cells, r, &text)),
+                        rows.filter(within)
+                            .map(|r| piece(Look::Cells, r.clone(), &block.text)),
                     );
+                } else {
+                    out.push(piece(Look::Code, bytes, &block.text));
                 }
+                continue;
+            }
+            match node.kind() {
                 Kind::Text { role, rich } => {
                     let look = match (role, self.marker(i)) {
                         (doc::Role::Heading(_), _) => Look::Heading,
@@ -333,48 +349,44 @@ struct Piece {
 }
 
 /// A block that is marked line by line.
-enum ByLine<'a> {
-    Code { text: &'a str, fenced: bool },
-    Table(&'a doc::Table),
+struct Block {
+    /// Its text on the surface.
+    text: String,
+    /// The bytes of it that each source line of the block shows: `None` for a
+    /// fence and for a table's rule.
+    shown: Vec<Option<Range<usize>>>,
+    /// A table: its rows are compared one by one.
+    by_row: bool,
 }
 
-fn by_line(node: &Node) -> Option<ByLine<'_>> {
-    match node.kind() {
-        Kind::Code { text, .. } => Some(ByLine::Code {
-            text,
-            fenced: is_fenced(node),
-        }),
-        Kind::Table(table) => Some(ByLine::Table(table)),
-        _ => None,
-    }
-}
-
-impl ByLine<'_> {
-    /// The bytes of the text that source lines `from..=to` of the block
-    /// show, `None` when one of them is a fence or a table's rule.
-    fn bytes(&self, lines: std::ops::RangeInclusive<usize>) -> Option<Range<usize>> {
-        let (from, to) = lines.into_inner();
-        match self {
-            Self::Code { text, fenced } => {
-                let start = |line: usize| match line {
-                    0 => Some(0),
-                    n => text.match_indices('\n').nth(n - 1).map(|(at, _)| at + 1),
-                };
-                let fence = usize::from(*fenced);
-                let from = start(from.checked_sub(fence)?)?;
-                let last = start(to.checked_sub(fence)?)?;
-                let end = text[last..].find('\n').map_or(text.len(), |n| last + n);
-                Some(from..end)
+impl Block {
+    fn of(node: &Node) -> Option<Self> {
+        match node.kind() {
+            Kind::Code { text, .. } => {
+                let mut shown = Vec::new();
+                shown.extend(is_fenced(node).then_some(None));
+                let mut start = 0;
+                for line in text.split('\n') {
+                    shown.push(Some(start..start + line.len()));
+                    start += line.len() + 1;
+                }
+                Some(Self {
+                    text: text.to_string(),
+                    shown,
+                    by_row: false,
+                })
             }
-            Self::Table(table) => {
-                let row = |line: usize| match line {
-                    0 => Some(0),
-                    1 => None,
-                    n => Some(n - 1),
-                };
-                let (_, rows) = table_rows(table);
-                Some(rows.get(row(from)?)?.start..rows.get(row(to)?)?.end)
+            Kind::Table(table) => {
+                let (text, rows) = table_rows(table);
+                let mut shown: Vec<_> = rows.into_iter().map(Some).collect();
+                shown.insert(shown.len().min(1), None);
+                Some(Self {
+                    text,
+                    shown,
+                    by_row: true,
+                })
             }
+            _ => None,
         }
     }
 }
@@ -403,13 +415,15 @@ fn table_rows(table: &doc::Table) -> (String, Vec<Range<usize>>) {
 }
 
 /// The old text of a change with what is gone from it, and the tints on what
-/// is new. `was` and `is` are its lines in the two versions.
+/// is new. `was` and `is` are its lines in the two versions; words are
+/// compared `until` then.
 fn explain(
     old: &Side,
     new: &Side,
     was: &Range<usize>,
     is: &Range<usize>,
     places: &[(usize, ChangePart)],
+    until: Instant,
     tints: &mut Vec<(usize, Range<usize>)>,
 ) -> Vec<Passage> {
     if places.iter().any(|(_, part)| part.removed()) {
@@ -431,7 +445,7 @@ fn explain(
         return vec![Passage {
             look: Look::Source,
             text: was.to_string(),
-            gone: changes::words(was, is).map_or_else(Vec::new, |words| words.old),
+            gone: changes::words(was, is, until).map_or_else(Vec::new, |words| words.old),
         }];
     }
     // A table's row is still that row when most of its cells are new.
@@ -443,7 +457,7 @@ fn explain(
     };
     let mut gone = vec![None; before.len()];
     for (piece, k) in after.iter().zip(from) {
-        let Some((k, words)) = k.and_then(|k| Some((k, words(a[k], &piece.text)?))) else {
+        let Some((k, words)) = k.and_then(|k| Some((k, words(a[k], &piece.text, until)?))) else {
             continue;
         };
         let new = words.new.iter();
@@ -475,10 +489,10 @@ impl Piece {
 
 /// The words that differ. In table rows with the same columns, cell by cell:
 /// a tint does not cross the line between two cells.
-fn words(old: &str, new: &str) -> Option<Words> {
+fn words(old: &str, new: &str, until: Instant) -> Option<Words> {
     let (a, b) = (cells(old), cells(new));
     if a.len() != b.len() || a.len() < 2 {
-        let mut words = changes::words(old, new)?;
+        let mut words = changes::words(old, new, until)?;
         let split = |text: &str, ranges: &[Range<usize>]| -> Vec<Range<usize>> {
             let cells = cells(text);
             let within = |r: &Range<usize>, cell: &Range<usize>| {
@@ -496,7 +510,7 @@ fn words(old: &str, new: &str) -> Option<Words> {
     }
     let mut out = Words::default();
     for (a, b) in a.into_iter().zip(b) {
-        match changes::words(&old[a.clone()], &new[b.clone()]) {
+        match changes::words(&old[a.clone()], &new[b.clone()], until) {
             Some(words) => {
                 let at = |start: usize| move |r: &Range<usize>| start + r.start..start + r.end;
                 out.old.extend(words.old.iter().map(at(a.start)));

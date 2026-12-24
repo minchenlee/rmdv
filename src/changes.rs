@@ -17,7 +17,9 @@ pub type LineHash = u32;
 /// A rewritten document must not hold up the interface: past this the rest
 /// counts as one change.
 const LINE_BUDGET: Duration = Duration::from_millis(40);
-const WORD_BUDGET: Duration = Duration::from_millis(8);
+/// The same for the words of all its passages: the ones that come after this
+/// have no tints.
+pub const WORD_BUDGET: Duration = Duration::from_millis(24);
 
 /// Two passages with less than this in common are different passages: tinting
 /// single words would only sprinkle color over the new one.
@@ -333,17 +335,21 @@ pub struct Words {
 }
 
 /// The words of `new` that are not in `old`, and the other way round. `None`
-/// when the two have too little in common.
-pub fn words(old: &str, new: &str) -> Option<Words> {
+/// when the two have too little in common, or when it is past `until` before
+/// that is known.
+pub fn words(old: &str, new: &str, until: Instant) -> Option<Words> {
     if old == new {
         return Some(Words::default());
+    }
+    if Instant::now() >= until {
+        return None;
     }
     let (a, b) = (tokens(old), tokens(new));
     let ops = similar::capture_diff_slices_deadline(
         Algorithm::Myers,
         &strs(old, &a),
         &strs(new, &b),
-        Some(Instant::now() + WORD_BUDGET),
+        Some(until),
     );
     let weigh = |text: &str, tokens: &[Range<usize>]| -> usize {
         tokens.iter().map(|t| weight(&text[t.clone()])).sum()
@@ -537,6 +543,10 @@ mod tests {
 
     fn lines(text: &str) -> Lines {
         Lines::of(text)
+    }
+
+    fn words(old: &str, new: &str) -> Option<Words> {
+        super::words(old, new, Instant::now() + Duration::from_secs(60))
     }
 
     /// The changes from `old` to `new` as (removed text, new text).
@@ -745,6 +755,14 @@ mod tests {
         assert_eq!(words("Ship on Monday.", "The table is too wide."), None);
         assert_eq!(words("", "new"), None);
         assert_eq!(words("same", "same"), Some(Words::default()));
+    }
+
+    #[test]
+    fn past_its_time_nothing_is_compared_by_word() {
+        let over = Instant::now();
+        let (old, new) = ("Ship on Monday.", "Ship on Friday.");
+        assert_eq!(super::words(old, new, over), None);
+        assert_eq!(super::words(old, old, over), Some(Words::default()));
     }
 
     #[test]

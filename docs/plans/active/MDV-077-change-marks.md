@@ -74,6 +74,9 @@ What is kept, and where:
 Files that are not on this computer (iCloud Drive, OneDrive) are never read in
 the background: that would download them.
 
+A document piped in with `rmdv -` leaves no record and has no marks: its own
+temporary file is gone after a day, so no copy of its text may outlive it.
+
 Going from change to change:
 
 - `n` / `N`, `F7` / `⇧F7` (also with a caret in the text), or the arrows in the
@@ -105,6 +108,9 @@ Going from change to change:
   (at the latest one second after the first). Its result replaces the tree only
   when the listing differs, and keeps expanded folders, the cursor, a rename in
   progress, and folders scanned on their own.
+- After a scan the next one waits eight times as long as it took. That does not
+  show where a scan takes milliseconds; in a large folder that never rests (a
+  home folder, a slow disk) it keeps rmdv from working all the time.
 - Linux watches each folder that the scan reads (a recursive watch would count
   every folder in `node_modules`); macOS and Windows watch the root and drop
   events from ignored folders. Without a watcher (network folders, WSL
@@ -119,7 +125,8 @@ Going from change to change:
 
 - `src/changes.rs` and `src/seen.rs` do not depend on `App` or Iced.
 - Folder scans, hashing, and store writes stay off the interface thread;
-  results carry a request identity.
+  results carry a request identity. Documents under 64 KB are compared on it,
+  as they are parsed on it; both parts of a comparison have a time limit.
 - Merge, tag, release, and announcements need Min's own yes. The pull request
   opens after v0.13.0 is published.
 - New dependencies: `notify` 9 (CC0-1.0) and `similar` (Apache-2.0; already in
@@ -148,7 +155,11 @@ Completion check, repeatable in a cloud container:
 - [x] Dots
 - [x] Bars, removed marks, word tints, "before" card
 - [x] Pill, `n`/`N`, mark as read, setting, menus, shortcut sheet
-- [ ] Tests, measurements, pictures
+- [x] Tests, measurements, pictures: 1,860 unit and 106 integration tests, the
+  lint baseline, and type checks for macOS and Windows pass. Timings are in
+  `docs/performance.md`. The window was looked at on a virtual display in light
+  and dark themes, wide and narrow.
+- [ ] macOS and Windows by hand
 - [x] README
 - [ ] Website: the shortcut table and a picture, with the release, because the
   site describes the released app

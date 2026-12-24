@@ -33,13 +33,24 @@ const TICK: Duration = Duration::from_millis(200);
 /// What was read is written down after this pause; at once when the reader
 /// leaves the window or the app.
 const SAVE_AFTER: Duration = Duration::from_secs(20);
+/// After a scan the next one waits this many times as long as it took. Most
+/// take milliseconds; for a large folder that never rests, this keeps rmdv
+/// from working all the time.
+const REST: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub enum ChangesMessage {
     /// Something in the open folder may have changed.
     FolderHint,
-    /// The scan after a hint: what was asked for, and what is there.
-    Scanned(ScanRequest, Option<Box<(WorkspaceSnapshot, Listing)>>),
+    /// The scan after a hint: what was asked for, what is there, and how
+    /// long it took.
+    Scanned(
+        ScanRequest,
+        Option<Box<(WorkspaceSnapshot, Listing)>>,
+        Duration,
+    ),
+    /// The pause between two scans is over.
+    ScanDue(Instant),
     /// Documents were compared with what was last read of them.
     Surveyed,
     /// The pause before what was read is written down is over.
@@ -101,6 +112,10 @@ pub(super) struct Changes {
     /// open file.
     dots_of: Option<(u64, u64, Option<PathBuf>)>,
     scan: Job,
+    /// The folder scanned last, and when it may be scanned again.
+    rest: Option<(PathBuf, Instant)>,
+    /// When a [`ChangesMessage::ScanDue`] comes.
+    due: Option<Instant>,
     /// Folders listed and not compared yet.
     listed: Vec<Listing>,
     surveying: bool,
@@ -128,6 +143,8 @@ impl Default for Changes {
             around: HashSet::new(),
             dots_of: None,
             scan: Job::default(),
+            rest: None,
+            due: None,
             listed: Vec::new(),
             surveying: false,
             saving: false,
@@ -389,8 +406,14 @@ impl App {
                 self.look_at_folder();
                 Task::none()
             }
-            ChangesMessage::Scanned(request, found) => {
+            ChangesMessage::Scanned(request, found, took) => {
+                let until = Instant::now() + took * REST;
+                self.changes.rest = Some((request.root.clone(), until));
                 self.folder_scanned(request, found);
+                Task::none()
+            }
+            ChangesMessage::ScanDue(at) => {
+                self.changes.due.take_if(|due| *due == at);
                 Task::none()
             }
             ChangesMessage::Surveyed => {
@@ -483,12 +506,19 @@ impl App {
         if !scan.wanted || scan.running || self.tree_is_held() {
             return None;
         }
+        let root = self.workspace.clone()?;
+        let rest = self.changes.rest.as_ref();
+        if let Some(&(_, until)) =
+            rest.filter(|(last, until)| *last == root && *until > Instant::now())
+        {
+            return self.scan_at(until);
+        }
         let mut branches: Vec<PathBuf> = self.sidebar_folder_scans.iter().cloned().collect();
         // An outer branch brings a new inner one.
         branches.sort();
         let request = ScanRequest {
             epoch: self.workspace_epoch,
-            root: self.workspace.clone()?,
+            root,
             hidden: self.show_hidden,
             branches,
         };
@@ -499,10 +529,25 @@ impl App {
         let scan = request.clone();
         Some(Task::perform(
             async move {
+                let started = Instant::now();
                 let found = tokio::task::spawn_blocking(move || scan.run()).await;
-                found.ok().flatten()
+                (found.ok().flatten(), started.elapsed())
             },
-            move |found| Message::Changes(ChangesMessage::Scanned(request.clone(), found)),
+            move |(found, took)| {
+                Message::Changes(ChangesMessage::Scanned(request.clone(), found, took))
+            },
+        ))
+    }
+
+    /// Comes back to the scan that is wanted.
+    fn scan_at(&mut self, at: Instant) -> Option<Task<Message>> {
+        if self.changes.due.is_some_and(|due| due <= at) {
+            return None;
+        }
+        self.changes.due = Some(at);
+        Some(Task::perform(
+            async move { tokio::time::sleep_until(at.into()).await },
+            move |()| Message::Changes(ChangesMessage::ScanDue(at)),
         ))
     }
 
@@ -657,7 +702,8 @@ impl App {
     /// open before, and `text` what rmdv knew it to hold.
     pub(super) fn document_loaded(&mut self, was: Option<&Path>, text: String) {
         let open = self.changes.open.take();
-        let Some(path) = self.file.clone().filter(|_| self.prefs.show_changes) else {
+        let kept = |path: &PathBuf| self.prefs.show_changes && !crate::stdin_doc::is_spooled(path);
+        let Some(path) = self.file.clone().filter(kept) else {
             return;
         };
         self.changes.land.take_if(|(land, _)| *land != path);

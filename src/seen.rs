@@ -85,9 +85,13 @@ pub struct ListedFolder {
 }
 
 impl Listing {
-    /// The folders of `snapshot`, scanned for the workspace at `root`.
+    /// The folders of `snapshot`, scanned for the workspace at `root`. Those
+    /// for piped documents are left out: nothing is kept of them.
     pub fn of(root: &Path, snapshot: &WorkspaceSnapshot, hidden: bool) -> Self {
         fn walk(node: &Node, snapshot: &WorkspaceSnapshot, out: &mut Vec<ListedFolder>) {
+            if crate::stdin_doc::is_spooled(&node.path) {
+                return;
+            }
             let cut = |node: &Node| snapshot.unlisted.contains(&node.path);
             out.push(ListedFolder {
                 path: node.path.clone(),
@@ -893,6 +897,9 @@ impl Store {
 #[derive(Debug, Clone, Copy)]
 struct Stat {
     len: u64,
+    /// When it was written, in nanoseconds since 1970.
+    written: u64,
+    /// The same as [`Disk::time`]: 0 when it proves nothing yet.
     time: u64,
     /// The bytes are on this computer: reading a file that lives in iCloud
     /// Drive or OneDrive would download it.
@@ -906,13 +913,16 @@ struct Look {
 
 impl Stat {
     fn of(file: &Path) -> Option<Self> {
+        Self::at(file, SystemTime::now())
+    }
+
+    fn at(file: &Path, now: SystemTime) -> Option<Self> {
         let meta = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
         let at = meta.modified().ok()?;
-        let settled = SystemTime::now()
-            .duration_since(at)
-            .is_ok_and(|age| age > UNSETTLED);
+        let settled = now.duration_since(at).is_ok_and(|age| age > UNSETTLED);
         Some(Self {
             len: meta.len(),
+            written: nanos(at),
             time: if settled { nanos(at) } else { 0 },
             local: is_local(&meta),
         })
@@ -925,7 +935,7 @@ impl Stat {
             digest,
         };
         if !self.local || self.len > MAX_READ_BYTES {
-            let stamp = [self.len.to_le_bytes(), self.time.to_le_bytes()].concat();
+            let stamp = [self.len.to_le_bytes(), self.written.to_le_bytes()].concat();
             return Some(Look {
                 disk: disk(changes::digest_bytes(&stamp)),
                 lines: None,
@@ -1255,6 +1265,30 @@ mod tests {
             bench.known("a.md"),
             Known::Digest(_) | Known::Read(Version { text: None, .. })
         ));
+    }
+
+    #[test]
+    fn a_very_large_file_goes_by_its_size_and_time() {
+        let b = Bench::new();
+        let file = b.file("big.md");
+        std::fs::create_dir_all(&b.docs).unwrap();
+        let handle = std::fs::File::create(&file).unwrap();
+        handle.set_len(MAX_READ_BYTES + 1).unwrap();
+        let written = handle.metadata().unwrap().modified().unwrap();
+        let look = |after: u64| {
+            let now = written + Duration::from_secs(after);
+            Stat::at(&file, now).unwrap().look(&file).unwrap().disk
+        };
+        // Its time proves nothing at first, but it is the same file.
+        assert_eq!(look(1).time, 0);
+        assert_eq!(look(60).time, nanos(written));
+        assert_eq!(look(1).digest, look(60).digest);
+        // Written again, it is another one.
+        let was = look(60).digest;
+        handle
+            .set_modified(written - Duration::from_secs(90))
+            .unwrap();
+        assert_ne!(look(60).digest, was);
     }
 
     #[test]
