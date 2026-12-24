@@ -1515,6 +1515,7 @@ impl App {
         };
         let view_only_before =
             std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
+        crate::encoding::accept(&path, &src);
         self.source = src;
         self.saved_source = self.source.clone();
         self.file = Some(path.clone());

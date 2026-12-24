@@ -3222,6 +3222,7 @@ impl App {
                             None => *source == self.source,
                         };
                         if shown {
+                            crate::encoding::accept(path, source);
                             return Task::none();
                         }
                     }
@@ -3232,6 +3233,7 @@ impl App {
                         && self.editor.is_some()
                         && !ViewOnly::possible(path, source)
                     {
+                        crate::encoding::accept(path, source);
                         return self.source_reload(source.clone());
                     }
                 }

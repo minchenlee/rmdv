@@ -960,3 +960,29 @@ fn rich_app_an_outside_change_in_big5_is_compared_as_text() {
     assert_eq!(std::fs::read(&path).unwrap(), big5(&theirs));
     assert_eq!(rd(&app).disk.as_deref(), Some(theirs.as_str()));
 }
+
+/// A read that is dropped (here an older load, replaced by a newer one) must
+/// not decide the encoding of the next save.
+#[test]
+fn rich_app_a_dropped_read_leaves_the_encoding_of_the_open_file() {
+    let d = dir("encoding-dropped-read");
+    let path = d.join("a.md");
+    let mut app = App::default();
+    app.rich.enabled = true;
+    std::fs::write(&path, big5("# 舊的中文筆記內容\n")).unwrap();
+    let old = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(load_file(path.clone()));
+    let generation = app.file_refresh_generation;
+    std::fs::write(&path, "# 新的\n").unwrap();
+    let _ = load(&mut app, &path);
+    assert_ne!(generation, app.file_refresh_generation);
+    let _ = app.update(Message::FileLoadCompleted {
+        generation,
+        result: old,
+    });
+    let _ = type_at_start(&mut app, "x");
+    let task = app.update(Message::SaveFile);
+    finish_save(&mut app, task);
+    assert_eq!(disk(&path), "# x新的\n");
+}

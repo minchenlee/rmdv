@@ -88,7 +88,7 @@ impl App {
         // Not text any more, though it was when it was opened (such a file
         // opens as `ViewOnly`). Only ⌘S may write over it (review r2 d);
         // local history keeps its bytes.
-        if !crate::encoding::is_exact(&path) {
+        if !crate::encoding::is_exact(&path, &disk) {
             return true;
         }
         if disk == self.saved_source
@@ -96,6 +96,8 @@ impl App {
             || (self.editor.as_ref()).is_some_and(|ed| !self.edit_history.differs(ed, &disk))
             || self.rich.last_written.as_deref() == Some(disk.as_str())
         {
+            // The same text, perhaps in another encoding now.
+            crate::encoding::accept(&path, &disk);
             return false;
         }
         if self.editor.is_some() {

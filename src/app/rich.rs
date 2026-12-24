@@ -1751,12 +1751,15 @@ impl App {
                 let Some(rd) = self.rich.doc.as_mut() else {
                     return Some(Task::none());
                 };
+                if self.file.as_ref() != Some(path) {
+                    return Some(Task::none());
+                }
                 // Our own write, or the text we hold: nothing to decide.
-                if self.file.as_ref() != Some(path)
-                    || *text == self.saved_source
+                if *text == self.saved_source
                     || *text == rd.doc.markdown()
                     || self.rich.last_written.as_deref() == Some(text.as_str())
                 {
+                    crate::encoding::accept(path, text);
                     return Some(Task::none());
                 }
                 if !self.dirty {

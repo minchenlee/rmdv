@@ -11,8 +11,9 @@
 //! names the other encodings, so they are guessed. A wrong guess shows the
 //! wrong characters, but the check above still keeps the file's bytes.
 //!
-//! The encoding of each document read by [`read_document`] is remembered by
-//! path: the text travels through the app as a plain `String`, and the save
+//! The text of a document travels through the app as a plain `String`. So
+//! [`read_document`] remembers how it read each path, [`accept`] makes the
+//! read whose text the app shows the one that counts, and the save
 //! ([`crate::doc_save`]) looks the encoding up here.
 
 use encoding_rs::{Encoding as Legacy, BIG5, GB18030, GBK};
@@ -270,51 +271,118 @@ fn guess(bytes: &[u8], whole: bool) -> &'static Legacy {
     }
 }
 
-/// What is known of a document's file: only what is not plain UTF-8.
-#[derive(Debug, Clone, Copy)]
+/// How a document's file was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Known {
     encoding: Encoding,
     exact: bool,
 }
 
-static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Known>>> = LazyLock::new(Default::default);
+impl Default for Known {
+    /// Of a document that has no entry.
+    fn default() -> Self {
+        Self {
+            encoding: Encoding::Utf8,
+            exact: true,
+        }
+    }
+}
 
-fn known(path: &Path) -> Option<Known> {
+/// What rmdv knows of one path: only when a file there was not plain UTF-8.
+#[derive(Debug, Default)]
+struct Document {
+    /// How the text the app took from this file was read.
+    taken: Known,
+    /// The latest reads, taken or not, by [`hash`] of their text. A read can
+    /// finish late and be dropped, so none counts before [`accept`].
+    reads: Vec<(u64, Known)>,
+}
+
+/// Reads kept for each path: more than are ever under way at once.
+const READS: usize = 8;
+
+static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Document>>> = LazyLock::new(Default::default);
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(text)
+}
+
+/// How the document at `path` was read: the read that gave `text`, else the
+/// one the app took.
+fn known(path: &Path, text: Option<&str>) -> Known {
     let known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     if known.is_empty() {
-        return None;
+        return Known::default();
     }
     let real = || known.get(&std::fs::canonicalize(path).ok()?);
-    known.get(path).or_else(real).copied()
+    let Some(document) = known.get(path).or_else(real) else {
+        return Known::default();
+    };
+    text.and_then(|text| document.read_of(text))
+        .unwrap_or(document.taken)
 }
 
-fn remember(path: &Path, encoding: Encoding, exact: bool) {
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if exact && encoding == Encoding::Utf8 {
-        known.remove(path);
-    } else {
-        known.insert(path.to_path_buf(), Known { encoding, exact });
+impl Document {
+    fn read_of(&self, text: &str) -> Option<Known> {
+        if self.reads.is_empty() {
+            return None;
+        }
+        let hash = hash(text);
+        let read = self.reads.iter().rev().find(|(of, _)| *of == hash)?;
+        Some(read.1)
     }
 }
 
-/// The text of the document at `path`, which was just read as `bytes`. Its
-/// next save uses the same encoding.
+/// The text of the document at `path`, which was just read as `bytes`. Saves
+/// use the encoding found here once the app shows the text and calls
+/// [`accept`].
 pub fn read_document(path: &Path, bytes: Vec<u8>) -> String {
-    let before = known(path).map(|known| known.encoding);
-    let decoded = decode_as(bytes, before, 0);
-    remember(path, decoded.encoding, decoded.exact);
+    let decoded = decode_as(bytes, Some(of_document(path)), 0);
+    let read = Known {
+        encoding: decoded.encoding,
+        exact: decoded.exact,
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    // Nearly every file is UTF-8, and needs no entry.
+    if read != Known::default() || known.contains_key(path) {
+        let document = known.entry(path.to_path_buf()).or_default();
+        if document.reads.len() == READS {
+            document.reads.remove(0);
+        }
+        document.reads.push((hash(&decoded.text), read));
+    }
     decoded.text
 }
 
-/// Whether the document at `path` was last read as text that can be written
-/// back.
-pub fn is_exact(path: &Path) -> bool {
-    known(path).is_none_or(|known| known.exact)
+/// The app now shows `text`, read from the document at `path`: its saves use
+/// the encoding of that read. A text that is not the file's own, such as a
+/// table made from a CSV file, changes nothing.
+pub fn accept(path: &Path, text: &str) {
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(document) = known.get_mut(path) {
+        if let Some(read) = document.read_of(text) {
+            document.taken = read;
+        }
+    }
+}
+
+/// Whether `text`, read from the document at `path`, can be written back.
+pub fn is_exact(path: &Path, text: &str) -> bool {
+    known(path, Some(text)).exact
+}
+
+/// The bytes `text` was read from, if it was read exactly.
+pub fn bytes_read(path: &Path, text: &str) -> Vec<u8> {
+    let encoding = known(path, Some(text)).encoding;
+    encoding
+        .encode(text)
+        .unwrap_or_else(|_| text.as_bytes().to_vec())
 }
 
 /// The document's encoding: UTF-8 unless its file was read as another.
 pub fn of_document(path: &Path) -> Encoding {
-    known(path).map_or(Encoding::Utf8, |known| known.encoding)
+    known(path, None).encoding
 }
 
 /// Makes room for `text` in the document at `path`: when its encoding has no
@@ -330,7 +398,6 @@ pub fn widen(path: &Path, text: &str) -> Option<(Encoding, char)> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|known, _| known != path);
-    remember(path, Encoding::Utf8, true);
     Some((before, missing))
 }
 
@@ -396,6 +463,35 @@ mod tests {
         assert_eq!(decoded.text, text);
         assert_eq!((decoded.encoding, decoded.exact), (encoding, true));
         assert_eq!(decoded.encoding.encode(&decoded.text).unwrap(), bytes);
+    }
+
+    /// Reads the document and shows it.
+    fn open(path: &Path, bytes: Vec<u8>) -> String {
+        let text = read_document(path, bytes);
+        accept(path, &text);
+        text
+    }
+
+    #[test]
+    fn a_read_the_app_drops_changes_nothing() {
+        let path = Path::new("/encoding-tests/dropped.md");
+        let old = read_document(path, legacy(BIG5, TRADITIONAL));
+        // Converted by another program, read again and shown; the first read
+        // comes late and is dropped.
+        open(path, SIMPLIFIED.into());
+        read_document(path, legacy(BIG5, TRADITIONAL));
+        assert_eq!(of_document(path), Encoding::Utf8);
+        assert_eq!(document_bytes(path, SIMPLIFIED), SIMPLIFIED.as_bytes());
+        // Taken after all.
+        accept(path, &old);
+        assert_eq!(of_document(path), Encoding::Legacy(BIG5));
+        // A damaged file read later says nothing about the text shown.
+        let damaged = read_document(path, b"\xa4\xa4\xa4\xe5\n\x01".to_vec());
+        assert!(!is_exact(path, &damaged));
+        assert!(is_exact(path, &old));
+        // The same text in another encoding, taken.
+        open(path, TRADITIONAL.into());
+        assert_eq!(of_document(path), Encoding::Utf8);
     }
 
     #[test]
@@ -488,24 +584,24 @@ mod tests {
     #[test]
     fn a_document_keeps_its_encoding_as_its_text_changes() {
         let path = Path::new("/rmdv-encoding/keeps.md");
-        read_document(path, legacy(BIG5, TRADITIONAL));
+        open(path, legacy(BIG5, TRADITIONAL));
         assert_eq!(of_document(path).name(), "Big5");
         // Too short to guess from, then nothing left to guess from.
         for text in ["許", "plain"] {
             let bytes = document_bytes(path, text);
             assert_eq!(bytes, legacy(BIG5, text));
-            assert_eq!(read_document(path, bytes), text);
+            assert_eq!(open(path, bytes), text);
             assert_eq!(of_document(path).name(), "Big5");
         }
         // Another program converted it.
-        assert_eq!(read_document(path, TRADITIONAL.into()), TRADITIONAL);
+        assert_eq!(open(path, TRADITIONAL.into()), TRADITIONAL);
         assert_eq!(of_document(path), Encoding::Utf8);
     }
 
     #[test]
     fn a_character_the_encoding_lacks_makes_the_file_utf8() {
         let path = Path::new("/rmdv-encoding/widens.md");
-        read_document(path, legacy(BIG5, TRADITIONAL));
+        open(path, legacy(BIG5, TRADITIONAL));
         assert_eq!(widen(path, TRADITIONAL), None);
         let text = format!("{TRADITIONAL}😀");
         assert_eq!(document_bytes(path, &text), text.as_bytes());
@@ -517,7 +613,7 @@ mod tests {
     #[test]
     fn a_renamed_document_keeps_its_encoding() {
         let old = Path::new("/rmdv-encoding/old/a.md");
-        read_document(old, legacy(BIG5, TRADITIONAL));
+        open(old, legacy(BIG5, TRADITIONAL));
         renamed(old.parent().unwrap(), Path::new("/rmdv-encoding/new"));
         assert_eq!(of_document(old), Encoding::Utf8);
         let new = Path::new("/rmdv-encoding/new/a.md");

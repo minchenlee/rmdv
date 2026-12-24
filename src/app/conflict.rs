@@ -79,6 +79,7 @@ impl App {
             self.edit_history.replaced(ed, mine);
         }
         self.bump_file_refresh_generation();
+        crate::encoding::accept(&c.path, &c.disk);
         self.source = c.disk.clone();
         self.saved_source = c.disk;
         self.dirty = false;

@@ -102,7 +102,8 @@ pub(super) fn too_large_message(len: u64) -> String {
     )
 }
 
-/// The text of the document at `path`, whose encoding its next save keeps.
+/// The text of the document at `path`, whose encoding its saves keep once
+/// the text is accepted ([`crate::encoding::accept`]).
 /// Valid UTF-8 is not copied.
 pub(super) fn document_text(path: &Path, bytes: Vec<u8>) -> String {
     crate::encoding::read_document(path, bytes)
@@ -134,7 +135,7 @@ impl ViewOnly {
             Some(Self::Csv)
         } else {
             let unsure = text.contains(char::REPLACEMENT_CHARACTER);
-            (!crate::encoding::is_exact(path) || unsure && !file_is(path, text))
+            (!crate::encoding::is_exact(path, text) || unsure && !file_is(path, text))
                 .then_some(Self::NotText)
         }
     }
@@ -145,7 +146,7 @@ impl ViewOnly {
         is_pdf_path(Some(path))
             || is_csv_path(Some(path))
             || text.contains(char::REPLACEMENT_CHARACTER)
-            || !crate::encoding::is_exact(path)
+            || !crate::encoding::is_exact(path, text)
     }
 
     pub(super) fn reason(self) -> &'static str {
@@ -170,7 +171,7 @@ fn file_is(path: &Path, text: &str) -> bool {
         Ok(file) => file,
         Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
-    let expected = crate::encoding::document_bytes(path, text);
+    let expected = crate::encoding::bytes_read(path, text);
     // One byte more than expected tells a longer file.
     let mut bytes = Vec::with_capacity(expected.len() + 1);
     let read = file.take(expected.len() as u64 + 1).read_to_end(&mut bytes);
