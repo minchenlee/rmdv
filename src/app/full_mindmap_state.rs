@@ -1,4 +1,4 @@
-//! Full Mindmap Mode state: pending-request records, preview state, and limits.
+//! State of the Mindmap's folder level (`full_mindmap`): pending-request records, preview state, and limits.
 
 use super::*;
 
@@ -202,14 +202,6 @@ pub enum FullMindmapPreview {
 pub struct FullMindmapState {
     pub selected: Option<WorkspaceNodeId>,
     pub expanded: HashSet<PathBuf>,
-    /// Visibility is an explicit user choice and must not change when focus
-    /// moves between workspace nodes.
-    pub panel_open: bool,
-    pub panel_width: f32,
-    /// Current step in the Full Mindmap ⌘⌥W width cycle. Kept separate from
-    /// document Mindmap state so the two modes cannot affect one another.
-    pub panel_step: usize,
-    pub panel_drag: Option<(f32, Option<f32>)>,
     pub pending_open: Option<PendingFullMindmapOpen>,
     /// The heading a preview link targets, and the file it opens. It
     /// applies only when that open is accepted; any later open clears it.

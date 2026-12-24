@@ -339,7 +339,8 @@ pub struct App {
     /// The reader has the arrow keys, Space, and Enter instead of the open
     /// sidebar, until the sidebar is used again. Opening a file gives them
     /// to the reader, and so does a press in it; a single click on a file
-    /// row leaves them in the tree, to go on from there.
+    /// row leaves them in the tree, to go on from there. The document
+    /// Mindmap counts as the reader, and takes them when it opens.
     reader_keys: bool,
     /// The file a single click in the tree is opening, if it is not the
     /// open one.
@@ -512,6 +513,8 @@ pub struct App {
     pub hovered_heading: Option<crate::ast::BlockId>,
     pub fold_chord_pending: bool,
     pub mindmap_collapsed: HashSet<crate::ast::BlockId>,
+    /// The preview panel shows. Both levels of the Mindmap (folder and
+    /// document) share the panel's state; only an explicit choice changes it.
     pub mindmap_panel_open: bool,
     pub mindmap_selected: Option<crate::ast::BlockId>,
     /// What the preview panel actually renders. Lags `mindmap_selected` by a
@@ -930,7 +933,7 @@ impl Default for App {
             hovered_heading: None,
             fold_chord_pending: false,
             mindmap_collapsed: HashSet::new(),
-            mindmap_panel_open: false,
+            mindmap_panel_open: true,
             mindmap_selected: None,
             mindmap_panel_shown: None,
             mindmap_panel_settle_gen: 0,
@@ -2946,8 +2949,7 @@ impl App {
         nodes
     }
 
-    /// Select root's first child if nothing is selected, opening the preview
-    /// panel. Called on mindmap toggle-on and on file load while in mindmap
+    /// Select root's first child if nothing is selected. Called on mindmap toggle-on and on file load while in mindmap
     /// mode, so a freshly opened document focuses its first heading.
     fn mindmap_focus_first_child(&mut self) {
         if self.view_mode != ViewMode::Mindmap || self.mindmap_selected.is_some() {
@@ -2961,7 +2963,6 @@ impl App {
         {
             self.mindmap_selected = Some(id);
             self.mindmap_panel_shown = Some(id);
-            self.mindmap_panel_open = true;
         }
     }
 
@@ -3530,16 +3531,6 @@ impl App {
     }
 
     fn command_items(&self) -> Vec<(&'static str, Message)> {
-        let panel_toggle = if self.full_mindmap.is_some() {
-            Message::FullMindmapTogglePanel
-        } else {
-            Message::ToggleMindmapPanel
-        };
-        let panel_width = if self.full_mindmap.is_some() {
-            Message::FullMindmapCyclePanelWidth
-        } else {
-            Message::MindmapCyclePanelWidth
-        };
         let toolbar = match self.prefs.toolbar {
             crate::prefs::ToolbarMode::Always => "Toolbar: Show on Hover Only",
             crate::prefs::ToolbarMode::OnHover => "Toolbar: Always Show",
@@ -3590,9 +3581,12 @@ impl App {
             ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
             ("Toggle Link Previews", Message::ToggleLinkPreviews),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
-            ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
-            ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
-            ("Cycle Mindmap Panel Width  ⌘⌥W", panel_width),
+            ("Toggle Folder Mindmap  ⌘⇧M", Message::ToggleFullMindmap),
+            ("Toggle Mindmap Panel  ⌘⌥B", Message::ToggleMindmapPanel),
+            (
+                "Cycle Mindmap Panel Width  ⌘⌥W",
+                Message::MindmapCyclePanelWidth,
+            ),
             (
                 "Toggle Mindmap Auto-Center",
                 Message::ToggleMindmapAutocenter,
@@ -3954,8 +3948,7 @@ impl App {
         } else {
             iced::Subscription::none()
         };
-        let mind_drag = if !full_mindmap
-            && self.view_mode == ViewMode::Mindmap
+        let mind_drag = if (full_mindmap || self.view_mode == ViewMode::Mindmap)
             && self.mindmap_panel_drag.is_some()
         {
             iced::event::listen_with(|ev, _status, _id| match ev {
@@ -3965,23 +3958,6 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) => Some(Message::MindmapPanelDragEnd),
-                _ => None,
-            })
-        } else {
-            iced::Subscription::none()
-        };
-        let full_mind_drag = if self
-            .full_mindmap
-            .as_ref()
-            .is_some_and(|full| full.panel_drag.is_some())
-        {
-            iced::event::listen_with(|ev, _status, _id| match ev {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::FullMindmapPanelDragMove(position.x))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::FullMindmapPanelDragEnd),
                 _ => None,
             })
         } else {
@@ -4035,7 +4011,6 @@ impl App {
             tab_press,
             tab_split,
             mind_drag,
-            full_mind_drag,
             window_events,
             ipc,
             native_pinch,
@@ -4178,13 +4153,17 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into();
-                let canvas_with_hint: Element<'_, Message> = stack![
-                    canvas_el,
-                    floating_mindmap_controls(&[("←↑→↓", "move"), ("Space", "fold")], pal),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
+                // JSON and YAML have no reading position for Enter.
+                let hints: &[(&str, &str)] = if self.is_data_doc {
+                    &[("←↑→↓", "move"), ("Space", "fold")]
+                } else {
+                    &[("←↑→↓", "move"), ("Space", "fold"), ("Enter", "read")]
+                };
+                let canvas_with_hint: Element<'_, Message> =
+                    stack![canvas_el, floating_mindmap_controls(hints, pal),]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into();
                 // The canvas keeps its tree position whether or not the
                 // panel is shown, so a panel toggle keeps its zoom, pan, and
                 // pointer focus.
@@ -4200,7 +4179,12 @@ impl App {
                     let handle = mindmap_panel_resize_handle(reader_fill, pal);
                     body = body.push(handle).push(panel);
                 }
-                body.into()
+                // A press in the map takes the keys, as one in the page.
+                PressWatch::new(body)
+                    .on_press_inside(
+                        (self.sidebar_open && !self.reader_keys).then_some(Message::ReaderPressed),
+                    )
+                    .into()
             } else if self.view_mode == ViewMode::Raw {
                 if let Some(ed) = self.editor.as_ref() {
                     self.source_body(ed, pal)

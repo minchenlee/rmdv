@@ -18,7 +18,7 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
 - `app/` submodules, by concern:
   - [`message.rs`](app/message.rs) and [`types.rs`](app/types.rs) — `Message` and small shared state types
   - [`dispatch.rs`](app/dispatch.rs) — `App::update`; [`ipc_handler.rs`](app/ipc_handler.rs) — CLI/IPC requests and goto
-  - [`full_mindmap.rs`](app/full_mindmap.rs), [`full_mindmap_state.rs`](app/full_mindmap_state.rs), [`full_mindmap_view.rs`](app/full_mindmap_view.rs), and [`preview_worker.rs`](app/preview_worker.rs) — Full Mindmap Mode
+  - [`full_mindmap.rs`](app/full_mindmap.rs), [`full_mindmap_state.rs`](app/full_mindmap_state.rs), [`full_mindmap_view.rs`](app/full_mindmap_view.rs), and [`preview_worker.rs`](app/preview_worker.rs) — the folder level of the Mindmap (`full_mindmap` in code)
   - [`tabs.rs`](app/tabs.rs) — tabs (model in [`src/tabs.rs`](tabs.rs)); [`keys.rs`](app/keys.rs) — key bindings
   - [`source_view.rs`](app/source_view.rs) — the document as raw Markdown: the switch, its undo, find and outline jumps
   - [`loading.rs`](app/loading.rs), [`paths.rs`](app/paths.rs), [`scroll_tasks.rs`](app/scroll_tasks.rs), [`image_cache.rs`](app/image_cache.rs) — async loads, path helpers, scroll tasks, image cache
@@ -64,7 +64,7 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
 
 - Read the relevant design spec and `PROJECT_STATUS.md` before changing the
   large `app/` state machine; do not copy current status into this file.
-- Keep Full Mindmap workspace indexing, preview parsing, asset loading, and
+- Keep the folder Mindmap's workspace indexing, preview parsing, asset loading, and
   measurement bounded and request-identified. Do not reintroduce synchronous
   large-file work on the UI thread.
 - Keep document navigation semantics separate from workspace navigation, and

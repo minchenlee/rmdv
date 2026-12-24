@@ -42,7 +42,7 @@ pub enum CliMode {
     View,
     Edit,
     Mindmap,
-    /// Full Mindmap Mode (the open folder as one mindmap).
+    /// The Mindmap at its folder level (the open folder as one mindmap).
     FullMindmap,
 }
 

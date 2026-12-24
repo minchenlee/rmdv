@@ -6,7 +6,7 @@ pub enum Mode {
     View,
     Edit,
     Mindmap,
-    /// Full Mindmap Mode: the open folder as one mindmap (⌘⇧M).
+    /// The Mindmap at its folder level: the open folder as one mindmap (⌘⇧M).
     #[serde(rename = "full-mindmap")]
     FullMindmap,
 }

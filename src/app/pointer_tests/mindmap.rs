@@ -11,17 +11,18 @@ use crate::mindmap::{ZoomCommand, DOC_ROOT};
 #[test]
 fn a_full_mindmap_click_selects_and_opens_the_panel() {
     let (mut app, dir) = full_mindmap_app("p4-click-panel");
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    app.mindmap_panel_open = false;
+    assert!(!app.mindmap_panel_open);
 
     // Keyboard selection leaves the panel closed, as before.
     let _ = app.update(Message::FullMindmapNavigate(MindmapDir::Right));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let folder = WorkspaceNodeId::Folder(dir.join("sub"));
     let expanded_before = app.full_mindmap.as_ref().unwrap().expanded.clone();
     let _ = app.update(Message::FullMindmapPointerSelect(folder.clone()));
     let full = app.full_mindmap.as_ref().unwrap();
-    assert!(full.panel_open, "a click opens the panel");
+    assert!(app.mindmap_panel_open, "a click opens the panel");
     assert_eq!(full.selected.as_ref(), Some(&folder));
     assert_eq!(
         full.expanded, expanded_before,
@@ -241,7 +242,7 @@ fn an_empty_canvas_click_clears_the_selection_but_keeps_the_panel() {
     let _ = app.update(Message::FullMindmapDeselect);
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, None);
-    assert!(full.panel_open, "deselect is not close");
+    assert!(app.mindmap_panel_open, "deselect is not close");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -279,7 +280,7 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
     let (mut app, dir) = full_mindmap_app("p4-fmm-panel-close");
     let file = WorkspaceNodeId::File(dir.join("alpha.md"));
     let _ = app.update(Message::FullMindmapPointerSelect(file.clone()));
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.mindmap_panel_open);
     let mut ui = PointerUi::new();
     let close = ui
         .text_bounds(&app, &ic::X.to_string())
@@ -288,7 +289,7 @@ fn the_panel_close_button_hides_each_mind_map_panel() {
     apply(&mut app, messages);
     let full = app.full_mindmap.as_ref().unwrap();
     assert!(
-        !full.panel_open,
+        !app.mindmap_panel_open,
         "the pointer closes the Full Mindmap panel"
     );
     assert_eq!(full.selected.as_ref(), Some(&file));
@@ -480,11 +481,10 @@ fn dragging_a_mind_map_panel_divider_stops_at_a_max_width() {
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-divider-max");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
-    let _ = app.update(Message::FullMindmapTogglePanel);
-    let _ = app.update(Message::FullMindmapPanelDragStart(0.0));
-    let _ = app.update(Message::FullMindmapPanelDragMove(1000.0));
-    let _ = app.update(Message::FullMindmapPanelDragMove(-2000.0));
-    let width = app.full_mindmap.as_ref().unwrap().panel_width;
+    let _ = app.update(Message::MindmapPanelDragStart(0.0));
+    let _ = app.update(Message::MindmapPanelDragMove(1000.0));
+    let _ = app.update(Message::MindmapPanelDragMove(-2000.0));
+    let width = app.mindmap_panel_width;
     assert!(width <= 1280.0 * MIND_PANEL_MAX_FRAC + 0.01, "{width}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -519,10 +519,9 @@ fn a_mind_map_panel_divider_is_easy_to_grab_and_resets_on_double_click() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-divider-reset");
-    let _ = app.update(Message::FullMindmapTogglePanel);
-    app.full_mindmap.as_mut().unwrap().panel_width = 600.0;
-    check_divider(&mut app, "full-mindmap-panel-divider", |app| {
-        app.full_mindmap.as_ref().unwrap().panel_width
+    app.mindmap_panel_width = 600.0;
+    check_divider(&mut app, "mindmap-panel-divider", |app| {
+        app.mindmap_panel_width
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -623,8 +622,8 @@ fn showing_or_hiding_a_mind_map_panel_keeps_the_canvas_state() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-panel-keeps-canvas");
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
-    check_canvas_survives::<WorkspaceNodeId>(&mut app, || Message::FullMindmapTogglePanel);
+    assert!(app.mindmap_panel_open);
+    check_canvas_survives::<WorkspaceNodeId>(&mut app, || Message::ToggleMindmapPanel);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -646,17 +645,13 @@ fn a_divider_double_click_reset_survives_pointer_jitter() {
 
     let (mut app, dir) = full_mindmap_app("p4-fmm-divider-reset-jitter");
     app.window_size = Some(iced::Size::new(1280.0, 800.0));
-    let _ = app.update(Message::FullMindmapTogglePanel);
-    app.full_mindmap.as_mut().unwrap().panel_width = 600.0;
-    let _ = app.update(Message::FullMindmapPanelDragStart(680.0));
-    let _ = app.update(Message::FullMindmapPanelResetWidth);
-    let _ = app.update(Message::FullMindmapPanelDragMove(681.0));
-    let _ = app.update(Message::FullMindmapPanelDragMove(682.0));
-    let _ = app.update(Message::FullMindmapPanelDragEnd);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().panel_width,
-        MIND_PANEL_DEFAULT
-    );
+    app.mindmap_panel_width = 600.0;
+    let _ = app.update(Message::MindmapPanelDragStart(680.0));
+    let _ = app.update(Message::MindmapPanelResetWidth);
+    let _ = app.update(Message::MindmapPanelDragMove(681.0));
+    let _ = app.update(Message::MindmapPanelDragMove(682.0));
+    let _ = app.update(Message::MindmapPanelDragEnd);
+    assert_eq!(app.mindmap_panel_width, MIND_PANEL_DEFAULT);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1135,4 +1130,316 @@ fn scroll_pans_reaches_both_mind_map_canvases() {
     let (before, after) = scroll_canvas::<WorkspaceNodeId>(&app, probe);
     assert_eq!(after - before, iced::Vector::new(6.0, -10.0), "on: it pans");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- One Mindmap with two levels: the folder and the document ----------------
+
+fn press(app: &mut App, key: iced::keyboard::key::Named) {
+    use iced::keyboard::{key::Physical, Event as KEv, Key, Location, Modifiers};
+    let key = Key::Named(key);
+    let event = iced::Event::Keyboard(KEv::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+        location: Location::Standard,
+        modifiers: Modifiers::default(),
+        text: None,
+        repeat: false,
+    });
+    let message = crate::app::keys::key_message(app.key_context(), event, false);
+    let _ = app.update(message);
+}
+
+/// `document_mindmap_app` with the keys on the map, not in the sidebar.
+fn document_level(tag: &str) -> (App, PathBuf) {
+    let (mut app, dir) = document_mindmap_app(tag);
+    app.sidebar_open = false;
+    (app, dir)
+}
+
+#[test]
+fn left_and_right_cross_between_the_two_levels() {
+    use iced::keyboard::key::Named;
+    let (mut app, dir) = document_level("levels-cross");
+    let alpha = dir.join("alpha.md");
+    // A fold and a selection are there again after a trip to the folder.
+    let selected = app.mindmap_selected.expect("the top heading");
+    let _ = app.update(Message::MindmapToggleNode(selected));
+    let folded = app.mindmap_collapsed.clone();
+    assert!(!folded.is_empty());
+
+    press(&mut app, Named::ArrowLeft);
+    assert!(app.full_mindmap.is_some(), "Left goes out to the folder");
+    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
+        alpha.clone(),
+    )));
+    press(&mut app, Named::ArrowRight);
+    assert!(app.full_mindmap.is_none(), "Right goes into the open file");
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+    assert_eq!(app.file.as_ref(), Some(&alpha));
+    assert_eq!(app.mindmap_selected, Some(selected));
+    assert_eq!(app.mindmap_collapsed, folded);
+
+    // Another file is read first, as with Enter.
+    press(&mut app, Named::ArrowLeft);
+    let gamma = dir.join("sub").join("gamma.md");
+    let folder = WorkspaceNodeId::Folder(dir.join("sub"));
+    let _ = app.update(Message::FullMindmapToggleNode(folder));
+    let load = app.full_mindmap.as_ref().unwrap().pending_folder_loads[&dir.join("sub")].clone();
+    let snapshot = tree::load_expanded_folder(&dir.join("sub"), false).unwrap();
+    let _ = app.update(Message::FullMindmapFolderLoaded {
+        request: load,
+        result: Ok((dir.join("sub"), snapshot)),
+    });
+    let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
+        gamma.clone(),
+    )));
+    press(&mut app, Named::ArrowRight);
+    let open = app.full_mindmap.as_ref().unwrap().pending_open.clone();
+    assert_eq!(open.expect("the file is being read").path, gamma);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn escape_leaves_the_mindmap_from_either_level() {
+    use iced::keyboard::key::Named;
+    let (mut app, dir) = document_level("levels-escape");
+    press(&mut app, Named::Escape);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+
+    let _ = app.update(Message::ToggleMindmap);
+    press(&mut app, Named::ArrowLeft);
+    assert!(app.full_mindmap.is_some());
+    press(&mut app, Named::Escape);
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.view_mode, ViewMode::Rendered, "not the document level");
+
+    // ⌘M closes the folder level too.
+    let _ = app.update(Message::ToggleFullMindmap);
+    let _ = app.update(Message::ToggleMindmap);
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_reads_the_selected_heading() {
+    let (mut app, dir) = document_level("levels-enter");
+    press(&mut app, iced::keyboard::key::Named::Enter);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_mindmap_opens_at_the_folder_when_no_file_is_open() {
+    let (mut app, dir) = tree_fixture("levels-no-file");
+    app.file = None;
+    let _ = app.update(Message::ToggleMindmap);
+    assert!(app.full_mindmap.is_some());
+    let _ = app.update(Message::ToggleMindmap);
+    assert!(app.full_mindmap.is_none());
+
+    let mut empty = App::default();
+    assert!(empty.workspace.is_none());
+    let _ = empty.update(Message::ToggleMindmap);
+    assert!(empty.full_mindmap.is_none(), "nothing to map");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_title_names_both_levels_and_switches_between_them() {
+    let (mut app, dir) = document_mindmap_app("levels-title");
+    let mut ui = PointerUi::new();
+    let folder = ui
+        .id_bounds(&app, "mindmap-level-folder")
+        .expect("the folder's name");
+    let file = ui.id_bounds(&app, "mindmap-level-file").expect("the file");
+    assert!(folder.x < file.x);
+    let messages = ui.click(&app, center(file));
+    assert!(!has(&messages, |m| matches!(
+        m,
+        Message::MindmapShowDocument | Message::MindmapShowFolder
+    )));
+    let messages = ui.click(&app, center(folder));
+    apply(&mut app, messages);
+    assert!(app.full_mindmap.is_some());
+
+    let file = ui.id_bounds(&app, "mindmap-level-file").expect("the file");
+    let messages = ui.click(&app, center(file));
+    apply(&mut app, messages);
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+
+    let _ = app.update(Message::ToggleMindmap);
+    assert!(ui.id_bounds(&app, "mindmap-level-folder").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn both_levels_share_the_panel() {
+    use iced::keyboard::key::Named;
+    let (mut app, dir) = document_level("levels-panel");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    app.mindmap_panel_width = 600.0;
+    let _ = app.update(Message::ToggleMindmapPanel);
+    press(&mut app, Named::ArrowRight);
+    assert!(
+        !app.mindmap_panel_open,
+        "moving leaves a closed panel closed"
+    );
+    let _ = app.update(Message::MindmapShowFolder);
+    let mut ui = PointerUi::new();
+    assert!(ui.id_bounds(&app, "mindmap-panel-divider").is_none());
+    let _ = app.update(Message::ToggleMindmapPanel);
+    assert!(ui.id_bounds(&app, "mindmap-panel-divider").is_some());
+    assert_eq!(app.mindmap_panel_width, 600.0);
+    let _ = app.update(Message::MindmapShowDocument);
+    assert!(app.mindmap_panel_open);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_document_level_shows_after_an_exit_that_waits_for_hidden_files() {
+    let (mut app, dir) = document_level("levels-hidden-refresh");
+    let _ = app.update(Message::ToggleMindmap);
+    assert_eq!(app.view_mode, ViewMode::Rendered);
+    let _ = app.update(Message::ToggleFullMindmap);
+    let _ = app.update(Message::ToggleHidden);
+    let _ = app.update(Message::MindmapShowDocument);
+    let full = app.full_mindmap.as_ref().expect("the exit waits");
+    let request = full.pending_workspace_load.clone().expect("a refresh");
+    let snapshot = tree::build_workspace(&request.path, app.show_hidden).unwrap();
+    let _ = app.update(Message::FullMindmapWorkspaceLoaded {
+        request: request.clone(),
+        result: Ok((request.path.clone(), snapshot)),
+    });
+    assert!(app.full_mindmap.is_none());
+    assert_eq!(app.view_mode, ViewMode::Mindmap);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Text typed in the source view is part of the document the Mindmap shows,
+/// whichever way the Mindmap opens.
+#[test]
+fn text_typed_in_the_source_view_survives_the_way_into_the_mindmap() {
+    use iced::widget::text_editor::{Action, Edit};
+    for by_folder in [false, true] {
+        let (mut app, dir) = document_level(&format!("levels-source-{by_folder}"));
+        let _ = app.update(Message::ToggleViewMode);
+        assert_eq!(app.view_mode, ViewMode::Raw);
+        for c in "typed ".chars() {
+            let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+        }
+        if by_folder {
+            let _ = app.update(Message::ToggleFullMindmap);
+            let _ = app.update(Message::MindmapShowDocument);
+        } else {
+            let _ = app.update(Message::ToggleMindmap);
+        }
+        assert!(app.full_mindmap.is_none());
+        assert_eq!(app.view_mode, ViewMode::Mindmap);
+        assert!(app.editor.is_none());
+        assert!(app.source.contains("typed "), "{:?}", app.source);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A click in the open sidebar leaves the arrow keys there; `⌘M` and a press
+/// in the map take them, so `←` still leads out to the folder.
+#[test]
+fn the_mindmap_takes_the_arrow_keys_from_the_open_sidebar() {
+    use iced::keyboard::key::Named;
+    let (mut app, dir) = document_mindmap_app("levels-sidebar-keys");
+    let _ = app.update(Message::ToggleMindmap);
+    let row = Message::TreeRowClicked {
+        path: dir.join("alpha.md"),
+        is_dir: false,
+    };
+    app.sidebar_open = true;
+    for tab in [SidebarTab::Files, SidebarTab::Outline] {
+        let _ = app.update(row.clone());
+        let _ = app.update(Message::SetSidebarTab(tab));
+        assert!(!app.reader_keys, "the sidebar has the keys");
+        let _ = app.update(Message::ToggleMindmap);
+        press(&mut app, Named::ArrowLeft);
+        assert!(app.full_mindmap.is_some(), "Left goes out to the folder");
+        let _ = app.update(Message::MindmapShowDocument);
+        let _ = app.update(Message::ToggleMindmap);
+        assert_eq!(app.view_mode, ViewMode::Rendered);
+    }
+
+    // The sidebar takes the keys back, and a press in the map returns them.
+    let _ = app.update(Message::ToggleMindmap);
+    let _ = app.update(Message::SetSidebarTab(SidebarTab::Files));
+    assert!(app.tree_keys_active());
+    let mut ui = PointerUi::new();
+    let messages = ui.click(&app, Point::new(60.0, 700.0));
+    assert!(!has(&messages, |m| matches!(m, Message::ReaderPressed)));
+    let messages = ui.click(&app, Point::new(600.0, 600.0));
+    assert!(has(&messages, |m| matches!(m, Message::ReaderPressed)));
+    for message in messages {
+        let _ = app.update(message);
+    }
+    press(&mut app, Named::ArrowLeft);
+    assert!(app.full_mindmap.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The headings show also when the file has a tab already, however that tab
+/// was left: in the reader, or in the Mindmap at a heading of an old parse.
+#[test]
+fn a_file_with_a_tab_opens_at_its_headings_from_the_folder_level() {
+    use crate::tabs::TabMode;
+    use iced::keyboard::key::Named;
+    for (left_in, key) in [
+        (TabMode::Rendered, Named::ArrowRight),
+        (TabMode::Rendered, Named::Enter),
+        (TabMode::DocumentMindmap, Named::ArrowRight),
+    ] {
+        let (mut app, dir) = document_level("levels-tabs");
+        let (alpha, beta) = (dir.join("alpha.md"), dir.join("beta.md"));
+        app.pending_new_tab = Some(beta.clone());
+        let _ = app.update(Message::FileLoaded(Ok((beta.clone(), "# Beta\n".into()))));
+        assert_eq!(app.file.as_ref(), Some(&beta));
+        assert_eq!(app.tabs.len(), 2);
+        let index = app.tabs.position_of(&alpha).expect("alpha has a tab");
+        let context = &mut app.tabs.tabs[index].context;
+        context.mode = left_in;
+        context.mindmap_selection = Some(u64::MAX - 1);
+        context.mindmap_panel_open = true;
+        // The panel was closed since: it stays closed on both levels.
+        let _ = app.update(Message::ToggleMindmapPanel);
+        assert!(!app.mindmap_panel_open);
+
+        press(&mut app, Named::ArrowLeft);
+        let node = WorkspaceNodeId::File(alpha.clone());
+        let _ = app.update(Message::FullMindmapSelectNode(node));
+        press(&mut app, key);
+        let pending = app.pending_tab_restore.clone().expect("the tab's file");
+        let _ = app.update(Message::TabFileLoaded {
+            generation: pending.generation,
+            index: pending.index,
+            result: Ok((alpha.clone(), "# Alpha\n".into())),
+        });
+        assert_eq!(app.file.as_ref(), Some(&alpha));
+        assert_eq!(app.tabs.active, index);
+        assert!(app.full_mindmap.is_none());
+        assert_eq!(app.view_mode, ViewMode::Mindmap, "left in {left_in:?}");
+        assert_eq!(app.mindmap_selected, Some(app.ast[0].0));
+        assert_eq!(app.mindmap_panel_shown, app.mindmap_selected);
+        assert!(!app.mindmap_panel_open);
+
+        // Switching tabs still shows each as it was left.
+        app.tabs.tabs[1 - index].context.mode = TabMode::Rendered;
+        let _ = app.activate_tab(1 - index);
+        let pending = app.pending_tab_restore.clone().expect("beta");
+        let _ = app.update(Message::TabFileLoaded {
+            generation: pending.generation,
+            index: pending.index,
+            result: Ok((beta.clone(), "# Beta\n".into())),
+        });
+        assert_eq!(app.view_mode, ViewMode::Rendered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
