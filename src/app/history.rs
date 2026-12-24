@@ -9,7 +9,7 @@ use super::*;
 
 impl App {
     /// The stop on screen now: the open file, its reader's scroll position,
-    /// and its reading surface (Zen edit counts as Read).
+    /// and its reading surface (the source view counts as Read).
     fn history_here(&self) -> Option<HistoryEntry> {
         let path = self.file.clone()?;
         let mode = if self.view_mode == ViewMode::Mindmap {
@@ -100,7 +100,7 @@ impl App {
     /// surface and the scroll position change.
     fn restore_history_here(&mut self, entry: HistoryEntry) -> Task<Message> {
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         self.view_mode = entry.mode;
         if entry.mode == ViewMode::Mindmap {
@@ -168,7 +168,7 @@ impl App {
         !self.history.stack(dir).is_empty()
     }
 
-    /// Back or Forward. Unsaved Zen edits block it with the Save toast;
+    /// Back or Forward. Unsaved edits block it with the Save toast;
     /// deleted files on the way are skipped with a toast.
     pub(super) fn history_go(&mut self, dir: HistoryDir) -> Task<Message> {
         if self.history_blocked() || !self.can_go(dir) {

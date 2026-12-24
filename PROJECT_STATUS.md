@@ -30,8 +30,7 @@ manual evidence before mutation.
 - `MDV-051` WYSIWYG editing: draft PR #98 (`feat/wysiwyg`).
   M1–M5 implemented, plus the owner's M5 trial feedback. Not in v0.12.0. M5
   waits for an owner trial on a Mac and the gate-3 keystroke timing there.
-  Open owner decision: the label of the ⌘E "Edit" button (it opens Zen source
-  mode).
+  The ⌘E "Edit" button becomes the source view (`MDV-076`).
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback).
 

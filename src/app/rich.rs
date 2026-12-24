@@ -68,9 +68,9 @@ pub(crate) struct Rich {
     /// The flag. When false, `doc` is always `None`.
     pub enabled: bool,
     pub doc: Option<RichDoc>,
-    /// A parse ran during Zen and the document skipped it: the document
-    /// takes the source once Zen has ended, however it ended.
-    zen_stale: bool,
+    /// The text changed in the source view: the document takes it, as one
+    /// undo entry, once that view has ended, however it ended.
+    pub(super) source_stale: bool,
     /// The reader's virtual window lags `ast`: the surface was shown when
     /// it changed. Rebuilt once the reader shows again.
     pub(super) virt_stale: bool,
@@ -288,7 +288,7 @@ impl Default for Rich {
         Self {
             enabled: flag_on(),
             doc: None,
-            zen_stale: false,
+            source_stale: false,
             virt_stale: false,
             disk_reads: 0,
             copied_fragment: None,
@@ -598,6 +598,8 @@ pub(crate) struct RichDoc {
     /// 2026-12-13: a menu opened from the keyboard must not lose the
     /// caret on Esc).
     parked: Option<Target>,
+    /// The document changed under the source view; the rows did not.
+    pub(super) rows_stale: bool,
 }
 
 /// The ⌘K link field: what it edits and what is typed in it.
@@ -1119,7 +1121,7 @@ impl RichDoc {
     }
 
     /// The view's caret and selection from the document's.
-    fn show_selection(&self) {
+    pub(super) fn show_selection(&self) {
         if let Some(ts) = self.doc.table_selection() {
             let at = |b: usize| TextPos {
                 key: ts.node.get(),
@@ -1145,7 +1147,7 @@ impl RichDoc {
     }
 
     /// Row byte of byte `byte` of cell `cell` of table `id`.
-    fn table_flat(&self, id: NodeId, cell: CellPos, byte: usize) -> usize {
+    pub(super) fn table_flat(&self, id: NodeId, cell: CellPos, byte: usize) -> usize {
         let Some(Kind::Table(t)) = self.doc.node(id).map(|n| n.kind()) else {
             return 0;
         };
@@ -1329,12 +1331,12 @@ impl App {
         if !self.rich.enabled {
             return;
         }
-        // Zen edits the source; the document takes it when Zen ends.
+        // The document takes the source view's text when that view ends.
         if self.editor.is_some() {
-            self.rich.zen_stale = true;
+            self.rich.source_stale = true;
             return;
         }
-        self.rich.zen_stale = false;
+        let from_source = std::mem::take(&mut self.rich.source_stale);
         let Some(path) = self.file.clone().filter(|_| {
             self.view_only.is_none() && !is_tex_path(self.file.as_deref()) && !self.is_data_doc
         }) else {
@@ -1348,9 +1350,14 @@ impl App {
         let mut fresh_rows = true;
         if same {
             let rd = self.rich.doc.as_mut().unwrap();
-            if rd.doc.markdown() != self.source {
-                // Watcher reload, Zen exit, "Load the version on disk":
-                // matched nodes keep their ids; the history starts over.
+            let rows_stale = std::mem::take(&mut rd.rows_stale);
+            if from_source {
+                // Our own edits: ⌘Z takes them back.
+                fresh_rows = rd.doc.take_source(&self.source).is_some() || rows_stale;
+                rd.code_hl.borrow_mut().clear();
+            } else if rd.doc.markdown() != self.source {
+                // Watcher reload, "Load the version on disk": matched nodes
+                // keep their ids; the history starts over.
                 rd.doc.reload(&self.source);
                 rd.disk = None;
                 // The file holds another text now: an old write of ours
@@ -1390,6 +1397,7 @@ impl App {
                 code_hl: Default::default(),
                 table_rows: None,
                 parked: None,
+                rows_stale: false,
             });
         }
         let rd = self.rich.doc.as_mut().unwrap();
@@ -2541,7 +2549,7 @@ impl App {
     /// An external change while the document has unsaved edits: read the
     /// file and offer the bar (D9) instead of ignoring it.
     pub(super) fn rich_external_change(&mut self, path: &Path) -> Option<Task<Message>> {
-        // Zen, or another view: the bar is not on screen, so the usual
+        // The source view, or another view: the bar is not on screen, so the usual
         // path tells the user.
         if !self.rich_shown() {
             return None;
@@ -4169,7 +4177,8 @@ impl App {
         }
     }
 
-    /// Settles now when an edit is still pending (save, Zen, a link).
+    /// Settles now when an edit is still pending (save, the source view, a
+    /// link).
     pub(crate) fn rich_settle_now(&mut self) {
         if self.rich.doc.as_ref().is_some_and(|rd| rd.unsettled) {
             self.rich_settle();
@@ -4198,10 +4207,10 @@ impl App {
         self.document_saved();
     }
 
-    /// The one sync point for every way out of Zen (Esc, ⌘M, IPC, a
-    /// mind-map jump): the document takes the source Zen edited.
-    pub(super) fn rich_sync_after_zen(&mut self) {
-        if self.rich.zen_stale && self.editor.is_none() {
+    /// The one sync point for every way out of the source view (Esc, ⌘M,
+    /// IPC, another file): the document takes the text edited there.
+    pub(super) fn rich_sync_after_source(&mut self) {
+        if self.rich.source_stale && self.editor.is_none() {
             self.reparse_source();
         }
     }
@@ -4209,7 +4218,7 @@ impl App {
     /// Runs after every update: folds, style, search highlights, and the
     /// caret leaving with the surface.
     pub(super) fn rich_after_update(&mut self) {
-        self.rich_sync_after_zen();
+        self.rich_sync_after_source();
         if self.rich.virt_stale && !self.rich_shown() {
             self.rich.virt_stale = false;
             self.rebuild_virt_here();
@@ -4291,6 +4300,23 @@ impl App {
             rd.hl_key = hl_key;
             rd.view
                 .set_highlights(rich_highlights(rd, &self.ast, &self.query, current));
+        }
+    }
+
+    /// Opens the folds that hide the row of `node`.
+    pub(super) fn rich_unfold(&mut self, node: NodeId) {
+        let entry = self.rich.doc.as_ref().and_then(|rd| {
+            let b = rd.group_of(rd.doc.index_of(node)?);
+            (rd.groups[b].entries > 0).then(|| rd.entry_start(b))
+        });
+        if let Some(entry) = entry {
+            self.unfold_to_reveal(entry);
+            let Some(rd) = self.rich.doc.as_mut() else {
+                return;
+            };
+            if rd.folded != self.folded {
+                rd.sync_rows(0..0, &self.ast, &self.folded);
+            }
         }
     }
 

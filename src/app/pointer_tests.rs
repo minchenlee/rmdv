@@ -605,7 +605,7 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         ("Toggle Sidebar", "⌘B", Message::ToggleSidebar),
         ("Find in Document", "⌘F", Message::ToggleSearch),
         ("Cycle Theme", "⌘T", Message::ToggleTheme),
-        ("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
+        ("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
         ("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
         ("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
     ];
@@ -705,7 +705,7 @@ fn file_finder_more_label_counts_hidden_results() {
 #[test]
 fn welcome_rows_that_need_a_file_say_so() {
     // Edit and Fold act on an open document; the welcome page has none.
-    for label in ["Edit / Select Text", "Fold to Level"] {
+    for label in ["Markdown Source", "Fold to Level"] {
         let mut app = App::default();
         let mut ui = PointerUi::new();
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
@@ -915,13 +915,13 @@ mod group2 {
         let _ = ui.move_to(&app, Point::new(640.0, 400.0));
 
         apply_ui(&mut app, &mut ui, vec![Message::ToggleViewMode]);
-        assert!(app.editor.is_some(), "⌘E enters edit mode");
-        assert_eq!(ui.focused(&app, "zen-editor"), Some(true));
+        assert!(app.editor.is_some(), "the source view opens");
+        assert_eq!(ui.focused(&app, "source-editor"), Some(true));
 
         let typed = ui.type_char(&app, 'x');
         assert!(
             has(&typed, |m| matches!(m, Message::EditorAction(_))),
-            "a key typed right after ⌘E reaches the editor: {typed:?}"
+            "a key typed right after the switch reaches the editor: {typed:?}"
         );
     }
 
@@ -939,7 +939,7 @@ mod group2 {
         let messages = ui.click(&app, Point::new(24.0, 400.0));
         apply_ui(&mut app, &mut ui, messages);
 
-        assert_eq!(ui.focused(&app, "zen-editor"), Some(true));
+        assert_eq!(ui.focused(&app, "source-editor"), Some(true));
     }
 
     // --- 2. Find bar keeps the input focused after chevron clicks -----------
@@ -1132,7 +1132,7 @@ mod group2 {
     }
 
     #[test]
-    fn dropping_with_unsaved_zen_edits_keeps_the_edits() {
+    fn dropping_with_unsaved_source_edits_keeps_the_edits() {
         use iced::widget::text_editor::{Action, Edit, Motion};
         let (dir, a, b) = drop_fixture("dirty");
         let mut app = App::default();
@@ -1626,7 +1626,7 @@ mod tree_double_click;
 
 mod reader_menu;
 
-// --- P6: the Zen editor's context menu -----------------------------------------
+// --- P6: the source editor's context menu -----------------------------------------
 
 mod editor_menu;
 

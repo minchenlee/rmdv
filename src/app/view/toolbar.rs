@@ -186,8 +186,8 @@ pub(in crate::app) fn toolbar<'a>(
         ),
         action_tip(
             segment(ToolbarView::Edit, has_file),
-            "Edit",
-            Some("⌘E"),
+            "Source",
+            Some("⌘⇧E"),
             Position::Bottom,
             pal,
         ),

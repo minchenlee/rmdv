@@ -1367,17 +1367,17 @@ fn refresh_key_accepts_logical_and_physical_key_r() {
 }
 
 #[test]
-fn zen_editor_bottom_inset_clears_floating_shortcut_layers() {
-    assert_eq!(zen_editor_bottom_inset(false), 40.0);
-    assert_eq!(zen_editor_bottom_inset(true), 72.0);
+fn source_view_bottom_inset_clears_floating_shortcut_layers() {
+    assert_eq!(source_view_bottom_inset(false), 40.0);
+    assert_eq!(source_view_bottom_inset(true), 72.0);
     assert_eq!(
-        zen_editor_bottom_inset(true),
-        KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD + KEYBOARD_BUTTON_HEIGHT + ZEN_EDITOR_OVERLAY_CLEARANCE
+        source_view_bottom_inset(true),
+        KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD + KEYBOARD_BUTTON_HEIGHT + SOURCE_VIEW_OVERLAY_CLEARANCE
     );
 }
 
 #[test]
-fn zen_entry_hides_sidebar_search_and_preserves_footer() {
+fn the_source_view_keeps_the_sidebar_and_the_footer() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "# Title\n\nBody".into();
@@ -1386,59 +1386,45 @@ fn zen_entry_hides_sidebar_search_and_preserves_footer() {
     app.search_open = true;
     app.overlay = Overlay::Command;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
 
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert!(app.editor.is_some());
-    assert!(!app.sidebar_open);
+    assert!(app.sidebar_open);
     assert!(app.show_footer);
     assert!(!app.search_open);
     assert_eq!(app.overlay, Overlay::None);
-    assert!(app.zen_restore.is_some());
-}
 
-#[test]
-fn zen_exit_restores_saved_chrome_state() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "before".into();
-    app.sidebar_open = true;
-    app.show_footer = false;
-    app.search_open = true;
-
-    let _ = app.enter_zen_edit_mode();
-    assert!(!app.show_footer);
-    let _ = app.exit_zen_edit_mode();
-
+    // The sidebar closed there stays closed.
+    app.sidebar_open = false;
+    let _ = app.exit_source_view();
     assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert!(app.sidebar_open);
-    assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert!(app.editor.is_none());
+    assert!(!app.sidebar_open);
 }
 
 #[test]
-fn footer_visibility_persists_across_zen_view_cycles() {
+fn footer_visibility_persists_across_view_cycles() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "before".into();
     app.show_footer = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     // Simulate toggling the footer off while editing.
     app.show_footer = false;
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
 
     assert!(!app.show_footer);
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert!(!app.show_footer);
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
     assert!(!app.show_footer);
 }
 
 #[test]
-fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
+fn clean_file_loaded_while_in_source_view_clears_the_editor() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("old.md"));
     app.source = "old file".into();
@@ -1446,7 +1432,7 @@ fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text("old file"));
     app.dirty = false;
 
@@ -1463,12 +1449,11 @@ fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
     assert!(!app.dirty);
     assert!(app.sidebar_open);
     assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert!(!app.search_open);
 }
 
 #[test]
-fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
+fn dirty_file_loaded_while_in_source_view_keeps_editor_and_current_file() {
     let mut app = App::default();
     let old_path = std::path::PathBuf::from("old.md");
     app.file = Some(old_path.clone());
@@ -1477,7 +1462,7 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text(
         "old edited text",
     ));
@@ -1501,10 +1486,9 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     );
     assert!(app.dirty);
     assert!(app.pending_nav.is_none());
-    assert!(!app.sidebar_open);
+    assert!(app.sidebar_open);
     assert!(!app.show_footer);
     assert!(!app.search_open);
-    assert!(app.zen_restore.is_some());
     assert!(app
         .toast
         .as_ref()
@@ -1512,24 +1496,24 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
 }
 
 #[test]
-fn zen_exit_and_reentry_preserve_unsaved_document_state() {
+fn leaving_the_source_and_coming_back_preserve_unsaved_document_state() {
     let mut app = App::default();
     let old_path = std::path::PathBuf::from("old.md");
     app.file = Some(old_path.clone());
     app.source = "saved text".into();
     app.saved_source = app.source.clone();
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text(
         "unsaved text",
     ));
     app.dirty = true;
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
 
     assert_eq!(app.source, "unsaved text");
     assert!(app.dirty);
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert!(app.dirty);
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("new.md"),
@@ -1593,7 +1577,7 @@ fn file_finder_open_while_dirty_blocks_load_and_returns_to_editor() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.overlay = Overlay::FileFinder;
     app.overlay_selected = 0;
     app.editor = Some(iced::widget::text_editor::Content::with_text(
@@ -1666,30 +1650,19 @@ fn dirty_local_link_does_not_queue_navigation() {
 }
 
 #[test]
-fn scroll_to_line_while_in_zen_syncs_editor_and_restores_chrome() {
+fn scroll_to_line_in_the_source_view_moves_the_caret_there() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "# One\n\nBody\n\n# Two\n".into();
     app.load_ast_from_source();
-    app.sidebar_open = true;
-    app.show_footer = false;
-    app.search_open = true;
 
     let target_line = line_for_fragment(&app.source, "two", false).unwrap();
-    let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "# One\n\nEdited body\n\n# Two\n",
-    ));
-
+    let _ = app.enter_source_view();
     let _ = app.update(Message::ScrollToLine(target_line));
 
-    assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert_eq!(app.source, "# One\n\nEdited body\n\n# Two\n");
-    assert!(app.editor.is_none());
-    assert!(app.sidebar_open);
-    assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert_eq!(app.view_mode, ViewMode::Raw);
+    let cursor = app.editor.as_ref().unwrap().cursor();
+    assert_eq!((cursor.position.line, cursor.position.column), (4, 0));
 }
 
 fn loaded_image(bytes: usize) -> ImageState {
@@ -3078,8 +3051,8 @@ fn full_mindmap_file_enter_opens_document_mindmap_and_focuses_first_child() {
 }
 
 #[test]
-fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
-    let dir = full_mindmap_test_dir("file-enter-clean-zen");
+fn full_mindmap_file_enter_from_clean_source_view_ends_in_document_mindmap() {
+    let dir = full_mindmap_test_dir("file-enter-clean-source");
     let old_file = dir.join("old.md");
     let file = dir.join("guide.md");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3092,8 +3065,7 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     app.saved_source = app.source.clone();
     app.sidebar_open = true;
     app.show_footer = false;
-    app.search_open = true;
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert!(app.editor.is_some());
     app.set_workspace(dir.clone(), false);
@@ -3117,7 +3089,6 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     assert!(app.editor.is_none());
-    assert!(app.zen_restore.is_none());
     assert_eq!(app.file.as_deref(), Some(file.as_path()));
     let first_heading = app
         .ast
@@ -3126,7 +3097,6 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     assert_eq!(app.mindmap_selected, first_heading);
     assert!(app.sidebar_open);
     assert!(!app.show_footer);
-    assert!(app.search_open);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6512,7 +6482,6 @@ fn debounced_search_with_find_bar_hidden_updates_results_only() {
     }
     let mut app = search_test_app(source);
     let _ = app.update(Message::QueryChanged("beta".into()));
-    // Zen edit mode hides the find bar but keeps the query.
     app.search_open = false;
     let _ = app.update(Message::SearchDebounced(app.search_generation));
     assert!(!app.search_pending);
@@ -8329,7 +8298,7 @@ fn conflict_app(name: &str) -> (App, PathBuf) {
     let path = canonicalize_existing_path(path);
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((path.clone(), "base\n".into()))));
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('M'))));
     assert!(app.dirty);

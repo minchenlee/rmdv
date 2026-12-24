@@ -439,6 +439,34 @@ fn own_words_get_no_mark() {
     assert_eq!(desk.marks(), ["[Three 3.]"]);
 }
 
+/// The source view loads and saves the file by itself.
+#[test]
+fn the_source_view_tells_their_words_from_mine() {
+    use iced::widget::text_editor::{Action as Source, Edit as Typed, Motion};
+    let mut desk = Desk::new(&[("a.md", "One.\n\nTwo.\n\nThree.\n")]);
+    desk.open("a.md");
+    desk.send(Message::ToggleViewMode);
+    let text = "One.\n\nTwo.\n\nThree 3.\n";
+    desk.write("a.md", text);
+    let path = desk.path("a.md");
+    let request = desk.app.begin_watcher_reload(path.clone()).unwrap();
+    let result = Ok((path, text.into()));
+    desk.send(Message::FileChangedLoaded { request, result });
+    desk.send(Message::EditorAction(Source::Move(Motion::DocumentStart)));
+    desk.send(Message::EditorAction(Source::Edit(Typed::Insert('X'))));
+    desk.app.rich_autosave_blocking().unwrap();
+    let saved = std::fs::read_to_string(desk.path("a.md")).unwrap();
+    assert_eq!(saved, "XOne.\n\nTwo.\n\nThree 3.\n");
+    desk.look();
+    assert_eq!(desk.dots(), ["a.md"], "nobody has seen their change");
+    desk.send(Message::ToggleViewMode);
+    desk.settle();
+    desk.draw();
+    assert_eq!(desk.marks(), ["[Three 3.]"], "theirs, not mine");
+    desk.read(LONG_LOOK);
+    assert_eq!(desk.dots(), [""; 0]);
+}
+
 #[test]
 fn typing_right_after_opening_keeps_the_marks_in_place() {
     let old = paragraphs(4_000);

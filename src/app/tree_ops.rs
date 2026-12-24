@@ -536,7 +536,7 @@ impl App {
         self.invalidate_pending_watcher_reload();
         self.invalidate_pending_tab_restore();
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         self.view_mode = ViewMode::Rendered;
         self.file = None;

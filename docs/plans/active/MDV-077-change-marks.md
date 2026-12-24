@@ -74,6 +74,9 @@ What is kept, and where:
 Files that are not on this computer (iCloud Drive, OneDrive) are never read in
 the background: that would download them.
 
+The source view (`⌘⇧E`) shows no marks. What arrives from outside while it is
+open has its marks once the document is back; what is typed there gets none.
+
 A document piped in with `rmdv -` leaves no record and has no marks: its own
 temporary file is gone after a day, so no copy of its text may outlive it.
 

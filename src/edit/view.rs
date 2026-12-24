@@ -433,6 +433,8 @@ pub enum HeldSpot {
 pub enum HeldAt {
     Top,
     Center,
+    /// This far below the viewport's top.
+    Y(f32),
 }
 
 /// How far down the viewport a centered spot sits: a little above the
@@ -1141,6 +1143,7 @@ impl Inner {
         let row = &self.rows[i];
         Some(match (landing, spot) {
             (HeldAt::Center, _) => row.top + from_row + height * 0.5 - self.size.height * CENTER_AT,
+            (HeldAt::Y(y), _) => row.top + from_row - y,
             // The first row's gap is the page's own top padding.
             (HeldAt::Top, HeldSpot::Start) if i == 0 => 0.0,
             (HeldAt::Top, HeldSpot::Start) => row.top - row.gap,

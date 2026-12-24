@@ -334,7 +334,7 @@ impl MenuCommand {
             }),
             // The toolbar's view names; the shortcuts are its tooltips'.
             C::View(ToolbarView::Read) => pointer(own("Read"), None),
-            C::View(ToolbarView::Edit) => pointer(own("Edit"), Some(Shortcut::cmd('e'))),
+            C::View(ToolbarView::Edit) => pointer(own("Source"), Some(Shortcut::cmd_shift('e'))),
             C::View(ToolbarView::Mindmap) => pointer(own("Mind Map"), Some(Shortcut::cmd('m'))),
             C::View(ToolbarView::FullMindmap) => {
                 pointer(own("Full Mindmap"), Some(Shortcut::cmd_shift('m')))
@@ -1032,7 +1032,7 @@ mod tests {
         app
     }
 
-    /// The same file in the Zen editor.
+    /// The same file in the source view.
     pub(in crate::app) fn editing_app() -> App {
         let mut app = reader_app();
         let _ = app.update(Message::ToggleViewMode);
@@ -1269,7 +1269,7 @@ mod tests {
         let _ = vault.update(Message::OpenVaultSearch);
         assert!(vault.vault_open);
         out.push(("vault", vault));
-        // The pages cover the Zen editor, which keeps its buffer.
+        // The pages cover the source view, which keeps its buffer.
         let mut editing_vault = editing_app();
         let _ = editing_vault.update(Message::OpenVaultSearch);
         assert!(editing_vault.vault_open && editing_vault.editor.is_some());
@@ -1430,7 +1430,7 @@ mod tests {
         }
     }
 
-    /// The vault page and Settings cover the Zen editor and own the keys:
+    /// The vault page and Settings cover the source view and own the keys:
     /// the Edit items must not reach the hidden buffer, with or without a
     /// selection in it.
     #[test]
