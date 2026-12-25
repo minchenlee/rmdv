@@ -128,7 +128,7 @@
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Setting</th><th scope="col">Does</th></tr></thead><tbody><tr><td>Themes folder</td><td>Opens the folder for your own themes</td></tr>
 <tr><td>Preferences file</td><td>Shows where rmdv keeps these settings</td></tr></tbody></table></div>
 <h2 id="themes">Themes</h2>
-<p>rmdv has 12 themes: One Light and Dark, macOS Light and Dark, GitHub Light and Dark, Solarized Light and Dark, Gruvbox Dark, Nord, Dracula, and Tokyo Night. More come with it, such as Catppuccin, Rosé Pine and Everforest. They follow the 12 in Settings.</p>
+<p>rmdv has 41 themes. The 12 main ones come first in Settings: One Light and Dark, macOS Light and Dark, GitHub Light and Dark, Solarized Light and Dark, Gruvbox Dark, Nord, Dracula, and Tokyo Night. The other 29 follow, such as Catppuccin, Rosé Pine and Everforest.</p>
 <h2 id="add-your-own-theme">Add your own theme</h2>
 <p>Run <code>rmdv theme dir</code> to see where themes go. Save a file there that ends in <code>.toml</code>:</p>
 <div class="doc-code"><pre class="code" data-lang="toml" tabindex="0"><code>name = &quot;My Theme&quot;
@@ -141,7 +141,7 @@ accent = &quot;#e5a06b&quot;
 
 [syntax]
 keyword = &quot;#c678dd&quot;</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
-<p><code>extends</code> names a built-in theme. Anything you leave out comes from that theme. rmdv shows the new theme in Settings, and follows the file while you change it.</p>
+<p><code>extends</code> names one of the 12 main themes. Anything you leave out comes from that theme. rmdv shows the new theme in Settings, and follows the file while you change it.</p>
 <p>You can also bring a theme from VS Code or Base16:</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv theme import my-theme.json
 rmdv theme import my-base16.yaml</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
@@ -190,7 +190,7 @@ rmdv theme import my-base16.yaml</code></pre><button class="copy" type="button" 
   <p class="lightbox-hint">Click the image to zoom. Esc closes it.</p>
 </div>
 
-<script src="/app.js?v=815065c3" defer></script>
+<script src="/app.js?v=ace4a8ed" defer></script>
 <!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
 </body>

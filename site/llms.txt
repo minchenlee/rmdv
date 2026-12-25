@@ -10,7 +10,7 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 
 ## Product
 
-- [Home page](https://rmdv.mclee.dev/): Screen recording, features, measurements, shortcuts, FAQ, and downloads.
+- [Home page](https://rmdv.mclee.dev/): Short film, features, measurements, shortcuts, FAQ, and downloads.
 - [Home page in Traditional Chinese](https://rmdv.mclee.dev/zh-tw/): The same page, 繁體中文.
 
 ## Documentation
@@ -54,7 +54,7 @@ Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development buil
 - Reading typography: body size, line height and block spacing, rounded Markdown tables, and a Line spacing setting (Compact, Default, Relaxed)
 - Selectable text: drag to select, double-click a word, triple-click a line; one drag can cross paragraphs, headings, lists and quotes (visible range), ⌘A selects the whole document, ⌘C copies under any input source
 - Chinese reading: bundled Noto Sans TC, taller CJK lines, squeezed full-width punctuation
-- Themes: 12 built-in presets — One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night
+- Themes: 41 built in — One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night, and 29 more such as Catppuccin, Rosé Pine and Everforest; VS Code and Base16 themes can be imported
 - Keyboard-first navigation: j/k/g/G and Home/End for reader top/bottom;
   ⌘⇧[/⌘⇧] cycle tabs;
   reader and Document Mindmap depth fold ⌘K 0–6

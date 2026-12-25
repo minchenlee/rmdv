@@ -46,7 +46,7 @@ description: 每個設定的作用，以及怎麼加入自己的主題。
 
 ## 主題
 
-rmdv 有 12 個主題：One Light 和 Dark、macOS Light 和 Dark、GitHub Light 和 Dark、Solarized Light 和 Dark、Gruvbox Dark、Nord、Dracula，以及 Tokyo Night。另外還附了更多主題，例如 Catppuccin、Rosé Pine 和 Everforest，在設定裡排在這 12 個後面。
+rmdv 有 41 個主題。設定裡排在前面的是 12 個主要主題：One Light 和 Dark、macOS Light 和 Dark、GitHub Light 和 Dark、Solarized Light 和 Dark、Gruvbox Dark、Nord、Dracula，以及 Tokyo Night。後面還有另外 29 個，例如 Catppuccin、Rosé Pine 和 Everforest。
 
 ## 加入自己的主題
 
@@ -65,7 +65,7 @@ accent = "#e5a06b"
 keyword = "#c678dd"
 ```
 
-`extends` 填內建主題的名稱，沒寫的部分就沿用那個主題。新主題會出現在設定裡，之後你改這個檔案，rmdv 也會跟著更新。
+`extends` 填 12 個主要主題之一的名稱，沒寫的部分就沿用那個主題。新主題會出現在設定裡，之後你改這個檔案，rmdv 也會跟著更新。
 
 也可以匯入 VS Code 或 Base16 的主題：
 

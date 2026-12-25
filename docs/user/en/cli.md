@@ -33,7 +33,7 @@ git show HEAD:README.md | rmdv -
 | `rmdv search <words>` | Searches the folder and shows the results |
 | `rmdv reveal <file>` | Opens a file and shows it in the file list |
 | `rmdv current` | Prints the open file, line, folder and mode |
-| `rmdv theme set <name>` | Changes to a built-in theme |
+| `rmdv theme set <name>` | Changes to one of the 12 main [themes](settings.md#themes) |
 | `rmdv screenshot <file.png>` | Saves a picture of the window |
 | `rmdv resize <width> <height>` | Changes the window size |
 | `rmdv focus` | Brings the window to the front |

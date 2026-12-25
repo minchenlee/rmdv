@@ -17,7 +17,7 @@ It is separate from the Rust application and has no Cargo build boundary.
 - [`changelog/index.html`](changelog/index.html) and [`zh-tw/changelog/index.html`](zh-tw/changelog/index.html) — what each version brings; a release adds its entry at the top of both, with the version as the `id`. Under the few sentences and the picture, the "All changes" list names every change in the release notes, one short line each; only the newest version has it open. The app's update banner opens this page
 - [`docs/`](docs/index.html), [`zh-tw/docs/`](zh-tw/docs/index.html) — the documentation, built from the Markdown in [`../docs/user/`](../docs/user/); never edit these pages by hand
 - [`docs.css`](docs.css) — layout of the documentation pages; they also use `style.css` and `app.js`
-- [`app.js`](app.js) — download choice, recording, theme gallery, keyboard layer, and command palette
+- [`app.js`](app.js) — download choice, film, theme gallery, keyboard layer, and command palette
 - [`style.css`](style.css) — layout, responsive behavior, and visual system
 - [`_headers`](_headers) — CSP, security headers, and cache policy
 - [`../wrangler.jsonc`](../wrangler.jsonc) — `./site` asset directory and custom domain
@@ -32,9 +32,9 @@ It is separate from the Rust application and has no Cargo build boundary.
   Keep the page usable with the static HTML when JavaScript enhancement fails.
 - Both pages share `style.css` and `app.js`. Text that `app.js` shows is either
   in a `data-` attribute of the page or goes through its `say(english, chinese)`.
-- Keep the `codecs` in the type of each video `<source>`. Without them, Safari on a Mac that cannot decode AV1 still picks `tour.webm` and stays at the first frame.
-- Cloudflare's static files ignore Range requests, so Chrome cannot jump inside a video from its address. `app.js` fetches the recording whole and plays it from memory (`blob:` in the CSP).
-- The recording and the app pictures come from [`../scripts/site-media/`](../scripts/site-media/README.md).
+- Keep the `codecs` in the type of each video `<source>`. Without them, Safari on a Mac that cannot decode AV1 still picks `film.webm` and stays at the first frame.
+- Cloudflare's static files ignore Range requests, so Chrome cannot jump inside a video from its address. `app.js` fetches the film whole and plays it from memory (`blob:` in the CSP).
+- The film and the app pictures come from [`../scripts/site-media/`](../scripts/site-media/README.md). The film is drawn, not recorded: when the app's look changes, update its scenes too.
   `data-at` on the `.tour-step` buttons is the start of each step in seconds.
 - The Homebrew command is in both pages with `hidden`. Remove `hidden` only
   when `brew install --cask` works from the public tap.

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "rmdv-home",
+  "scene": "scenes/main.ts",
+  "seed": 1,
+  "params": {},
+  "fonts": [
+    { "family": "InterV", "path": "assets/Inter-Variable.ttf", "weight": 400 },
+    { "family": "InterM", "path": "assets/Inter-Medium.ttf", "weight": 400 },
+    { "family": "InterS", "path": "assets/Inter-SemiBold.ttf", "weight": 400 },
+    { "family": "InterB", "path": "assets/Inter-Bold.ttf", "weight": 400 },
+    { "family": "Mono", "path": "assets/JetBrainsMono-Regular.otf", "weight": 400 },
+    { "family": "LM", "path": "assets/LatinModernMath.otf", "weight": 400 },
+    { "family": "Icons", "path": "assets/lucide.ttf", "weight": 400 }
+  ],
+  "render": { "scale": 1, "workers": 4, "fps": 60, "samples": 16, "shutter": 180, "adaptiveSamples": true, "mixing": "srgb", "glow": 0, "grain": 0, "encoding": "crf", "preset": "medium", "crf": 12, "includeAudio": false }
+}
