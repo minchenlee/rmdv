@@ -39,9 +39,10 @@ pub enum Message {
     VaultQueryChanged(String),
     /// The vault page's clear button: empty the query and focus the field.
     VaultQueryClear,
-    /// Run the search for the current query (Enter when the query has changed).
+    /// Search for the current query now, without waiting for a typing pause.
     VaultRunSearch,
-    /// Enter in the vault page: search if the query was edited, else open the hit.
+    /// Enter in the vault page: open the hit, or search now if the results
+    /// shown are not for the current query yet.
     VaultEnter,
     VaultSearchDone(crate::vault_search::VaultResults),
     VaultMove(isize),
@@ -61,6 +62,10 @@ pub enum Message {
         line: u32,
     },
     VaultToggleFile(PathBuf),
+    /// Show a file's further hits, or only its best ones again.
+    VaultToggleMore(PathBuf),
+    /// [`Message::VaultToggleMore`] for the file the cursor is in (Tab).
+    VaultToggleMoreSelected,
     VaultClose,
     /// Apply a measured absolute scroll offset to the vault results page.
     VaultScrollTo(f32),
@@ -74,6 +79,18 @@ pub enum Message {
     TabClose(usize),
     /// ⌘W: close the active tab; with one tab, close the window.
     TabCloseActive,
+    /// ⌘⇧T: open the tab closed last again.
+    TabReopenClosed,
+    /// ⌘⇧O: pick a heading of the open document.
+    OpenHeadingList,
+    /// `f`: pick a link of the open document.
+    OpenLinkList,
+    /// `]` / `[`: the next (1) or previous (-1) heading.
+    HeadingStep(i8),
+    /// `}` / `{`: the next (1) or previous (-1) file of the folder.
+    FileStep(i8),
+    /// A press in the reader: it takes the keys the sidebar had.
+    ReaderPressed,
     /// ⌘⇧W: close the window.
     CloseWindowFromKeys,
     /// ⌘⇧[ / ⌘⇧]: the previous or next tab, wrapping around.
@@ -105,6 +122,14 @@ pub enum Message {
     /// in the menu; it highlights the item only after real pointer motion
     /// (a changed position, see [`Message::ListPointerMoved`]).
     ContextMenuHover(usize, iced::Point),
+    /// Move into an open submenu on the highlighted item (`ArrowRight`).
+    ContextMenuSubOpen,
+    /// Close an open submenu (`ArrowLeft`).
+    ContextMenuSubClose,
+    /// Pointer motion over a submenu item.
+    ContextMenuSubHover(usize, iced::Point),
+    /// A click on a submenu item: close the menu, then run the item.
+    ContextMenuSubChoose(usize),
     /// Up or Down in the open context menu: the next enabled item.
     ContextMenuMove(isize),
     /// Enter in the open context menu: choose the highlighted item.
@@ -142,7 +167,13 @@ pub enum Message {
     /// only while `generation` is still the latest.
     DocumentPrepared {
         generation: u64,
-        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+        result: PreparedDocument,
+    },
+    /// Colors of the open document's long code blocks, by block index, worked
+    /// out after its text was shown.
+    CodeColored {
+        generation: u64,
+        spans: Vec<(usize, Vec<crate::ast::HlSpan>)>,
     },
     FileLoadCompleted {
         generation: u64,
@@ -193,6 +224,13 @@ pub enum Message {
     ToggleTheme,
     SetTheme(ThemePreset),
     SetCustomTheme(String),
+    /// Settings → Match system appearance.
+    ToggleMatchSystem,
+    /// The theme (by slug) for the system mode that is not on now.
+    SetSystemTheme(String),
+    /// The system's appearance, accent, or Accessibility display options
+    /// changed.
+    SystemLookChanged,
     ReloadThemes,
     ThemeFilesChanged,
     OpenThemesDir,
@@ -215,6 +253,9 @@ pub enum Message {
     },
     TreeMove(isize),
     TreeActivate,
+    /// Space (1) or Shift-Space (-1) while the tree has the keys: a page of
+    /// the reader when the tree cursor is on the open file, else as Enter.
+    TreeSpace(f32),
     OutlineMove(isize),
     OutlineActivate,
     /// The pointer entered (true) or left (false) the outline list.
@@ -251,7 +292,20 @@ pub enum Message {
     ScrollPage(f32),
     /// Scroll the reader to this absolute offset; eased when smooth
     /// scrolling is on. Jumps (outline, goto, find) land with this.
-    GlideBodyTo(f32),
+    GlideBodyTo(f32, super::scroll_tasks::Jump),
+    /// How far a sliding jump still has to go, measured from the laid-out
+    /// page.
+    JumpAimed(super::scroll_tasks::Jump, f32),
+    /// The reader's top line, read off the page after a scroll came to rest.
+    ReaderTopLine(Option<super::scroll_tasks::TopLine>),
+    /// The same for a waiting `rmdv current`: its request id and reply.
+    IpcCurrentRead(
+        u64,
+        std::sync::Arc<
+            std::sync::Mutex<Option<iced::futures::channel::oneshot::Sender<crate::ipc::Response>>>,
+        >,
+        Option<super::scroll_tasks::TopLine>,
+    ),
     /// A frame of an eased scroll.
     SmoothScrollFrame(std::time::Instant),
     /// The pointer took over (a wheel or a press): end the eased scroll.
@@ -306,6 +360,10 @@ pub enum Message {
     OverlayScrolled(iced::widget::scrollable::Viewport),
     VaultScrolled(iced::widget::scrollable::Viewport),
     BodyScrolled(iced::widget::scrollable::Viewport),
+    /// The reader's layout right after another file was installed. The
+    /// scrollable reports a viewport only when it changes, so a file as tall
+    /// as the last one would otherwise leave the app without one.
+    ReaderLaidOut(ReaderLayout),
     TableScrolled,
     ScrollerTick,
     /// The pointer entered (`true`) or left the reader scrollbar's strip
@@ -326,9 +384,7 @@ pub enum Message {
     /// A double click on the sidebar divider: back to the default width.
     SidebarResetWidth,
     /// Deferred body scroll restore. Emitted after a toggle that reinitialises
-    /// the body scrollable. `RestoreBodySnap(y)` uses relative offset [0..1];
-    /// `RestoreBodyScroll(y)` uses absolute px offset.
-    RestoreBodySnap(f32),
+    /// the body scrollable, with its offset in px.
     RestoreBodyScroll(f32),
     /// Real laid-out heights for windowed blocks, harvested by a widget
     /// operation after a virt-window rebuild. Feeds `HeightCache` so prefix
@@ -337,13 +393,24 @@ pub enum Message {
     /// viewport hasn't moved since (a nav jump in between would make the
     /// compensation fight the landing).
     BlockHeightsMeasured(Vec<(crate::ast::BlockId, f32)>, f32),
+    /// Rows of a long block above the reader's viewport turned out this much
+    /// taller than estimated: scroll along, so the text in view stays put.
+    ReaderRowsShifted(f32),
     ToastExpire(u64),
     /// Install the CLI symlink from the packaged app.
     InstallCli,
     /// Result of the asynchronous CLI installation attempt.
     CliInstallFinished(Result<(), String>),
     /// An update was downloaded + verified and is ready to install.
-    UpdateAvailable(crate::update::ReadyUpdate),
+    /// Look for a new version. A check the person asked for reports what it
+    /// found; one the app makes by itself speaks up only for an update.
+    CheckForUpdate {
+        manual: bool,
+    },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Outcome>, String>,
+    },
     /// User confirmed install: self-replace + relaunch.
     InstallUpdate,
     /// User dismissed the update banner.
@@ -462,6 +529,12 @@ pub enum Message {
     /// A double click there: zoom the window, as on a titlebar.
     WindowTitlebarDoubleClick,
     ExitFullMindmap,
+    /// Go out from a document's headings to the folder that holds it.
+    MindmapShowFolder,
+    /// Go in from the folder to the open document's headings.
+    MindmapShowDocument,
+    /// Enter on the selected heading: read it, as a double click does.
+    MindmapActivateSelected,
     FullMindmapToggleNode(WorkspaceNodeId),
     FullMindmapSelectNode(WorkspaceNodeId),
     /// A pointer click on a node: select it and show the panel.
@@ -479,12 +552,6 @@ pub enum Message {
     FullMindmapSetRoot(PathBuf),
     FullMindmapWorkspaceParent,
     FullMindmapReturnToFiles,
-    FullMindmapTogglePanel,
-    FullMindmapCyclePanelWidth,
-    FullMindmapPanelDragStart(f32),
-    FullMindmapPanelDragMove(f32),
-    FullMindmapPanelDragEnd,
-    FullMindmapPanelResetWidth,
     FullMindmapFileLoaded {
         request: PendingFullMindmapOpen,
         result: Result<(PathBuf, String), String>,
@@ -576,6 +643,7 @@ pub enum Message {
     /// Close confirmation: keep the window open.
     CloseConfirmCancel,
     WindowUnfocused(iced::window::Id),
+    WindowFocused(iced::window::Id),
     RefreshWindowMode(iced::window::Id),
     /// The window opened at this inner size (the toolbar centers the file
     /// name on it before any resize).
@@ -611,10 +679,23 @@ pub enum Message {
     HeadingHoverEnter(crate::ast::BlockId),
     HeadingHoverExit(crate::ast::BlockId),
     EditorAction(iced::widget::text_editor::Action),
+    /// A worker parsed the source view's text (`App::source_settled`).
+    SourceParsed {
+        generation: u64,
+        result: std::sync::Arc<Result<(String, crate::prepare::Prepared), String>>,
+    },
     /// The file changed on disk under unsaved edits: keep the edits.
     ConflictKeepMine,
     /// The file changed on disk under unsaved edits: take the disk text.
     ConflictUseDisk,
+    /// Unsaved edits have waited long enough for a draft.
+    DraftDue,
+    /// A draft was written, or could not be.
+    DraftKept(Result<(), String>),
+    /// Put back the edits an earlier run left unsaved.
+    DraftRestore,
+    /// Leave the edits an earlier run left unsaved.
+    DraftDiscard,
     /// Reveal the open file's local history snapshots.
     RevealLocalHistory,
     /// A local history snapshot could not be written.
@@ -627,10 +708,12 @@ pub enum Message {
     LinkCompletePick(usize),
     /// Link completion: close the popup, leaving the text as typed.
     LinkCompleteDismiss,
-    /// Focus the Zen editor (a click in the margin beside it).
+    /// Focus the source editor (a click in the margin beside it).
     FocusEditor,
-    /// A right press in the Zen editor: open its context menu.
+    /// A right press in the source editor: open its context menu.
     EditorContextMenu,
+    /// ⌃↩, ⇧F10 or the Menu key: the menu of what the keyboard is on.
+    KeyContextMenu,
     /// The editor menu's Cut: copy the selection, then delete it.
     EditorMenuCut,
     /// The editor menu's Copy: copy the selection.
@@ -661,6 +744,8 @@ pub enum Message {
     FileSaved {
         result: Result<(), String>,
         saved_source: String,
+        /// Which save this answers (`Rich::saves_in_flight`).
+        save: u64,
     },
     EditorUndo,
     EditorRedo,
@@ -685,6 +770,98 @@ pub enum Message {
         result: Result<crate::diagram::RenderOutput, String>,
     },
     Noop,
+    /// An action of the WYSIWYG surface (MDV-051).
+    Rich(crate::edit::Action),
+    /// The ⌘K link field's text changed.
+    RichLinkInput(String),
+    /// Enter in the ⌘K link field: apply the URL (empty removes the link).
+    RichLinkSubmit,
+    /// Esc in the ⌘K link field: close it, nothing changes.
+    RichLinkCancel,
+    /// Open the URL currently shown in the ⌘K link field.
+    RichLinkOpen,
+    /// Remove the link edited by the ⌘K link field.
+    RichLinkRemove,
+    /// Copy the text of the code block holding the caret.
+    RichCodeCopy,
+    /// The language button of the code block with the caret: open its menu.
+    RichLangOpen,
+    /// The language menu's filter text changed.
+    RichLangInput(String),
+    /// ↑ (-1) or ↓ (+1) in the language menu.
+    RichLangMove(i32),
+    /// The pointer is over item `n` of the language menu.
+    RichLangHover(usize),
+    /// Item `n` of the language menu was clicked.
+    RichLangPick(usize),
+    /// Enter in the language menu: pick the highlighted item.
+    RichLangSubmit,
+    /// Esc in the language menu: close it, nothing changes.
+    RichLangCancel,
+    /// The source editor of a diagram, math or opaque block (decision
+    /// row 114): an edit, the 200 ms preview timer, close (and commit),
+    /// undo or redo (`true`).
+    RichSrcAction(iced::widget::text_editor::Action),
+    RichSrcFlush(u64),
+    RichSrcClose,
+    /// A click on the drawn diagram of embedded row `key` in the surface
+    /// (the reader's zoom click): edits that row's block.
+    RichSrcOpen(u64),
+    RichSrcUndo(bool),
+    /// The debounce after a WYSIWYG edit of this generation ended.
+    RichSettle(u64),
+    /// The autosave delay after the WYSIWYG edit of this generation ended
+    /// (M5, D3).
+    RichAutosave(u64),
+    /// Enter in the WYSIWYG reading state: place a caret.
+    RichEnter,
+    /// The conflict bar: keep the unsaved WYSIWYG edits.
+    RichKeepMine,
+    /// The conflict bar: load the version on disk.
+    RichLoadDisk,
+    /// The file on disk after an external change, read for the WYSIWYG
+    /// conflict check.
+    RichDiskLoaded(Result<(PathBuf, String), String>),
+    /// [`Message::RichDiskLoaded`] from a read started at disk-read
+    /// generation `.0`; a write of ours since then makes it stale.
+    RichDiskRead(u64, Result<(PathBuf, String), String>),
+    /// Copy current WYSIWYG selection, caret unit, or document as Markdown.
+    RichCopyAsMarkdown,
+    /// Gutter block menu action for row key `.0`.
+    RichBlockOp(RichBlockOp),
+    /// WYSIWYG right-click menu: Copy.
+    RichContextCopy,
+    /// WYSIWYG right-click menu: Cut.
+    RichContextCut,
+    /// WYSIWYG right-click menu: Paste (reads system clipboard asynchronously).
+    RichContextPaste,
+    /// Edit › Paste on the WYSIWYG surface.
+    RichMenuPaste,
+    /// The files of a drop on the WYSIWYG surface have all arrived.
+    RichDropGathered,
+    /// WYSIWYG right-click menu: Insert Image… or Insert File….
+    RichContextInsert(crate::app::rich::InsertKind),
+    /// Edit › Insert Image… or Insert File… on the WYSIWYG surface.
+    RichMenuInsert(crate::app::rich::InsertKind),
+    /// The files picked in the system's dialog, and where they go.
+    RichFilesPicked(Box<crate::app::rich::AddFiles>, Vec<PathBuf>),
+    /// Files pasted, dropped or picked are copied and ready to link.
+    RichFilesPlaced(Result<Box<crate::app::rich::AddFiles>, String>),
+    /// Clipboard text arrived for WYSIWYG context-menu paste, and the place
+    /// the paste was asked for.
+    RichPasteText(crate::app::rich::PastePlace, String),
+    /// WYSIWYG right-click menu: Select All.
+    RichContextSelectAll,
+    /// `/` slash menu clicked on an item.
+    RichSlashSelect(crate::edit::BlockKind),
+    /// `/` slash menu hovered on an item.
+    RichSlashHover(usize),
+    /// 300 ms debounce expired for keyboard-selection toolbar display.
+    RichSelectionToolbarShow(u64),
+    /// Floating selection toolbar button or "Turn into" choice.
+    RichSelectionOp(RichSelectionOp),
+    /// What changed since the reader last looked (MDV-077).
+    Changes(ChangesMessage),
     /// Toggle the `auto_focus_on_nav` preference and persist it.
     ToggleAutoFocusOnNav,
     /// IPC request from the listener subscription. The sender is wrapped in
@@ -697,4 +874,82 @@ pub enum Message {
             std::sync::Mutex<Option<futures::channel::oneshot::Sender<crate::ipc::Response>>>,
         >,
     ),
+}
+
+/// Operations triggered from the WYSIWYG gutter block menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichBlockOp {
+    Convert(crate::edit::RowKey, crate::edit::BlockKind),
+    Duplicate(crate::edit::RowKey),
+    CopyMarkdown(crate::edit::RowKey),
+    Delete(crate::edit::RowKey),
+    /// A table item of the right-click menu, on cell (row, column) of a
+    /// table (row 0 is the header).
+    Table(crate::edit::RowKey, (usize, usize), TableOp),
+    /// Delete table rows `lo..=hi` (a multi-row selection).
+    DeleteRows(crate::edit::RowKey, usize, usize),
+}
+
+/// The table items of the right-click and row/column grip menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableOp {
+    RowAbove,
+    RowBelow,
+    DuplicateRow,
+    ClearRow,
+    ColumnLeft,
+    ColumnRight,
+    DuplicateColumn,
+    ClearColumn,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    CopyTsv,
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+}
+
+impl TableOp {
+    pub const ALL: [TableOp; 7] = [
+        TableOp::RowAbove,
+        TableOp::RowBelow,
+        TableOp::ColumnLeft,
+        TableOp::ColumnRight,
+        TableOp::DeleteRow,
+        TableOp::DeleteColumn,
+        TableOp::DeleteTable,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            TableOp::RowAbove => "Insert row above",
+            TableOp::RowBelow => "Insert row below",
+            TableOp::DuplicateRow => "Duplicate row",
+            TableOp::ClearRow => "Clear row",
+            TableOp::ColumnLeft => "Insert column left",
+            TableOp::ColumnRight => "Insert column right",
+            TableOp::DuplicateColumn => "Duplicate column",
+            TableOp::ClearColumn => "Clear column",
+            TableOp::AlignLeft => "Align left",
+            TableOp::AlignCenter => "Align center",
+            TableOp::AlignRight => "Align right",
+            TableOp::CopyTsv => "Copy table as TSV",
+            TableOp::DeleteRow => "Delete row",
+            TableOp::DeleteColumn => "Delete column",
+            TableOp::DeleteTable => "Delete table",
+        }
+    }
+}
+
+/// Operations triggered from the WYSIWYG floating selection toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichSelectionOp {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link,
+    ToggleTurnInto,
+    TurnInto(crate::edit::BlockKind),
 }

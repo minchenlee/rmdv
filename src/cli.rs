@@ -42,7 +42,7 @@ pub enum CliMode {
     View,
     Edit,
     Mindmap,
-    /// Full Mindmap Mode (the open folder as one mindmap).
+    /// The Mindmap at its folder level (the open folder as one mindmap).
     FullMindmap,
 }
 
@@ -304,6 +304,42 @@ fn req(cmd: Cmd) -> ParsedCli {
     ParsedCli::Request(Request { id: 1, cmd })
 }
 
+/// Make the paths of `cmd` absolute. The window that answers it may have been
+/// started in another folder, where a relative path means something else.
+pub fn make_paths_absolute(cmd: &mut Cmd) {
+    let path = match cmd {
+        Cmd::Open { file, .. } | Cmd::Reveal { file, .. } => file,
+        Cmd::OpenFolder { dir } => dir,
+        Cmd::Screenshot { path } => path,
+        _ => return,
+    };
+    if let Ok(absolute) = std::path::absolute(&*path) {
+        *path = path_to_string(absolute);
+    }
+}
+
 fn path_to_string(p: PathBuf) -> String {
     p.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_path_means_the_callers_folder() {
+        let here = std::env::current_dir().unwrap();
+        let mut cmd = Cmd::OpenFolder {
+            dir: "docs/plans".into(),
+        };
+        make_paths_absolute(&mut cmd);
+        let Cmd::OpenFolder { dir } = &cmd else {
+            unreachable!()
+        };
+        assert_eq!(PathBuf::from(dir), here.join("docs/plans"));
+
+        let absolute = cmd.clone();
+        make_paths_absolute(&mut cmd);
+        assert_eq!(cmd, absolute, "an absolute path stays");
+    }
 }

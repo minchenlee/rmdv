@@ -14,8 +14,8 @@ pub enum ViewMode {
 pub enum ToolbarView {
     Read,
     Edit,
+    /// Either level: the open document's headings or its folder.
     Mindmap,
-    FullMindmap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,10 @@ pub enum Overlay {
     ThemePicker,
     ImageZoom,
     Shortcuts,
+    /// Go to Heading (⌘⇧O).
+    Headings,
+    /// Follow Link (`f`).
+    Links,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +74,12 @@ impl ThemeEntry {
         match self {
             ThemeEntry::Preset(p) => p.label(),
             ThemeEntry::Custom(_, n, _) => n,
+        }
+    }
+    pub fn id(&self) -> theme::ThemeId {
+        match self {
+            ThemeEntry::Preset(p) => theme::ThemeId::Preset(*p),
+            ThemeEntry::Custom(s, _, _) => theme::ThemeId::Custom(s.clone()),
         }
     }
     pub fn message(&self) -> Message {
@@ -93,7 +103,7 @@ impl ThemeEntry {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingNav {
     pub line: Option<u32>,
     pub section: Option<String>,
@@ -203,6 +213,8 @@ pub(super) struct PendingTabRestore {
     pub(super) generation: u64,
     pub(super) index: usize,
     pub(super) tab: crate::tabs::Tab,
+    /// Where to go in the file instead of the tab's own position.
+    pub(super) nav: Option<PendingNav>,
 }
 
 /// A drag of the line between the tab list and the file tree.
@@ -230,6 +242,8 @@ pub(super) struct TabPress {
 pub(super) struct PendingTabSwitch {
     pub(super) index: usize,
     pub(super) path: PathBuf,
+    /// As in [`PendingTabRestore`].
+    pub(super) nav: Option<PendingNav>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,12 +284,6 @@ pub(super) enum FileRefreshSkipReason {
     DocumentChanged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ZenRestoreState {
-    pub sidebar_open: bool,
-    pub search_open: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub id: u64,
@@ -301,6 +309,7 @@ pub(super) struct FileFinderMemo {
     pub(super) root: Option<PathBuf>,
     pub(super) files_rev: u64,
     pub(super) files_len: usize,
+    pub(super) reading_rev: u64,
     pub(super) results: Vec<(PathBuf, String, i32)>,
 }
 
@@ -312,6 +321,27 @@ pub struct ToolbarBandSlot {
     pub glass_corner: bool,
 }
 
+/// The reader's scrollable as laid out: its size, its content's size, and
+/// how far it is scrolled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReaderLayout {
+    pub(super) view: iced::Size,
+    pub(super) content: iced::Size,
+    pub(super) offset: f32,
+}
+
+impl ReaderLayout {
+    /// `viewport` describes this layout, so the scrollable, having reported
+    /// it once, will not report it again.
+    pub(super) fn matches(&self, viewport: &iced::widget::scrollable::Viewport) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        near(self.view.height, viewport.bounds().height)
+            && near(self.view.width, viewport.bounds().width)
+            && near(self.content.height, viewport.content_bounds().height)
+            && near(self.offset, viewport.absolute_offset().y)
+    }
+}
+
 /// The most stops Back keeps; the oldest drop off first.
 pub(super) const HISTORY_LIMIT: usize = 100;
 
@@ -320,9 +350,9 @@ pub(super) const HISTORY_LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct HistoryEntry {
     pub(super) path: PathBuf,
-    /// Body scroll position, normalized to 0–1 like a tab's.
-    pub(super) position: f32,
-    /// `Rendered` or `Mindmap`; Zen edit maps to `Rendered`.
+    /// Where the reader was, as a tab keeps it.
+    pub(super) position: crate::reading_log::Position,
+    /// `Rendered` or `Mindmap`; the source view maps to `Rendered`.
     pub(super) mode: ViewMode,
 }
 
@@ -345,7 +375,7 @@ pub(super) struct NavHistory {
     /// The reader position a Back or Forward is scrolling the open file
     /// to, until the reader reports a viewport of its own. A stop left
     /// before then keeps this position, not the top.
-    pub(super) arriving: Option<f32>,
+    pub(super) arriving: Option<crate::reading_log::Position>,
 }
 
 impl NavHistory {
@@ -383,6 +413,8 @@ pub(super) struct HoveredLink {
     pub(super) label: String,
     /// The widget that reported the hover; only its leave hides the pill.
     pub(super) source: u64,
+    /// The reader's scroll position at the hover.
+    pub(super) at_offset: f32,
 }
 
 /// What the reader shows under the pointer. When it changes (another

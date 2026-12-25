@@ -160,15 +160,9 @@ fn display_math_preserves_paragraph_order() {
                     ..
                 },
                 Block::Paragraph(after),
-            ] if before == &vec![
-                    Inline::Text("This is display math:".into()),
-                    Inline::Text("\n".into()),
-                ]
+            ] if before == &vec![Inline::Text("This is display math:".into())]
                 && source == "x"
-                && after == &vec![
-                    Inline::Text("\n".into()),
-                    Inline::Text("And this follows".into()),
-                ]
+                && after == &vec![Inline::Text("And this follows".into())]
         ),
         "unexpected blocks: {blocks:#?}"
     );
@@ -215,15 +209,9 @@ fn display_math_stays_inside_list_items_and_blockquotes() {
                                 ..
                             },
                             Block::Paragraph(after),
-                        ] if before == &vec![
-                                Inline::Text("Before".into()),
-                                Inline::Text("\n".into()),
-                            ]
+                        ] if before == &vec![Inline::Text("Before".into())]
                             && source == "x"
-                            && after == &vec![
-                                Inline::Text("\n".into()),
-                                Inline::Text("After".into()),
-                            ]
+                            && after == &vec![Inline::Text("After".into())]
                     )
             )
         ),

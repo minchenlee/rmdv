@@ -14,7 +14,7 @@ fn fixture(tag: &str) -> (App, PathBuf) {
     std::fs::write(dir.join("conf.yaml"), "k: 1\n").expect("conf.yaml");
     std::fs::write(dir.join("sub").join("NOTES.MD"), "# Notes\n").expect("NOTES.MD");
     let dir = canonicalize_existing_path(dir);
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(dir.clone(), false);
     (app, dir)
 }
@@ -551,7 +551,7 @@ fn image_block_bounds(ui: &mut PointerUi, app: &App, linked: bool) -> Rectangle 
 fn a_linked_image_follows_its_link_and_an_unlinked_one_zooms() {
     let badge = "https://example.com/badge.png";
     let plain = "https://example.com/plain.png";
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         PathBuf::from("/tmp/pointer-badge.md"),
         format!(

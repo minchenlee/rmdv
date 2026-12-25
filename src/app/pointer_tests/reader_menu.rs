@@ -30,7 +30,7 @@ pub(super) fn fixture(tag: &str) -> (App, PathBuf) {
     .expect("a.md");
     let dir = canonicalize_existing_path(dir);
     let doc = dir.join("docs").join("a.md");
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     app.set_workspace(dir.clone(), false);
     let source = std::fs::read_to_string(&doc).expect("a.md");
     let _ = app.update(Message::FileLoaded(Ok((doc, source))));
@@ -195,10 +195,10 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
                 "Select All",
                 "-",
                 "Copy Path",
-                "Reveal in Finder",
+                crate::platform::REVEAL,
                 "-",
                 "Read",
-                "Edit",
+                "Source",
                 "Mind Map",
             ],
             "{at:?}"
@@ -209,15 +209,15 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
             runs(Message::CopyPath(doc.to_string_lossy().into_owned()))
         );
         assert_eq!(
-            menu_line(&app, "Reveal in Finder").2,
+            menu_line(&app, crate::platform::REVEAL).2,
             runs(Message::RevealPath(doc.clone()))
         );
         assert_eq!(menu_line(&app, "Read").2, None, "the reader is current");
         assert_eq!(
-            menu_line(&app, "Edit"),
+            menu_line(&app, "Source"),
             (
-                "Edit".to_string(),
-                Some("⌘E"),
+                "Source".to_string(),
+                Some("⌘⇧E"),
                 runs(Message::ToolbarView(ToolbarView::Edit))
             )
         );

@@ -84,14 +84,14 @@ fn a_file_finder_row_offers_open_reveal_and_copy_path() {
         )),
         "the row asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::OpenFileFinderPath(beta.clone())),
         "the same as a click"
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(beta.clone()))
     );
     assert_eq!(
@@ -145,14 +145,13 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         app.vault_results.push(crate::vault_search::VaultHit {
             path: beta.clone(),
             line,
-            col_start: 0,
-            col_end: 6,
             context: vec![crate::vault_search::ContextLine {
                 number: line,
                 text: format!("needle on line {line}"),
                 is_match: true,
-                spans: Vec::new(),
+                ..Default::default()
             }],
+            ..Default::default()
         });
     }
     app.vault_file_count = 1;
@@ -179,7 +178,7 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         has(&messages, |m| matches!(m, Message::VaultHitContextMenu(1))),
         "the hit asks for its menu: {messages:?}"
     );
-    assert_eq!(labels(&app), ["Open", "Reveal in Finder", "Copy Path"]);
+    assert_eq!(labels(&app), ["Open", crate::platform::REVEAL, "Copy Path"]);
     assert_eq!(
         menu_line(&app, "Open").2,
         runs(Message::VaultOpenHitAt {
@@ -189,7 +188,7 @@ fn a_vault_hit_offers_open_reveal_and_copy_path() {
         "the same as a click on it"
     );
     assert_eq!(
-        menu_line(&app, "Reveal in Finder").2,
+        menu_line(&app, crate::platform::REVEAL).2,
         runs(Message::RevealPath(beta.clone()))
     );
     assert_eq!(
@@ -222,9 +221,7 @@ fn a_vault_hit_menu_opens_the_hit_it_was_opened_on() {
     let hit = |path: &Path, line: u32| crate::vault_search::VaultHit {
         path: path.to_path_buf(),
         line,
-        col_start: 0,
-        col_end: 6,
-        context: Vec::new(),
+        ..Default::default()
     };
     app.vault_results = vec![hit(&alpha, 2), hit(&beta, 9)];
     let _ = app.update(Message::PointerRightPress(Point::new(400.0, 300.0)));
@@ -266,7 +263,7 @@ pub(super) fn escape() -> Event {
 #[test]
 fn the_find_field_under_a_menu_takes_no_typing_and_keeps_focus() {
     const FIND: &str = "search-input";
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let mut ui = PointerUi::new();
     super::group2::apply_ui(&mut app, &mut ui, vec![Message::ToggleSearch]);
     assert_eq!(ui.focused(&app, FIND), Some(true));

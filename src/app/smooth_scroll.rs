@@ -4,8 +4,11 @@
 //! The animation keeps only the distance still to travel and hands the
 //! scrollable a relative step each frame. A relative step stays correct
 //! when the virtual window re-anchors the offset under it (a measured
-//! height replacing an estimate), which an absolute target would not.
+//! height replacing an estimate), which an absolute target would not. Rows
+//! between the view and a jump's target can change height as well, so a
+//! jump is aimed again after every step.
 
+use super::scroll_tasks::Jump;
 use std::time::{Duration, Instant};
 
 /// Time constant of the ease-out: each frame covers `1 - e^(-dt/TAU)` of
@@ -47,6 +50,10 @@ pub(super) struct SmoothScroll {
     last: Option<Instant>,
     /// Set while a jump slides; key steps chase instead.
     timed: Option<Timed>,
+    /// The jump under way. It outlives the slide: until the reader moves,
+    /// its target stays where it landed while rows and images around it
+    /// are laid out.
+    jump: Option<Jump>,
 }
 
 impl SmoothScroll {
@@ -66,6 +73,7 @@ impl SmoothScroll {
     pub(super) fn add(&mut self, dy: f32) {
         // A key during a jump's slide takes over from where it is.
         self.timed = None;
+        self.jump = None;
         if self.remaining != 0.0 && self.remaining.signum() != dy.signum() {
             self.remaining = 0.0;
         }
@@ -76,8 +84,8 @@ impl SmoothScroll {
     }
 
     /// Slides `distance` over a time that grows with it (a jump).
-    pub(super) fn slide(&mut self, distance: f32, view_h: f32) {
-        self.stop();
+    pub(super) fn slide(&mut self, distance: f32, view_h: f32, jump: Jump) {
+        self.hold(jump);
         if distance.abs() < SETTLE_PX {
             return;
         }
@@ -88,6 +96,39 @@ impl SmoothScroll {
             elapsed: Duration::ZERO,
             duration: jump_duration(distance, view_h),
         });
+    }
+
+    /// The reader was put at `jump`'s target at once.
+    pub(super) fn hold(&mut self, jump: Jump) {
+        *self = SmoothScroll {
+            jump: Some(jump),
+            ..SmoothScroll::default()
+        };
+    }
+
+    /// The jump under way.
+    pub(super) fn jump(&self) -> Option<Jump> {
+        self.jump
+    }
+
+    /// Corrects a slide to `jump` whose target turned out to be `remaining`
+    /// pixels away. Returns what to scroll at once: the rest, when the slide
+    /// has already ended.
+    pub(super) fn aim(&mut self, jump: Jump, remaining: f32) -> f32 {
+        if self.jump != Some(jump) {
+            // Another jump, a key, or the pointer took over.
+            return 0.0;
+        }
+        if let Some(timed) = self.timed.as_mut() {
+            timed.total = timed.done + remaining;
+            self.remaining = remaining;
+            return 0.0;
+        }
+        if remaining.abs() < SETTLE_PX {
+            0.0
+        } else {
+            remaining
+        }
     }
 
     /// Stops at once, leaving the reader where it is.
@@ -116,7 +157,10 @@ impl SmoothScroll {
             timed.done = target;
             self.remaining = timed.total - target;
             if t >= 1.0 {
-                self.stop();
+                *self = SmoothScroll {
+                    jump: self.jump,
+                    ..SmoothScroll::default()
+                };
             }
             return dy;
         }
@@ -138,7 +182,10 @@ impl SmoothScroll {
         let at_top = offset <= 0.5 && self.remaining < 0.0;
         let at_bottom = offset >= max_offset - 0.5 && self.remaining > 0.0;
         if at_top || at_bottom {
-            self.stop();
+            *self = SmoothScroll {
+                jump: self.jump,
+                ..SmoothScroll::default()
+            };
         }
     }
 }
@@ -186,7 +233,14 @@ pub(super) fn page_distance(view_h: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::scroll_tasks::Landing;
     use super::*;
+
+    const JUMP: Jump = Jump {
+        block: crate::ast::BlockId(7),
+        spot: super::super::scroll_tasks::Spot::Start,
+        landing: Landing::Top,
+    };
 
     fn run(scroll: &mut SmoothScroll, start: Instant, frames: u32) -> f32 {
         let mut moved = 0.0;
@@ -284,7 +338,7 @@ mod tests {
     #[test]
     fn a_jump_slides_visibly_and_lands_exactly() {
         let mut scroll = SmoothScroll::default();
-        scroll.slide(1440.0, 800.0);
+        scroll.slide(1440.0, 800.0, JUMP);
         let start = Instant::now();
         let mut moved = scroll.step(start);
         let mut frames = 1;
@@ -303,7 +357,7 @@ mod tests {
     #[test]
     fn a_key_during_a_slide_takes_over() {
         let mut scroll = SmoothScroll::default();
-        scroll.slide(800.0, 800.0);
+        scroll.slide(800.0, 800.0, JUMP);
         let start = Instant::now();
         let first = scroll.step(start);
         scroll.add(40.0);
@@ -316,5 +370,32 @@ mod tests {
         assert_eq!(page_distance(800.0), 736.0);
         assert_eq!(page_distance(0.0), 400.0);
         assert_eq!(page_distance(100.0), 50.0);
+    }
+
+    #[test]
+    fn a_jump_follows_a_target_that_moves() {
+        let start = Instant::now();
+        let mut scroll = SmoothScroll::default();
+        scroll.slide(800.0, 800.0, JUMP);
+        let first = scroll.step(start + Duration::from_millis(16));
+        assert_eq!(scroll.aim(JUMP, 900.0 - first), 0.0);
+        let moved = first + run(&mut scroll, start + Duration::from_millis(16), 60);
+        assert!((moved - 900.0).abs() < 0.01, "{moved}");
+        // The last aim, after the slide: what is left is scrolled at once.
+        assert_eq!(scroll.aim(JUMP, 12.0), 12.0);
+        // An image above it loads later: the target stays where it landed,
+        // until the reader moves.
+        assert_eq!(scroll.aim(JUMP, 80.0), 80.0);
+        scroll.add(40.0);
+        assert_eq!(scroll.aim(JUMP, 80.0), 0.0);
+    }
+
+    #[test]
+    fn a_key_during_a_jump_ends_its_aim() {
+        let mut scroll = SmoothScroll::default();
+        scroll.slide(800.0, 800.0, JUMP);
+        scroll.add(80.0);
+        assert_eq!(scroll.aim(JUMP, 500.0), 0.0);
+        assert_eq!(scroll.remaining, 880.0);
     }
 }

@@ -78,7 +78,9 @@ fn a_settings_switch_row_toggles_from_its_label() {
     let mut toggled = None;
     for x in (900..1260).step_by(4) {
         let (_, cursor) = ui.move_to(&app, Point::new(x as f32, row_y));
-        if cursor == mouse::Interaction::Pointer {
+        // The row itself sets no cursor; the switch is a control, under the
+        // arrow.
+        if cursor == mouse::Interaction::Idle {
             toggled = Some(x as f32);
             break;
         }

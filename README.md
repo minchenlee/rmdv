@@ -4,7 +4,7 @@ A native Rust markdown viewer, scriptable over an IPC socket.
 
 **Built with AI (Claude Code and Codex). A human sets direction, tests, and reviews.** [How this was built](#how-this-was-built).
 
-[rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · MIT
+[rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · [What's new](https://rmdv.mclee.dev/changelog/) · MIT
 
 rmdv (Rust Markdown Viewer) is a fast, read-focused desktop app for browsing folders of `.md` files. It renders Markdown, [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, block LaTeX math, and JSON/YAML mind maps without Electron, an embedded browser, or a JavaScript runtime. On macOS and Linux, it can also open text PDFs as locally extracted Markdown via PDFium.
 
@@ -24,20 +24,49 @@ machine-readable IPC control interface.
 - Workspace browser: open a folder, navigate the file tree sidebar
 - Mermaid diagrams rendered natively, no JS, no browser
 - Graphviz DOT diagrams rendered natively
-- Block LaTeX math (`$$…$$`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
-- Mind-map view (`⌘M`): any Markdown, JSON, or YAML document as a collapsible tree
-- Full Mindmap workspace (`⌘⇧M`): navigate folders and files as a bounded, keyboard-first graph
+- Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
+- Mindmap (`⌘M`) with two levels: any Markdown, JSON, or YAML document as a collapsible tree, and the folder around it. `←` goes out, `→` goes in
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
 - PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
-- Vault-wide search (`⌘⇧F`): Zed-style full-page results across every file in the workspace
+- Vault-wide search (`⌘⇧F`): full-page results as you type, best note first. Words match in any order, `"quotes"` keep a phrase together, and a typo finds the closest word
 - In-document search (`⌘F`)
-- Command palette (`⌘⇧P`) and quick file finder (`⌘P`)
+- Command palette (`⌘⇧P`) and quick file finder (`⌘P`), which lists the files
+  you read last first: `⌘P` `Enter` goes back to the previous one
+- Every file opens where you left it, also after its tab was closed; `⌘⇧T`
+  reopens closed tabs
+- Go to a heading (`⌘⇧O`) or follow a link (`f`) by typing part of its text
+- See what changed since you last read it: when an agent, a colleague or
+  `git pull` changes the open folder, new files appear in the sidebar, changed
+  ones get a dot, and in the document a bar marks each new or changed passage.
+  `n` / `N` go from change to change and on to the next file, and `b` shows
+  what was there before. What you have read is kept on your computer only, and
+  a switch in Settings turns the marks off
 - Live reload: edits in your editor reflect instantly
-- Edit mode (`⌘E`)
-- Zen editing with unsaved-edit protection across navigation
-- 10 built-in theme presets: One Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night, with system follow
-- Keyboard-first: `j`/`k`/`g`/`G` and Home/End scroll the reader; `⌘⇧[`/`⌘⇧]`
+- Edit in place: click into the text you are reading and type, as in a notes
+  app. Typed Markdown (`# `, `- `, `**bold**`, `` `code` ``) turns into
+  formatting at once; `/` inserts blocks; code, tables, diagrams, math and
+  images are editable too. The file stays plain Markdown, and blocks you did
+  not touch keep their exact bytes. `Esc` leaves the text; until you click in,
+  `j`/`k`/`Space`/`/` scroll and search as before
+- Autosave: one second after you stop typing, when the window loses focus,
+  before another file opens, and on close. If another program (an agent, an
+  editor) changes the file while you have unsaved edits, a bar asks whether to
+  keep yours or load the version on disk; without unsaved edits the file just
+  reloads
+- Source view (`⌘⇧E`): the same document as raw Markdown, and back, with the
+  caret where it was. It saves itself too, `⌘Z` goes on into the edits made
+  before the switch, and `⌘F` finds in the raw text. `⌘E` works as well while
+  no caret is in the document, and `Esc` leaves
+- Unsaved edits are protected when you open another file and come back after a
+  crash or a power cut
+- Files rmdv cannot write back as they are (PDFs, CSV tables, text whose
+  encoding cannot be kept) open read-only
+- 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
+- Match the system appearance: pick one light and one dark theme, and rmdv
+  switches between them when the system does
+- Keyboard-first: `j`/`k`/`g`/`G`, Space and Home/End scroll the reader; `[`/`]`
+  step through headings and `{`/`}` through the files of the folder; `⌘⇧[`/`⌘⇧]`
   cycle tabs; heading fold is `⌘K 0–6`
 - Tabs down the left panel, shared by every workspace: a file tree click opens
   the file in a new tab (or the tab it already has), `⌘1–9` jumps to a tab,
@@ -45,27 +74,41 @@ machine-readable IPC control interface.
   rmdv reopens the last tabs at their reading positions. With the panel
   hidden, move the pointer to the left window edge and it slides out over the
   page; `⌘\` shows or hides it
-- Auto-update: checks GitHub releases, SHA-256 verifies; signed + notarized on macOS
+- Auto-update: checks GitHub releases at launch and every few hours, or with
+  `Check for Updates` in the command palette; SHA-256 verifies; signed +
+  notarized on macOS, with a link to what the new version brings. On Windows it tells you about a new version and links to
+  its installer
+- Opens and saves text files in Big5, GB18030 (GBK), UTF-16 and other older
+  encodings, each in its own encoding ([details](docs/reliability.md))
 - CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
 - Drag and drop files or folders
-- Reads notes exported from Notion, Obsidian, Bear, Typora and Apple Notes: callouts (`> [!note]`, Notion `<aside>`), foldable `<details>` toggles, footnotes, `[[wikilinks]]` and `![[image]]` embeds, `==highlights==`, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names
+- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names. Callouts, `<details>` toggles, footnotes, `[[wikilinks]]`, `![[image]]` embeds and `==highlights==` are drawn in HTML export, but still show as typed in the page you edit (MDV-081)
 
 ## Screenshots
 
 | | |
 |:-:|:-:|
-| ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![rmdv Full Mindmap workspace showing a folder graph, selected Markdown file, and read-only preview panel](site/assets/shot-full-mindmap.webp) |
-| Native Mermaid / DOT / LaTeX | Full Mindmap workspace (`⌘⇧M`) |
+| ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![The folder level of the rmdv Mindmap: folders and files as a graph, with a preview of the selected Markdown file](site/assets/shot-full-mindmap.webp) |
+| Native Mermaid / DOT / LaTeX | Mindmap of a folder (`⌘⇧M`) |
 | ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
-| Document Mindmap (`⌘M`) | Tree-sitter highlighting |
+| Mindmap of a document (`⌘M`) | Tree-sitter highlighting |
 | ![A deeply nested document with outline and breadcrumb navigation](site/assets/shot-search.webp) | ![The demo vault shown in a light theme](site/assets/shot-themes.webp) |
-| Vault-wide search (`⌘⇧F`) | 10 built-in theme presets |
+| Vault-wide search (`⌘⇧F`) | 12 built-in theme presets |
 | ![A notes document with task lists and tables, updated live](site/assets/shot-livereload.webp) | |
 | Live reload | |
 
 More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
 
 ## Install
+
+### One line (macOS and Linux)
+
+    curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh
+
+This installs the latest release and the `rmdv` command for your account,
+without `sudo`, after checking the download against the release's checksums.
+Run it again to update, or add `-s -- --uninstall` after `sh` to remove it.
+[Read the script](scripts/install.sh) first if you like.
 
 ### Homebrew (macOS)
 
@@ -78,9 +121,10 @@ This installs `rmdv.app` and the `rmdv` command.
     cargo install rmdv --locked
 
 A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
-library that the app bundles ship).
+library that the app bundles ship). Not on crates.io yet; until it is, use the
+one-line install above.
 
-### macOS / Linux
+### By hand
 
 Download the latest build from [Releases](https://github.com/minchenlee/rmdv/releases):
 
@@ -137,8 +181,9 @@ cat notes.md | rmdv --offline export - > notes.html
 local images embedded, Mermaid / Graphviz / math rendered to inline SVG. It
 copies the look of rmdv: the theme you use in rmdv, your font size, line
 spacing and reading width. `--theme <slug>` picks another theme (`rmdv theme
-list`); `--theme auto` follows the reader's light/dark setting. With
-`--offline`, remote images become links and the page makes no network request.
+list`); `--theme auto` follows the reader's light/dark setting with the light and
+dark theme you chose in Settings. With `--offline`, remote images become links
+and the page makes no network request.
 In the app, **Export as HTML** in the command palette does the same for the
 open document, in the theme on screen, and writes it beside the file.
 
@@ -151,27 +196,37 @@ Designed for coding agents (Claude Code, Codex, Cursor) to pull rmdv to the rele
 
 ## Keyboard shortcuts
 
-Full Mindmap Mode (`⌘⇧M`) is an opt-in workspace navigator for seeing folders,
-files, and their structure as one graph. It is separate from document Mindmap
-(`⌘M`), so switching surfaces does not replace the document you are reading.
+The Mindmap (`⌘M`) has two levels. With a document open it shows the document's
+headings; with only a folder open it shows the folder's files. `←` from a top
+heading goes out to the folder, `→` on a file goes into its headings, and the
+title "folder › file" switches with a click. `Enter` reads the selected heading
+or opens the selected file, and `Esc` goes back to reading from either level.
+`⌘⇧M` goes straight to the folder. Looking around the folder does not replace
+the document you are reading.
+
+On Linux and Windows, `⌘` is `Ctrl` and `⌥` is `Alt`; the app shows them that way.
 
 | Key | Action | | Key | Action |
 |---|---|---|---|---|
-| `⌘P` | File finder | | `⌘M` | Document Mindmap |
-| `⌘⇧M` | Full Mindmap workspace | | `⌘⌥W` | Cycle Mindmap panel width |
-| `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder |
-| `⌘⌥C` | Copy focused file path | | `⌘E` | Toggle edit mode |
-| `⌘⇧P` | Command palette | | `⌘S` | Save |
+| `⌘P` | File finder | | `⌘M` | Mindmap |
+| `⌘⇧M` | Mindmap of the folder | | `⌘⌥W` | Cycle Mindmap panel width |
+| `⌘R` | Refresh current file / folder | | `⌘⌥R` | Reveal file in Finder / file manager |
+| `⌘⌥C` | Copy focused file path | | `⌘⇧E` | Toggle the source view |
+| `⌘⇧P` | Command palette | | `⌘S` | Save now |
 | `⌘O` | Open folder | | `⌘T` | Toggle theme |
 | `⌘B` | Toggle sidebar | | `⌘K 0–6` | Fold headings to level |
 | `⌘F` | Search in document | | `⌘/` | Shortcut cheatsheet |
 | `=` / `−` | Mindmap zoom in / out | | `0` | Reset mindmap zoom |
 | `⌘⇧F` | Search whole vault | | `j` / `k` | Scroll down / up |
 | `g` / `G` | Top / bottom | | `Space` / `⇧Space` | Page down / up |
+| `[` / `]` | Previous / next heading | | `{` / `}` | Previous / next file in folder |
+| `n` / `N` | Next / previous change (`F7` / `⇧F7` while editing) | | `b` | Show the text before a change |
+| `⌘⇧O` | Go to heading | | `f` | Follow a link |
+| `/` | Search in document | | `⌘⇧T` | Reopen closed tab |
 | `⌘1–9` | Show tab 1–9 | | `⌘⇧[` / `⌘⇧]` | Previous / next tab |
 | `⌘W` | Close tab | | `⌘⌥↑` / `⌘⌥↓` | Move tab up / down (or drag it) |
 | `⌘\` | Show / hide tabs and files | | | |
-| `⌘⇧W` | Close window | | `Esc` | Exit Full Mindmap / close overlay |
+| `⌘⇧W` | Close window | | `Esc` | Leave Mindmap / close overlay |
 
 ## Historical performance benchmark
 
@@ -196,7 +251,8 @@ The [`demo/`](demo) folder is a sample vault exercising every feature: Mermaid, 
 
 - [x] Code signing (mac notarization)
 - [x] Auto-update
-- [ ] Export to PDF / HTML
+- [x] Export to HTML
+- [ ] Export to PDF
 - [ ] More tree-sitter grammars
 
 ## How this was built

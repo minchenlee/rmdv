@@ -11,10 +11,6 @@ impl App {
         FullMindmapState {
             selected: None,
             expanded: HashSet::new(),
-            panel_open: false,
-            panel_width: MIND_PANEL_DEFAULT,
-            panel_step: 0,
-            panel_drag: None,
             pending_open: None,
             link_nav: None,
             pending_preview_settle: None,
@@ -532,6 +528,50 @@ impl App {
         Task::batch([checkpoint, self.enter_full_mindmap_at(forced_start)])
     }
 
+    /// Whether the selected workspace node is the file already open.
+    pub(super) fn full_mindmap_selects_open_file(&self) -> bool {
+        let selected = self
+            .full_mindmap
+            .as_ref()
+            .and_then(|full| full.selected.as_ref());
+        match (selected, self.file.as_ref()) {
+            (Some(WorkspaceNodeId::File(path)), Some(file)) => path == file,
+            _ => false,
+        }
+    }
+
+    /// Go from the folder level to the headings of the open document. It is
+    /// loaded already, so its selection and folds stay as they were left.
+    pub(super) fn show_document_mindmap(&mut self) -> Task<Message> {
+        if self.full_mindmap.is_none() || self.file.is_none() {
+            return Task::none();
+        }
+        self.pending_ipc_file_open = None;
+        self.invalidate_pending_tab_restore();
+        // Switch the view under the folder first: the exit can wait for a
+        // hidden-file refresh, and must land on the headings then too.
+        self.set_document_mindmap();
+        let exit = self.exit_full_mindmap(false);
+        let checkpoint = self.checkpoint_active_tab();
+        Task::batch([exit, checkpoint])
+    }
+
+    /// Make the open document's headings the current view, from the reader
+    /// or the source view.
+    pub(super) fn set_document_mindmap(&mut self) {
+        if self.view_mode == ViewMode::Raw {
+            self.leave_source_view();
+        }
+        self.view_mode = ViewMode::Mindmap;
+        // The map takes the arrow keys from an open sidebar, also when the
+        // file a click there is opening arrives later.
+        self.reader_keys = true;
+        self.tree_opening = None;
+        // On first open (no selection yet), focus root's first child so
+        // arrow nav and the preview panel start at the top heading.
+        self.mindmap_focus_first_child();
+    }
+
     /// Exit Full Mindmap without exposing a workspace snapshot built under a
     /// different hidden-file filter. Normal exits restore the prior surface;
     /// the explicit Files action additionally opens the sidebar.
@@ -557,6 +597,7 @@ impl App {
         self.cancel_refresh_tracking();
         self.cancel_full_mindmap_verification();
         self.reset_full_mindmap_preview_window();
+        self.mindmap_panel_drag = None;
         self.full_mindmap = None;
         if return_to_files {
             self.sidebar_open = true;
@@ -606,7 +647,6 @@ impl App {
                     .map(|path| WorkspaceNodeId::File(path.clone()))
                     .unwrap_or(root_id),
             );
-            full.panel_drag = None;
             // Rebuilding the workspace means navigation has changed intent. An
             // in-flight file read from the prior workspace must not later exit
             // the navigator into that old document.
@@ -1423,7 +1463,7 @@ impl App {
     pub(super) fn refresh_full_mindmap_preview_heights(&mut self) -> Task<Message> {
         if let Some(full) = self.full_mindmap.as_mut() {
             full.preview_generation = full.preview_generation.wrapping_add(1);
-            full.preview_height_cache.clear();
+            full.preview_height_cache.forget_measured();
             full.preview_window.clear_height_adjustments();
             if !full.preview_measurement_pending {
                 full.preview_measurement_range = None;

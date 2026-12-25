@@ -63,6 +63,7 @@ fn diagram_hash_present_finds_nested_list_math() {
         crate::ast::BlockId(1),
         Block::List {
             ordered: true,
+            start: 1,
             items: vec![ListItem {
                 task: None,
                 blocks: vec![Block::Diagram {
@@ -561,6 +562,7 @@ fn manual_refresh_rejects_file_read_started_before_edit_and_save() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: "# Saved edit\n".into(),
+        save: 0,
     });
     assert!(!app.dirty);
 
@@ -1308,6 +1310,12 @@ fn key_caps_keep_a_digit_range_in_one_cap() {
     assert_eq!(key_cap_labels("⌘K 0–6"), vec!["⌘", "K", "0–6"]);
     assert_eq!(key_cap_labels("Home / g"), vec!["Home", "/", "g"]);
     assert_eq!(key_cap_labels("⌘⇧W"), vec!["⌘", "⇧", "W"]);
+    assert_eq!(key_cap_labels("⇧F10"), vec!["⇧", "F10"]);
+    assert_eq!(
+        key_cap_labels("Space ⇧Space"),
+        vec!["Space", "⇧", "Space"],
+        "a named key after a modifier stays whole"
+    );
 }
 
 #[test]
@@ -1360,17 +1368,17 @@ fn refresh_key_accepts_logical_and_physical_key_r() {
 }
 
 #[test]
-fn zen_editor_bottom_inset_clears_floating_shortcut_layers() {
-    assert_eq!(zen_editor_bottom_inset(false), 40.0);
-    assert_eq!(zen_editor_bottom_inset(true), 72.0);
+fn source_view_bottom_inset_clears_floating_shortcut_layers() {
+    assert_eq!(source_view_bottom_inset(false), 40.0);
+    assert_eq!(source_view_bottom_inset(true), 72.0);
     assert_eq!(
-        zen_editor_bottom_inset(true),
-        KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD + KEYBOARD_BUTTON_HEIGHT + ZEN_EDITOR_OVERLAY_CLEARANCE
+        source_view_bottom_inset(true),
+        KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD + KEYBOARD_BUTTON_HEIGHT + SOURCE_VIEW_OVERLAY_CLEARANCE
     );
 }
 
 #[test]
-fn zen_entry_hides_sidebar_search_and_preserves_footer() {
+fn the_source_view_keeps_the_sidebar_and_the_footer() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "# Title\n\nBody".into();
@@ -1379,59 +1387,45 @@ fn zen_entry_hides_sidebar_search_and_preserves_footer() {
     app.search_open = true;
     app.overlay = Overlay::Command;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
 
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert!(app.editor.is_some());
-    assert!(!app.sidebar_open);
+    assert!(app.sidebar_open);
     assert!(app.show_footer);
     assert!(!app.search_open);
     assert_eq!(app.overlay, Overlay::None);
-    assert!(app.zen_restore.is_some());
-}
 
-#[test]
-fn zen_exit_restores_saved_chrome_state() {
-    let mut app = App::default();
-    app.file = Some(std::path::PathBuf::from("note.md"));
-    app.source = "before".into();
-    app.sidebar_open = true;
-    app.show_footer = false;
-    app.search_open = true;
-
-    let _ = app.enter_zen_edit_mode();
-    assert!(!app.show_footer);
-    let _ = app.exit_zen_edit_mode();
-
+    // The sidebar closed there stays closed.
+    app.sidebar_open = false;
+    let _ = app.exit_source_view();
     assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert!(app.sidebar_open);
-    assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert!(app.editor.is_none());
+    assert!(!app.sidebar_open);
 }
 
 #[test]
-fn footer_visibility_persists_across_zen_view_cycles() {
+fn footer_visibility_persists_across_view_cycles() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "before".into();
     app.show_footer = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     // Simulate toggling the footer off while editing.
     app.show_footer = false;
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
 
     assert!(!app.show_footer);
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert!(!app.show_footer);
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
     assert!(!app.show_footer);
 }
 
 #[test]
-fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
+fn clean_file_loaded_while_in_source_view_clears_the_editor() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("old.md"));
     app.source = "old file".into();
@@ -1439,7 +1433,7 @@ fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text("old file"));
     app.dirty = false;
 
@@ -1456,12 +1450,11 @@ fn clean_file_loaded_while_in_zen_clears_editor_and_restores_chrome() {
     assert!(!app.dirty);
     assert!(app.sidebar_open);
     assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert!(!app.search_open);
 }
 
 #[test]
-fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
+fn dirty_file_loaded_while_in_source_view_keeps_editor_and_current_file() {
     let mut app = App::default();
     let old_path = std::path::PathBuf::from("old.md");
     app.file = Some(old_path.clone());
@@ -1470,7 +1463,7 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text(
         "old edited text",
     ));
@@ -1494,10 +1487,9 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
     );
     assert!(app.dirty);
     assert!(app.pending_nav.is_none());
-    assert!(!app.sidebar_open);
+    assert!(app.sidebar_open);
     assert!(!app.show_footer);
     assert!(!app.search_open);
-    assert!(app.zen_restore.is_some());
     assert!(app
         .toast
         .as_ref()
@@ -1505,24 +1497,24 @@ fn dirty_file_loaded_while_in_zen_keeps_editor_and_current_file() {
 }
 
 #[test]
-fn zen_exit_and_reentry_preserve_unsaved_document_state() {
+fn leaving_the_source_and_coming_back_preserve_unsaved_document_state() {
     let mut app = App::default();
-    let old_path = std::path::PathBuf::from("old.md");
+    let old_path = std::path::PathBuf::from("old.tex");
     app.file = Some(old_path.clone());
     app.source = "saved text".into();
     app.saved_source = app.source.clone();
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.editor = Some(iced::widget::text_editor::Content::with_text(
         "unsaved text",
     ));
     app.dirty = true;
-    let _ = app.exit_zen_edit_mode();
+    let _ = app.exit_source_view();
 
     assert_eq!(app.source, "unsaved text");
     assert!(app.dirty);
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert!(app.dirty);
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("new.md"),
@@ -1545,6 +1537,7 @@ fn failed_save_keeps_file_switch_guard_armed() {
     let _ = app.update(Message::FileSaved {
         result: Err("disk full".into()),
         saved_source: "unsaved text".into(),
+        save: 0,
     });
 
     assert!(app.dirty);
@@ -1565,6 +1558,7 @@ fn completed_save_updates_the_persisted_baseline() {
     let _ = app.update(Message::FileSaved {
         result: Ok(()),
         saved_source: "saved text".into(),
+        save: 0,
     });
 
     assert_eq!(app.saved_source, "saved text");
@@ -1584,7 +1578,7 @@ fn file_finder_open_while_dirty_blocks_load_and_returns_to_editor() {
     app.show_footer = false;
     app.search_open = true;
 
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     app.overlay = Overlay::FileFinder;
     app.overlay_selected = 0;
     app.editor = Some(iced::widget::text_editor::Content::with_text(
@@ -1618,9 +1612,7 @@ fn dirty_vault_hit_does_not_close_search_or_queue_navigation() {
     app.vault_results.push(crate::vault_search::VaultHit {
         path: std::path::PathBuf::from("new.md"),
         line: 7,
-        col_start: 0,
-        col_end: 4,
-        context: Vec::new(),
+        ..Default::default()
     });
 
     let _ = app.update(Message::VaultOpenHit(0));
@@ -1659,30 +1651,19 @@ fn dirty_local_link_does_not_queue_navigation() {
 }
 
 #[test]
-fn scroll_to_line_while_in_zen_syncs_editor_and_restores_chrome() {
+fn scroll_to_line_in_the_source_view_moves_the_caret_there() {
     let mut app = App::default();
     app.file = Some(std::path::PathBuf::from("note.md"));
     app.source = "# One\n\nBody\n\n# Two\n".into();
     app.load_ast_from_source();
-    app.sidebar_open = true;
-    app.show_footer = false;
-    app.search_open = true;
 
     let target_line = line_for_fragment(&app.source, "two", false).unwrap();
-    let _ = app.enter_zen_edit_mode();
-    app.editor = Some(iced::widget::text_editor::Content::with_text(
-        "# One\n\nEdited body\n\n# Two\n",
-    ));
-
+    let _ = app.enter_source_view();
     let _ = app.update(Message::ScrollToLine(target_line));
 
-    assert_eq!(app.view_mode, ViewMode::Rendered);
-    assert_eq!(app.source, "# One\n\nEdited body\n\n# Two\n");
-    assert!(app.editor.is_none());
-    assert!(app.sidebar_open);
-    assert!(!app.show_footer);
-    assert!(app.search_open);
-    assert!(app.zen_restore.is_none());
+    assert_eq!(app.view_mode, ViewMode::Raw);
+    let cursor = app.editor.as_ref().unwrap().cursor();
+    assert_eq!((cursor.position.line, cursor.position.column), (4, 0));
 }
 
 fn loaded_image(bytes: usize) -> ImageState {
@@ -1914,6 +1895,7 @@ fn full_mindmap_verification_wave_hides_unknowns_and_reveals_positive_counts() {
 #[test]
 fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let (mut app, _root, candidates) = verification_test_app(1);
+    app.mindmap_panel_open = false;
     let _ = app.begin_full_mindmap_verification_wave();
     let request = verification_request_for(&app, &candidates[0]);
 
@@ -1921,7 +1903,7 @@ fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(full.verification_wave.is_some());
 
     let _ = app.update(Message::FullMindmapVerificationLoaded {
@@ -1940,7 +1922,7 @@ fn full_mindmap_deselect_survives_exact_empty_verification_normalization() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 }
 
 #[test]
@@ -3071,8 +3053,8 @@ fn full_mindmap_file_enter_opens_document_mindmap_and_focuses_first_child() {
 }
 
 #[test]
-fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
-    let dir = full_mindmap_test_dir("file-enter-clean-zen");
+fn full_mindmap_file_enter_from_clean_source_view_ends_in_document_mindmap() {
+    let dir = full_mindmap_test_dir("file-enter-clean-source");
     let old_file = dir.join("old.md");
     let file = dir.join("guide.md");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3085,8 +3067,7 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     app.saved_source = app.source.clone();
     app.sidebar_open = true;
     app.show_footer = false;
-    app.search_open = true;
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     assert_eq!(app.view_mode, ViewMode::Raw);
     assert!(app.editor.is_some());
     app.set_workspace(dir.clone(), false);
@@ -3110,7 +3091,6 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     assert!(app.full_mindmap.is_none());
     assert_eq!(app.view_mode, ViewMode::Mindmap);
     assert!(app.editor.is_none());
-    assert!(app.zen_restore.is_none());
     assert_eq!(app.file.as_deref(), Some(file.as_path()));
     let first_heading = app
         .ast
@@ -3119,7 +3099,6 @@ fn full_mindmap_file_enter_from_clean_zen_ends_in_document_mindmap() {
     assert_eq!(app.mindmap_selected, first_heading);
     assert!(app.sidebar_open);
     assert!(!app.show_footer);
-    assert!(app.search_open);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3209,6 +3188,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     std::fs::write(&file, "# Guide\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.file = Some(file.clone());
     app.source = "# Guide\n".into();
@@ -3227,7 +3207,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 
     // A late accepted folder result must not resurrect the bridge's stale
     // file selection or schedule a read-only preview after cancellation.
@@ -3236,7 +3216,7 @@ fn document_mindmap_root_left_deselect_cancels_deferred_file_selection() {
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
     assert_eq!(full.deferred_file_selection, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(matches!(full.preview, FullMindmapPreview::None));
     assert!(full.pending_preview.is_none());
     assert!(full.pending_preview_settle.is_none());
@@ -3253,6 +3233,7 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     std::fs::write(other.join("note.md"), "# Other\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.file = Some(file.clone());
     app.source = "# Guide\n".into();
@@ -3278,7 +3259,7 @@ fn document_mindmap_root_left_toggle_cancels_deferred_file_selection() {
     let full = app.full_mindmap.as_ref().unwrap();
     assert_eq!(full.selected, Some(other_id.clone()));
     assert_eq!(full.focus_request, Some(other_id));
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     assert!(full.pending_preview.is_none());
     assert!(full.pending_preview_settle.is_none());
     assert!(matches!(full.preview, FullMindmapPreview::None));
@@ -3360,6 +3341,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         std::fs::write(next_root.join("next.md"), "# Next\n").unwrap();
 
         let mut app = App::default();
+        let _ = app.update(Message::ToggleMindmapPanel);
         app.set_workspace(old_root.clone(), false);
         app.full_mindmap = Some(full_workspace_state(&old_root));
         let _ = app.begin_full_mindmap_workspace_load(
@@ -3383,7 +3365,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         assert!(full.pending_workspace_load.is_none());
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
-        assert!(!full.panel_open);
+        assert!(!app.mindmap_panel_open);
 
         let snapshot = tree::build_workspace(&next_root, false).unwrap();
         let _ = app.update(Message::FullMindmapWorkspaceLoaded {
@@ -3394,7 +3376,7 @@ fn full_mindmap_deselect_cancels_non_preserve_workspace_loads() {
         assert_eq!(app.workspace.as_deref(), Some(old_root.as_path()));
         assert_eq!(full.selected, None);
         assert_eq!(full.focus_request, None);
-        assert!(!full.panel_open);
+        assert!(!app.mindmap_panel_open);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -3793,6 +3775,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     std::fs::write(&hidden, "# Hidden\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     let mut full = full_workspace_state(&dir);
     let visible_id = WorkspaceNodeId::File(visible.clone());
@@ -3816,7 +3799,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     assert_eq!(full.deferred_file_selection, None);
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let accepted = complete_full_mindmap_workspace_load(&mut app);
     assert!(accepted.preserve_navigation);
@@ -3827,7 +3810,7 @@ fn full_mindmap_deselect_survives_preserve_navigation_hidden_refresh() {
     assert!(full.pending_workspace_load.is_none());
     assert_eq!(full.selected, None);
     assert_eq!(full.focus_request, None);
-    assert!(!full.panel_open);
+    assert!(!app.mindmap_panel_open);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4166,32 +4149,28 @@ fn full_mindmap_exit_refresh_failure_never_traps_and_surfaces_error() {
 }
 
 #[test]
-fn full_mindmap_cycles_its_own_panel_width() {
+fn the_folder_mindmap_cycles_the_shared_panel_width() {
     let dir = full_mindmap_test_dir("panel-width");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("readme.md"), "# Project\n").unwrap();
 
     let mut app = App::default();
     app.set_workspace(dir.clone(), false);
-    let mut full = full_workspace_state(&dir);
-    full.panel_open = false;
-    full.panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
-    app.full_mindmap = Some(full);
+    app.full_mindmap = Some(full_workspace_state(&dir));
+    app.mindmap_panel_drag = Some((MIND_PANEL_DEFAULT, Some(400.0)));
     app.window_size = Some(iced::Size::new(1200.0, 800.0));
     app.mindmap_panel_width = 333.0;
 
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    let full = app.full_mindmap.as_ref().unwrap();
-    assert!(full.panel_open);
-    assert!(full.panel_drag.is_none());
-    assert_eq!(full.panel_step, 1);
-    assert_eq!(full.panel_width, 600.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert!(app.mindmap_panel_open);
+    assert!(app.mindmap_panel_drag.is_none());
+    assert_eq!(app.mindmap_panel_step, 1);
+    assert_eq!(app.mindmap_panel_width, 600.0);
 
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 800.0);
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(app.full_mindmap.as_ref().unwrap().panel_width, 400.0);
-    assert_eq!(app.mindmap_panel_width, 333.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, 800.0);
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, 400.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4233,24 +4212,25 @@ fn full_mindmap_focus_preserves_user_panel_visibility() {
     std::fs::write(&file, "# Guide\n").unwrap();
 
     let mut app = App::default();
+    let _ = app.update(Message::ToggleMindmapPanel);
     app.set_workspace(dir.clone(), false);
     app.full_mindmap = Some(full_workspace_state(&dir));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let _ = app.update(Message::FullMindmapSelectNode(WorkspaceNodeId::File(
         file.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
     let _ = app.update(Message::FullMindmapToggleNode(WorkspaceNodeId::Folder(
         folder.clone(),
     )));
-    assert!(!app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(!app.mindmap_panel_open);
 
-    let _ = app.update(Message::FullMindmapTogglePanel);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    let _ = app.update(Message::ToggleMindmapPanel);
+    assert!(app.mindmap_panel_open);
     let _ = app.update(Message::FullMindmapDeselect);
-    assert!(app.full_mindmap.as_ref().unwrap().panel_open);
+    assert!(app.mindmap_panel_open);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4259,11 +4239,8 @@ fn full_mindmap_focus_preserves_user_panel_visibility() {
 fn full_mindmap_panel_width_uses_default_before_first_resize() {
     let mut app = App::default();
     app.full_mindmap = Some(App::new_full_mindmap_state());
-    let _ = app.update(Message::FullMindmapCyclePanelWidth);
-    assert_eq!(
-        app.full_mindmap.as_ref().unwrap().panel_width,
-        MIND_PANEL_DEFAULT
-    );
+    let _ = app.update(Message::MindmapCyclePanelWidth);
+    assert_eq!(app.mindmap_panel_width, MIND_PANEL_DEFAULT);
 }
 
 #[test]
@@ -4577,6 +4554,7 @@ fn full_mindmap_preview_failed_image_is_terminal_for_current_wave() {
             url: url.clone(),
             alt: "permanent failure".into(),
             link: None,
+            width: None,
         },
     )];
     let mut by_block = HashMap::new();
@@ -4677,6 +4655,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range A".into(),
                 link: None,
+                width: None,
             },
         ),
         (
@@ -4685,6 +4664,7 @@ fn full_mindmap_preview_old_wave_failure_cannot_mutate_reentered_range() {
                 url: url.clone(),
                 alt: "range B".into(),
                 link: None,
+                width: None,
             },
         ),
     ];
@@ -6299,8 +6279,17 @@ fn native_pinch_is_scoped_to_the_visible_mindmap_surface() {
 
 #[test]
 fn document_text_keeps_valid_utf8_and_repairs_invalid_bytes() {
-    assert_eq!(document_text(b"# Title".to_vec()), "# Title");
-    assert_eq!(document_text(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    assert_eq!(
+        document_text(Path::new("/a.md"), b"# Title".to_vec()),
+        "# Title"
+    );
+    assert_eq!(
+        document_text(
+            Path::new("/b.md"),
+            "段落\u{0}".bytes().chain([0xff]).collect()
+        ),
+        "段落\0\u{fffd}"
+    );
 }
 
 #[test]
@@ -6502,7 +6491,6 @@ fn debounced_search_with_find_bar_hidden_updates_results_only() {
     }
     let mut app = search_test_app(source);
     let _ = app.update(Message::QueryChanged("beta".into()));
-    // Zen edit mode hides the find bar but keeps the query.
     app.search_open = false;
     let _ = app.update(Message::SearchDebounced(app.search_generation));
     assert!(!app.search_pending);
@@ -6553,7 +6541,7 @@ fn sidebar_rows_near_builds_only_the_overscanned_viewport() {
 }
 
 #[test]
-fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
+fn undo_and_redo_step_through_edits_and_track_unsaved() {
     use iced::widget::text_editor::{Action, Content, Edit, Motion};
     let text = |app: &App| app.editor.as_ref().unwrap().text();
     let mut app = App::default();
@@ -6563,18 +6551,15 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('c'))));
     assert!(app.dirty);
-    assert_eq!(app.editor_text.as_deref(), Some(text(&app).as_str()));
 
-    // Cursor moves between edits do not change the text, so the cache stays.
+    // Cursor moves between edits are no steps.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Left)));
     let _ = app.update(Message::EditorAction(Action::Move(Motion::Right)));
-    assert!(app.editor_text.is_some());
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('d'))));
     assert_eq!(text(&app), "abcd");
 
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "abc");
-    assert!(app.editor_text.is_none());
     let _ = app.update(Message::EditorUndo);
     assert_eq!(text(&app), "ab");
     assert!(!app.dirty);
@@ -6582,7 +6567,7 @@ fn typing_reuses_the_post_edit_text_as_the_next_undo_snapshot() {
     assert_eq!(text(&app), "abc");
     assert!(app.dirty);
 
-    // The first edit after a redo reads the replaced editor, not a stale cache.
+    // An edit after a redo takes back only itself.
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
     assert_eq!(text(&app), "abcx");
@@ -6760,29 +6745,6 @@ fn undo_and_redo_keep_the_cursor_at_the_restored_edit() {
 }
 
 #[test]
-fn restore_editor_text_splices_inserts_deletes_and_replacements() {
-    use iced::widget::text_editor::Content;
-    for (from, to) in [
-        ("abc\ndef\n", "abc\nXdef\n"),
-        ("abc\nXdef\n", "abc\ndef\n"),
-        ("héllo wörld", "héllo wörld!"),
-        ("一二三四", "一二X三四"),
-        ("一二X三四", "一二三四"),
-        ("aaa\nbbb\nccc", "aaa\nccc"),
-        ("same", "same"),
-        ("", "new\ntext"),
-        ("old\ntext", ""),
-        ("crlf\r\nline", "crlf\r\nline2"),
-    ] {
-        let mut ed = Content::with_text(from);
-        restore_editor_text(&mut ed, from, to);
-        assert_eq!(ed.text(), to, "{from:?} -> {to:?}");
-    }
-    assert_eq!(changed_span("一二三", "一X二三"), (3, 3, 4));
-    assert_eq!(changed_span("aa", "aaa"), (2, 2, 3));
-}
-
-#[test]
 fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
     let dir = full_mindmap_test_dir("lazy-folder-scan");
     let early = dir.join("a");
@@ -6800,6 +6762,8 @@ fn expanding_a_budget_stopped_folder_scans_it_once_and_fills_the_sidebar() {
     let mut app = App::default();
     let snapshot = tree::build_workspace_with_limits(&dir, false, 12, 8, 100, 5).unwrap();
     app.apply_workspace_snapshot(dir.clone(), snapshot, true);
+    // The look at what changed in the new folder starts here.
+    let _ = app.update(Message::Noop);
     let epoch = app.workspace_epoch;
     assert!(app.workspace_sidebar_files.files_for(&late).is_empty());
 
@@ -7360,7 +7324,7 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
     }
 
     let source = "alpha one two\n\nbravo three four\n\ncharlie five six\n".to_string();
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
         source,
@@ -7456,15 +7420,16 @@ fn dragging_across_paragraphs_copies_the_text_in_between() {
 
 /// Drives the reader view of a loaded document headlessly, the way the
 /// event loop does: one batch of events per cursor position.
-struct ReaderUi<'a> {
-    ui: iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
-    renderer: iced::Renderer,
+pub(super) struct ReaderUi<'a> {
+    pub(super) ui:
+        iced_runtime::user_interface::UserInterface<'a, Message, iced::Theme, iced::Renderer>,
+    pub(super) renderer: iced::Renderer,
     clipboard: ReaderClipboard,
-    messages: Vec<Message>,
+    pub(super) messages: Vec<Message>,
 }
 
 #[derive(Default)]
-struct ReaderClipboard(Option<String>);
+pub(super) struct ReaderClipboard(Option<String>);
 
 impl iced::advanced::Clipboard for ReaderClipboard {
     fn read(&self, _kind: iced::advanced::clipboard::Kind) -> Option<String> {
@@ -7475,8 +7440,8 @@ impl iced::advanced::Clipboard for ReaderClipboard {
     }
 }
 
-fn reader_app(source: &str) -> App {
-    let mut app = App::default();
+pub(super) fn reader_app(source: &str) -> App {
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/xblock.md"),
         source.to_string(),
@@ -7487,7 +7452,7 @@ fn reader_app(source: &str) -> App {
 const READER_SIZE: iced::Size = iced::Size::new(1280.0, 800.0);
 
 impl<'a> ReaderUi<'a> {
-    fn new(app: &'a App) -> Self {
+    pub(super) fn new(app: &'a App) -> Self {
         use iced::advanced::renderer::Headless;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             iced::Font::DEFAULT,
@@ -7509,7 +7474,7 @@ impl<'a> ReaderUi<'a> {
         }
     }
 
-    fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
+    pub(super) fn send(&mut self, at: iced::Point, events: Vec<iced::Event>) {
         let _ = self.ui.update(
             &events,
             iced::mouse::Cursor::Available(at),
@@ -7519,18 +7484,18 @@ impl<'a> ReaderUi<'a> {
         );
     }
 
-    fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
+    pub(super) fn mouse(&mut self, at: iced::Point, event: iced::mouse::Event) {
         self.send(at, vec![iced::Event::Mouse(event)]);
     }
 
-    fn click(&mut self, at: iced::Point) {
+    pub(super) fn click(&mut self, at: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(at, Event::CursorMoved { position: at });
         self.mouse(at, Event::ButtonPressed(Button::Left));
         self.mouse(at, Event::ButtonReleased(Button::Left));
     }
 
-    fn drag(&mut self, from: iced::Point, to: iced::Point) {
+    pub(super) fn drag(&mut self, from: iced::Point, to: iced::Point) {
         use iced::mouse::{Button, Event};
         self.mouse(from, Event::CursorMoved { position: from });
         self.mouse(from, Event::ButtonPressed(Button::Left));
@@ -7544,7 +7509,7 @@ impl<'a> ReaderUi<'a> {
 
     /// Presses ⌘ and a key whose character is `key` on the physical C key,
     /// then returns the clipboard.
-    fn cmd_c_as(&mut self, key: &str) -> String {
+    pub(super) fn cmd_c_as(&mut self, key: &str) -> String {
         use iced::keyboard::{self, Key, Modifiers};
         let k = Key::Character(key.into());
         let at = iced::Point::ORIGIN;
@@ -7566,12 +7531,12 @@ impl<'a> ReaderUi<'a> {
         self.clipboard.0.clone().unwrap_or_default()
     }
 
-    fn cmd_c(&mut self) -> String {
+    pub(super) fn cmd_c(&mut self) -> String {
         self.cmd_c_as("c")
     }
 
     /// Layout bounds of every selectable reader text widget, top to bottom.
-    fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
+    pub(super) fn text_bounds(&mut self) -> Vec<iced::Rectangle> {
         struct Collect(Vec<iced::Rectangle>);
         impl iced::advanced::widget::Operation for Collect {
             fn traverse(
@@ -7599,7 +7564,7 @@ impl<'a> ReaderUi<'a> {
         op.0
     }
 
-    fn shot(&mut self) -> Vec<u8> {
+    pub(super) fn shot(&mut self) -> Vec<u8> {
         self.ui.draw(
             &mut self.renderer,
             &iced::Theme::Light,
@@ -7623,7 +7588,7 @@ fn on_first_line(r: iced::Rectangle, fx: f32) -> iced::Point {
 }
 
 /// Pixels that differ between two screenshots inside a horizontal band.
-fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
+pub(super) fn changed_in_band(a: &[u8], b: &[u8], top: f32, bottom: f32) -> usize {
     let w = READER_SIZE.width as usize;
     let (top, bottom) = (top.max(0.0) as usize, bottom as usize);
     (top..bottom)
@@ -8094,7 +8059,8 @@ fn ipc_full_mindmap_mode_needs_a_folder_and_blocks_edit_inside_it() {
     app.full_mindmap = Some(full_workspace_state(std::path::Path::new("/workspace")));
     assert!(ipc_reply(&mut app, mode(Mode::FullMindmap)).ok);
     assert!(!ipc_reply(&mut app, mode(Mode::Edit)).ok);
-    assert!(!ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
+    // The folder is a level of the Mindmap; with no file open it stays.
+    assert!(ipc_reply(&mut app, mode(Mode::Mindmap)).ok);
     assert!(app.full_mindmap.is_some());
     assert_ne!(app.view_mode, ViewMode::Raw);
     assert!(ipc_reply(&mut app, mode(Mode::View)).ok);
@@ -8130,9 +8096,8 @@ fn ipc_search_replies_when_results_arrive() {
     assert!(app.vault_open);
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq: app.vault_seq,
+            ..Default::default()
         },
     ));
     let reply = rx.try_recv().unwrap().expect("reply after results");
@@ -8165,9 +8130,8 @@ fn start_ipc_search(app: &mut App) -> futures::channel::oneshot::Receiver<crate:
 fn ipc_search_reply_is_tied_to_its_own_search() {
     let done = |seq| {
         Message::VaultSearchDone(crate::vault_search::VaultResults {
-            hits: Vec::new(),
-            truncated: false,
             seq,
+            ..Default::default()
         })
     };
     let mut app = App {
@@ -8194,6 +8158,27 @@ fn ipc_search_reply_is_tied_to_its_own_search() {
     let reply = rx.try_recv().unwrap().expect("cancelled at once");
     assert!(!reply.ok);
     assert!(app.pending_ipc_search.is_none());
+}
+
+#[test]
+fn closing_the_page_answers_a_waiting_ipc_search_with_an_error() {
+    let mut app = App {
+        workspace: Some(std::path::PathBuf::from("/workspace")),
+        ..App::default()
+    };
+    let mut rx = start_ipc_search(&mut app);
+    let stopped = app.vault_seq;
+    let _ = app.update(Message::VaultClose);
+    let reply = rx.try_recv().unwrap().expect("answered at once");
+    assert!(!reply.ok);
+    // The stopped run's empty result is not taken for "No matches".
+    let _ = app.update(Message::VaultSearchDone(
+        crate::vault_search::VaultResults {
+            seq: stopped,
+            ..Default::default()
+        },
+    ));
+    assert!(app.vault_searched_query.is_none());
 }
 
 #[test]
@@ -8323,7 +8308,7 @@ fn conflict_app(name: &str) -> (App, PathBuf) {
     let path = canonicalize_existing_path(path);
     let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((path.clone(), "base\n".into()))));
-    let _ = app.enter_zen_edit_mode();
+    let _ = app.enter_source_view();
     let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
     let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('M'))));
     assert!(app.dirty);

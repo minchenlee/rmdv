@@ -85,7 +85,7 @@ pub(super) fn tilde_path(path: &std::path::Path, home: Option<&std::path::Path>)
 }
 
 /// PDFs are extracted to markdown for viewing only; their source isn't editable
-/// text, so edit mode (⌘E / `ViewMode::Raw`) is disabled for them.
+/// text, so the source view (`ViewMode::Raw`) is disabled for them.
 pub(super) fn is_pdf_path(path: Option<&std::path::Path>) -> bool {
     path.and_then(|p| p.extension())
         .and_then(|e| e.to_str())
@@ -99,10 +99,14 @@ pub(super) fn is_csv_path(path: Option<&std::path::Path>) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
 }
 
-/// Files whose shown text is converted from another format (PDF, CSV), so
-/// edit mode would save the conversion over the original.
-pub(super) fn is_view_only_path(path: Option<&std::path::Path>) -> bool {
-    is_pdf_path(path) || is_csv_path(path)
+/// How to read the text of the file at `path`.
+pub(super) fn document_kind(path: Option<&std::path::Path>) -> crate::prepare::Kind {
+    use crate::prepare::Kind;
+    match data_lang_for(path) {
+        Some(lang) => Kind::Data(lang),
+        None if is_tex_path(path) => Kind::Tex,
+        None => Kind::Markdown,
+    }
 }
 
 pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static str> {
@@ -252,7 +256,12 @@ pub fn line_for_fragment(src: &str, fragment: &str, is_tex: bool) -> Option<u32>
                 let t = l.trim();
                 t.starts_with(&def) || t.ends_with(&block)
             })
-            .map(|i| i as u32 + 1);
+            .map(|i| i as u32 + 1)
+            // The reader puts the notes written `^[note]` after the last line.
+            .or_else(|| {
+                crate::parser::inline_footnote(src, label)?;
+                Some(src.lines().count() as u32)
+            });
     }
     let want = slugify(&fragment);
     // A heading's own text (`#Some Heading`, as wikilinks write it) works

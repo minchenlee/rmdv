@@ -7,6 +7,7 @@ use std::ffi::OsString;
 /// One row of the Settings page, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRow {
+    MatchSystem,
     Theme,
     SoftSyntax,
     Glass,
@@ -17,6 +18,7 @@ pub enum SettingsRow {
     ReadingWidth,
     SmoothScroll,
     LinkPreviews,
+    ChangeMarks,
     Footer,
     HiddenFiles,
     MindmapAutocenter,
@@ -32,7 +34,7 @@ impl SettingsRow {
     /// the CLI row needs a platform with a managed CLI path.
     pub fn visible() -> Vec<SettingsRow> {
         use SettingsRow::*;
-        let mut rows = vec![Theme, SoftSyntax];
+        let mut rows = vec![MatchSystem, Theme, SoftSyntax];
         if cfg!(target_os = "macos") {
             rows.extend([Glass, GlassOpacity]);
         }
@@ -43,6 +45,7 @@ impl SettingsRow {
             ReadingWidth,
             SmoothScroll,
             LinkPreviews,
+            ChangeMarks,
             Footer,
             HiddenFiles,
             MindmapAutocenter,
@@ -122,6 +125,7 @@ impl App {
     pub(super) fn settings_activate(&mut self) -> Task<Message> {
         let message = match self.settings_row() {
             SettingsRow::Theme | SettingsRow::GlassOpacity => return Task::none(),
+            SettingsRow::MatchSystem => Message::ToggleMatchSystem,
             SettingsRow::SoftSyntax => Message::ToggleSoftSyntax,
             SettingsRow::Glass => Message::SetGlass(self.prefs.glass.next()),
             SettingsRow::FontSize => Message::FontSizeReset,
@@ -132,6 +136,7 @@ impl App {
             SettingsRow::Toolbar => Message::SetToolbarMode(self.prefs.toolbar.toggled()),
             SettingsRow::SmoothScroll => Message::ToggleSmoothScroll,
             SettingsRow::LinkPreviews => Message::ToggleLinkPreviews,
+            SettingsRow::ChangeMarks => Message::Changes(ChangesMessage::Toggle),
             SettingsRow::Footer => Message::ToggleFooter,
             SettingsRow::HiddenFiles => Message::ToggleHidden,
             SettingsRow::MindmapAutocenter => Message::ToggleMindmapAutocenter,
@@ -152,7 +157,13 @@ impl App {
         let switch = |on: bool, toggle: Message| (on != forward).then_some(toggle);
         let message = match self.settings_row() {
             SettingsRow::Theme => {
-                let entries = self.theme_entries();
+                // While matching the system, the arrows walk the themes of
+                // its mode now; a card of the other kind takes a click.
+                let entries: Vec<ThemeEntry> = self
+                    .theme_entries()
+                    .into_iter()
+                    .filter(|e| self.theme_card_message(e).shows_a_theme())
+                    .collect();
                 let current = entries
                     .iter()
                     .position(|e| e.matches_current(&self.theme_id))
@@ -193,6 +204,7 @@ impl App {
                 };
                 (next != self.prefs.toolbar).then_some(Message::SetToolbarMode(next))
             }
+            SettingsRow::MatchSystem => switch(self.follows_system(), Message::ToggleMatchSystem),
             SettingsRow::SoftSyntax => switch(self.prefs.soft_syntax, Message::ToggleSoftSyntax),
             SettingsRow::SmoothScroll => {
                 switch(self.prefs.smooth_scroll, Message::ToggleSmoothScroll)
@@ -200,6 +212,10 @@ impl App {
             SettingsRow::LinkPreviews => {
                 switch(self.prefs.link_previews, Message::ToggleLinkPreviews)
             }
+            SettingsRow::ChangeMarks => switch(
+                self.prefs.show_changes,
+                Message::Changes(ChangesMessage::Toggle),
+            ),
             SettingsRow::Footer => switch(self.show_footer, Message::ToggleFooter),
             SettingsRow::HiddenFiles => switch(self.show_hidden, Message::ToggleHidden),
             SettingsRow::MindmapAutocenter => {
@@ -240,10 +256,12 @@ impl App {
         self.prefs.line_spacing = spacing;
         self.save_prefs();
         // Every measured block height changed with the line height.
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        let preview_measure = self.refresh_full_mindmap_preview_heights();
-        Task::batch([self.measure_window_heights(), preview_measure])
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            let preview_measure = app.refresh_full_mindmap_preview_heights();
+            Task::batch([app.measure_window_heights(), preview_measure])
+        })
     }
 
     pub(super) fn set_reading_width(&mut self, width: crate::theme::ReadingWidth) -> Task<Message> {
@@ -253,9 +271,7 @@ impl App {
         self.prefs.reading_width = width;
         self.save_prefs();
         // Every measured block height changed with the column width.
-        self.height_cache.clear();
-        self.rebuild_virt_here();
-        self.measure_window_heights()
+        self.remeasure_reader()
     }
 
     pub(super) fn set_toolbar_mode(&mut self, mode: crate::prefs::ToolbarMode) -> Task<Message> {
@@ -283,7 +299,7 @@ impl App {
 
     /// Relaunch rmdv with the current file (or folder), then close this window.
     pub(super) fn restart_app(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let exe = match std::env::current_exe() {
@@ -325,7 +341,7 @@ impl App {
         if !path.exists() {
             self.save_prefs();
         }
-        match Self::reveal_file_in_finder(&path) {
+        match crate::platform::reveal(&path) {
             Ok(()) => Task::none(),
             Err(error) => self.show_error_toast(error),
         }
@@ -333,6 +349,11 @@ impl App {
 }
 
 impl Message {
+    /// A theme pick that shows at once.
+    fn shows_a_theme(&self) -> bool {
+        matches!(self, Message::SetTheme(_) | Message::SetCustomTheme(_))
+    }
+
     /// Messages that show another view (a file, folder, or mode). They close
     /// the Settings page first so their result is visible.
     pub(super) fn leaves_settings(&self) -> bool {

@@ -37,6 +37,15 @@ fn fixture(tag: &str, sections: usize) -> (App, PathBuf) {
 /// The section whose heading is the last one at or above the reader's top
 /// line, computed from the outline and the reader's block positions.
 fn section_at_top(app: &App) -> Option<usize> {
+    if app.rich_shown() {
+        let passed = app.outline_sections.iter().rposition(|section| {
+            let block = crate::ipc::lines::block_for_line(section.line, &app.block_lines).unwrap();
+            app.rich_entry_y(block)
+                .is_some_and(|(y, _)| y <= OUTLINE_SPY_SLACK)
+        });
+        // The page's top padding is above the first heading.
+        return passed.or(Some(0));
+    }
     let top = app.body_offset();
     app.outline_sections.iter().rposition(|section| {
         let block = crate::ipc::lines::block_for_line(section.line, &app.block_lines).unwrap();
@@ -237,12 +246,7 @@ fn an_outline_removed_under_the_pointer_does_not_stay_hovered() {
         apply(app, messages);
         assert!(app.outline_hovered);
     };
-    // Zen hides the sidebar with the pointer over the outline.
-    hover(&mut app, &mut ui);
-    send(&mut app, &mut ui, Message::ToggleViewMode);
-    assert!(!app.outline_hovered, "Zen took the outline away");
-    send(&mut app, &mut ui, Message::ToggleViewMode);
-    // Full Mindmap does too.
+    // Full Mindmap hides the sidebar with the pointer over the outline.
     hover(&mut app, &mut ui);
     send(&mut app, &mut ui, Message::ToggleFullMindmap);
     assert!(app.full_mindmap.is_some());

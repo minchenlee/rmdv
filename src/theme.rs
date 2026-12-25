@@ -20,12 +20,16 @@ pub enum ThemePreset {
     Nord,
     Dracula,
     TokyoNight,
+    MacLight,
+    MacDark,
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 10] = [
+    pub const ALL: [ThemePreset; 12] = [
         ThemePreset::OneLight,
         ThemePreset::OneDark,
+        ThemePreset::MacLight,
+        ThemePreset::MacDark,
         ThemePreset::GitHubLight,
         ThemePreset::GitHubDark,
         ThemePreset::SolarizedLight,
@@ -48,6 +52,8 @@ impl ThemePreset {
             ThemePreset::Nord => "Nord",
             ThemePreset::Dracula => "Dracula",
             ThemePreset::TokyoNight => "Tokyo Night",
+            ThemePreset::MacLight => "macOS Light",
+            ThemePreset::MacDark => "macOS Dark",
         }
     }
 
@@ -61,6 +67,7 @@ impl ThemePreset {
                 | ThemePreset::Nord
                 | ThemePreset::Dracula
                 | ThemePreset::TokyoNight
+                | ThemePreset::MacDark
         )
     }
 
@@ -261,6 +268,33 @@ impl SyntaxPalette {
         constant: rgb(255, 158, 100),
         variable: rgb(192, 202, 245), // fg
         punctuation: rgb(169, 177, 214),
+    };
+
+    // Xcode's default light and dark source colors
+    pub const MAC_LIGHT: SyntaxPalette = SyntaxPalette {
+        keyword: rgb(155, 35, 147),
+        type_: rgb(57, 0, 160),
+        function: rgb(50, 109, 116),
+        string: rgb(196, 26, 22),
+        number: rgb(28, 0, 207),
+        comment: rgb(93, 108, 121),
+        operator: rgb(38, 38, 38),
+        constant: rgb(28, 0, 207),
+        variable: rgb(15, 104, 160),
+        punctuation: rgb(38, 38, 38),
+    };
+
+    pub const MAC_DARK: SyntaxPalette = SyntaxPalette {
+        keyword: rgb(252, 95, 163),
+        type_: rgb(208, 168, 255),
+        function: rgb(103, 183, 164),
+        string: rgb(252, 106, 93),
+        number: rgb(208, 191, 105),
+        comment: rgb(127, 140, 152),
+        operator: rgb(221, 221, 221),
+        constant: rgb(208, 191, 105),
+        variable: rgb(65, 161, 192),
+        punctuation: rgb(221, 221, 221),
     };
 }
 
@@ -516,6 +550,58 @@ impl Palette {
         tree_selected_border: rgb(122, 162, 247),
         syntax: SyntaxPalette::TOKYO_NIGHT,
     };
+
+    // The system's own light colors: text, label, and separator tones as on
+    // white document windows. The accent follows System Settings.
+    pub const MAC_LIGHT: Palette = Palette {
+        bg: rgb(255, 255, 255),
+        surface: rgb(255, 255, 255),
+        surface_alt: rgb(240, 240, 243),
+        sidebar: rgb(243, 243, 246),
+        fg: rgb(38, 38, 38),
+        muted: rgb(108, 108, 112),
+        subtle: rgb(154, 154, 160),
+        accent: rgb(0, 122, 255),
+        accent_fg: rgb(255, 255, 255),
+        code_bg: rgb(246, 246, 246),
+        code_border: rgba(0, 0, 0, 0.108),
+        rule: rgba(0, 0, 0, 0.10),
+        selection: rgba(0, 122, 255, 0.24),
+        match_bg: rgba(255, 214, 10, 0.55),
+        match_current_bg: rgba(255, 149, 0, 0.85),
+        scroller: rgba(0, 0, 0, 0.0),
+        scroller_hover: rgba(0, 0, 0, 0.30),
+        indent_guide: rgba(0, 0, 0, 0.08),
+        tree_selected_bg: rgba(0, 122, 255, 0.10),
+        tree_selected_border: rgb(0, 122, 255),
+        syntax: SyntaxPalette::MAC_LIGHT,
+    };
+
+    // The system's own dark colors, with the sidebar a step above the document
+    // as in macOS apps. The accent follows System Settings.
+    pub const MAC_DARK: Palette = Palette {
+        bg: rgb(30, 30, 30),
+        surface: rgb(36, 36, 38),
+        surface_alt: rgb(50, 50, 52),
+        sidebar: rgb(40, 40, 42),
+        fg: rgb(221, 221, 221),
+        muted: rgb(154, 154, 160),
+        subtle: rgb(110, 110, 115),
+        accent: rgb(10, 132, 255),
+        accent_fg: rgb(255, 255, 255),
+        code_bg: rgb(38, 38, 38),
+        code_border: rgba(255, 255, 255, 0.08),
+        rule: rgba(255, 255, 255, 0.10),
+        selection: rgba(10, 132, 255, 0.35),
+        match_bg: rgba(255, 214, 10, 0.40),
+        match_current_bg: rgba(255, 159, 10, 0.85),
+        scroller: rgba(255, 255, 255, 0.0),
+        scroller_hover: rgba(255, 255, 255, 0.22),
+        indent_guide: rgba(255, 255, 255, 0.07),
+        tree_selected_bg: rgba(10, 132, 255, 0.18),
+        tree_selected_border: rgb(10, 132, 255),
+        syntax: SyntaxPalette::MAC_DARK,
+    };
 }
 
 /// Saturation scale of the Soft syntax option, after zeron's muted tones.
@@ -577,6 +663,68 @@ impl Palette {
         relative_luminance(self.bg) < 0.18
     }
 
+    /// The macOS themes with the system's accent color; other themes keep
+    /// their own. Links stay readable whatever the accent is.
+    pub fn with_system_accent(self, accent: Option<Color>) -> Palette {
+        let (Some(accent), true) = (
+            accent,
+            self == Palette::MAC_LIGHT || self == Palette::MAC_DARK,
+        ) else {
+            return self;
+        };
+        let accent = legible(accent, &[self.bg, self.sidebar], 3.0);
+        let accent_fg = if contrast_ratio(Color::WHITE, accent) >= 3.0 {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        let tint = |color: Color| Color {
+            a: color.a,
+            ..accent
+        };
+        Palette {
+            accent,
+            accent_fg,
+            selection: tint(self.selection),
+            tree_selected_bg: tint(self.tree_selected_bg),
+            tree_selected_border: accent,
+            ..self
+        }
+    }
+
+    /// The palette under Accessibility → Increase contrast: secondary text
+    /// reads like body text and every line is drawn firmly.
+    pub fn with_increased_contrast(self, increase: bool) -> Palette {
+        if !increase {
+            return self;
+        }
+        let grounds = [self.bg, self.sidebar, self.code_bg];
+        let line = self.ink(0.45);
+        Palette {
+            fg: legible(self.fg, &grounds, 10.0),
+            muted: legible(self.muted, &grounds, 7.0),
+            subtle: legible(self.subtle, &grounds, 4.5),
+            accent: legible(self.accent, &grounds, 4.5),
+            code_border: line,
+            rule: line,
+            indent_guide: self.ink(0.25),
+            scroller_hover: self.ink(0.6),
+            ..self
+        }
+    }
+
+    /// The window chrome while another window has the keys: the selection
+    /// loses its accent and the text steps back.
+    pub fn inactive(self) -> Palette {
+        Palette {
+            tree_selected_bg: self.hover(),
+            tree_selected_border: self.border_strong(),
+            muted: mix(self.muted, self.sidebar, 0.25),
+            subtle: mix(self.subtle, self.sidebar, 0.25),
+            ..self
+        }
+    }
+
     /// Neutral tint: white over dark backgrounds, black over light ones.
     pub fn ink(&self, alpha: f32) -> Color {
         if self.is_dark() {
@@ -633,9 +781,58 @@ impl Palette {
         }
     }
 
+    /// The bar beside text that is new since it was last read.
+    pub fn added(&self) -> Color {
+        let green = if self.is_dark() {
+            rgb(63, 185, 80)
+        } else {
+            rgb(26, 127, 55)
+        };
+        legible(green, &[self.bg, self.popover()], 3.0)
+    }
+
+    /// The mark where text was removed.
+    pub fn removed(&self) -> Color {
+        let red = if self.is_dark() {
+            rgb(248, 81, 73)
+        } else {
+            rgb(207, 34, 46)
+        };
+        legible(red, &[self.bg, self.popover()], 3.0)
+    }
+
+    /// Fill behind new words in the document.
+    pub fn added_tint(&self) -> Color {
+        self.change_tint(self.added(), self.bg)
+    }
+
+    /// Fill behind removed words, on a floating card.
+    pub fn removed_tint(&self) -> Color {
+        self.change_tint(self.removed(), self.popover())
+    }
+
+    /// `color` as thin as the text over it needs.
+    fn change_tint(&self, color: Color, ground: Color) -> Color {
+        let readable = contrast_ratio(self.fg, ground).min(4.5) * 0.95;
+        let mut a = if self.is_dark() { 0.24 } else { 0.16 };
+        while a > 0.08 && contrast_ratio(self.fg, mix(ground, color, a)) < readable {
+            a -= 0.01;
+        }
+        Color { a, ..color }
+    }
+
     /// Fill of keycaps and static chips.
     pub fn chip(&self) -> Color {
         self.ink(0.06)
+    }
+
+    /// Opaque fill of a segmented control's selected option.
+    pub fn thumb(&self) -> Color {
+        if self.is_dark() {
+            mix(self.bg, Color::WHITE, 0.16)
+        } else {
+            mix(self.bg, Color::WHITE, 0.9)
+        }
     }
 
     /// Fill of text inputs: a faint lift in dark themes, white in light ones.
@@ -656,6 +853,23 @@ impl Palette {
     pub fn border_strong(&self) -> Color {
         self.hairline(0.14)
     }
+
+    /// Solid opaque fill of floating menus (context menu, `/` menu, selection
+    /// toolbar, Turn into, link editor), matching `popover`.
+    pub fn floating_menu_bg(&self) -> Color {
+        self.popover()
+    }
+
+    /// Primary text color inside opaque floating menus.
+    pub fn floating_menu_fg(&self) -> Color {
+        self.fg
+    }
+
+    /// Muted hint color inside opaque floating menus: nudged toward
+    /// `floating_menu_fg` so hints meet >= 3.0 contrast on `popover`.
+    pub fn floating_menu_muted(&self) -> Color {
+        mix(self.muted, self.floating_menu_fg(), 0.36)
+    }
 }
 
 /// Linear blend from `a` toward `b`; `t` = 0 keeps `a`. The result is opaque.
@@ -665,6 +879,29 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
         a.g + (b.g - a.g) * t,
         a.b + (b.b - a.b) * t,
     )
+}
+
+/// `color`, moved toward black or white just far enough to reach the contrast
+/// `floor` on every one of `grounds`. A color that already does is unchanged.
+pub fn legible(color: Color, grounds: &[Color], floor: f32) -> Color {
+    let worst = |c: Color| {
+        grounds
+            .iter()
+            .map(|ground| contrast_ratio(c, *ground))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if worst(color) >= floor {
+        return color;
+    }
+    let pole = if worst(Color::WHITE) >= worst(Color::BLACK) {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    };
+    (1..=20)
+        .map(|step| mix(color, pole, step as f32 * 0.05))
+        .find(|c| worst(*c) >= floor)
+        .unwrap_or(pole)
 }
 
 /// WCAG 2 relative luminance of the color's RGB channels; alpha is ignored.
@@ -692,7 +929,7 @@ pub const READING_MAX_PX: f32 = 832.0;
 /// Heading line height. Fixed: the Line spacing setting changes body text only.
 pub const HEADING_LINE_HEIGHT: f32 = 1.3;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Typography {
     pub body_size: f32,
     /// Body line height, relative to the font size.
@@ -866,10 +1103,14 @@ impl ReadingWidth {
 /// 6 / 10 / 16 plus a glyph-sized step, a table step, and fully rounded ends.
 /// Call sites name a step, so a visual pass retunes radii here in one place.
 pub mod radius {
+    /// Highlighted text: search hits and `==marks==`.
+    pub const MARK: f32 = 3.0;
     /// Inline code, keycaps, and other glyph-sized chips.
     pub const XS: f32 = 4.0;
     /// Controls and list rows.
     pub const SM: f32 = 6.0;
+    /// Segmented-control tracks: `SM` segments plus their 2 px inset.
+    pub const TRACK: f32 = 8.0;
     /// Code blocks, toasts, popovers, and floating islands.
     pub const MD: f32 = 10.0;
     /// Markdown table frames: a little softer than code blocks.
@@ -892,14 +1133,16 @@ pub mod shadow {
         }
     }
 
+    /// The raised option of a segmented control.
+    pub const THUMB: Shadow = drop(0.10, 1.0, 2.0);
     /// Floating keyboard hints.
     pub const HINT: Shadow = drop(0.22, 5.0, 14.0);
-    /// Centered cards such as the welcome screen.
-    pub const CARD: Shadow = drop(0.18, 8.0, 30.0);
+    /// Centered cards such as an open error.
+    pub const CARD: Shadow = drop(0.10, 6.0, 28.0);
     /// Framed overlays: command palette and pickers.
-    pub const DIALOG: Shadow = drop(0.28, 14.0, 50.0);
+    pub const DIALOG: Shadow = drop(0.22, 10.0, 40.0);
     /// The shortcuts sheet, the highest surface.
-    pub const SHEET: Shadow = drop(0.35, 18.0, 60.0);
+    pub const SHEET: Shadow = drop(0.24, 12.0, 48.0);
     /// Context menus: a small surface right under the pointer.
     pub const MENU: Shadow = drop(0.26, 6.0, 20.0);
     /// Dims the document behind a modal overlay.
@@ -920,6 +1163,8 @@ pub fn palette_for(preset: ThemePreset) -> Palette {
         ThemePreset::Nord => Palette::NORD,
         ThemePreset::Dracula => Palette::DRACULA,
         ThemePreset::TokyoNight => Palette::TOKYO_NIGHT,
+        ThemePreset::MacLight => Palette::MAC_LIGHT,
+        ThemePreset::MacDark => Palette::MAC_DARK,
     }
 }
 
@@ -927,10 +1172,16 @@ pub fn resolve_mode(mode: ThemeMode) -> ThemePreset {
     match mode {
         ThemeMode::Light => ThemePreset::OneLight,
         ThemeMode::Dark => ThemePreset::OneDark,
-        ThemeMode::System => match dark_light::detect() {
-            dark_light::Mode::Dark => ThemePreset::OneDark,
-            _ => ThemePreset::OneLight,
-        },
+        ThemeMode::System => system_preset(crate::system_look::current().dark),
+    }
+}
+
+/// The theme for a light or dark system when none was picked for it.
+pub fn system_preset(dark: bool) -> ThemePreset {
+    if dark {
+        ThemePreset::OneDark
+    } else {
+        ThemePreset::OneLight
     }
 }
 
@@ -974,6 +1225,8 @@ pub fn preset_slug(p: ThemePreset) -> &'static str {
         ThemePreset::Nord => "nord",
         ThemePreset::Dracula => "dracula",
         ThemePreset::TokyoNight => "tokyo-night",
+        ThemePreset::MacLight => "macos-light",
+        ThemePreset::MacDark => "macos-dark",
     }
 }
 
@@ -1049,6 +1302,99 @@ mod tests {
             }
             let ratio = contrast_ratio(pal.accent_fg, pal.accent);
             assert!(ratio >= 3.0, "{preset:?} accent_fg/accent = {ratio:.2}");
+
+            // Floating menu text & hints over solid popover background.
+            let menu_bg = pal.floating_menu_bg();
+            assert_eq!(menu_bg, pal.popover(), "{preset:?}");
+            assert!((menu_bg.a - 1.0).abs() < 1e-6, "{preset:?}");
+            let fg_ratio = contrast_ratio(pal.floating_menu_fg(), menu_bg);
+            assert!(
+                fg_ratio >= 4.5,
+                "{preset:?} floating_menu fg/popover = {fg_ratio:.2}"
+            );
+            let hint_ratio = contrast_ratio(pal.floating_menu_muted(), menu_bg);
+            assert!(
+                hint_ratio >= 3.0,
+                "{preset:?} floating_menu muted/popover = {hint_ratio:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn change_marks_stand_out_and_text_over_them_stays_readable() {
+        let presets = ThemePreset::ALL.iter().map(|p| palette_for(*p));
+        let bundled = crate::theme_load::bundled().iter().map(|t| t.palette);
+        for pal in presets.chain(bundled) {
+            for color in [pal.added(), pal.removed()] {
+                assert!(contrast_ratio(color, pal.bg) >= 3.0, "{pal:?}");
+                assert!(contrast_ratio(color, pal.popover()) >= 3.0, "{pal:?}");
+            }
+            for (tint, ground) in [
+                (pal.added_tint(), pal.bg),
+                (pal.removed_tint(), pal.popover()),
+            ] {
+                let filled = mix(ground, tint, tint.a);
+                let plain = contrast_ratio(pal.fg, ground);
+                let over = contrast_ratio(pal.fg, filled);
+                assert!(over >= plain.min(4.5) * 0.95, "{over} {plain} {pal:?}");
+                let shift = (filled.r - ground.r).abs() + (filled.g - ground.g).abs();
+                assert!(shift >= 0.05, "{tint:?} can't be seen: {pal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn increased_contrast_lifts_every_preset() {
+        for preset in ThemePreset::ALL {
+            let pal = palette_for(preset);
+            assert_eq!(pal.with_increased_contrast(false), pal);
+            let strong = pal.with_increased_contrast(true);
+            for ground in [pal.bg, pal.sidebar, pal.code_bg] {
+                for (name, color, floor) in [
+                    ("fg", strong.fg, 10.0),
+                    ("muted", strong.muted, 7.0),
+                    ("subtle", strong.subtle, 4.5),
+                    ("accent", strong.accent, 4.5),
+                ] {
+                    let ratio = contrast_ratio(color, ground);
+                    assert!(ratio >= floor, "{preset:?} {name} = {ratio:.2}");
+                }
+            }
+            assert!(strong.rule.a > pal.rule.a || pal.rule.a == 1.0);
+        }
+    }
+
+    #[test]
+    fn only_the_macos_themes_take_the_system_accent() {
+        let yellow = Color::from_rgb(1.0, 0.8, 0.0);
+        for preset in ThemePreset::ALL {
+            let pal = palette_for(preset);
+            assert_eq!(pal.with_system_accent(None), pal);
+            let tinted = pal.with_system_accent(Some(yellow));
+            if !matches!(preset, ThemePreset::MacLight | ThemePreset::MacDark) {
+                assert_eq!(tinted, pal, "{preset:?} keeps its own accent");
+                continue;
+            }
+            assert_ne!(tinted.accent, pal.accent);
+            // A bright accent is darkened until links read on white.
+            assert!(contrast_ratio(tinted.accent, tinted.bg) >= 3.0);
+            assert!(contrast_ratio(tinted.accent_fg, tinted.accent) >= 3.0);
+            assert_eq!(tinted.selection.a, pal.selection.a);
+        }
+    }
+
+    #[test]
+    fn an_inactive_window_drops_the_accent_from_its_selection() {
+        for preset in ThemePreset::ALL {
+            let pal = palette_for(preset);
+            let inactive = pal.inactive();
+            let c = inactive.tree_selected_bg;
+            assert_eq!((c.r, c.g), (c.g, c.b), "{preset:?}: a neutral fill");
+            assert!(
+                contrast_ratio(inactive.muted, pal.sidebar)
+                    < contrast_ratio(pal.muted, pal.sidebar)
+            );
+            assert_eq!(inactive.fg, pal.fg);
         }
     }
 

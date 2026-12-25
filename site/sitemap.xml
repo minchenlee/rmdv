@@ -1,9 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://rmdv.mclee.dev/</loc>
-    <lastmod>2026-12-06</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/"/>
+    <lastmod>2026-12-24</lastmod>
   </url>
 </urlset>

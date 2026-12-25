@@ -8,7 +8,7 @@
   Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()
   Cross-Origin-Opener-Policy: same-origin
   X-Frame-Options: DENY
-  Content-Security-Policy: default-src 'self'; base-uri 'self'; script-src 'self' 'sha256-cQMvjaj2mTY9MNXhXyX5u6KCM8l8fOpM7SuRi46uTVw=' 'sha256-s6Vf1flPBeHt+b1v5JjlVUH/3N4EPF6iByx1A2BFsbI=' 'sha256-i8ES2rSbUxB9H4Rnkz8pbBCQTLc2UObFlhmPMzjEISw=' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; media-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com https://cloudflareinsights.com; form-action 'none'; frame-ancestors 'none'; object-src 'none'; manifest-src 'self'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; script-src 'self' 'sha256-cQMvjaj2mTY9MNXhXyX5u6KCM8l8fOpM7SuRi46uTVw=' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; media-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com https://cloudflareinsights.com; form-action 'none'; frame-ancestors 'none'; object-src 'none'; manifest-src 'self'; upgrade-insecure-requests
 
 # Long-lived, content-stable assets.
 /assets/*
@@ -22,4 +22,13 @@
   Cache-Control: public, max-age=0, must-revalidate
 
 /index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/zh-tw/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/changelog/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/zh-tw/changelog/
   Cache-Control: public, max-age=0, must-revalidate

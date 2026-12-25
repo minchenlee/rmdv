@@ -10,6 +10,7 @@
 //! The menu never takes those keys itself (see `crate::native_menu`).
 
 use super::*;
+use crate::app::rich::InsertKind;
 use crate::native_menu::{self, Action, Entry, Key, Menu, Mods, Native, Role, Shortcut};
 
 /// An Open Recent title: the name, then the folder it is in.
@@ -86,8 +87,8 @@ impl Message {
                 | Message::BodyScrolled(_)
                 | Message::TableScrolled
                 | Message::MindmapPanelDragMove(_)
-                | Message::FullMindmapPanelDragMove(_)
                 | Message::WindowMoved(..)
+                | Message::Changes(ChangesMessage::Tick)
         )
     }
 }
@@ -110,6 +111,8 @@ pub(super) enum MenuCommand {
     Copy,
     Paste,
     SelectAll,
+    InsertImage,
+    InsertFile,
     Find,
     FindInVault,
     View(ToolbarView),
@@ -127,6 +130,11 @@ pub(super) enum MenuCommand {
     CommandPalette,
     Back,
     Forward,
+    GoToHeading,
+    NextChange,
+    PreviousChange,
+    MarkAllRead,
+    ReopenTab,
     Tab(u8),
     NextTab,
     PreviousTab,
@@ -182,7 +190,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 50] = [
+    pub(super) const ALL: [MenuCommand; 56] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -198,12 +206,13 @@ impl MenuCommand {
         MenuCommand::Copy,
         MenuCommand::Paste,
         MenuCommand::SelectAll,
+        MenuCommand::InsertImage,
+        MenuCommand::InsertFile,
         MenuCommand::Find,
         MenuCommand::FindInVault,
         MenuCommand::View(ToolbarView::Read),
         MenuCommand::View(ToolbarView::Edit),
         MenuCommand::View(ToolbarView::Mindmap),
-        MenuCommand::View(ToolbarView::FullMindmap),
         MenuCommand::ToggleSidebar,
         MenuCommand::AlwaysShowToolbar,
         MenuCommand::ToggleFooter,
@@ -218,6 +227,11 @@ impl MenuCommand {
         MenuCommand::CommandPalette,
         MenuCommand::Back,
         MenuCommand::Forward,
+        MenuCommand::GoToHeading,
+        MenuCommand::NextChange,
+        MenuCommand::PreviousChange,
+        MenuCommand::MarkAllRead,
+        MenuCommand::ReopenTab,
         MenuCommand::Tab(0),
         MenuCommand::Tab(1),
         MenuCommand::Tab(2),
@@ -288,11 +302,11 @@ impl MenuCommand {
             C::Refresh => keyed(p("Refresh File / Folder"), Shortcut::cmd('r'), |m| {
                 matches!(m, Message::Refresh)
             }),
-            C::RevealInFinder => {
-                keyed(p("Reveal File in Finder"), Shortcut::cmd_option('r'), |m| {
-                    matches!(m, Message::RevealFileInFinder)
-                })
-            }
+            C::RevealInFinder => keyed(
+                p(crate::platform::REVEAL_FILE),
+                Shortcut::cmd_option('r'),
+                |m| matches!(m, Message::RevealFileInFinder),
+            ),
             C::CopyPath => keyed(
                 p("Copy Focused File Path"),
                 Shortcut::cmd_option('c'),
@@ -308,6 +322,8 @@ impl MenuCommand {
             C::Copy => pointer(own("Copy"), Some(Shortcut::cmd('c'))),
             C::Paste => pointer(own("Paste"), Some(Shortcut::cmd('v'))),
             C::SelectAll => pointer(own("Select All"), Some(Shortcut::cmd('a'))),
+            C::InsertImage => pointer(own("Insert Image…"), None),
+            C::InsertFile => pointer(own("Insert File…"), None),
             C::Find => keyed(p("Find in Document"), Shortcut::cmd('f'), |m| {
                 matches!(m, Message::ToggleSearch)
             }),
@@ -316,12 +332,11 @@ impl MenuCommand {
             }),
             // The toolbar's view names; the shortcuts are its tooltips'.
             C::View(ToolbarView::Read) => pointer(own("Read"), None),
-            C::View(ToolbarView::Edit) => pointer(own("Edit"), Some(Shortcut::cmd('e'))),
+            C::View(ToolbarView::Edit) => pointer(own("Source"), Some(Shortcut::cmd_shift('e'))),
             C::View(ToolbarView::Mindmap) => pointer(own("Mind Map"), Some(Shortcut::cmd('m'))),
-            C::View(ToolbarView::FullMindmap) => {
-                pointer(own("Full Mindmap"), Some(Shortcut::cmd_shift('m')))
-            }
-            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('b'), |m| {
+            // ⌘\ works everywhere; ⌘B is bold while the WYSIWYG surface has a
+            // caret (MDV-051 decisions, 2026-11-13).
+            C::ToggleSidebar => keyed(p("Toggle Sidebar"), Shortcut::cmd('\\'), |m| {
                 matches!(m, Message::ToggleSidebar)
             }),
             C::AlwaysShowToolbar => pointer(own("Always Show Toolbar"), None),
@@ -358,6 +373,16 @@ impl MenuCommand {
             }),
             C::Forward => keyed(p("Go Forward"), Shortcut::cmd(']'), |m| {
                 matches!(m, Message::HistoryGo(HistoryDir::Forward))
+            }),
+            C::GoToHeading => keyed(p("Go to Heading…"), Shortcut::cmd_shift('o'), |m| {
+                matches!(m, Message::OpenHeadingList)
+            }),
+            // A menu can't have their keys, `n` and `N`: those type text.
+            C::NextChange => pointer(own("Next Change"), None),
+            C::PreviousChange => pointer(own("Previous Change"), None),
+            C::MarkAllRead => pointer(p("Mark All Files as Read"), None),
+            C::ReopenTab => keyed(p("Reopen Closed Tab"), Shortcut::cmd_shift('t'), |m| {
+                matches!(m, Message::TabReopenClosed)
             }),
             C::Tab(index) => {
                 let index = usize::from(index).min(TAB_SHORTCUTS - 1);
@@ -478,6 +503,7 @@ fn char_code(c: char) -> Option<iced::keyboard::key::Code> {
         'x' => Code::KeyX,
         'y' => Code::KeyY,
         'z' => Code::KeyZ,
+        '\\' => Code::Backslash,
         '0' => Code::Digit0,
         '1' => Code::Digit1,
         '2' => Code::Digit2,
@@ -560,10 +586,13 @@ impl App {
                 Entry::Separator,
                 item(C::CloseTab),
                 item(C::CloseWindow),
+                item(C::ReopenTab),
                 Entry::Separator,
                 item(C::Refresh),
                 item(C::RevealInFinder),
                 item(C::CopyPath),
+                Entry::Separator,
+                item(C::MarkAllRead),
             ],
         );
         let edit = menu(
@@ -578,6 +607,9 @@ impl App {
                 item(C::Paste),
                 item(C::SelectAll),
                 Entry::Separator,
+                item(C::InsertImage),
+                item(C::InsertFile),
+                Entry::Separator,
                 item(C::Find),
                 item(C::FindInVault),
             ],
@@ -589,7 +621,6 @@ impl App {
                 item(C::View(ToolbarView::Read)),
                 item(C::View(ToolbarView::Edit)),
                 item(C::View(ToolbarView::Mindmap)),
-                item(C::View(ToolbarView::FullMindmap)),
                 Entry::Separator,
                 item(C::ToggleSidebar),
                 item(C::AlwaysShowToolbar),
@@ -620,6 +651,10 @@ impl App {
             vec![
                 item(C::Back),
                 item(C::Forward),
+                item(C::GoToHeading),
+                Entry::Separator,
+                item(C::NextChange),
+                item(C::PreviousChange),
                 Entry::Separator,
                 Entry::Submenu(menu("Tabs", Role::Plain, tabs)),
                 item(C::NextTab),
@@ -717,6 +752,12 @@ impl App {
             && !context.overlay_open
             && !context.vault_open
             && !context.settings_open;
+        // The WYSIWYG surface, while it has the caret.
+        let surface_keys = context.rich_editing
+            && !context.focused
+            && !context.overlay_open
+            && !context.vault_open
+            && !context.settings_open;
         // The cursor, not the selected text: a whole-file selection would
         // be copied on every update.
         let editor_selected = editor_keys
@@ -733,7 +774,10 @@ impl App {
             // partial selection is its text widget's own.
             C::Copy => matches!(key(Shortcut::cmd('c')), Message::CopyDocument)
                 .then_some(Message::CopyDocument),
-            C::Paste => editor_keys.then_some(Message::EditorMenuPaste),
+            C::Paste if editor_keys => Some(Message::EditorMenuPaste),
+            C::Paste => surface_keys.then_some(Message::RichMenuPaste),
+            C::InsertImage => surface_keys.then_some(Message::RichMenuInsert(InsertKind::Image)),
+            C::InsertFile => surface_keys.then_some(Message::RichMenuInsert(InsertKind::File)),
             C::SelectAll if editor_keys => Some(Message::EditorAction(
                 iced::widget::text_editor::Action::SelectAll,
             )),
@@ -745,8 +789,8 @@ impl App {
             C::View(view) => {
                 let enabled = match view {
                     ToolbarView::Read => has_file || full_mindmap,
-                    ToolbarView::Edit | ToolbarView::Mindmap => has_file,
-                    ToolbarView::FullMindmap => has_file || self.workspace.is_some(),
+                    ToolbarView::Edit => has_file,
+                    ToolbarView::Mindmap => has_file || self.workspace.is_some(),
                 };
                 (enabled && !context.overlay_open).then_some(Message::ToolbarView(view))
             }
@@ -755,6 +799,12 @@ impl App {
             // Palette commands: where the palette could open.
             C::ToggleFooter => palette_allowed().then_some(Message::ToggleFooter),
             C::PickTheme => palette_allowed().then_some(Message::OpenThemePicker),
+            C::NextChange => (palette_allowed() && self.can_step())
+                .then_some(Message::Changes(ChangesMessage::Step(1))),
+            C::PreviousChange => (palette_allowed() && self.can_step())
+                .then_some(Message::Changes(ChangesMessage::Step(-1))),
+            C::MarkAllRead => (palette_allowed() && self.any_unread())
+                .then_some(Message::Changes(ChangesMessage::ReadAll)),
             C::Website => Some(Message::OpenLink(WEBSITE.to_string())),
             _ => None,
         }
@@ -817,17 +867,14 @@ impl App {
         match command {
             C::View(view) => {
                 let current = match self.view_mode {
-                    _ if full_mindmap => ToolbarView::FullMindmap,
+                    _ if full_mindmap => ToolbarView::Mindmap,
                     ViewMode::Rendered => ToolbarView::Read,
                     ViewMode::Raw => ToolbarView::Edit,
                     ViewMode::Mindmap => ToolbarView::Mindmap,
                 };
                 view == current
             }
-            C::ToggleSidebar => self.sidebar_open && !full_mindmap,
             C::AlwaysShowToolbar => self.prefs.toolbar == crate::prefs::ToolbarMode::Always,
-            C::ToggleFooter => self.show_footer,
-            C::ShowHidden => self.show_hidden,
             C::Tab(index) => {
                 usize::from(index) < self.tabs.len() && self.tabs.active == usize::from(index)
             }
@@ -835,9 +882,15 @@ impl App {
         }
     }
 
-    /// The tab titles now, by tag: a tab item names its file ("Tab 2:
-    /// b.md").
+    /// The titles that change, by tag: a tab item names its file ("Tab 2:
+    /// b.md"), and an item that shows or hides something says which, as in
+    /// other macOS apps.
     pub(super) fn menu_titles(&self) -> Vec<(u32, String)> {
+        let show_hide = |command: MenuCommand, shown: bool, what: &str| {
+            let verb = if shown { "Hide" } else { "Show" };
+            (command.tag(), format!("{verb} {what}"))
+        };
+        let sidebar = self.sidebar_open && self.full_mindmap.is_none();
         (0..TAB_SHORTCUTS as u8)
             .map(|index| {
                 let base = TAB_TITLES[usize::from(index)];
@@ -847,6 +900,11 @@ impl App {
                 };
                 (MenuCommand::Tab(index).tag(), title)
             })
+            .chain([
+                show_hide(MenuCommand::ToggleSidebar, sidebar, "Sidebar"),
+                show_hide(MenuCommand::ToggleFooter, self.show_footer, "Status Footer"),
+                show_hide(MenuCommand::ShowHidden, self.show_hidden, "Hidden Files"),
+            ])
             .collect()
     }
 
@@ -959,7 +1017,7 @@ mod tests {
         app
     }
 
-    /// The same file in the Zen editor.
+    /// The same file in the source view.
     pub(in crate::app) fn editing_app() -> App {
         let mut app = reader_app();
         let _ = app.update(Message::ToggleViewMode);
@@ -1196,7 +1254,7 @@ mod tests {
         let _ = vault.update(Message::OpenVaultSearch);
         assert!(vault.vault_open);
         out.push(("vault", vault));
-        // The pages cover the Zen editor, which keeps its buffer.
+        // The pages cover the source view, which keeps its buffer.
         let mut editing_vault = editing_app();
         let _ = editing_vault.update(Message::OpenVaultSearch);
         assert!(editing_vault.vault_open && editing_vault.editor.is_some());
@@ -1357,7 +1415,7 @@ mod tests {
         }
     }
 
-    /// The vault page and Settings cover the Zen editor and own the keys:
+    /// The vault page and Settings cover the source view and own the keys:
     /// the Edit items must not reach the hidden buffer, with or without a
     /// selection in it.
     #[test]
@@ -1403,14 +1461,14 @@ mod tests {
             Some(Message::ToolbarView(ToolbarView::Edit))
         ));
         assert!(matches!(
-            reader.menu_message(C::View(ToolbarView::FullMindmap)),
-            Some(Message::ToolbarView(ToolbarView::FullMindmap))
+            reader.menu_message(C::View(ToolbarView::Mindmap)),
+            Some(Message::ToolbarView(ToolbarView::Mindmap))
         ));
         let mut welcome = App::default();
         welcome.workspace = None;
         assert!(welcome.menu_message(C::View(ToolbarView::Edit)).is_none());
         assert!(welcome
-            .menu_message(C::View(ToolbarView::FullMindmap))
+            .menu_message(C::View(ToolbarView::Mindmap))
             .is_none());
         assert!(matches!(
             reader.menu_message(C::AlwaysShowToolbar),
@@ -1503,9 +1561,9 @@ mod tests {
         let checked = |command: MenuCommand| state.is_checked(command.tag());
         assert!(checked(C::View(ToolbarView::Read)));
         assert!(!checked(C::View(ToolbarView::Edit)));
-        assert_eq!(checked(C::ToggleSidebar), app.sidebar_open);
-        assert_eq!(checked(C::ShowHidden), app.show_hidden);
-        assert_eq!(checked(C::ToggleFooter), app.show_footer);
+        for command in [C::ToggleSidebar, C::ShowHidden, C::ToggleFooter] {
+            assert!(!checked(command), "{command:?} says Show or Hide instead");
+        }
         assert_eq!(
             checked(C::AlwaysShowToolbar),
             app.prefs.toolbar == crate::prefs::ToolbarMode::Always
@@ -1518,8 +1576,7 @@ mod tests {
         let mut full = reader_app();
         let _ = full.update(Message::ToggleFullMindmap);
         let full = full.menu_state();
-        assert!(full.is_checked(C::View(ToolbarView::FullMindmap).tag()));
-        assert!(!full.is_checked(C::ToggleSidebar.tag()), "no sidebar shows");
+        assert!(full.is_checked(C::View(ToolbarView::Mindmap).tag()));
 
         let mut confirm = editing_app();
         confirm.dirty = true;
@@ -1547,11 +1604,51 @@ mod tests {
         assert_eq!(title(0), Some("Tab 1: a.md"));
         assert_eq!(title(1), Some("Tab 2: b.md"));
         assert_eq!(title(2), Some("Tab 3"));
-        assert_eq!(titles.len(), TAB_SHORTCUTS);
         let state = app.menu_state();
         assert!(state.is_checked(MenuCommand::Tab(1).tag()));
         assert!(state.is_enabled(MenuCommand::Tab(1).tag()));
         assert!(!state.is_enabled(MenuCommand::Tab(2).tag()));
+    }
+
+    #[test]
+    fn show_and_hide_items_name_what_a_click_does() {
+        let mut app = reader_app();
+        let title = |app: &App, command: MenuCommand| {
+            app.menu_titles()
+                .into_iter()
+                .find(|(tag, _)| *tag == command.tag())
+                .map(|(_, title)| title)
+                .expect("a live title")
+        };
+        for (command, message, what) in [
+            (
+                MenuCommand::ToggleSidebar,
+                Message::ToggleSidebar,
+                "Sidebar",
+            ),
+            (
+                MenuCommand::ToggleFooter,
+                Message::ToggleFooter,
+                "Status Footer",
+            ),
+            (
+                MenuCommand::ShowHidden,
+                Message::ToggleHidden,
+                "Hidden Files",
+            ),
+        ] {
+            let before = title(&app, command);
+            let _ = app.update(message);
+            let after = title(&app, command);
+            assert_ne!(before, after);
+            for shown in [&before, &after] {
+                assert!(
+                    *shown == format!("Show {what}") || *shown == format!("Hide {what}"),
+                    "{shown}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(app.prefs_persistence_path.clone().unwrap());
     }
 
     #[test]
@@ -1567,7 +1664,7 @@ mod tests {
             let _ = app.update(Message::Noop);
         }
         assert_eq!(app.menu_pushed.pushes, [1, 1, 1], "nothing changed");
-        let _ = app.update(Message::ToggleSidebar);
+        let _ = app.update(Message::SetToolbarMode(crate::prefs::ToolbarMode::OnHover));
         assert_eq!(app.menu_pushed.pushes, [2, 1, 1], "only the state changed");
         app.tabs
             .open_after_active(crate::tabs::Tab::new("/tmp/menu-bar-ws/z.md".into(), None));
@@ -1601,7 +1698,6 @@ mod tests {
                 Message::ReaderAutoScrollTick,
                 Message::TableScrolled,
                 Message::MindmapPanelDragMove(300.0),
-                Message::FullMindmapPanelDragMove(300.0),
                 Message::WindowMoved(window, Point::new(5.0, 6.0)),
             ]
         };

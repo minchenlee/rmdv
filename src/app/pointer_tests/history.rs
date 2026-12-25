@@ -138,6 +138,8 @@ pub(super) fn settle(app: &mut App, ui: &mut PointerUi) {
 }
 
 pub(super) fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
+    // The wheel ends a jump's hold, as `App::subscription` listens for.
+    send(app, ui, Message::SmoothScrollStop);
     for _ in 0..steps {
         let messages = ui.wheel(app, READER);
         for message in messages {
@@ -148,6 +150,9 @@ pub(super) fn scroll_down(app: &mut App, ui: &mut PointerUi, steps: usize) {
 }
 
 pub(super) fn offset(app: &App) -> f32 {
+    if let Some((y, ..)) = app.rich_extent().filter(|_| app.rich_shown()) {
+        return y;
+    }
     app.body_viewport
         .as_ref()
         .map_or(0.0, |viewport| viewport.absolute_offset().y)
@@ -248,7 +253,7 @@ fn a_second_back_before_the_first_lands_keeps_the_stop_position() {
     // Positions are a fraction of the scroll range.
     let kept = app.history.forward.last().map(|e| e.position);
     assert!(
-        kept.is_some_and(|p| p > 0.05),
+        kept.is_some_and(|p| p.fraction > 0.05),
         "a.md waits on Forward below the top: {kept:?}"
     );
 
@@ -421,7 +426,9 @@ fn a_link_to_another_file_and_a_tab_switch_are_stops() {
 fn back_with_unsaved_edits_keeps_them_and_offers_save() {
     let (mut app, dir) = fixture("dirty");
     let mut ui = PointerUi::new();
-    let (a, b) = (dir.join("a.md"), dir.join("b.md"));
+    // `.tex` saves only on ⌘S.
+    let (a, b) = (dir.join("a.md"), dir.join("b.tex"));
+    std::fs::write(&b, "Text.\n").expect("b.tex");
     open(&mut app, &mut ui, &a);
     open(&mut app, &mut ui, &b);
     send(&mut app, &mut ui, Message::ToggleViewMode);
@@ -434,7 +441,7 @@ fn back_with_unsaved_edits_keeps_them_and_offers_save() {
     );
     assert!(app.dirty);
     back(&mut app, &mut ui);
-    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.md stays open");
+    assert_eq!(app.file.as_deref(), Some(b.as_path()), "b.tex stays open");
     assert!(app.dirty && app.editor.is_some(), "the edits stay");
     let action = app.toast.as_ref().and_then(|t| t.action.as_ref());
     assert!(

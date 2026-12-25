@@ -49,7 +49,7 @@ impl App {
             return self.schedule_tabs_persist();
         }
         self.persist_tabs_now();
-        Task::none()
+        self.read_row_at_rest()
     }
 
     pub(super) fn invalidate_pending_tab_restore(&mut self) {
@@ -69,6 +69,7 @@ impl App {
             generation: self.tab_activation_generation,
             index,
             tab,
+            nav: None,
         };
         self.pending_tab_restore = Some(pending.clone());
         pending
@@ -95,7 +96,7 @@ impl App {
         crate::tabs::normalize_position(viewport.absolute_offset().y / max)
     }
 
-    /// The reading context of the open document. Raw/Zen maps to the
+    /// The reading context of the open document. The source view maps to the
     /// rendered reader, never to unsaved editor text.
     fn current_tab_context(&self) -> TabContext {
         TabContext {
@@ -104,7 +105,8 @@ impl App {
             } else {
                 TabMode::Rendered
             },
-            body_position: Self::scroll_fraction(self.body_viewport.as_ref()),
+            body_position: self.reader_fraction(),
+            place: self.place_now(),
             mindmap_selection: self.mindmap_selected.map(|id| id.0),
             mindmap_panel_open: self.mindmap_panel_open,
         }
@@ -125,7 +127,7 @@ impl App {
         let mut context = self.current_tab_context().normalized();
         // No reader report yet (a load just cleared it, a restore still
         // waits, or the mind map shows): keep the saved position.
-        let unknown = self.body_viewport.is_none()
+        let unknown = (self.body_viewport.is_none() && !self.rich_shown())
             || self.body_restore.is_some()
             || self.view_mode == ViewMode::Mindmap;
         let Some(tab) = self.tabs.active_tab_mut() else {
@@ -133,6 +135,9 @@ impl App {
         };
         if unknown {
             context.body_position = tab.context.body_position;
+            context.place = tab.context.place;
+        } else {
+            self.reading_log.set_position(&tab.path, context.position());
         }
         if tab.context == context {
             return Task::none();
@@ -177,8 +182,7 @@ impl App {
             TabMode::Rendered => ViewMode::Rendered,
         };
         self.editor = None;
-        self.editor_text = None;
-        self.zen_restore = None;
+        self.edit_history.clear();
         self.mindmap_selected = tab
             .context
             .mindmap_selection
@@ -188,11 +192,21 @@ impl App {
                     || self.ast.iter().any(|(block_id, _)| block_id == id)
             });
         self.mindmap_panel_shown = self.mindmap_selected;
-        self.mindmap_panel_open = tab.context.mindmap_panel_open;
-        self.pending_tab_restore = None;
+        // The panel's state is only meaningful for a tab left in the Mindmap.
+        if self.view_mode == ViewMode::Mindmap {
+            self.mindmap_panel_open = tab.context.mindmap_panel_open;
+            // The saved heading can be gone: its id is of an earlier parse.
+            self.mindmap_focus_first_child();
+        }
+        let nav = self.pending_tab_restore.take().and_then(|tab| tab.nav);
         self.history.arriving = None;
-        let position = tab.context.body_position;
-        if position <= 0.0 {
+        // A link to a heading; without that heading the tab keeps its place.
+        if let Some(line) = nav.and_then(|nav| self.nav_line(&nav)) {
+            self.body_restore = None;
+            return Task::done(goto_line_message(line));
+        }
+        let position = tab.context.position();
+        if position.fraction <= 0.0 {
             // The top needs no wait for the new content's size.
             self.body_restore = None;
             return iced::widget::operation::scroll_to(
@@ -211,7 +225,10 @@ impl App {
                 .unwrap_or(0.0);
             if max > 0.0 {
                 self.body_restore = None;
-                return self.restore_body_position(tab.context.body_position);
+                return match position.place {
+                    Some(place) => self.go_to_place(place),
+                    None => self.restore_body_position(position.fraction),
+                };
             }
         }
         Task::none()
@@ -275,7 +292,7 @@ impl App {
             self.vault_open = false;
             return Task::none();
         }
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         if !tab.path.is_file() {
@@ -301,6 +318,7 @@ impl App {
                 self.pending_tab_switch = Some(PendingTabSwitch {
                     index,
                     path: tab.path.clone(),
+                    nav: None,
                 });
                 // The switch keeps the sidebar as it is. A plain workspace
                 // loads at once, so the file follows here; Full Mindmap
@@ -311,7 +329,7 @@ impl App {
             }
         }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         let pending = self.begin_pending_tab_restore(index, tab);
         let generation = pending.generation;
@@ -376,7 +394,7 @@ impl App {
                     self.invalidate_pending_tab_restore();
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     self.invalidate_pending_tab_restore();
                     return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
                 }
@@ -461,7 +479,25 @@ impl App {
         let Some(pending) = self.pending_tab_switch.take() else {
             return Task::none();
         };
-        self.activate_tab(pending.index)
+        let switch = self.activate_tab(pending.index);
+        if let Some(nav) = pending.nav {
+            self.go_there_in_tab(&pending.path, nav);
+        }
+        switch
+    }
+
+    /// The switch just begun to the tab of `path` goes to `nav` once the file
+    /// is there. A blocked switch has nothing waiting, so nothing moves.
+    pub(super) fn go_there_in_tab(&mut self, path: &Path, nav: PendingNav) {
+        if let Some(switch) = self.pending_tab_switch.as_mut() {
+            if switch.path == path {
+                switch.nav = Some(nav);
+            }
+        } else if let Some(restore) = self.pending_tab_restore.as_mut() {
+            if restore.tab.path == path {
+                restore.nav = Some(nav);
+            }
+        }
     }
 
     /// A file opened from the tree or ⌘P: open `path` in a new tab after the
@@ -469,6 +505,9 @@ impl App {
     pub(super) fn open_in_new_tab(&mut self, path: PathBuf) -> Task<Message> {
         let canonical = canonicalize_existing_path(path.clone());
         if let Some(index) = self.tabs.position_of(&canonical) {
+            if self.full_mindmap.is_some() && canonical.is_file() && !self.dirty_after_autosave() {
+                self.aim_tab_at_mindmap(index);
+            }
             return self.activate_tab(index);
         }
         if self.tabs_full() {
@@ -488,6 +527,17 @@ impl App {
         self.load_file_unless_dirty(path)
     }
 
+    /// A file opened from the Mindmap's folder level shows its headings,
+    /// also when it has a tab that was left in the reader.
+    fn aim_tab_at_mindmap(&mut self, index: usize) {
+        let panel_open = self.mindmap_panel_open;
+        if let Some(tab) = self.tabs.tabs.get_mut(index) {
+            tab.context.mode = TabMode::DocumentMindmap;
+            tab.context.mindmap_panel_open = panel_open;
+            self.reader_keys = true;
+        }
+    }
+
     /// Close tab `index`. Closing the active tab shows the tab that takes
     /// its place; closing the last tab leaves the reader as it is.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
@@ -497,7 +547,7 @@ impl App {
             return Task::none();
         }
         let closing_active = index == self.tabs.active;
-        if closing_active && self.dirty {
+        if closing_active && self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         // Waiting switches follow their tab; one for the closed tab ends.
@@ -519,7 +569,9 @@ impl App {
                 pending.index -= 1;
             }
         }
-        self.tabs.close(index);
+        if let Some(tab) = self.tabs.close(index) {
+            self.remember_closed_tab(index, tab);
+        }
         self.persist_tabs_now();
         if !closing_active || self.tabs.is_empty() {
             return Task::none();
@@ -537,7 +589,7 @@ impl App {
     }
 
     pub(super) fn close_window_from_keys(&mut self) -> Task<Message> {
-        if self.dirty {
+        if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         self.close_window_now(None)
@@ -666,13 +718,24 @@ impl App {
                 self.sidebar_open = true;
                 // The last file may be gone: the nearest tab whose file is
                 // still there shows instead, so the other tabs show too.
+                // A file that brought the last launch down stays closed.
+                let culprit = self.take_launch_culprit();
                 let active = self.tabs.active;
                 let order = (active..self.tabs.len()).chain((0..active).rev());
-                let shown = order
-                    .clone()
-                    .find(|&index| self.tabs.get(index).is_some_and(|tab| tab.path.is_file()));
-                match shown {
-                    Some(index) => self.activate_tab(index),
+                let shown = order.clone().find(|&index| {
+                    self.tabs.get(index).is_some_and(|tab| {
+                        tab.path.is_file() && Some(&tab.path) != culprit.as_ref()
+                    })
+                });
+                let notice = match &culprit {
+                    Some(path) => self.show_error_toast(format!(
+                        "rmdv closed while reopening “{}”, so it was left closed",
+                        conflict::shown_name(path)
+                    )),
+                    None => Task::none(),
+                };
+                let open = match shown {
+                    Some(index) => self.reopen_tab_guarded(index),
                     None => {
                         // No file is left: open a tab's folder, if one is.
                         let root = order
@@ -683,7 +746,8 @@ impl App {
                             None => Task::none(),
                         }
                     }
-                }
+                };
+                Task::batch([open, notice])
             }
         }
     }

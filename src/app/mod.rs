@@ -5,6 +5,7 @@ use crate::parser;
 use crate::picker::{self, Picker, PickerMode};
 use crate::render::Highlight;
 use crate::search::{self, Matches};
+use crate::seen::Listing;
 use crate::theme::{self, Palette, ThemeMode, ThemePreset, Typography};
 use crate::tree::{self, Node};
 use crate::workspace_mindmap::{self, WorkspaceGraph, WorkspaceNodeId, WorkspaceNodeKind};
@@ -21,8 +22,16 @@ use std::sync::{
 };
 
 mod image_cache;
+mod key_menu;
 use image_cache::IMAGE_CACHE_BYTE_BUDGET;
 pub use image_cache::{ImageCache, ImageState};
+
+/// Messages between two trims of the shaped-run cache: a few screens of
+/// scrolling.
+const SHAPED_RUNS_TRIM_EVERY: u32 = 256;
+
+/// A replaced document with more blocks than this is freed on another thread.
+const FREE_ON_WORKER_BLOCKS: usize = 512;
 
 const SIDEBAR_WIDTH: f32 = crate::prefs::SIDEBAR_WIDTH_DEFAULT;
 /// Viewports below the reader viewport whose diagrams are rendered ahead;
@@ -38,7 +47,7 @@ const SEARCH_DEBOUNCE_MS: u64 = 80;
 const FILE_FINDER_RESULT_CAP: usize = 200;
 /// Rows the file finder renders; keyboard selection stays within them.
 const FILE_FINDER_ROW_CAP: usize = 80;
-/// The Zen editor's line height, relative to its font size.
+/// The source editor's line height, relative to its font size.
 const EDITOR_LINE_HEIGHT: f32 = 1.55;
 /// Radius of the reader panel's top-left corner next to the sidebar.
 const READER_CORNER_RADIUS: f32 = 24.0;
@@ -47,10 +56,12 @@ const READER_TOP_PAD: f32 = 56.0;
 const KEYBOARD_BUTTON_HEIGHT: f32 = 26.0; // 14px text at 1.3 line-height + 4px vertical padding on each side.
 const KEYBOARD_BUTTON_BOTTOM_PAD: f32 = 12.0;
 const KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD: f32 = 44.0;
-const ZEN_EDITOR_OVERLAY_CLEARANCE: f32 = 2.0;
+const SOURCE_VIEW_OVERLAY_CLEARANCE: f32 = 2.0;
 /// Bottom padding of the body scrollable's content. Its top padding is
 /// `App::body_top_pad`.
 const BODY_BOTTOM_PAD: f32 = 56.0;
+/// Space on either side of the reading column.
+const BODY_SIDE_PAD: f32 = 32.0;
 const TREE_INDENT: f32 = 14.0;
 const SCROLLER_FADE_MS: u64 = 1200;
 /// How long a block's copy button shows its check after a copy.
@@ -80,20 +91,20 @@ const MINDMAP_PANEL_SETTLE_MS: u64 = 75;
 /// Keep the raw editor's final line above the floating keyboard shortcut
 /// button. Its footer-aware bottom offset is also the clearance needed for
 /// the status footer beneath it.
-fn zen_editor_bottom_inset(footer_visible: bool) -> f32 {
+fn source_view_bottom_inset(footer_visible: bool) -> f32 {
     let shortcut_bottom_pad = if footer_visible {
         KEYBOARD_BUTTON_FOOTER_BOTTOM_PAD
     } else {
         KEYBOARD_BUTTON_BOTTOM_PAD
     };
-    shortcut_bottom_pad + KEYBOARD_BUTTON_HEIGHT + ZEN_EDITOR_OVERLAY_CLEARANCE
+    shortcut_bottom_pad + KEYBOARD_BUTTON_HEIGHT + SOURCE_VIEW_OVERLAY_CLEARANCE
 }
 
 /// Space above the raw editor's first line: it clears the hover toolbar's
 /// band, so reaching for the first line does not reveal the toolbar over it.
 /// Always mode lays the editor out below the toolbar, so the line stays put
 /// when the mode changes.
-fn zen_editor_top_inset(mode: crate::prefs::ToolbarMode) -> f32 {
+fn source_view_top_inset(mode: crate::prefs::ToolbarMode) -> f32 {
     match mode {
         crate::prefs::ToolbarMode::OnHover => TOOLBAR_BAND_H,
         crate::prefs::ToolbarMode::Always => TOOLBAR_BAND_H - TOOLBAR_H,
@@ -120,6 +131,14 @@ fn mindmap_panel_width_for_drag(
     (origin + anchor - cursor_x).clamp(MIND_PANEL_MIN, max)
 }
 
+/// Inter semibold, for titles in the chrome.
+fn semibold() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::with_name("Inter")
+    }
+}
+
 fn editor_font() -> iced::Font {
     iced::Font {
         family: iced::font::Family::Name("JetBrains Mono"),
@@ -129,6 +148,9 @@ fn editor_font() -> iced::Font {
     }
 }
 
+mod appearance;
+mod autosave;
+mod changes;
 mod conflict;
 mod context_menu;
 mod dispatch;
@@ -145,6 +167,7 @@ mod link_complete;
 mod link_hover;
 pub use lifecycle::{launch_window_settings, window_settings};
 pub(crate) mod keys;
+mod landing;
 mod list_menus;
 mod loading;
 mod menu_bar;
@@ -153,18 +176,24 @@ mod mindmap_menu;
 mod paths;
 mod preview_worker;
 mod reader_menu;
+mod reading;
+mod recovery;
+mod rich;
 mod scroll_tasks;
 mod settings;
 mod sidebar_peek;
 mod smooth_scroll;
+mod source_view;
 mod tabs;
 mod toolbar;
 mod tree_menu;
 mod tree_ops;
 mod types;
+mod updates;
 mod view;
 mod wiki;
 mod zoom_raster;
+use changes::ChangesMessage;
 use context_menu::*;
 use full_mindmap_state::*;
 
@@ -191,7 +220,7 @@ use types::*;
 pub use types::{
     HistoryDir, MindmapDir, Overlay, PendingNav, PendingRefreshFile, PendingRefreshWorkspace,
     PendingWatcherReload, ReaderHit, ReaderTarget, ScrollerFade, SidebarTab, ThemeEntry, Toast,
-    ToastAction, ToolbarView, ViewMode, ZenRestoreState,
+    ToastAction, ToolbarView, ViewMode,
 };
 use view::*;
 pub(crate) use view::{reader_tip, sleek_scrollable_style};
@@ -207,7 +236,7 @@ pub struct App {
     pub source: String,
     /// Whitespace-separated word count of `source`, refreshed on every parse
     /// so the footer never scans the whole document inside `view()`.
-    source_words: usize,
+    source_words: crate::word_count::Words,
     /// Characters in `source`, for the footer pill.
     source_chars: usize,
     pub ast: Vec<(BlockId, Block)>,
@@ -261,6 +290,11 @@ pub struct App {
     link_complete: Option<link_complete::LinkComplete>,
     /// The disk text that changed under unsaved edits ([`conflict`]).
     external_conflict: Option<conflict::ExternalConflict>,
+    /// Unsaved edits kept on disk, and those an earlier run left
+    /// ([`recovery`]).
+    drafts: recovery::Drafts,
+    /// Where the file being reopened at launch is noted (`None`: nowhere).
+    launch_store: Option<PathBuf>,
     /// Where local history snapshots go (`None`: kept nowhere).
     history_root: Option<PathBuf>,
     /// Whether dot-prefixed dirs/files appear in the tree, picker, and
@@ -305,9 +339,15 @@ pub struct App {
     tree_new_folders: Vec<PathBuf>,
     /// The last file tree row click, for telling a double click.
     tree_last_click: Option<(PathBuf, std::time::Instant)>,
-    /// A double click on a file row gave the arrow keys, Space, and Enter
-    /// to the reader instead of the file tree, until the tree is used again.
+    /// The reader has the arrow keys, Space, and Enter instead of the open
+    /// sidebar, until the sidebar is used again. Opening a file gives them
+    /// to the reader, and so does a press in it; a single click on a file
+    /// row leaves them in the tree, to go on from there. The document
+    /// Mindmap counts as the reader, and takes them when it opens.
     reader_keys: bool,
+    /// The file a single click in the tree is opening, if it is not the
+    /// open one.
+    tree_opening: Option<PathBuf>,
     /// Where the latest right press was, in window coordinates.
     right_press_at: Option<iced::Point>,
     /// The reader element under the latest right press, for the reader's
@@ -317,21 +357,28 @@ pub struct App {
     /// Shown when `vault_open`; workspace-level, so it renders even with no file.
     pub vault_open: bool,
     pub vault_query: String,
-    /// The query the currently-displayed results were searched for. `None` until
-    /// the first search. Enter searches when this differs from `vault_query`
-    /// (query edited), otherwise opens the selected hit.
+    /// The query the currently-displayed results are for. `None` until the
+    /// first ones arrive. It trails `vault_query` while a search runs; Enter
+    /// opens the selected hit only when the two agree.
     pub vault_searched_query: Option<String>,
     pub vault_results: Vec<crate::vault_search::VaultHit>,
-    /// Distinct files in `vault_results`, computed when results change so the
-    /// vault page doesn't re-scan the hit list every frame.
+    /// Matching files and matches in them, including those past the cap on
+    /// `vault_results`.
     pub vault_file_count: usize,
+    pub vault_match_count: usize,
     pub vault_truncated: bool,
+    /// The query the results are really for, when a word had to be corrected.
+    pub vault_corrected: Option<String>,
+    /// File texts the search scans. Dropped when the page closes.
+    vault_corpus: std::sync::Arc<crate::vault_search::Corpus>,
     /// Monotonic request counter; a `VaultSearchDone` whose seq != this is stale.
     pub vault_seq: u64,
     /// Cursor over the *visible* (non-collapsed) flattened match list.
     pub vault_cursor: usize,
     /// Files whose result group the user has folded.
     pub vault_collapsed: HashSet<PathBuf>,
+    /// Files showing all their hits, not only the best ones.
+    pub vault_expanded: HashSet<PathBuf>,
     pub vault_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Settings page (⌘,): a full reader-area page like the vault page. It
     /// draws over the current view without changing it, so closing it shows
@@ -344,7 +391,7 @@ pub struct App {
     picker_click: PickerClick,
     /// Opt-in workspace navigator. Kept separate from the document's
     /// `ViewMode::Mindmap` state so entering/exiting it cannot disturb an open
-    /// document mindmap or Zen editor.
+    /// document mindmap or source view.
     pub full_mindmap: Option<FullMindmapState>,
     /// Monotonic across Full Mindmap sessions so a result from a mode that was
     /// exited cannot collide with a new same-path request after re-entry.
@@ -403,6 +450,9 @@ pub struct App {
     pub(crate) diagrams_in_flight: HashSet<(u64, u32)>,
     /// The mind-map panel target whose diagrams were last primed.
     pub(crate) diagram_panel_primed: Option<BlockId>,
+    /// Messages handled, for work done every so many of them.
+    updates: u32,
+    data_colors: std::cell::RefCell<Option<(u64, Palette, crate::render::DataColors)>>,
     pub(crate) height_cache: crate::virt::HeightCache,
     /// `(id, content key)` of each block of the last parse, and the file it
     /// came from: the next parse of the same file carries ids over (MDV-033).
@@ -429,11 +479,7 @@ pub struct App {
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
     pub editor: Option<iced::widget::text_editor::Content>,
-    /// `editor`'s text as read right after the last edit action. The next edit
-    /// reuses it as its undo snapshot instead of reading the whole document
-    /// again. Cleared wherever `editor` is replaced.
-    pub editor_text: Option<String>,
-    pub zen_restore: Option<ZenRestoreState>,
+    source_view: source_view::SourceView,
     /// The pointer is in the toolbar's top band (Toolbar: On hover).
     toolbar_hovered: bool,
     /// The hover toolbar is shown: while hovered, and for a short delay after.
@@ -454,12 +500,20 @@ pub struct App {
     /// The peek is sliding back out: it still draws, but takes no input.
     sidebar_peek_retracting: bool,
     /// Last document text known to have been persisted successfully. `source`
-    /// may contain an unsaved Zen edit after switching back to rendered mode.
+    /// may contain unsaved edits after the source view was left.
     pub saved_source: String,
     pub dirty: bool,
-    pub edit_history: crate::history::SnapshotStack,
-    pub edit_redo: crate::history::SnapshotStack,
+    /// Undo and redo of `editor`. Cleared wherever `editor` is replaced.
+    pub edit_history: crate::history::EditHistory,
     pub is_data_doc: bool,
+    /// What to say once a save that changed the file's encoding is through.
+    widened: Option<String>,
+    /// Set when the open document cannot be edited or saved. It goes with
+    /// the text that was loaded, so a rename of the file does not change it.
+    view_only: Option<ViewOnly>,
+    /// Opens every document read-only, in the reader ([`App::reader_for_test`]).
+    #[cfg(test)]
+    view_only_for_test: Option<ViewOnly>,
     /// ⌘A in the reader selected the whole document. ⌘C then copies the
     /// plain text of every block, including folded and off-screen ones.
     pub reader_select_all: bool,
@@ -467,6 +521,8 @@ pub struct App {
     pub hovered_heading: Option<crate::ast::BlockId>,
     pub fold_chord_pending: bool,
     pub mindmap_collapsed: HashSet<crate::ast::BlockId>,
+    /// The preview panel shows. Both levels of the Mindmap (folder and
+    /// document) share the panel's state; only an explicit choice changes it.
     pub mindmap_panel_open: bool,
     pub mindmap_selected: Option<crate::ast::BlockId>,
     /// What the preview panel actually renders. Lags `mindmap_selected` by a
@@ -559,14 +615,6 @@ pub struct App {
     /// IPC file activation waits here while Full Mindmap exits and, when
     /// needed, reconciles a stale hidden-file workspace snapshot.
     pending_ipc_file_open: Option<PendingIpcFileOpen>,
-    /// Snap-to relative offset queued for the next `update` tick. Used by
-    /// `apply_goto` which can't perform scroll math during the IPC handler
-    /// without re-entering `update`.
-    pub queued_snap: Option<f32>,
-    /// Precise-landing companion to `queued_snap`: after the estimate snap,
-    /// run a widget operation that centers this block from its real laid-out
-    /// bounds (the virt window around it was rebuilt by `apply_goto`).
-    pub queued_goto: Option<crate::ast::BlockId>,
     /// In-flight screenshot: target PNG path + an optional deferred IPC reply
     /// sender. `Cmd::Screenshot` stashes `Some(tx)` so the client blocks until
     /// the file is written; the palette command stashes `None` (toast only).
@@ -633,6 +681,14 @@ pub struct App {
     recent: crate::recent::Recent,
     /// Where the recent list is stored; tests use a private file.
     recent_store: Option<PathBuf>,
+    /// Where each file was last read, newest first.
+    reading_log: crate::reading_log::ReadingLog,
+    reading_log_store: Option<PathBuf>,
+    /// Tabs closed in this session, for ⌘⇧T: the place each had in the
+    /// list, and the tab. The last closed is last.
+    closed_tabs: Vec<(usize, crate::tabs::Tab)>,
+    /// The rows of the open Go to Heading or Follow Link list.
+    jump_list: reading::JumpList,
     /// The primary modifier (⌘ on macOS, Ctrl elsewhere) is held: a click
     /// in the file tree opens a new tab, a web link opens behind rmdv.
     pub primary_modifier_held: bool,
@@ -642,7 +698,19 @@ pub struct App {
     pending_tab_restore: Option<PendingTabRestore>,
     /// A reader position (0–1) that waits for the reader's first viewport
     /// report after a tab switch or a Back/Forward stop.
-    body_restore: Option<f32>,
+    body_restore: Option<crate::reading_log::Position>,
+    /// The reader's top line, as last read off the page.
+    top_line: Option<TopLine>,
+    /// The content height the measured block heights belong to; `None` while
+    /// a pass over a new window of blocks is under way, which brings its own.
+    measured_content_h: Option<f32>,
+    /// The app itself scrolled the reader; the next report is no sign that
+    /// the reader moved on from a jump.
+    reader_scroll_expected: bool,
+    /// Block and row at the reader's top when the find bar opened.
+    search_from: Option<(usize, usize)>,
+    /// The reader's viewport from before the open file replaced another.
+    last_file_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Back and Forward navigation history.
     history: NavHistory,
     /// The link under the pointer; its destination shows bottom left.
@@ -665,6 +733,12 @@ pub struct App {
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
+    /// The WYSIWYG document (MDV-051); empty for a document it does not edit.
+    rich: rich::Rich,
+    changes: changes::Changes,
+    /// The version the person put off; not offered again until the next
+    /// launch.
+    update_later: Option<String>,
     /// The window was created transparent, so window glass can show. Set at
     /// launch from the saved glass mode (macOS only).
     glass_capable: bool,
@@ -672,6 +746,12 @@ pub struct App {
     glass_window: Option<iced::window::Id>,
     /// The last (visible, dark) state pushed to the blur view.
     glass_applied: Option<(bool, bool)>,
+    /// The system's appearance settings, as last reported.
+    system: crate::system_look::SystemLook,
+    /// This window has the keyboard; its chrome is quieter while it does not.
+    window_active: bool,
+    /// The last unsaved-edits mark pushed to the window's close button.
+    edited_shown: bool,
 }
 
 #[cfg(test)]
@@ -686,8 +766,14 @@ fn test_prefs_persistence_path() -> PathBuf {
 
 impl Default for App {
     fn default() -> Self {
+        let (reading_log, reading_log_store) = reading::load_reading_log();
         let mode = ThemeMode::System;
-        let preset = theme::resolve_mode(mode);
+        // Tests must not depend on the settings of the machine they run on.
+        #[cfg(not(test))]
+        let system = crate::system_look::current();
+        #[cfg(test)]
+        let system = crate::system_look::SystemLook::default();
+        let preset = theme::system_preset(system.dark);
         // Migrate legacy `mdv` config into `rmdv` before the first read.
         #[cfg(not(test))]
         crate::config_migrate::run();
@@ -702,7 +788,7 @@ impl Default for App {
         let app = Self {
             file: None,
             source: String::new(),
-            source_words: 0,
+            source_words: crate::word_count::Words::default(),
             source_chars: 0,
             ast: Vec::new(),
             theme_mode: mode,
@@ -734,6 +820,9 @@ impl Default for App {
             broken_links: HashSet::new(),
             link_complete: None,
             external_conflict: None,
+            // Set by `App::new`, so tests write no drafts.
+            drafts: Default::default(),
+            launch_store: None,
             history_root: {
                 #[cfg(test)]
                 {
@@ -761,6 +850,7 @@ impl Default for App {
             tree_new_folders: Vec::new(),
             tree_last_click: None,
             reader_keys: false,
+            tree_opening: None,
             right_press_at: None,
             reader_menu_target: None,
             vault_open: false,
@@ -768,10 +858,14 @@ impl Default for App {
             vault_searched_query: None,
             vault_results: Vec::new(),
             vault_file_count: 0,
+            vault_match_count: 0,
             vault_truncated: false,
+            vault_corrected: None,
+            vault_corpus: Default::default(),
             vault_seq: 0,
             vault_cursor: 0,
             vault_collapsed: HashSet::new(),
+            vault_expanded: HashSet::new(),
             vault_viewport: None,
             settings_open: false,
             settings_cursor: 0,
@@ -808,6 +902,8 @@ impl Default for App {
             prepare_generation: 0,
             diagrams_in_flight: HashSet::new(),
             diagram_panel_primed: None,
+            updates: 0,
+            data_colors: std::cell::RefCell::default(),
             height_cache: crate::virt::HeightCache::default(),
             ast_identity: Vec::new(),
             ast_identity_file: None,
@@ -827,8 +923,7 @@ impl Default for App {
             zoom_url: None,
             view_mode: ViewMode::Rendered,
             editor: None,
-            editor_text: None,
-            zen_restore: None,
+            source_view: Default::default(),
             toolbar_hovered: false,
             toolbar_revealed: false,
             toolbar_hover_generation: 0,
@@ -839,15 +934,18 @@ impl Default for App {
             sidebar_peek_retracting: false,
             saved_source: String::new(),
             dirty: false,
-            edit_history: crate::history::SnapshotStack::default(),
-            edit_redo: crate::history::SnapshotStack::default(),
+            edit_history: crate::history::EditHistory::default(),
             is_data_doc: false,
+            widened: None,
+            view_only: None,
+            #[cfg(test)]
+            view_only_for_test: None,
             reader_select_all: false,
             folded: HashSet::new(),
             hovered_heading: None,
             fold_chord_pending: false,
             mindmap_collapsed: HashSet::new(),
-            mindmap_panel_open: false,
+            mindmap_panel_open: true,
             mindmap_selected: None,
             mindmap_panel_shown: None,
             mindmap_panel_settle_gen: 0,
@@ -878,8 +976,6 @@ impl Default for App {
             block_lines: Vec::new(),
             pending_nav: None,
             pending_ipc_file_open: None,
-            queued_snap: None,
-            queued_goto: None,
             pending_ipc_search: None,
             pending_screenshot: None,
             virt_window: crate::virt::VirtWindow::default(),
@@ -921,12 +1017,21 @@ impl Default for App {
                     Some(test_prefs_persistence_path().with_extension("recent.json"))
                 }
             },
+            reading_log,
+            reading_log_store,
+            closed_tabs: Vec::new(),
+            jump_list: reading::JumpList::default(),
             primary_modifier_held: false,
             tabs_persist_generation: 0,
             tabs_persist_pending: false,
             tab_activation_generation: 0,
             pending_tab_restore: None,
             body_restore: None,
+            top_line: None,
+            measured_content_h: Some(0.0),
+            reader_scroll_expected: false,
+            search_from: None,
+            last_file_viewport: None,
             history: NavHistory::default(),
             hovered_link: None,
             link_preview: None,
@@ -947,79 +1052,18 @@ impl Default for App {
             watcher_generation: 0,
             pending_watcher_reload: None,
             pending_update: None,
+            rich: rich::Rich::default(),
+            changes: changes::Changes::default(),
+            update_later: None,
             glass_capable,
             glass_window: None,
             glass_applied: None,
+            system,
+            window_active: true,
+            edited_shown: false,
         };
         app
     }
-}
-
-/// Turn `ed` (showing `current`) into `target` by replacing only the span
-/// that differs, the way an editor's own undo does. Rebuilding the content
-/// would reset its scroll and put the cursor on the first line; a splice keeps
-/// the view where it was and leaves the cursor at the restored text.
-fn restore_editor_text(ed: &mut iced::widget::text_editor::Content, current: &str, target: &str) {
-    use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
-    let (start, current_end, target_end) = changed_span(current, target);
-    let position = |offset: usize| {
-        let before = &current[..offset];
-        let line = before.matches('\n').count();
-        let column = offset - before.rfind('\n').map_or(0, |i| i + 1);
-        Position { line, column }
-    };
-    // Line endings other than `\n` do not map to (line, column) one to one.
-    if !current.contains('\r') && !target.contains('\r') {
-        let insert = &target[start..target_end];
-        if start == current_end && insert.is_empty() {
-            return;
-        }
-        // Always pass an anchor: `move_to` keeps any earlier selection when
-        // given none, and an empty one replaces nothing.
-        ed.move_to(Cursor {
-            position: position(current_end),
-            selection: Some(position(start)),
-        });
-        ed.perform(Action::Edit(if insert.is_empty() {
-            Edit::Delete
-        } else {
-            Edit::Paste(Arc::new(insert.to_string()))
-        }));
-        if ed.text() == target {
-            return;
-        }
-    }
-    *ed = Content::with_text(target);
-    let before = &target[..target_end];
-    ed.move_to(Cursor {
-        position: Position {
-            line: before.matches('\n').count(),
-            column: target_end - before.rfind('\n').map_or(0, |i| i + 1),
-        },
-        selection: None,
-    });
-}
-
-/// Byte span where `a` and `b` differ: the shared prefix length, then where
-/// the shared suffix starts in `a` and in `b`. Both ends sit on char
-/// boundaries of both strings.
-fn changed_span(a: &str, b: &str) -> (usize, usize, usize) {
-    let mut start = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-    while !a.is_char_boundary(start) || !b.is_char_boundary(start) {
-        start -= 1;
-    }
-    let max_suffix = (a.len() - start).min(b.len() - start);
-    let mut suffix = a
-        .bytes()
-        .rev()
-        .zip(b.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(x, y)| x == y)
-        .count();
-    while !a.is_char_boundary(a.len() - suffix) || !b.is_char_boundary(b.len() - suffix) {
-        suffix -= 1;
-    }
-    (start, a.len() - suffix, b.len() - suffix)
 }
 
 impl App {
@@ -1037,6 +1081,11 @@ impl App {
         self.prefs
             .reading_width
             .max_width(self.typography.body_size)
+    }
+
+    /// Width of the reading column in a reader `width` wide.
+    fn reading_column_width(&self, width: f32) -> f32 {
+        (width - 2.0 * BODY_SIDE_PAD).min(self.reading_max_width())
     }
 
     fn rebuild_typography(&mut self) {
@@ -1077,20 +1126,43 @@ impl App {
     /// After a font size change: drop the measured heights, rebuild the
     /// reader window, and show `toast`.
     fn font_size_changed(&mut self, toast: String) -> Task<Message> {
-        self.height_cache.clear();
-        self.rebuild_virt_here();
+        let reader = self.remeasure_reader();
         let preview_measure = self.refresh_full_mindmap_preview_heights();
-        Task::batch([
-            self.measure_window_heights(),
-            preview_measure,
-            self.show_toast(toast),
-        ])
+        Task::batch([reader, preview_measure, self.show_toast(toast)])
+    }
+
+    /// Drop the block heights measured in the old type and measure again,
+    /// keeping the line being read at the top.
+    fn remeasure_reader(&mut self) -> Task<Message> {
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            app.measure_window_heights()
+        })
+    }
+
+    /// Install a theme's typography. Block heights are measured again only
+    /// when the type really changed: most themes share one.
+    fn switch_typography(&mut self, base: Typography) -> Task<Message> {
+        let before = self.typography;
+        self.set_typography_base(base);
+        if self.typography == before {
+            Task::none()
+        } else {
+            self.remeasure_reader()
+        }
     }
 
     /// Install a theme's palette. Every theme change goes through here so the
-    /// Soft syntax option is never skipped.
+    /// Soft syntax option and the system's accent and contrast are never
+    /// skipped.
     fn apply_palette(&mut self, palette: Palette) {
-        self.palette = palette.with_soft_syntax(self.prefs.soft_syntax);
+        self.palette = palette
+            .with_system_accent(self.system.accent)
+            .with_soft_syntax(self.prefs.soft_syntax)
+            .with_increased_contrast(self.system.increase_contrast);
+        // The held match was found by its color.
+        self.release_match();
     }
 
     /// The current theme's palette before the Soft syntax option.
@@ -1122,34 +1194,6 @@ impl App {
             self.prefs.sidebar_width = self.sidebar_width;
             self.save_prefs();
         }
-    }
-
-    /// Remember the active theme so the next launch reopens with it.
-    fn persist_theme(&mut self) {
-        self.prefs.theme = Some(self.theme_id.slug());
-        self.save_prefs();
-    }
-
-    /// Re-apply the theme saved by [`Self::persist_theme`]. Presets win over a
-    /// custom theme with the same slug, matching `rmdv theme <slug>`. An
-    /// unknown slug (e.g. a deleted custom theme) keeps the system default.
-    fn restore_saved_theme(&mut self) {
-        let Some(slug) = self.prefs.theme.clone() else {
-            return;
-        };
-        if let Some(preset) = theme::preset_by_slug(&slug) {
-            self.theme_preset = preset;
-            self.apply_palette(theme::palette_for(preset));
-            self.theme_id = theme::ThemeId::Preset(preset);
-        } else if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-            let (palette, typography) = (t.palette, t.typography);
-            self.apply_palette(palette);
-            self.set_typography_base(typography);
-            self.theme_id = theme::ThemeId::Custom(slug);
-        } else {
-            return;
-        }
-        self.refresh_diagram_theme_id();
     }
 
     fn invalidate_pending_watcher_reload(&mut self) {
@@ -1199,62 +1243,6 @@ impl App {
         true
     }
 
-    fn enter_zen_edit_mode(&mut self) -> Task<Message> {
-        if self.file.is_none() {
-            return Task::none();
-        }
-        if is_pdf_path(self.file.as_deref()) {
-            return self.show_toast("PDFs are view-only".into());
-        }
-        if is_csv_path(self.file.as_deref()) {
-            return self.show_toast("CSV files are view-only".into());
-        }
-        if self.zen_restore.is_none() {
-            self.zen_restore = Some(ZenRestoreState {
-                sidebar_open: self.sidebar_open,
-                search_open: self.search_open,
-            });
-        }
-        self.sidebar_open = false;
-        self.search_open = false;
-        self.overlay = Overlay::None;
-        self.mindmap_panel_drag = None;
-        self.editor = Some(iced::widget::text_editor::Content::with_text(
-            self.source.as_str(),
-        ));
-        self.editor_text = None;
-        self.edit_history.clear();
-        self.edit_redo.clear();
-        self.view_mode = ViewMode::Raw;
-        // The editor handles keys only while focused; focus it so typing
-        // works right after ⌘E.
-        iced::widget::operation::focus(Self::editor_id())
-    }
-
-    fn leave_zen_edit_mode(&mut self, sync_editor: bool) {
-        if sync_editor {
-            self.sync_editor_to_source();
-        }
-        self.editor = None;
-        self.editor_text = None;
-        self.edit_history.clear();
-        self.edit_redo.clear();
-        self.view_mode = ViewMode::Rendered;
-        self.restore_zen_chrome();
-    }
-
-    fn exit_zen_edit_mode(&mut self) -> Task<Message> {
-        self.leave_zen_edit_mode(true);
-        self.restore_body_scroll()
-    }
-
-    fn restore_zen_chrome(&mut self) {
-        if let Some(restore) = self.zen_restore.take() {
-            self.sidebar_open = restore.sidebar_open;
-            self.search_open = restore.search_open;
-        }
-    }
-
     fn unsaved_edits_open_message(&self) -> String {
         format!(
             "unsaved edits in {}; save or discard before opening another",
@@ -1270,9 +1258,20 @@ impl App {
     /// edits, so leaving it (Full Mindmap, vault search, a picker) is never a
     /// dead end. Any other file stays blocked until the edits are saved.
     fn block_file_open_if_dirty(&mut self, target: &Path) -> Option<Task<Message>> {
-        if !self.dirty {
+        // A committed draft makes the document dirty, so the commit's task
+        // goes with the answer below; with no change it has nothing to do.
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return Some(held),
+            Ok(commit) => commit,
+        };
+        if !self.dirty_after_autosave() {
             return None;
         }
+        let blocked = self.block_dirty_file_open(target);
+        Some(Task::batch([commit, blocked]))
+    }
+
+    fn block_dirty_file_open(&mut self, target: &Path) -> Task<Message> {
         let same_file = self.file.as_ref().is_some_and(|current| {
             current == target
                 || canonicalize_existing_path(current.clone())
@@ -1283,9 +1282,9 @@ impl App {
             self.picker = None;
             self.vault_open = false;
             if self.full_mindmap.is_some() {
-                return Some(self.exit_full_mindmap(false));
+                return self.exit_full_mindmap(false);
             }
-            return Some(Task::none());
+            return Task::none();
         }
         let name = self
             .file
@@ -1293,9 +1292,9 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Some(self.show_unsaved_edits_toast(format!(
+        self.show_unsaved_edits_toast(format!(
             "unsaved edits in {name} \u{2014} press \u{2318}S to save before opening another file"
-        )))
+        ))
     }
 
     fn cancel_refresh_tracking(&mut self) {
@@ -1391,18 +1390,20 @@ impl App {
     fn apply_loaded_file(&mut self, path: PathBuf, src: String) -> Task<Message> {
         // MDV-032: a large file is parsed and highlighted on a worker; the
         // open document stays on screen until it is ready.
-        if src.len() >= crate::prepare::OFF_THREAD_BYTES
-            && data_lang_for(Some(path.as_path())).is_none()
-        {
+        if src.len() >= crate::prepare::OFF_THREAD_BYTES {
             self.prepare_generation = self.prepare_generation.wrapping_add(1);
             let generation = self.prepare_generation;
             let hl = self.hl_cache.clone();
-            let is_tex = is_tex_path(Some(path.as_path()));
+            let kind = document_kind(Some(path.as_path()));
+            // A reload keeps the colors on screen rather than blink them off.
+            let defer_long_code = self.file.as_deref() != Some(path.as_path());
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        let prepared = crate::prepare::prepare(&src, is_tex, &hl);
-                        (path, src, prepared)
+                        let view_only = ViewOnly::of(&path, &src);
+                        let prepared =
+                            crate::prepare::prepare_document(&src, kind, &hl, defer_long_code);
+                        (path, src, view_only, prepared)
                     })
                     .await
                     .map_err(|e| e.to_string())
@@ -1413,7 +1414,8 @@ impl App {
                 },
             );
         }
-        self.apply_loaded_file_now(path, src, None)
+        let view_only = ViewOnly::of(&path, &src);
+        self.apply_loaded_file_now(path, src, view_only, None)
     }
 
     /// The prepared document of `apply_loaded_file`'s worker, when it is
@@ -1421,18 +1423,20 @@ impl App {
     pub(super) fn accept_prepared_document(
         &mut self,
         generation: u64,
-        result: std::sync::Arc<Result<(PathBuf, String, crate::prepare::Prepared), String>>,
+        result: PreparedDocument,
     ) -> Task<Message> {
         if generation != self.prepare_generation {
             return Task::none();
         }
-        if self.dirty {
+        if self.dirty_after_autosave() {
             // Typed into the old document while the new one was parsed.
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
         let result = std::sync::Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
         match result {
-            Ok((path, src, prepared)) => self.apply_loaded_file_now(path, src, Some(prepared)),
+            Ok((path, src, view_only, prepared)) => {
+                self.apply_loaded_file_now(path, src, view_only, Some(prepared))
+            }
             Err(error) => {
                 self.error = Some(error);
                 Task::none()
@@ -1440,12 +1444,28 @@ impl App {
         }
     }
 
+    /// The line `nav` names in the open document.
+    fn nav_line(&self, nav: &PendingNav) -> Option<u32> {
+        let is_tex = is_tex_path(self.file.as_deref());
+        nav.fragment
+            .as_deref()
+            .and_then(|fragment| line_for_fragment(&self.source, fragment, is_tex))
+            .or(nav.line)
+    }
+
     fn apply_loaded_file_now(
         &mut self,
         path: PathBuf,
         src: String,
-        prepared: Option<crate::prepare::Prepared>,
+        view_only: Option<ViewOnly>,
+        mut prepared: Option<crate::prepare::Prepared>,
     ) -> Task<Message> {
+        #[cfg(test)]
+        let view_only = view_only.or(self.view_only_for_test);
+        let uncolored = prepared
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.uncolored))
+            .unwrap_or_default();
         let pending_candidate = self.pending_tab_restore.clone();
         let pending_tab_restore = pending_candidate
             .clone()
@@ -1468,8 +1488,12 @@ impl App {
         });
         self.bump_file_refresh_generation();
         self.remember_recent_file(&path);
+        let mut resume = Task::none();
+        if switching_file {
+            self.reader_keys = self.tree_opening.take().as_ref() != Some(&path);
+        }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         if self.workspace.is_none() {
             if let Some(parent) = path.parent().map(PathBuf::from) {
@@ -1480,28 +1504,53 @@ impl App {
         // tab after ⌘-click); a tab switch already points at it. A reload of
         // the open file (live reload, ⌘R) leaves the tabs as they are.
         let reload = self.file.as_deref() == Some(path.as_path());
+        self.reading_log.touch(&path);
         if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
             self.show_file_in_tab(&path);
         }
+        // A tab, Back, or a jump to a line brings its own position.
+        if switching_file
+            && pending_tab_restore.is_none()
+            && history_restore.is_none()
+            && self.pending_nav.is_none()
+            && !self.changes.lands_on(&path)
+        {
+            resume = self.resume_reading(&path);
+        }
+        self.persist_reading_log();
         // Opening a DIFFERENT file: the body scrollable's offset gets clamped
         // by iced on the next layout, but if the new content fits the viewport
         // no scroll notification ever fires — the stale viewport would poison
         // body-offset math. Watcher reloads of the same file keep it.
         if self.file.as_deref() != Some(path.as_path()) {
-            self.body_viewport = None;
+            // Kept when it was already gone: a second quick switch, before
+            // any report.
+            if let Some(viewport) = self.body_viewport.take() {
+                self.last_file_viewport = Some(viewport);
+            }
         }
         // A reload of the same file keeps the block at the top of the
         // viewport where it is, even when blocks above it changed (MDV-033).
-        let anchor = if switching_file {
+        let place = if switching_file {
+            self.search_from = None;
+            self.top_line = None;
             None
         } else {
-            self.reader_scroll_anchor()
+            self.place_now()
         };
+        let view_only_before =
+            std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
+        crate::encoding::accept(&path, &src);
         self.source = src;
-        self.saved_source = self.source.clone();
-        self.file = Some(path.clone());
+        let text_before = std::mem::replace(&mut self.saved_source, self.source.clone());
+        let file_before = self.file.replace(path.clone());
         self.dirty = false;
         self.external_conflict = None;
+        let recovered = if switching_file {
+            self.offer_draft(&path)
+        } else {
+            Task::none()
+        };
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
@@ -1513,40 +1562,43 @@ impl App {
         self.mindmap_selected = None;
         self.mindmap_panel_shown = None;
         self.load_ast_with(prepared);
-        let keep_place = self.restore_reader_scroll_anchor(anchor);
+        self.document_loaded(file_before.as_deref(), text_before);
         self.error = None;
         // A glide belongs to the document it started in.
         self.smooth_scroll.stop();
+        self.top_line = None;
+        let keep_place = place.map_or_else(Task::none, |place| self.go_to_place(place));
         self.rebuild_matches();
         self.mindmap_focus_first_child();
         self.reveal_current_file();
         let mut fetches = self.prime_document_images();
+        fetches.push(self.color_long_code(uncolored));
         self.refresh_diagram_theme_id();
         let prime = self.prime_diagram_cache();
         let nav_task: Task<Message> = if let Some(nav) = self.pending_nav.take() {
-            let line = nav
-                .fragment
-                .as_deref()
-                .and_then(|fragment| {
-                    line_for_fragment(&self.source, fragment, is_tex_path(self.file.as_deref()))
-                })
-                .or(nav.line);
-            Task::done(Message::Ipc(
-                crate::ipc::Request {
-                    id: 0,
-                    cmd: crate::ipc::Cmd::Goto {
-                        line,
-                        section: nav.section,
-                        focus: crate::ipc::FocusBehavior::Default,
+            let line = self.nav_line(&nav);
+            match line {
+                // A link's heading is there to be read: also from the Mindmap.
+                Some(line) if nav.fragment.is_some() => Task::done(goto_line_message(line)),
+                _ => Task::done(Message::Ipc(
+                    crate::ipc::Request {
+                        id: 0,
+                        cmd: crate::ipc::Cmd::Goto {
+                            line,
+                            section: nav.section,
+                            focus: crate::ipc::FocusBehavior::Default,
+                        },
                     },
-                },
-                std::sync::Arc::new(std::sync::Mutex::new(None)),
-            ))
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                )),
+            }
         } else {
             Task::none()
         };
         fetches.push(prime);
+        fetches.push(recovered);
         fetches.push(keep_place);
+        fetches.push(resume);
         fetches.push(nav_task);
         let tab_restore = pending_tab_restore.map_or_else(Task::none, |pending| {
             self.apply_tab_restore_after_file(&path, pending.tab)
@@ -1555,11 +1607,59 @@ impl App {
         if let Some(entry) = history_restore {
             fetches.push(self.restore_history_after_file(entry));
         }
+        if switching_file {
+            fetches.push(measure_reader(Self::scroll_id()));
+        }
+        // Nothing else tells why such a file takes no typing.
+        if self.view_only == Some(ViewOnly::NotText) && view_only_before != self.view_only {
+            fetches.push(self.show_error_toast(ViewOnly::NotText.reason().into()));
+        }
+        // The document left behind was saved without a message.
+        if let Some(widened) = self.widened.take() {
+            fetches.push(self.show_toast(widened));
+        }
         if refresh_full_mindmap_preview {
             let source = self.source_snapshot_for_preview();
             fetches.push(self.begin_full_mindmap_preview_source(path, source));
         }
         Task::batch(fetches)
+    }
+
+    /// Work out the colors of these code blocks of the open document.
+    fn color_long_code(&self, blocks: Vec<usize>) -> Task<Message> {
+        let code: Vec<(usize, String, String)> = blocks
+            .into_iter()
+            .filter_map(|i| match self.ast.get(i) {
+                Some((
+                    _,
+                    Block::CodeBlock {
+                        lang: Some(lang),
+                        code,
+                        ..
+                    },
+                )) => Some((i, lang.clone(), code.clone())),
+                _ => None,
+            })
+            .collect();
+        if code.is_empty() {
+            return Task::none();
+        }
+        let hl = self.hl_cache.clone();
+        let generation = self.prepare_generation;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    code.into_iter()
+                        .map(|(i, lang, code)| {
+                            (i, crate::prepare::highlight_later(&lang, &code, &hl))
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |spans| Message::CodeColored { generation, spans },
+        )
     }
 
     fn replace_workspace_snapshot(&mut self, path: PathBuf, snapshot: tree::WorkspaceSnapshot) {
@@ -1572,6 +1672,7 @@ impl App {
         }
         let _ = self.checkpoint_active_tab();
         self.persist_tabs_now();
+        self.folder_listed(Listing::of(&path, &snapshot, self.show_hidden));
         self.workspace_files = snapshot.files;
         self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -1640,18 +1741,19 @@ impl App {
         let Some(root) = self.workspace_tree.as_mut() else {
             return Task::none();
         };
+        let listing = Listing::of(&root.path, &snapshot, self.workspace_snapshot_show_hidden);
         if !tree::graft_folder(root, &folder, snapshot.root) {
             return Task::none();
         }
+        self.folder_listed(listing);
         self.keep_new_folders_in_tree();
         self.workspace_sidebar_files
             .replace_subtree(&folder, snapshot.sidebar_files);
-        if !snapshot.files.is_empty() {
-            self.workspace_files.extend(snapshot.files);
-            self.workspace_files.sort();
-            self.workspace_files.dedup();
-            self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
-        }
+        self.workspace_files
+            .retain(|file| !file.starts_with(&folder));
+        self.workspace_files.extend(snapshot.files);
+        self.workspace_files.sort();
+        self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
         let row_count = self
             .workspace_tree
             .as_ref()
@@ -1695,30 +1797,8 @@ impl App {
         path: PathBuf,
         snapshot: tree::WorkspaceSnapshot,
     ) {
-        let expanded = self.expanded.clone();
         self.replace_workspace_snapshot(path, snapshot);
-        let root = self
-            .workspace_tree
-            .as_ref()
-            .expect("workspace snapshot was just installed")
-            .path
-            .clone();
-        let retained: HashSet<PathBuf> = expanded
-            .into_iter()
-            .filter(|folder| {
-                *folder == root
-                    || self.workspace_tree.as_ref().is_some_and(|tree| {
-                        // Folders inside a lazily scanned branch are absent
-                        // from the fresh bounded snapshot until that branch
-                        // is rescanned; keep them while they still exist.
-                        tree::deepest_folder(tree, folder).is_some_and(|found| {
-                            found.path == *folder || (found.scan_incomplete() && folder.is_dir())
-                        })
-                    })
-            })
-            .collect();
-        self.expanded = retained;
-        self.expanded.insert(root);
+        self.drop_gone_expanded_folders();
         let row_count = self
             .workspace_tree
             .as_ref()
@@ -1738,6 +1818,23 @@ impl App {
         {
             self.tree_rename = None;
         }
+    }
+
+    /// After a new tree is in place: folders that are gone are no longer
+    /// open in it.
+    fn drop_gone_expanded_folders(&mut self) {
+        let Some(tree) = self.workspace_tree.as_ref() else {
+            return;
+        };
+        self.expanded.retain(|folder| {
+            // Folders inside a lazily scanned branch are absent from the
+            // fresh bounded snapshot until that branch is rescanned; keep
+            // them while they still exist.
+            tree::deepest_folder(tree, folder).is_some_and(|found| {
+                found.path == *folder || (found.scan_incomplete() && folder.is_dir())
+            })
+        });
+        self.expanded.insert(tree.path.clone());
     }
 
     fn begin_refresh_workspace_load(&mut self, path: PathBuf, id: u64) -> Task<Message> {
@@ -2043,6 +2140,19 @@ impl App {
         )
     }
 
+    /// Before `text` is saved: when the file's encoding has no code for one
+    /// of its characters, the file becomes UTF-8 rather than lose it. A toast
+    /// says so once the save is through.
+    fn widen_encoding(&mut self, path: &Path, text: &str) {
+        if let Some((before, missing)) = crate::encoding::widen(path, text) {
+            self.widened = Some(format!(
+                "“{}” is now UTF-8: {} has no “{missing}”",
+                conflict::shown_name(path),
+                before.name()
+            ));
+        }
+    }
+
     fn show_error_toast(&mut self, text: String) -> Task<Message> {
         self.push_toast(text, None, true)
     }
@@ -2114,7 +2224,7 @@ impl App {
         iced::widget::Id::new("overlay")
     }
     fn editor_id() -> iced::widget::Id {
-        iced::widget::Id::new("zen-editor")
+        iced::widget::Id::new("source-editor")
     }
     fn toast_close_id() -> iced::widget::Id {
         iced::widget::Id::new("toast-close")
@@ -2143,13 +2253,17 @@ impl App {
         iced::widget::Id::from(format!("vault-match-{vis_idx}"))
     }
 
-    /// Indices into `vault_results` for matches whose file group is expanded.
-    /// The page cursor and `↑↓` nav operate over this list.
+    /// Indices into `vault_results` for the hits on the page: not in a folded
+    /// file, and not waiting behind "more". The page cursor and `↑↓` nav
+    /// operate over this list.
     fn vault_visible_matches(&self) -> Vec<usize> {
         self.vault_results
             .iter()
             .enumerate()
-            .filter(|(_, h)| !self.vault_collapsed.contains(&h.path))
+            .filter(|(_, h)| {
+                !self.vault_collapsed.contains(&h.path)
+                    && (!h.more || self.vault_expanded.contains(&h.path))
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -2191,11 +2305,18 @@ impl App {
         if self.outline_sections.is_empty() || self.view_mode != ViewMode::Rendered {
             return Task::none();
         }
-        let offset = self.body_offset();
-        let Some(dpos) = self.virt_window.display_pos_at(offset + OUTLINE_SPY_SLACK) else {
-            return Task::none();
+        let block = if self.rich_shown() {
+            let Some(block) = self.rich_top_entry() else {
+                return Task::none();
+            };
+            block
+        } else {
+            let offset = self.body_offset();
+            let Some(dpos) = self.virt_window.display_pos_at(offset + OUTLINE_SPY_SLACK) else {
+                return Task::none();
+            };
+            self.virt_window.display[dpos]
         };
-        let block = self.virt_window.display[dpos];
         if self.outline_spy_block == Some(block) && self.outline_hold.is_none() {
             return Task::none();
         }
@@ -2241,7 +2362,7 @@ impl App {
     }
 
     /// Runs after every update. A list that left the screen (the sidebar
-    /// hidden, another tab, Zen, Full Mindmap) reports no pointer exit, so
+    /// hidden, another tab, Full Mindmap) reports no pointer exit, so
     /// it is no longer hovered. A list shown again is a new scrollable whose
     /// last viewport is stale, so it scrolls to the marked section, which
     /// the spy kept moving while it was hidden.
@@ -2266,6 +2387,9 @@ impl App {
         let Some(block) = crate::ipc::lines::block_for_line(section.line, &self.block_lines) else {
             return false;
         };
+        if self.rich_shown() {
+            return self.rich_entry_on_screen(block);
+        }
         let Some(dpos) = self.virt_window.display_pos(block) else {
             return false;
         };
@@ -2341,6 +2465,7 @@ impl App {
             Overlay::Command => self.filtered_commands().len(),
             Overlay::ThemePicker => self.filtered_themes().len(),
             Overlay::FolderPicker => self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0),
+            Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
         };
         self.scroll_overlay_to_cursor_with_len(len)
@@ -2353,7 +2478,9 @@ impl App {
             // FileFinder renders at most FILE_FINDER_ROW_CAP rows; scroll
             // math matches.
             Overlay::FileFinder => (len.min(FILE_FINDER_ROW_CAP), 32.0),
-            Overlay::Command | Overlay::ThemePicker => (len, 32.0),
+            Overlay::Command | Overlay::ThemePicker | Overlay::Headings | Overlay::Links => {
+                (len, JUMP_ROW_H)
+            }
             Overlay::FolderPicker => (len, 33.0),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => (0, 32.0),
         };
@@ -2377,7 +2504,11 @@ impl App {
         crate::macos_open::install();
         // ⌘Q with unsaved edits asks first, as the red close button does.
         crate::macos_quit::install();
+        crate::system_look::install();
         let mut app = Self::default();
+        app.drafts.root = crate::drafts::default_root();
+        app.launch_store = crate::launch_guard::default_store();
+        let seen = app.open_seen(crate::seen::default_root());
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
         combined.extend(crate::theme_load::discover(&mut errs));
@@ -2389,65 +2520,32 @@ impl App {
         app.restore_saved_theme();
         // The saved tabs come back, with the active tab's file (#90).
         let task = app.restore_tabs_on_launch(initial);
-        // Background update check on launch. A failed/absent manifest is a
-        // silent no-op (maps to DismissUpdate, which clears nothing).
-        let update_check = Task::perform(crate::update::check_and_download(), |res| match res {
-            Ok(Some(ready)) => Message::UpdateAvailable(ready),
-            _ => Message::DismissUpdate,
-        });
+        let update_check = Task::done(Message::CheckForUpdate { manual: false });
         let cli_prompt =
             if crate::cli_install::should_offer() && !crate::cli_install::is_installed() {
                 app.show_cli_install_prompt()
             } else {
                 Task::none()
             };
-        (app, Task::batch([task, update_check, cli_prompt]))
+        (app, Task::batch([task, seen, update_check, cli_prompt]))
     }
 
     /// Returns the next theme in cycle order: all built-in presets followed
     /// by every loaded custom theme, then wraps. Tuple = (id, display label,
     /// palette, optional typography override).
-    fn next_theme(
-        &self,
-    ) -> (
-        theme::ThemeId,
-        String,
-        theme::Palette,
-        Option<theme::Typography>,
-    ) {
-        let mut cycle: Vec<(
-            theme::ThemeId,
-            String,
-            theme::Palette,
-            Option<theme::Typography>,
-        )> = theme::ThemePreset::ALL
+    fn next_theme(&self) -> theme::ThemeId {
+        let presets = theme::ThemePreset::ALL
             .iter()
-            .map(|p| {
-                (
-                    theme::ThemeId::Preset(*p),
-                    p.label().to_string(),
-                    theme::palette_for(*p),
-                    None,
-                )
-            })
-            .collect();
-        for t in &self.custom_themes {
-            cycle.push((
-                theme::ThemeId::Custom(t.slug.clone()),
-                t.name.clone(),
-                t.palette,
-                Some(t.typography),
-            ));
-        }
-        let idx = cycle
+            .map(|p| theme::ThemeId::Preset(*p));
+        let custom = self
+            .custom_themes
             .iter()
-            .position(|(id, _, _, _)| id == &self.theme_id)
-            .unwrap_or(usize::MAX);
-        let next = if idx == usize::MAX {
-            0
-        } else {
-            (idx + 1) % cycle.len()
-        };
+            .map(|t| theme::ThemeId::Custom(t.slug.clone()));
+        let mut cycle: Vec<theme::ThemeId> = presets.chain(custom).collect();
+        let next = cycle
+            .iter()
+            .position(|id| id == &self.theme_id)
+            .map_or(0, |i| (i + 1) % cycle.len());
         cycle.swap_remove(next)
     }
 
@@ -2480,7 +2578,7 @@ impl App {
     /// The glass mode in effect: the saved mode, or off when the window was
     /// not created transparent.
     pub fn glass(&self) -> Glass {
-        if self.glass_capable {
+        if self.glass_capable && !self.system.reduce_transparency {
             self.prefs.glass
         } else {
             Glass::Off
@@ -2557,7 +2655,7 @@ impl App {
                 pal.sidebar.a = self.glass_opacity();
             }
         }
-        pal
+        self.window_chrome(pal)
     }
 
     /// The ground behind the sidebar and the reader panel's rounded corner.
@@ -2614,8 +2712,9 @@ impl App {
         if content_h <= view_h {
             return Task::none();
         }
-        let rel = v.absolute_offset().y / (content_h - view_h);
-        Task::done(Message::RestoreBodySnap(rel.clamp(0.0, 1.0)))
+        // Not a share of the page: another view height (the find bar) would
+        // move the lines.
+        Task::done(Message::RestoreBodyScroll(v.absolute_offset().y))
     }
 
     /// Top padding of the body scrollable's content. Virt-window math works
@@ -2648,51 +2747,6 @@ impl App {
             .unwrap_or(1000.0)
     }
 
-    /// The block at the top of the reader viewport and how far into it the
-    /// viewport starts. None at the very top or before the first layout.
-    fn reader_scroll_anchor(&self) -> Option<(BlockId, f32, f32)> {
-        self.body_viewport.as_ref()?;
-        let offset = self.body_offset();
-        if offset <= 0.0 {
-            return None;
-        }
-        let dpos = self.virt_window.display_pos_at(offset)?;
-        let idx = *self.virt_window.display.get(dpos)?;
-        let (id, _) = self.ast.get(idx)?;
-        Some((*id, offset - self.virt_window.block_top(dpos), offset))
-    }
-
-    /// Scroll so the anchor block sits where it sat before a reparse. No-op
-    /// when it is gone, hidden under a fold, or did not move.
-    fn restore_reader_scroll_anchor(
-        &mut self,
-        anchor: Option<(BlockId, f32, f32)>,
-    ) -> Task<Message> {
-        let Some((id, within, old_offset)) = anchor else {
-            return Task::none();
-        };
-        let Some(idx) = self.ast.iter().position(|(bid, _)| *bid == id) else {
-            return Task::none();
-        };
-        let Some(dpos) = self.virt_window.display_pos(idx) else {
-            return Task::none();
-        };
-        let offset = (self.virt_window.block_top(dpos) + within).max(0.0);
-        if (offset - old_offset).abs() <= 1.0 {
-            return Task::none();
-        }
-        let vh = self.body_viewport_h();
-        self.virt_window
-            .rebuild(&self.ast, &self.folded, &self.height_cache, offset, vh);
-        iced::widget::operation::scroll_to(
-            Self::scroll_id(),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: 0.0,
-                y: offset + self.body_top_pad(),
-            },
-        )
-    }
-
     /// Rebuild the virt window around the current scroll position.
     fn rebuild_virt_here(&mut self) {
         let offset = self.body_offset();
@@ -2713,9 +2767,6 @@ impl App {
     /// blocks. Dispatch after window rebuilds (NOT from the measurement
     /// handler itself — that would loop).
     fn measure_window_heights(&self) -> Task<Message> {
-        if !self.virt_window.active {
-            return Task::none();
-        }
         let (s, e) = self.virt_window.range;
         let targets: std::collections::HashMap<iced::widget::Id, crate::ast::BlockId> = self
             .virt_window
@@ -2727,43 +2778,21 @@ impl App {
         measure_block_heights(targets, self.body_offset())
     }
 
-    fn scroll_to_current_match(&mut self) -> Task<Message> {
-        let Some(m) = self.matches.get(self.match_idx) else {
-            return Task::none();
-        };
-        let block_idx = m.block;
-        let Some((id, _)) = self.ast.get(block_idx) else {
-            return Task::none();
-        };
-        let id = *id;
-        // The match may sit under a folded heading, whose block container is
-        // then absent from the widget tree — the scroll Operation would find
-        // nothing and silently no-op. Reveal it first.
-        self.unfold_to_reveal(block_idx);
-        // Materialize the target before the scroll operation traverses the
-        // tree — an off-window block has no widget for the op to find. No
-        // measure pass here: it would compute scroll-anchoring against the
-        // pre-jump offset and fight the landing; the post-landing BodyScrolled
-        // band-exit measures instead.
-        self.rebuild_virt_around_block(block_idx);
-        self.nav_anchor = Some(block_idx);
-        // Use real laid-out widget bounds via the scroll operation rather than
-        // height estimates, which diverge from the actual layout (code blocks,
-        // images, diagrams, math) and left the match offscreen.
-        scroll_block_to_center(id)
-    }
-
     /// Remove fold state on every heading whose collapsed range hides the block
     /// at `block_idx`, so a search/nav target under (possibly nested) folds is
     /// actually rendered. Mirrors the fold logic in `render::render`: a folded
     /// heading hides following blocks until a heading of level ≤ its own.
-    fn unfold_to_reveal(&mut self, block_idx: usize) {
-        if self.folded.is_empty() || block_idx >= self.ast.len() {
+    pub(super) fn unfold_to_reveal_in(
+        ast: &[(crate::ast::BlockId, Block)],
+        folded: &mut HashSet<crate::ast::BlockId>,
+        block_idx: usize,
+    ) {
+        if folded.is_empty() || block_idx >= ast.len() {
             return;
         }
         // Stack of (heading_level, heading_id, is_folded) enclosing block_idx.
         let mut ancestors: Vec<(u8, crate::ast::BlockId, bool)> = Vec::new();
-        for (i, (id, b)) in self.ast.iter().enumerate() {
+        for (i, (id, b)) in ast.iter().enumerate() {
             if i == block_idx {
                 break;
             }
@@ -2772,24 +2801,71 @@ impl App {
                 while ancestors.last().is_some_and(|(l, _, _)| *l >= lvl) {
                     ancestors.pop();
                 }
-                ancestors.push((lvl, *id, self.folded.contains(id)));
+                ancestors.push((lvl, *id, folded.contains(id)));
             }
         }
         // Any folded heading on the ancestor path hides block_idx; reveal them.
-        for (_, id, folded) in ancestors {
-            if folded {
-                self.folded.remove(&id);
+        for (_, id, is_folded) in ancestors {
+            if is_folded {
+                folded.remove(&id);
             }
         }
+    }
+
+    fn unfold_to_reveal(&mut self, block_idx: usize) {
+        Self::unfold_to_reveal_in(&self.ast, &mut self.folded, block_idx);
+    }
+
+    pub(super) fn toggle_fold_id(&mut self, id: crate::ast::BlockId) -> Task<Message> {
+        if self.folded.contains(&id) {
+            self.folded.remove(&id);
+        } else {
+            let mut parent_level: Option<u8> = None;
+            let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
+            for (bid, b) in &self.ast {
+                if let Block::Heading { level, .. } = b {
+                    let lvl = *level as u8;
+                    if let Some(pl) = parent_level {
+                        if lvl <= pl {
+                            break;
+                        }
+                        new_folds.push(*bid);
+                    } else if *bid == id {
+                        parent_level = Some(lvl);
+                    }
+                }
+            }
+            if parent_level.is_some() {
+                self.folded.insert(id);
+                for bid in new_folds {
+                    self.folded.insert(bid);
+                }
+            }
+        }
+        if self.rich_shown() {
+            self.rich.virt_stale = true;
+            return Task::none();
+        }
+        self.rebuild_virt_here();
+        self.measure_window_heights()
     }
 
     /// Scrolls the reader by `dy`: eased when smooth scrolling is on.
     fn scroll_body_by(&mut self, dy: f32) -> Task<Message> {
         // The keyboard takes over from a trackpad flick still coasting.
         crate::native_swipe::cut_momentum();
-        if self.prefs.smooth_scroll {
+        if self.glides() {
             self.smooth_scroll.add(dy);
             return Task::none();
+        }
+        self.smooth_scroll.stop();
+        self.shift_reader(dy)
+    }
+
+    /// Moves what the reader area shows by `dy` px, at once.
+    fn shift_reader(&mut self, dy: f32) -> Task<Message> {
+        if self.rich_shown() {
+            return self.rich_scroll(|view| view.scroll() + dy);
         }
         iced::widget::operation::scroll_by(
             Self::scroll_id(),
@@ -2800,7 +2876,7 @@ impl App {
     /// Scrolls the reader to the absolute offset `y`: a jump glides the
     /// last stretch when smooth scrolling is on, after cutting close to a
     /// far target.
-    fn glide_body_to(&mut self, y: f32) -> Task<Message> {
+    fn glide_body_to(&mut self, y: f32, jump: Jump) -> Task<Message> {
         crate::native_swipe::cut_momentum();
         let cut_to = |y: f32| {
             iced::widget::operation::scroll_to(
@@ -2808,60 +2884,44 @@ impl App {
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
             )
         };
-        let Some(viewport) = self
-            .body_viewport
-            .as_ref()
-            .filter(|_| self.prefs.smooth_scroll)
-        else {
-            self.smooth_scroll.stop();
+        self.reader_scroll_expected = true;
+        let slides = self.glides() && !matches!(jump.spot, Spot::Part { .. });
+        let Some(viewport) = self.body_viewport.as_ref().filter(|_| slides) else {
+            self.smooth_scroll.hold(jump);
             return cut_to(y);
         };
         let current = viewport.absolute_offset().y;
         let view_h = viewport.bounds().height;
         let (cut, glide) = smooth_scroll::plan_glide(current, y, view_h);
-        self.smooth_scroll.slide(glide, view_h);
+        self.smooth_scroll.slide(glide, view_h, jump);
         cut.map_or_else(Task::none, cut_to)
     }
 
     fn scroll_to_line_top(&mut self, line: u32) -> Task<Message> {
-        let Some(idx) = crate::ipc::lines::block_for_line(line, &self.block_lines) else {
-            return Task::none();
-        };
-        self.scroll_to_block_top(idx)
+        match self.spot_of_line(line) {
+            Some((idx, spot)) => self.scroll_to_spot(idx, spot),
+            None => Task::none(),
+        }
     }
 
     /// Shows the Reader with the block at `idx` at the top: a heading, or
     /// the block a `#^footnote` / `#^block-id` link names.
     fn scroll_to_block_top(&mut self, idx: usize) -> Task<Message> {
-        let Some((id, _)) = self.ast.get(idx) else {
-            return Task::none();
-        };
-        let id = *id;
-        // The scroll Operation walks the body scrollable, which only exists in
-        // Rendered view — outline/fragment nav fired from Raw or Mindmap would
-        // otherwise no-op. Leave Zen through the normal cleanup path so editor
-        // text and chrome state do not remain stranded.
-        if self.view_mode == ViewMode::Raw {
-            self.leave_zen_edit_mode(true);
-        } else {
-            self.view_mode = ViewMode::Rendered;
-        }
-        self.unfold_to_reveal(idx);
-        self.rebuild_virt_around_block(idx);
-        self.nav_anchor = Some(idx);
-        scroll_block_to_top(id)
+        self.scroll_to_spot(idx, Spot::Start)
     }
 
-    fn synthesize_data_ast(&mut self) -> Option<Vec<(crate::ast::BlockId, Block)>> {
-        let lang = data_lang_for(self.file.as_deref())?;
-        let code = prettify_data(lang, &self.source);
-        let spans = crate::prepare::lock(&self.hl_cache).highlight(lang, &code);
-        let block = Block::CodeBlock {
-            lang: Some(lang.to_string()),
-            code,
-            spans,
-        };
-        Some(vec![(crate::ast::BlockId(0), block)])
+    fn scroll_to_spot(&mut self, idx: usize, spot: Spot) -> Task<Message> {
+        if self.view_mode == ViewMode::Raw && self.editor.is_some() {
+            return self.source_jump(idx, spot);
+        }
+        // The scroll Operation walks the body scrollable, which only exists in
+        // Rendered view — nav fired from Mindmap would otherwise no-op.
+        self.view_mode = ViewMode::Rendered;
+        // The jump replaces a scroll restore still waiting for the reader's
+        // first viewport report; that report would scroll away from it.
+        self.body_restore = None;
+        self.history.arriving = None;
+        self.jump_to(idx, spot, Landing::Top)
     }
 
     /// Cached `mindmap::build_layout` result, rebuilt on first read after an
@@ -2929,8 +2989,7 @@ impl App {
         nodes
     }
 
-    /// Select root's first child if nothing is selected, opening the preview
-    /// panel. Called on mindmap toggle-on and on file load while in mindmap
+    /// Select root's first child if nothing is selected. Called on mindmap toggle-on and on file load while in mindmap
     /// mode, so a freshly opened document focuses its first heading.
     fn mindmap_focus_first_child(&mut self) {
         if self.view_mode != ViewMode::Mindmap || self.mindmap_selected.is_some() {
@@ -2944,7 +3003,6 @@ impl App {
         {
             self.mindmap_selected = Some(id);
             self.mindmap_panel_shown = Some(id);
-            self.mindmap_panel_open = true;
         }
     }
 
@@ -2963,6 +3021,22 @@ impl App {
 
     /// The rendered reader is the visible surface: not the editor, a
     /// Mindmap, or a full-page view drawn over it.
+    /// Colors of the open data file, kept until its text or the palette
+    /// changes.
+    fn data_colors(&self, code: &str, pal: &Palette) -> crate::render::DataColors {
+        let mut kept = self.data_colors.borrow_mut();
+        match kept.as_ref() {
+            Some((load, palette, colors)) if *load == self.prepare_generation && palette == pal => {
+                colors.clone()
+            }
+            _ => {
+                let colors = crate::render::data_colors(code, pal);
+                *kept = Some((self.prepare_generation, *pal, colors.clone()));
+                colors
+            }
+        }
+    }
+
     fn reader_shows_document(&self) -> bool {
         self.view_mode == ViewMode::Rendered
             && self.full_mindmap.is_none()
@@ -2992,46 +3066,52 @@ impl App {
         // Covers every `self.ast` write below; `self.file` and
         // `mindmap_collapsed` writes in FileLoaded happen before this call.
         self.invalidate_mindmap_layout();
-        if let Some(ast) = self.synthesize_data_ast() {
-            self.source_words = self.source.split_whitespace().count();
-            self.source_chars = self.source.chars().count();
-            self.ast = ast;
-            // Data docs are one synthesized block at line 1; reset block_lines
-            // and the outline so a stale map from a prior file can't misroute
-            // line-nav.
-            self.block_lines = vec![1];
-            self.outline_sections.clear();
-            self.ast_identity.clear();
-            self.ast_identity_file = None;
-            self.broken_links.clear();
-            self.rebuild_virt_here();
-            return;
-        }
+        let kind = document_kind(self.file.as_deref());
         let prepared = prepared.unwrap_or_else(|| {
-            crate::prepare::prepare(
-                &self.source,
-                is_tex_path(self.file.as_deref()),
-                &self.hl_cache,
-            )
+            crate::prepare::prepare_document(&self.source, kind, &self.hl_cache, false)
         });
         let crate::prepare::Prepared {
             mut blocks,
             keys,
+            block_offsets,
             block_lines,
             outline,
             words,
             chars,
+            uncolored: _,
         } = prepared;
         self.source_words = words;
         self.source_chars = chars;
-        self.carry_block_ids(&mut blocks, keys);
-        self.resolve_wiki_urls(&mut blocks);
+        let rich_owns = self.editor.is_none()
+            && self.file.is_some()
+            && self.view_only.is_none()
+            && !is_tex_path(self.file.as_deref())
+            && !self.is_data_doc;
+        if matches!(kind, crate::prepare::Kind::Data(_)) {
+            // One synthesized block: no identity to carry, no links.
+            self.ast_identity.clear();
+            self.ast_identity_file = None;
+        } else {
+            if rich_owns {
+                self.ast_identity.clear();
+                self.ast_identity_file = None;
+            } else {
+                self.carry_block_ids(&mut blocks, keys);
+            }
+            self.resolve_wiki_urls(&mut blocks);
+        }
         self.block_lines = block_lines;
-        self.ast = blocks;
+        let old = std::mem::replace(&mut self.ast, blocks);
+        if old.len() > FREE_ON_WORKER_BLOCKS {
+            // Freeing a long document takes longer than a frame has.
+            std::thread::spawn(move || drop(old));
+        }
         self.outline_sections = outline;
         self.check_links();
+        // WYSIWYG: keys `ast` by node ids, aligns groups by offset.
+        self.rich_after_parse(&block_offsets);
         // New AST → new display list/prefix sums. Ids carried over by
-        // `carry_block_ids` keep their measured heights.
+        // `carry_block_ids` (or WYSIWYG node ids) keep their measured heights.
         self.rebuild_virt_here();
     }
 
@@ -3249,8 +3329,11 @@ impl App {
     }
 
     fn rebuild_matches(&mut self) {
-        self.matches = search::find_in_blocks(&self.ast, &self.query);
-        self.match_idx = 0;
+        self.matches = match self.editor.as_ref() {
+            Some(ed) => self.source_matches(ed),
+            None => search::find_in_blocks(&self.ast, &self.query),
+        };
+        self.match_idx = self.first_match();
         self.search_pending = false;
     }
 
@@ -3487,16 +3570,6 @@ impl App {
     }
 
     fn command_items(&self) -> Vec<(&'static str, Message)> {
-        let panel_toggle = if self.full_mindmap.is_some() {
-            Message::FullMindmapTogglePanel
-        } else {
-            Message::ToggleMindmapPanel
-        };
-        let panel_width = if self.full_mindmap.is_some() {
-            Message::FullMindmapCyclePanelWidth
-        } else {
-            Message::MindmapCyclePanelWidth
-        };
         let toolbar = match self.prefs.toolbar {
             crate::prefs::ToolbarMode::Always => "Toolbar: Show on Hover Only",
             crate::prefs::ToolbarMode::OnHover => "Toolbar: Always Show",
@@ -3505,7 +3578,10 @@ impl App {
             ("Open Settings  ⌘,", Message::OpenSettings),
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
-            ("Reveal File in Finder  ⌘⌥R", Message::RevealFileInFinder),
+            (
+                crate::platform::REVEAL_FILE_COMMAND,
+                Message::RevealFileInFinder,
+            ),
             (
                 "Show Local History of This File",
                 Message::RevealLocalHistory,
@@ -3514,11 +3590,38 @@ impl App {
             ("Find File in Workspace…  ⌘P", Message::OpenFileFinder),
             ("Go Back  ⌘[", Message::HistoryGo(HistoryDir::Back)),
             ("Go Forward  ⌘]", Message::HistoryGo(HistoryDir::Forward)),
-            ("Toggle Sidebar  ⌘B", Message::ToggleSidebar),
+            (
+                // As the menu: ⌘B is bold on the WYSIWYG surface.
+                "Toggle Sidebar  ⌘\\",
+                Message::ToggleSidebar,
+            ),
             ("Toggle Hidden Files  ⌘⇧.", Message::ToggleHidden),
             ("Find in Document  ⌘F", Message::ToggleSearch),
             ("Search All Files…  ⌘⇧F", Message::OpenVaultSearch),
-            ("Toggle Zen Edit  ⌘E", Message::ToggleViewMode),
+            ("Go to Heading…  ⌘⇧O", Message::OpenHeadingList),
+            ("Follow Link…  f", Message::OpenLinkList),
+            ("Next Heading  ]", Message::HeadingStep(1)),
+            ("Previous Heading  [", Message::HeadingStep(-1)),
+            ("Next File in Folder  }", Message::FileStep(1)),
+            ("Previous File in Folder  {", Message::FileStep(-1)),
+            ("Next Change  n", Message::Changes(ChangesMessage::Step(1))),
+            (
+                "Previous Change  N",
+                Message::Changes(ChangesMessage::Step(-1)),
+            ),
+            (
+                "Show Text Before Change  b",
+                Message::Changes(ChangesMessage::Before),
+            ),
+            (
+                "Mark File as Read",
+                Message::Changes(ChangesMessage::ReadOpen),
+            ),
+            (
+                "Mark All Files as Read",
+                Message::Changes(ChangesMessage::ReadAll),
+            ),
+            ("Toggle Source View  ⌘⇧E", Message::ToggleViewMode),
             ("Increase Font Size  ⌘+", Message::FontSizeUp),
             ("Decrease Font Size  ⌘-", Message::FontSizeDown),
             ("Reset Font Size  ⌘0", Message::FontSizeReset),
@@ -3532,10 +3635,17 @@ impl App {
             ("Toggle Soft Syntax Colors", Message::ToggleSoftSyntax),
             ("Toggle Smooth Scrolling", Message::ToggleSmoothScroll),
             ("Toggle Link Previews", Message::ToggleLinkPreviews),
+            (
+                "Toggle Change Marks",
+                Message::Changes(ChangesMessage::Toggle),
+            ),
             ("Toggle Mindmap  ⌘M", Message::ToggleMindmap),
-            ("Toggle Full Mindmap Mode  ⌘⇧M", Message::ToggleFullMindmap),
-            ("Toggle Mindmap Panel  ⌘⌥B", panel_toggle),
-            ("Cycle Mindmap Panel Width  ⌘⌥W", panel_width),
+            ("Toggle Folder Mindmap  ⌘⇧M", Message::ToggleFullMindmap),
+            ("Toggle Mindmap Panel  ⌘⌥B", Message::ToggleMindmapPanel),
+            (
+                "Cycle Mindmap Panel Width  ⌘⌥W",
+                Message::MindmapCyclePanelWidth,
+            ),
             (
                 "Toggle Mindmap Auto-Center",
                 Message::ToggleMindmapAutocenter,
@@ -3556,8 +3666,13 @@ impl App {
             ),
             ("Show Keyboard Shortcuts  ⌘/", Message::ToggleShortcuts),
             ("Close Tab  ⌘W", Message::TabCloseActive),
+            ("Reopen Closed Tab  ⌘⇧T", Message::TabReopenClosed),
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
+            (
+                "Check for Updates",
+                Message::CheckForUpdate { manual: true },
+            ),
             (
                 if crate::net::is_offline() {
                     "Turn Offline Mode Off"
@@ -3587,6 +3702,7 @@ impl App {
                 ("Mindmap: Show 6 Node Levels  ⌘K 6", Message::FoldToLevel(6)),
             ]);
         }
+        items.push(("Copy as Markdown", Message::RichCopyAsMarkdown));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if crate::cli_install::should_offer() {
             items.push(("Install CLI", Message::InstallCli));
@@ -3604,6 +3720,7 @@ impl App {
                 && memo.root.as_ref() == root
                 && memo.files_rev == self.workspace_files_rev
                 && memo.files_len == self.workspace_files.len()
+                && memo.reading_rev == self.reading_log.revision()
             {
                 return memo.results.clone();
             }
@@ -3621,7 +3738,7 @@ impl App {
                 Some((p.clone(), rel, s))
             })
             .collect();
-        scored.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        self.rank_recent_files(&mut scored, &query);
         // A pasted path that exists (inside the workspace or not) is the
         // first row, so Enter opens it.
         let home = dirs::home_dir();
@@ -3637,6 +3754,7 @@ impl App {
             root: root.cloned(),
             files_rev: self.workspace_files_rev,
             files_len: self.workspace_files.len(),
+            reading_rev: self.reading_log.revision(),
             results: scored.clone(),
         }));
         scored
@@ -3687,23 +3805,6 @@ impl App {
         }
     }
 
-    fn reveal_file_in_finder(path: &Path) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open")
-                .arg("-R")
-                .arg(path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("couldn't launch Finder: {error}"))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = path;
-            Err("Finder reveal is only supported on macOS".to_string())
-        }
-    }
-
     fn focused_file_path(&self) -> Option<PathBuf> {
         if let Some(WorkspaceNodeId::File(path)) = self
             .full_mindmap
@@ -3737,6 +3838,18 @@ impl App {
     /// What the keyboard handler needs to know about the app: which
     /// surface owns the keys. [`key_message`] maps a key on it.
     fn key_context(&self) -> KeyContext {
+        let base = self.key_context_base();
+        let full_mindmap = base.full_mindmap;
+        KeyContext {
+            rich_editing: !full_mindmap && self.rich_editing(),
+            rich_reading: !full_mindmap && self.rich_reading(),
+            rich_selection_or_caret: !full_mindmap && self.rich_selection_or_caret(),
+            ..base
+        }
+    }
+
+    /// [`Self::key_context`] without the WYSIWYG fields, which depend on it.
+    fn key_context_base(&self) -> KeyContext {
         let full_mindmap = self.full_mindmap.is_some();
         let focused = self.search_open && !full_mindmap;
         let overlay_open = self.overlay != Overlay::None;
@@ -3748,7 +3861,8 @@ impl App {
             tree_active: self.tree_keys_active(),
             outline_active: self.sidebar_open
                 && self.sidebar_tab == SidebarTab::Outline
-                && !full_mindmap,
+                && !full_mindmap
+                && !self.reader_keys,
             sidebar_open: self.sidebar_open && !full_mindmap,
             editing,
             fold_chord: self.fold_chord_pending && !full_mindmap,
@@ -3760,7 +3874,7 @@ impl App {
                 vault_open,
                 focused,
                 editing,
-                self.dirty,
+                self.dirty && !self.source_autosaves(),
             ),
             settings_open: self.settings_open,
             select_all: self.reader_select_all,
@@ -3768,7 +3882,15 @@ impl App {
             image_zoom_open: self.overlay == Overlay::ImageZoom,
             menu_open: self.context_menu.is_some(),
             renaming: self.tree_rename.is_some(),
+            rich_editing: false,
+            rich_reading: false,
+            rich_link_open: self.rich_shown()
+                && self.rich.doc.as_ref().is_some_and(|rd| rd.link.is_some()),
+            rich_lang_open: self.rich_shown() && self.rich.lang.is_some(),
+            rich_src_open: self.rich_shown() && self.rich.src.is_some(),
+            rich_selection_or_caret: false,
             completing: self.link_complete.is_some(),
+            change_shown: self.change_shown(),
         }
     }
 
@@ -3780,6 +3902,13 @@ impl App {
         let watcher = crate::watch::watch_subscription(self.file.clone()).map(Message::FileChanged);
         let theme_watcher =
             crate::theme_watch::watch_subscription().map(|()| Message::ThemeFilesChanged);
+        let folder_watcher = crate::folder_watch::subscription(self.watched_folder())
+            .map(|()| Message::Changes(ChangesMessage::FolderHint));
+        let reading = if self.unread_on_screen() {
+            changes::reading_ticks()
+        } else {
+            iced::Subscription::none()
+        };
         let full_mindmap = self.full_mindmap.is_some();
         let keys = iced::event::listen_with(|ev, status, _id| {
             let is_keyboard = matches!(
@@ -3839,6 +3968,14 @@ impl App {
                     _ => None,
                 }),
             ])
+        } else if self.smooth_scroll.jump().is_some() {
+            // The jump's target stays put until the pointer moves the page.
+            iced::event::listen_with(|ev, _status, _id| match ev {
+                iced::Event::Mouse(
+                    iced::mouse::Event::WheelScrolled { .. } | iced::mouse::Event::ButtonPressed(_),
+                ) => Some(Message::SmoothScrollStop),
+                _ => None,
+            })
         } else {
             iced::Subscription::none()
         };
@@ -3859,8 +3996,7 @@ impl App {
         } else {
             iced::Subscription::none()
         };
-        let mind_drag = if !full_mindmap
-            && self.view_mode == ViewMode::Mindmap
+        let mind_drag = if (full_mindmap || self.view_mode == ViewMode::Mindmap)
             && self.mindmap_panel_drag.is_some()
         {
             iced::event::listen_with(|ev, _status, _id| match ev {
@@ -3870,23 +4006,6 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) => Some(Message::MindmapPanelDragEnd),
-                _ => None,
-            })
-        } else {
-            iced::Subscription::none()
-        };
-        let full_mind_drag = if self
-            .full_mindmap
-            .as_ref()
-            .is_some_and(|full| full.panel_drag.is_some())
-        {
-            iced::event::listen_with(|ev, _status, _id| match ev {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::FullMindmapPanelDragMove(position.x))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::FullMindmapPanelDragEnd),
                 _ => None,
             })
         } else {
@@ -3913,9 +4032,8 @@ impl App {
                 Some(Message::WindowOpened(id, size, position))
             }
             iced::window::Event::Moved(position) => Some(Message::WindowMoved(id, position)),
-            iced::window::Event::Focused | iced::window::Event::Rescaled(_) => {
-                Some(Message::RefreshWindowMode(id))
-            }
+            iced::window::Event::Focused => Some(Message::WindowFocused(id)),
+            iced::window::Event::Rescaled(_) => Some(Message::RefreshWindowMode(id)),
             iced::window::Event::Resized(size) => Some(Message::WindowResized(id, size)),
             _ => None,
         });
@@ -3929,9 +4047,12 @@ impl App {
         iced::Subscription::batch([
             dnd,
             mouse_history,
+            crate::system_look::subscription().map(|()| Message::SystemLookChanged),
             select_all_clear,
             watcher,
             theme_watcher,
+            folder_watcher,
+            reading,
             keys,
             scroller,
             reader_autoscroll,
@@ -3940,7 +4061,6 @@ impl App {
             tab_press,
             tab_split,
             mind_drag,
-            full_mind_drag,
             window_events,
             ipc,
             native_pinch,
@@ -3966,13 +4086,11 @@ impl App {
                     }
                 });
             }
-            // Deferred from main(): first view pays ~270ms font scan instead of blocking window paint.
             static FONTS_LOADED: OnceLock<()> = OnceLock::new();
             FONTS_LOADED.get_or_init(|| {
-                let fs = iced::advanced::graphics::text::font_system();
-                if let Ok(mut guard) = fs.write() {
-                    guard.raw().db_mut().load_system_fonts();
-                }
+                // iced scans the system fonts when its font system is first
+                // used; `fonts::load` has started that already.
+                let _ = iced::advanced::graphics::text::font_system();
                 if std::env::var_os("RMDV_BENCH_STARTUP").is_some() {
                     if let Some(d) = crate::bench::since_process_start() {
                         eprintln!("startup: fonts_loaded={:?}", d);
@@ -3998,25 +4116,13 @@ impl App {
         let reader_top_pad = self.body_top_pad();
         let reader: Element<'_, Message> = if self.settings_open {
             // Drawn over whatever view is open, which stays untouched below.
-            settings_page(self, pal, reader_fill)
+            arrow_cursor(settings_page(self, pal, reader_fill))
         } else if full_mindmap {
             self.full_mindmap_view(pal, recently_scrolled)
         } else if self.vault_open {
             // Workspace-level page — renders before the file/welcome checks so
             // it works with no document open.
-            vault_search_page(
-                &self.vault_query,
-                self.vault_searched_query.as_deref(),
-                &self.vault_results,
-                self.vault_file_count,
-                self.vault_cursor,
-                self.vault_truncated,
-                &self.vault_collapsed,
-                self.workspace.as_deref(),
-                self.vault_viewport.as_ref(),
-                pal,
-                reader_fill,
-            )
+            arrow_cursor(vault_search_page(self, pal, reader_fill))
         } else if let Some(err) = &self.error {
             let mut actions =
                 irow![secondary_button("Dismiss", pal).on_press(Message::DismissError)]
@@ -4024,13 +4130,13 @@ impl App {
                     .align_y(iced::Alignment::Center);
             if let Some(path) = self.error_reveal_path() {
                 actions = actions.push(
-                    secondary_button("Reveal in Finder", pal)
+                    secondary_button(crate::platform::REVEAL, pal)
                         .on_press(Message::RevealPath(path.to_path_buf())),
                 );
             }
             actions = actions
                 .push(primary_button("Open Folder", pal).on_press(Message::OpenFolderPicker));
-            centered_card(
+            arrow_cursor(centered_card(
                 column![
                     text("Couldn't open file").size(20).color(pal.fg),
                     text(err.clone()).color(pal.muted).size(13),
@@ -4041,9 +4147,9 @@ impl App {
                 .align_x(iced::Alignment::Center)
                 .into(),
                 pal,
-            )
+            ))
         } else if self.file.is_none() {
-            welcome_view(&self.recent, pal)
+            arrow_cursor(welcome_view(&self.recent, pal))
         } else {
             // Results still belong to the previous query while a debounced
             // search is pending, so don't mark any hit as current.
@@ -4097,13 +4203,17 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into();
-                let canvas_with_hint: Element<'_, Message> = stack![
-                    canvas_el,
-                    floating_mindmap_controls(&[("←↑→↓", "move"), ("Space", "fold")], pal),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
+                // JSON and YAML have no reading position for Enter.
+                let hints: &[(&str, &str)] = if self.is_data_doc {
+                    &[("←↑→↓", "move"), ("Space", "fold")]
+                } else {
+                    &[("←↑→↓", "move"), ("Space", "fold"), ("Enter", "read")]
+                };
+                let canvas_with_hint: Element<'_, Message> =
+                    stack![canvas_el, floating_mindmap_controls(hints, pal),]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into();
                 // The canvas keeps its tree position whether or not the
                 // panel is shown, so a panel toggle keeps its zoom, pan, and
                 // pointer focus.
@@ -4119,77 +4229,18 @@ impl App {
                     let handle = mindmap_panel_resize_handle(reader_fill, pal);
                     body = body.push(handle).push(panel);
                 }
-                body.into()
+                // A press in the map takes the keys, as one in the page.
+                PressWatch::new(body)
+                    .on_press_inside(
+                        (self.sidebar_open && !self.reader_keys).then_some(Message::ReaderPressed),
+                    )
+                    .into()
             } else if self.view_mode == ViewMode::Raw {
                 if let Some(ed) = self.editor.as_ref() {
-                    let editor = iced::widget::text_editor(ed)
-                        .id(Self::editor_id())
-                        .on_action(Message::EditorAction)
-                        // Filter cmd/ctrl combos so global shortcuts (⌘B, ⌘T,
-                        // ⌘E, ⌘K, ⌘M, ⌘P, ⌘O, etc.) don't ALSO get inserted
-                        // as text by the editor. Keep ⌘C/⌘X/⌘V/⌘A/⌘Z/⌘Y for
-                        // standard editor bindings — those have explicit
-                        // handlers upstream that we want to preserve.
-                        .key_binding(if self.link_complete.is_some() {
-                            editor_key_binding_completing
-                        } else {
-                            editor_key_binding
-                        })
-                        .font(editor_font())
-                        .size(self.typography.code_size)
-                        .line_height(iced::widget::text::LineHeight::Relative(EDITOR_LINE_HEIGHT))
-                        .height(Length::Fill)
-                        .padding(iced::Padding {
-                            top: zen_editor_top_inset(self.prefs.toolbar),
-                            right: 32.0,
-                            bottom: zen_editor_bottom_inset(footer_visible),
-                            left: 64.0,
-                        })
-                        .highlight_with::<crate::md_highlight::MdHighlighter>(
-                            crate::md_highlight::Settings { palette: pal },
-                            |hl, _theme| hl.to_format(),
-                        )
-                        .style(move |_, _| iced::widget::text_editor::Style {
-                            background: reader_fill.into(),
-                            border: Border {
-                                color: iced::Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 0.0.into(),
-                            },
-                            placeholder: pal.subtle,
-                            value: pal.fg,
-                            selection: pal.selection,
-                        })
-                        .height(Length::Fill);
-                    // A trackpad scrolls the editor by the finger distance.
-                    let editor = WheelGate::new(
-                        editor,
-                        Gate::EditorScroll {
-                            line_height: self.typography.code_size * EDITOR_LINE_HEIGHT,
-                        },
-                    );
-                    // A click in the empty margin beside the editor column
-                    // focuses the editor; clicks inside it are captured by the
-                    // editor and never reach this area.
-                    iced::widget::mouse_area(
-                        container(
-                            container(editor)
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .max_width(self.reading_max_width()),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill),
-                    )
-                    .on_press(Message::FocusEditor)
-                    // The editor ignores right presses: they open its menu
-                    // and leave its focus and selection alone.
-                    .on_right_press(Message::EditorContextMenu)
-                    .into()
+                    self.source_body(ed, pal)
                 } else {
                     let fallback = text(self.source.as_str())
-                        .font(iced::Font::MONOSPACE)
+                        .font(crate::fonts::MONO)
                         .size(self.typography.code_size)
                         .color(pal.fg);
                     container(
@@ -4202,9 +4253,19 @@ impl App {
                     .center_x(Length::Fill)
                     .into()
                 }
+            } else if let Some(el) = self.rich_body(&hl, recently_scrolled) {
+                // The WYSIWYG surface scrolls itself (MDV-051).
+                el
             } else if self.is_data_doc {
-                if let Some((_, Block::CodeBlock { code, spans, .. })) = self.ast.first() {
-                    crate::render::data_view(code, spans, &pal, &self.typography)
+                if let Some((_, Block::CodeBlock { code, .. })) = self.ast.first() {
+                    crate::render::data_document(
+                        &self.ast,
+                        code,
+                        self.data_colors(code, &pal),
+                        &pal,
+                        &self.typography,
+                        &hl,
+                    )
                 } else {
                     crate::render::render(
                         &self.ast,
@@ -4247,7 +4308,10 @@ impl App {
                     Some(&self.broken_links),
                 )
             };
-            if self.view_mode == ViewMode::Raw || self.view_mode == ViewMode::Mindmap {
+            if self.view_mode == ViewMode::Raw
+                || self.view_mode == ViewMode::Mindmap
+                || self.rich_shown()
+            {
                 container(body)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -4273,9 +4337,9 @@ impl App {
                     container(column)
                         .padding(Padding {
                             top: reader_top_pad,
-                            right: 32.0,
+                            right: BODY_SIDE_PAD,
                             bottom: BODY_BOTTOM_PAD,
-                            left: 32.0,
+                            left: BODY_SIDE_PAD,
                         })
                         .center_x(Length::Fill)
                         .width(Length::Fill),
@@ -4293,8 +4357,14 @@ impl App {
                 // A right press beside the text (the margins, below the
                 // end) opens the reader's menu too; the text reports its
                 // own presses first.
-                let scroll: Element<'_, Message> = iced::widget::mouse_area(scroll)
-                    .on_right_press(Message::ReaderContextMenu(ReaderHit::default()))
+                let scroll = iced::widget::mouse_area(scroll)
+                    .on_right_press(Message::ReaderContextMenu(ReaderHit::default()));
+                // A press in the page gives the reader the keys the open
+                // sidebar has.
+                let scroll: Element<'_, Message> = PressWatch::new(scroll)
+                    .on_press_inside(
+                        (self.sidebar_open && !self.reader_keys).then_some(Message::ReaderPressed),
+                    )
                     .into();
                 // The scrollbar's strip reports hover so the bar widens; it
                 // takes no presses, so the scrollbar under it gets them.
@@ -4357,13 +4427,13 @@ impl App {
         };
         let reader_with_search: Element<'_, Message> = if find_bar_open {
             column![
-                search_bar_view(
+                arrow_cursor(search_bar_view(
                     &self.query,
                     &self.matches,
                     self.match_idx,
                     self.search_pending,
                     pal,
-                ),
+                )),
                 reader,
             ]
             .into()
@@ -4374,7 +4444,7 @@ impl App {
         // Always: the toolbar sits above everything in the reader panel; the
         // panel's own fill shows through it. It is a layer over the reader's
         // reserved top strip, not a column row: a stack stops at the press
-        // the toolbar takes, so the Zen editor below keeps its focus.
+        // the toolbar takes, so the source editor below keeps its focus.
         let reader_with_search: Element<'_, Message> = if toolbar_always {
             stack![
                 container(reader_with_search)
@@ -4440,7 +4510,7 @@ impl App {
                     reader_panel.into()
                 };
                 irow![
-                    sidebar_view(self, self.chrome_palette()),
+                    arrow_cursor(sidebar_view(self, self.chrome_palette())),
                     sidebar_resize_handle(self.chrome_palette()),
                     reader_panel,
                 ]
@@ -4475,8 +4545,22 @@ impl App {
             }
             Overlay::FileFinder => {
                 let files = self.filtered_files();
-                file_finder_overlay(&self.overlay_query, files, self.overlay_selected, pal)
+                file_finder_overlay(
+                    &self.overlay_query,
+                    files,
+                    self.overlay_selected,
+                    |path| self.reading_log.resume(path),
+                    pal,
+                )
             }
+            Overlay::Headings | Overlay::Links => jump_overlay(
+                self.overlay == Overlay::Headings,
+                &self.overlay_query,
+                self.filtered_jumps(),
+                self.overlay_selected,
+                self.overlay_viewport.as_ref(),
+                pal,
+            ),
             Overlay::Command => {
                 let cmds = self.filtered_commands();
                 command_overlay(&self.overlay_query, cmds, self.overlay_selected, pal)
@@ -4535,20 +4619,12 @@ impl App {
             } else {
                 KEYBOARD_BUTTON_BOTTOM_PAD
             };
-            container(iced::widget::tooltip(
+            container(action_tip(
                 ghost_lu(ic::KEYBOARD, pal).on_press(Message::ToggleShortcuts),
-                container(text("Keyboard shortcuts  ⌘/").size(12).color(pal.fg))
-                    .padding(Padding::from([4, 8]))
-                    .style(move |_| container::Style {
-                        background: Some(pal.popover().into()),
-                        border: Border {
-                            color: pal.border(),
-                            width: 1.0,
-                            radius: theme::radius::SM.into(),
-                        },
-                        ..Default::default()
-                    }),
+                "Keyboard Shortcuts",
+                Some("⌘/"),
                 iced::widget::tooltip::Position::Left,
+                pal,
             ))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -4564,38 +4640,38 @@ impl App {
         } else {
             Space::new().into()
         };
-        // A link's preview opens beside the pointer; without a known
-        // pointer or window size it sits above the link pill.
-        let link_preview_layer: Element<'_, Message> = match (
-            self.shown_link_preview(),
-            self.link_preview_at,
-            self.window_size,
-        ) {
-            (Some(preview), Some(at), Some(window)) => {
-                link_preview_layer(preview, link_preview_place(at, window), pal)
-            }
-            (Some(preview), _, _) => link_preview_layer(
-                preview,
-                PreviewPlace {
-                    left: 12.0,
-                    top: None,
-                    bottom: Some(48.0),
-                },
-                pal,
-            ),
-            _ => Space::new().into(),
+        // A link's preview opens beside the pointer with its destination
+        // integrated at the bottom of the card; without a known pointer or
+        // window size it falls back to the reader's bottom-left edge.
+        let shown_preview = self.shown_link_preview();
+        let preview_dest = self.hovered_link.as_ref().map(|l| l.label.as_str());
+        let reader_left = if sidebar_visible {
+            self.sidebar_width
+        } else {
+            0.0
         };
-        let link_pill_layer: Element<'_, Message> = match &self.hovered_link {
-            Some(link) => link_pill(
-                &link.label,
-                pal,
-                if sidebar_visible {
-                    self.sidebar_width
-                } else {
-                    0.0
-                },
-            ),
-            None => Space::new().into(),
+        let link_preview_layer: Element<'_, Message> =
+            match (shown_preview, self.link_preview_at, self.window_size) {
+                (Some(preview), Some(at), Some(window)) => {
+                    link_preview_layer(preview, preview_dest, link_preview_place(at, window), pal)
+                }
+                (Some(preview), _, _) => link_preview_layer(
+                    preview,
+                    preview_dest,
+                    PreviewPlace {
+                        left: reader_left + 12.0,
+                        top: None,
+                        bottom: Some(14.0),
+                    },
+                    pal,
+                ),
+                _ => Space::new().into(),
+            };
+        // Only show the standalone bottom-left destination pill when no
+        // unified preview card is currently displayed.
+        let link_pill_layer: Element<'_, Message> = match (&self.hovered_link, shown_preview) {
+            (Some(link), None) => link_pill(&link.label, pal, reader_left),
+            _ => Space::new().into(),
         };
         // The hidden sidebar peeks over the content from the left edge. The
         // layer is always built, so its band keeps its state (a held button)
@@ -4603,33 +4679,42 @@ impl App {
         let peek_allowed = self.sidebar_peek_allowed();
         let retracting = self.sidebar_peek_retracting && !self.sidebar_peek;
         let peek: Element<'_, Message> = if (self.sidebar_peek || retracting) && peek_allowed {
-            sidebar_peek_view(self)
+            arrow_cursor(sidebar_peek_view(self))
         } else {
             Space::new().into()
         };
         let peek_layer: Element<'_, Message> = EdgePeek::new(peek)
             .on_enter((peek_allowed && !self.sidebar_peek).then_some(Message::SidebarPeek(true)))
-            .slide(self.sidebar_peek && peek_allowed, self.sidebar_width)
+            .slide(
+                self.sidebar_peek && peek_allowed,
+                if self.system.reduce_motion {
+                    0.0
+                } else {
+                    self.sidebar_width
+                },
+            )
             .retract(retracting && peek_allowed)
             .top(TOOLBAR_BAND_H)
             .into();
         let base: Element<'_, Message> = iced::widget::stack![
             Element::from(main),
-            footer_layer,
-            kb_button_layer,
+            arrow_cursor(footer_layer),
+            arrow_cursor(kb_button_layer),
+            arrow_cursor(self.change_pill(pal, reader_left)),
             link_pill_layer,
             link_preview_layer,
-            self.conflict_layer(pal),
-            self.link_complete_layer(
+            arrow_cursor(self.conflict_layer(pal)),
+            arrow_cursor(self.recovery_layer(pal)),
+            arrow_cursor(self.link_complete_layer(
                 pal,
                 if sidebar_visible {
                     self.sidebar_width
                 } else {
                     0.0
                 },
-            ),
+            )),
             peek_layer,
-            overlay_layer
+            arrow_cursor(overlay_layer)
         ]
         .into();
         let close_confirm_layer: Element<'_, Message> = if self.close_confirm.is_some() {
@@ -4665,11 +4750,11 @@ impl App {
         };
         let root = iced::widget::stack![
             base,
-            close_confirm_layer,
-            progress_layer,
-            toast_layer,
-            update_layer,
-            menu_layer,
+            arrow_cursor(close_confirm_layer),
+            arrow_cursor(progress_layer),
+            arrow_cursor(toast_layer),
+            arrow_cursor(update_layer),
+            arrow_cursor(menu_layer),
             drop_layer
         ];
         // The picker's double-click: presses are reported only while the
@@ -4703,9 +4788,12 @@ fn inline_text_bytes(items: &[Inline]) -> usize {
         .iter()
         .map(|i| match i {
             Inline::Text(t) | Inline::Code(t) | Inline::Math { text: t, .. } => t.len(),
-            Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) | Inline::Highlight(c) => {
-                inline_text_bytes(c)
-            }
+            Inline::Emph(c)
+            | Inline::Strong(c)
+            | Inline::Strike(c)
+            | Inline::Highlight(c)
+            | Inline::Tag { children: c, .. } => inline_text_bytes(c),
+            Inline::Image { url, alt, .. } => url.len().saturating_add(alt.len()),
             Inline::Link { children, url } => inline_text_bytes(children).saturating_add(url.len()),
         })
         .sum()
@@ -4721,12 +4809,12 @@ fn block_text_bytes(block: &Block) -> usize {
             .flat_map(|item| item.blocks.iter())
             .map(block_text_bytes)
             .sum(),
-        Block::Table { headers, rows } => headers
+        Block::Table { headers, rows, .. } => headers
             .iter()
             .chain(rows.iter().flat_map(|row| row.iter()))
             .map(|cells| inline_text_bytes(cells))
             .sum(),
-        Block::Image { url, alt, link } => url
+        Block::Image { url, alt, link, .. } => url
             .len()
             .saturating_add(alt.len())
             .saturating_add(link.as_ref().map_or(0, String::len)),
@@ -4752,6 +4840,9 @@ fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
             .iter()
             .flat_map(|i| i.blocks.iter())
             .for_each(|b| collect_image_urls(b, out)),
+        Block::Table { headers, rows, .. } => {
+            crate::ast::cell_images(headers, rows).for_each(|url| out.push(url.to_string()))
+        }
         _ => {}
     }
 }
@@ -4816,6 +4907,14 @@ fn reveal_target(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod autosave_tests;
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
+mod long_block_tests;
+#[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod rich_tests;
 #[cfg(test)]
 mod tests;

@@ -195,6 +195,7 @@ pub fn bundled() -> &'static Vec<CustomTheme> {
                 Ok(imp) => match toml_to_custom(&imp.toml, stem) {
                     Ok(mut t) => {
                         t.bundled = true;
+                        t.palette = settle_bundled(t.palette);
                         out.push(t);
                     }
                     Err(_) => {}
@@ -205,6 +206,31 @@ pub fn bundled() -> &'static Vec<CustomTheme> {
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         out
     })
+}
+
+/// A Base16 scheme names sixteen colors and no roles, so its import can put
+/// faint text on a flat ground. The bundled ones get what the presets have:
+/// text that clears the contrast floors and a sidebar one step below the
+/// document.
+fn settle_bundled(pal: Palette) -> Palette {
+    use crate::theme::{legible, mix};
+    let sidebar = mix(
+        pal.bg,
+        Color::BLACK,
+        if pal.is_dark() { 0.14 } else { 0.035 },
+    );
+    let grounds = [pal.bg, sidebar, pal.code_bg];
+    let mut out = Palette {
+        sidebar,
+        fg: legible(pal.fg, &grounds, 4.5),
+        muted: legible(pal.muted, &grounds, 4.5),
+        subtle: legible(pal.subtle, &grounds, 2.0),
+        accent: legible(pal.accent, &[pal.bg, sidebar], 3.0),
+        ..pal
+    };
+    out.accent_fg = legible(pal.accent_fg, &[out.accent], 3.0);
+    out.syntax.comment = legible(pal.syntax.comment, &[pal.code_bg], 3.0);
+    out
 }
 
 fn toml_to_custom(text: &str, stem: &str) -> Result<CustomTheme, String> {
@@ -488,5 +514,35 @@ mod tests {
         assert_eq!(loaded.name, "Dracula Clone");
         assert!(loaded.dark);
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn every_bundled_theme_meets_the_presets_contrast_floors() {
+        use crate::theme::{contrast_ratio, relative_luminance};
+        assert!(bundled().len() >= 29);
+        for t in bundled() {
+            let pal = t.palette;
+            let check = |what: &str, a: Color, b: Color, floor: f32| {
+                let ratio = contrast_ratio(a, b);
+                assert!(ratio >= floor, "{} {what} = {ratio:.2}", t.slug);
+            };
+            for (name, ground) in [
+                ("bg", pal.bg),
+                ("sidebar", pal.sidebar),
+                ("code_bg", pal.code_bg),
+            ] {
+                check(&format!("fg/{name}"), pal.fg, ground, 4.5);
+                check(&format!("muted/{name}"), pal.muted, ground, 4.5);
+            }
+            check("accent/bg", pal.accent, pal.bg, 3.0);
+            check("accent_fg/accent", pal.accent_fg, pal.accent, 3.0);
+            check("comment/code_bg", pal.syntax.comment, pal.code_bg, 3.0);
+            assert!(
+                relative_luminance(pal.sidebar) < relative_luminance(pal.bg)
+                    || pal.bg == Color::BLACK,
+                "{}: the sidebar sits below the document",
+                t.slug
+            );
+        }
     }
 }

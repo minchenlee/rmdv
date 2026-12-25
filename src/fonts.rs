@@ -12,8 +12,10 @@
 //! the macOS system fallback resolves to Arial Unicode MS. They are static
 //! 400/700 instances of Noto Sans TC (SIL OFL 1.1, see
 //! `assets/fonts/NotoSansTC-OFL.txt`) subset to Big5 common hanzi, GB2312
-//! level-1 hanzi, CJK and fullwidth punctuation, kana and bopomofo; rarer
-//! characters still fall back to the system.
+//! level-1 hanzi, CJK and fullwidth punctuation, kana and bopomofo, and 60
+//! more hanzi that are common in Traditional Chinese web text but not among
+//! Big5's common ones (`EXTRA_TC` in the tests: 饋, 裏, 啲 …). Rarer characters
+//! still fall back to the system.
 //!
 //! Noto Sans TC lacks many common Simplified hanzi (阶, 计, 时, 这 …): 3078 of
 //! the 6763 GB2312 hanzi are not in the bundled TC subset (964 of them in
@@ -35,6 +37,8 @@
 //! its own word, so OpenType pair kerning cannot do this.
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
+/// The regular CJK faces, for drawings that rmdv rasterizes itself.
+pub const CJK_REGULAR: [&[u8]; 2] = [TC_REGULAR, SC_REGULAR];
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
 
 pub const BUNDLED: [&[u8]; 13] = [
@@ -55,8 +59,48 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
 
+/// Adds the bundled faces to the app's fonts. The first use of the font
+/// system scans the system's fonts too, a good part of a cold start, so
+/// `main` calls this on a thread of its own before it does anything else. A
+/// second call returns once the first is done: call it before any text is
+/// laid out.
+pub fn load() {
+    static LOADED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    LOADED.get_or_init(|| {
+        use iced::advanced::graphics::text::{cosmic_text::fontdb::Source, font_system};
+        let mut fonts = font_system().write().unwrap_or_else(|e| e.into_inner());
+        let db = fonts.raw().db_mut();
+        for face in BUNDLED {
+            // Not `iced::Settings::fonts`: iced copies those to the heap.
+            db.load_font_source(Source::Binary(std::sync::Arc::new(face)));
+        }
+    });
+}
+
+/// Forgets text shaped so far. Call it after adding fonts: a run shaped
+/// before could keep a fallback glyph.
+pub fn forget_shaped_runs() {
+    use iced::advanced::graphics::text;
+    if let Ok(mut fonts) = text::font_system().write() {
+        fonts.raw().shape_run_cache = text::cosmic_text::ShapeRunCache::default();
+    }
+}
+
+/// Drops shaped runs that nothing asked for since the call before last, so
+/// the cache holds what was read lately, not every document of the session.
+pub fn trim_shaped_runs() {
+    if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
+        fonts.raw().shape_run_cache.trim(2);
+    }
+}
+
 /// The family inline math is set in.
 pub const MATH_FAMILY: &str = iced_selection::selection::MATH_FAMILY;
+
+/// The face code is set in, everywhere: the bundled JetBrains Mono. The
+/// generic monospace family differs on every system (Menlo, DejaVu, Courier).
+pub const MONO: iced::Font = iced::Font::with_name(MONO_FAMILY);
+pub const MONO_FAMILY: &str = "JetBrains Mono";
 
 /// Brackets and stops that the half-width face covers: opening brackets
 /// first (the first `OPENING` characters), then closing brackets and stops.
@@ -387,6 +431,24 @@ mod tests {
                 missing.is_empty(),
                 "weight {weight}: {} missing: {missing}",
                 missing.chars().count()
+            );
+        }
+    }
+
+    /// Outside Big5's common hanzi, yet in everyday text.
+    const EXTRA_TC: &str = "丼佢冇凈咁咗咲哋啱啲喎喺嗰嘅嘢噁噠嚟囍囧埗孖屌峇峯崐巿搵攞旻欸滙焗瑄瑋癇碁磡粧糬紓綫緋舖菓蔘蔦薈裏説諗謾遶邨鈦鈺銹靚飆饋";
+
+    #[test]
+    fn everyday_hanzi_outside_big5s_common_ones_are_in_the_tc_face() {
+        assert_eq!(EXTRA_TC.chars().count(), 60);
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            let faces = shaped_bundled_faces(super::CJK_FAMILY, EXTRA_TC, weight);
+            assert_eq!(faces.len(), 60);
+            assert!(
+                faces
+                    .iter()
+                    .all(|(f, w)| f == "Noto Sans TC" && *w == weight.0),
+                "weight {weight:?} shaped with {faces:?}"
             );
         }
     }

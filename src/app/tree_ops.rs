@@ -275,6 +275,8 @@ impl App {
         }
         if is_dir {
             self.tree_new_folders.push(path.clone());
+        } else {
+            self.made_here([path.as_path()]);
         }
         for ancestor in tree::ancestors_of(&root, &path) {
             self.expanded.insert(ancestor);
@@ -411,9 +413,16 @@ impl App {
 
     /// Point everything that names `old` (or something inside it) at `new`:
     /// the open document, open folders, history, recent files, and tabs.
-    fn rewire_renamed(&mut self, old: &Path, new: &Path) {
+    pub(super) fn rewire_renamed(&mut self, old: &Path, new: &Path) {
+        crate::encoding::renamed(old, new);
         let rewire = |path: &Path| rewire_path(path, old, new);
         if let Some(file) = self.file.as_deref().and_then(rewire) {
+            // The WYSIWYG document follows its file, or autosave stops.
+            if let Some(rd) = self.rich.doc.as_mut() {
+                if let Some(path) = rewire(&rd.path) {
+                    rd.path = path;
+                }
+            }
             if self.ast_identity_file == self.file {
                 self.ast_identity_file = Some(file.clone());
             }
@@ -455,6 +464,14 @@ impl App {
         if let Some(store) = self.recent_store.as_deref() {
             self.recent = crate::recent::rename_in(store, old, new).existing();
         }
+        self.reading_log.rewire(old, new);
+        self.persist_reading_log();
+        self.changes_rewire(old, new);
+        for (_, tab) in &mut self.closed_tabs {
+            if let Some(path) = rewire(&tab.path) {
+                tab.path = path;
+            }
+        }
         if self.tabs.rewire(old, new) {
             self.persist_tabs_now();
         }
@@ -479,7 +496,7 @@ impl App {
             .file
             .as_deref()
             .is_some_and(|file| file.starts_with(&path));
-        if holds_open && self.dirty {
+        if holds_open && self.dirty_after_autosave() {
             let file = self.file.as_deref().map(display_name).unwrap_or_default();
             return self.show_unsaved_edits_toast(format!(
                 "unsaved edits in {file}; save or discard before moving {name} to Trash"
@@ -520,7 +537,7 @@ impl App {
         self.invalidate_pending_watcher_reload();
         self.invalidate_pending_tab_restore();
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         self.view_mode = ViewMode::Rendered;
         self.file = None;
@@ -530,6 +547,7 @@ impl App {
         self.dirty = false;
         self.body_viewport = None;
         self.is_data_doc = false;
+        self.view_only = None;
         self.reader_select_all = false;
         self.mindmap_collapsed.clear();
         self.mindmap_selected = None;

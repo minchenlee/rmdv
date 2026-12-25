@@ -1,6 +1,7 @@
 //! Modal overlays: folder picker, file finder, command palette, themes, and the shortcuts sheet.
 
 use super::*;
+use crate::app::reading::JumpRow;
 // Explicit import: the `column!` macro is otherwise ambiguous between the glob
 // import and iced's exported macro.
 use iced::widget::column;
@@ -109,15 +110,16 @@ pub(in crate::app) fn file_finder_overlay<'a>(
     query: &'a str,
     files: Vec<(PathBuf, String, i32)>,
     selected: usize,
+    progress: impl Fn(&Path) -> Option<f32>,
     pal: Palette,
 ) -> Element<'a, Message> {
     let input = overlay_query_row(
-        text_input("Find file… (fuzzy)", query)
+        text_input("Find file…", query)
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -146,12 +148,21 @@ pub(in crate::app) fn file_finder_overlay<'a>(
                 .file_name()
                 .map(|x| crate::compat::display_file_name(&x.to_string_lossy()).into_owned())
                 .unwrap_or_else(|| rel.clone());
-            let inner = irow![
+            let mut inner = irow![
+                icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle),
+                Space::new().width(9),
                 text(name).size(13).color(pal.fg),
                 Space::new().width(8),
                 text(parent).size(12).color(pal.subtle),
             ]
             .align_y(iced::Alignment::Center);
+            // A file left partway opens there; say how far in that is.
+            if let Some(position) = progress(&p) {
+                let percent = (position * 100.0).round().clamp(1.0, 99.0);
+                inner = inner
+                    .push(Space::new().width(Length::Fill))
+                    .push(text(format!("{percent}% read")).size(12).color(pal.subtle));
+            }
             let row = button(inner)
                 .padding(Padding::from([7, 12]))
                 .width(Length::Fill)
@@ -180,7 +191,7 @@ pub(in crate::app) fn file_finder_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 600.0, 460.0)
+    overlay_frame(column![input, divider, body].into(), pal, 600.0, 468.0)
 }
 
 /// Line under a capped file-finder list; `None` when every result shows.
@@ -205,6 +216,7 @@ pub(in crate::app) const TAB_SHORTCUT_HINTS: &[(&str, &str)] = &[
     ("⌘⌥↑", "Move tab up (or drag it)"),
     ("⌘⌥↓", "Move tab down"),
     ("⌘W", "Close tab"),
+    ("⌘⇧T", "Reopen closed tab"),
     ("⌘⇧W", "Close window"),
     ("⌘\\", "Show / hide tabs and files"),
 ];
@@ -240,6 +252,12 @@ fn sheet_action(keys: &'static str, label: &'static str, action: Message) -> She
 /// A row runs an action on click only where the keys do one thing
 /// everywhere; context-bound keys (arrows, Esc, the mindmap panel) do not.
 pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow>)> {
+    // The editor's own keys that differ from macOS (`edit::input`).
+    let (delete_keys, menu_keys) = if cfg!(target_os = "macos") {
+        ("⌥⌫ ⌘⌫", "⌃↩ ⇧F10")
+    } else {
+        ("⌘⌫ ⌘⇧⌫", "⇧F10")
+    };
     vec![
         (
             "General",
@@ -254,7 +272,11 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             vec![
                 sheet_action("⌘O", "Open Folder", Message::OpenFolderPicker),
                 sheet_action("⌘R", "Refresh File / Folder", Message::Refresh),
-                sheet_action("⌘⌥R", "Reveal File in Finder", Message::RevealFileInFinder),
+                sheet_action(
+                    "⌘⌥R",
+                    crate::platform::REVEAL_FILE,
+                    Message::RevealFileInFinder,
+                ),
                 sheet_action("⌘⌥C", "Copy Focused File Path", Message::CopyFilePath),
                 sheet_action("⌘P", "Find File in Workspace", Message::OpenFileFinder),
                 sheet_action("⌘S", "Save", Message::SaveFile),
@@ -264,19 +286,20 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             "Navigation",
             vec![
                 sheet_row("⌘[ ⌘]", "Go Back / Forward"),
+                sheet_action("⌘⇧O", "Go to Heading", Message::OpenHeadingList),
+                sheet_row("[ ]", "Previous / next heading"),
+                sheet_row("{ }", "Previous / next file in folder"),
+                sheet_row("n N", "Next / previous change"),
+                sheet_row("b", "Show text before the change"),
+                sheet_action("f", "Follow Link", Message::OpenLinkList),
                 sheet_action("⌘F", "Find in Document", Message::ToggleSearch),
                 sheet_action("⌘⇧F", "Search All Files", Message::OpenVaultSearch),
-                sheet_row("⌘A ⌘C", "Copy Whole Document"),
-                sheet_action("Home / g", "Reader top (outside Zen)", Message::ScrollToTop),
-                sheet_action(
-                    "End / G",
-                    "Reader bottom (outside Zen)",
-                    Message::ScrollToBottom,
-                ),
+                sheet_action("Home / g", "Top of the Document", Message::ScrollToTop),
+                sheet_action("End / G", "Bottom of the Document", Message::ScrollToBottom),
                 sheet_row("j k", "Scroll down / up"),
                 sheet_row("Space ⇧Space", "Page down / up"),
                 sheet_row("↑ ↓", "Move outline / tree selection"),
-                sheet_row("← →", "Files / Outline tab"),
+                sheet_row("← →", "Move keys to Files / Outline"),
                 sheet_row("Enter", "Jump to selection"),
             ],
         ),
@@ -284,8 +307,8 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
             "View",
             vec![
                 sheet_action("⌘B", "Toggle Sidebar", Message::ToggleSidebar),
-                sheet_action("⌘E", "Toggle Zen Edit", Message::ToggleViewMode),
-                sheet_row("Esc", "Exit Zen Edit"),
+                sheet_action("⌘⇧E", "Toggle Source View", Message::ToggleViewMode),
+                sheet_row("Esc", "Leave Source View / Mindmap"),
                 sheet_action("⌘T", "Cycle Theme", Message::ToggleTheme),
                 sheet_action("⌘⇧.", "Toggle Hidden Files", Message::ToggleHidden),
                 sheet_row("⌘+ ⌘-", "Reader Font Size Up / Down"),
@@ -296,22 +319,31 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "Edit",
             vec![
-                sheet_row("⌘← ⌘→", "Zen line start / end"),
-                sheet_row("⌘↑ ⌘↓", "Zen document start / end"),
-                sheet_row("⌘Z ⌘⇧Z", "Zen undo / redo"),
+                sheet_row("⌘A ⌘C", "Copy Whole Document"),
+                sheet_row("⌘B ⌘I", "Bold / italic"),
+                sheet_row("⌘E ⌘K", "Inline code / edit link"),
+                sheet_row("⌘⇧X /", "Strike / block menu"),
+                sheet_row("⌥↑ ⌥↓", "Move block up / down"),
+                sheet_row("⌘D ⌘↵", "Duplicate / exit block"),
+                sheet_row(delete_keys, "Delete word / line"),
+                sheet_row(menu_keys, "Context menu at caret"),
+                sheet_row("⇧↑ ⇧↓", "Select table rows"),
+                sheet_row("⌘← ⌘→", "Line start / end"),
+                sheet_row("⌘↑ ⌘↓", "Document start / end"),
+                sheet_row("⌘Z ⌘⇧Z", "Undo / redo"),
             ],
         ),
         (
             "Mindmap",
             vec![
                 sheet_action("⌘M", "Toggle Mindmap", Message::ToggleMindmap),
-                sheet_action("⌘⇧M", "Full Mindmap Mode", Message::ToggleFullMindmap),
+                sheet_action("⌘⇧M", "Toggle Folder Mindmap", Message::ToggleFullMindmap),
                 sheet_row("⌘K 0–6", "Show Through Node Level"),
                 sheet_row("⌘⌥B", "Toggle Panel"),
                 sheet_row("⌘⌥W", "Cycle Panel Width"),
-                sheet_row("= −", "Zoom Graph In / Out"),
-                sheet_row("0", "Reset Graph Zoom (100%)"),
-                sheet_row("← ↑ → ↓", "Navigate nodes"),
+                sheet_row("= − 0", "Zoom Graph In / Out / 100%"),
+                sheet_row("← ↑ → ↓", "Move, out to folder, into file"),
+                sheet_row("Enter", "Read heading / open file"),
                 sheet_row("Space", "Fold / unfold node"),
             ],
         ),
@@ -349,27 +381,26 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     let (general, file, navigation, view, edit, mindmap, tabs) =
         (next(), next(), next(), next(), next(), next(), next());
 
-    // Three balanced columns so the sheet is compact and nothing clips:
-    // General + File + Tabs | Navigation + Edit | View + Mindmap.
+    // Three balanced columns (20 to 22 rows each) so nothing clips on desktop
+    // windows, wrapped in a sleek scrollable for shorter windows:
+    // General + View + Mindmap | File + Navigation | Edit + Tabs.
     let columns = [
-        vec![general, file, tabs],
-        vec![navigation, edit],
-        vec![view, mindmap],
+        vec![general, view, mindmap],
+        vec![file, navigation],
+        vec![edit, tabs],
     ];
 
-    let mut cols = irow![].spacing(24);
+    let mut cols = irow![].spacing(28);
     for col_groups in columns {
-        let mut col = Column::new().width(Length::Fixed(300.0));
+        let mut col = Column::new().width(Length::Fill);
         for (gi, (title, rows)) in col_groups.into_iter().enumerate() {
             let top = if gi == 0 { 0.0 } else { 16.0 };
-            let mut header_font = iced::Font::with_name("Inter");
-            header_font.weight = iced::font::Weight::Semibold;
             col = col.push(
-                container(text(title).size(11).color(pal.muted).font(header_font)).padding(
+                container(text(title).size(12).color(pal.muted).font(semibold())).padding(
                     Padding {
                         top,
                         bottom: 5.0,
-                        left: 2.0,
+                        left: 6.0,
                         right: 0.0,
                     },
                 ),
@@ -390,8 +421,17 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         pal,
     ))
     .id(SHORTCUTS_CLOSE_ID);
+    let body = scrollable(container(cols).padding(Padding::from([32, 32])))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6)
+                .scroller_width(4)
+                .margin(3),
+        ))
+        .style(move |_, s| sleek_scrollable_style(s, pal, false));
+
     let card = stack![
-        container(cols).padding(Padding::from([34, 40])),
+        body,
         container(close)
             .width(Length::Fill)
             .padding(Padding::from([6, 6]))
@@ -402,8 +442,8 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     // darkness matches the command palette (`overlay_frame`).
     let panel = container(card)
         .id(SHORTCUTS_SHEET_ID)
-        .max_width(1060.0)
-        .max_height(630.0)
+        .max_width(1080.0)
+        .max_height(680.0)
         .style(move |_| container::Style {
             background: Some(pal.popover().into()),
             border: Border {
@@ -419,23 +459,23 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
 
     // Opaque: a click on the sheet itself must not reach the scrim.
     let centered = container(iced::widget::opaque(panel))
-        .padding(Padding::from([60, 40]))
+        .padding(Padding::from([48, 32]))
         .center_x(Length::Fill)
         .center_y(Length::Fill);
 
     stack![scrim, centered].into()
 }
 
-/// One sheet row, 28 px tall. A row with an action is a button that
+/// One sheet row, ~26 px tall. A row with an action is a button that
 /// closes the sheet and runs it; the others only read.
 fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
     let content = irow![
-        container(key_caps(row.keys, pal)).width(Length::Fixed(118.0)),
-        text(row.label).size(13).color(pal.fg),
+        text(row.label).size(13).color(pal.fg).width(Length::Fill),
+        key_caps(row.keys, pal),
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(iced::Alignment::Center);
-    let padding = Padding::from([2, 2]);
+    let padding = Padding::from([3, 6]);
     match row.action {
         Some(action) => button(content)
             .padding(padding)
@@ -461,7 +501,8 @@ fn sheet_row_view<'a>(row: SheetRow, pal: Palette) -> Element<'a, Message> {
 
 /// Split a shortcut string into key-cap labels. Space-separated combos;
 /// within a combo each character gets its own cap, except multi-letter words
-/// (e.g. `Enter`, `Space`) and digit ranges (e.g. `1–9`), which stay whole.
+/// (e.g. `Enter`, `Space`, `⇧Space`) and digit ranges (e.g. `1–9`), which stay
+/// whole.
 pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
     let mut caps = Vec::new();
     for combo in keys.split(' ').filter(|s| !s.is_empty()) {
@@ -480,6 +521,14 @@ pub(in crate::app) fn key_cap_labels(keys: &str) -> Vec<String> {
             if range {
                 caps.push(chars[i..i + 3].iter().collect());
                 i += 3;
+            } else if chars.len() - i > 1 && chars[i..].iter().all(char::is_ascii_alphabetic) {
+                // A named key after its modifiers: ⇧Space.
+                caps.push(chars[i..].iter().collect());
+                i = chars.len();
+            } else if chars[i] == 'F' && chars[i + 1..].iter().any(char::is_ascii_digit) {
+                // A function key: ⇧F10.
+                caps.push(chars[i..].iter().collect());
+                i = chars.len();
             } else {
                 caps.push(chars[i].to_string());
                 i += 1;
@@ -496,7 +545,7 @@ pub(in crate::app) fn key_caps<'a>(keys: &str, pal: Palette) -> Element<'a, Mess
 }
 
 /// The shortcut sheet's key-cap height.
-const SHEET_KEY_CAP: f32 = 24.0;
+const SHEET_KEY_CAP: f32 = 20.0;
 /// The Command Palette's smaller key caps, which fit its 32 px rows.
 const PALETTE_KEY_CAP: f32 = 18.0;
 
@@ -506,42 +555,50 @@ pub(in crate::app) fn key_caps_sized<'a>(
     pal: Palette,
     cap: f32,
 ) -> Element<'a, Message> {
-    let mut row = irow![].spacing(cap / 6.0).align_y(iced::Alignment::Center);
-    for label in key_cap_labels(keys) {
-        let multi = label.chars().count() > 1;
-        let cap_text = text(label)
-            .size(cap / 2.0)
-            .color(pal.fg)
-            .font(editor_font());
-        // Square for single glyphs; wider but the same height for words.
-        let w = if multi {
+    // The caps of one combo sit close; the next combo stands apart.
+    let mut combos = irow![].spacing(cap / 3.0).align_y(iced::Alignment::Center);
+    for combo in keys.split(' ').filter(|combo| !combo.is_empty()) {
+        // Between two keys a slash means "or"; as the last one it is a key.
+        if combo == "/" && !keys.ends_with(" /") {
+            combos = combos.push(text("/").size(cap / 2.0).color(pal.subtle));
+            continue;
+        }
+        let mut row = irow![].spacing(2).align_y(iced::Alignment::Center);
+        for label in key_cap_labels(combo) {
+            row = row.push(key_cap(label, pal, cap));
+        }
+        combos = combos.push(row);
+    }
+    combos.into()
+}
+
+/// One key cap: square for single glyphs, wider for words.
+fn key_cap<'a>(label: String, pal: Palette, cap: f32) -> Element<'a, Message> {
+    let label = crate::platform::cap(&label).into_owned();
+    let multi = label.chars().count() > 1;
+    container(text(label).size(cap * 0.55).color(pal.muted))
+        .width(if multi {
             Length::Shrink
         } else {
             Length::Fixed(cap)
-        };
-        row = row.push(
-            container(cap_text)
-                .width(w)
-                .height(Length::Fixed(cap))
-                .padding(if multi {
-                    Padding::from([0.0, cap / 3.0])
-                } else {
-                    Padding::ZERO
-                })
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(pal.chip().into()),
-                    border: Border {
-                        color: pal.border(),
-                        width: 1.0,
-                        radius: theme::radius::SM.into(),
-                    },
-                    ..Default::default()
-                }),
-        );
-    }
-    row.into()
+        })
+        .height(Length::Fixed(cap))
+        .padding(if multi {
+            Padding::from([0.0, cap / 3.0])
+        } else {
+            Padding::ZERO
+        })
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Center)
+        .style(move |_| container::Style {
+            background: Some(pal.chip().into()),
+            border: Border {
+                radius: theme::radius::XS.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// The clear button's id in the palette and finder query fields.
@@ -575,7 +632,12 @@ fn overlay_query_row<'a>(
     query: &str,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let mut row = irow![field].align_y(iced::Alignment::Center);
+    let mut row = irow![
+        Space::new().width(16),
+        icon::glyph(ic::SEARCH, 14.0, pal.subtle),
+        field,
+    ]
+    .align_y(iced::Alignment::Center);
     if let Some(clear) = query_clear_button(
         query,
         OVERLAY_QUERY_CLEAR_ID,
@@ -598,8 +660,8 @@ pub(in crate::app) fn command_overlay<'a>(
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -651,7 +713,115 @@ pub(in crate::app) fn command_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 560.0, 420.0)
+    overlay_frame(column![input, divider, body].into(), pal, 560.0, 428.0)
+}
+
+/// A row's height in the Go to Heading and Follow Link lists.
+pub(in crate::app) const JUMP_ROW_H: f32 = 32.0;
+/// Rows drawn above and below the visible ones.
+const JUMP_ROW_MARGIN: usize = 6;
+/// Rows drawn: the panel shows 11, and a long document has thousands.
+const JUMP_ROWS_DRAWN: usize = 11 + 2 * JUMP_ROW_MARGIN;
+
+/// The headings (⌘⇧O) or the links (`f`) of the open document. Only the
+/// rows near the visible ones are built.
+pub(in crate::app) fn jump_overlay<'a>(
+    headings: bool,
+    query: &'a str,
+    rows: Vec<&'a JumpRow>,
+    selected: usize,
+    viewport: Option<&iced::widget::scrollable::Viewport>,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let (placeholder, empty) = match (headings, query.is_empty()) {
+        (true, true) => ("Go to heading…", "No headings in this document"),
+        (false, true) => ("Follow link…", "No links in this document"),
+        (true, false) => ("Go to heading…", "No matches"),
+        (false, false) => ("Follow link…", "No matches"),
+    };
+    let input = overlay_query_row(
+        text_input(placeholder, query)
+            .id(App::overlay_input_id())
+            .on_input(Message::OverlayQueryChanged)
+            .on_submit(Message::OverlayConfirm)
+            .padding(Padding::from([13, 10]))
+            .size(15)
+            .style(move |_, _| iced::widget::text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: pal.muted,
+                placeholder: pal.subtle,
+                value: pal.fg,
+                selection: pal.selection,
+            }),
+        query,
+        pal,
+    );
+
+    let total = rows.len();
+    // Before the list reports a viewport, it opens at the selected row.
+    let top_row = viewport.map_or(selected.saturating_sub(JUMP_ROWS_DRAWN / 2), |v| {
+        (v.absolute_offset().y / JUMP_ROW_H) as usize
+    });
+    let first = top_row
+        .saturating_sub(JUMP_ROW_MARGIN)
+        .min(total.saturating_sub(JUMP_ROWS_DRAWN));
+    let last = (first + JUMP_ROWS_DRAWN).min(total);
+    let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
+    if rows.is_empty() {
+        list = list.push(container(text(empty).color(pal.subtle).size(13)).padding(14));
+    }
+    list = list.push(Space::new().height(first as f32 * JUMP_ROW_H));
+    for (i, row) in rows.into_iter().enumerate().take(last).skip(first) {
+        let is_sel = i == selected;
+        // A query lists the best match first, so nesting says nothing.
+        let indent = if query.is_empty() { row.indent } else { 0 };
+        let one_line = |label: &'a str, size: u32, color: Color| {
+            text(label)
+                .size(size)
+                .color(color)
+                .wrapping(iced::widget::text::Wrapping::None)
+        };
+        let mut content = irow![
+            Space::new().width(TREE_INDENT * f32::from(indent)),
+            container(one_line(&row.label, 13, pal.fg))
+                .width(Length::FillPortion(3))
+                .clip(true),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if !row.detail.is_empty() {
+            content = content.push(
+                container(one_line(&row.detail, 12, pal.subtle))
+                    .width(Length::FillPortion(2))
+                    .clip(true),
+            );
+        }
+        let row = button(content)
+            .padding(Padding::from([7, 12]))
+            .width(Length::Fill)
+            .height(Length::Fixed(JUMP_ROW_H))
+            .style(list_row_style(is_sel, pal))
+            .on_press(Message::OverlayPick(i));
+        list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
+    }
+    list = list.push(Space::new().height((total - last) as f32 * JUMP_ROW_H));
+
+    let body = scrollable(list)
+        .id(App::overlay_scroll_id())
+        .on_scroll(Message::OverlayScrolled)
+        .height(Length::Fill)
+        .direction(slim_scroll_direction())
+        .style(move |_, status| sleek_scrollable_style(status, pal, true));
+
+    let divider = container(Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.rule.into()),
+            ..Default::default()
+        });
+
+    overlay_frame(column![input, divider, body].into(), pal, 600.0, 428.0)
 }
 
 pub(in crate::app) fn theme_overlay<'a>(
@@ -666,8 +836,8 @@ pub(in crate::app) fn theme_overlay<'a>(
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([10, 14]))
-            .size(14)
+            .padding(Padding::from([13, 10]))
+            .size(15)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -750,13 +920,13 @@ pub(in crate::app) fn theme_overlay<'a>(
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 480.0, 420.0)
+    overlay_frame(column![input, divider, body].into(), pal, 480.0, 428.0)
 }
 
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {
     let hint = |k: &'static str, label: &'static str| -> Element<'a, Message> {
         irow![
-            container(text(k).size(11).color(pal.fg))
+            container(text(crate::platform::keys(k)).size(11).color(pal.fg))
                 .padding(Padding::from([2, 6]))
                 .style(move |_| container::Style {
                     background: Some(pal.chip().into()),
@@ -791,7 +961,7 @@ pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Messag
         // A click on a folder row descends; a double-click opens it, as ↵.
         hint("↵", "open / double-click"),
         Space::new().width(Length::Fill),
-        hint("⎋", "close"),
+        hint("Esc", "close"),
     ]
     .align_y(iced::Alignment::Center);
     column![
@@ -816,7 +986,7 @@ pub(in crate::app) fn hint_pills<'a>(
             row = row.push(Space::new().width(12));
         }
         let pill = irow![
-            container(text(k.to_string()).size(11).color(pal.fg))
+            container(text(crate::platform::keys(k)).size(11).color(pal.fg))
                 .padding(Padding::from([2, 6]))
                 .style(move |_| container::Style {
                     background: Some(pal.chip().into()),

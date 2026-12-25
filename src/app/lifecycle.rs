@@ -220,11 +220,15 @@ impl App {
         if self.window_closing {
             return Task::none();
         }
-        if self.dirty {
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return held,
+            Ok(commit) => commit,
+        };
+        if self.dirty_after_autosave() {
             self.close_confirm = Some(CloseConfirm { window });
-            return Task::none();
+            return commit;
         }
-        self.close_window_now(window)
+        Task::batch([commit, self.close_window_now(window)])
     }
 
     /// Save, then close once that write succeeds.
@@ -281,6 +285,10 @@ impl App {
         // before returning the close task so the debounce cannot lose the
         // latest reading position when the process exits immediately.
         self.persist_tabs_now();
+        self.persist_reading_log();
+        self.changes.seen.save();
+        self.drop_draft_now();
+        crate::launch_guard::finish();
         self.invalidate_pending_tab_restore();
         let close = match window {
             Some(id) => iced::window::close(id),

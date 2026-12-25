@@ -1,6 +1,6 @@
 //! Pure keyboard classification: editor bindings, reader and tab chords, and the surface predicates that decide which shortcuts apply.
 
-use super::Message;
+use super::{ChangesMessage, Message};
 
 pub(super) fn editor_key_binding(
     kp: iced::widget::text_editor::KeyPress,
@@ -197,6 +197,8 @@ pub(super) fn context_menu_key_message(key: &iced::keyboard::Key) -> Message {
     match key {
         Key::Named(Named::ArrowUp) => Message::ContextMenuMove(-1),
         Key::Named(Named::ArrowDown) => Message::ContextMenuMove(1),
+        Key::Named(Named::ArrowRight) => Message::ContextMenuSubOpen,
+        Key::Named(Named::ArrowLeft) => Message::ContextMenuSubClose,
         Key::Named(Named::Enter) => Message::ContextMenuActivate,
         Key::Named(Named::Escape) => Message::ContextMenuClose,
         _ => Message::Noop,
@@ -382,7 +384,7 @@ pub(super) fn reader_font_shortcuts_enabled(
 }
 
 /// Tab chords apply unless an overlay, the vault page, a focused field, or
-/// an unsaved Zen edit takes the keys.
+/// an edit the source view does not save itself takes the keys.
 pub(super) fn tab_shortcuts_enabled(
     overlay_open: bool,
     vault_open: bool,
@@ -395,8 +397,9 @@ pub(super) fn tab_shortcuts_enabled(
 
 /// Resolve the physical tab chord after the surrounding surfaces have been
 /// classified: ⌘1–9 shows tab 1 to 9, ⌘⇧[ and ⌘⇧] the previous and next
-/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active tab and ⌘⇧W the window. Zen keeps ⌘W and ⌘⇧W,
-/// and clean-buffer ⌘1–9, ⌘⇧[ ⌘⇧] and ⌘⌥↑ ⌘⌥↓. ⌘[ and ⌘] stay Back and Forward.
+/// tab, ⌘⌥↑ and ⌘⌥↓ move the active tab up and down, ⌘W closes the active
+/// tab, ⌘⇧T opens it again, and ⌘⇧W closes the window. The source
+/// view keeps ⌘W and ⌘⇧W, and with nothing left to save the others. ⌘[ and ⌘] stay Back and Forward.
 pub(super) fn tab_physical_message(
     physical: iced::keyboard::key::Physical,
     modifiers: iced::keyboard::Modifiers,
@@ -411,6 +414,10 @@ pub(super) fn tab_physical_message(
     let plain = !modifiers.shift() && !modifiers.alt();
     if let Some(index) = tab_digit_index(physical) {
         return (tabs_allowed && plain).then_some(Message::TabActivate(index));
+    }
+    if let Physical::Code(Code::KeyT) = physical {
+        return (tabs_allowed && modifiers.shift() && !modifiers.alt())
+            .then_some(Message::TabReopenClosed);
     }
     if let Physical::Code(Code::KeyW) = physical {
         if modifiers.alt() {
@@ -452,6 +459,8 @@ fn physical_latin(code: iced::keyboard::key::Code) -> Option<char> {
         Code::Minus => '-',
         Code::Equal => '=',
         Code::Backslash => '\\',
+        Code::BracketLeft => '[',
+        Code::BracketRight => ']',
         _ => return None,
     })
 }
@@ -591,8 +600,123 @@ pub(super) struct KeyContext {
     pub image_zoom_open: bool,
     pub menu_open: bool,
     pub renaming: bool,
+    /// The WYSIWYG surface has a caret or a block selection (MDV-051).
+    pub rich_editing: bool,
+    /// The WYSIWYG surface is shown without a caret.
+    pub rich_reading: bool,
+    /// The ⌘K link field of the WYSIWYG surface is open.
+    pub rich_link_open: bool,
+    /// The language menu of a WYSIWYG code block is open.
+    pub rich_lang_open: bool,
+    /// The source editor of a diagram, math or opaque block is open.
+    pub rich_src_open: bool,
+    /// The WYSIWYG document or surface holds any active selection or caret.
+    pub rich_selection_or_caret: bool,
     /// The editor's link completion popup is open.
     pub completing: bool,
+    /// The reader jumped to a change, or opened what it said before.
+    pub change_shown: bool,
+}
+
+impl KeyContext {
+    /// A field, overlay, dialog, menu, or page above the reader has the
+    /// keyboard. One check for every layer, so a new one cannot leave the
+    /// WYSIWYG caret taking keys under it (spec 6.1).
+    pub fn layer_owns_keys(&self) -> bool {
+        self.focused
+            || self.overlay_open
+            || self.menu_open
+            || self.close_confirm_open
+            || self.renaming
+            || self.settings_open
+            || self.vault_open
+            || self.image_zoom_open
+            || self.full_mindmap
+            || self.rich_link_open
+            || self.rich_lang_open
+            || self.rich_src_open
+    }
+}
+
+/// A key while the WYSIWYG surface edits: the app commands that pass.
+/// ⌘\ toggles the sidebar on every surface ⌘B does, and while the
+/// WYSIWYG surface has a caret, where ⌘B is bold (MDV-051 decisions,
+/// 2026-11-13). The key counts by its character, or by its place when the
+/// layout gives a non-Latin one there (Zhuyin gives `、`): iced's
+/// `to_latin` has no Backslash place.
+fn is_sidebar_key(
+    key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> bool {
+    use iced::keyboard::key::{Code, Physical};
+    if !(mods.command() || mods.control()) || mods.shift() || mods.alt() {
+        return false;
+    }
+    match key.to_latin(physical) {
+        Some(c) => c == '\\',
+        None => {
+            matches!(key, iced::keyboard::Key::Character(_))
+                && physical == Physical::Code(Code::Backslash)
+        }
+    }
+}
+
+fn rich_editing_key_message(
+    key: &iced::keyboard::Key,
+    modified_key: &iced::keyboard::Key,
+    physical: iced::keyboard::key::Physical,
+    mods: iced::keyboard::Modifiers,
+) -> Message {
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::Key;
+    let cmd = mods.command() || mods.control();
+    if cmd && mods.shift() {
+        if let Physical::Code(Code::KeyM) = physical {
+            return Message::ToggleFullMindmap;
+        }
+    }
+    if is_sidebar_key(key, physical, mods) {
+        return Message::ToggleSidebar;
+    }
+    if is_shortcuts_key(key, physical, mods) {
+        return Message::ToggleShortcuts;
+    }
+    if let Some(message) = reader_font_size_shortcut(modified_key, mods) {
+        return message;
+    }
+    if let Some(message) = reading_width_key_message(key, physical, mods) {
+        return message;
+    }
+    if let Some(message) = change_step_key(key, mods) {
+        return message;
+    }
+    let Key::Character(c) = key else {
+        return Message::Noop;
+    };
+    match c.as_str() {
+        // ⌘E is inline code here; ⌘⇧E switches from every view.
+        "e" | "E" if cmd && mods.shift() => Message::ToggleViewMode,
+        "p" if cmd && mods.shift() => Message::OpenCommandPalette,
+        "P" if cmd => Message::OpenCommandPalette,
+        "p" if cmd => Message::OpenFileFinder,
+        "o" if cmd => Message::OpenFolderPicker,
+        "f" | "F" if cmd && mods.shift() => Message::OpenVaultSearch,
+        "f" if cmd => Message::ToggleSearch,
+        "t" if cmd => Message::ToggleTheme,
+        "m" if cmd => Message::ToggleMindmap,
+        "." if cmd && mods.shift() => Message::ToggleHidden,
+        ">" if cmd => Message::ToggleHidden,
+        "s" if cmd => Message::SaveFile,
+        _ => Message::Noop,
+    }
+}
+
+/// F7 and ⇧F7 step through the changes with a caret in the document, too.
+fn change_step_key(key: &iced::keyboard::Key, mods: iced::keyboard::Modifiers) -> Option<Message> {
+    use iced::keyboard::{key::Named, Key};
+    let dir = if mods.shift() { -1 } else { 1 };
+    matches!(key, Key::Named(Named::F7)).then_some(Message::Changes(ChangesMessage::Step(dir)))
 }
 
 /// The message for one keyboard event on the surface `context` describes.
@@ -617,7 +741,14 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         image_zoom_open,
         menu_open,
         renaming,
+        rich_editing,
+        rich_reading,
+        rich_link_open,
+        rich_lang_open,
+        rich_src_open,
+        rich_selection_or_caret,
         completing,
+        change_shown,
     } = context;
     use iced::keyboard::{key::Named, Event as KEv, Key};
     if reader_copied && !select_all {
@@ -626,6 +757,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if let iced::Event::Keyboard(KEv::ModifiersChanged(modifiers)) = ev {
         return Message::PrimaryModifier(primary_modifier(modifiers));
     }
+    let held = matches!(
+        &ev,
+        iced::Event::Keyboard(KEv::KeyPressed { repeat: true, .. })
+    );
     let (key, modified_key, physical, mods, released) = match ev {
         iced::Event::Keyboard(KEv::KeyPressed {
             key,
@@ -677,6 +812,38 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             tree_rename_key_message(&key)
         };
     }
+    // The ⌘K link field takes typing and Enter itself; Esc closes it.
+    if rich_link_open {
+        return match key {
+            Key::Named(Named::Escape) if !released => Message::RichLinkCancel,
+            _ => Message::Noop,
+        };
+    }
+    // The code block's language menu: its field takes typing; arrows move
+    // the highlight, Enter picks, Esc closes.
+    if rich_lang_open {
+        return match key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichLangCancel,
+            Key::Named(Named::ArrowUp) => Message::RichLangMove(-1),
+            Key::Named(Named::ArrowDown) => Message::RichLangMove(1),
+            Key::Named(Named::Enter) => Message::RichLangSubmit,
+            _ => Message::Noop,
+        };
+    }
+    // The source editor of a diagram block: its field takes typing; Esc
+    // closes it, ⌘Z and ⇧⌘Z undo and redo in the document.
+    if rich_src_open {
+        let cmd = mods.command() || mods.control();
+        return match &key {
+            _ if released => Message::Noop,
+            Key::Named(Named::Escape) => Message::RichSrcClose,
+            Key::Character(c) if cmd && c.eq_ignore_ascii_case("z") => {
+                Message::RichSrcUndo(mods.shift())
+            }
+            _ => Message::Noop,
+        };
+    }
     // An open link completion takes the keys that steer it; the editor
     // swallows them meanwhile (`editor_key_binding_completing`).
     if completing && editing {
@@ -703,10 +870,36 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if is_settings_key(&key, mods) && !overlay_open {
         return Message::ToggleSettings;
     }
+    // The WYSIWYG surface takes its keys itself (typing, Esc, ⌘Z, ⌘B,
+    // ⌘E); only these app commands and ⌘\ pass.
+    if rich_editing {
+        return rich_editing_key_message(&key, &modified_key, physical, mods);
+    }
+    // The menu key: the right-click menu of what the keyboard is on. The
+    // source editor and the find field keep their keys.
+    if super::key_menu::is_menu_key(&key, mods) && !editing && !focused {
+        return Message::KeyContextMenu;
+    }
+    // Any remaining rich caret/selection must still route ⌘K to link edit,
+    // never to FoldChordStart.
+    if rich_selection_or_caret
+        && cmd
+        && !mods.shift()
+        && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("k"))
+    {
+        return if context.layer_owns_keys() {
+            Message::Noop
+        } else {
+            Message::Rich(crate::edit::Action::EditLink)
+        };
+    }
     // The Settings page owns the keyboard like the vault page. A
     // few global commands still pass; they change state the page
     // shows, so it stays current.
     if settings_open && !overlay_open {
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
+        }
         if let Key::Character(c) = &key {
             return match c.as_str() {
                 "p" if cmd && mods.shift() => Message::OpenCommandPalette,
@@ -762,17 +955,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if cmd && mods.alt() {
         use iced::keyboard::key::{Code, Physical};
         if let Physical::Code(Code::KeyB) = physical {
-            return if full_mindmap {
-                Message::FullMindmapTogglePanel
-            } else {
-                Message::ToggleMindmapPanel
-            };
+            return Message::ToggleMindmapPanel;
         }
         if let Physical::Code(Code::KeyW) = physical {
-            if full_mindmap {
-                return Message::FullMindmapCyclePanelWidth;
-            }
-            if mindmap {
+            if mindmap || full_mindmap {
                 return Message::MindmapCyclePanelWidth;
             }
         }
@@ -808,7 +994,8 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
                 "o" if cmd => Message::OpenFolderPicker,
                 "." if cmd && mods.shift() => Message::ToggleHidden,
                 ">" if cmd => Message::ToggleHidden,
-                "t" if cmd => Message::ToggleTheme,
+                "t" if cmd && !mods.shift() => Message::ToggleTheme,
+                "m" if cmd => Message::ToggleMindmap,
                 "s" if cmd => Message::SaveFile,
                 _ => Message::Noop,
             };
@@ -825,11 +1012,25 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         if let Some(message) = history_key_message(&key, physical, mods) {
             return message;
         }
+        if is_sidebar_key(&key, physical, mods) {
+            return Message::ToggleSidebar;
+        }
         match c.as_str() {
             "p" if cmd && mods.shift() => return Message::OpenCommandPalette,
             "P" if cmd => return Message::OpenCommandPalette,
             "p" if cmd => return Message::OpenFileFinder,
-            "k" if cmd && !editing => return Message::FoldChordStart,
+            "k" | "K"
+                if cmd
+                    && !mods.shift()
+                    && !editing
+                    && !rich_selection_or_caret
+                    && !overlay_open
+                    && !focused =>
+            {
+                return Message::FoldChordStart
+            }
+            // ⌘⇧O, before ⌘O.
+            "o" | "O" if cmd && mods.shift() => return Message::OpenHeadingList,
             "o" if cmd => return Message::OpenFolderPicker,
             // ⌘\ shows and hides the left panel (tabs and files), as ⌘B.
             "b" | "\\" if cmd => return Message::ToggleSidebar,
@@ -841,8 +1042,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             // capital 'F' some layouts emit; ordered before ⌘F.
             "f" | "F" if cmd && mods.shift() => return Message::OpenVaultSearch,
             "f" if cmd => return Message::ToggleSearch,
-            "t" if cmd => return Message::ToggleTheme,
-            "e" if cmd => return Message::ToggleViewMode,
+            // ⌘⇧T is Reopen Closed Tab, or nothing where tabs are blocked.
+            "t" if cmd && !mods.shift() => return Message::ToggleTheme,
+            "e" | "E" if cmd => return Message::ToggleViewMode,
             "m" if cmd => return Message::ToggleMindmap,
             "c" if cmd && !editing && !overlay_open => return Message::HintSelection,
             "s" if cmd => return Message::SaveFile,
@@ -861,6 +1063,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Key::Named(Named::ArrowDown) => Message::VaultMove(1),
             Key::Named(Named::ArrowUp) => Message::VaultMove(-1),
             Key::Named(Named::Enter) => Message::VaultEnter,
+            Key::Named(Named::Tab) => Message::VaultToggleMoreSelected,
             _ => Message::Noop,
         };
     }
@@ -873,6 +1076,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         }
         if editing {
             return Message::ToggleViewMode;
+        }
+        if change_shown {
+            return Message::Changes(ChangesMessage::Leave);
         }
     }
     if image_zoom_open {
@@ -919,9 +1125,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
     if editing {
         return Message::Noop;
     }
-    let m: Option<Message> = match key {
-        // Sidebar wins arrow keys when open: keyboard file nav
-        // takes priority over mindmap node nav (handled below).
+    let m: Option<Message> = change_step_key(&key, mods).or_else(|| match key {
+        // The open sidebar wins the arrow keys only while it has them
+        // (`App::reader_keys`): the Mindmap takes them when it opens.
         Key::Named(Named::ArrowDown)
             if mindmap && !overlay_open && !tree_active && !outline_active =>
         {
@@ -942,6 +1148,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         {
             Some(Message::MindmapNavigate(MindmapDir::Right))
         }
+        Key::Named(Named::Escape) if mindmap => Some(Message::ToggleMindmap),
+        Key::Named(Named::Enter) if mindmap && !tree_active && !outline_active => {
+            Some(Message::MindmapActivateSelected)
+        }
         Key::Named(Named::Space) if mindmap && !overlay_open && !tree_active && !outline_active => {
             Some(Message::MindmapToggleSelected)
         }
@@ -956,9 +1166,11 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             Some(Message::SetSidebarTab(SidebarTab::Outline))
         }
         Key::Named(Named::Enter) if tree_active => Some(Message::TreeActivate),
-        Key::Named(Named::Space) if tree_active => Some(Message::TreeActivate),
+        Key::Named(Named::Space) if tree_active => {
+            Some(Message::TreeSpace(if mods.shift() { -1.0 } else { 1.0 }))
+        }
         Key::Named(Named::Enter) if outline_active => Some(Message::OutlineActivate),
-        Key::Named(Named::Space) if outline_active => Some(Message::OutlineActivate),
+        Key::Named(Named::Enter) if rich_reading && !mindmap => Some(Message::RichEnter),
         Key::Named(Named::ArrowDown) if mods.command() => Some(Message::ScrollToBottom),
         Key::Named(Named::ArrowUp) if mods.command() => Some(Message::ScrollToTop),
         Key::Named(Named::ArrowDown) => Some(Message::ScrollBy(40.0)),
@@ -969,7 +1181,24 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
         Key::Named(Named::PageUp) => Some(Message::ScrollPage(-1.0)),
         Key::Named(Named::Home) => Some(Message::ScrollToTop),
         Key::Named(Named::End) => Some(Message::ScrollToBottom),
-        Key::Character(c) => match c.as_str() {
+        // iced reports the key without Shift, so Shift is matched here; a
+        // layout that has the shifted character on its own key matches too.
+        Key::Character(c) if !cmd && !mods.alt() => match c.as_str() {
+            "g" if mods.shift() => Some(Message::ScrollToBottom),
+            "?" => Some(Message::ToggleShortcuts),
+            "/" if mods.shift() => Some(Message::ToggleShortcuts),
+            "/" if !mindmap => Some(Message::ToggleSearch),
+            "f" if !mindmap && !mods.shift() => Some(Message::OpenLinkList),
+            "]" if mods.shift() => Some(Message::FileStep(1)),
+            "[" if mods.shift() => Some(Message::FileStep(-1)),
+            "}" => Some(Message::FileStep(1)),
+            "{" => Some(Message::FileStep(-1)),
+            "]" => Some(Message::HeadingStep(1)),
+            "[" => Some(Message::HeadingStep(-1)),
+            "n" if mods.shift() => Some(Message::Changes(ChangesMessage::Step(-1))),
+            "N" => Some(Message::Changes(ChangesMessage::Step(-1))),
+            "n" => Some(Message::Changes(ChangesMessage::Step(1))),
+            "b" if !mods.shift() => Some(Message::Changes(ChangesMessage::Before)),
             "j" => Some(Message::ScrollBy(40.0)),
             "k" => Some(Message::ScrollBy(-40.0)),
             "g" => Some(Message::ScrollToTop),
@@ -977,6 +1206,10 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             _ => None,
         },
         _ => None,
-    };
-    m.unwrap_or(Message::Noop)
+    });
+    match m {
+        // A step marks as read: a key held down must not run through a folder.
+        Some(Message::Changes(_)) if held => Message::Noop,
+        m => m.unwrap_or(Message::Noop),
+    }
 }

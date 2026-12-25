@@ -1,7 +1,8 @@
 //! The top toolbar: sidebar toggle, file name with its dirty dot, the
-//! Read / Edit / Mind Map / Full Mindmap switch (icons), Full Mindmap's
-//! parent folder and panel toggle while it shows, and Save, Find, Command
-//! Palette, Settings.
+//! Read / Edit / Mind Map switch (icons), the Mindmap's parent folder and
+//! panel toggle while it shows, and Save, Find, Command Palette, Settings.
+//! In the Mindmap the file name grows into "folder › file", and the part not
+//! on screen switches level.
 //! Every action here also has a keyboard shortcut; the toolbar is the pointer
 //! path to it.
 
@@ -48,6 +49,7 @@ pub(in crate::app) fn toolbar<'a>(
     pal: Palette,
     look: ToolbarLook,
 ) -> Element<'a, Message> {
+    let pal = app.window_chrome(pal);
     let full_mindmap = app.full_mindmap.is_some();
     let has_file = app.file.is_some();
     let sidebar_visible = !full_mindmap && app.sidebar_open && app.workspace.is_some();
@@ -57,13 +59,16 @@ pub(in crate::app) fn toolbar<'a>(
     // history, each disabled while it has nowhere to go.
     let mut left = irow![].spacing(2).align_y(iced::Alignment::Center);
     if app.workspace.is_some() && !full_mindmap && !sidebar_visible {
+        let show = tool_button(
+            ic::PANEL_LEFT_OPEN,
+            Some(Message::ToggleSidebar),
+            false,
+            pal,
+        );
+        // The dots are in there, out of sight.
+        let unread = app.unread_elsewhere();
         left = left.push(action_tip(
-            tool_button(
-                ic::PANEL_LEFT_OPEN,
-                Some(Message::ToggleSidebar),
-                false,
-                pal,
-            ),
+            changes::badged(show, unread, Padding::from([6, 7]), pal),
             "Show Sidebar",
             Some("⌘B"),
             Position::Bottom,
@@ -91,7 +96,9 @@ pub(in crate::app) fn toolbar<'a>(
     // Middle: the file name, centered on the window, and while it has
     // unsaved edits a dot after it. A long name is cut where the controls
     // begin.
+    let mindmap = full_mindmap || (has_file && app.view_mode == ViewMode::Mindmap);
     let name: Element<'a, Message> = match app.file.as_deref() {
+        _ if mindmap => mindmap_levels(app, pal),
         Some(file) => {
             let label = file
                 .file_name()
@@ -109,7 +116,7 @@ pub(in crate::app) fn toolbar<'a>(
         }
         None => Space::new().into(),
     };
-    let dot: Element<'a, Message> = if app.file.is_some() && app.dirty {
+    let dot: Element<'a, Message> = if has_file && app.dirty {
         container(Space::new().width(6.0).height(6.0))
             .id(iced::widget::Id::new("toolbar-dirty-dot"))
             .style(move |_| container::Style {
@@ -125,36 +132,29 @@ pub(in crate::app) fn toolbar<'a>(
         Space::new().into()
     };
 
-    // Right: the view switch, Full Mindmap's parent folder and panel toggle
-    // or the document mind map's panel toggle, then Save, Find,
-    // Command Palette, and Settings.
-    let current = if full_mindmap {
-        Some(ToolbarView::FullMindmap)
-    } else {
-        match app.view_mode {
-            ViewMode::Rendered => Some(ToolbarView::Read),
-            ViewMode::Raw => Some(ToolbarView::Edit),
-            ViewMode::Mindmap => Some(ToolbarView::Mindmap),
-        }
+    // Right: the view switch, the folder Mindmap's parent folder, the
+    // Mindmap's panel toggle, then Save, Find, Command Palette, and Settings.
+    let current = match app.view_mode {
+        _ if full_mindmap => ToolbarView::Mindmap,
+        ViewMode::Rendered => ToolbarView::Read,
+        ViewMode::Raw => ToolbarView::Edit,
+        ViewMode::Mindmap => ToolbarView::Mindmap,
     };
     let read_key = match current {
-        Some(ToolbarView::Edit) => Some("Esc"),
-        Some(ToolbarView::Mindmap) => Some("⌘M"),
-        // Esc leaves Full Mindmap to the view it was entered from; Read
-        // names it only when that view is Read.
-        Some(ToolbarView::FullMindmap) if app.view_mode == ViewMode::Rendered => Some("Esc"),
-        _ => None,
+        // Entered from the editor, the folder Mindmap goes back there.
+        ToolbarView::Mindmap if app.view_mode == ViewMode::Raw => None,
+        ToolbarView::Edit | ToolbarView::Mindmap => Some("Esc"),
+        ToolbarView::Read => None,
     };
-    // Each view is an icon; the tooltip names it and its shortcut. All four
+    // Each view is an icon; the tooltip names it and its shortcut. All three
     // glyphs share one size, so the segments are equally wide.
     let segment = |view: ToolbarView, enabled: bool| -> Element<'a, Message> {
         let (code, id) = match view {
             ToolbarView::Read => (ic::BOOK_OPEN, "view-read"),
             ToolbarView::Edit => (ic::PENCIL_LINE, "view-edit"),
             ToolbarView::Mindmap => (ic::GIT_FORK, "view-mindmap"),
-            ToolbarView::FullMindmap => (ic::NETWORK, "view-full-mindmap"),
         };
-        let selected = current == Some(view);
+        let selected = current == view;
         let color = if selected {
             pal.fg
         } else if enabled {
@@ -173,7 +173,7 @@ pub(in crate::app) fn toolbar<'a>(
     };
     let segments = irow![
         action_tip(
-            // In Full Mindmap, Read leaves it even with no file open, as Back.
+            // In the folder Mindmap, Read leaves it even with no file open, as Back.
             segment(ToolbarView::Read, has_file || full_mindmap),
             "Read",
             read_key,
@@ -182,25 +182,15 @@ pub(in crate::app) fn toolbar<'a>(
         ),
         action_tip(
             segment(ToolbarView::Edit, has_file),
-            "Edit",
-            Some("⌘E"),
+            "Source",
+            Some("⌘⇧E"),
             Position::Bottom,
             pal,
         ),
         action_tip(
-            segment(ToolbarView::Mindmap, has_file),
+            segment(ToolbarView::Mindmap, has_file || app.workspace.is_some()),
             "Mind Map",
             Some("⌘M"),
-            Position::Bottom,
-            pal,
-        ),
-        action_tip(
-            segment(
-                ToolbarView::FullMindmap,
-                has_file || app.workspace.is_some(),
-            ),
-            "Full Mindmap",
-            Some("⌘⇧M"),
             Position::Bottom,
             pal,
         ),
@@ -209,21 +199,12 @@ pub(in crate::app) fn toolbar<'a>(
     .align_y(iced::Alignment::Center);
     let segments = container(segments)
         .padding(2)
-        .style(move |_| container::Style {
-            background: Some(pal.chip().into()),
-            border: Border {
-                color: pal.border(),
-                width: 1.0,
-                radius: (theme::radius::SM + 2.0).into(),
-            },
-            ..Default::default()
-        });
+        .style(move |_| segment_track(pal));
 
     let mut right = irow![segments].spacing(2).align_y(iced::Alignment::Center);
-    // Settings covers Full Mindmap: its actions hide, as the island did.
-    if let Some(full) = app.full_mindmap.as_ref().filter(|_| !app.settings_open) {
-        // Full Mindmap's own actions: the workspace's parent folder
-        // (disabled at the filesystem root) and the preview panel.
+    // Settings covers the folder Mindmap: its actions hide.
+    if full_mindmap && !app.settings_open {
+        // The workspace's parent folder, disabled at the filesystem root.
         let has_parent = app.workspace.as_deref().and_then(Path::parent).is_some();
         right = right.push(action_tip(
             tool_button(
@@ -237,20 +218,8 @@ pub(in crate::app) fn toolbar<'a>(
             Position::Bottom,
             pal,
         ));
-        let (glyph, action) = if full.panel_open {
-            (ic::PANEL_RIGHT_CLOSE, "Hide Panel")
-        } else {
-            (ic::PANEL_RIGHT_OPEN, "Show Panel")
-        };
-        right = right.push(action_tip(
-            tool_button(glyph, Some(Message::FullMindmapTogglePanel), false, pal),
-            action,
-            Some("⌘⌥B"),
-            Position::Bottom,
-            pal,
-        ));
     }
-    if !full_mindmap && has_file && app.view_mode == ViewMode::Mindmap {
+    if mindmap && !(full_mindmap && app.settings_open) {
         let (glyph, action) = if app.mindmap_panel_open {
             (ic::PANEL_RIGHT_CLOSE, "Hide Panel")
         } else {
@@ -342,7 +311,7 @@ pub(in crate::app) fn toolbar<'a>(
     // Its blank space moves the window, as the titlebar it replaces does.
     // Opaque: where no drag area takes the press (a native title bar), a
     // press on blank space still must not reach the editor under it.
-    let bar = iced::widget::opaque(window_drag_area(bar));
+    let bar = arrow_cursor(iced::widget::opaque(window_drag_area(bar)));
     if look.hairline {
         column![
             bar,
@@ -391,6 +360,70 @@ fn control<'a>(button: button::Button<'a, Message>) -> Element<'a, Message> {
     iced::widget::opaque(button)
 }
 
+/// The two levels of the Mindmap in the title's place: "folder › file". The
+/// level on screen is plain text; the other one is a button that shows it.
+fn mindmap_levels<'a>(app: &'a App, pal: Palette) -> Element<'a, Message> {
+    let at_folder = app.full_mindmap.is_some();
+    let name = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| crate::compat::display_file_name(name).into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+    };
+    let level = |label: String, switch: Option<Message>| -> Element<'a, Message> {
+        let label = |color: Color| {
+            text(label)
+                .size(12.5)
+                .color(color)
+                .wrapping(iced::widget::text::Wrapping::None)
+        };
+        match switch {
+            None => container(label(pal.fg))
+                .padding(Padding::from([3, 6]))
+                .into(),
+            Some(message) => control(
+                button(label(pal.muted))
+                    .padding(Padding::from([3, 6]))
+                    .on_press(message)
+                    .style(move |_, status| segment_style(false, true, status, pal)),
+            ),
+        }
+    };
+    let mut levels = irow![].align_y(iced::Alignment::Center);
+    let folder = match (app.workspace.as_deref(), app.file.as_deref()) {
+        (Some(root), Some(file)) if !at_folder && !file.starts_with(root) => file.parent(),
+        (None, Some(file)) if !at_folder => file.parent(),
+        (root, _) => root,
+    };
+    if let Some(folder) = folder {
+        // A long folder name leaves room for the file's.
+        const FOLDER_MAX_W: f32 = 180.0;
+        levels = levels.push(
+            container(level(
+                name(folder),
+                (!at_folder).then_some(Message::MindmapShowFolder),
+            ))
+            .id(iced::widget::Id::new("mindmap-level-folder"))
+            .max_width(FOLDER_MAX_W)
+            .clip(true),
+        );
+    }
+    if let Some(file) = app.file.as_deref() {
+        if folder.is_some() {
+            levels = levels.push(icon::glyph(ic::CHEVRON_RIGHT, 11.0, pal.subtle));
+        }
+        levels = levels.push(
+            container(level(
+                name(file),
+                at_folder.then_some(Message::MindmapShowDocument),
+            ))
+            .id(iced::widget::Id::new("mindmap-level-file"))
+            .clip(true),
+        );
+    }
+    container(levels).clip(true).into()
+}
+
 /// An icon button; `on_press` `None` draws it disabled, `active` filled.
 fn tool_button<'a>(
     code: char,
@@ -433,26 +466,6 @@ fn view_segment<'a>(
         button(content)
             .padding(Padding::from([3, 10]))
             .on_press_maybe(on_press)
-            .style(move |_, status| button::Style {
-                background: if selected {
-                    Some(pal.surface_alt.into())
-                } else if enabled && matches!(status, button::Status::Hovered) {
-                    Some(pal.hover().into())
-                } else {
-                    None
-                },
-                text_color: if selected {
-                    pal.fg
-                } else if enabled {
-                    pal.muted
-                } else {
-                    pal.subtle
-                },
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            .style(move |_, status| segment_style(selected, enabled, status, pal)),
     )
 }

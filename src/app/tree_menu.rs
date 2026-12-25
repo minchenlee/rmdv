@@ -15,14 +15,15 @@ impl App {
         let Some(root) = self.workspace.clone() else {
             return Task::none();
         };
+        let unread = |path: &Path| self.has_unread(path);
         let entries = match &target {
             Some((path, is_dir)) => {
                 // ⌘⌥R and ⌘⌥C act on the focused file: show them only on its
                 // row, where they do the same thing.
                 let focused = !is_dir && self.focused_file_path().as_ref() == Some(path);
-                tree_item_menu(&root, path, *is_dir, focused)
+                tree_item_menu(&root, path, *is_dir, focused, unread(path))
             }
-            None => tree_item_menu(&root, &root, true, false),
+            None => tree_item_menu(&root, &root, true, false, unread(&root)),
         };
         self.open_context_menu(entries, target.map(|(path, _)| path));
         Task::none()
@@ -31,7 +32,13 @@ impl App {
 
 /// The entries for `path` in the workspace at `root`; `path == root` is the
 /// empty tree space.
-fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<MenuEntry> {
+fn tree_item_menu(
+    root: &Path,
+    path: &Path,
+    is_dir: bool,
+    focused: bool,
+    unread: bool,
+) -> Vec<MenuEntry> {
     let is_root = path == root;
     let copy = |label: &str, text: Option<String>| match text {
         Some(text) => MenuEntry::item(label, Message::CopyPath(text)),
@@ -50,8 +57,11 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
         ));
     }
     entries.push(
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.to_path_buf()))
-            .shortcut(focused.then_some("⌘⌥R")),
+        MenuEntry::item(
+            crate::platform::REVEAL,
+            Message::RevealPath(path.to_path_buf()),
+        )
+        .shortcut(focused.then_some("⌘⌥R")),
     );
     entries.push(
         copy("Copy Path", path.to_str().map(str::to_owned)).shortcut(focused.then_some("⌘⌥C")),
@@ -62,6 +72,16 @@ fn tree_item_menu(root: &Path, path: &Path, is_dir: bool, focused: bool) -> Vec<
             "Open in Current Tab",
             Message::Open(path.to_path_buf()),
         ));
+    }
+    if unread {
+        let label = if is_root {
+            "Mark All as Read"
+        } else {
+            "Mark as Read"
+        };
+        let read = ChangesMessage::Read(path.to_path_buf());
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::item(label, Message::Changes(read)));
     }
     // New items go inside a folder, or next to a file.
     let folder = if is_dir {

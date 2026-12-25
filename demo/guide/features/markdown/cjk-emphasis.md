@@ -38,6 +38,16 @@ Latin text in the same span should remain visibly italic.
 
 앞뒤에**한국어 강조**문장이 이어집니다.
 
+## Other punctuation at the edge of bold
+
+成長 **12%**，主要來自企業方案；進度**100%**完成。
+
+執行 **`cargo build`**，再看**(重點)**的說明，這是**"核心"**概念。
+
+進捗は**100%**です。이것은 **"단어"**입니다.
+
+套件 foo-*、bar-*、baz。 ← single asterisks beside other punctuation stay literal
+
 ## Mixed scripts and symbols
 
 繁體中文 / 简体中文 / 日本語 / 한국어 / English / ＡＢＣ / 全形１２３ / 😊
@@ -49,7 +59,7 @@ Latin text in the same span should remain visibly italic.
 - **列表中的中文重點。**
 - *列表中的中文斜體。*
 - [**中文連結文字**](https://example.com/cjk)
-- `（X）**的` ← code span 裡的星號應該保持原樣，不應變成粗體
+- `（X）**的` ← asterisks inside a code span must stay literal and must not turn bold
 
 | 語言 | 強調 | 後續文字 |
 | --- | --- | --- |

@@ -1,4 +1,40 @@
-# Distribution: Homebrew and crates.io
+# Distribution: install script, Homebrew and crates.io
+
+## Install script
+
+`scripts/install.sh` installs the latest GitHub release on macOS (Apple
+silicon and Intel) and Linux x86-64. It needs no account or publishing step:
+the README's `curl … | sh` line runs the copy on `main`.
+
+- Every download is checked against the release's `SHA256SUMS`, and on macOS
+  the app's signature too, before an installed version is replaced. If the
+  copy fails, the old version goes back.
+- macOS: `rmdv.app` in `/Applications`, or `~/Applications` when that is not
+  writable. Linux: the AppImage in `~/.local/share/rmdv-app`, with a menu
+  entry. Both link the `rmdv` command. The in-app updater works on either.
+- A pull request that changes the script installs, updates and uninstalls a
+  real release on both systems (`Install script` in `ci.yml`).
+
+## Linux build system
+
+Release and CI AppImages are built in an `ubuntu:22.04` container, because a
+binary needs at least the glibc it was built with. v0.12.0 was built on
+`ubuntu-latest` after it became Ubuntu 26.04, needs glibc 2.43, and does not
+start on Ubuntu 24.04 or Debian 13. `scripts/check-linux-abi.sh` fails the
+build when a binary needs more than glibc 2.35.
+
+## In-app updates
+
+rmdv checks `latest.json` at launch and every six hours, and retries after 30
+minutes when a check fails. `src/update.rs` replaces the `.app` bundle or the
+AppImage file it runs from. A copy that cannot be replaced (a disk image, a
+folder of another account) gets a link to the releases page instead.
+
+Up to v0.12.0 the Linux updater tried to replace the program inside the
+AppImage's read-only mount and always failed, so Linux users of those versions
+have to install the next release once by hand or with the script.
+
+## Homebrew and crates.io
 
 How rmdv reaches `brew` and `cargo install`. Publishing needs the owner's
 accounts, so the one-time setup and each release's publish step are the

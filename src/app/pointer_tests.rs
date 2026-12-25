@@ -64,7 +64,7 @@ impl Operation for Find<'_> {
 /// Registers the bundled Lucide font once, as `main` does, so toolbar
 /// icons measure as they draw. Without it a glyph falls back to whatever
 /// system font covers its private-use code point, or to nothing.
-fn load_icon_font() {
+pub(super) fn load_icon_font() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let fonts = iced::advanced::graphics::text::font_system();
@@ -72,6 +72,8 @@ fn load_icon_font() {
         fonts.load_font(std::borrow::Cow::Borrowed(include_bytes!(
             "../assets/fonts/lucide.ttf"
         )));
+        drop(fonts);
+        crate::fonts::forget_shaped_runs();
     });
 }
 
@@ -347,13 +349,21 @@ fn center(bounds: Rectangle) -> Point {
 }
 
 fn long_doc_app() -> App {
+    long_doc(App::default())
+}
+
+/// [`long_doc_app`], read-only in the reader.
+fn long_reader_app() -> App {
+    long_doc(App::reader_for_test())
+}
+
+fn long_doc(mut app: App) -> App {
     let mut source = String::new();
     for i in 0..200 {
         source.push_str(&format!(
             "Paragraph {i} with enough words to fill a reader line here.\n\n"
         ));
     }
-    let mut app = App::default();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-long.md"),
         source,
@@ -469,7 +479,10 @@ fn overlay_scrim_blocks_hover_and_wheel_to_the_reader() {
     );
     let messages = ui.wheel(&app, over_text);
     assert!(
-        !has(&messages, |m| matches!(m, Message::BodyScrolled(_))),
+        !has(&messages, |m| matches!(
+            m,
+            Message::BodyScrolled(_) | Message::Rich(crate::edit::Action::Scroll(_))
+        )),
         "wheel over the scrim must not scroll the reader: {messages:?}"
     );
 
@@ -603,18 +616,21 @@ fn welcome_shortcut_rows_send_their_shortcut_message() {
         ("Toggle Sidebar", "⌘B", Message::ToggleSidebar),
         ("Find in Document", "⌘F", Message::ToggleSearch),
         ("Cycle Theme", "⌘T", Message::ToggleTheme),
-        ("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
-        ("Fold to Level (then 0–6)", "⌘K", Message::WelcomeNeedsFile),
-        ("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
+        ("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
+        ("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
+        ("Mindmap of a Folder", "⌘⇧M", Message::ToggleFullMindmap),
     ];
     let app = App::default();
     for (label, key, expected) in rows {
         let mut ui = PointerUi::new();
-        assert!(
-            ui.text_bounds(&app, key).is_some(),
-            "the {key} hint stays visible"
-        );
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
+        for cap in key_cap_labels(key) {
+            let cap = crate::platform::cap(&cap);
+            assert!(
+                ui.text_bounds(&app, &cap).is_some(),
+                "the {key} hint stays visible"
+            );
+        }
         let messages = ui.click(&app, center(bounds));
         let expected = format!("{expected:?}");
         assert!(
@@ -663,9 +679,7 @@ fn vault_hover_moves_cursor_only_after_pointer_motion() {
         app.vault_results.push(crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -703,7 +717,7 @@ fn file_finder_more_label_counts_hidden_results() {
 #[test]
 fn welcome_rows_that_need_a_file_say_so() {
     // Edit and Fold act on an open document; the welcome page has none.
-    for label in ["Edit / Select Text", "Fold to Level (then 0–6)"] {
+    for label in ["Markdown Source", "Fold to Level"] {
         let mut app = App::default();
         let mut ui = PointerUi::new();
         let bounds = ui.text_bounds(&app, label).expect("welcome row label");
@@ -739,16 +753,14 @@ fn new_vault_results_do_not_take_the_cursor_from_a_still_pointer() {
         .map(|line| crate::vault_search::VaultHit {
             path: std::path::PathBuf::from("/w/a.md"),
             line,
-            col_start: 0,
-            col_end: 1,
-            context: Vec::new(),
+            ..Default::default()
         })
         .collect();
     let _ = app.update(Message::VaultSearchDone(
         crate::vault_search::VaultResults {
             seq: app.vault_seq,
             hits,
-            truncated: false,
+            ..Default::default()
         },
     ));
     // The new row under the parked pointer reports a hover with no motion.
@@ -915,13 +927,13 @@ mod group2 {
         let _ = ui.move_to(&app, Point::new(640.0, 400.0));
 
         apply_ui(&mut app, &mut ui, vec![Message::ToggleViewMode]);
-        assert!(app.editor.is_some(), "⌘E enters edit mode");
-        assert_eq!(ui.focused(&app, "zen-editor"), Some(true));
+        assert!(app.editor.is_some(), "the source view opens");
+        assert_eq!(ui.focused(&app, "source-editor"), Some(true));
 
         let typed = ui.type_char(&app, 'x');
         assert!(
             has(&typed, |m| matches!(m, Message::EditorAction(_))),
-            "a key typed right after ⌘E reaches the editor: {typed:?}"
+            "a key typed right after the switch reaches the editor: {typed:?}"
         );
     }
 
@@ -939,7 +951,7 @@ mod group2 {
         let messages = ui.click(&app, Point::new(24.0, 400.0));
         apply_ui(&mut app, &mut ui, messages);
 
-        assert_eq!(ui.focused(&app, "zen-editor"), Some(true));
+        assert_eq!(ui.focused(&app, "source-editor"), Some(true));
     }
 
     // --- 2. Find bar keeps the input focused after chevron clicks -----------
@@ -979,7 +991,11 @@ mod group2 {
 
     #[test]
     fn dirty_guard_toast_has_a_save_button() {
-        let mut app = long_doc_app();
+        let mut app = App::default();
+        let _ = app.update(Message::FileLoaded(Ok((
+            PathBuf::from("/tmp/pointer-unsaved.tex"),
+            "Text.\n".into(),
+        ))));
         app.dirty = true;
         let _ = app.update(Message::Open(PathBuf::from("/tmp/pointer-other.md")));
         assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("⌘S")));
@@ -1047,7 +1063,7 @@ mod group2 {
 
         let mut ui = PointerUi::new();
         let reveal = ui
-            .text_bounds(&app, "Reveal in Finder")
+            .text_bounds(&app, crate::platform::REVEAL)
             .expect("the error card has Reveal in Finder");
         let messages = ui.click(&app, center(reveal));
         assert!(
@@ -1126,17 +1142,24 @@ mod group2 {
         let _ = app.update(Message::FileLoaded(Ok((a, "# alpha\n".into()))));
         let _ = app.update(Message::OpenCommandPalette);
         assert_ne!(app.overlay, Overlay::None);
+        // The surface waits for the rest of the drop first.
         let _ = app.update(dropped_path_message(b));
+        let _ = app.update(Message::RichDropGathered);
         assert_eq!(app.overlay, Overlay::None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn dropping_with_unsaved_zen_edits_keeps_the_edits() {
+    fn dropping_with_unsaved_source_edits_keeps_the_edits() {
         use iced::widget::text_editor::{Action, Edit, Motion};
-        let (dir, a, b) = drop_fixture("dirty");
+        let (dir, _, b) = drop_fixture("dirty");
+        // `.tex` saves only on ⌘S.
+        let a = dir.join("a.tex");
         let mut app = App::default();
-        let _ = app.update(Message::FileLoaded(Ok((a.clone(), "# alpha\n".into()))));
+        let _ = app.update(Message::FileLoaded(Ok((
+            a.clone(),
+            "\\section{alpha}\n".into(),
+        ))));
         let _ = app.update(Message::ToggleViewMode);
         let _ = app.update(Message::EditorAction(Action::Move(Motion::DocumentEnd)));
         let _ = app.update(Message::EditorAction(Action::Edit(Edit::Insert('z'))));
@@ -1177,6 +1200,10 @@ mod group3 {
     /// A workspace with two files and a folder holding a third, opened with
     /// the Files sidebar showing.
     pub(super) fn tree_fixture(tag: &str) -> (App, PathBuf) {
+        tree_fixture_in(App::default(), tag)
+    }
+
+    pub(super) fn tree_fixture_in(mut app: App, tag: &str) -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rmdv-tree-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).expect("fixture dir");
@@ -1184,7 +1211,6 @@ mod group3 {
         std::fs::write(dir.join("beta.md"), "# Beta\n").expect("beta.md");
         std::fs::write(dir.join("sub").join("gamma.md"), "# Gamma\n").expect("gamma.md");
         let dir = canonicalize_existing_path(dir);
-        let mut app = App::default();
         app.set_workspace(dir.clone(), true);
         app.sidebar_tab = SidebarTab::Files;
         (app, dir)
@@ -1357,7 +1383,7 @@ mod group3 {
 
     #[test]
     fn code_copy_button_has_a_tooltip() {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-code.md"),
             "# Code\n\n```rust\nfn main() {}\n```\n".into(),
@@ -1369,7 +1395,7 @@ mod group3 {
     // --- 2. Heading rows: only the chevron folds -----------------------------
 
     fn heading_app() -> App {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-heading.md"),
             "# Fold Me\n\nbody text\n\n## Next Part\n\nmore text\n".into(),
@@ -1443,7 +1469,7 @@ mod group3 {
     #[test]
     fn reader_images_show_the_zoom_in_cursor() {
         let url = "https://example.com/pointer.png";
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-image.md"),
             format!("Intro\n\n![a picture]({url})\n\nOutro\n"),
@@ -1538,7 +1564,7 @@ mod group3 {
 
     #[test]
     fn reader_tooltips_wait_before_they_open() {
-        let mut app = App::default();
+        let mut app = App::reader_for_test();
         let _ = app.update(Message::FileLoaded(Ok((
             PathBuf::from("/tmp/pointer-tip-delay.md"),
             "# Heading\n\ntext\n\n```rust\nfn main() {}\n```\n".into(),
@@ -1558,11 +1584,11 @@ mod group3 {
                 "{label} opens after a sweep-proof delay, got {delay:?}"
             );
         }
-        // Chrome icon buttons keep their instant tooltips.
+        // Chrome icon buttons wait too, as macOS tooltips do.
         assert!(delays
             .iter()
             .filter(|(tip, _)| tip.starts_with("Hide Sidebar") || tip.starts_with("Settings"))
-            .all(|(_, delay)| delay.is_zero()));
+            .all(|(_, delay)| *delay == CHROME_TIP_DELAY));
     }
 }
 
@@ -1626,7 +1652,7 @@ mod tree_double_click;
 
 mod reader_menu;
 
-// --- P6: the Zen editor's context menu -----------------------------------------
+// --- P6: the source editor's context menu -----------------------------------------
 
 mod editor_menu;
 
@@ -1637,6 +1663,10 @@ mod mindmap_menu;
 // --- P6: outline, vault, and finder context menus -----------------------------
 
 mod list_menus;
+
+// --- The menu key (⌃↩ / ⇧F10) outside the WYSIWYG surface ------------------
+
+mod key_menu;
 
 // --- P7: reader selection with the pointer ------------------------------------
 
@@ -1658,6 +1688,10 @@ mod sidebar_divider;
 
 mod hit_targets;
 
+// --- MDV-062: the app beside the rest of the system ---------------------------
+
+mod native_look;
+
 // --- P7: footer pill, shortcut sheet, palette caps, and clear buttons -----
 
 mod chrome_affordances;
@@ -1677,3 +1711,16 @@ mod goto;
 // --- Smooth scrolling ----------------------------------------------------------
 
 mod glide;
+
+// --- Folder search: live results, "more", row heights ------------------------
+
+mod vault_search;
+
+// --- Reading without losing your place (MDV-058) -------------------------------
+
+mod reading;
+mod recovery;
+
+/// Jumps, search hits, and remembered places land on the line itself.
+#[path = "pointer_tests/landing.rs"]
+mod landing;

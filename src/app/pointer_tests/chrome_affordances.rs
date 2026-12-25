@@ -121,7 +121,7 @@ fn a_sheet_row_runs_its_action_and_a_plain_row_does_nothing() {
 
     let mut app = sheet_app();
     let row = ui
-        .text_bounds(&app, "Navigate nodes")
+        .text_bounds(&app, "Move, out to folder, into file")
         .expect("a row without an action");
     let messages = ui.click(&app, center(row));
     apply(&mut app, messages);
@@ -178,6 +178,11 @@ fn every_sheet_row_fits_on_the_sheet() {
     let app = sheet_app();
     let mut ui = PointerUi::new();
     let sheet = ui.id_bounds(&app, "shortcuts-sheet").expect("the sheet");
+    // `⇧Space` must stay two caps (`⇧` + `Space`), never six separate letters.
+    assert_eq!(
+        crate::app::view::key_cap_labels("Space ⇧Space"),
+        vec!["Space", "⇧", "Space"]
+    );
     for (_, rows) in shortcut_sheet_groups() {
         for row in rows {
             let label = ui
@@ -188,6 +193,35 @@ fn every_sheet_row_fits_on_the_sheet() {
                 "{} at {label:?} is clipped by {sheet:?}",
                 row.label
             );
+            assert!(
+                label.x + label.width <= sheet.x + sheet.width,
+                "{} overflows sheet horizontally: {label:?} vs {sheet:?}",
+                row.label
+            );
+        }
+    }
+    // Check that no rendered key cap overlaps its row's action label (e.g. `⌘⌥[ ⌘⌥]` or `Space ⇧Space`).
+    for (keys, label_text) in [
+        ("Space ⇧Space", "Page down / up"),
+        ("⌘⌥[ ⌘⌥]", "Reading Width Narrower / Wider"),
+        ("⌘Z ⌘⇧Z", "Undo / redo"),
+    ] {
+        let label = ui
+            .text_bounds(&app, label_text)
+            .unwrap_or_else(|| panic!("{label_text} is drawn"));
+        // Every cap label for these rows should fit cleanly to the right of the label.
+        for cap in crate::app::view::key_cap_labels(keys) {
+            let cap = crate::platform::cap(&cap);
+            if let Some(b) = ui.text_bounds(&app, &cap) {
+                // The first cap of that name can be in a column on the left.
+                let same_row = (b.center_y() - label.center_y()).abs() < 16.0;
+                if same_row && b.x >= label.x {
+                    assert!(
+                        b.x >= label.x + label.width,
+                        "key cap `{cap}` ({b:?}) overlaps label `{label_text}` ({label:?})"
+                    );
+                }
+            }
         }
     }
 }
@@ -198,12 +232,12 @@ fn every_sheet_row_fits_on_the_sheet() {
 fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
     let mut app = App::default();
     let _ = app.update(Message::OpenCommandPalette);
-    // One row, so its cap is the only "B" in the palette.
+    // One row, so its cap is the only "\" in the palette.
     let _ = app.update(Message::OverlayQueryChanged("toggle sidebar".into()));
     assert_eq!(app.filtered_commands().len(), 1);
     let mut ui = PointerUi::new();
     assert!(
-        ui.text_bounds(&app, "Toggle Sidebar  ⌘B").is_none(),
+        ui.text_bounds(&app, "Toggle Sidebar  ⌘\\").is_none(),
         "the shortcut is not part of the label"
     );
     let label = ui
@@ -212,7 +246,7 @@ fn the_palette_draws_shortcuts_as_right_aligned_key_caps() {
     let input = ui
         .id_bounds(&app, "overlay-input")
         .expect("the query field");
-    let cap = ui.overlay_text_bounds(&app, "B").expect("the B key cap");
+    let cap = ui.overlay_text_bounds(&app, "\\").expect("the \\ key cap");
     assert!(
         (cap.center_y() - label.center_y()).abs() < 4.0,
         "the cap is on the label's row: {cap:?} vs {label:?}"

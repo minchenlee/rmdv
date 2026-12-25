@@ -2,7 +2,7 @@
 //!
 //! The key subscription reads every key, captured or not, and turns it into
 //! a menu message. Without this layer the same key would also reach a field
-//! that keeps its focus under the menu: Esc unfocuses the Zen editor or a
+//! that keeps its focus under the menu: Esc unfocuses the source editor or a
 //! query field, and letters type into the find bar or a rename field.
 //! [`MenuSink`] wraps the menu layer, which sits above the rest of the view,
 //! and captures keys, input-method text, and the wheel after its content has

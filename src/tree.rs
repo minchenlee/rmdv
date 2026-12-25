@@ -62,12 +62,30 @@ pub struct WorkspaceSnapshot {
     /// The scan root's own direct listing was cut short. Unlike `truncated`,
     /// the global budget running out in a descendant does not set this.
     pub listing_truncated: bool,
+    /// Folders whose own entries the scan did not read, or not all of.
+    pub unlisted: HashSet<PathBuf>,
+}
+
+impl WorkspaceSnapshot {
+    /// Puts a scan of its own in place of `folder`, where this one stopped.
+    pub fn graft(&mut self, folder: &Path, scanned: WorkspaceSnapshot) {
+        if !graft_folder(&mut self.root, folder, scanned.root) {
+            return;
+        }
+        self.sidebar_files
+            .replace_subtree(folder, scanned.sidebar_files);
+        self.files.retain(|file| !file.starts_with(folder));
+        self.files.extend(scanned.files);
+        self.files.sort();
+        self.unlisted.retain(|path| !path.starts_with(folder));
+        self.unlisted.extend(scanned.unlisted);
+    }
 }
 
 /// Immutable, already-grouped sidebar file paths produced with the background
 /// workspace snapshot. Keeping the map private forces render/navigation code
 /// through parent-local lookup instead of re-grouping every frame.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SidebarFileIndex {
     by_parent: HashMap<PathBuf, Vec<PathBuf>>,
 }
@@ -91,6 +109,13 @@ impl SidebarFileIndex {
 
     pub fn files_for(&self, parent: &Path) -> &[PathBuf] {
         self.by_parent.get(parent).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Every folder that has files, with them.
+    pub fn folders(&self) -> impl Iterator<Item = (&Path, &[PathBuf])> {
+        self.by_parent
+            .iter()
+            .map(|(parent, files)| (parent.as_path(), files.as_slice()))
     }
 
     /// Swap in the files of a dedicated scan rooted at `folder`.
@@ -314,6 +339,7 @@ pub(crate) fn build_workspace_with_limits(
         exhausted: false,
         truncated: false,
         listing_truncated: false,
+        unlisted: HashSet::new(),
     };
     fill_bounded(
         &mut root_node,
@@ -337,6 +363,7 @@ pub(crate) fn build_workspace_with_limits(
         sidebar_files,
         truncated: budget.truncated,
         listing_truncated: budget.listing_truncated,
+        unlisted: budget.unlisted,
     })
 }
 
@@ -351,6 +378,7 @@ struct ScanBudget {
     truncated: bool,
     /// Set only while reading the scan root's own entries (depth 0).
     listing_truncated: bool,
+    unlisted: HashSet<PathBuf>,
 }
 
 fn fill_bounded(
@@ -366,10 +394,12 @@ fn fill_bounded(
     if depth >= tree_max_depth {
         node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
         budget.truncated = true;
+        budget.unlisted.insert(node.path.clone());
         return Ok(());
     }
     if budget.exhausted {
         node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+        budget.unlisted.insert(node.path.clone());
         return Ok(());
     }
     let rd = match std::fs::read_dir(&node.path) {
@@ -377,6 +407,7 @@ fn fill_bounded(
         Err(error) if depth == 0 => return Err(error.to_string()),
         Err(_) => {
             node.recursive_supported_file_count = Some(RecursiveFileCount::Unavailable);
+            budget.unlisted.insert(node.path.clone());
             return Ok(());
         }
     };
@@ -395,6 +426,7 @@ fn fill_bounded(
             budget.truncated = true;
             subtree_incomplete = true;
             budget.listing_truncated |= depth == 0;
+            budget.unlisted.insert(node.path.clone());
             break;
         }
         budget.examined_entries += 1;
@@ -404,12 +436,12 @@ fn fill_bounded(
                 budget.truncated = true;
                 subtree_incomplete = true;
                 budget.listing_truncated |= depth == 0;
+                budget.unlisted.insert(node.path.clone());
                 continue;
             }
         };
         let name = e.file_name().to_string_lossy().into_owned();
-        // Always skip massive build/vcs caches.
-        if name == "node_modules" || name == "target" || name == ".git" {
+        if is_skipped(&name) {
             continue;
         }
         // Other dot-entries gated on the toggle.
@@ -453,6 +485,7 @@ fn fill_bounded(
                 budget.truncated = true;
                 subtree_incomplete = true;
                 budget.listing_truncated |= depth == 0;
+                budget.unlisted.insert(node.path.clone());
                 break;
             }
             budget.supported_files += 1;
@@ -505,6 +538,45 @@ fn fill_bounded(
         RecursiveFileCount::Exact(recursive_count)
     });
     Ok(())
+}
+
+/// Massive build and version control caches, which no scan enters.
+pub fn is_skipped(name: &str) -> bool {
+    matches!(name, "node_modules" | "target" | ".git")
+}
+
+/// The folders a workspace scan of `root` reads, `root` included. Blocking,
+/// within the scan's own limits.
+pub fn scanned_folders(root: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    let mut folders = vec![root.to_path_buf()];
+    let mut entries = 0;
+    let (mut at, mut level_end) = (0, 1);
+    for _ in 1..WORKSPACE_TREE_MAX_DEPTH {
+        while at < level_end {
+            for entry in std::fs::read_dir(&folders[at])
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                entries += 1;
+                if entries > WORKSPACE_MAX_ENTRIES {
+                    return folders;
+                }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if is_skipped(&name) || (!show_hidden && name.starts_with('.')) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                }
+            }
+            at += 1;
+        }
+        level_end = folders.len();
+    }
+    folders
 }
 
 /// Remove dirs with no markdown descendants.

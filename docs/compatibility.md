@@ -1,0 +1,73 @@
+# Compatibility with other Markdown apps
+
+What rmdv reads beyond CommonMark and GFM, how that is measured, and what it
+still gets wrong (MDV-068).
+
+## Measure
+
+`tests/compat/*.md` holds short sources as other apps write them, each with
+the outline rmdv must read from it. `tests/compat/formulas.txt` holds one
+display formula per line.
+
+```sh
+cargo test --test compat -- --nocapture
+```
+
+| Corpus | Before | After |
+| --- | ---: | ---: |
+| `github.md`: READMEs, HTML in Markdown, bare links | 9 / 35 | 35 / 35 |
+| `notion.md`: Notion exports | 11 / 16 | 16 / 16 |
+| `obsidian.md`: Obsidian vaults | 11 / 20 | 19 / 20 |
+| `other-apps.md`: Typora, Bear, Logseq, Joplin, chat exports | 9 / 23 | 23 / 23 |
+| `formulas.txt`: display math that renders | 63 / 91 | 88 / 91 |
+
+What still fails is listed in `tests/compat.rs`. The test also fails when a
+listed case starts to pass, so the list cannot go stale. To add a case, write
+the source and the outline it should have, then run the test.
+
+## What is read
+
+This is what the parser behind the read-only reader and HTML export reads, and
+what the scores above measure. Markdown files open in the page you edit, which
+has its own parser and draws less: see the first known gap.
+
+- **Tables**: column alignment, images and display math in cells, tables
+  without a header.
+- **HTML**: `<table>` with `colspan`, `rowspan` and `align`, lists, headings,
+  quotes, `<pre>`, `<hr>`, `<picture>`, `<details>`, `<aside>`; inline `<b>`,
+  `<i>`, `<s>`, `<u>`, `<mark>`, `<sub>`, `<sup>`, `<kbd>`, `<code>`,
+  `<a>`, `<img width>`. Other tags are dropped and their text kept. Scripts,
+  styles and comments show nothing.
+- **Links**: bare `https://` and `www.` addresses, email autolinks, and
+  destinations with spaces (`[doc](My Notes.md)`).
+- **Images**: widths from `![alt|300](a.png)`, `![[a.png|300]]`,
+  `<img width>`, `<!-- {"width":300} -->` and `{:width 300}`. An image shows
+  where it stands in its paragraph.
+- **Lists**: the number an ordered list starts at; `[/]`, `[>]`, `[!]`, `[?]`
+  and `[*]` as open tasks, `[-]` as a dropped one.
+- **Notes**: `%%comments%%` hidden, `^[inline footnotes]`, `:emoji:` codes,
+  `H~2~O`, Logseq block properties hidden.
+- **Math**: `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and `math` fences. Chinese,
+  Japanese and Korean text, `\tag`, `\substack`, `\ce`, `\newcommand`,
+  `\not`, `align`, `eqnarray` and bare `&` / `\\` lines.
+- **Mermaid**: front matter, and fences written `Mermaid` or `{mermaid}`.
+
+HTML export keeps the same things.
+
+## Known gaps
+
+- In the page you edit, these show as typed: `[[wikilinks]]` (they can still be
+  followed), `![[image.png]]`, `==highlights==`, `:emoji:`, `%%comments%%`,
+  `H~2~O`, footnotes and `^[inline footnotes]`, `\[…\]`, and `math` fences. A
+  `> [!note]` callout shows as a plain quote, and a `<details>` toggle does not
+  hide its text. HTML export and the read-only reader draw them (MDV-081).
+- `![[Other note]]` is a link to the note, not its content.
+- `<p align>` and `<div align>` do not center text.
+- Display math: `\cancel`, `CD` diagrams and `\qty(…)` show their source.
+  `\overbrace` and `\underbrace` do not stretch, `\boxed` has no frame,
+  arrays have no rules, and colors are ignored.
+- `$$…$$` in Mermaid labels does not render.
+- A cell of an HTML table that holds a list, code or another table shows it as
+  lines of text.
+- Text in `<sub>` and `<sup>` that Unicode has no script characters for is
+  smaller but stays on the baseline.

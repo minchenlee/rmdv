@@ -144,7 +144,7 @@ impl App {
         };
         vec![
             copy.shortcut(same.then_some("⌘⌥C")),
-            MenuEntry::item("Reveal in Finder", Message::RevealPath(file))
+            MenuEntry::item(crate::platform::REVEAL, Message::RevealPath(file))
                 .shortcut(same.then_some("⌘⌥R")),
         ]
     }
@@ -153,7 +153,7 @@ impl App {
     fn reader_view_entries(&self) -> Vec<MenuEntry> {
         [
             (ToolbarView::Read, ViewMode::Rendered, "Read", None),
-            (ToolbarView::Edit, ViewMode::Raw, "Edit", Some("⌘E")),
+            (ToolbarView::Edit, ViewMode::Raw, "Source", Some("⌘⇧E")),
             (
                 ToolbarView::Mindmap,
                 ViewMode::Mindmap,

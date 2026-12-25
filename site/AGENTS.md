@@ -13,7 +13,9 @@ It is separate from the Rust application and has no Cargo build boundary.
 ## Start here
 
 - [`index.html`](index.html) — page structure, metadata, JSON-LD, and inline bootstrap
-- [`app.js`](app.js) — keyboard layer, theme, command palette, and progressive release links
+- [`zh-tw/index.html`](zh-tw/index.html) — the same page in Traditional Chinese, edited by hand together with `index.html`
+- [`changelog/index.html`](changelog/index.html) and [`zh-tw/changelog/index.html`](zh-tw/changelog/index.html) — what each version brings; a release adds its entry at the top of both, with the version as the `id`. The app's update banner opens this page
+- [`app.js`](app.js) — download choice, recording, theme gallery, keyboard layer, and command palette
 - [`style.css`](style.css) — layout, responsive behavior, and visual system
 - [`_headers`](_headers) — CSP, security headers, and cache policy
 - [`../wrangler.jsonc`](../wrangler.jsonc) — `./site` asset directory and custom domain
@@ -26,6 +28,12 @@ It is separate from the Rust application and has no Cargo build boundary.
 - `index.html` owns content and document semantics, `style.css` owns visual
   presentation, and `app.js`/`ghost.js` provide progressive browser behavior.
   Keep the page usable with the static HTML when JavaScript enhancement fails.
+- Both pages share `style.css` and `app.js`. Text that `app.js` shows is either
+  in a `data-` attribute of the page or goes through its `say(english, chinese)`.
+- The recording and the app pictures come from [`../scripts/site-media/`](../scripts/site-media/README.md).
+  `data-at` on the `.tour-step` buttons is the start of each step in seconds.
+- The Homebrew command is in both pages with `hidden`. Remove `hidden` only
+  when `brew install --cask` works from the public tap.
 - `_headers` is part of the deployment contract. The Content-Security-Policy
   hashes cover the inline scripts in `index.html`; changing an inline script
   requires updating the matching hash deliberately.
@@ -38,6 +46,7 @@ It is separate from the Rust application and has no Cargo build boundary.
 
 - There is no site build command; review static changes against the files above and `git diff --check`.
 - `node site/check-shortcuts.mjs` — verify the static app-shortcut reference against the native bindings under `src/app/` and guard its non-interactive boundary.
+- `node site/check-pages.mjs` — compare the pages of the two languages part by part (add new pages to its `pairs`), and check local files and the CSP hash.
 - `wrangler deploy` — the deployment command configured by the repository's manual workflow; run only when publishing is explicitly in scope.
 
 ### Local deployment runtime
@@ -51,7 +60,7 @@ It is separate from the Rust application and has no Cargo build boundary.
 ## Editing constraints
 
 - Keep canonical URLs, metadata, JSON-LD, Open Graph/Twitter content, visible
-  copy, `llms.txt`, `robots.txt`, and `sitemap.xml` consistent when product
+  copy, `llms.txt`, `robots.txt`, `sitemap.xml`, and `zh-tw/index.html` consistent when product
   claims or navigation change.
 - Preserve keyboard access, focus restoration, reduced-motion behavior,
   semantic controls, and the CSP/security headers when editing interactions.
@@ -63,7 +72,7 @@ It is separate from the Rust application and has no Cargo build boundary.
 ## Verification
 
 1. Inspect the changed HTML, CSS, JS, metadata, and headers together.
-2. Run `git diff --check`.
+2. Run both `check-*.mjs` scripts and `git diff --check`.
 3. If deployment is requested, use the manual workflow/Wrangler path and verify the live domain separately.
 
 ## Status and handoff

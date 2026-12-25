@@ -36,11 +36,20 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
     if app.tabs.is_empty() {
         return None;
     }
-    let mut rows = Column::new().spacing(1).padding(Padding::from([2, 8]));
+    let mut rows = Column::new()
+        .spacing(1)
+        .padding(Padding::from([2.0, SIDEBAR_LIST_PAD_X]));
     for (index, tab) in app.tabs.tabs.iter().enumerate() {
         let hovered = app.tab_hovered == Some(index)
             || app.tab_press.is_some_and(|press| press.index == index);
-        rows = rows.push(tab_row(index, tab, index == app.tabs.active, hovered, pal));
+        rows = rows.push(tab_row(
+            index,
+            tab,
+            index == app.tabs.active,
+            hovered,
+            app.has_unread(&tab.path),
+            pal,
+        ));
     }
     let list = scrollable(rows)
         .id(iced::widget::Id::new(TAB_LIST_SCROLL_ID))
@@ -59,7 +68,7 @@ pub(in crate::app) fn tab_list<'a>(app: &'a App, pal: Palette) -> Option<Element
         container(divider)
             .id(iced::widget::Id::new(TAB_SPLIT_ID))
             .width(Length::Fill)
-            .padding(Padding::from([6, 14])),
+            .padding(Padding::from([6, 16])),
     )
     .interaction(iced::mouse::Interaction::ResizingVertically)
     .on_enter(Message::TabSplitHover(true))
@@ -83,6 +92,7 @@ fn tab_row<'a>(
     tab: &'a crate::tabs::Tab,
     active: bool,
     hovered: bool,
+    unread: bool,
     pal: Palette,
 ) -> Element<'a, Message> {
     let label = container(
@@ -98,7 +108,7 @@ fn tab_row<'a>(
         .style(move |_, status| ghost_style(status, pal))
         .on_press(Message::TabClose(index));
     let content = irow![
-        icon::glyph(ic::FILE_TEXT, 13.0, pal.subtle),
+        changes::file_icon(unread, pal),
         Space::new().width(7.0),
         label,
         close,

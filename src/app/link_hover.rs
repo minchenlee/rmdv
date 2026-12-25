@@ -72,6 +72,13 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             fragment,
             is_tex,
         } => {
+            let note = fragment
+                .strip_prefix('^')
+                .and_then(|label| Some((label, crate::parser::inline_footnote(&source, label)?)));
+            if let Some((label, note)) = note {
+                let title = format!("Footnote {label}");
+                return Some(crate::link_preview::excerpt(&note, None, &title));
+            }
             let line = line_for_fragment(&source, &fragment, is_tex)?;
             let title = fragment_title(&source, &fragment);
             Some(crate::link_preview::excerpt(&source, Some(line), &title))
@@ -83,7 +90,7 @@ pub(super) fn build_preview(source: PreviewSource) -> Option<LinkPreview> {
             file.take(crate::link_preview::MAX_READ_BYTES)
                 .read_to_end(&mut bytes)
                 .ok()?;
-            let text = String::from_utf8_lossy(&bytes);
+            let text = crate::encoding::decode_start(bytes).text;
             let is_tex = is_tex_path(Some(&path));
             let line = match fragment.as_deref() {
                 Some(fragment) => Some(line_for_fragment(&text, fragment, is_tex)?),

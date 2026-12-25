@@ -193,7 +193,7 @@ fn last_paragraph(text: &str) -> usize {
 
 #[test]
 fn a_drag_past_the_viewport_edge_starts_the_scroll_and_coming_back_stops_it() {
-    let app = long_doc_app();
+    let app = long_reader_app();
     let mut ui = PointerUi::new();
     let text = long_paragraph(&mut ui, &app, 2).expect("paragraph 2 is on screen");
     let start = Point::new(text.x + 1.0, text.y + 8.0);
@@ -262,7 +262,7 @@ fn virtual_doc_app() -> App {
             "Paragraph {i} with enough words to fill a reader line here.\n\n"
         ));
     }
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-virtual.md"),
         source,
@@ -324,7 +324,7 @@ const MIXED: &str = "中文分詞測試 with English";
 
 /// A document whose second block is `MIXED`.
 fn cjk_app() -> App {
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-cjk.md"),
         format!("# Words\n\n{MIXED}\n\nAfter the words.\n"),
@@ -466,7 +466,7 @@ fn word_bounds_split_chinese_by_dictionary_and_latin_by_uax29() {
 
 /// Three one-line paragraphs of same-width words.
 fn words_app() -> App {
-    let mut app = App::default();
+    let mut app = App::reader_for_test();
     let _ = app.update(Message::FileLoaded(Ok((
         std::path::PathBuf::from("/tmp/pointer-words.md"),
         "# Words\n\naaaa bbbb cccc\n\ndddd eeee ffff\n\ngggg hhhh iiii\n\nThe end.\n".into(),
@@ -633,7 +633,7 @@ fn shift_click_extends_from_the_caret_a_margin_press_left() {
 fn losing_window_focus_stops_the_auto_scroll() {
     // The release can go to another app (⌘Tab mid-drag); the tick must not
     // go on scrolling in the background.
-    let mut app = long_doc_app();
+    let mut app = long_reader_app();
     let _ = app.update(Message::ReaderAutoScroll(Some(12.0)));
     let _ = app.update(Message::WindowUnfocused(iced::window::Id::unique()));
     assert_eq!(app.reader_autoscroll, None, "unfocus stops the tick");

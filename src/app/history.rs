@@ -9,7 +9,7 @@ use super::*;
 
 impl App {
     /// The stop on screen now: the open file, its reader's scroll position,
-    /// and its reading surface (Zen edit counts as Read).
+    /// and its reading surface (the source view counts as Read).
     fn history_here(&self) -> Option<HistoryEntry> {
         let path = self.file.clone()?;
         let mode = if self.view_mode == ViewMode::Mindmap {
@@ -22,7 +22,7 @@ impl App {
         let position = self
             .body_restore
             .or(self.history.arriving)
-            .unwrap_or_else(|| Self::scroll_fraction(self.body_viewport.as_ref()));
+            .unwrap_or_else(|| self.position_now());
         Some(HistoryEntry {
             path,
             position,
@@ -82,10 +82,10 @@ impl App {
         }
         // The body scrollable keeps its offset across files, so a stop saved
         // at the top still needs the scroll to the top.
-        if entry.position > 0.0 {
+        if entry.position.fraction > 0.0 {
             self.body_restore = Some(entry.position);
         }
-        self.history.arriving = Some(entry.position.max(0.0));
+        self.history.arriving = Some(entry.position);
         // It also reports a viewport only when it changes. Coming back past
         // a file too short to scroll, the old viewport repeats exactly and
         // no report would come, so start from the top: that change always
@@ -100,7 +100,7 @@ impl App {
     /// surface and the scroll position change.
     fn restore_history_here(&mut self, entry: HistoryEntry) -> Task<Message> {
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
-            self.leave_zen_edit_mode(false);
+            self.leave_source_view();
         }
         self.view_mode = entry.mode;
         if entry.mode == ViewMode::Mindmap {
@@ -112,7 +112,10 @@ impl App {
         });
         if max > 0.0 {
             self.body_restore = None;
-            return self.restore_body_position(entry.position);
+            return match entry.position.place {
+                Some(place) => self.go_to_place(place),
+                None => self.restore_body_position(entry.position.fraction),
+            };
         }
         self.body_restore = Some(entry.position);
         Task::none()
@@ -165,14 +168,20 @@ impl App {
         !self.history.stack(dir).is_empty()
     }
 
-    /// Back or Forward. Unsaved Zen edits block it with the Save toast;
+    /// Back or Forward. Unsaved edits block it with the Save toast;
     /// deleted files on the way are skipped with a toast.
     pub(super) fn history_go(&mut self, dir: HistoryDir) -> Task<Message> {
         if self.history_blocked() || !self.can_go(dir) {
             return Task::none();
         }
-        if self.dirty {
-            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        // An editor's draft first (review r3 #1).
+        let commit = match self.rich_resolve_src(true) {
+            Err(held) => return held,
+            Ok(commit) => commit,
+        };
+        if self.dirty_after_autosave() {
+            let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+            return Task::batch([commit, toast]);
         }
         let current = self.file.clone();
         let mut skipped: Vec<String> = Vec::new();

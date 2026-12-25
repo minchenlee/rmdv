@@ -12,6 +12,7 @@ pub fn glyph<'a>(code: char, size: f32, color: Color) -> Text<'a> {
 pub mod ic {
     pub const CHEVRON_RIGHT: char = '\u{e06f}';
     pub const CHEVRON_DOWN: char = '\u{e06d}';
+    pub const CHEVRON_UP: char = '\u{e070}';
     pub const CHEVRON_LEFT: char = '\u{e06e}';
     pub const FOLDER: char = '\u{e0d7}';
     pub const FOLDER_OPEN: char = '\u{e247}';
@@ -28,7 +29,12 @@ pub mod ic {
     pub const CHECK: char = '\u{e06c}';
     pub const MOON: char = '\u{e11e}';
     pub const SUN: char = '\u{e178}';
-    pub const COMMAND: char = '\u{e09a}';
+    /// The Command Palette: ⌘ on macOS, a prompt where no key has that sign.
+    pub const COMMAND: char = if cfg!(target_os = "macos") {
+        '\u{e09a}'
+    } else {
+        '\u{e181}'
+    };
     /// Lucide "settings" — open the Settings page.
     pub const SETTINGS: char = '\u{e154}';
     pub const PANEL_LEFT: char = '\u{e12a}';
@@ -62,4 +68,14 @@ pub mod ic {
     pub const SCAN: char = '\u{e257}';
     /// Lucide "panel-left-open" — show the left sidebar.
     pub const PANEL_LEFT_OPEN: char = '\u{e21d}';
+    /// Callout kinds in the reader.
+    pub const INFO: char = '\u{e0f9}';
+    pub const LIGHTBULB: char = '\u{e1c2}';
+    /// Lucide "message-square-warning".
+    pub const ALERT: char = '\u{e576}';
+    pub const HELP: char = '\u{e082}';
+    pub const ZAP: char = '\u{e1b4}';
+    pub const BUG: char = '\u{e20c}';
+    pub const LIST: char = '\u{e106}';
+    pub const QUOTE: char = '\u{e239}';
 }

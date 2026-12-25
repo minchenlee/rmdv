@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub fn update(&mut self, msg: Message) -> Task<Message> {
+        self.updates = self.updates.wrapping_add(1);
+        if self.updates.is_multiple_of(SHAPED_RUNS_TRIM_EVERY) {
+            crate::fonts::trim_shaped_runs();
+        }
         let before = (self.workspace_epoch, self.expanded.len());
         if self.settings_open && msg.leaves_settings() {
             self.settings_open = false;
@@ -16,15 +20,19 @@ impl App {
         let tabs_before = (self.tabs.active, self.tabs.len(), self.tab_list_shown());
         let menu_inert = msg.leaves_menu_unchanged();
         let mut task = self.dispatch_message(msg);
+        self.rich_after_update();
         // A menu closes when what is under it changes: an overlay, a view,
         // a modal, the sidebar.
         if menu_scope.is_some_and(|scope| scope != self.menu_scope()) {
             self.context_menu = None;
+            self.rich_clear_pending_menu();
         }
         // An inline rename ends with the file tree that shows it; a tree
         // shown again has the keys again.
         if !self.file_tree_shown() {
             self.tree_rename = None;
+        }
+        if !self.sidebar_open {
             self.reader_keys = false;
         }
         // A confirmation card owns the keyboard; its Esc and Enter must not
@@ -33,16 +41,32 @@ impl App {
             self.tree_rename = None;
         }
         // Every way out of the viewer (Esc, a click beside the image, an
-        // open from Finder or the CLI, Zen) frees what it holds: the sharper
+        // open from Finder or the CLI, the source view) frees what it holds: the sharper
         // raster alone can be 64 MB.
         if self.overlay != Overlay::ImageZoom {
             self.drop_image_zoom();
+        }
+        // Every way off the search page stops its search and frees the texts.
+        if !self.vault_open && !self.vault_corpus.is_idle() {
+            self.vault_corpus.begin(u64::MAX);
+            self.vault_corpus = Default::default();
+            // What the stopped search still sends is not a result.
+            self.vault_seq += 1;
+            if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+                self.cancel_pending_ipc_search();
+            }
         }
         if link_page.is_some_and(|page| page != self.link_page()) {
             self.hovered_link = None;
         }
         // ⌘Q reads this from AppKit, outside the update loop.
         crate::macos_quit::set_unsaved(self.dirty);
+        if let Some(draft) = self.sync_draft() {
+            task = Task::batch([task, draft]);
+        }
+        if let Some(changes) = self.changes_after_update() {
+            task = Task::batch([task, changes]);
+        }
         // The two-finger swipe bridge reads its state from AppKit too.
         crate::native_swipe::set_armed(self.swipe_directions());
         self.sync_toolbar_band();
@@ -71,6 +95,9 @@ impl App {
         }
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
+        }
+        if let Some(edited) = self.sync_document_edited() {
+            task = Task::batch([task, edited]);
         }
         // The document mind map's panel shows a slice the reader band may
         // not cover; whatever changed what it shows, its diagrams render
@@ -104,6 +131,50 @@ impl App {
         Task::batch([task, self.load_incomplete_expanded_folders()])
     }
 
+    /// Search the folder for the query as it stands; `debounce` waits for a
+    /// pause in typing first. The results on the page stay until the new ones
+    /// arrive.
+    fn start_vault_search(&mut self, debounce: bool) -> Task<Message> {
+        // An `rmdv search` waits for the first run after it; a later run
+        // supersedes the one it was waiting for.
+        if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
+            self.cancel_pending_ipc_search();
+        }
+        self.vault_seq += 1;
+        if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
+            *bound = Some(self.vault_seq);
+        }
+        self.vault_corpus.begin(self.vault_seq);
+        if self.vault_query.is_empty() && self.pending_ipc_search.is_none() {
+            self.clear_vault_results();
+            return Task::none();
+        }
+        Task::perform(
+            crate::vault_search::run(crate::vault_search::Request {
+                corpus: self.vault_corpus.clone(),
+                files: self.workspace_files.clone(),
+                root: self.workspace.clone(),
+                query: self.vault_query.clone(),
+                seq: self.vault_seq,
+                debounce,
+            }),
+            Message::VaultSearchDone,
+        )
+    }
+
+    /// Take the results off the search page. Folded files stay folded.
+    fn clear_vault_results(&mut self) {
+        self.vault_searched_query = None;
+        self.vault_results.clear();
+        self.vault_file_count = 0;
+        self.vault_match_count = 0;
+        self.vault_truncated = false;
+        self.vault_corrected = None;
+        self.vault_cursor = 0;
+        self.vault_expanded.clear();
+        self.vault_viewport = None;
+    }
+
     /// Open a vault hit's file at its line and leave the vault page.
     fn open_vault_hit(&mut self, path: PathBuf, line: u32) -> Task<Message> {
         if let Some(blocked) = self.block_file_open_if_dirty(&path) {
@@ -125,7 +196,7 @@ impl App {
     }
 
     fn dispatch_message(&mut self, msg: Message) -> Task<Message> {
-        // A clean Zen editor can keep focus under the replace confirmation
+        // The source editor can keep focus under the replace confirmation
         // or a context menu; its Enter must not type into the buffer. The
         // menu's items run after it closes.
         if (self.close_confirm.is_some() || self.context_menu.is_some())
@@ -153,22 +224,10 @@ impl App {
         {
             return Task::none();
         }
-        if let Some(rel) = self.queued_snap.take() {
-            // Drain any pending IPC-driven scroll BEFORE dispatching the new
-            // message so the snap lands before further state mutation.
-            // The new message is requeued via a follow-up task.
-            let mut tasks = vec![Task::done(Message::RestoreBodySnap(rel))];
-            if let Some(id) = self.queued_goto.take() {
-                // Precise pass: the estimate snap above lands near the target;
-                // this op re-lands it from real laid-out bounds (the block is
-                // materialized — apply_goto rebuilt the window around it).
-                // Like an outline click, the target lands at the top.
-                tasks.push(scroll_block_to_top(id));
-            }
-            tasks.push(Task::done(msg));
-            return Task::batch(tasks);
-        }
         if let Some(task) = self.context_menu_message(&msg) {
+            return task;
+        }
+        if let Some(task) = self.rich_dispatch(&msg) {
             return task;
         }
         match msg {
@@ -179,16 +238,16 @@ impl App {
                 self.error_path = None;
                 Task::none()
             }
-            Message::RevealPath(path) => match Self::reveal_file_in_finder(&reveal_target(&path)) {
-                Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+            Message::RevealPath(path) => match crate::platform::reveal(&reveal_target(&path)) {
+                Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                 Err(error) => self.show_error_toast(error),
             },
             Message::RevealFileInFinder => {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
                 };
-                match Self::reveal_file_in_finder(&path) {
-                    Ok(()) => self.show_toast("Revealed in Finder".to_string()),
+                match crate::platform::reveal(&path) {
+                    Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                     Err(error) => self.show_error_toast(error),
                 }
             }
@@ -199,7 +258,7 @@ impl App {
                 if data_lang_for(Some(path.as_path())).is_some() {
                     return self.show_toast("Only Markdown documents export to HTML".into());
                 }
-                // Zen edit holds the newest text in the editor.
+                // The source view holds the newest text in its editor.
                 self.sync_editor_to_source();
                 let src = self.source.clone();
                 let style = crate::export_html::ExportStyle {
@@ -339,6 +398,7 @@ impl App {
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
             Message::OpenCommandPalette => {
+                self.rich_capture_palette_markdown();
                 self.open_overlay(Overlay::Command);
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
@@ -354,13 +414,8 @@ impl App {
                 }
                 self.vault_open = true;
                 self.vault_query.clear();
-                self.vault_searched_query = None;
-                self.vault_results.clear();
-                self.vault_file_count = 0;
-                self.vault_truncated = false;
-                self.vault_cursor = 0;
+                self.clear_vault_results();
                 self.vault_collapsed.clear();
-                self.vault_viewport = None;
                 self.list_pointer = ListPointer::default();
                 // Bump seq so any in-flight `run` from a prior open is dropped
                 // by the `VaultSearchDone` seq guard instead of repopulating
@@ -373,59 +428,34 @@ impl App {
                 iced::widget::operation::focus(Self::vault_input_id())
             }
             Message::VaultQueryChanged(q) => {
-                // Typing only updates the query text; the search runs on Enter
-                // (VaultRunSearch) so we don't re-scan the vault per keystroke.
                 self.vault_query = q;
-                Task::none()
+                // `rmdv search` sets the query and then runs it itself.
+                if matches!(self.pending_ipc_search, Some((_, _, None))) {
+                    return Task::none();
+                }
+                self.start_vault_search(true)
             }
             Message::VaultEnter => {
-                // Enter searches when the query was edited since the last search,
-                // otherwise opens the hit the cursor is on.
                 if self.vault_searched_query.as_deref() == Some(self.vault_query.as_str()) {
                     Task::done(Message::VaultOpenSelected)
                 } else {
                     Task::done(Message::VaultRunSearch)
                 }
             }
-            Message::VaultRunSearch => {
-                self.vault_cursor = 0;
-                // A new list under a still pointer is not motion.
-                self.list_pointer.settle();
-                // An `rmdv search` waits for the first run after it; a later
-                // run supersedes the one it was waiting for.
-                if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
-                    self.cancel_pending_ipc_search();
-                }
-                self.vault_seq += 1;
-                if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
-                    *bound = Some(self.vault_seq);
-                }
-                self.vault_searched_query = Some(self.vault_query.clone());
-                let seq = self.vault_seq;
-                let files = self.workspace_files.clone();
-                let query = self.vault_query.clone();
-                Task::perform(
-                    crate::vault_search::run(files, query, seq),
-                    Message::VaultSearchDone,
-                )
-            }
+            Message::VaultRunSearch => self.start_vault_search(false),
             Message::VaultSearchDone(r) => {
                 // Drop stale results whose query was superseded mid-scan.
                 if r.seq == self.vault_seq {
+                    let (matches, files, truncated) = (r.matches, r.files, r.truncated);
+                    self.clear_vault_results();
+                    // Every edit of the query takes a new seq, so these are
+                    // the results for the query as it stands.
+                    self.vault_searched_query = Some(self.vault_query.clone());
                     self.vault_results = r.hits;
-                    // Hits arrive grouped by file, so distinct files = number
-                    // of adjacent path runs (same walk the view used to do).
-                    let mut last: Option<&std::path::Path> = None;
-                    let mut n = 0;
-                    for h in &self.vault_results {
-                        if last != Some(h.path.as_path()) {
-                            n += 1;
-                            last = Some(h.path.as_path());
-                        }
-                    }
-                    self.vault_file_count = n;
-                    self.vault_truncated = r.truncated;
-                    self.vault_cursor = 0;
+                    self.vault_file_count = files;
+                    self.vault_match_count = matches;
+                    self.vault_truncated = truncated;
+                    self.vault_corrected = r.corrected;
                     if let Some((id, tx, _)) = self
                         .pending_ipc_search
                         .take_if(|(_, _, seq)| *seq == Some(r.seq))
@@ -435,17 +465,16 @@ impl App {
                             crate::ipc::Response::ok_with(
                                 id,
                                 serde_json::json!({
-                                    "matches": self.vault_results.len(),
-                                    "files": n,
-                                    "truncated": r.truncated,
+                                    "matches": matches,
+                                    "files": files,
+                                    "truncated": truncated,
+                                    "corrected": self.vault_corrected,
                                 }),
                             ),
                         );
                     }
                     self.list_pointer.settle();
-                    // New result set: drop the stale viewport so virtualization
-                    // renders from the top, and scroll the list back to 0.
-                    self.vault_viewport = None;
+                    // New result set: scroll the list back to the top.
                     return iced::widget::operation::scroll_to(
                         Self::vault_scroll_id(),
                         iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
@@ -494,6 +523,34 @@ impl App {
                 // Rows shift under the pointer; that is not motion.
                 self.list_pointer.settle();
                 Task::none()
+            }
+            Message::VaultToggleMore(path) => {
+                let at = self.vault_visible_matches().get(self.vault_cursor).copied();
+                if !self.vault_expanded.remove(&path) {
+                    self.vault_expanded.insert(path);
+                }
+                // Stay on the same hit; one that went back behind "more"
+                // leaves the cursor on the hit above it.
+                let visible = self.vault_visible_matches();
+                self.vault_cursor = at.map_or(0, |at| {
+                    visible.partition_point(|&hit| hit <= at).saturating_sub(1)
+                });
+                self.list_pointer.settle();
+                self.scroll_vault_to_cursor()
+            }
+            Message::VaultToggleMoreSelected => {
+                let selected = self.vault_visible_matches().get(self.vault_cursor).copied();
+                match selected.map(|hit| self.vault_results[hit].path.clone()) {
+                    Some(path)
+                        if self
+                            .vault_results
+                            .iter()
+                            .any(|hit| hit.more && hit.path == path) =>
+                    {
+                        self.update(Message::VaultToggleMore(path))
+                    }
+                    _ => Task::none(),
+                }
             }
             Message::VaultOpenSelected => {
                 // Resolve the cursor to a hit index and share VaultOpenHit's path.
@@ -572,8 +629,11 @@ impl App {
                 Task::none()
             }
             Message::OverlayQueryClear => {
-                let _ = self.update(Message::OverlayQueryChanged(String::new()));
-                iced::widget::operation::focus(Self::overlay_input_id())
+                let to_top = self.update(Message::OverlayQueryChanged(String::new()));
+                Task::batch([
+                    to_top,
+                    iced::widget::operation::focus(Self::overlay_input_id()),
+                ])
             }
             Message::VaultQueryClear => {
                 let _ = self.update(Message::VaultQueryChanged(String::new()));
@@ -972,39 +1032,14 @@ impl App {
                 if let Some(id) = holder {
                     self.height_cache.remove(id);
                 }
-                self.rebuild_virt_here();
-                self.measure_window_heights()
-            }
-            Message::ToggleFold(id) => {
-                if self.folded.contains(&id) {
-                    self.folded.remove(&id);
-                    self.rebuild_virt_here();
-                    return self.measure_window_heights();
-                }
-                let mut parent_level: Option<u8> = None;
-                let mut new_folds: Vec<crate::ast::BlockId> = Vec::new();
-                for (bid, b) in &self.ast {
-                    if let Block::Heading { level, .. } = b {
-                        let lvl = *level as u8;
-                        if let Some(pl) = parent_level {
-                            if lvl <= pl {
-                                break;
-                            }
-                            new_folds.push(*bid);
-                        } else if *bid == id {
-                            parent_level = Some(lvl);
-                        }
-                    }
-                }
-                if parent_level.is_some() {
-                    self.folded.insert(id);
-                    for bid in new_folds {
-                        self.folded.insert(bid);
-                    }
+                if self.rich_shown() {
+                    self.rich.virt_stale = true;
+                    return Task::none();
                 }
                 self.rebuild_virt_here();
                 self.measure_window_heights()
             }
+            Message::ToggleFold(id) => self.toggle_fold_id(id),
             Message::HeadingHoverEnter(id) => {
                 self.hovered_heading = Some(id);
                 Task::none()
@@ -1031,14 +1066,7 @@ impl App {
                 self.rebuild_typography();
                 self.prefs.font_scale = self.font_scale;
                 self.save_prefs();
-                self.height_cache.clear();
-                self.rebuild_virt_here();
-                let preview_measure = self.refresh_full_mindmap_preview_heights();
-                Task::batch([
-                    self.measure_window_heights(),
-                    preview_measure,
-                    self.show_toast("Font reset".to_string()),
-                ])
+                self.font_size_changed("Font reset".to_string())
             }
             Message::SetReadingWidth(width) => self.set_reading_width(width),
             Message::ReadingWidthStep(dir) => {
@@ -1072,7 +1100,7 @@ impl App {
                 iced::window::latest().and_then(iced::window::drag)
             }
             Message::WindowTitlebarDoubleClick if !self.window_fullscreen => {
-                iced::window::latest().and_then(iced::window::toggle_maximize)
+                self.titlebar_double_click(crate::system_look::titlebar_double_click())
             }
             Message::WindowDrag | Message::WindowTitlebarDoubleClick => Task::none(),
             Message::MindmapNativePinch(delta) => {
@@ -1137,37 +1165,32 @@ impl App {
                 }
                 let checkpoint = self.checkpoint_active_tab();
                 match self.view_mode {
-                    ViewMode::Raw => Task::batch([checkpoint, self.exit_zen_edit_mode()]),
+                    ViewMode::Raw => Task::batch([checkpoint, self.exit_source_view()]),
                     ViewMode::Rendered | ViewMode::Mindmap => {
-                        Task::batch([checkpoint, self.enter_zen_edit_mode()])
+                        Task::batch([checkpoint, self.enter_source_view()])
                     }
                 }
             }
             Message::ToggleMindmap => {
                 self.reader_select_all = false;
+                if self.full_mindmap.is_some() {
+                    return self.update(Message::ExitFullMindmap);
+                }
                 if self.file.is_none() {
-                    return Task::none();
+                    // No document to map: show the open folder.
+                    return if self.workspace.is_some() {
+                        self.update(Message::ToggleFullMindmap)
+                    } else {
+                        Task::none()
+                    };
                 }
                 let restore = self.restore_body_scroll();
-                match self.view_mode {
-                    ViewMode::Mindmap => {
-                        self.mindmap_panel_drag = None;
-                        self.view_mode = ViewMode::Rendered;
-                    }
-                    ViewMode::Raw => {
-                        self.sync_editor_to_source();
-                        self.editor = None;
-                        self.editor_text = None;
-                        self.edit_history.clear();
-                        self.edit_redo.clear();
-                        self.restore_zen_chrome();
-                        self.view_mode = ViewMode::Mindmap;
-                    }
-                    ViewMode::Rendered => self.view_mode = ViewMode::Mindmap,
+                if self.view_mode == ViewMode::Mindmap {
+                    self.mindmap_panel_drag = None;
+                    self.view_mode = ViewMode::Rendered;
+                } else {
+                    self.set_document_mindmap();
                 }
-                // On first open (no selection yet), focus root's first child so
-                // arrow nav and the preview panel start at the top heading.
-                self.mindmap_focus_first_child();
                 let checkpoint = self.checkpoint_active_tab();
                 Task::batch([checkpoint, restore])
             }
@@ -1184,9 +1207,21 @@ impl App {
                     Task::batch([checkpoint, self.enter_full_mindmap()])
                 }
             }
+            Message::MindmapShowFolder => {
+                if self.full_mindmap.is_some() || self.view_mode != ViewMode::Mindmap {
+                    return Task::none();
+                }
+                self.enter_full_mindmap_for_current_file()
+            }
+            Message::MindmapShowDocument => self.show_document_mindmap(),
             Message::ExitFullMindmap => {
                 let checkpoint = self.checkpoint_active_tab();
                 self.invalidate_pending_tab_restore();
+                // The folder and the document are two levels of one Mindmap:
+                // leaving either one goes back to reading.
+                if self.view_mode == ViewMode::Mindmap {
+                    self.view_mode = ViewMode::Rendered;
+                }
                 Task::batch([checkpoint, self.exit_full_mindmap(false)])
             }
             Message::FullMindmapToggleNode(id) => {
@@ -1264,9 +1299,7 @@ impl App {
                 }
                 // A click shows what it selected, as a document mind map
                 // click does. Keyboard selection leaves the panel as it is.
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_open = true;
-                }
+                self.mindmap_panel_open = true;
                 self.select_full_mindmap_node(id)
             }
             Message::FullMindmapActivateNode(id) => {
@@ -1313,18 +1346,24 @@ impl App {
                     return self.show_toast(format!("File not found: {name}"));
                 }
                 if link_opens_in_app(&path) && path.is_file() {
+                    let path = canonicalize_existing_path(path);
+                    let has_tab = self.tabs.position_of(&path).is_some();
                     let open = self.update(Message::OpenFileFinderPath(path.clone()));
-                    // The heading waits on the navigator until this open is
-                    // accepted, so a blocked, failed, or superseded open
-                    // cannot move a later document.
-                    if let (Some(fragment), Some(full)) = (fragment, self.full_mindmap.as_mut()) {
-                        full.link_nav = Some((
-                            canonicalize_existing_path(path),
-                            PendingNav {
-                                fragment: Some(fragment.to_string()),
-                                ..Default::default()
-                            },
-                        ));
+                    let Some(fragment) = fragment else {
+                        return open;
+                    };
+                    let nav = PendingNav {
+                        fragment: Some(fragment.to_string()),
+                        ..Default::default()
+                    };
+                    // The heading waits with this open until it is accepted:
+                    // on the switch to the file's tab, else on the navigator.
+                    // So a blocked, failed, or superseded open cannot move a
+                    // later document.
+                    if has_tab {
+                        self.go_there_in_tab(&path, nav);
+                    } else if let Some(full) = self.full_mindmap.as_mut() {
+                        full.link_nav = Some((path, nav));
                     }
                     return open;
                 }
@@ -1335,11 +1374,11 @@ impl App {
                 let checkpoint = self.checkpoint_active_tab();
                 self.invalidate_pending_tab_restore();
                 self.reset_full_mindmap_preview_window();
+                self.mindmap_panel_drag = None;
                 if let Some(full) = self.full_mindmap.as_mut() {
                     full.selected = None;
                     full.focus_request = None;
                     full.deferred_file_selection = None;
-                    full.panel_drag = None;
                     full.pending_preview_settle = None;
                     full.pending_preview = None;
                     full.preview = FullMindmapPreview::None;
@@ -1359,6 +1398,7 @@ impl App {
                     Select(WorkspaceNodeId),
                     Dive(WorkspaceNodeId),
                     WorkspaceParent,
+                    OpenFile,
                     None,
                 }
 
@@ -1384,6 +1424,9 @@ impl App {
                                 .is_some_and(|node| node.has_hidden_children)
                             {
                                 Navigation::Dive(current)
+                            } else if matches!(current, WorkspaceNodeId::File(_)) {
+                                // Right goes on into the file's headings.
+                                Navigation::OpenFile
                             } else {
                                 graph
                                     .first_child(&current)
@@ -1400,6 +1443,7 @@ impl App {
                     Navigation::Select(id) => self.update(Message::FullMindmapSelectNode(id)),
                     Navigation::Dive(id) => self.update(Message::FullMindmapDiveWorkspace(id)),
                     Navigation::WorkspaceParent => self.update(Message::FullMindmapWorkspaceParent),
+                    Navigation::OpenFile => self.update(Message::FullMindmapActivate),
                     Navigation::None => Task::none(),
                 }
             }
@@ -1445,6 +1489,9 @@ impl App {
                 })
             }
             Message::FullMindmapActivate => {
+                if self.full_mindmap_selects_open_file() {
+                    return self.show_document_mindmap();
+                }
                 let action = (|| {
                     let full = self.full_mindmap.as_ref()?;
                     let graph = self.full_mindmap_graph()?;
@@ -1554,56 +1601,6 @@ impl App {
                 self.invalidate_pending_tab_restore();
                 Task::batch([checkpoint, self.exit_full_mindmap(true)])
             }
-            Message::FullMindmapTogglePanel => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_open = !full.panel_open;
-                    if !full.panel_open {
-                        full.panel_drag = None;
-                    }
-                }
-                Task::none()
-            }
-            Message::FullMindmapCyclePanelWidth => {
-                let window_size = self.window_size;
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    // This explicit panel-width action reveals the resized result.
-                    full.panel_open = true;
-                    full.panel_drag = None;
-                    full.panel_step = (full.panel_step + 1) % MIND_PANEL_FRACS.len();
-                    full.panel_width = mindmap_panel_width_for_step(full.panel_step, window_size);
-                }
-                self.refresh_full_mindmap_preview_heights()
-            }
-            Message::FullMindmapPanelDragStart(_) => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_drag = Some((full.panel_width, None));
-                }
-                Task::none()
-            }
-            Message::FullMindmapPanelDragMove(cursor_x) => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    if let Some((origin, anchor)) = full.panel_drag {
-                        match anchor {
-                            None => full.panel_drag = Some((origin, Some(cursor_x))),
-                            Some(anchor) => {
-                                full.panel_width = mindmap_panel_width_for_drag(
-                                    origin,
-                                    anchor,
-                                    cursor_x,
-                                    self.window_size,
-                                );
-                            }
-                        }
-                    }
-                }
-                self.refresh_full_mindmap_preview_heights()
-            }
-            Message::FullMindmapPanelDragEnd => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_drag = None;
-                }
-                Task::none()
-            }
             Message::FullMindmapFileLoaded { request, result } => {
                 let current = self.full_mindmap.as_ref().is_some_and(|full| {
                     full.pending_open
@@ -1615,7 +1612,7 @@ impl App {
                     // Mindmap Mode while it was in flight.
                     return Task::none();
                 }
-                if self.dirty {
+                if self.dirty_after_autosave() {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         if full.pending_open.as_ref() == Some(&request) {
                             full.pending_open = None;
@@ -1655,8 +1652,8 @@ impl App {
                         // Full Mindmap file activation always hands the file
                         // back to the document mindmap, whose normal load path
                         // then focuses the first content child. Let that path
-                        // clean up a pre-existing Raw/Zen editor first; its
-                        // leave_zen_edit_mode helper restores Rendered, so the
+                        // clean up an open source view first; that
+                        // restores Rendered, so the
                         // bridge reapplies Mindmap only after delegation.
                         let task = self.update(Message::FileLoaded(Ok((path, source))));
                         self.view_mode = ViewMode::Mindmap;
@@ -2320,7 +2317,6 @@ impl App {
                 if let Some(idx) = next_idx {
                     if let Some(id) = nodes[idx].id {
                         self.mindmap_selected = Some(id);
-                        self.mindmap_panel_open = true;
                         // Debounce the panel rebuild: the selection ring moves
                         // immediately, but the rendered slice only updates once
                         // navigation pauses, so key-repeat doesn't re-shape the
@@ -2358,6 +2354,7 @@ impl App {
             Message::WindowResized(id, size) => {
                 self.window_size = Some(size);
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
                 // The preview viewport height can change without a scroll
                 // event (for example when a window is tiled). Re-window and
                 // remeasure its retained layout deterministically.
@@ -2384,13 +2381,31 @@ impl App {
                 Task::none()
             }
             Message::WindowMonitorSize(id, monitor) => self.fit_window_on_monitor(id, monitor),
+            Message::WindowFocused(id) => {
+                self.window_active = true;
+                // Not every folder says when it changes.
+                self.look_at_folder();
+                self.dispatch_message(Message::RefreshWindowMode(id))
+            }
+            Message::SystemLookChanged => self.set_system_look(crate::system_look::current()),
+            Message::ToggleMatchSystem => self.toggle_match_system(),
+            Message::SetSystemTheme(slug) => self.set_system_theme(slug),
             Message::WindowUnfocused(id) => {
+                self.window_active = false;
                 self.context_menu = None;
+                self.rich_clear_pending_menu();
+                self.rich_dismiss_popups();
                 // A selection drag's release can go to another app; the
                 // reader must not go on scrolling in the background.
                 self.reader_autoscroll = None;
                 self.primary_modifier_held = false;
-                self.refresh_window_mode_after_native_transition(id)
+                // Autosave when the window loses focus (M5, D3).
+                let autosave = self.rich_autosave_now();
+                Task::batch([
+                    autosave,
+                    self.window_left(),
+                    self.refresh_window_mode_after_native_transition(id),
+                ])
             }
             Message::RefreshWindowMode(id) => {
                 // AppKit local monitors must be registered after Iced has
@@ -2503,8 +2518,12 @@ impl App {
                 self.mindmap_panel_step = (self.mindmap_panel_step + 1) % MIND_PANEL_FRACS.len();
                 self.mindmap_panel_width =
                     mindmap_panel_width_for_step(self.mindmap_panel_step, self.window_size);
-                Task::none()
+                self.refresh_full_mindmap_preview_heights()
             }
+            Message::MindmapActivateSelected => match self.mindmap_selected {
+                Some(id) => self.update(Message::MindmapActivateNode(id)),
+                None => Task::none(),
+            },
             Message::MindmapToggleSelected => {
                 if let Some(id) = self.mindmap_selected {
                     if self.mindmap_collapsed.contains(&id) {
@@ -2536,7 +2555,7 @@ impl App {
                         }
                     }
                 }
-                Task::none()
+                self.refresh_full_mindmap_preview_heights()
             }
             Message::MindmapPanelResetWidth => {
                 self.mindmap_panel_width = MIND_PANEL_DEFAULT;
@@ -2544,15 +2563,6 @@ impl App {
                 // The double click's own press started a drag; the button is
                 // still down, so end it before jitter drags the width back.
                 self.mindmap_panel_drag = None;
-                Task::none()
-            }
-            Message::FullMindmapPanelResetWidth => {
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.panel_width = MIND_PANEL_DEFAULT;
-                    full.panel_step = 0;
-                    // As above: end the drag the same press started.
-                    full.panel_drag = None;
-                }
                 self.refresh_full_mindmap_preview_heights()
             }
             Message::MindmapPanelDragEnd => {
@@ -2580,36 +2590,14 @@ impl App {
                 };
                 self.show_toast(label.into())
             }
-            Message::EditorAction(action) => {
-                let edits = action.is_edit();
-                if edits {
-                    self.bump_file_refresh_generation();
-                }
-                if let Some(ed) = self.editor.as_mut() {
-                    if edits {
-                        // Non-edit actions (cursor, selection) leave the text
-                        // alone, so the text read after the last edit is still
-                        // current and saves a whole-document read here.
-                        let prev = self.editor_text.take().unwrap_or_else(|| ed.text());
-                        if self.edit_history.push_if_changed(prev) {
-                            if self.edit_history.len() > 200 {
-                                self.edit_history.drop_oldest();
-                            }
-                            self.edit_redo.clear();
-                        }
-                    }
-                    ed.perform(action);
-                    if edits {
-                        let text = ed.text();
-                        self.dirty = text != self.saved_source;
-                        self.editor_text = Some(text);
-                    }
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
+            Message::EditorAction(action) => self.source_action(action),
+            Message::SourceParsed { generation, result } => self.source_parsed(generation, result),
             Message::ConflictKeepMine => self.conflict_keep_mine(),
             Message::ConflictUseDisk => self.conflict_use_disk(),
+            Message::DraftDue => self.draft_due(),
+            Message::DraftKept(result) => self.draft_kept(result),
+            Message::DraftRestore => self.draft_restore(),
+            Message::DraftDiscard => self.draft_discard(),
             Message::RevealLocalHistory => self.reveal_local_history(),
             Message::LocalHistoryFailed(e) => {
                 self.show_error_toast(format!("Couldn't keep local history: {e}"))
@@ -2623,6 +2611,7 @@ impl App {
             }
             Message::FocusEditor => iced::widget::operation::focus(Self::editor_id()),
             Message::EditorContextMenu => self.open_editor_context_menu(),
+            Message::KeyContextMenu => self.open_key_context_menu(),
             Message::MindmapContextMenu(target) => self.open_mindmap_context_menu(target),
             Message::MindmapCollapseBelow(id) => self.mindmap_collapse_below(id),
             Message::MindmapExpandBelow(id) => self.mindmap_expand_below(id),
@@ -2638,46 +2627,18 @@ impl App {
             Message::EditorMenuCopy => self.editor_menu_copy(),
             Message::EditorMenuPaste => iced::clipboard::read().map(Message::EditorPasted),
             Message::EditorPasted(text) => self.editor_pasted(text),
-            Message::EditorUndo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    if let Some(prev) = self.edit_history.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &prev);
-                        self.edit_redo.push(current);
-                        self.editor_text = None;
-                        self.dirty = prev != self.saved_source;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
-            Message::EditorRedo => {
-                let mut changed = false;
-                if let Some(ed) = self.editor.as_mut() {
-                    if let Some(next) = self.edit_redo.pop() {
-                        let current = ed.text();
-                        restore_editor_text(ed, &current, &next);
-                        self.edit_history.push(current);
-                        self.editor_text = None;
-                        self.dirty = next != self.saved_source;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.bump_file_refresh_generation();
-                }
-                self.refresh_link_complete();
-                Task::none()
-            }
+            Message::EditorUndo => self.source_undo(false),
+            Message::EditorRedo => self.source_undo(true),
             Message::SaveFile => {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                // The text is not the file's own: never write it back.
+                if let Some(view_only) = self.view_only {
+                    return self.show_error_toast(view_only.reason().into());
+                }
+                // WYSIWYG edits still in the debounce belong in this write.
+                self.rich_settle_now();
                 // A write can race a refresh read even when the visible text
                 // is unchanged. Advance ownership before dispatching it so a
                 // pre-save read cannot be accepted after this save settles.
@@ -2686,33 +2647,43 @@ impl App {
                     Some(ed) => ed.text(),
                     None => self.source.clone(),
                 };
-                self.source = text.clone();
-                self.reparse_source();
-                self.dirty = self.source != self.saved_source;
+                let settle = if self.editor.is_some() {
+                    self.source_settled(text.clone())
+                } else {
+                    self.reparse_source();
+                    Task::none()
+                };
+                self.dirty = text != self.saved_source;
                 let saved_source = text.clone();
                 let prime = self.prime_diagram_cache();
                 // A save settles any conflict: the disk text it replaces
                 // goes to local history first.
                 self.external_conflict = None;
                 let history_root = self.history_root.clone();
+                self.widen_encoding(&path, &text);
+                // The answer is matched to its file; the write knows its
+                // place in the order of saves.
+                let save = self.rich_begin_save(path.clone());
+                self.rich.last_written = Some(saved_source.clone());
+                let ticket = crate::doc_save::ticket(&path);
                 Task::batch([
+                    settle,
                     Task::perform(
                         async move {
                             if let Some(root) = history_root {
-                                if let Ok(before) = tokio::fs::read_to_string(&path).await {
-                                    if before != text {
-                                        crate::local_history::snapshot(&root, &path, &before)
-                                            .map_err(|e| format!("local history: {e}"))?;
-                                    }
-                                }
+                                crate::local_history::keep_replaced(&root, &path, &text)
+                                    .map_err(|e| format!("local history: {e}"))?;
                             }
-                            tokio::fs::write(&path, text)
-                                .await
+                            // `None`: a newer save is on disk already.
+                            ticket
+                                .run(|path| crate::doc_save::write(path, &text))
+                                .map(|_| ())
                                 .map_err(|e| e.to_string())
                         },
                         move |result| Message::FileSaved {
                             result,
                             saved_source,
+                            save,
                         },
                     ),
                     prime,
@@ -2721,17 +2692,38 @@ impl App {
             Message::FileSaved {
                 result: Ok(()),
                 saved_source,
+                save,
+            } if !self.save_answer_is_current(save) => {
+                // A save of a file that is no longer open: it wrote, and a
+                // newer save (before the switch) wrote after it.
+                let _ = self.rich_take_autosave(&saved_source);
+                Task::none()
+            }
+            Message::FileSaved {
+                result: Ok(()),
+                saved_source,
+                ..
             } => {
-                self.bump_file_refresh_generation();
+                let quiet = self.rich_take_autosave(&saved_source);
+                let newest = self.save_is_newest(&saved_source);
+                // A save the text has moved past (more typing, a newer save,
+                // a switch whose open is still loading) leaves the reads and
+                // loads begun since alone: the newer save owns them (M5).
+                if newest {
+                    self.bump_file_refresh_generation();
+                    // The file now holds a text of ours: a disk version the
+                    // bar offered is gone (D9).
+                    self.rich_wrote();
+                }
                 // An older write may finish after a newer save was queued. Only
-                // advance the persisted baseline when this is still the source
-                // shown by the app; otherwise the newer write owns the state.
+                // advance the persisted baseline when this is still the text
+                // saved last; otherwise the newer write owns the state.
                 // A close confirmed with Save waits on this write.
                 let close_waits = self
                     .close_after_save
                     .as_ref()
                     .is_some_and(|pending| pending.text == saved_source);
-                if self.source == saved_source {
+                if newest {
                     self.saved_source = saved_source;
                     let current = self
                         .editor
@@ -2739,22 +2731,37 @@ impl App {
                         .map(|ed| ed.text())
                         .unwrap_or_else(|| self.source.clone());
                     self.dirty = current != self.saved_source;
+                    self.rich_saved();
                 }
                 let close = if close_waits {
                     self.close_after_save_settled()
                 } else {
                     Task::none()
                 };
+                if let Some(widened) = self.widened.take() {
+                    return Task::batch([self.show_toast(widened), close]);
+                }
+                // An autosave says nothing; the title's dot goes.
+                if quiet {
+                    return close;
+                }
                 Task::batch([self.show_toast("✓ Saved".into()), close])
             }
             Message::FileSaved {
                 result: Err(e),
                 saved_source,
+                save,
             } => {
+                let _ = self.rich_take_autosave(&saved_source);
+                if !self.save_answer_is_current(save) {
+                    // The file is no longer open, and the switch away from
+                    // it saved after this write was dispatched.
+                    return Task::none();
+                }
                 self.bump_file_refresh_generation();
                 // Keep the guard armed if the failed write is still the active
                 // document state. A later save may already have superseded it.
-                if self.source == saved_source {
+                if self.save_is_newest(&saved_source) {
                     self.dirty = true;
                 }
                 // The close waiting on a save does not happen.
@@ -2912,7 +2919,11 @@ impl App {
                 self.overlay_selected = 0;
                 // A new list under a still pointer is not motion.
                 self.list_pointer.settle();
-                Task::none()
+                // The first row is selected, so a scrolled list shows it.
+                iced::widget::operation::scroll_to(
+                    Self::overlay_scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                )
             }
             Message::OverlayMove(d) => {
                 let len = match self.overlay {
@@ -2923,6 +2934,7 @@ impl App {
                     Overlay::FolderPicker => {
                         self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0)
                     }
+                    Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
                     Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
                 };
                 if len == 0 {
@@ -2987,6 +2999,7 @@ impl App {
                     }
                     Task::none()
                 }
+                Overlay::Headings | Overlay::Links => self.confirm_jump(),
                 Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => Task::none(),
             },
             Message::OverlayDescend => {
@@ -3051,7 +3064,12 @@ impl App {
                     return Task::none();
                 }
                 self.pending_refresh_file = None;
-                let skip_reason = if self.dirty {
+                // A draft made while the file was read (review r3 #1).
+                let (commit, held) = match self.rich_resolve_src(false) {
+                    Err(held) => (held, true),
+                    Ok(commit) => (commit, false),
+                };
+                let skip_reason = if self.dirty || held {
                     Some(FileRefreshSkipReason::UnsavedEdits)
                 } else if request.generation != self.file_refresh_generation {
                     Some(FileRefreshSkipReason::DocumentChanged)
@@ -3063,7 +3081,7 @@ impl App {
                         refresh.file_done = true;
                         refresh.file_skip_reason = Some(reason);
                     }
-                    return self.finish_refresh();
+                    return Task::batch([commit, self.finish_refresh()]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -3094,49 +3112,128 @@ impl App {
                 }
             }
             Message::FileLoaded(Ok((path, src))) => {
-                if self.dirty {
+                // A draft made while the file was read (review r3 #1).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        self.pending_nav = None;
+                        self.invalidate_pending_tab_restore();
+                        let toast =
+                            self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                        return Task::batch([held, toast]);
+                    }
+                    Ok(commit) => commit,
+                };
+                if self.dirty_after_autosave() {
                     // An IPC/link/vault open can queue navigation before its
                     // asynchronous read returns. Do not let that stale target
                     // affect the next successful open after this one is blocked.
                     self.pending_nav = None;
                     self.invalidate_pending_tab_restore();
-                    return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    let toast = self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+                    return Task::batch([commit, toast]);
                 }
                 // Non-refresh loads supersede a refresh transaction. The
                 // refresh-owned path calls `apply_loaded_file` directly after
                 // validating its own request and therefore keeps its workspace
                 // leg alive.
                 self.cancel_refresh_tracking();
-                self.apply_loaded_file(path, src)
+                Task::batch([commit, self.apply_loaded_file(path, src)])
             }
             Message::DocumentPrepared { generation, result } => {
                 self.accept_prepared_document(generation, result)
             }
+            Message::CodeColored { generation, spans } => {
+                if generation == self.prepare_generation {
+                    for (index, colors) in spans {
+                        if let Some((_, Block::CodeBlock { spans, .. })) = self.ast.get_mut(index) {
+                            *spans = colors;
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::FileChanged(p) => {
                 self.cancel_refresh_tracking();
                 self.bump_file_refresh_generation();
+                // Not the user's action: a rejected draft stays (review r3
+                // new 2).
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
+                if self.dirty && self.rich_shown() {
+                    // WYSIWYG: offer the conflict bar instead (D9).
+                    if let Some(task) = self.rich_external_change(&p) {
+                        return Task::batch([commit, task]);
+                    }
+                }
                 let p = canonicalize_existing_path(p);
                 let Some(request) = self.begin_watcher_reload(p.clone()) else {
-                    return Task::none();
+                    return commit;
                 };
-                Task::perform(load_file(p), move |result| Message::FileChangedLoaded {
-                    request,
-                    result,
-                })
+                let reload = Task::perform(load_file(p), move |result| {
+                    Message::FileChangedLoaded { request, result }
+                });
+                Task::batch([commit, reload])
             }
             Message::FileChangedLoaded { request, result } => {
                 if !self.watcher_reload_is_current(&request) {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                // Our own save coming back (M5 autosaves often): the text is
+                // the one shown; reloading would only reset the view.
+                if let Ok((path, source)) = &result {
+                    let same_file = *path == request.path && self.file.as_ref() == Some(path);
+                    if !self.dirty && same_file && *source == self.saved_source {
+                        let shown = match self.editor.as_ref() {
+                            Some(ed) => !self.edit_history.differs(ed, source),
+                            None => *source == self.source,
+                        };
+                        if shown {
+                            crate::encoding::accept(path, source);
+                            return Task::none();
+                        }
+                    }
+                    // Another program's change shows in the source view, unless
+                    // the text may not be the file's own: opening it finds out.
+                    if !self.dirty
+                        && same_file
+                        && self.editor.is_some()
+                        && !ViewOnly::possible(path, source)
+                    {
+                        crate::encoding::accept(path, source);
+                        return self.source_reload(source.clone());
+                    }
+                }
+                let commit = match self.rich_resolve_src(false) {
+                    Err(held) => {
+                        return Task::batch([
+                            held,
+                            self.show_toast("External change ignored (unsaved edits)".into()),
+                        ]);
+                    }
+                    Ok(commit) => commit,
+                };
                 if self.dirty {
-                    // Unsaved edits: ask which text to keep.
-                    return match result {
+                    // Edits began while the file was read: WYSIWYG uses its
+                    // conflict bar (D9); the source view uses the local-history
+                    // conflict banner.
+                    let task = match result {
+                        Ok((path, source)) if path == request.path && self.rich_shown() => {
+                            self.update(Message::RichDiskLoaded(Ok((path, source))))
+                        }
                         Ok((path, source)) if path == request.path => {
                             self.external_change_while_dirty(path, source)
                         }
                         _ => Task::none(),
                     };
+                    return Task::batch([commit, task]);
                 }
                 match result {
                     Ok((path, source)) if path == request.path => {
@@ -3205,13 +3302,21 @@ impl App {
                     if self.primary_modifier_held {
                         let canonical = canonicalize_existing_path(path.clone());
                         let has_tab = self.tabs.position_of(&canonical).is_some();
-                        if let (Some(f), false) = (fragment, has_tab) {
-                            self.pending_nav = Some(PendingNav {
-                                fragment: Some(f.to_string()),
-                                ..Default::default()
-                            });
+                        let nav = fragment.map(|f| PendingNav {
+                            fragment: Some(f.to_string()),
+                            ..Default::default()
+                        });
+                        if !has_tab {
+                            if nav.is_some() {
+                                self.pending_nav = nav;
+                            }
+                            return self.open_in_new_tab(path);
                         }
-                        return self.open_in_new_tab(path);
+                        let open = self.open_in_new_tab(path);
+                        if let Some(nav) = nav {
+                            self.go_there_in_tab(&canonical, nav);
+                        }
+                        return open;
                     }
                     if let Some(blocked) = self.block_file_open_if_dirty(&path) {
                         return blocked;
@@ -3239,72 +3344,13 @@ impl App {
                 Task::none()
             }
             Message::ToggleTheme => {
-                let (next_id, label, pal, typo) = self.next_theme();
-                self.theme_id = next_id.clone();
-                if let theme::ThemeId::Preset(p) = next_id {
-                    self.theme_preset = p;
-                }
-                self.apply_palette(pal);
-                if let Some(t) = typo {
-                    self.set_typography_base(t);
-                }
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(label);
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
+                let next = self.next_theme();
+                self.pick_theme(next)
             }
-            Message::SetTheme(t) => {
-                self.theme_preset = t;
-                self.apply_palette(theme::palette_for(t));
-                self.theme_id = theme::ThemeId::Preset(t);
-                self.persist_theme();
-                let changed = self.refresh_diagram_theme_id();
-                let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                let toast = self.show_toast(t.label().to_string());
-                if changed {
-                    let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                    Task::batch([
-                        toast,
-                        preview_geometry,
-                        self.prime_diagram_cache(),
-                        preview_assets,
-                    ])
-                } else {
-                    Task::batch([toast, preview_geometry])
-                }
-            }
+            Message::SetTheme(t) => self.pick_theme(theme::ThemeId::Preset(t)),
             Message::SetCustomTheme(slug) => {
-                if let Some(t) = self.custom_themes.iter().find(|t| t.slug == slug) {
-                    let (palette, typography, label) = (t.palette, t.typography, t.name.clone());
-                    self.apply_palette(palette);
-                    self.set_typography_base(typography);
-                    self.theme_id = theme::ThemeId::Custom(slug.clone());
-                    self.persist_theme();
-                    let changed = self.refresh_diagram_theme_id();
-                    let preview_geometry = self.refresh_full_mindmap_preview_heights();
-                    let toast = self.show_toast(label);
-                    if changed {
-                        let preview_assets = self.refresh_full_mindmap_preview_assets_for_theme();
-                        Task::batch([
-                            toast,
-                            preview_geometry,
-                            self.prime_diagram_cache(),
-                            preview_assets,
-                        ])
-                    } else {
-                        Task::batch([toast, preview_geometry])
-                    }
+                if self.custom_themes.iter().any(|t| t.slug == slug) {
+                    self.pick_theme(theme::ThemeId::Custom(slug))
                 } else {
                     Task::none()
                 }
@@ -3431,17 +3477,15 @@ impl App {
                     }),
                 ),
             },
-            Message::UpdateAvailable(ready) => {
-                self.pending_update = Some(ready);
-                Task::none()
-            }
+            Message::CheckForUpdate { manual } => self.check_for_update(manual),
+            Message::UpdateChecked { manual, result } => self.update_checked(manual, result),
             Message::DismissUpdate => {
-                self.pending_update = None;
+                self.update_later = self.pending_update.take().map(|update| update.version);
                 Task::none()
             }
             Message::InstallUpdate => {
                 // Installing relaunches rmdv, which would drop unsaved edits.
-                if self.dirty && self.pending_update.is_some() {
+                if self.pending_update.is_some() && self.dirty_after_autosave() {
                     return self.show_unsaved_edits_toast(format!(
                         "unsaved edits in {}; save or discard before installing the update",
                         self.file
@@ -3465,7 +3509,7 @@ impl App {
             }
             Message::SetSidebarTab(tab) => {
                 self.sidebar_tab = tab;
-                // ← on the Files tab gives the arrow keys back to the tree.
+                // ← and → give the arrow keys back to the sidebar.
                 self.reader_keys = false;
                 Task::none()
             }
@@ -3489,6 +3533,7 @@ impl App {
                     if let Some(ws) = workspace.as_ref() {
                         match tree::build_workspace(&ws, self.show_hidden) {
                             Ok(snapshot) => {
+                                self.folder_listed(Listing::of(ws, &snapshot, self.show_hidden));
                                 self.workspace_files = snapshot.files;
                                 self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
                                 self.workspace_sidebar_files = snapshot.sidebar_files;
@@ -3575,10 +3620,13 @@ impl App {
                 if double {
                     if !is_dir {
                         self.reader_keys = true;
+                        self.tree_opening = None;
                     }
                     return Task::none();
                 }
                 self.reader_keys = false;
+                self.tree_opening =
+                    (!is_dir && self.file.as_ref() != Some(&path)).then(|| path.clone());
                 if let Some(root) = &self.workspace_tree {
                     let rows = tree::flatten_with_files(
                         root,
@@ -3617,9 +3665,32 @@ impl App {
                     Task::none()
                 } else {
                     let p = r.node.path().to_path_buf();
+                    // Enter opens the file to read it, as a double click.
+                    self.reader_keys = true;
                     self.open_in_new_tab(p)
                 }
             }
+            Message::TreeSpace(dir) => {
+                let on_open_file = self.workspace_tree.as_ref().is_some_and(|root| {
+                    tree::flatten_with_files(root, &self.workspace_sidebar_files, &self.expanded)
+                        .get(self.tree_cursor)
+                        .is_some_and(|row| Some(row.node.path()) == self.file.as_deref())
+                });
+                if on_open_file && self.reader_shows_document() {
+                    self.update(Message::ScrollPage(dir))
+                } else {
+                    self.update(Message::TreeActivate)
+                }
+            }
+            Message::ReaderPressed => {
+                self.reader_keys = true;
+                Task::none()
+            }
+            Message::TabReopenClosed => self.reopen_closed_tab(),
+            Message::OpenHeadingList => self.open_heading_list(),
+            Message::OpenLinkList => self.open_link_list(),
+            Message::HeadingStep(dir) => self.step_heading(dir),
+            Message::FileStep(dir) => self.step_file(dir),
             Message::OutlineMove(d) => {
                 let len = self.outline_sections.len();
                 if len == 0 {
@@ -3719,27 +3790,46 @@ impl App {
             },
             Message::ScrollBy(dy) => self.scroll_body_by(dy),
             Message::ScrollPage(direction) => {
-                let page = smooth_scroll::page_distance(self.body_viewport_h());
+                let height = match self.rich_extent().filter(|_| self.rich_shown()) {
+                    Some((_, _, height)) => height,
+                    None => self.body_viewport_h(),
+                };
+                let page = smooth_scroll::page_distance(height);
                 self.scroll_body_by(page * direction.signum())
             }
-            Message::GlideBodyTo(y) => self.glide_body_to(y),
+            Message::GlideBodyTo(y, jump) => self.glide_body_to(y, jump),
+            Message::JumpAimed(jump, remaining) => {
+                let left = self.smooth_scroll.aim(jump, remaining);
+                if left == 0.0 {
+                    return Task::none();
+                }
+                self.reader_scroll_expected = true;
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: left },
+                )
+            }
             Message::SmoothScrollFrame(now) => {
                 if !self.reader_shows_document() {
                     self.smooth_scroll.stop();
                     return Task::none();
                 }
-                if let Some(v) = self.body_viewport.as_ref() {
+                if let Some((y, max, _)) = self.rich_extent().filter(|_| self.rich_shown()) {
+                    self.smooth_scroll.stop_at_edge(y, max);
+                } else if let Some(v) = self.body_viewport.as_ref() {
                     let max = (v.content_bounds().height - v.bounds().height).max(0.0);
                     self.smooth_scroll.stop_at_edge(v.absolute_offset().y, max);
                 }
+                let jump = self.smooth_scroll.jump();
                 let dy = self.smooth_scroll.step(now);
                 if dy == 0.0 {
                     return Task::none();
                 }
-                iced::widget::operation::scroll_by(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
-                )
+                let step = self.shift_reader(dy);
+                match jump {
+                    Some(jump) => step.chain(aim_jump(jump)),
+                    None => step,
+                }
             }
             Message::SmoothScrollStop => {
                 self.smooth_scroll.stop();
@@ -3788,12 +3878,14 @@ impl App {
             Message::ToggleSearch => {
                 self.search_open = !self.search_open;
                 if !self.search_open {
-                    self.query.clear();
-                    self.matches.clear();
-                    self.match_idx = 0;
-                    self.search_pending = false;
+                    self.close_find();
+                    if self.editor.is_some() {
+                        // The match stays selected in the source.
+                        return iced::widget::operation::focus(Self::editor_id());
+                    }
                     self.restore_body_scroll()
                 } else {
+                    self.search_from_here();
                     Task::batch([
                         iced::widget::operation::focus(Self::search_input_id()),
                         self.restore_body_scroll(),
@@ -3802,6 +3894,7 @@ impl App {
             }
             Message::QueryChanged(q) => {
                 self.query = q;
+                self.release_match();
                 if self.query.is_empty() || self.source.len() < SEARCH_DEBOUNCE_MIN_BYTES {
                     self.rebuild_matches();
                     return self.scroll_to_current_match();
@@ -3825,8 +3918,7 @@ impl App {
                     return Task::none();
                 }
                 self.rebuild_matches();
-                // Zen edit mode hides the find bar without clearing the
-                // query; keep results current but leave the scroll alone.
+                // The bar closed meanwhile: leave the scroll alone.
                 if !self.search_open {
                     return Task::none();
                 }
@@ -3909,7 +4001,7 @@ impl App {
                 if bounds_changed {
                     if let Some(full) = self.full_mindmap.as_mut() {
                         full.preview_generation = full.preview_generation.wrapping_add(1);
-                        full.preview_height_cache.clear();
+                        full.preview_height_cache.forget_measured();
                         // A viewport-bounds event is itself a geometry
                         // invalidation; do not let sparse corrections from
                         // the old width/height distort the new prefix.
@@ -3939,18 +4031,76 @@ impl App {
                     self.measure_full_mindmap_preview_heights(),
                 ])
             }
+            Message::ReaderLaidOut(layout) => {
+                let unreported = self
+                    .last_file_viewport
+                    .filter(|_| self.body_viewport.is_none())
+                    .filter(|viewport| layout.matches(viewport));
+                match unreported {
+                    Some(viewport) => self.update(Message::BodyScrolled(viewport)),
+                    None => Task::none(),
+                }
+            }
             Message::BodyScrolled(v) => {
                 // A width change reflows text, invalidating measured heights;
-                // a height change alters the window padding. Either way the
+                // any change alters the window padding. Either way the
                 // window must be rebuilt around the (possibly new) offset.
                 let bounds_changed = self
                     .body_viewport
                     .as_ref()
                     .is_some_and(|p| p.bounds().size() != v.bounds().size());
-                if bounds_changed {
-                    self.height_cache.clear();
+                let same_content = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.content_bounds().size() == v.content_bounds().size());
+                // Another width reflows the text: the line being read stays
+                // at the top, unless a jump already holds its target.
+                let reflowed = self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| p.bounds().width != v.bounds().width);
+                let kept = if reflowed
+                    && self.body_restore.is_none()
+                    && self.smooth_scroll.jump().is_none()
+                {
+                    self.place_now()
+                } else {
+                    None
+                };
+                // A wide window can change without the reading column in it.
+                let column = |v: &iced::widget::scrollable::Viewport| {
+                    self.reading_column_width(v.bounds().width)
+                };
+                if self
+                    .body_viewport
+                    .as_ref()
+                    .is_some_and(|p| column(p) != column(&v))
+                {
+                    self.height_cache.forget_measured();
                 }
                 self.body_viewport = Some(v);
+                let expected = std::mem::take(&mut self.reader_scroll_expected);
+                let held = self
+                    .smooth_scroll
+                    .jump()
+                    .filter(|_| !self.smooth_scroll.is_active());
+                let hold = match (held, kept) {
+                    (None, Some(place)) => self.go_to_place(place),
+                    (None, None) => Task::none(),
+                    // Nothing but the offset changed, and not by the app:
+                    // the reader moved on.
+                    (Some(_), _) if same_content && !bounds_changed && !expected => {
+                        self.smooth_scroll.stop();
+                        Task::none()
+                    }
+                    (Some(jump), _) => aim_jump(jump),
+                };
+                let content_h = self
+                    .body_viewport
+                    .as_ref()
+                    .map_or(0.0, |v| v.content_bounds().height);
+                let unmeasured = self.measured_content_h.is_some_and(|h| h != content_h);
+                self.measured_content_h = Some(content_h);
                 let now = std::time::Instant::now();
                 self.last_scroll_at = Some(now);
                 self.reader_scroller.poke(now);
@@ -3974,12 +4124,25 @@ impl App {
                         .unwrap_or(0.0);
                     if max > 0.0 {
                         self.body_restore = None;
-                        Some(self.restore_body_position(position))
+                        Some(match position.place {
+                            Some(place) => self.go_to_place(place),
+                            None => self.restore_body_position(position.fraction),
+                        })
                     } else {
                         None
                     }
                 });
                 let offset = self.body_offset();
+                // A jump can unmount the hovered link's block, and a widget
+                // that is gone reports no leave.
+                if self
+                    .hovered_link
+                    .as_ref()
+                    .is_some_and(|h| (offset - h.at_offset).abs() > self.body_viewport_h())
+                {
+                    self.hovered_link = None;
+                    self.link_preview = None;
+                }
                 let anchor = self.nav_anchor.take();
                 if bounds_changed || self.virt_window.needs_rebuild(offset) {
                     // A scroll event during an in-flight nav jump comes from
@@ -3994,8 +4157,12 @@ impl App {
                     let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                     let spy = self.update_outline_spy(jumping);
                     let diagrams = self.prime_diagram_cache();
+                    if self.virt_window.active {
+                        self.measured_content_h = None;
+                    }
                     return Task::batch([
                         checkpoint,
+                        hold,
                         restore.unwrap_or_else(Task::none),
                         self.measure_window_heights(),
                         spy,
@@ -4007,9 +4174,17 @@ impl App {
                 let jumping = anchor.is_some() || self.smooth_scroll.is_sliding();
                 let spy = self.update_outline_spy(jumping);
                 let diagrams = self.prime_diagram_cache();
+                // The page's height changed: some block's did.
+                let measure = if unmeasured {
+                    self.measure_window_heights()
+                } else {
+                    Task::none()
+                };
                 Task::batch([
                     checkpoint,
+                    hold,
                     restore.unwrap_or_else(Task::none),
+                    measure,
                     spy,
                     diagrams,
                 ])
@@ -4274,13 +4449,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RestoreBodySnap(y) => {
-                self.smooth_scroll.stop();
-                iced::widget::operation::snap_to(
-                    Self::scroll_id(),
-                    iced::widget::scrollable::RelativeOffset { x: 0.0, y },
-                )
-            }
             Message::RestoreBodyScroll(y) => {
                 self.smooth_scroll.stop();
                 iced::widget::operation::scroll_to(
@@ -4307,6 +4475,9 @@ impl App {
                 }
                 let mut delta_above = 0.0f32;
                 let mut any = false;
+                // Where every block is laid out, an estimate never held a
+                // place on the page: only a block that changed moves it.
+                let spaced = self.virt_window.active;
                 for (bid, h) in measured {
                     let Some(&dpos) = by_id.get(&bid) else {
                         continue;
@@ -4319,7 +4490,9 @@ impl App {
                     // Estimate error in blocks fully above the viewport shifts
                     // everything on screen once corrected; track it so the
                     // offset can be compensated (scroll anchoring).
-                    if self.virt_window.block_top(dpos) + old <= body_off {
+                    if (spaced || self.height_cache.is_measured(bid))
+                        && self.virt_window.block_top(dpos) + old <= body_off
+                    {
                         delta_above += h - old;
                     }
                     self.height_cache.set_measured(bid, h);
@@ -4328,15 +4501,43 @@ impl App {
                     return Task::none();
                 }
                 self.rebuild_virt_here();
-                if offset_stable && delta_above.abs() > 0.5 {
-                    return iced::widget::operation::scroll_by(
+                // The place and the section at the top are known only now.
+                let settled = if self.body_restore.is_none() {
+                    let jumping = self.smooth_scroll.is_sliding();
+                    Task::batch([
+                        self.checkpoint_active_tab(),
+                        self.update_outline_spy(jumping),
+                    ])
+                } else {
+                    Task::none()
+                };
+                // A jump holds its own target in place.
+                let held = self.smooth_scroll.jump().is_some();
+                if offset_stable && !held && delta_above.abs() > 0.5 {
+                    let shift = iced::widget::operation::scroll_by(
                         Self::scroll_id(),
                         iced::widget::scrollable::AbsoluteOffset {
                             x: 0.0,
                             y: delta_above,
                         },
                     );
+                    return Task::batch([settled, shift]);
                 }
+                settled
+            }
+            Message::ReaderRowsShifted(dy) => {
+                self.reader_scroll_expected = true;
+                iced::widget::operation::scroll_by(
+                    Self::scroll_id(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                )
+            }
+            Message::ReaderTopLine(top) => {
+                self.top_line = top;
+                self.checkpoint_active_tab()
+            }
+            Message::IpcCurrentRead(id, tx, top) => {
+                self.answer_current(id, &tx, top);
                 Task::none()
             }
             Message::FullMindmapPreviewBlockHeightsMeasured {
@@ -4489,7 +4690,12 @@ impl App {
                     label = format!("Not found: {label}");
                 }
                 let preview = self.begin_link_preview(&url);
-                self.hovered_link = Some(HoveredLink { url, label, source });
+                self.hovered_link = Some(HoveredLink {
+                    url,
+                    label,
+                    source,
+                    at_offset: self.body_offset(),
+                });
                 preview
             }
             Message::LinkPreviewDue(token) => self.load_link_preview(token),
@@ -4523,14 +4729,62 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Noop => Task::none(),
+            Message::Noop
+            | Message::Rich(_)
+            | Message::RichLinkInput(_)
+            | Message::RichLinkSubmit
+            | Message::RichLinkCancel
+            | Message::RichLinkOpen
+            | Message::RichLinkRemove
+            | Message::RichCodeCopy
+            | Message::RichLangOpen
+            | Message::RichLangInput(_)
+            | Message::RichLangMove(_)
+            | Message::RichLangHover(_)
+            | Message::RichLangPick(_)
+            | Message::RichLangSubmit
+            | Message::RichLangCancel
+            | Message::RichSrcAction(_)
+            | Message::RichSrcFlush(_)
+            | Message::RichSrcClose
+            | Message::RichSrcOpen(_)
+            | Message::RichSrcUndo(_)
+            | Message::RichSettle(_)
+            | Message::RichAutosave(_)
+            | Message::RichEnter
+            | Message::RichKeepMine
+            | Message::RichLoadDisk
+            | Message::RichDiskLoaded(_)
+            | Message::RichDiskRead(..)
+            | Message::RichCopyAsMarkdown
+            | Message::RichBlockOp(_)
+            | Message::RichContextCopy
+            | Message::RichContextCut
+            | Message::RichContextPaste
+            | Message::RichMenuPaste
+            | Message::RichDropGathered
+            | Message::RichContextInsert(_)
+            | Message::RichMenuInsert(_)
+            | Message::RichFilesPicked(..)
+            | Message::RichFilesPlaced(_)
+            | Message::RichPasteText(..)
+            | Message::RichContextSelectAll
+            | Message::RichSlashSelect(_)
+            | Message::RichSlashHover(_)
+            | Message::RichSelectionToolbarShow(_)
+            | Message::RichSelectionOp(_) => Task::none(),
             // Handled by `context_menu_message` above.
             Message::PointerRightPress(_)
             | Message::ContextMenuHover(..)
+            | Message::ContextMenuSubOpen
+            | Message::ContextMenuSubClose
+            | Message::ContextMenuSubHover(..)
+            | Message::ContextMenuSubChoose(_)
             | Message::ContextMenuMove(_)
             | Message::ContextMenuActivate
             | Message::ContextMenuChoose(_)
             | Message::ContextMenuClose => Task::none(),
+            Message::Changes(message) => self.changes_message(message),
             Message::ToggleAutoFocusOnNav => {
                 self.prefs.auto_focus_on_nav = !self.prefs.auto_focus_on_nav;
                 self.save_prefs();

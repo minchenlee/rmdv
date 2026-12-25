@@ -10,9 +10,15 @@ pub struct Prefs {
     #[serde(default = "default_true")]
     pub show_footer: bool,
     /// Slug of the last chosen theme (a built-in preset or a custom theme).
-    /// `None` follows the system appearance.
+    /// `None` follows the system appearance, with the two themes below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    /// Slug of the theme for a light system: the last light theme chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_theme: Option<String>,
+    /// Slug of the theme for a dark system: the last dark theme chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<String>,
     /// Soft syntax colors: desaturated hues on top of any theme.
     #[serde(default)]
     pub soft_syntax: bool,
@@ -46,6 +52,10 @@ pub struct Prefs {
     /// (Settings → Link previews).
     #[serde(default = "default_true")]
     pub link_previews: bool,
+    /// Dots on files and marks in the document for what changed since it was
+    /// last read. Off keeps no record of what was read.
+    #[serde(default = "default_true")]
+    pub show_changes: bool,
     /// Document Mindmap keeps the selected node in view while it moves.
     #[serde(default = "default_true")]
     pub mindmap_autocenter: bool,
@@ -322,6 +332,8 @@ impl Default for Prefs {
             auto_focus_on_nav: false,
             show_footer: true,
             theme: None,
+            light_theme: None,
+            dark_theme: None,
             soft_syntax: false,
             glass: crate::macos_vibrancy::Glass::Window,
             glass_opacity: crate::macos_vibrancy::DEFAULT_OPACITY,
@@ -331,6 +343,7 @@ impl Default for Prefs {
             show_hidden: false,
             smooth_scroll: true,
             link_previews: true,
+            show_changes: true,
             mindmap_autocenter: true,
             mindmap_scroll_pans: false,
             tabs: crate::tabs::Tabs::default(),

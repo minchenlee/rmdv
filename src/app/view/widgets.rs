@@ -97,7 +97,7 @@ pub(crate) fn action_tip<'a>(
         action.into(),
         shortcut,
         position,
-        std::time::Duration::ZERO,
+        CHROME_TIP_DELAY,
         pal,
     )
 }
@@ -110,15 +110,13 @@ pub(crate) fn label_tip<'a>(
     position: iced::widget::tooltip::Position,
     pal: Palette,
 ) -> Element<'a, Message> {
-    tip(
-        content,
-        label.into(),
-        None,
-        position,
-        std::time::Duration::ZERO,
-        pal,
-    )
+    tip(content, label.into(), None, position, CHROME_TIP_DELAY, pal)
 }
+
+/// Wait before a tooltip of the window chrome opens, as macOS waits: a
+/// pointer crossing the toolbar or the tab list on its way elsewhere opens
+/// none.
+pub(crate) const CHROME_TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Wait before a reader tooltip opens. Fold chevrons and Copy Code buttons
 /// repeat down the document; a pointer sweeping past them opens none, and so
@@ -158,7 +156,7 @@ fn tip<'a>(
         .align_y(iced::Alignment::Center);
     if let Some(shortcut) = shortcut {
         label = label.push(
-            text(shortcut)
+            text(crate::platform::keys(shortcut))
                 .size(11)
                 .color(pal.muted)
                 .shaping(iced::widget::text::Shaping::Advanced),
@@ -503,6 +501,55 @@ pub(in crate::app) fn hover_row<'a>(
 
 /// Background for a list row: only the keyboard selection is filled, so
 /// hover and selection show as one highlighted row.
+/// The groove a segmented control's options sit in.
+pub(in crate::app) fn segment_track(pal: Palette) -> container::Style {
+    container::Style {
+        background: Some(pal.chip().into()),
+        border: Border {
+            radius: theme::radius::TRACK.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// One option of a segmented control. The selected one is a raised thumb:
+/// white with a soft shadow on light themes, a lighter step on dark ones.
+pub(in crate::app) fn segment_style(
+    selected: bool,
+    enabled: bool,
+    status: button::Status,
+    pal: Palette,
+) -> button::Style {
+    let hovered = enabled && matches!(status, button::Status::Hovered);
+    let (background, border, shadow) = if selected {
+        (Some(pal.thumb().into()), pal.border(), theme::shadow::THUMB)
+    } else {
+        (
+            hovered.then(|| pal.hover().into()),
+            Color::TRANSPARENT,
+            iced::Shadow::default(),
+        )
+    };
+    button::Style {
+        background,
+        text_color: if selected {
+            pal.fg
+        } else if enabled {
+            pal.muted
+        } else {
+            pal.subtle
+        },
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: theme::radius::SM.into(),
+        },
+        shadow,
+        ..Default::default()
+    }
+}
+
 pub(in crate::app) fn list_row_style(
     selected: bool,
     pal: Palette,

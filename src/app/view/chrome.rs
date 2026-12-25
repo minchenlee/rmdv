@@ -22,12 +22,14 @@ pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<
     let label = text_w(format!("rmdv {version} ready to install"))
         .size(13.0)
         .color(pal.fg);
-    // Primary action uses the shared accent-pill button; "Later" is a quiet
-    // ghost so the two read as primary/secondary, not two competing buttons.
+    // Primary action uses the shared accent-pill button; the others are quiet
+    // ghosts so they read as secondary, not as competing buttons.
+    let news = secondary_button("What's New", pal)
+        .on_press(Message::OpenLink(crate::update::CHANGELOG_URL.into()));
     let install = primary_button("Install & Restart", pal).on_press(Message::InstallUpdate);
     let later = secondary_button("Later", pal).on_press(Message::DismissUpdate);
     let bar = container(
-        row![dot, label, Space::new().width(8), install, later]
+        row![dot, label, Space::new().width(8), install, news, later]
             .spacing(10)
             .align_y(iced::alignment::Vertical::Center),
     )
@@ -57,17 +59,16 @@ pub(in crate::app) fn update_banner<'a>(version: &str, pal: Palette) -> Element<
 /// The document counts the footer pill can show.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app) struct FooterCounts {
-    pub(in crate::app) words: usize,
+    pub(in crate::app) words: crate::word_count::Words,
     pub(in crate::app) characters: usize,
 }
 
-/// The footer pill's text for `stat`. Reading time assumes ~200 wpm.
+/// The footer pill's text for `stat`.
 pub(in crate::app) fn footer_label(counts: FooterCounts, stat: crate::prefs::FooterStat) -> String {
     use crate::prefs::FooterStat;
     let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    let words = plural(counts.words, "word");
-    let minutes = ((counts.words as f32) / 200.0).ceil().max(1.0) as usize;
-    let time = format!("{minutes} min read");
+    let words = plural(counts.words.all, "word");
+    let time = format!("{} min read", counts.words.minutes());
     match stat {
         FooterStat::WordsAndTime => format!("{words} · {time}"),
         FooterStat::Words => words,
@@ -105,7 +106,7 @@ pub(in crate::app) fn status_footer<'a>(
                 border: iced::Border {
                     color: pal.border(),
                     width: 1.0,
-                    radius: theme::radius::MD.into(),
+                    radius: theme::radius::PILL.into(),
                 },
                 ..Default::default()
             }
@@ -165,15 +166,16 @@ pub(in crate::app) fn link_pill<'a>(label: &str, pal: Palette, left: f32) -> Ele
         .into()
 }
 
-/// A hovered link's preview: the heading it goes to and the first lines
-/// under it, in a card above the link pill.
+/// A hovered link's preview: the heading it goes to, the first lines
+/// under it, and its destination path in one unified card beside the pointer.
 fn link_preview_card<'a>(
     preview: &crate::link_preview::LinkPreview,
+    destination: Option<&str>,
     pal: Palette,
 ) -> Element<'a, Message> {
-    use iced::widget::{column, container, text as text_w};
+    use iced::widget::{column, container, text as text_w, Space};
     let mut body = column![text_w(preview.title.clone())
-        .size(14.0)
+        .size(13.5)
         .font(iced::Font {
             weight: iced::font::Weight::Semibold,
             ..iced::Font::DEFAULT
@@ -184,9 +186,34 @@ fn link_preview_card<'a>(
         body = body.push(
             text_w(preview.body.clone())
                 .size(12.5)
-                .line_height(1.45)
+                .line_height(1.42)
                 .color(pal.muted),
         );
+    }
+    if let Some(dest) = destination.filter(|d| !d.is_empty()) {
+        let rule = container(Space::new().width(Length::Fill).height(1.0)).style(move |_| {
+            container::Style {
+                background: Some(pal.rule.into()),
+                ..Default::default()
+            }
+        });
+        body = body
+            .push(container(rule).padding(Padding {
+                top: 2.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }))
+            .push(
+                container(
+                    text_w(dest.to_string())
+                        .size(11.5)
+                        .color(pal.subtle)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .clip(true)
+                .width(Length::Fill),
+            );
     }
     container(body)
         .padding([10, 14])
@@ -246,11 +273,12 @@ pub(in crate::app) fn link_preview_place(at: iced::Point, window: iced::Size) ->
 /// A hovered link's preview card beside the pointer.
 pub(in crate::app) fn link_preview_layer<'a>(
     preview: &crate::link_preview::LinkPreview,
+    destination: Option<&str>,
     place: PreviewPlace,
     pal: Palette,
 ) -> Element<'a, Message> {
     use iced::widget::container;
-    let card = container(link_preview_card(preview, pal))
+    let card = container(link_preview_card(preview, destination, pal))
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
@@ -285,9 +313,11 @@ pub(in crate::app) fn toast_action_style(status: button::Status, pal: Palette) -
 
 pub(in crate::app) fn toast_overlay<'a>(toast: &Toast, pal: Palette) -> Element<'a, Message> {
     use iced::widget::{button, container, text as text_w};
-    let mut content = irow![text_w(toast.text.clone()).size(13.5).color(pal.fg)]
-        .spacing(10)
-        .align_y(iced::alignment::Vertical::Center);
+    let mut content = irow![text_w(crate::platform::keys(&toast.text).into_owned())
+        .size(13.5)
+        .color(pal.fg)]
+    .spacing(10)
+    .align_y(iced::alignment::Vertical::Center);
     if let Some(action) = &toast.action {
         let action_button = button(text_w(action.label.clone()).size(12.5).color(pal.accent_fg))
             .padding(Padding::from([5, 10]))
@@ -574,8 +604,8 @@ pub(in crate::app) fn welcome_view<'a>(
     pal: Palette,
 ) -> Element<'a, Message> {
     // A narrow reader (a small window beside the sidebar) puts Recent below
-    // the shortcuts, and a short one scrolls. The card stays centered while
-    // it fits: the scrollable is exactly as tall as the reader, so the card's
+    // the shortcuts, and a short one scrolls. The page stays centered while
+    // it fits: the scrollable is exactly as tall as the reader, so its
     // container is at least that tall.
     iced::widget::responsive(move |size| {
         let content: Element<'a, Message> = match welcome_recent(recent, pal) {
@@ -586,7 +616,12 @@ pub(in crate::app) fn welcome_view<'a>(
                 .into(),
             None => welcome_shortcuts(pal),
         };
-        scrollable(centered_card(content, pal))
+        // No frame: the page is empty, so there is nothing to float above.
+        let page = container(content)
+            .padding(Padding::from([40, 32]))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill);
+        scrollable(page)
             .width(Length::Fill)
             .height(Length::Fixed(size.height))
             .direction(slim_scroll_direction())
@@ -601,69 +636,59 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
     // Each row is a button that sends its shortcut's message; the key cap
     // stays visible as the hint.
     let kbd = |label: &'static str, key: &'static str, message: Message| {
-        let row = irow![
-            container(
-                text(key)
-                    .size(12)
-                    .color(pal.fg)
-                    .shaping(iced::widget::text::Shaping::Advanced)
-            )
-            .padding(Padding::from([2, 7]))
-            .style(move |_| container::Style {
-                background: Some(pal.chip().into()),
-                border: Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: theme::radius::SM.into(),
-                },
+        button(
+            irow![
+                text(label).size(13).color(pal.fg).width(Length::Fill),
+                key_caps(key, pal),
+            ]
+            .align_y(iced::Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([5, 8]))
+        .style(move |_, status| button::Style {
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(pal.hover())),
+                button::Status::Pressed => Some(Background::Color(pal.active())),
+                _ => None,
+            },
+            text_color: pal.fg,
+            border: Border {
+                radius: theme::radius::SM.into(),
                 ..Default::default()
-            }),
-            text(label).size(13).color(pal.muted).font(iced::Font {
-                family: iced::font::Family::Name("JetBrains Mono"),
-                ..iced::Font::DEFAULT
-            }),
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-        button(row)
-            .padding(Padding::from([3, 6]))
-            .style(move |_, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => Some(Background::Color(pal.hover())),
-                    button::Status::Pressed => Some(Background::Color(pal.active())),
-                    _ => None,
-                },
-                text_color: pal.fg,
-                border: Border {
-                    radius: theme::radius::SM.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .on_press(message)
+            },
+            ..Default::default()
+        })
+        .on_press(message)
     };
-    let start = column![
-        text("rmdv").size(40).color(pal.fg),
-        text("Lightweight, beautiful, native markdown viewer")
-            .size(14)
-            .color(pal.muted),
-        Space::new().height(22),
-        primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
-        Space::new().height(8),
+    let rows = column![
         kbd("Open Folder", "⌘O", Message::OpenFolderPicker),
         kbd("Find File in Workspace", "⌘P", Message::OpenFileFinder),
         kbd("Command Palette", "⌘⇧P", Message::OpenCommandPalette),
         kbd("Toggle Sidebar", "⌘B", Message::ToggleSidebar),
         kbd("Find in Document", "⌘F", Message::ToggleSearch),
         kbd("Cycle Theme", "⌘T", Message::ToggleTheme),
-        // Edit and Fold act on an open document; here they explain that.
-        kbd("Edit / Select Text", "⌘E", Message::WelcomeNeedsFile),
-        kbd("Fold to Level (then 0–6)", "⌘K", Message::WelcomeNeedsFile),
-        kbd("Full Mindmap Mode", "⌘⇧M", Message::ToggleFullMindmap),
+        // Source and Fold act on an open document; here they explain that.
+        kbd("Markdown Source", "⌘⇧E", Message::WelcomeNeedsFile),
+        kbd("Fold to Level", "⌘K 0–6", Message::WelcomeNeedsFile),
+        kbd("Mindmap of a Folder", "⌘⇧M", Message::ToggleFullMindmap),
     ]
-    .spacing(8)
-    .align_x(iced::Alignment::Start);
-    start.into()
+    .spacing(1);
+    let title = column![
+        text("rmdv").size(36).font(semibold()).color(pal.fg),
+        text("Lightweight, beautiful, native markdown viewer")
+            .size(14)
+            .color(pal.muted),
+        Space::new().height(14),
+        primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
+    ]
+    .spacing(8);
+    column![
+        // In line with the rows' text, inside their hover fill.
+        container(title).padding(Padding::from([0, 8])),
+        container(rows).width(Length::Fixed(330.0)),
+    ]
+    .spacing(18)
+    .into()
 }
 
 /// The welcome page's Recent Folders and Recent Files: one row per entry,
@@ -731,7 +756,10 @@ fn welcome_recent<'a>(
         })
         .on_press(Message::OpenFileFinderPath(path.to_path_buf()))
     };
-    let heading = |label: &'static str| text(label).size(11).color(pal.subtle);
+    let heading = |label: &'static str| {
+        container(text(label).size(12).font(semibold()).color(pal.muted))
+            .padding(Padding::from([2, 6]))
+    };
     let mut list = Column::new().spacing(4).width(Length::Fixed(240.0));
     if !recent.folders.is_empty() {
         list = list.push(heading("Recent Folders"));
@@ -769,7 +797,7 @@ pub(in crate::app) fn search_bar_view<'a>(
     };
     container(
         irow![
-            text("Find").size(12).color(pal.subtle),
+            icon::glyph(ic::SEARCH, 14.0, pal.subtle),
             text_input("type to search…", query)
                 .id(App::search_input_id())
                 .on_input(Message::QueryChanged)

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rmdv 更新內容</title>
+<meta name="description" content="rmdv 每個版本帶來什麼：新功能、改動和截圖。">
+<meta name="author" content="Min-Chen Lee">
+<link rel="canonical" href="https://rmdv.mclee.dev/zh-tw/changelog/">
+<link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/changelog/">
+<link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/">
+<link rel="alternate" hreflang="x-default" href="https://rmdv.mclee.dev/changelog/">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="rmdv 更新內容">
+<meta property="og:description" content="rmdv 每個版本帶來什麼：新功能、改動和截圖。">
+<meta property="og:url" content="https://rmdv.mclee.dev/zh-tw/changelog/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="rmdv">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:image" content="https://rmdv.mclee.dev/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:alt" content="rmdv 顯示一份設計文件，裡面有畫好的流程圖，旁邊是資料夾的檔案清單。">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+<script>
+// Set the theme before first paint so there is no flash.
+(function () {
+  var t = localStorage.getItem('rmdv-theme');
+  if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  document.documentElement.classList.add('js');
+})();
+</script>
+</head>
+<body>
+<a class="skip" href="#top">跳到內容</a>
+
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/zh-tw/">
+      <img src="/assets/icon-64.png" alt="" width="22" height="22">
+      <span>rmdv</span>
+    </a>
+    <nav class="top-nav" aria-label="頁面">
+      <a href="/zh-tw/" class="keep">首頁</a>
+      <a href="/zh-tw/#install" class="keep">安裝</a>
+      <a href="https://github.com/minchenlee/rmdv" class="keep">GitHub</a>
+      <a href="/changelog/" class="keep lang" lang="en" hreflang="en">English</a>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="切換深色或淺色">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <header class="changelog-heading">
+    <h1>更新內容</h1>
+    <p>每個版本帶來什麼，最新的在最上面。</p>
+  </header>
+
+  <section class="release" id="v0.14.0">
+    <div class="release-meta">
+      <a href="#v0.14.0">v0.14.0</a>
+      <time datetime="2026-12-24">2026 年 12 月 24 日</time>
+    </div>
+    <div class="release-body">
+      <h2>標出你上次讀完之後改了哪裡</h2>
+      <p>讓 AI、同事或 <code>git pull</code> 去改你的資料夾，回來就看得到哪裡是新的。新檔案會自己出現在側欄，改過的檔案有圓點，改過的段落旁邊有綠線。按 <span class="cap"><kbd>n</kbd></span> 看下一處改動，按 <span class="cap"><kbd>b</kbd></span> 看原本寫什麼。你自己打的字不會被標記。</p>
+      <p>原本的兩種心智圖合成一個。<span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span> 看文件的標題，<span class="cap"><kbd>←</kbd></span> 往外走到資料夾，<span class="cap"><kbd>→</kbd></span> 往裡走進檔案。</p>
+      <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span> 切到 Markdown 原始碼再切回來，游標都在同一個地方。Big5、GB18030、UTF-16 的筆記可以直接讀、改、存，編碼不變；字數也改成一個中文字算一個字。</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大改動標記的截圖">
+          <img class="themed-light" src="/assets/shot-changes-light-1x.webp" srcset="/assets/shot-changes-light-1x.webp 1x, /assets/shot-changes-light.webp 2x" alt="一份筆記：改過的段落旁邊有綠線，新的字有底色，還有一張卡片顯示原本的文字" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-changes-dark-1x.webp" srcset="/assets/shot-changes-dark-1x.webp 1x, /assets/shot-changes-dark.webp 2x" alt="一份筆記：改過的段落旁邊有綠線，新的字有底色，還有一張卡片顯示原本的文字" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>綠線標出新的內容，卡片裡是原本的文字。</figcaption>
+      </figure>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大心智圖的截圖">
+          <img class="themed-light" src="/assets/shot-full-mindmap-light-1x.webp" srcset="/assets/shot-full-mindmap-light-1x.webp 1x, /assets/shot-full-mindmap-light.webp 2x" alt="心智圖的資料夾層：資料夾和檔案攤成一張圖，旁邊是選到的筆記預覽" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-full-mindmap-dark-1x.webp" srcset="/assets/shot-full-mindmap-dark-1x.webp 1x, /assets/shot-full-mindmap-dark.webp 2x" alt="心智圖的資料夾層：資料夾和檔案攤成一張圖，旁邊是選到的筆記預覽" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>心智圖的資料夾層。</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.13.0">
+    <div class="release-meta">
+      <a href="#v0.13.0">v0.13.0</a>
+      <time datetime="2026-12-24">2026 年 12 月 24 日</time>
+    </div>
+    <div class="release-body">
+      <h2>在閱讀的地方直接編輯</h2>
+      <p>點進段落、清單、表格或程式碼就能打字。按 <span class="cap"><kbd>/</kbd></span> 選要插入的區塊，區塊可以拖著搬，圖片可以直接拖進來。檔案還是一般的 Markdown，會自動存檔。</p>
+      <p>當機也不會丟掉還沒存的內容，每個檔案都會從上次讀到的地方打開。搜尋資料夾時邊打字邊出結果，最相關的筆記排最前面。從 Notion 和 Obsidian 匯出的筆記，表格、圖片和連結的相容性更好。在 Mac 上會跟著系統的外觀和強調色走。</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大編輯畫面的截圖">
+          <img class="themed-light" src="/assets/shot-edit-light-1x.webp" srcset="/assets/shot-edit-light-1x.webp 1x, /assets/shot-edit-light.webp 2x" alt="直接在筆記裡編輯，插入區塊的選單打開著" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-edit-dark-1x.webp" srcset="/assets/shot-edit-dark-1x.webp 1x, /assets/shot-edit-dark.webp 2x" alt="直接在筆記裡編輯，插入區塊的選單打開著" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>輸入 / 就能插入區塊。</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.13.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.12.0">
+    <div class="release-meta">
+      <a href="#v0.12.0">v0.12.0</a>
+      <time datetime="2026-12-06">2026 年 12 月 6 日</time>
+    </div>
+    <div class="release-body">
+      <h2>分頁和滑順捲動</h2>
+      <p>打開的檔案會變成左邊的分頁，下次啟動也還在。用鍵盤捲動、跳轉和搜尋時，畫面會滑過去，不會突然跳走。滑鼠停在連結上可以預覽那份筆記。打開大檔案不會卡住，檔案在外面被改了也會停在你讀的地方。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.12.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.11.0">
+    <div class="release-meta">
+      <a href="#v0.11.0">v0.11.0</a>
+      <time datetime="2026-11-11">2026 年 11 月 11 日</time>
+    </div>
+    <div class="release-body">
+      <h2>用滑鼠也什麼都做得到</h2>
+      <p>新增工具列、右鍵選單、上一頁和下一頁，macOS 也有完整的選單列。心智圖可以點選和拖曳，圖片和圖表可以用兩指縮放。閱讀寬度可以自己選，Mermaid 圖表也更接近官方的樣子。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.11.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.10.1">
+    <div class="release-meta">
+      <a href="#v0.10.1">v0.10.1</a>
+      <time datetime="2026-10-19">2026 年 10 月 19 日</time>
+    </div>
+    <div class="release-body">
+      <h2>心智圖支援很大的資料夾</h2>
+      <p>資料夾心智圖每個資料夾最多列出 10,000 個項目，分頁顯示，不會再誤以為資料夾是空的。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.1">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.10.0">
+    <div class="release-meta">
+      <a href="#v0.10.0">v0.10.0</a>
+      <time datetime="2026-10-17">2026 年 10 月 17 日</time>
+    </div>
+    <div class="release-body">
+      <h2>選取文字，中文更好讀</h2>
+      <p>可以跨段落、清單和引言選取文字並複製。中文有內建字型，行距比較寬，全形標點之間的空隙也收緊了。</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大中文閱讀的截圖">
+          <img class="themed-light" src="/assets/shot-chinese-light-1x.webp" srcset="/assets/shot-chinese-light-1x.webp 1x, /assets/shot-chinese-light.webp 2x" alt="rmdv 顯示一篇談潮汐的中文長文，有引言和表格" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-chinese-dark-1x.webp" srcset="/assets/shot-chinese-dark-1x.webp 1x, /assets/shot-chinese-dark.webp 2x" alt="rmdv 顯示一篇談潮汐的中文長文，有引言和表格" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>用內建字型顯示的中文。</figcaption>
+      </figure>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.9.0">
+    <div class="release-meta">
+      <a href="#v0.9.0">v0.9.0</a>
+      <time datetime="2026-10-16">2026 年 10 月 16 日</time>
+    </div>
+    <div class="release-body">
+      <h2>圓角表格，更舒服的版面</h2>
+      <p>表格有圓角，留白也更多。內文和標題的間距更一致，行距可以自己選。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.9.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.8.0">
+    <div class="release-meta">
+      <a href="#v0.8.0">v0.8.0</a>
+      <time datetime="2026-10-09">2026 年 10 月 9 日</time>
+    </div>
+    <div class="release-body">
+      <h2>設定頁</h2>
+      <p>所有設定都在同一頁（<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>）。macOS 可以開啟視窗毛玻璃效果，還有九個快速欄位可以放常用的檔案。大檔案和大資料夾裡的搜尋和側欄快了很多。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.8.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.7.0">
+    <div class="release-meta">
+      <a href="#v0.7.0">v0.7.0</a>
+      <time datetime="2026-08-14">2026 年 8 月 14 日</time>
+    </div>
+    <div class="release-body">
+      <h2>重新整理，收合心智圖</h2>
+      <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> 重新整理檔案和資料夾。文件心智圖可以收合到你選的層級，太寬的表格可以左右捲動。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.7.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.6.0">
+    <div class="release-meta">
+      <a href="#v0.6.0">v0.6.0</a>
+      <time datetime="2026-07-21">2026 年 7 月 21 日</time>
+    </div>
+    <div class="release-body">
+      <h2>從 app 安裝指令</h2>
+      <p>在 macOS 和 Linux 上，可以從 app 直接安裝 <code>rmdv</code> 指令。在 Mac 上，可以從 Finder 打開 Markdown、文字、JSON、YAML、TOML 和 LaTeX 檔案。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.6.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.5.0">
+    <div class="release-meta">
+      <a href="#v0.5.0">v0.5.0</a>
+      <time datetime="2026-07-18">2026 年 7 月 18 日</time>
+    </div>
+    <div class="release-body">
+      <h2>把資料夾變成地圖</h2>
+      <p>把整個資料夾攤成心智圖，直接在裡面預覽檔案。心智圖可以用鍵盤、滾輪或觸控板縮放。</p>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.5.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <p class="fine release-older">0.1.0 到 0.4.0（2026 年 5 月到 6 月）陸續做出最早的 Markdown 閱讀器、圖表、數學式、心智圖、資料夾搜尋、指令列和自動更新。說明在 <a href="https://github.com/minchenlee/rmdv/releases">GitHub</a>。</p>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <pre id="footer-wordmark" class="footer-wordmark" aria-hidden="true"></pre>
+    <p class="footer-links">MIT 授權 · <a href="https://github.com/minchenlee/rmdv">原始碼</a> · <a href="/zh-tw/changelog/">更新紀錄</a> · 使用 <a href="https://iced.rs">Iced</a> · <a href="https://mclee.dev">mclee.dev 出品</a> · <a href="https://mclee.dev/#work">其他作品</a></p>
+    <p class="fine footer-note" id="made-with-ai">rmdv 100% 由 AI 製作，用的是 <a href="https://claude.com/claude-code">Claude Code</a> 和 <a href="https://openai.com/codex/">Codex</a>，品味把關和最後決定由 Min-Chen Lee 負責。這是值得驕傲的做法，沒什麼好遮掩的。<a href="https://github.com/minchenlee/rmdv">原始碼是公開的</a>，好不好你自己看。</p>
+  </div>
+</footer>
+
+<div class="overlay" id="palette" hidden>
+  <div class="panel" role="dialog" aria-modal="true" aria-label="指令面板">
+    <input id="palette-input" type="text" placeholder="執行指令…" aria-label="指令" autocomplete="off" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list">
+    <ul id="palette-list" role="listbox" aria-label="指令"></ul>
+  </div>
+</div>
+
+<div class="overlay" id="cheat" hidden>
+  <div class="panel cheat-panel" role="dialog" aria-modal="true" aria-label="快捷鍵" tabindex="-1">
+    <h2>這個網站的快捷鍵</h2>
+    <div class="cheat-rows">
+      <div class="keyrow"><span class="cap"><kbd data-key="j">j</kbd><kbd data-key="k">k</kbd></span><span>往下、往上捲</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="g">g</kbd><kbd data-key="G">G</kbd></span><span>到最上面、最下面</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="t">t</kbd></span><span>切換深淺色</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-key="p">p</kbd></span><span>指令面板</span></div>
+      <div class="keyrow"><span class="cap"><kbd data-mod>⌘</kbd><kbd data-key="/">/</kbd></span><span>這張表</span></div>
+      <div class="keyrow"><span class="cap"><kbd>Esc</kbd></span><span>關閉</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="截圖" hidden>
+  <button type="button" class="lightbox-close" id="lightbox-close" aria-label="關閉圖片">×</button>
+  <div class="lightbox-stage" id="lightbox-stage"><img id="lightbox-img" alt=""></div>
+  <p class="lightbox-hint">點圖片可以放大，按 Esc 關閉。</p>
+</div>
+
+<script src="/app.js" defer></script>
+<script src="/ghost.js" defer></script>
+<!-- Cloudflare Web Analytics: cookieless page-view counts. CSP already allows these hosts (site/_headers). -->
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b88ccc151c8e4150b7a04bec7a4e9a17"}'></script>
+</body>
+</html>

@@ -175,7 +175,7 @@ fn workspace_node_entries(id: WorkspaceNodeId) -> Vec<MenuEntry> {
     };
     let first = vec![
         menu_item("Open", open),
-        MenuEntry::item("Reveal in Finder", Message::RevealPath(path.clone())),
+        MenuEntry::item(crate::platform::REVEAL, Message::RevealPath(path.clone())),
         menu_item(
             "Copy Path",
             path.to_str().map(|text| Message::CopyPath(text.to_owned())),

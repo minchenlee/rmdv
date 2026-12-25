@@ -467,7 +467,8 @@ fn move_to_trash_refuses_unsaved_edits_and_the_root() {
     let mut cleanup = TrashCleanup::default();
     let (mut app, dir) = tree_fixture("ops-trash-dirty");
     let sub = dir.join("sub");
-    let gamma = sub.join("gamma.md");
+    let gamma = sub.join("gamma.tex");
+    std::fs::write(&gamma, "Text.\n").expect("gamma.tex");
     open(&mut app, &gamma);
     app.source.push_str("unsaved\n");
     app.dirty = true;
@@ -643,7 +644,9 @@ fn operations_refuse_paths_through_a_symlinked_folder() {
 #[test]
 fn a_close_confirmation_ends_an_inline_rename() {
     let (mut app, dir) = tree_fixture("ops-close");
-    open(&mut app, &dir.join("alpha.md"));
+    let paper = dir.join("paper.tex");
+    std::fs::write(&paper, "Text.\n").expect("paper.tex");
+    open(&mut app, &paper);
     app.dirty = true;
     let _ = app.update(Message::TreeRenameStart(dir.join("beta.md")));
     assert!(rename_value(&app).is_some());

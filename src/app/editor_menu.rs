@@ -1,4 +1,4 @@
-//! The Zen editor's context menu (MDV-048 P6): Cut, Copy, Paste, and Select
+//! The source editor's context menu (MDV-048 P6): Cut, Copy, Paste, and Select
 //! All. The right press reaches the area around the editor (the editor
 //! ignores right presses), so the editor keeps its focus and selection.
 //! Cut and Paste run as editor edits, so the manual undo stack covers them.
