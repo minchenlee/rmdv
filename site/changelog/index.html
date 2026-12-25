@@ -92,6 +92,39 @@
         </button>
         <figcaption>The folder level of the Mindmap.</figcaption>
       </figure>
+      <details class="release-all" open>
+        <summary>All 21 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>A dot marks each file that is new or changed, on closed folders and tabs too.</li>
+          <li>In a document, a green bar stands beside each new or changed passage, the new words are tinted, and a red mark shows where something was removed.</li>
+          <li><span class="cap"><kbd>n</kbd></span> and <span class="cap"><kbd>N</kbd></span> go to the next and previous change, and on to the next file. While you are typing, use <span class="cap"><kbd>F7</kbd></span> and <span class="cap"><kbd>⇧</kbd><kbd>F7</kbd></span>.</li>
+          <li><span class="cap"><kbd>b</kbd></span>, or a click on a mark, shows the text from before.</li>
+          <li>A change counts as read after about a second on screen. You can also mark a file, a folder or everything as read.</li>
+          <li>The sidebar follows the folder: new, renamed and deleted files show up without a refresh.</li>
+          <li>Settings → “Mark what changed” turns the marks off and deletes what rmdv keeps for them.</li>
+          <li>One Mindmap instead of two. <span class="cap"><kbd>←</kbd></span> goes out to the folder, <span class="cap"><kbd>→</kbd></span> goes into a file, and a click on the title switches between them.</li>
+          <li>In the Mindmap, <span class="cap"><kbd>Enter</kbd></span> reads the selected heading and <span class="cap"><kbd>Esc</kbd></span> leaves.</li>
+          <li>A source view (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>) with the cursor at the same place, undo that goes back past the switch, search in the raw text, and automatic saving.</li>
+          <li>Notes in Big5, GB18030 and UTF-16 open as text, can be edited, and keep their encoding. Search, previews and export read them too.</li>
+          <li>rmdv on Windows shows when a new version is out, starting with the release after this one.</li>
+          <li>The update notice will link to this page.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Every Markdown file that rmdv can save opens in the page you can edit. The separate reading mode is gone.</li>
+          <li>The source view replaces the full-screen Zen editor.</li>
+          <li>Each Chinese or Japanese character counts as a word, and the reading time follows.</li>
+          <li>On Linux and Windows, menus and shortcuts say Ctrl, Alt and Shift, and name your file manager instead of Finder.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>“Show in file manager” now works on Linux and Windows.</li>
+          <li>A link to a heading in another note goes to that heading, also when the note already has a tab.</li>
+          <li>60 more everyday Chinese characters, such as 饋, keep their weight in bold text and headings.</li>
+          <li>After a click in the page, the arrow keys move the page and not the file tree.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.0">Full notes</a></p>
     </div>
   </section>
@@ -112,6 +145,49 @@
         </button>
         <figcaption>Type / to add a block.</figcaption>
       </figure>
+      <details class="release-all">
+        <summary>All 28 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Edit in place: click a paragraph, heading, list, task, quote, code block or table and type. The parts you do not touch keep their exact Markdown.</li>
+          <li><span class="cap"><kbd>/</kbd></span> opens a menu of blocks, <span class="cap"><kbd data-mod>⌥</kbd><kbd>↑</kbd></span> and <span class="cap"><kbd data-mod>⌥</kbd><kbd>↓</kbd></span> move a block, and selected text gets a formatting toolbar.</li>
+          <li>Add images and files with <code>/image</code> and <code>/file</code>, from the menu, or by dropping an image.</li>
+          <li>After a crash, the next launch offers to restore unsaved edits.</li>
+          <li>When a file changes on disk while you have unsaved edits, rmdv asks which version to keep and puts the other in a local history.</li>
+          <li>Every file reopens at the line you were reading. <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>T</kbd></span> reopens a closed tab, and <span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> lists recent files first.</li>
+          <li>Read from the keyboard: <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>O</kbd></span> goes to a heading, <span class="cap"><kbd>f</kbd></span> follows a link, <span class="cap"><kbd>[</kbd></span> and <span class="cap"><kbd>]</kbd></span> move between headings, and <span class="cap"><kbd>/</kbd></span> finds in the document.</li>
+          <li>Folder search (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span>) shows results while you type, best note first. It takes words in any order, phrases in quotes, and typing mistakes.</li>
+          <li>Notes from Notion, Obsidian and other apps: aligned tables, HTML tables and tags, image widths, links with encoded characters, and CSV files as tables. Notion’s page ids no longer show in file names.</li>
+          <li>Inline math shows in a math font instead of raw TeX, and many more commands work.</li>
+          <li>In the source editor, <code>[[</code> or <code>](</code> picks a file and <code>#</code> picks a heading.</li>
+          <li>On a Mac, rmdv follows the system appearance and accent color, with two new themes, macOS Light and macOS Dark. It respects Reduce Motion, Reduce Transparency and Increase Contrast.</li>
+          <li>Export a note as one HTML page, with <code>rmdv export</code> or from the command palette.</li>
+          <li><code>rmdv -</code> reads Markdown from a pipe, and <code>--offline</code> stops every network request.</li>
+          <li>A one-line install script for macOS and Linux, and Check for Updates in the command palette.</li>
+          <li>For scripts: <code>rmdv search</code>, <code>rmdv mode full-mindmap</code>, and relative paths in <code>rmdv open</code>. You can paste a path into <span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span>.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>A calmer look: clearer headings, quieter list markers, even spacing, and one code font everywhere.</li>
+          <li>Every bundled theme has readable text contrast.</li>
+        </ul>
+        <h3>Faster</h3>
+        <ul>
+          <li>Long lists, tables, code and JSON scroll as smoothly as a short note.</li>
+          <li>Chinese text no longer stalls while you scroll.</li>
+          <li>The source editor opens a 1.7 MB note in 14 ms instead of 962 ms.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>S</kbd></span> no longer overwrites PDFs, CSV files, Word documents, images and notes in older encodings with the text on screen.</li>
+          <li>Bold next to Chinese, Japanese or Korean text shows as bold instead of showing the asterisks.</li>
+          <li>The Linux version starts on Ubuntu 22.04 and later, and can update itself.</li>
+          <li>Broken or very deeply nested files no longer close the app.</li>
+          <li>Jumps, find and links land on the exact line, also inside a long list, table or code block.</li>
+          <li>Punctuation after bold text or code no longer takes that font.</li>
+          <li><span class="cap"><kbd>G</kbd></span> goes to the end of the document.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.13.0">Full notes</a></p>
     </div>
   </section>
@@ -124,6 +200,34 @@
     <div class="release-body">
       <h2>Tabs and smooth scrolling</h2>
       <p>Open files stack as tabs down the left side and come back at the next launch. Keys, jumps and search glide instead of cutting. Rest the pointer on a link to preview the note behind it. Large files open without a stall, and a file that changes on disk keeps your place.</p>
+      <details class="release-all">
+        <summary>All 13 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Tabs for open files down the left side, up to 64, which come back at the next launch. <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>[</kbd></span> and <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>]</kbd></span> switch between them.</li>
+          <li>Keys, outline clicks, jumps and Find glide instead of cutting.</li>
+          <li>Rest the pointer on a link to a note or heading to preview it. <span class="cap"><kbd data-mod>⌘</kbd></span>-click opens it in a new tab.</li>
+          <li>Images and diagrams open in a centered panel over the page.</li>
+          <li>When a file changes on disk, the part you are reading stays where it is, and so do your folds.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Tabs replace Quick Slots.</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd></span>-scroll now scrolls. Pinch, <span class="cap"><kbd data-mod>⌘</kbd><kbd>+</kbd></span> and <span class="cap"><kbd data-mod>⌘</kbd><kbd>−</kbd></span> change the font size.</li>
+        </ul>
+        <h3>Faster</h3>
+        <ul>
+          <li>Files of 64 KB or more are prepared in the background, so the window stays responsive.</li>
+          <li>Diagrams nearest to what you read are drawn first.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li><code>rmdv goto</code> puts the target at the top of the window.</li>
+          <li>Line numbers and heading links are right in files with front matter.</li>
+          <li>Simplified Chinese no longer mixes weights in bold text.</li>
+          <li>On macOS, a key press stops a scroll that is still gliding.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.12.0">Full notes</a></p>
     </div>
   </section>
@@ -136,6 +240,35 @@
     <div class="release-body">
       <h2>Everything by mouse, too</h2>
       <p>A toolbar, right-click menus, back and forward, and a full macOS menu bar. Click and drag in the mind map, and pinch to zoom images and diagrams. You can choose the reading width, and Mermaid diagrams look closer to the official ones.</p>
+      <details class="release-all">
+        <summary>All 17 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>A toolbar with the sidebar, the file name, view modes, save, find, the command palette and settings.</li>
+          <li>Back and Forward, with <span class="cap"><kbd data-mod>⌘</kbd><kbd>[</kbd></span> and <span class="cap"><kbd data-mod>⌘</kbd><kbd>]</kbd></span>, the mouse side buttons, or a two-finger swipe on a Mac.</li>
+          <li>Right-click menus for files, text, links, images, code, mind maps and search results. Create, rename and trash files in the file tree.</li>
+          <li>Links show where they go, and links to local files open in rmdv.</li>
+          <li>Mind maps by mouse: click to select, drag to pan, double-click to open.</li>
+          <li>Pinch to zoom images and diagrams, or to change the font size.</li>
+          <li>Selections can start in the margin, scroll past the edge of the window, and extend with <span class="cap"><kbd>⇧</kbd></span>-click.</li>
+          <li>Four reading widths, with <span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>[</kbd></span> and <span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>]</kbd></span>.</li>
+          <li>A hidden sidebar slides out at the left edge of the window. The outline follows what you read.</li>
+          <li>A full macOS menu bar, and the window remembers its size and place.</li>
+          <li>Closing and updating ask before they drop unsaved edits.</li>
+          <li>Copy buttons on code, math and diagrams.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Mermaid diagrams look closer to the official ones, also with Chinese and Japanese labels.</li>
+          <li>Quick Slots are shared by all folders.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>A click on empty space in a panel no longer closes it.</li>
+          <li>The file finder keeps the selected row in view.</li>
+          <li>Alt text no longer shows under images.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.11.0">Full notes</a></p>
     </div>
   </section>
@@ -148,6 +281,17 @@
     <div class="release-body">
       <h2>Very large folders in the mind map</h2>
       <p>The folder mind map lists up to 10,000 items per folder, page by page. Folders no longer look empty by mistake.</p>
+      <details class="release-all">
+        <summary>All 2 changes</summary>
+        <h3>Changed</h3>
+        <ul>
+          <li>A folder with more than 2,000 items opens in pages in the mind map, up to 10,000.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>Folders inside very large trees no longer show as “not indexed”.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.1">Full notes</a></p>
     </div>
   </section>
@@ -167,6 +311,19 @@
         </button>
         <figcaption>Chinese with the bundled font.</figcaption>
       </figure>
+      <details class="release-all">
+        <summary>All 4 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Drag to select text across paragraphs, headings, lists and quotes. Double-click selects a word, and triple-click a line.</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>A</kbd></span> and <span class="cap"><kbd data-mod>⌘</kbd><kbd>C</kbd></span> select and copy the whole document.</li>
+          <li>A bundled Chinese font, taller lines, and tighter full-width punctuation.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>C</kbd></span> works with Zhuyin and other input methods.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.0">Full notes</a></p>
     </div>
   </section>
@@ -179,6 +336,19 @@
     <div class="release-body">
       <h2>Rounder tables, calmer pages</h2>
       <p>Tables have rounded corners and more room. Body text and headings have a steadier rhythm, and you can choose the line spacing.</p>
+      <details class="release-all">
+        <summary>All 4 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Line spacing is a setting, and custom themes can set it too.</li>
+          <li><span class="cap"><kbd data-mod>⌥</kbd><kbd data-mod>⌘</kbd><kbd>1</kbd></span> to <span class="cap"><kbd data-mod>⌥</kbd><kbd data-mod>⌘</kbd><kbd>9</kbd></span> put the current file in a Quick Slot, and rmdv asks before it replaces one.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Tables have rounded corners, a shaded header and more room.</li>
+          <li>Body text is 16 px with calmer spacing and a slightly narrower column.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.9.0">Full notes</a></p>
     </div>
   </section>
@@ -191,6 +361,35 @@
     <div class="release-body">
       <h2>A Settings page</h2>
       <p>Every preference is on one page (<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>). macOS gets an optional window glass, and nine Quick Slots keep files one key away. Search and the sidebar are much faster in large files and folders.</p>
+      <details class="release-all">
+        <summary>All 14 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>A Settings page (<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>) with theme previews, font size and every other preference. It works from the keyboard.</li>
+          <li>Window glass on macOS, for the sidebar or the whole window.</li>
+          <li>Nine Quick Slots per folder, one key away.</li>
+          <li>An optional softer palette for code.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>One set of colors and corners across the app, and clearer contrast in every theme.</li>
+        </ul>
+        <h3>Faster</h3>
+        <ul>
+          <li>Search in an 8 MB document takes 17 to 33 ms instead of 84 to 123 ms.</li>
+          <li>A sidebar with 4,000 rows builds 30 times faster, and typing does less work.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>Tables follow the width of the page.</li>
+          <li>Bold text uses the right font.</li>
+          <li>Amounts such as $3.3 billion are no longer read as math.</li>
+          <li>Shortcuts work with Zhuyin and Pinyin input.</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>Z</kbd></span> works again, and the chosen theme is kept.</li>
+          <li>Mind map labels scale with the zoom.</li>
+          <li>The <code>rmdv</code> command finds the running window inside tmux.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.8.0">Full notes</a></p>
     </div>
   </section>
@@ -203,6 +402,23 @@
     <div class="release-body">
       <h2>Refresh, and fold the mind map</h2>
       <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> refreshes the file and the folder. The mind map of a document folds to the level you choose, and wide tables scroll sideways.</p>
+      <details class="release-all">
+        <summary>All 5 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> refreshes the file and the folder without losing unsaved edits.</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>R</kbd></span> shows the file in Finder, and <span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>C</kbd></span> copies its path.</li>
+          <li>In a mind map, <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span> and then <span class="cap"><kbd>0</kbd></span> to <span class="cap"><kbd>6</kbd></span> folds to that level.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Wide tables fit the page or scroll sideways.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>Files opened from Finder reach a running rmdv.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.7.0">Full notes</a></p>
     </div>
   </section>
@@ -215,6 +431,22 @@
     <div class="release-body">
       <h2>The command line, installed from the app</h2>
       <p>Install the <code>rmdv</code> command from the app on macOS and Linux. On a Mac, open Markdown, text, JSON, YAML, TOML and LaTeX files from Finder.</p>
+      <details class="release-all">
+        <summary>All 4 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Install the <code>rmdv</code> command from the app, on macOS and Linux.</li>
+          <li>Open Markdown, text, JSON, YAML, TOML and LaTeX files from Finder.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>Key hints in a mind map show only the keys that work there.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>Chinese, Japanese, Korean and mixed text show reliably, also emphasis beside full-width punctuation.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.6.0">Full notes</a></p>
     </div>
   </section>
@@ -227,11 +459,167 @@
     <div class="release-body">
       <h2>The folder as a map</h2>
       <p>See a whole folder as a mind map and preview files in it. Mind maps zoom with the keyboard, wheel or trackpad.</p>
+      <details class="release-all">
+        <summary>All 4 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>A mind map of the whole folder (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span>), with a preview of the selected file.</li>
+          <li>Zoom mind maps with <span class="cap"><kbd>+</kbd></span>, <span class="cap"><kbd>−</kbd></span> and <span class="cap"><kbd>0</kbd></span>, the wheel, or a pinch.</li>
+          <li>Editing is a focused full-screen page, and unsaved edits are protected when you move to another file.</li>
+        </ul>
+        <h3>Faster</h3>
+        <ul>
+          <li>Long previews load in the background.</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.5.0">Full notes</a></p>
     </div>
   </section>
 
-  <p class="fine release-older">Versions 0.1.0 to 0.4.0 (May and June 2026) brought the first Markdown reader, diagrams, math, mind maps, folder search, the command line and automatic updates. Their notes are on <a href="https://github.com/minchenlee/rmdv/releases">GitHub</a>.</p>
+  <section class="release" id="v0.4.0">
+    <div class="release-meta">
+      <a href="#v0.4.0">v0.4.0</a>
+      <time datetime="2026-06-23">23 June 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>PDFs, read as Markdown</h2>
+      <p>Open a PDF and read its text like any other note.</p>
+      <details class="release-all">
+        <summary>All 2 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>PDFs open as Markdown on macOS and Linux, and show in the file tree.</li>
+          <li>For scripts: <code>rmdv screenshot</code>, <code>rmdv resize</code> and <code>rmdv theme</code>.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.4.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.3.0">
+    <div class="release-meta">
+      <a href="#v0.3.0">v0.3.0</a>
+      <time datetime="2026-06-14">14 June 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>A new name, and data as a map</h2>
+      <p>mdv becomes rmdv, and JSON and YAML files open as mind maps.</p>
+      <details class="release-all">
+        <summary>All 6 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>JSON and YAML files open as a mind map with <span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span>.</li>
+          <li>Key hints across the app, and a button that hides the sidebar.</li>
+          <li>Your own themes, with a command that opens the themes folder.</li>
+        </ul>
+        <h3>Changed</h3>
+        <ul>
+          <li>mdv is now called rmdv. Your settings move over by themselves.</li>
+          <li>A clearer update notice.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>The window lays itself out again after full screen.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.3.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.2">
+    <div class="release-meta">
+      <a href="#v0.2.2">v0.2.2</a>
+      <time datetime="2026-06-14">14 June 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Updates from the app</h2>
+      <p>rmdv tells you when a new version is out, and large documents take less memory.</p>
+      <details class="release-all">
+        <summary>All 2 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>A notice in the app when a new version is out, with an update button.</li>
+        </ul>
+        <h3>Faster</h3>
+        <ul>
+          <li>Large documents take less memory.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.2">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.1">
+    <div class="release-meta">
+      <a href="#v0.2.1">v0.2.1</a>
+      <time datetime="2026-06-09">9 June 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Diagrams, math and mind maps</h2>
+      <p>Mermaid, Graphviz and LaTeX are drawn in the page. A document opens as a mind map, a whole folder can be searched, and the command line can steer the window.</p>
+      <details class="release-all">
+        <summary>All 9 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Mermaid and Graphviz diagrams, with a zoom view.</li>
+          <li>Math between <code>$$</code>, drawn by the app itself.</li>
+          <li>LaTeX <code>.tex</code> files as documents.</li>
+          <li>A mind map of the document’s headings.</li>
+          <li>Search in all files of a folder (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span>).</li>
+          <li>A command line that opens files, jumps to a section and says what is on screen.</li>
+          <li>Fold headings with <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span> and then <span class="cap"><kbd>0</kbd></span> to <span class="cap"><kbd>6</kbd></span>.</li>
+          <li>A status footer, a font size you can change, and more languages for code.</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd></span> shows hidden files.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.1">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.0">
+    <div class="release-meta">
+      <a href="#v0.2.0">v0.2.0</a>
+      <time datetime="2026-05-10">10 May 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Long documents, without the wait</h2>
+      <p>Only what is on screen gets drawn, so long documents scroll smoothly.</p>
+      <details class="release-all">
+        <summary>All 2 changes</summary>
+        <h3>Faster</h3>
+        <ul>
+          <li>Only the part on screen is drawn, so long documents scroll smoothly.</li>
+          <li>The app starts faster, and code colors are kept instead of worked out again.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.0">Full notes</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.1.0">
+    <div class="release-meta">
+      <a href="#v0.1.0">v0.1.0</a>
+      <time datetime="2026-05-10">10 May 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>The first version</h2>
+      <p>A native Markdown reader with a file tree, find, themes and live reload.</p>
+      <details class="release-all">
+        <summary>All 7 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Markdown with lists, tables, code, quotes and emphasis, drawn natively.</li>
+          <li>A file tree, a command palette and recent files.</li>
+          <li>Colors for code, by Tree-sitter.</li>
+          <li>Light and dark themes, and Chinese, Japanese and Korean text.</li>
+          <li>Find in the document, and keys for moving around.</li>
+          <li>A file that changes on disk reloads by itself.</li>
+          <li>Drop a file on the window to open it.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.1.0">Full notes</a></p>
+    </div>
+  </section>
 </main>
 
 <footer class="site-footer">

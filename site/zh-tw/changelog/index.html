@@ -92,6 +92,39 @@
         </button>
         <figcaption>心智圖的資料夾層。</figcaption>
       </figure>
+      <details class="release-all" open>
+        <summary>全部 21 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>新檔案和改過的檔案旁邊有圓點，收起的資料夾和分頁上也看得到。</li>
+          <li>文件裡，新增和改過的段落旁邊有綠線，新的字有底色，刪掉的地方有紅色記號。</li>
+          <li><span class="cap"><kbd>n</kbd></span> 和 <span class="cap"><kbd>N</kbd></span> 跳到下一處和上一處改動，看完會接到下一個檔案。正在打字時改用 <span class="cap"><kbd>F7</kbd></span> 和 <span class="cap"><kbd>⇧</kbd><kbd>F7</kbd></span>。</li>
+          <li>按 <span class="cap"><kbd>b</kbd></span> 或點一下標記，可以看原本的文字。</li>
+          <li>改動在畫面上停留大約一秒就算讀過，也可以把檔案、資料夾或全部標成已讀。</li>
+          <li>側欄會跟著資料夾更新，新增、改名、刪除的檔案不用重新整理就會反映出來。</li>
+          <li>不想要標記，可以在設定關掉「Mark what changed」，rmdv 為此保留的記錄也會一起刪除。</li>
+          <li>兩種心智圖合成一個。<span class="cap"><kbd>←</kbd></span> 往外到資料夾，<span class="cap"><kbd>→</kbd></span> 往裡進檔案，點標題也能切換。</li>
+          <li>在心智圖裡，<span class="cap"><kbd>Enter</kbd></span> 閱讀選到的標題，<span class="cap"><kbd>Esc</kbd></span> 離開。</li>
+          <li>原始碼檢視（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>）：游標停在同一個地方，復原可以一路退回切換之前，能搜尋原始文字，也會自動存檔。</li>
+          <li>Big5、GB18030、UTF-16 的筆記可以正常顯示和編輯，存檔後編碼不變。搜尋、預覽和匯出也讀得懂。</li>
+          <li>Windows 版會提示有新版本，從下一版開始生效。</li>
+          <li>更新通知會附上這一頁的連結。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>rmdv 能存檔的 Markdown，一律用可以直接編輯的頁面打開，不再有獨立的閱讀模式。</li>
+          <li>原始碼檢視取代了全螢幕的 Zen 編輯器。</li>
+          <li>中文和日文改成每個字都計入字數，閱讀時間也跟著調整。</li>
+          <li>在 Linux 和 Windows 上，選單和快捷鍵改成 Ctrl、Alt、Shift，也不再把檔案管理員叫做 Finder。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>「在檔案管理員中顯示」在 Linux 和 Windows 上可以用了。</li>
+          <li>連到其他筆記某個標題的連結，會確實跳到那個標題，筆記已經開在分頁裡也一樣。</li>
+          <li>內建字型多了 60 個常用字，像「饋」，粗體和標題裡的粗細不再不一致。</li>
+          <li>在頁面上點一下之後，方向鍵會捲動頁面，不會去動檔案樹。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.0">完整說明</a></p>
     </div>
   </section>
@@ -112,6 +145,49 @@
         </button>
         <figcaption>輸入 / 就能插入區塊。</figcaption>
       </figure>
+      <details class="release-all">
+        <summary>全部 28 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>直接編輯：點進段落、標題、清單、待辦、引言、程式碼或表格就能打字。沒動到的地方，Markdown 原封不動。</li>
+          <li><span class="cap"><kbd>/</kbd></span> 打開區塊選單，<span class="cap"><kbd data-mod>⌥</kbd><kbd>↑</kbd></span> 和 <span class="cap"><kbd data-mod>⌥</kbd><kbd>↓</kbd></span> 搬移區塊，選取文字會出現格式工具列。</li>
+          <li>用 <code>/image</code>、<code>/file</code> 或選單加入圖片和檔案，也可以直接把圖片拖進來。</li>
+          <li>當機後再次啟動，可以救回還沒存的內容。</li>
+          <li>你還沒存檔、檔案又在外面被改了，rmdv 會問要留哪一份，另一份存進本機歷史記錄。</li>
+          <li>每個檔案都會從上次讀到的那一行打開。<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>T</kbd></span> 重開剛關掉的分頁，<span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> 先列出最近的檔案。</li>
+          <li>只用鍵盤就能讀：<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>O</kbd></span> 跳到標題，<span class="cap"><kbd>f</kbd></span> 開連結，<span class="cap"><kbd>[</kbd></span> 和 <span class="cap"><kbd>]</kbd></span> 在標題之間移動，<span class="cap"><kbd>/</kbd></span> 在文件裡搜尋。</li>
+          <li>資料夾搜尋（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span>）邊打邊出結果，最相關的排最前面。字詞順序不限，可以用引號找整句，打錯字也找得到。</li>
+          <li>讀得懂 Notion、Obsidian 等 app 的對齊表格、HTML 表格和標籤、圖片寬度、編碼過的連結，CSV 會顯示成表格。檔名也不再出現 Notion 的頁面代碼。</li>
+          <li>行內數學式用數學字型顯示，不再是 TeX 原始碼，支援的指令也多了很多。</li>
+          <li>在原始碼編輯器裡，輸入 <code>[[</code> 或 <code>](</code> 可以選檔案，<code>#</code> 可以選標題。</li>
+          <li>在 Mac 上會跟著系統的外觀和強調色走，新增 macOS Light 和 macOS Dark 兩個主題，也會遵守減少動態效果、減少透明度和增加對比。</li>
+          <li>用 <code>rmdv export</code> 或指令面板，把筆記匯出成單一 HTML 檔。</li>
+          <li><code>rmdv -</code> 可以從管線讀 Markdown，<code>--offline</code> 會停掉所有網路連線。</li>
+          <li>macOS 和 Linux 有一行就能裝好的安裝指令，指令面板可以檢查更新。</li>
+          <li>給腳本用的 <code>rmdv search</code> 和 <code>rmdv mode full-mindmap</code>，<code>rmdv open</code> 接受相對路徑。<span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> 可以直接貼路徑。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>畫面更素淨：標題更清楚，清單符號不搶眼，間距一致，程式碼都用同一種字型。</li>
+          <li>內建主題的文字對比都調到清楚好讀。</li>
+        </ul>
+        <h3>更快</h3>
+        <ul>
+          <li>很長的清單、表格、程式碼和 JSON，捲起來和短筆記一樣順。</li>
+          <li>捲動中文內容不再卡頓。</li>
+          <li>用原始碼編輯器打開 1.7 MB 的筆記，從 962 毫秒縮短到 14 毫秒。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>開著 PDF、CSV、Word、圖片或舊編碼的筆記時，按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>S</kbd></span> 不會再把檔案蓋成畫面上的文字。</li>
+          <li>粗體緊鄰中日韓文字時能正常顯示，不會露出星號。</li>
+          <li>Linux 版在 Ubuntu 22.04 以上都能啟動，也能自己更新。</li>
+          <li>損壞或巢狀太深的檔案不會再讓 app 關掉。</li>
+          <li>跳轉、搜尋和連結會停在正確的那一行，在很長的清單、表格或程式碼裡也一樣。</li>
+          <li>粗體或程式碼後面的標點不會再套用同樣的字型。</li>
+          <li><span class="cap"><kbd>G</kbd></span> 會跳到文件結尾。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.13.0">完整說明</a></p>
     </div>
   </section>
@@ -124,6 +200,34 @@
     <div class="release-body">
       <h2>分頁和滑順捲動</h2>
       <p>打開的檔案會變成左邊的分頁，下次啟動也還在。用鍵盤捲動、跳轉和搜尋時，畫面會滑過去，不會突然跳走。滑鼠停在連結上可以預覽那份筆記。打開大檔案不會卡住，檔案在外面被改了也會停在你讀的地方。</p>
+      <details class="release-all">
+        <summary>全部 13 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>打開的檔案變成左側的分頁，最多 64 個，下次啟動也還在。<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>[</kbd></span> 和 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>]</kbd></span> 可以切換。</li>
+          <li>鍵盤捲動、點大綱、跳轉和搜尋都會滑過去，不會突然切換。</li>
+          <li>滑鼠停在筆記或標題的連結上可以預覽，按住 <span class="cap"><kbd data-mod>⌘</kbd></span> 點會在新分頁打開。</li>
+          <li>點圖片或圖表，會在頁面上方的面板裡放大。</li>
+          <li>檔案在外面被改了，你讀的地方和收合的狀態都不會跑掉。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>分頁取代了快速欄位。</li>
+          <li>按住 <span class="cap"><kbd data-mod>⌘</kbd></span> 捲動就是捲動。調整字級用兩指縮放、<span class="cap"><kbd data-mod>⌘</kbd><kbd>+</kbd></span> 和 <span class="cap"><kbd data-mod>⌘</kbd><kbd>−</kbd></span>。</li>
+        </ul>
+        <h3>更快</h3>
+        <ul>
+          <li>64 KB 以上的檔案在背景準備，視窗不會卡住。</li>
+          <li>先畫離你閱讀位置最近的圖表。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li><code>rmdv goto</code> 會把目標放在視窗最上面。</li>
+          <li>有 front matter 的檔案，行號和標題連結都正確了。</li>
+          <li>簡體中文的粗體不再粗細不一。</li>
+          <li>在 macOS 上，按任何按鍵會停下還在滑動的捲動。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.12.0">完整說明</a></p>
     </div>
   </section>
@@ -136,6 +240,35 @@
     <div class="release-body">
       <h2>用滑鼠也什麼都做得到</h2>
       <p>新增工具列、右鍵選單、上一頁和下一頁，macOS 也有完整的選單列。心智圖可以點選和拖曳，圖片和圖表可以用兩指縮放。閱讀寬度可以自己選，Mermaid 圖表也更接近官方的樣子。</p>
+      <details class="release-all">
+        <summary>全部 17 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>工具列：側欄、檔名、檢視模式、存檔、搜尋、指令面板和設定。</li>
+          <li>上一頁和下一頁，可以用 <span class="cap"><kbd data-mod>⌘</kbd><kbd>[</kbd></span> 和 <span class="cap"><kbd data-mod>⌘</kbd><kbd>]</kbd></span>、滑鼠側鍵，Mac 上還能兩指滑動。</li>
+          <li>檔案、文字、連結、圖片、程式碼、心智圖和搜尋結果都有右鍵選單。檔案樹裡可以新增、改名、丟到垃圾桶。</li>
+          <li>連結會顯示要去哪裡，連到本機檔案的會直接在 rmdv 裡打開。</li>
+          <li>心智圖可以用滑鼠操作：點選、拖曳平移、點兩下打開。</li>
+          <li>兩指縮放圖片和圖表，也可以調整字級。</li>
+          <li>可以從頁邊開始選取，拖到視窗邊緣會自動捲動，按住 <span class="cap"><kbd>⇧</kbd></span> 點可以延長選取範圍。</li>
+          <li>四種閱讀寬度，用 <span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>[</kbd></span> 和 <span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>]</kbd></span> 切換。</li>
+          <li>收起的側欄，滑鼠移到視窗左邊就會滑出來。大綱會標出你讀到哪裡。</li>
+          <li>完整的 macOS 選單列，視窗會記住大小和位置。</li>
+          <li>關閉和更新之前，會先問要不要保留還沒存的內容。</li>
+          <li>程式碼、數學式和圖表都有複製按鈕。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>Mermaid 圖表更接近官方的樣子，中文和日文標籤也是。</li>
+          <li>快速欄位在所有資料夾共用。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>點面板裡的空白處，面板不會再關掉。</li>
+          <li>檔案搜尋時，選到的那一列會一直看得見。</li>
+          <li>圖片下面不再多出替代文字。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.11.0">完整說明</a></p>
     </div>
   </section>
@@ -148,6 +281,17 @@
     <div class="release-body">
       <h2>心智圖支援很大的資料夾</h2>
       <p>資料夾心智圖每個資料夾最多列出 10,000 個項目，分頁顯示，不會再誤以為資料夾是空的。</p>
+      <details class="release-all">
+        <summary>全部 2 項更新</summary>
+        <h3>改變</h3>
+        <ul>
+          <li>超過 2,000 個項目的資料夾，在心智圖裡會分頁顯示，最多 10,000 個。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>很大的目錄底下的資料夾，不會再顯示「not indexed」。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.1">完整說明</a></p>
     </div>
   </section>
@@ -167,6 +311,19 @@
         </button>
         <figcaption>用內建字型顯示的中文。</figcaption>
       </figure>
+      <details class="release-all">
+        <summary>全部 4 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>拖曳就能跨段落、標題、清單和引言選取文字。點兩下選一個詞，點三下選一行。</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>A</kbd></span> 和 <span class="cap"><kbd data-mod>⌘</kbd><kbd>C</kbd></span> 可以全選並複製整份文件。</li>
+          <li>內建中文字型，行距加高，全形標點之間的空隙收緊。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>用注音等輸入法時，<span class="cap"><kbd data-mod>⌘</kbd><kbd>C</kbd></span> 也能複製。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.10.0">完整說明</a></p>
     </div>
   </section>
@@ -179,6 +336,19 @@
     <div class="release-body">
       <h2>圓角表格，更舒服的版面</h2>
       <p>表格有圓角，留白也更多。內文和標題的間距更一致，行距可以自己選。</p>
+      <details class="release-all">
+        <summary>全部 4 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>行距可以在設定裡選，自訂主題也可以指定。</li>
+          <li><span class="cap"><kbd data-mod>⌥</kbd><kbd data-mod>⌘</kbd><kbd>1</kbd></span> 到 <span class="cap"><kbd data-mod>⌥</kbd><kbd data-mod>⌘</kbd><kbd>9</kbd></span> 把目前的檔案放進快速欄位，要取代舊的之前會先問。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>表格有圓角，表頭有底色，留白也更多。</li>
+          <li>內文改成 16 px，間距更舒服，欄寬稍微縮窄。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.9.0">完整說明</a></p>
     </div>
   </section>
@@ -191,6 +361,35 @@
     <div class="release-body">
       <h2>設定頁</h2>
       <p>所有設定都在同一頁（<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>）。macOS 可以開啟視窗毛玻璃效果，還有九個快速欄位可以放常用的檔案。大檔案和大資料夾裡的搜尋和側欄快了很多。</p>
+      <details class="release-all">
+        <summary>全部 14 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>設定頁（<span class="cap"><kbd data-mod>⌘</kbd><kbd>,</kbd></span>）：主題預覽、字級和其他所有設定都在這裡，可以全用鍵盤操作。</li>
+          <li>macOS 的毛玻璃效果，可以只套用在側欄或整個視窗。</li>
+          <li>每個資料夾有九個快速欄位，按一個鍵就能打開。</li>
+          <li>程式碼可以改用比較柔和的配色。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>整個 app 的顏色和圓角統一，每個主題的對比都更清楚。</li>
+        </ul>
+        <h3>更快</h3>
+        <ul>
+          <li>在 8 MB 的文件裡搜尋，從 84 到 123 毫秒縮短到 17 到 33 毫秒。</li>
+          <li>有 4,000 列的側欄，建立速度快 30 倍，打字時的負擔也變輕。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>表格會跟著頁面寬度調整。</li>
+          <li>粗體用回正確的字型。</li>
+          <li>像 $3.3 billion 這樣的金額不會再被當成數學式。</li>
+          <li>使用注音和拼音輸入法時，快捷鍵也能用。</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>Z</kbd></span> 恢復正常，選好的主題也會記住。</li>
+          <li>心智圖的文字會跟著縮放。</li>
+          <li>在 tmux 裡，<code>rmdv</code> 指令找得到正在執行的視窗。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.8.0">完整說明</a></p>
     </div>
   </section>
@@ -203,6 +402,23 @@
     <div class="release-body">
       <h2>重新整理，收合心智圖</h2>
       <p><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> 重新整理檔案和資料夾。文件心智圖可以收合到你選的層級，太寬的表格可以左右捲動。</p>
+      <details class="release-all">
+        <summary>全部 5 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>R</kbd></span> 重新整理檔案和資料夾，還沒存的內容不會不見。</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>R</kbd></span> 在 Finder 顯示檔案，<span class="cap"><kbd data-mod>⌘</kbd><kbd data-mod>⌥</kbd><kbd>C</kbd></span> 複製路徑。</li>
+          <li>在心智圖裡，按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span> 再按 <span class="cap"><kbd>0</kbd></span> 到 <span class="cap"><kbd>6</kbd></span>，可以收合到那一層。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>太寬的表格會配合頁面，放不下就左右捲動。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>rmdv 已經開著時，從 Finder 打開檔案也會正常顯示。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.7.0">完整說明</a></p>
     </div>
   </section>
@@ -215,6 +431,22 @@
     <div class="release-body">
       <h2>從 app 安裝指令</h2>
       <p>在 macOS 和 Linux 上，可以從 app 直接安裝 <code>rmdv</code> 指令。在 Mac 上，可以從 Finder 打開 Markdown、文字、JSON、YAML、TOML 和 LaTeX 檔案。</p>
+      <details class="release-all">
+        <summary>全部 4 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>在 macOS 和 Linux 上，從 app 就能安裝 <code>rmdv</code> 指令。</li>
+          <li>從 Finder 打開 Markdown、文字、JSON、YAML、TOML 和 LaTeX 檔案。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>心智圖裡的按鍵提示，只列出當下能用的按鍵。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>中日韓文字和混排都能穩定顯示，全形標點旁邊的強調也是。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.6.0">完整說明</a></p>
     </div>
   </section>
@@ -227,11 +459,167 @@
     <div class="release-body">
       <h2>把資料夾變成地圖</h2>
       <p>把整個資料夾攤成心智圖，直接在裡面預覽檔案。心智圖可以用鍵盤、滾輪或觸控板縮放。</p>
+      <details class="release-all">
+        <summary>全部 4 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>整個資料夾的心智圖（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd></span>），旁邊可以預覽選到的檔案。</li>
+          <li>用 <span class="cap"><kbd>+</kbd></span>、<span class="cap"><kbd>−</kbd></span>、<span class="cap"><kbd>0</kbd></span>、滾輪或兩指縮放心智圖。</li>
+          <li>編輯時是專心寫作的全螢幕頁面，換到別的檔案也不會丟掉還沒存的內容。</li>
+        </ul>
+        <h3>更快</h3>
+        <ul>
+          <li>很長的預覽在背景載入。</li>
+        </ul>
+      </details>
       <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.5.0">完整說明</a></p>
     </div>
   </section>
 
-  <p class="fine release-older">0.1.0 到 0.4.0（2026 年 5 月到 6 月）陸續做出最早的 Markdown 閱讀器、圖表、數學式、心智圖、資料夾搜尋、指令列和自動更新。說明在 <a href="https://github.com/minchenlee/rmdv/releases">GitHub</a>。</p>
+  <section class="release" id="v0.4.0">
+    <div class="release-meta">
+      <a href="#v0.4.0">v0.4.0</a>
+      <time datetime="2026-06-23">2026 年 6 月 23 日</time>
+    </div>
+    <div class="release-body">
+      <h2>用 Markdown 讀 PDF</h2>
+      <p>打開 PDF，就像讀一般筆記一樣讀裡面的文字。</p>
+      <details class="release-all">
+        <summary>全部 2 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>在 macOS 和 Linux 上，PDF 會轉成 Markdown 顯示，也會列在檔案樹裡。</li>
+          <li>給腳本用的 <code>rmdv screenshot</code>、<code>rmdv resize</code> 和 <code>rmdv theme</code>。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.4.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.3.0">
+    <div class="release-meta">
+      <a href="#v0.3.0">v0.3.0</a>
+      <time datetime="2026-06-14">2026 年 6 月 14 日</time>
+    </div>
+    <div class="release-body">
+      <h2>改名，資料也能變成心智圖</h2>
+      <p>mdv 改名為 rmdv，JSON 和 YAML 檔案可以用心智圖打開。</p>
+      <details class="release-all">
+        <summary>全部 6 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>M</kbd></span> 可以把 JSON 和 YAML 變成心智圖。</li>
+          <li>app 各處都有按鍵提示，也有收起側欄的按鈕。</li>
+          <li>可以用自己的主題，也有指令打開主題資料夾。</li>
+        </ul>
+        <h3>改變</h3>
+        <ul>
+          <li>mdv 改名為 rmdv，設定會自動搬過來。</li>
+          <li>更新通知更清楚。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>離開全螢幕後，版面會正確重排。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.3.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.2">
+    <div class="release-meta">
+      <a href="#v0.2.2">v0.2.2</a>
+      <time datetime="2026-06-14">2026 年 6 月 14 日</time>
+    </div>
+    <div class="release-body">
+      <h2>從 app 更新</h2>
+      <p>有新版本時 rmdv 會提示，大文件用的記憶體也更少。</p>
+      <details class="release-all">
+        <summary>全部 2 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>app 裡會提示有新版本，按一下就能更新。</li>
+        </ul>
+        <h3>更快</h3>
+        <ul>
+          <li>大文件用的記憶體更少。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.2">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.1">
+    <div class="release-meta">
+      <a href="#v0.2.1">v0.2.1</a>
+      <time datetime="2026-06-09">2026 年 6 月 9 日</time>
+    </div>
+    <div class="release-body">
+      <h2>圖表、數學式和心智圖</h2>
+      <p>Mermaid、Graphviz 和 LaTeX 直接畫在頁面裡。文件可以變成心智圖，整個資料夾都能搜尋，也能用指令操作視窗。</p>
+      <details class="release-all">
+        <summary>全部 9 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>Mermaid 和 Graphviz 圖表，可以放大看。</li>
+          <li><code>$$</code> 之間的數學式，由 app 自己排版。</li>
+          <li>可以閱讀 LaTeX 的 <code>.tex</code> 檔。</li>
+          <li>用文件標題畫成的心智圖。</li>
+          <li>搜尋整個資料夾的檔案（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd></span>）。</li>
+          <li>可以用指令打開檔案、跳到某一節、查詢目前顯示的內容。</li>
+          <li>按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>K</kbd></span> 再按 <span class="cap"><kbd>0</kbd></span> 到 <span class="cap"><kbd>6</kbd></span> 可以收合標題。</li>
+          <li>頁尾狀態列、可以調整的字級，程式碼也支援更多語言。</li>
+          <li><span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd></span> 顯示隱藏檔。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.1">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.2.0">
+    <div class="release-meta">
+      <a href="#v0.2.0">v0.2.0</a>
+      <time datetime="2026-05-10">2026 年 5 月 10 日</time>
+    </div>
+    <div class="release-body">
+      <h2>長文件不用等</h2>
+      <p>只畫畫面上看得到的部分，長文件捲動更順。</p>
+      <details class="release-all">
+        <summary>全部 2 項更新</summary>
+        <h3>更快</h3>
+        <ul>
+          <li>只畫出畫面上看得到的部分，長文件捲動更順。</li>
+          <li>啟動更快，程式碼的顏色算過一次就會留著用。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.2.0">完整說明</a></p>
+    </div>
+  </section>
+
+  <section class="release" id="v0.1.0">
+    <div class="release-meta">
+      <a href="#v0.1.0">v0.1.0</a>
+      <time datetime="2026-05-10">2026 年 5 月 10 日</time>
+    </div>
+    <div class="release-body">
+      <h2>第一個版本</h2>
+      <p>原生的 Markdown 閱讀器，有檔案樹、搜尋、主題和自動重新載入。</p>
+      <details class="release-all">
+        <summary>全部 7 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>原生顯示 Markdown：清單、表格、程式碼、引言和強調。</li>
+          <li>檔案樹、指令面板和最近的檔案。</li>
+          <li>用 Tree-sitter 為程式碼上色。</li>
+          <li>淺色和深色主題，支援中日韓文字。</li>
+          <li>在文件裡搜尋，用鍵盤移動。</li>
+          <li>檔案在外面被改了會自動重新載入。</li>
+          <li>把檔案拖進視窗就能打開。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.1.0">完整說明</a></p>
+    </div>
+  </section>
 </main>
 
 <footer class="site-footer">
