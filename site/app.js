@@ -172,21 +172,7 @@
       button.classList.toggle('paused', video.paused);
       button.setAttribute('aria-label', video.paused ? button.dataset.play : button.dataset.pause);
     };
-    // Cloudflare's static files ignore Range requests, and Safari plays no video
-    // from such a server. So fetch the whole file, in the first format this
-    // browser can decode, and play it from memory.
-    let loaded;
-    const load = () => loaded ??= (async () => {
-      const source = [...video.querySelectorAll('source')].find((s) => video.canPlayType(s.type));
-      const answer = await fetch(source.src);
-      if (!answer.ok) throw new Error(`${answer.status}`);
-      video.preload = 'auto';
-      video.src = URL.createObjectURL(await answer.blob());
-    })().catch(() => { loaded = undefined; });
-    const play = async () => {
-      await load();
-      if (wanted && visible) await video.play().catch(() => {});
-    };
+    const play = () => video.play().catch(() => {});
     const paint = () => {
       const t = video.currentTime;
       steps.forEach((s, i) => {
@@ -209,7 +195,7 @@
       if (video.readyState >= 1) seek();
       else {
         video.addEventListener('loadedmetadata', seek, { once: true });
-        load();
+        video.load();
       }
     }));
     const watch = () => new IntersectionObserver(([e]) => {
