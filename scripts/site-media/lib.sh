@@ -1,4 +1,4 @@
-# Shared by shots.sh and tour.sh: one private rmdv on its own virtual display.
+# Shared by shots.sh and docs.sh: one private rmdv on its own virtual display.
 # Needs Xvfb, xdotool, ffmpeg, a software Vulkan driver (mesa-vulkan-drivers),
 # and a CJK system font. RMDV points at the binary to photograph.
 set -euo pipefail

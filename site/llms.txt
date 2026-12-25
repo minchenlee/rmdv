@@ -10,7 +10,7 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 
 ## Product
 
-- [Home page](https://rmdv.mclee.dev/): Screen recording, features, measurements, shortcuts, FAQ, and downloads.
+- [Home page](https://rmdv.mclee.dev/): Short film, features, measurements, shortcuts, FAQ, and downloads.
 - [Home page in Traditional Chinese](https://rmdv.mclee.dev/zh-tw/): The same page, 繁體中文.
 
 ## Documentation

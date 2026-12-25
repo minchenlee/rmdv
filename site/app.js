@@ -156,7 +156,7 @@
     });
   });
 
-  // ── the recording ──────────────────────────────────────
+  // ── the film ───────────────────────────────────────────
   // The poster is an ordinary image. The video loads after it, plays only
   // while on screen, and never starts by itself under reduced motion or
   // data saving; the button and the steps still play it.
