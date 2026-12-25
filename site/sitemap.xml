@@ -24,4 +24,172 @@
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/changelog/"/>
     <lastmod>2026-12-24</lastmod>
   </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/install/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/install/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/install/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/install/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/install/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/install/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/quick-start/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/quick-start/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/quick-start/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/quick-start/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/quick-start/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/quick-start/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/reading/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/reading/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/reading/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/reading/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/reading/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/reading/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/editing/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/editing/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/editing/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/editing/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/editing/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/editing/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/changes/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/changes/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/changes/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/changes/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/changes/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/changes/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/search/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/search/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/search/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/search/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/search/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/search/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/mindmap/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/mindmap/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/mindmap/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/mindmap/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/mindmap/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/mindmap/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/formats/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/formats/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/formats/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/formats/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/formats/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/formats/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/export/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/export/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/export/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/export/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/export/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/export/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/cli/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/cli/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/cli/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/cli/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/cli/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/cli/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/shortcuts/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/shortcuts/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/shortcuts/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/shortcuts/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/shortcuts/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/shortcuts/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/settings/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/settings/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/settings/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/settings/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/settings/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/settings/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/docs/troubleshooting/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/troubleshooting/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/troubleshooting/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://rmdv.mclee.dev/zh-tw/docs/troubleshooting/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/troubleshooting/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/troubleshooting/"/>
+    <lastmod>2026-12-24</lastmod>
+  </url>
 </urlset>

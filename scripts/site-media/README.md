@@ -13,6 +13,7 @@ system font.
     scripts/site-media/shots.sh     # about two minutes
     scripts/site-media/tour.sh      # about 45 seconds, in real time
     scripts/site-media/encode.sh
+    scripts/site-media/docs.sh      # the pictures in the documentation, about a minute
 
 - `operator-guide-changed.md` replaces a note of the folder for the change marks picture.
 - `vault/` is the sample folder in the pictures. Tidepool is made up.

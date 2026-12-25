@@ -13,6 +13,11 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 - [Home page](https://rmdv.mclee.dev/): Screen recording, features, measurements, shortcuts, FAQ, and downloads.
 - [Home page in Traditional Chinese](https://rmdv.mclee.dev/zh-tw/): The same page, 繁體中文.
 
+## Documentation
+
+- [Documentation](https://rmdv.mclee.dev/docs/): Installing, reading, editing, change marks, search, Mindmap, file formats, export, command line, shortcuts, settings. Also in [Traditional Chinese](https://rmdv.mclee.dev/zh-tw/docs/).
+- [Command line](https://rmdv.mclee.dev/docs/cli/): Every command and its output, for scripts and AI agents.
+
 ## Source and releases
 
 - [GitHub repository](https://github.com/minchenlee/rmdv): Source code, issue tracker, pull requests. MIT license.

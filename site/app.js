@@ -6,10 +6,11 @@
   const $ = (s) => document.querySelector(s);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // Non-mac: show Ctrl instead of ⌘ on every keycap marked data-mod.
+  // Non-mac: show Ctrl and Alt instead of ⌘ and ⌥ on every keycap marked data-mod.
   if (!mac) {
     document.querySelectorAll('kbd[data-mod]').forEach((k) => {
       if (k.textContent === '⌘') k.textContent = 'Ctrl';
+      if (k.textContent === '⌥') k.textContent = 'Alt';
     });
     document.querySelectorAll('[data-modtext]').forEach((t) => {
       t.textContent = t.textContent.replace('⌘', 'Ctrl+').replace('⇧', 'Shift+');
@@ -262,8 +263,13 @@
     run: () => s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }),
   }));
   const go = (url) => () => { location.href = url; };
+  // On a documentation page: every other page.
+  const docs = [...document.querySelectorAll('.docs-nav a')].map((a) => ({
+    label: a.textContent, hint: '', run: go(a.href),
+  }));
   const home = zh ? '/zh-tw/' : '/';
   const commands = [
+    ...docs,
     { label: say('Switch light or dark', '切換深淺色'), hint: 't', run: toggleTheme },
     { label: say('Go to top', '回到最上面'), hint: 'g', run: () => window.scrollTo({ top: 0 }) },
     ...sections,
