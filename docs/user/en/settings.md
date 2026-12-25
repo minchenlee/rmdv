@@ -46,7 +46,7 @@ Press <kbd>⌘,</kbd> to open Settings. Changes apply at once.
 
 ## Themes
 
-rmdv has 12 themes: One Light and Dark, macOS Light and Dark, GitHub Light and Dark, Solarized Light and Dark, Gruvbox Dark, Nord, Dracula, and Tokyo Night. More come with it, such as Catppuccin, Rosé Pine and Everforest. They follow the 12 in Settings.
+rmdv has 41 themes. The 12 main ones come first in Settings: One Light and Dark, macOS Light and Dark, GitHub Light and Dark, Solarized Light and Dark, Gruvbox Dark, Nord, Dracula, and Tokyo Night. The other 29 follow, such as Catppuccin, Rosé Pine and Everforest.
 
 ## Add your own theme
 
@@ -65,7 +65,7 @@ accent = "#e5a06b"
 keyword = "#c678dd"
 ```
 
-`extends` names a built-in theme. Anything you leave out comes from that theme. rmdv shows the new theme in Settings, and follows the file while you change it.
+`extends` names one of the 12 main themes. Anything you leave out comes from that theme. rmdv shows the new theme in Settings, and follows the file while you change it.
 
 You can also bring a theme from VS Code or Base16:
 

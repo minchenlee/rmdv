@@ -62,7 +62,10 @@ machine-readable IPC control interface.
   crash or a power cut
 - Files rmdv cannot write back as they are (PDFs, CSV tables, text whose
   encoding cannot be kept) open read-only
-- 12 built-in theme presets: One Light/Dark, macOS Light/Dark, GitHub Light/Dark, Solarized Light/Dark, Gruvbox, Nord, Dracula, and Tokyo Night
+- 41 built-in themes: One Light/Dark, macOS Light/Dark, GitHub Light/Dark,
+  Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night, and 29 more such as
+  Catppuccin, Rosé Pine and Everforest; `rmdv theme import` adds VS Code and
+  Base16 themes
 - Match the system appearance: pick one light and one dark theme, and rmdv
   switches between them when the system does
 - Keyboard-first: `j`/`k`/`g`/`G`, Space and Home/End scroll the reader; `[`/`]`
@@ -93,7 +96,7 @@ machine-readable IPC control interface.
 | ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
 | Mindmap of a document (`⌘M`) | Tree-sitter highlighting |
 | ![A deeply nested document with outline and breadcrumb navigation](site/assets/shot-search.webp) | ![The demo vault shown in a light theme](site/assets/shot-themes.webp) |
-| Vault-wide search (`⌘⇧F`) | 12 built-in theme presets |
+| Vault-wide search (`⌘⇧F`) | 41 built-in themes |
 | ![A notes document with task lists and tables, updated live](site/assets/shot-livereload.webp) | |
 | Live reload | |
 

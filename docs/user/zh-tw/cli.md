@@ -33,7 +33,7 @@ git show HEAD:README.md | rmdv -
 | `rmdv search <words>` | 搜尋資料夾並顯示結果 |
 | `rmdv reveal <file>` | 打開檔案，並在檔案清單裡標出來 |
 | `rmdv current` | 輸出目前的檔案、行號、資料夾和模式 |
-| `rmdv theme set <name>` | 換成內建的主題 |
+| `rmdv theme set <name>` | 換成 12 個主要[主題](settings.md#themes)之一 |
 | `rmdv screenshot <file.png>` | 把視窗畫面存成圖片 |
 | `rmdv resize <width> <height>` | 調整視窗大小 |
 | `rmdv focus` | 把視窗帶到最前面 |

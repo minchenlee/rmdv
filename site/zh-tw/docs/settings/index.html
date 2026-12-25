@@ -128,7 +128,7 @@
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">設定</th><th scope="col">作用</th></tr></thead><tbody><tr><td>Themes folder</td><td>打開放自訂主題的資料夾</td></tr>
 <tr><td>Preferences file</td><td>顯示 rmdv 把這些設定存在哪裡</td></tr></tbody></table></div>
 <h2 id="themes">主題</h2>
-<p>rmdv 有 12 個主題：One Light 和 Dark、macOS Light 和 Dark、GitHub Light 和 Dark、Solarized Light 和 Dark、Gruvbox Dark、Nord、Dracula，以及 Tokyo Night。另外還附了更多主題，例如 Catppuccin、Rosé Pine 和 Everforest，在設定裡排在這 12 個後面。</p>
+<p>rmdv 有 41 個主題。設定裡排在前面的是 12 個主要主題：One Light 和 Dark、macOS Light 和 Dark、GitHub Light 和 Dark、Solarized Light 和 Dark、Gruvbox Dark、Nord、Dracula，以及 Tokyo Night。後面還有另外 29 個，例如 Catppuccin、Rosé Pine 和 Everforest。</p>
 <h2 id="add-your-own-theme">加入自己的主題</h2>
 <p>執行 <code>rmdv theme dir</code> 看主題要放在哪裡，然後在那裡存一個 <code>.toml</code> 結尾的檔案：</p>
 <div class="doc-code"><pre class="code" data-lang="toml" tabindex="0"><code>name = &quot;My Theme&quot;
@@ -141,7 +141,7 @@ accent = &quot;#e5a06b&quot;
 
 [syntax]
 keyword = &quot;#c678dd&quot;</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
-<p><code>extends</code> 填內建主題的名稱，沒寫的部分就沿用那個主題。新主題會出現在設定裡，之後你改這個檔案，rmdv 也會跟著更新。</p>
+<p><code>extends</code> 填 12 個主要主題之一的名稱，沒寫的部分就沿用那個主題。新主題會出現在設定裡，之後你改這個檔案，rmdv 也會跟著更新。</p>
 <p>也可以匯入 VS Code 或 Base16 的主題：</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv theme import my-theme.json
 rmdv theme import my-base16.yaml</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
