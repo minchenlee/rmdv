@@ -13,5 +13,5 @@
     { "family": "LM", "path": "assets/LatinModernMath.otf", "weight": 400 },
     { "family": "Icons", "path": "assets/lucide.ttf", "weight": 400 }
   ],
-  "render": { "scale": 1, "workers": 4, "fps": 60, "samples": 6, "mixing": "srgb", "glow": 0, "grain": 0, "encoding": "crf", "preset": "medium", "crf": 12, "includeAudio": false }
+  "render": { "scale": 1, "workers": 4, "fps": 60, "samples": 16, "shutter": 180, "adaptiveSamples": true, "mixing": "srgb", "glow": 0, "grain": 0, "encoding": "crf", "preset": "medium", "crf": 12, "includeAudio": false }
 }

@@ -24,7 +24,7 @@ Needs: `Xvfb`, `xdotool`, `ffmpeg` (with libwebp), a software Vulkan driver
 ## The film
 
 `film/` is a [Mografy](https://github.com/mografy/mografy) project: the rmdv
-window redrawn in TypeScript, 1920 x 1200, 60 frames a second, 23.4 seconds. It
+window redrawn in TypeScript, 1920 x 1200, 60 frames a second, 24.1 seconds. It
 has no words of its own, so both languages share it, and it ends on its first
 frame.
 
