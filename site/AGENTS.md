@@ -32,6 +32,7 @@ It is separate from the Rust application and has no Cargo build boundary.
   Keep the page usable with the static HTML when JavaScript enhancement fails.
 - Both pages share `style.css` and `app.js`. Text that `app.js` shows is either
   in a `data-` attribute of the page or goes through its `say(english, chinese)`.
+- Cloudflare's static files ignore Range requests, so Safari cannot play a video by its address. `app.js` fetches the recording whole and plays it from memory (`blob:` in the CSP). Keep the `codecs` in each `<source>` type: it picks the format.
 - The recording and the app pictures come from [`../scripts/site-media/`](../scripts/site-media/README.md).
   `data-at` on the `.tour-step` buttons is the start of each step in seconds.
 - The Homebrew command is in both pages with `hidden`. Remove `hidden` only
