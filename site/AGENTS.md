@@ -14,7 +14,7 @@ It is separate from the Rust application and has no Cargo build boundary.
 
 - [`index.html`](index.html) — page structure, metadata, JSON-LD, and inline bootstrap
 - [`zh-tw/index.html`](zh-tw/index.html) — the same page in Traditional Chinese, edited by hand together with `index.html`
-- [`changelog/index.html`](changelog/index.html) and [`zh-tw/changelog/index.html`](zh-tw/changelog/index.html) — what each version brings; a release adds its entry at the top of both, with the version as the `id`. The app's update banner opens this page
+- [`changelog/index.html`](changelog/index.html) and [`zh-tw/changelog/index.html`](zh-tw/changelog/index.html) — what each version brings; a release adds its entry at the top of both, with the version as the `id`. Under the few sentences and the picture, the "All changes" list names every change in the release notes, one short line each; only the newest version has it open. The app's update banner opens this page
 - [`docs/`](docs/index.html), [`zh-tw/docs/`](zh-tw/docs/index.html) — the documentation, built from the Markdown in [`../docs/user/`](../docs/user/); never edit these pages by hand
 - [`docs.css`](docs.css) — layout of the documentation pages; they also use `style.css` and `app.js`
 - [`app.js`](app.js) — download choice, recording, theme gallery, keyboard layer, and command palette
