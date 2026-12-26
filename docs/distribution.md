@@ -43,13 +43,14 @@ owner's; everything else is in the repository.
 ## Homebrew (macOS cask, own tap)
 
 rmdv ships a signed, notarized `.dmg` per architecture, so it is a **cask**
-(an app), not a formula. It lives in our own tap, `minchenlee/homebrew-rmdv`,
-until it is well known enough for `homebrew/cask` (which asks for a notable
-project: stars, forks, outside users).
+(an app), not a formula. It lives in the owner's shared tap,
+`minchenlee/homebrew-tap` (next to c9watch), until it is well known enough for
+`homebrew/cask` (which asks for a notable project: stars, forks, outside
+users).
 
 Users install with:
 
-    brew install --cask minchenlee/rmdv/rmdv
+    brew install --cask minchenlee/tap/rmdv
 
 The cask installs `rmdv.app` and links the `rmdv` command to
 `Contents/MacOS/rmdv`, so the CLI works without the in-app "Install CLI".
@@ -68,15 +69,15 @@ Files:
 
 One-time setup (owner):
 
-1. Create the public repository `minchenlee/homebrew-rmdv` (the `homebrew-`
-   prefix is what makes `brew tap minchenlee/rmdv` find it).
-2. Push the first cask: copy `packaging/homebrew/rmdv.rb` to `Casks/rmdv.rb`
-   in that repository and commit.
-3. Check it on a Mac: `brew install --cask minchenlee/rmdv/rmdv`, then
-   `brew audit --cask --online minchenlee/rmdv/rmdv`.
-4. For automatic updates: create a fine-grained token with Contents
-   read/write on `minchenlee/homebrew-rmdv` only, and save it in this
-   repository as the Actions secret `HOMEBREW_TAP_TOKEN`.
+1. Add the first cask to the tap: `packaging/homebrew/rmdv.rb` copied to
+   `Casks/rmdv.rb` in `minchenlee/homebrew-tap` (the `homebrew-` prefix is what
+   makes `brew tap minchenlee/tap` find it).
+2. Check it on a Mac: `brew install --cask minchenlee/tap/rmdv`, then
+   `brew audit --cask --online minchenlee/tap/rmdv`.
+3. For automatic updates: create a fine-grained token with Contents
+   read/write on `minchenlee/homebrew-tap` only, and save it in this
+   repository as the Actions secret `HOMEBREW_TAP_TOKEN`. The workflow only
+   touches `Casks/rmdv.rb` there.
 
 If `/usr/local/bin/rmdv` already exists from the in-app "Install CLI" (Intel
 Macs, where Homebrew's prefix is `/usr/local`), `brew` refuses to overwrite
