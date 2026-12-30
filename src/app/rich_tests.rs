@@ -1770,6 +1770,73 @@ fn rich_text_structure_app_rows_show_numbers_tasks_quotes_and_nesting() {
 }
 
 #[test]
+fn note_syntax_app_callout_rows_share_a_box() {
+    use crate::edit::{Lead, Level};
+    let mut h = H::new("> [!note]\n> Body\n>\n> - item\n\n> [!tip] Own\n\n> quote\n");
+    let icon = |kind| Level::Callout {
+        icon: crate::render::callout_glyph(kind),
+    };
+    let body = spec_of(&h.app, "Body");
+    assert_eq!(body.levels, vec![icon("note")]);
+    assert_eq!((body.lead, body.title), (Lead::Quote, None));
+    assert_eq!(spec_of(&h.app, "item").levels[0], icon("note"));
+    let title = rd(&h.app).view.spec(0).unwrap();
+    assert_eq!(title.title.as_deref(), Some("Note"));
+    assert_eq!(title.text_str(), "");
+    assert_eq!(spec_of(&h.app, "Own").title.as_deref(), Some("Tip"));
+    assert_eq!(spec_of(&h.app, "quote").levels, vec![Level::Quote]);
+    let boxes = {
+        let inner = rd(&h.app).view.0.borrow();
+        inner.callout_boxes(0, &(0.0..1e6))
+    };
+    assert_eq!(boxes.len(), 2, "one box per callout: {boxes:?}");
+    let (a, b) = (boxes[0].0, boxes[1].0);
+    assert!(a.y + a.height < b.y);
+    // The text is inside the box, and typing there grows it.
+    let k = row_with(&h.app, "item");
+    let r = h.row_rect(k);
+    assert!(r.y > a.y && r.y + r.height < a.y + a.height + h.row_rect(k).height);
+    h.click_row(row_with(&h.app, "Own"), 2.0);
+    h.type_text("My ");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        "> [!note]\n> Body\n>\n> - item\n\n> [!tip] My Own\n\n> quote\n"
+    );
+}
+
+#[test]
+fn note_syntax_app_a_highlight_has_one_box_a_line() {
+    use crate::edit::text_layout::Deco;
+    let h = H::new("a ==b **c** d== e\n");
+    let inner = rd(&h.app).view.0.borrow();
+    let marks = inner.rows[0].shaped.as_ref().unwrap().decos.iter();
+    assert_eq!(marks.filter(|d| matches!(d, Deco::Mark(_))).count(), 1);
+}
+
+#[test]
+fn note_syntax_app_wikilinks_lead_to_their_file() {
+    let dir = std::env::temp_dir().join(format!("rmdv-wiki-page-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("Other.md"), "# Other\n").unwrap();
+    std::fs::write(dir.join("sub/Deep.md"), "# Deep\n").unwrap();
+    let mut h = H::new("[[Other]] [[Deep#Part]] [[Gone]]\n");
+    h.app.file = Some(dir.join("a.md"));
+    h.app.workspace = Some(dir.clone());
+    h.app.workspace_files = vec![dir.join("Other.md"), dir.join("sub/Deep.md")];
+    let ends = |app: &mut App, url: &str, want: &str| {
+        let got = app.resolved_link(url).replace('\\', "/");
+        assert!(got.ends_with(want), "{url}: {got}");
+    };
+    ends(&mut h.app, "wiki:Other", "/Other.md");
+    ends(&mut h.app, "wiki:Deep#Part", "/sub/Deep.md#Part");
+    ends(&mut h.app, "wiki:#Here", "#Here");
+    ends(&mut h.app, "https://a.b/", "https://a.b/");
+    // Nothing of that name: the click says so.
+    ends(&mut h.app, "wiki:Gone", "wiki:Gone");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn rich_text_structure_app_task_box_click_toggles_in_the_reading_state() {
     let src = "- [ ] todo\n";
     let mut h = H::new(src);

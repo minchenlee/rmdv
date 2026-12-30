@@ -264,6 +264,9 @@ pub struct Syntax {
     pub no_eol: bool,
     /// The task box of a task item, on the first leaf of the item only.
     pub task: Option<TaskBox>,
+    /// The leaf is the title of a callout: the first leaf of a quote, which
+    /// starts with `[!note]`. The rest of the quote is the callout's text.
+    pub callout: Option<CalloutBox>,
     /// How each container of `Node::path` prefixes the node's lines, one
     /// entry per container (empty strings for a list). Empty when not
     /// recorded: the writer then uses `opener`, `indent` and defaults.
@@ -298,6 +301,7 @@ pub struct Heads {
     /// The lines fit while these are still true of the leaf.
     pub levels: Vec<Prefix>,
     pub task: Option<TaskBox>,
+    pub callout: Option<CalloutBox>,
     pub role: Role,
     pub setext: bool,
     pub lines: Vec<String>,
@@ -324,6 +328,15 @@ pub struct TaskBox {
     pub checked: bool,
     /// The box as written, with the whitespace after it (`"[X] "`). A
     /// rewritten node uses it while it matches `checked`.
+    pub raw: String,
+}
+
+/// The marker of a callout (`[!note]`) before its title.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct CalloutBox {
+    /// In lower case: `"note"`.
+    pub kind: String,
+    /// The marker as written, with the whitespace after it (`"[!NOTE] "`).
     pub raw: String,
 }
 
@@ -454,6 +467,16 @@ impl Node {
     /// `Some(checked)` when the leaf is the first leaf of a task item.
     pub fn task(&self) -> Option<bool> {
         self.syntax.task.as_ref().map(|t| t.checked)
+    }
+
+    /// The kind of callout (`"note"`) the leaf is the title of.
+    pub fn callout(&self) -> Option<&str> {
+        self.syntax.callout.as_ref().map(|c| c.kind.as_str())
+    }
+
+    /// A text leaf that shows nothing: no text and no callout marker.
+    pub fn is_blank_text(&self) -> bool {
+        self.syntax.callout.is_none() && self.rich().is_some_and(Rich::is_blank)
     }
 
     /// Number of lists the leaf is in (0 outside a list).

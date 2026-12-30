@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
-use super::markdown_spell::{canonical, heads_of, source_of, writes_setext, Place};
-use super::{Around, BlockChange, InputRule, ItemPlace};
+use super::markdown_spell::{canonical, heads_of, reads_apart, source_of, writes_setext, Place};
+use super::markdown_tokens::{self, could_be_token, written_link};
+use super::{Around, BlockChange, InputRule, ItemPlace, Typed};
+use crate::compat::{callout_head, WIKI_SCHEME};
 use crate::doc::document::{is_empty_head, is_later_leaf};
 use crate::doc::model::{
-    Alignment, Container, DiagramKind, Kind, Node, NodeId, Prefix, Role, Syntax, Table,
+    Alignment, CalloutBox, Container, DiagramKind, Kind, Node, NodeId, Prefix, Role, Syntax, Table,
 };
 use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
@@ -113,7 +115,27 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
         close: "`",
         mark: MarkKind::Code,
     },
+    InputRule::Inline {
+        open: "==",
+        close: "==",
+        mark: MarkKind::Highlight,
+    },
+    InputRule::Callout(|text| {
+        let head = callout_head(text)?;
+        (head.fold.is_none() && head.len == text.len()).then(|| CalloutBox {
+            kind: head.kind,
+            raw: format!("{text} "),
+        })
+    }),
     InputRule::Link,
+    InputRule::Token(|text, caret| {
+        let (start, shown) = markdown_tokens::typed(text, caret)?;
+        Some(Typed {
+            start,
+            text: shown.text,
+            link: shown.link,
+        })
+    }),
 ];
 
 /// The least gap between `a` and `b`. In a tight list (the deepest list
@@ -137,6 +159,14 @@ pub(super) fn separator(a: &Node, b: &Node) -> String {
     // An empty list item's first leaf (e.g. `-\n  - sub`) closes the item
     // in CommonMark if a blank line separates it from its continuation block.
     if is_empty_head(a, b) {
+        return String::new();
+    }
+    // The title of a callout and its text are lines of one paragraph.
+    if a.callout().is_some()
+        && a.path == b.path
+        && b.role() == Some(Role::Paragraph)
+        && reads_apart(a, b)
+    {
         return String::new();
     }
     if let Some(l) = list {
@@ -163,7 +193,7 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
     // Images, math and paragraphs the model cannot hold are paragraphs in
     // the file; `Opaque` may be one.
     let paragraph = |n: &Node| match n.kind() {
-        Kind::Text { role, rich } => *role == Role::Paragraph && !rich.is_blank(),
+        Kind::Text { role, .. } => *role == Role::Paragraph && !n.is_blank_text(),
         Kind::Diagram { kind, .. } => *kind == DiagramKind::Math,
         Kind::Image { .. } | Kind::Opaque => true,
         _ => false,
@@ -193,7 +223,7 @@ fn cannot_interrupt(a: &Node, b: &Node, common: usize) -> bool {
     if !matches!(b.path.get(l + 1), Some(Container::Item { .. })) {
         return false;
     }
-    let empty = b.is_text() && b.rich().is_some_and(Rich::is_blank);
+    let empty = b.is_blank_text();
     let ordered = matches!(b.path[l], Container::List { ordered: true, .. });
     empty || (ordered && list_start(b, l + 1).is_some_and(|n| n != 1))
 }
@@ -208,6 +238,13 @@ pub(super) fn has_blank_line(gap: &str) -> bool {
 pub(super) fn blank_gap(gap: &str) -> bool {
     gap.lines()
         .all(|l| l.chars().all(|c| c.is_whitespace() || c == '>'))
+}
+
+/// The leaf is written as the text of a footnote (`[^1]: …`).
+pub(super) fn starts_note(node: &Node) -> bool {
+    node.role() == Some(Role::Paragraph)
+        && !node.is_item()
+        && node.rich().is_some_and(markdown_tokens::is_note)
 }
 
 pub(super) fn continues(a: &Node) -> bool {
@@ -566,13 +603,15 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) -> bool {
         return false;
     }
     let Some((d, common)) = item_left(prev, node) else {
-        // Two blocks of indented code would be one.
+        // Two blocks of indented code would be one, and after a footnote it
+        // would be a part of the note.
         let same = prev
             .path
             .iter()
             .map(Container::key)
             .eq(node.path.iter().map(Container::key));
-        if same && prev.syntax.indented && node.syntax.indented {
+        let takes = prev.syntax.indented || starts_note(prev);
+        if same && takes && node.syntax.indented {
             if let Some((_, code_lines)) = indented_code_lines(node) {
                 fence_indented(node, &code_lines);
                 return true;
@@ -606,7 +645,7 @@ pub(super) fn avoid_list_swallow(prev: &Node, node: &mut Node) -> bool {
         return true;
     }
     // An empty list item cannot continue across a blank line in CommonMark.
-    if prev.path.len() == d + 1 && prev.rich().is_some_and(Rich::is_blank) {
+    if prev.path.len() == d + 1 && prev.is_blank_text() {
         return false;
     }
     if node.is_text() {
@@ -1257,6 +1296,12 @@ pub(super) fn write_node(node: &Node) -> String {
     if let Some(b) = task_box(node).filter(|_| !blank) {
         first.push_str(&b);
     }
+    if let Some(c) = &node.syntax.callout {
+        first.push_str(if blank { c.raw.trim_end() } else { &c.raw });
+        if !blank && !c.raw.ends_with([' ', '\t']) {
+            first.push(' ');
+        }
+    }
     let lines = source.split('\n').count();
     let kept = heads_of(node, lines).filter(|_| !blank);
     let mut out = String::new();
@@ -1309,6 +1354,7 @@ pub(super) fn write_node(node: &Node) -> String {
             }
         }
         Role::Paragraph if !blank => body(&mut out, ""),
+        Role::Paragraph if node.callout().is_some() => out.push_str(&first),
         Role::Paragraph if item && !is_later_leaf(node) => {
             // An empty quote in an item would not read as text.
             let last = node
@@ -1869,6 +1915,14 @@ enum Open {
     Bold(Delim),
     Italic(Delim),
     Strike(StrikeDelim),
+    Highlight,
+    /// A link written with its text as one piece (`[[Note]]`, `[^1]`).
+    Piece(Arc<str>),
+}
+
+/// What is not a delimiter run of CommonMark.
+fn is_run(tag: &Open) -> bool {
+    !matches!(tag, Open::Link(_) | Open::Highlight | Open::Piece(_))
 }
 
 fn wanted(m: &Marks) -> Vec<Open> {
@@ -1884,6 +1938,9 @@ fn wanted(m: &Marks) -> Vec<Open> {
     }
     if m.strike {
         want.push(Open::Strike(m.strike_delim));
+    }
+    if m.highlight {
+        want.push(Open::Highlight);
     }
     want
 }
@@ -1917,10 +1974,15 @@ fn open_str(tag: &Open) -> &'static str {
         Open::Italic(d) => delim_str(*d, 1),
         Open::Strike(StrikeDelim::Double) => "~~",
         Open::Strike(StrikeDelim::Single) => "~",
+        Open::Highlight => "==",
+        Open::Piece(_) => "",
     }
 }
 
 fn close_into(tag: &Open, ctx: Context, out: &mut String) {
+    if *tag == Open::Highlight {
+        part_from_equals(out);
+    }
     match tag {
         Open::Link(url) => {
             out.push_str("](");
@@ -1928,6 +1990,13 @@ fn close_into(tag: &Open, ctx: Context, out: &mut String) {
             out.push(')');
         }
         other => out.push_str(open_str(other)),
+    }
+}
+
+/// An `=` of the text right before a `==` is escaped: `===` is no mark.
+fn part_from_equals(out: &mut String) {
+    if out.ends_with('=') && !out.ends_with("\\=") && !out.ends_with("==") {
+        out.insert(out.len() - 1, '\\');
     }
 }
 
@@ -1978,7 +2047,12 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
     // (kind, span, delimiter, strike delimiter)
     let mut spans: Vec<(MarkKind, std::ops::Range<usize>, Delim, StrikeDelim)> = Vec::new();
-    for kind in [MarkKind::Bold, MarkKind::Italic, MarkKind::Strike] {
+    for kind in [
+        MarkKind::Bold,
+        MarkKind::Italic,
+        MarkKind::Strike,
+        MarkKind::Highlight,
+    ] {
         let mut k = 0;
         while k < runs.len() {
             if !runs[k].1.get(kind) {
@@ -2048,6 +2122,39 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
     out
 }
 
+/// Highlights that go on where another style starts or ends are written as
+/// one on each side, and a `==` cannot stand next to a blank there: such
+/// blanks lose the mark, which does not show on them.
+fn part_marks(
+    text: &str,
+    segs: Vec<(std::ops::Range<usize>, Marks)>,
+) -> Vec<(std::ops::Range<usize>, Marks)> {
+    let mut out = Vec::with_capacity(segs.len());
+    for (k, (r, m)) in segs.iter().enumerate() {
+        let goes_on = |j: Option<usize>| j.and_then(|j| segs.get(j)).is_some_and(|s| s.1.highlight);
+        if !m.highlight || m.code {
+            out.push((r.clone(), m.clone()));
+            continue;
+        }
+        let body = &text[r.clone()];
+        let (mut a, mut b) = (r.start, r.end);
+        if goes_on(k.checked_sub(1)) {
+            a = r.end - body.trim_start().len();
+        }
+        if goes_on(Some(k + 1)) && a < b {
+            b = r.start + body.trim_end().len();
+        }
+        let mut plain = m.clone();
+        plain.highlight = false;
+        for (part, marks) in [(r.start..a, &plain), (a..b, m), (b..r.end, &plain)] {
+            if !part.is_empty() {
+                out.push((part, marks.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// Breaks that can be written as line ends: not at the edges of the text
 /// (an empty first or last line would end the block) and not right after
 /// another written break (an empty line would end the paragraph).
@@ -2090,10 +2197,25 @@ fn inline(
     // Emphasis and strike delimiters written: (byte in `out`, length,
     // closing).
     let mut delims: Vec<(usize, usize, bool)> = Vec::new();
-    let segs = segments(rich);
+    let mut segs = segments(rich);
+    if care != Care::None {
+        segs = part_marks(text, segs);
+    }
     for (s, (range, m)) in segs.iter().enumerate() {
         let (range, m) = (range.clone(), m);
         let mut want = wanted(m);
+        // A link with syntax of its own is written as a whole, inside every
+        // style it has.
+        let alone = |k: usize| segs.get(k).is_none_or(|(_, o)| o.link != m.link);
+        let piece = m
+            .link
+            .as_ref()
+            .filter(|u| care != Care::Full || !u.starts_with(WIKI_SCHEME))
+            .filter(|_| !m.code && alone(s + 1) && (s == 0 || alone(s - 1)))
+            .and_then(|url| written_link(url, &text[range.clone()], ctx == Context::TableCell));
+        if let (Some(_), Some(url)) = (&piece, &m.link) {
+            want[0] = Open::Piece(url.clone());
+        }
         // A span that lasts longer opens outside, so it is not closed and
         // opened again where a shorter one ends.
         let extent = |tag: &Open| {
@@ -2102,7 +2224,7 @@ fn inline(
                 .take_while(|(_, m)| wanted(m).contains(tag))
                 .count()
         };
-        want.sort_by_key(|t| std::cmp::Reverse(extent(t)));
+        want.sort_by_key(|t| (matches!(t, Open::Piece(_)), std::cmp::Reverse(extent(t))));
         let keep = stack
             .iter()
             .position(|t| !want.contains(t))
@@ -2113,7 +2235,7 @@ fn inline(
             let tag = written.pop().unwrap();
             let at = out.len();
             close_into(&tag, ctx, &mut out);
-            if !matches!(tag, Open::Link(_)) {
+            if is_run(&tag) {
                 delims.push((at, out.len() - at, true));
             }
         }
@@ -2129,9 +2251,7 @@ fn inline(
                 .iter()
                 .any(|t| matches!(t, Open::Bold(Delim::Star) | Open::Italic(Delim::Star)))
         };
-        let opens_here = want
-            .iter()
-            .any(|t| !stack.contains(t) && !matches!(t, Open::Link(_)));
+        let opens_here = want.iter().any(|t| !stack.contains(t) && is_run(t));
         let first_word = text[range.clone()]
             .chars()
             .next()
@@ -2157,7 +2277,7 @@ fn inline(
                 // `!` right before `[` would make the link an image.
                 // The `!` is escaped already when an odd run of
                 // backslashes comes before it.
-                if matches!(tag, Open::Link(_)) && out.ends_with('!') {
+                if matches!(tag, Open::Link(_) | Open::Piece(_)) && out.ends_with('!') {
                     let slashes = out[..out.len() - 1]
                         .bytes()
                         .rev()
@@ -2173,13 +2293,16 @@ fn inline(
                 let just_closed = delims
                     .last()
                     .is_some_and(|&(at, len, closing)| closing && at + len == out.len());
-                let w = if just_closed && out.ends_with(&open_str(&tag)[..1]) {
+                let w = if just_closed && is_run(&tag) && out.ends_with(&open_str(&tag)[..1]) {
                     flip(&tag)
                 } else {
                     tag.clone()
                 };
-                if !matches!(w, Open::Link(_)) {
+                if is_run(&w) {
                     delims.push((out.len(), open_str(&w).len(), false));
+                }
+                if w == Open::Highlight {
+                    part_from_equals(&mut out);
                 }
                 out.push_str(open_str(&w));
                 stack.push(tag);
@@ -2188,7 +2311,10 @@ fn inline(
             }
         }
         let seg_start = out.len();
-        if m.code {
+        if let Some(piece) = &piece {
+            out.push_str(piece);
+            line_start = false;
+        } else if m.code {
             write_code(
                 &text[range.clone()],
                 range.start,
@@ -2209,9 +2335,10 @@ fn inline(
                 &mut out,
             );
         }
-        if encode_first && !m.code && !refs {
+        let encode_first = encode_first && !m.code && piece.is_none();
+        if encode_first && !refs {
             *skipped = true;
-        } else if encode_first && !m.code {
+        } else if encode_first {
             if let Some(c) = out[seg_start..].chars().next().filter(wordish) {
                 out.replace_range(
                     seg_start..seg_start + c.len_utf8(),
@@ -2223,7 +2350,7 @@ fn inline(
     while let Some(tag) = written.pop() {
         let at = out.len();
         close_into(&tag, ctx, &mut out);
-        if !matches!(tag, Open::Link(_)) {
+        if is_run(&tag) {
             delims.push((at, out.len() - at, true));
         }
     }
@@ -2391,7 +2518,9 @@ fn could_be_syntax(rest: &str, prev: Option<char>, line_start: bool) -> bool {
             len > 0 && name[len..].starts_with(';')
         }
         '#' => run <= 6 && blank(after_run),
-        '-' | '=' => blank(after_run),
+        '=' => (line_start && blank(after_run)) || could_be_token(rest, prev),
+        ':' => true,
+        '-' => blank(after_run),
         '+' => blank(next),
         _ => true,
     }
@@ -2458,17 +2587,21 @@ fn escape(
         let next = text[i + c.len_utf8()..].chars().next();
         let prev = text[..i].chars().next_back();
         let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
+        let written = if out.ends_with('=') { Some('=') } else { prev };
         let mut special = match c {
             '\\' | '*' | '`' | '[' | ']' | '<' | '~' | '$' | '|' => true,
             '_' => !(word(prev) && word(next)),
             '&' => next.is_some_and(|n| n.is_ascii_alphanumeric() || n == '#'),
+            '=' if could_be_token(&text[i..], written) => true,
+            // Styles end around it, whatever letters come next.
+            ':' => could_be_token(&text[i..range.end], written),
             '#' | '>' | '-' | '+' | '=' => *line_start && ctx == Context::Block,
             _ => false,
         };
         let rest = &text[i..];
         special &= match care {
             Care::Full => true,
-            Care::Some => could_be_syntax(rest, prev, *line_start),
+            Care::Some => could_be_syntax(rest, written, *line_start),
             Care::None => {
                 (c == '\\' && could_be_syntax(rest, prev, *line_start))
                     || (c == '|' && ctx == Context::TableCell)

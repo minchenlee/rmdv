@@ -315,6 +315,8 @@ enum EmbedAst {
 
 fn leaf_count(b: &Block) -> usize {
     match b {
+        // The title is one more.
+        Block::Callout { blocks, .. } => 1 + blocks.iter().map(leaf_count).sum::<usize>(),
         Block::Blockquote(inner) => inner.iter().map(leaf_count).sum(),
         Block::List { items, .. } => items.iter().flat_map(|it| &it.blocks).map(leaf_count).sum(),
         _ => 1,
@@ -330,6 +332,14 @@ fn count_prefix_leaves(block: &Block, remaining: &mut usize, lowered: &str) -> u
             .iter()
             .map(|b| count_prefix_leaves(b, remaining, lowered))
             .sum(),
+        Block::Callout { title, blocks, .. } => {
+            *remaining -= 1;
+            let title = Block::Paragraph(title.clone());
+            crate::search::block_match_count(&title, lowered)
+                + (blocks.iter())
+                    .map(|b| count_prefix_leaves(b, remaining, lowered))
+                    .sum::<usize>()
+        }
         Block::List { items, .. } => items
             .iter()
             .flat_map(|it| &it.blocks)
@@ -386,7 +396,10 @@ fn embed_highlight(ast: &[(BlockId, Block)], embed: &EmbedAst, hl: &Highlight) -
 }
 
 fn is_container_block(block: &Block) -> bool {
-    matches!(block, Block::Blockquote(_) | Block::List { .. })
+    matches!(
+        block,
+        Block::Blockquote(_) | Block::Callout { .. } | Block::List { .. }
+    )
 }
 
 /// Extracts `(prior_leaves, unwrapped_blocks)` for `nodes[target]` inside an
@@ -417,9 +430,13 @@ fn inner_blocks_at(
             match &nodes[ni].path()[depth] {
                 Container::Quote { .. } => {
                     while let (Some(b), Some(loc)) = (blocks.get(bi), locs.get(bi)) {
-                        if let (Block::Blockquote(inner), parser::BlockLoc::Quote(_, inner_locs)) =
-                            (b, loc)
+                        if let (
+                            Block::Blockquote(inner) | Block::Callout { blocks: inner, .. },
+                            parser::BlockLoc::Quote(_, inner_locs),
+                        ) = (b, loc)
                         {
+                            // A callout's title is a leaf before them.
+                            let titled = matches!(b, Block::Callout { .. });
                             if contains {
                                 return inner_blocks_at(
                                     &nodes[ni..end],
@@ -429,7 +446,7 @@ fn inner_blocks_at(
                                     inner_locs,
                                     top_id,
                                     depth + 1,
-                                    prior,
+                                    prior + usize::from(titled),
                                 );
                             }
                             prior += leaf_count(b);
@@ -634,7 +651,9 @@ fn block_text(doc: &Document, r: Range<usize>) -> String {
 fn walk_blocks_mut(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
     visit(block);
     match block {
-        Block::Blockquote(inner) => inner.iter_mut().for_each(|b| walk_blocks_mut(b, visit)),
+        Block::Blockquote(inner) | Block::Callout { blocks: inner, .. } => {
+            inner.iter_mut().for_each(|b| walk_blocks_mut(b, visit))
+        }
         Block::List { items, .. } => items
             .iter_mut()
             .flat_map(|it| it.blocks.iter_mut())
@@ -686,6 +705,7 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
         italic: m.italic,
         strike: m.strike,
         code: m.code,
+        highlight: m.highlight,
         link: m.link.clone(),
         syntax: None,
     }
@@ -887,6 +907,16 @@ impl RichDoc {
         out
     }
 
+    /// The kind of the callout that container `depth` of node `i` is.
+    fn callout_of(&self, i: usize, depth: usize) -> Option<&str> {
+        let nodes = self.doc.nodes();
+        let key = nodes[i].path()[depth].key();
+        let inside = |n: &doc::Node| n.path().get(depth).map(Container::key) == Some(key);
+        let first = nodes[..=i].iter().rposition(|n| !inside(n));
+        let head = &nodes[first.map_or(0, |k| k + 1)];
+        head.callout().filter(|_| head.path().len() == depth + 1)
+    }
+
     /// How node `i` is nested, with its list labels: one marker entry per
     /// item level, outermost first, `Some` on the item's first leaf (WP5
     /// `Document::item_markers`).
@@ -897,7 +927,12 @@ impl RichDoc {
             .iter()
             .enumerate()
             .filter_map(|(d, c)| match c {
-                Container::Quote { .. } => Some(Level::Quote),
+                Container::Quote { .. } => Some(match self.callout_of(i, d) {
+                    Some(kind) => Level::Callout {
+                        icon: crate::render::callout_glyph(kind),
+                    },
+                    None => Level::Quote,
+                }),
                 Container::Item { .. } => Some(Level::Item {
                     marker: markers.next().flatten().map(row_marker),
                     digits: self.doc.list_digits(i, d),
@@ -1002,6 +1037,7 @@ impl RichDoc {
             key,
             levels,
             lead,
+            title: n.callout().map(crate::compat::callout_default_title),
             content,
         }
     }
@@ -2578,7 +2614,7 @@ impl App {
             const SURFACE_LINK_SOURCE: u64 = u64::MAX;
             return match hover {
                 Some((u, at)) => {
-                    let u = u.to_string();
+                    let u = self.resolved_link(&u);
                     let mut label =
                         link_destination_label(&u, self.file.as_deref(), self.workspace.as_deref());
                     if self.broken_links.contains(&u) {
@@ -2975,7 +3011,7 @@ impl App {
             Some(Request::OpenLink(url)) => {
                 self.rich_settle_now();
                 // A link opens as in the reader (D12); the caret stays out.
-                Task::done(Message::OpenLink(url.to_string()))
+                Task::done(Message::OpenLink(self.resolved_link(&url)))
             }
             Some(Request::ToggleTask(key)) => {
                 // One edit (spec 6.1); in the reading state no caret comes.
@@ -4008,6 +4044,7 @@ impl App {
         let Some(rd) = self.rich.doc.as_mut() else {
             return Task::none();
         };
+        let mut wiki = super::wiki::wiki_files!(self);
         let blocks = rd.doc.top_level_blocks();
         let touched = change.range.clone();
         let same_shape = blocks.len() == rd.groups.len()
@@ -4025,8 +4062,9 @@ impl App {
             for b in lo..=hi.min(blocks.len().saturating_sub(1)) {
                 let at = rd.entry_start(b);
                 let old = rd.groups[b].entries;
-                let (entries, rels) =
-                    derive_block(rd, b, &mut crate::prepare::lock(&self.hl_cache));
+                let mut hl = crate::prepare::lock(&self.hl_cache);
+                let (entries, rels) = derive_block(rd, b, &mut hl, &mut wiki);
+                drop(hl);
                 let g = rd.groups[b];
                 embeds_stale |= entries.len() != old
                     || rd.doc.nodes()[g.start..g.start + g.nodes].iter().any(|n| {
@@ -4070,7 +4108,10 @@ impl App {
                 let kept = (!hit).then(|| old.remove(&rd.groups[b].first)).flatten();
                 let (e, rl) = match kept {
                     Some(x) => x,
-                    None => derive_block(rd, b, &mut crate::prepare::lock(&self.hl_cache)),
+                    None => {
+                        let mut hl = crate::prepare::lock(&self.hl_cache);
+                        derive_block(rd, b, &mut hl, &mut wiki)
+                    }
                 };
                 rd.groups[b].entries = e.len();
                 new_ast.extend(e);
@@ -6094,11 +6135,13 @@ fn derive_block(
     rd: &RichDoc,
     b: usize,
     hl: &mut crate::highlight::HlCache,
+    wiki: &mut super::wiki::WikiFiles,
 ) -> (Vec<(BlockId, Block)>, Vec<usize>) {
     let g = rd.groups[b];
     let text = block_text(&rd.doc, g.start..g.start + g.nodes);
     let defs = collect_defs(&rd.doc);
     let (mut parsed, offsets, _) = parse_group_source(&defs, &text, false);
+    wiki.resolve(&mut parsed);
     // A code block of the document keeps one incremental highlight, which
     // its row uses too (gate 3: no full highlight per key).
     let mut codes = rd.doc.nodes()[g.start..g.start + g.nodes]

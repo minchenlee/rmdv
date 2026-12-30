@@ -76,9 +76,7 @@ pub(super) fn with_rich(node: &Node, rich: Rich) -> Node {
 /// An empty paragraph that is not the start of a list item: it writes
 /// nothing.
 pub(super) fn is_void(n: &Node) -> bool {
-    n.role() == Some(Role::Paragraph)
-        && n.rich().is_some_and(Rich::is_blank)
-        && (!n.is_item() || is_later_leaf(n))
+    n.role() == Some(Role::Paragraph) && n.is_blank_text() && (!n.is_item() || is_later_leaf(n))
 }
 
 /// `n` is a leaf of an item that another leaf starts, as its prefixes were
@@ -130,8 +128,7 @@ pub(super) fn is_empty_head(a: &Node, b: &Node) -> bool {
         && b.path
             .get(n - 1)
             .is_some_and(|c| c.key() == a.path[n - 1].key())
-        && a.is_text()
-        && a.rich().is_some_and(Rich::is_blank)
+        && a.is_blank_text()
 }
 
 /// The item at index `d` of the path of `node` (at position `v` of `seq`)
@@ -657,12 +654,14 @@ impl Document {
     /// author's and stays as it is (gate 2). Shape includes emptiness: an
     /// empty list item cannot interrupt a paragraph.
     fn untouched_pair(&self, a: &Node, b: &Node) -> bool {
-        let empty = |x: &Node| x.rich().is_some_and(Rich::is_blank);
+        let empty = Node::is_blank_text;
         let shape = |x: &Node, y: &Node| {
             x.path == y.path
                 && x.role() == y.role()
                 && is_void(x) == is_void(y)
                 && empty(x) == empty(y)
+                && self.format.interrupts(x) == self.format.interrupts(y)
+                && x.callout().is_some() == y.callout().is_some()
         };
         let Some(i) = self.index_of(a.id) else {
             return false;
@@ -676,6 +675,7 @@ impl Document {
             && old_a.gap == a.gap
             && shape(old_a, a)
             && shape(old_b, b)
+            && (a.callout().is_none() || !a.gap.is_empty() || self.format.reads_apart(a, b))
     }
 
     /// The gap after the last leaf that is written.
@@ -714,6 +714,7 @@ impl Document {
     ) -> Transaction {
         self.adopt(&mut range, &mut nodes);
         self.join_sublists(&mut range, &mut nodes);
+        self.place_callouts(&mut range, &mut nodes);
         self.relevel(&mut range, &mut nodes);
         self.respell(&range, &mut nodes);
         self.fit_indent(&range, &mut nodes);
@@ -996,6 +997,36 @@ impl Document {
             for n in nodes[k - 1..].iter_mut().filter(|n| has(n)) {
                 n.path[c] = list.clone();
                 n.dirty = true;
+            }
+        }
+    }
+
+    /// Only a paragraph that starts a quote is the title of a callout: a
+    /// leaf that moved, or has another in front of it now, is text. That
+    /// can happen to the leaf right after the range too.
+    fn place_callouts(&self, range: &mut Range<usize>, nodes: &mut Vec<Node>) {
+        let stays = |prev: Option<&Node>, n: &Node| match n.path.last() {
+            Some(quote @ Container::Quote { .. }) => {
+                n.role() == Some(Role::Paragraph)
+                    && prev.is_none_or(|p| p.path.iter().all(|c| c.key() != quote.key()))
+            }
+            _ => false,
+        };
+        let before = range.start.checked_sub(1).map(|p| &self.nodes[p]);
+        for k in 0..nodes.len() {
+            let prev = k.checked_sub(1).map(|p| &nodes[p]).or(before);
+            if nodes[k].callout().is_some() && !stays(prev, &nodes[k]) {
+                nodes[k].syntax.callout = None;
+                nodes[k].dirty = true;
+            }
+        }
+        if let Some(next) = self.nodes.get(range.end).filter(|n| n.callout().is_some()) {
+            if !stays(nodes.last().or(before), next) {
+                let mut next = next.clone();
+                next.syntax.callout = None;
+                next.dirty = true;
+                nodes.push(next);
+                range.end += 1;
             }
         }
     }
@@ -1430,7 +1461,11 @@ impl Document {
     fn run_rules(&mut self, now: Instant) -> Option<Change> {
         let (i, caret) = self.caret_pos()?;
         let node = &self.nodes[i];
-        let fired = input_rules::run(self.format.input_rules(), node, caret)?;
+        let first = i.checked_sub(1).is_none_or(|p| {
+            let own = node.path.last().map(Container::key);
+            self.nodes[p].path.iter().all(|c| Some(c.key()) != own)
+        });
+        let fired = input_rules::run(self.format.input_rules(), node, first, caret)?;
         if fired.block == Some(BlockChange::Rule) {
             self.pending = None;
             return self.replace_with_rule(i, EditKind::InputRule, now);
@@ -1441,7 +1476,9 @@ impl Document {
         }
         let id = node.id;
         let mut new = with_rich(node, fired.rich);
-        if let Some(to) = fired.block {
+        if fired.callout.is_some() {
+            new.syntax.callout = fired.callout;
+        } else if let Some(to) = fired.block {
             self.reshape(i, &mut new, Some(to));
             let old = &self.nodes[i];
             if !matches!(to, BlockChange::Heading(_))
@@ -1570,7 +1607,7 @@ impl Document {
                     key: self.ids.key(),
                 });
             }
-            Some(BlockChange::Rule) | Some(BlockChange::Code) => {}
+            Some(BlockChange::Rule | BlockChange::Code | BlockChange::Callout) => {}
             None => {
                 *role = Role::Paragraph;
                 // The innermost item (with its list) or quote goes. An
@@ -1821,7 +1858,11 @@ impl Document {
             } else if at == 0 && !rich.is_empty() {
                 // A new empty node above; the caret's node is unchanged.
                 let id = self.ids.node();
-                let path = fresh_path(self);
+                let mut path = fresh_path(self);
+                if node.callout().is_some() {
+                    // Above the callout, which still starts with its title.
+                    path.pop();
+                }
                 let empty = Node {
                     id,
                     path,
@@ -1842,6 +1883,7 @@ impl Document {
                             t.checked = false;
                             t
                         }),
+                        callout: None,
                         ..node.syntax.clone()
                     },
                 };
@@ -1908,6 +1950,7 @@ impl Document {
                 let id = self.ids.node();
                 let path = fresh_path(self);
                 let mut syntax = node.syntax.clone();
+                syntax.callout = None;
                 // A new task item starts unchecked.
                 if let Some(t) = syntax.task.as_mut() {
                     t.checked = false;
@@ -1977,7 +2020,11 @@ impl Document {
         }
         if role != Role::Paragraph || !node.path.is_empty() {
             let mut new = node.clone();
-            if role != Role::Paragraph {
+            if node.callout().is_some() {
+                // The callout is a quote again.
+                new.syntax.callout = None;
+                new.dirty = true;
+            } else if role != Role::Paragraph {
                 if let Kind::Text { role, .. } = &mut new.kind {
                     *role = Role::Paragraph;
                 }

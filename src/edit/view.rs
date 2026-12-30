@@ -93,7 +93,9 @@ pub struct DropSlot {
 fn same_level_kind(a: &Level, b: &Level) -> bool {
     matches!(
         (a, b),
-        (Level::Quote, Level::Quote) | (Level::Item { .. }, Level::Item { .. })
+        (Level::Quote, Level::Quote)
+            | (Level::Callout { .. }, Level::Callout { .. })
+            | (Level::Item { .. }, Level::Item { .. })
     )
 }
 
@@ -504,6 +506,7 @@ impl Inner {
     pub fn level_indent(&self, i: usize, depth: usize) -> f32 {
         match self.rows[i].spec.levels.get(depth) {
             Some(Level::Quote) => text_layout::QUOTE_INDENT,
+            Some(Level::Callout { .. }) => text_layout::CALLOUT_PAD_X,
             Some(Level::Item { digits, .. }) => {
                 text_layout::item_indent(*digits, self.style.typ.body_size)
             }
@@ -525,7 +528,16 @@ impl Inner {
         } else {
             0.0
         };
-        (self.column_w - self.row_indent(i) - text_layout::inset_right(levels) - code).max(40.0)
+        let title = text_layout::title_indent(&self.rows[i].spec, &self.style.typ);
+        let taken = self.row_indent(i) + text_layout::inset_right(levels) + title + code;
+        (self.column_w - taken).max(40.0)
+    }
+
+    /// Where the marker of level `depth` of row `i` goes, from the row's text.
+    pub fn marker_column(&self, i: usize, depth: usize) -> Range<f32> {
+        let start: f32 = (0..depth).map(|d| self.level_indent(i, d)).sum();
+        let start = self.column_x + start - self.row_x(i);
+        start..start + self.level_indent(i, depth)
     }
 
     /// Left edge of row `i`'s text (inside the box of a code row).
@@ -535,7 +547,60 @@ impl Inner {
         } else {
             0.0
         };
-        self.column_x + self.row_indent(i) + code
+        let title = text_layout::title_indent(&self.rows[i].spec, &self.style.typ);
+        self.column_x + self.row_indent(i) + title + code
+    }
+
+    /// The boxes of the callouts on screen, outer ones first, in document
+    /// coordinates, with the icon that tells their colour. `first` is the
+    /// first row on screen.
+    pub fn callout_boxes(&self, first: usize, view: &Range<f32>) -> Vec<(Rectangle, char)> {
+        let mut out = Vec::new();
+        // The end of a box shows a little longer than its last row.
+        let first = first.saturating_sub(1);
+        let shared = |i: usize| match i.checked_sub(1).and_then(|p| self.rows.get(p)) {
+            Some(prev) => self
+                .rows
+                .get(i)
+                .map_or(0, |r| r.spec.shared_levels(&prev.spec)),
+            None => 0,
+        };
+        for i in first..self.rows.len() {
+            let row = &self.rows[i];
+            if row.top - row.gap > view.end {
+                break;
+            }
+            let runs_on = if i == first { 0 } else { shared(i) };
+            let mut x = self.column_x;
+            for (depth, level) in row.spec.levels.iter().enumerate() {
+                let left = x;
+                x += self.level_indent(i, depth);
+                let Level::Callout { icon } = level else {
+                    continue;
+                };
+                if depth < runs_on {
+                    continue;
+                }
+                let mut start = i;
+                while depth < shared(start) && self.rows[start].top > view.start {
+                    start -= 1;
+                }
+                let mut end = i;
+                while depth < shared(end + 1) && self.rows[end].top < view.end {
+                    end += 1;
+                }
+                let (a, b) = (&self.rows[start], &self.rows[end]);
+                let top = a.top - text_layout::quote_ends(&a.spec, depth);
+                let bottom = b.top + b.height + text_layout::quote_ends(&b.spec, depth);
+                let right = text_layout::inset_right(&row.spec.levels[..depth]);
+                let width = self.column_x + self.column_w - right - left;
+                out.push((
+                    Rectangle::new(Point::new(left, top), Size::new(width, bottom - top)),
+                    *icon,
+                ));
+            }
+        }
+        out
     }
 
     /// The reader's code box around code row `i`, in document coordinates.
@@ -973,7 +1038,7 @@ impl Inner {
                     // as its text; for blockquotes, text begins inside the rule pad.
                     let threshold = match level {
                         Level::Item { .. } => x,
-                        Level::Quote => x + step,
+                        Level::Quote | Level::Callout { .. } => x + step,
                     };
                     if local.x >= threshold {
                         chosen = d + 1;
@@ -1943,16 +2008,16 @@ impl Inner {
 
     fn on_task_box(&self, i: usize, local: Point) -> bool {
         let row = &self.rows[i];
-        if !matches!(row.spec.marker(), Some(super::rows::Marker::Task(_))) {
+        let Some((depth, super::rows::Marker::Task(_))) = row.spec.marker_at() else {
             return false;
-        }
+        };
         let lh = row
             .shaped
             .as_ref()
             .map(|s| s.line_height)
             .unwrap_or(row.height);
-        let column = self.level_indent(i, row.spec.levels.len() - 1);
-        local.x >= -column && local.x < 0.0 && local.y >= 0.0 && local.y < lh
+        let column = self.marker_column(i, depth);
+        local.x >= column.start && local.x < column.end && local.y >= 0.0 && local.y < lh
     }
 
     /// Link URL under widget-local point `p`, if the pointer sits over a link glyph.

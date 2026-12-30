@@ -29,7 +29,9 @@ the source and the outline it should have, then run the test.
 
 This is what the parser behind the read-only reader and HTML export reads, and
 what the scores above measure. Markdown files open in the page you edit, which
-has its own parser and draws less: see the first known gap.
+has its own model (`src/doc/format/`). The same test compares the two: the page
+shows 84 of the 94 cases as the reader does, and writes all of them back byte
+for byte. The others are in the list `PAGE_GAPS` in `tests/compat.rs`.
 
 - **Tables**: column alignment, images and display math in cells, tables
   without a header.
@@ -56,11 +58,16 @@ HTML export keeps the same things.
 
 ## Known gaps
 
-- In the page you edit, these show as typed: `[[wikilinks]]` (they can still be
-  followed), `![[image.png]]`, `==highlights==`, `:emoji:`, `%%comments%%`,
-  `H~2~O`, footnotes and `^[inline footnotes]`, `\[…\]`, and `math` fences. A
-  `> [!note]` callout shows as a plain quote, and a `<details>` toggle does not
-  hide its text. HTML export and the read-only reader draw them (MDV-081).
+- In the page you edit, bare addresses are plain text, and these show as typed:
+  ` ^block-ids`, `[/]` and the other task states of Obsidian, Logseq block
+  properties, destinations with spaces, and `**bold: **text`.
+- Edited as source, by a double-click, not in place: a callout that folds
+  (`> [!note]-`), `<details>` and `<aside>`, a paragraph that holds
+  `![[image.png]]`, `^[an inline footnote]` or a `%%comment%%`, a footnote of
+  several blocks, and math.
+- `![[image.png]]`, `^[a note]` and `%%a comment%%` typed in the page show what
+  they stand for once the file is opened again. `:emoji:` and `H~2~O` typed in
+  the page are written as the characters they show.
 - `![[Other note]]` is a link to the note, not its content.
 - `<p align>` and `<div align>` do not center text.
 - Display math: `\cancel`, `CD` diagrams and `\qty(…)` show their source.

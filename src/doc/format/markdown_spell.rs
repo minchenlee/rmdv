@@ -14,16 +14,17 @@ use std::sync::Arc;
 
 use super::markdown_parse::{read_inline, Piece};
 use super::markdown_write::{full_spelling, strip_prefixed_lines, write_inline, Care, Context};
-use crate::doc::model::{Heads, Kind, Node, Role, Spelling};
+use crate::doc::model::{Container, Heads, Kind, Node, Role, Spelling};
 use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
 
 /// What the text is written in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Place {
     /// A paragraph or a setext heading. `item`: a list item, where `[x] `
-    /// at the start is a task box.
-    Block { item: bool },
-    /// An ATX heading.
+    /// at the start is a task box. `quote`: it may be the first line of a
+    /// quote, where `[!note]` starts a callout.
+    Block { item: bool, quote: bool },
+    /// An ATX heading, or the title of a callout: one line.
     Atx,
     /// A table cell.
     Cell,
@@ -33,8 +34,10 @@ impl Place {
     pub(super) fn of(node: &Node) -> Self {
         match node.role() {
             Some(Role::Heading(level)) if !writes_setext(node, level) => Place::Atx,
+            _ if node.callout().is_some() => Place::Atx,
             _ => Place::Block {
                 item: node.is_item(),
+                quote: matches!(node.path.last(), Some(Container::Quote { .. })),
             },
         }
     }
@@ -50,7 +53,9 @@ impl Place {
 
 /// A heading of this level is written with an underline.
 pub(super) fn writes_setext(node: &Node, level: u8) -> bool {
-    node.syntax.setext && level <= 2 && !node.is_item() && !node.rich().is_none_or(Rich::is_blank)
+    // `[^1]: ` before the text would make a footnote of it.
+    let text = |r: &Rich| !r.is_blank() && !super::markdown_tokens::is_note(r);
+    node.syntax.setext && level <= 2 && !node.is_item() && node.rich().is_some_and(text)
 }
 
 /// One character of a text with all that shows of it.
@@ -197,8 +202,12 @@ fn spell(rich: &Rich, place: Place, strict: bool) -> String {
         return String::new();
     }
     let want = cells(rich);
+    let parted = |s: String| match place {
+        Place::Block { item, .. } => super::markdown_tokens::part_notes(s, item),
+        _ => s,
+    };
     for care in [Care::None, Care::Some] {
-        let mut s = write_inline(rich, place.context(), care);
+        let mut s = parted(write_inline(rich, place.context(), care));
         if !strict {
             s = fewer_references(s, &want, place);
         }
@@ -230,11 +239,17 @@ fn spell(rich: &Rich, place: Place, strict: bool) -> String {
     }
     // Styles that overlap in the middle of a word may have no spelling. It
     // is better to lose one of them than to show its delimiters as text.
-    let losing: [&[MarkKind]; 4] = [
+    let losing: [&[MarkKind]; 5] = [
         &[],
+        &[MarkKind::Highlight],
         &[MarkKind::Italic],
         &[MarkKind::Bold],
-        &[MarkKind::Italic, MarkKind::Bold, MarkKind::Strike],
+        &[
+            MarkKind::Italic,
+            MarkKind::Bold,
+            MarkKind::Strike,
+            MarkKind::Highlight,
+        ],
     ];
     let mut out = String::new();
     for kinds in losing {
@@ -244,7 +259,7 @@ fn spell(rich: &Rich, place: Place, strict: bool) -> String {
         });
         let want = cells(&less);
         let reads = |s: &str| reads_as(s, &want, place, strict);
-        out = full_spelling(&less, place.context(), reads);
+        out = parted(full_spelling(&less, place.context(), reads));
         if reads(&out) {
             break;
         }
@@ -321,14 +336,21 @@ fn map(sp: &Spelling, place: Place) -> Option<Mapped<'_>> {
         return None;
     }
     let rewritten = needs_rewrite(&sp.source, &got, place);
-    let mut at = Vec::with_capacity(got.len());
+    let mut at: Vec<Range<usize>> = Vec::with_capacity(got.len());
     let bytes = sp.source.as_bytes();
     let (mut piece, mut end) = (0, 0);
+    let mut whole = None;
     for g in &got {
         while pieces.get(piece).is_some_and(|p| p.text.end <= g.at) {
             piece += 1;
         }
         let p: &Piece = pieces.get(piece)?;
+        // The characters of one token share its source.
+        if !p.exact && whole == Some(piece) {
+            at.push(at.last()?.clone());
+            continue;
+        }
+        whole = Some(piece);
         let mut r = p.source.clone();
         if p.exact {
             r.start += g.at - p.text.start;
@@ -379,10 +401,18 @@ fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
     };
     let (ka, kb) = (longest(|e| e.0)?, longest(|e| e.1)?);
     let (a, b, one) = (&from[ka], &from[kb], ka == kb);
-    let p = ends[ka].0;
+    // Neither ends inside a token.
+    let cut = |m: &Mapped<'_>, k: usize| k > 0 && k < m.at.len() && m.at[k] == m.at[k - 1];
+    let mut p = ends[ka].0;
+    while cut(a, p) {
+        p -= 1;
+    }
     let mut s = ends[kb].1.min(cs.len() - p);
     if one {
         s = s.min(a.at.len() - p);
+    }
+    while cut(b, b.at.len() - s) {
+        s -= 1;
     }
     if p + s == 0 {
         return None;
@@ -426,6 +456,7 @@ fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
                     MarkKind::Italic,
                     MarkKind::Strike,
                     MarkKind::Code,
+                    MarkKind::Highlight,
                 ] {
                     if m.get(kind) {
                         x.set(kind, false);
@@ -490,13 +521,13 @@ fn with_few_escapes(
     const TRIES: usize = 12;
     let mut spots: Vec<usize> = source
         .char_indices()
-        .filter(|(_, c)| "*_`~$[]<&#>+-=|\\.)".contains(*c))
+        .filter(|(_, c)| "*_`~$[]<&#>+-=|\\.():^".contains(*c))
         .map(|(i, _)| i)
         .collect();
     // The first of a run (`\###`) before the others.
     let bytes = source.as_bytes();
     let inside = |i: usize| i > 0 && bytes[i - 1] == bytes[i];
-    spots.sort_by_key(|&i| (inside(i), i.abs_diff(near)));
+    spots.sort_by_key(|&i| (bytes[i] == b':', inside(i), i.abs_diff(near)));
     let put = |at: &[usize]| {
         let mut out = source.to_string();
         for &i in at {
@@ -535,6 +566,10 @@ fn spelling_of(node: &Node) -> Option<Spelling> {
     if let Some(t) = &node.syntax.task {
         lines[0] = lines[0].strip_prefix(t.raw.as_str())?;
     }
+    if let Some(c) = &node.syntax.callout {
+        lines[0] = lines[0].trim_start_matches(' ');
+        lines[0] = lines[0].strip_prefix(c.raw.trim_end())?;
+    }
     if let Role::Heading(level) = role {
         if node.syntax.setext {
             lines.pop();
@@ -570,6 +605,7 @@ fn spelling_of(node: &Node) -> Option<Spelling> {
             Arc::new(Heads {
                 levels: node.syntax.levels.clone(),
                 task: node.syntax.task.clone(),
+                callout: node.syntax.callout.clone(),
                 role,
                 setext: node.syntax.setext,
                 lines,
@@ -631,6 +667,9 @@ pub(super) fn sources_in(
 
 /// See `Format::fit_text`.
 pub(super) fn fit_text(node: &mut Node) {
+    if let Kind::Text { rich, .. } = &mut node.kind {
+        super::markdown_tokens::fit_notes(rich);
+    }
     if Place::of(node) != Place::Atx {
         return;
     }
@@ -696,6 +735,36 @@ pub(super) fn respell(node: &mut Node, old: &[&Node]) {
     }));
 }
 
+/// See `Format::reads_apart`.
+pub(super) fn reads_apart(a: &Node, b: &Node) -> bool {
+    let alone = |n: &Node| {
+        let mut n = n.clone();
+        n.path.clear();
+        n.syntax.levels.clear();
+        n.syntax.no_eol = false;
+        n.dirty = true;
+        super::markdown_write::write_node(&n)
+    };
+    if !b.is_text() {
+        return true;
+    }
+    let mut source = String::new();
+    for line in [alone(a), alone(b)].iter().flat_map(|t| t.lines()) {
+        source.push_str("> ");
+        source.push_str(line);
+        source.push('\n');
+    }
+    let parsed = super::markdown_parse::parse_fragment(&source, &mut Default::default());
+    let same = |x: &Node, y: &Node| match (x.rich(), y.rich()) {
+        (Some(x_rich), Some(y_rich)) => {
+            x.role() == y.role() && alike(&cells(&tidy(x_rich)), &cells(&tidy(y_rich)))
+        }
+        _ => false,
+    };
+    // An opaque `a` or a list before `b` cannot be: `b` is a text leaf.
+    matches!(&parsed.nodes[..], [x, y] if x.callout().is_some() && same(x, a) && same(y, b))
+}
+
 /// The source of the text of `node`, lines joined by `\n`.
 pub(super) fn source_of(node: &Node, rich: &Rich) -> String {
     match &node.syntax.spelling {
@@ -716,8 +785,11 @@ pub(super) fn heads_of(node: &Node, lines: usize) -> Option<&[String]> {
             .zip(&node.path)
             .all(|(l, c)| l.key == c.key())
         && h.task == node.syntax.task
+        && h.callout == node.syntax.callout
+        && (h.callout.as_ref()).is_none_or(|c| c.raw.ends_with([' ', '\t']))
         && Some(h.role) == node.role()
         && h.setext == node.syntax.setext
+        && !(h.setext && Place::of(node) == Place::Atx)
         && h.lines.len() == lines;
     fits.then_some(&h.lines[..])
 }

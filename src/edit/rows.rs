@@ -19,6 +19,8 @@ pub struct InlineStyle {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
+    /// Marked text (`==text==`).
+    pub highlight: bool,
     pub link: Option<Arc<str>>,
     /// Syntax colour of a run in a code block row (`TextRole::Code`).
     pub syntax: Option<crate::ast::HlStyle>,
@@ -241,6 +243,12 @@ pub enum Marker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Quote,
+    /// A quote drawn as a box with an icon beside its first row.
+    Callout {
+        /// The icon of its kind, which also tells its colour
+        /// (`render::callout_color`).
+        icon: char,
+    },
     /// A list item. `marker` is `Some` only on the item's first leaf.
     Item {
         marker: Option<Marker>,
@@ -290,6 +298,9 @@ pub struct RowSpec {
     pub key: RowKey,
     pub levels: Vec<Level>,
     pub lead: Lead,
+    /// The row is the title of the callout it is in: what it says while it
+    /// is empty.
+    pub title: Option<String>,
     pub content: RowContent,
 }
 
@@ -306,6 +317,7 @@ impl RowSpec {
             key,
             levels: Vec::new(),
             lead: Lead::Block,
+            title: None,
             content: RowContent::Text {
                 role,
                 text,
@@ -331,6 +343,7 @@ impl RowSpec {
             key,
             levels: Vec::new(),
             lead: Lead::Block,
+            title: None,
             content: RowContent::Text {
                 role,
                 text,
@@ -347,6 +360,7 @@ impl RowSpec {
             key,
             levels: Vec::new(),
             lead: Lead::Block,
+            title: None,
             content: RowContent::Embed {
                 plain: plain.into(),
             },
@@ -393,10 +407,49 @@ impl RowSpec {
 
     /// The marker drawn on this row, if it starts a list item.
     pub fn marker(&self) -> Option<Marker> {
-        self.levels.iter().rev().find_map(|l| match l {
-            Level::Item { marker, .. } => *marker,
-            Level::Quote => None,
+        self.marker_at().map(|(_, m)| m)
+    }
+
+    /// The marker drawn on this row, and the level it belongs to.
+    pub fn marker_at(&self) -> Option<(usize, Marker)> {
+        let levels = self.levels.iter().enumerate().rev();
+        levels.into_iter().find_map(|(d, l)| match l {
+            Level::Item { marker, .. } => marker.map(|m| (d, m)),
+            Level::Quote | Level::Callout { .. } => None,
         })
+    }
+
+    /// The icon of the callout this row is the title of.
+    pub fn title_icon(&self) -> Option<char> {
+        match self.levels.last() {
+            Some(Level::Callout { icon }) if self.title.is_some() => Some(*icon),
+            _ => None,
+        }
+    }
+
+    /// How many levels this row shares with the row above it, `prev`: the
+    /// boxes and rules of those run on through the gap between the two.
+    pub fn shared_levels(&self, prev: &RowSpec) -> usize {
+        if self.lead == Lead::Block {
+            return 0;
+        }
+        let same = |(a, b): &(&Level, &Level)| match (a, b) {
+            // A later block of the item above.
+            (
+                Level::Item { digits: a, .. },
+                Level::Item {
+                    marker: None,
+                    digits: b,
+                },
+            ) => a == b,
+            (Level::Item { .. }, Level::Item { .. }) => false,
+            (a, b) => a == b,
+        };
+        prev.levels
+            .iter()
+            .zip(&self.levels)
+            .take_while(same)
+            .count()
     }
 
     /// The style of the run that holds byte `at` (the run before it at a
