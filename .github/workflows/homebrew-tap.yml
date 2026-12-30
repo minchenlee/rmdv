@@ -1,12 +1,12 @@
 name: Homebrew tap
 
-# Updates the cask in minchenlee/homebrew-rmdv after a release is published.
+# Updates the cask in minchenlee/homebrew-tap after a release is published.
 # A release made with GITHUB_TOKEN does not fire `release` events, so this
 # follows the Release workflow instead (and can be run by hand for any tag).
 #
 # Needs the repository secret HOMEBREW_TAP_TOKEN: a fine-grained token with
-# Contents read/write on minchenlee/homebrew-rmdv only. Without it the job
-# skips, so this workflow is safe to land before the tap exists.
+# Contents read/write on minchenlee/homebrew-tap only. Without it the job
+# skips, so this workflow is safe to land before the secret exists.
 
 on:
   workflow_run:
@@ -70,7 +70,7 @@ jobs:
       - name: Push to the tap
         if: steps.gate.outputs.run == 'true'
         run: |
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/minchenlee/homebrew-rmdv.git" "$RUNNER_TEMP/tap"
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/minchenlee/homebrew-tap.git" "$RUNNER_TEMP/tap"
           cd "$RUNNER_TEMP/tap"
           mkdir -p Casks
           cp "$RUNNER_TEMP/rmdv.rb" Casks/rmdv.rb
