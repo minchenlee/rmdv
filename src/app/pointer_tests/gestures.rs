@@ -446,6 +446,53 @@ fn a_swipe_may_start_over_the_editable_page() {
     assert!(!pointer_ok(), "over the wide table the table scrolls");
 }
 
+/// A plain table the page draws itself, wider than the page: the gesture is
+/// the table's, at its ends too, and never a swipe Back.
+#[test]
+fn a_sideways_gesture_over_a_wide_plain_table_moves_the_table() {
+    use crate::native_swipe::{pointer_ok, set_pointer_ok};
+    let cells = |text: &str| format!("|{}\n", format!(" {text} |").repeat(14));
+    let table = cells("a wide column") + &cells("---") + &cells("some words").repeat(4);
+    let mut app = App {
+        view_mode: ViewMode::Rendered,
+        source: format!("First paragraph.\n\n{table}\nLast paragraph.\n"),
+        file: Some(PathBuf::from("/tmp/pointer-page.md")),
+        ..App::default()
+    };
+    app.load_ast_from_source();
+    app.history.back.push(HistoryEntry {
+        path: PathBuf::from("/tmp/pointer-earlier.md"),
+        position: Default::default(),
+        mode: ViewMode::Rendered,
+    });
+    assert!(app.rich_shown());
+    let mut ui = PointerUi::new();
+    ui.move_to(&app, Point::new(640.0, 700.0));
+    let mut probe = HScrollProbe::new();
+    ui.operate(&app, &mut probe);
+    let table = *probe.rects().first().expect("the table scrolls sideways");
+
+    let offset = |app: &App| app.rich.doc.as_ref().unwrap().view.wide_tables()[0].2;
+    ui.move_to(&app, center(table));
+    let sideways = Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: -90.0, y: 4.0 },
+    });
+    let messages = ui.send(&app, center(table), vec![sideways]).0;
+    for message in messages {
+        let _ = app.update(message);
+    }
+    assert_eq!(offset(&app), 90.0);
+
+    if !crate::native_swipe::SUPPORTED {
+        return;
+    }
+    set_pointer_ok(true);
+    ui.move_to(&app, center(table));
+    assert!(!pointer_ok(), "over the wide table the table scrolls");
+    ui.move_to(&app, Point::new(table.center_x(), table.y - 30.0));
+    assert!(pointer_ok(), "over the text");
+}
+
 fn swipe_fixture(tag: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rmdv-swipe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

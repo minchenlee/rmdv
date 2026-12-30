@@ -17,7 +17,7 @@ have landed. Selectable text and CJK reading (MDV-040) are on `main`; the
 v0.10.0 release (MDV-041), v0.10.1 (MDV-044), v0.11.0 (MDV-048, MDV-049,
 MDV-050), v0.12.0, v0.13.0 and v0.14.0 (MDV-076 to MDV-080) are published, and
 v0.14.1 (MDV-003, MDV-081, MDV-082,
-MDV-083, MDV-089) follows. The remaining
+MDV-083, MDV-089, MDV-091) follows. The remaining
 phase-4 items (MDV-008, MDV-030) run alongside. Phase 5 tasks (MDV-032 to MDV-035) start with
 a design for the owner, not code. Sources:
 [`MDV-022`](plans/completed/MDV-022-refactor-phases-0-2.md) and
@@ -52,6 +52,7 @@ a design for the owner, not code. Sources:
 
 | ID | Outcome | Evidence route |
 | --- | --- | --- |
+| MDV-091 | A table wider than the page scrolls sideways in the page you edit, by a two-finger gesture, Shift with the wheel (Linux, Windows) or its scroll bar, and a swipe over it never goes back or forward. It ran past the window edge, and since the swipe arrived a gesture over it could go back. | PR #174, v0.14.1, [`docs/releases/v0.14.1-release-notes.md`](releases/v0.14.1-release-notes.md). |
 | MDV-081 | Notes from other apps in the page you edit: `[[wikilinks]]`, `![[image]]`, `==highlights==`, `:emoji:`, `%%comments%%`, `H~2~O`, footnotes, callouts, `<details>`, `\[…\]` and `math` fences are drawn as in the reader and saved byte for byte. What is still edited as source or shown as typed is in [`compatibility.md`](compatibility.md). | PR #170, v0.14.1, [`docs/releases/v0.14.1-release-notes.md`](releases/v0.14.1-release-notes.md). `tests/compat` compares the page with the reader. The owner approved it after a trial build on macOS. |
 | MDV-083 | Moving around the page you edit: a jump to a heading, line, search match or change slides its last stretch instead of cutting there; a two-finger swipe goes back and forward (macOS), and a pill at the edge names where it goes; Back returns to the exact place, also when it was at a heading (it landed about 34 px low). The page took over from the reader in v0.13.0 without these. | PR #164 (`90040f1`) and #171, v0.14.1, [`docs/releases/v0.14.1-release-notes.md`](releases/v0.14.1-release-notes.md). The owner approved it after two trial builds on macOS. |
 | MDV-082 | Diagram labels are drawn whatever fonts the system has. Graphviz labels were blank without a font named Times, and Mermaid labels without Times or JetBrains Mono. | PR #161 (`6621c14`), v0.14.1, [`docs/releases/v0.14.1-release-notes.md`](releases/v0.14.1-release-notes.md). |

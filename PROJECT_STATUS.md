@@ -1,13 +1,13 @@
 # rmdv — project status
 
-Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@90040f1`
+Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@acc7302`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
 Release in progress: `v0.14.1`. It is published once the tag and the GitHub
 release `v0.14.1` exist; check both. It holds the marks of other note apps on the
 editable page (MDV-081, #170), smooth jumps and the swipe there (MDV-083, #164
-and #171), diagram labels and PDFs without text (MDV-082
+and #171), wide tables that scroll sideways (MDV-091, #174), diagram labels and PDFs without text (MDV-082
 and MDV-003, #161), text in zoomed SVG images (MDV-089, #165), and the fixes to
 `rmdv.exe` with the winget manifest (MDV-088, #160); notes:
 [`docs/releases/v0.14.1-release-notes.md`](docs/releases/v0.14.1-release-notes.md).
@@ -33,7 +33,7 @@ manual evidence before mutation.
   `minchenlee/homebrew-tap`; both crates go to crates.io from the v0.14.1 tag.
 - `MDV-088` Windows: the owner submits the winget manifest after v0.14.1 is
   published, and picks a way of signing later.
-- Waiting for the v0.14.1 tag before they merge: #163, #166, #168, #169.
+- Waiting for the v0.14.1 tag before they merge: #163, #166, #168, #169, #173.
 
 ## Human decisions / blockers
 
@@ -65,7 +65,7 @@ manual evidence before mutation.
 
 ### Verified now (2026-12-30)
 
-- #160, #161, #162, #164, #165, #167, #170 and #171 are in; `Cargo.toml`
+- #160, #161, #162, #164, #165, #167, #170, #171, #172 and #174 are in; `Cargo.toml`
   version is `0.14.1`.
 - The owner tried the jumps, the swipe and the note-app marks in trial builds
   on macOS.
