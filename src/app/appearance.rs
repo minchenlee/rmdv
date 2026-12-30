@@ -200,7 +200,7 @@ impl App {
         }
         let before = std::mem::replace(&mut self.system, look);
         if look.reduce_motion {
-            self.smooth_scroll.stop();
+            self.end_slide();
         }
         if self.follows_system() && before.dark != look.dark {
             // Installs the palette, so a new accent or contrast comes along.

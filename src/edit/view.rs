@@ -415,6 +415,9 @@ struct Hold {
     key: RowKey,
     spot: HeldSpot,
     landing: HeldAt,
+    /// The view is still on its way there ([`View::slide_to`]): layout
+    /// leaves the scroll alone until it lands.
+    sliding: bool,
 }
 
 /// What of a row is held.
@@ -422,7 +425,7 @@ struct Hold {
 pub enum HeldSpot {
     /// The row itself, with the space over it.
     Start,
-    /// This share of its height.
+    /// This share of its height. A negative one is in the space over it.
     Part(f32),
     /// The line that holds this byte of its text.
     Byte(usize),
@@ -1111,6 +1114,9 @@ impl Inner {
     /// the rows shaped on the way there may move it, so a few rounds.
     pub fn layout_pass(&mut self, fs: &mut ct::FontSystem) {
         self.place_rows(fs);
+        if self.is_sliding() {
+            return;
+        }
         for _ in 0..4 {
             let Some(y) = self.held_scroll(fs) else {
                 return;
@@ -1126,14 +1132,22 @@ impl Inner {
 
     /// The scroll offset that puts the held spot where it was asked for.
     fn held_scroll(&mut self, fs: &mut ct::FontSystem) -> Option<f32> {
-        let Hold { key, spot, landing } = self.hold?;
+        let Hold {
+            key, spot, landing, ..
+        } = self.hold?;
         let Some(i) = self.find(key) else {
             self.hold = None;
             return None;
         };
         let (from_row, height) = match spot {
             HeldSpot::Start => (0.0, self.rows[i].height),
-            HeldSpot::Part(share) => (share * self.rows[i].height, 0.0),
+            HeldSpot::Part(share) => {
+                // Over the row there is only its gap; over the first one,
+                // the page's top padding.
+                let row = &self.rows[i];
+                let over = if i == 0 { row.top } else { row.gap };
+                ((share * row.height).max(-over), 0.0)
+            }
             HeldSpot::Byte(byte) => {
                 let byte = self.clamp_byte(i, byte);
                 let c = self.caret_local(fs, Pos { row: i, byte }, ct::Affinity::After);
@@ -1152,21 +1166,51 @@ impl Inner {
         })
     }
 
-    /// The row at the top of the viewport and how much of it is above.
-    fn top_spot(&self) -> Option<(RowKey, f32)> {
-        let row = &self.rows[self.row_at(self.scroll)?];
+    fn is_sliding(&self) -> bool {
+        self.hold.is_some_and(|hold| hold.sliding)
+    }
+
+    /// Where the view comes to rest: the target of a slide, else where it
+    /// is now.
+    fn rest_scroll(&mut self, fs: &mut ct::FontSystem) -> f32 {
+        if !self.is_sliding() {
+            return self.scroll;
+        }
+        match self.held_scroll(fs) {
+            Some(y) => y.clamp(0.0, self.max_scroll()),
+            None => self.scroll,
+        }
+    }
+
+    /// Ends a slide at its target.
+    fn land(&mut self, fs: &mut ct::FontSystem) {
+        if let Some(hold) = self.hold.as_mut().filter(|hold| hold.sliding) {
+            hold.sliding = false;
+            self.layout_pass(fs);
+        }
+    }
+
+    /// The row at the top of the viewport scrolled to `scroll`, and how much
+    /// of it is above.
+    fn top_spot(&self, scroll: f32) -> Option<(RowKey, f32)> {
+        let row = &self.rows[self.row_at(scroll)?];
         let height = row.height.max(1.0);
-        Some((row.spec.key, (self.scroll - row.top) / height))
+        Some((row.spec.key, (scroll - row.top) / height))
     }
 
     /// The rows are about to be laid out in another way (type, width): what
     /// is at the top now stays there.
     fn hold_top(&mut self) {
+        // Every height is about to change: a slide lands at once.
+        if let Some(hold) = self.hold.as_mut() {
+            hold.sliding = false;
+        }
         if self.hold.is_none() && self.scroll > 0.0 {
-            self.hold = self.top_spot().map(|(key, share)| Hold {
+            self.hold = self.top_spot(self.scroll).map(|(key, share)| Hold {
                 key,
                 spot: HeldSpot::Part(share),
                 landing: HeldAt::Top,
+                sliding: false,
             });
         }
     }
@@ -2622,6 +2666,10 @@ impl View {
         let mut inner = self.0.borrow_mut();
         // While the text is edited the caret leads, not a place held.
         if inner.caret.is_some() || inner.block.is_some() {
+            if inner.is_sliding() {
+                let mut fs = font_system().write().expect("font system");
+                inner.land(fs.raw());
+            }
             inner.hold = None;
         }
         inner.splice(range, specs);
@@ -2848,9 +2896,103 @@ impl View {
     pub fn hold(&self, key: RowKey, spot: HeldSpot, landing: HeldAt) {
         let mut inner = self.0.borrow_mut();
         if inner.find(key).is_some() {
-            inner.hold = Some(Hold { key, spot, landing });
+            inner.hold = Some(Hold {
+                key,
+                spot,
+                landing,
+                sliding: false,
+            });
             Self::relayout(&mut inner);
         }
+    }
+
+    /// Starts a slide to where [`View::hold`] would put the view, and
+    /// returns the distance to slide. From farther away than `reach` px, the
+    /// view first moves that close. [`View::slide_by`] takes the steps and
+    /// [`View::land`] ends it. `None`: nothing to slide, the view is there.
+    pub fn slide_to(
+        &self,
+        key: RowKey,
+        spot: HeldSpot,
+        landing: HeldAt,
+        reach: f32,
+    ) -> Option<f32> {
+        let from = {
+            let inner = self.0.borrow();
+            inner.top_spot(inner.scroll)
+        };
+        // Lays out the rows around the target.
+        self.hold(key, spot, landing);
+        let mut inner = self.0.borrow_mut();
+        let target = inner.hold.filter(|hold| hold.key == key)?;
+        if inner.size.height <= 0.0 {
+            return None;
+        }
+        let to = inner.scroll;
+        // Back to the line that was at the top: the heights over it may have
+        // changed.
+        let (from_key, share) = from?;
+        inner.hold = Some(Hold {
+            key: from_key,
+            spot: HeldSpot::Part(share),
+            landing: HeldAt::Top,
+            sliding: false,
+        });
+        Self::relayout(&mut inner);
+        inner.hold = Some(Hold {
+            sliding: true,
+            ..target
+        });
+        let far = to - inner.scroll;
+        if far.abs() > reach {
+            inner.scroll = to - reach * far.signum();
+            Self::relayout(&mut inner);
+        }
+        let mut fs = font_system().write().expect("font system");
+        let left = inner.rest_scroll(fs.raw()) - inner.scroll;
+        if left.abs() < 0.5 {
+            inner.land(fs.raw());
+            return None;
+        }
+        Some(left)
+    }
+
+    /// Moves a slide on by `dy` px and returns what is left of it: rows laid
+    /// out on the way may move the target. `None`: no slide is under way,
+    /// because the reader scrolled or the text changed.
+    pub fn slide_by(&self, dy: f32) -> Option<f32> {
+        let mut inner = self.0.borrow_mut();
+        if !inner.is_sliding() {
+            return None;
+        }
+        inner.scroll = (inner.scroll + dy).clamp(0.0, inner.max_scroll());
+        Self::relayout(&mut inner);
+        let mut fs = font_system().write().expect("font system");
+        let left = inner.rest_scroll(fs.raw()) - inner.scroll;
+        inner.is_sliding().then_some(left)
+    }
+
+    /// Ends a slide at its target, which stays held there.
+    pub fn land(&self) {
+        let mut inner = self.0.borrow_mut();
+        let mut fs = font_system().write().expect("font system");
+        inner.land(fs.raw());
+    }
+
+    /// Ends a slide where the view is now.
+    pub fn stop_slide(&self) {
+        let mut inner = self.0.borrow_mut();
+        if inner.is_sliding() {
+            inner.hold = None;
+        }
+    }
+
+    /// The scroll offset the view comes to rest at: a slide's target, else
+    /// [`View::scroll`].
+    pub fn rest_scroll(&self) -> f32 {
+        let mut inner = self.0.borrow_mut();
+        let mut fs = font_system().write().expect("font system");
+        inner.rest_scroll(fs.raw())
     }
 
     /// Whether the view still stays with the spot of [`View::hold`].
@@ -2865,20 +3007,23 @@ impl View {
     }
 
     /// The row at the top of the viewport and which share of it is above
-    /// (negative: the viewport starts in the gap over it).
+    /// (negative: the viewport starts in the gap over it), where the view
+    /// comes to rest.
     pub fn top_spot(&self) -> Option<(RowKey, f32)> {
-        self.0.borrow().top_spot()
+        let scroll = self.rest_scroll();
+        self.0.borrow().top_spot(scroll)
     }
 
     /// The first text byte of row `key` shown `below` px under the
     /// viewport's top.
     pub fn byte_at_top(&self, key: RowKey, below: f32) -> Option<usize> {
+        let scroll = self.rest_scroll();
         let mut inner = self.0.borrow_mut();
         let i = inner.find(key)?;
         if !inner.rows[i].spec.is_text() {
             return None;
         }
-        let y = (inner.scroll + below - inner.rows[i].top).max(0.0);
+        let y = (scroll + below - inner.rows[i].top).max(0.0);
         let mut fs = font_system().write().expect("font system");
         Some(inner.hit(fs.raw(), i, 0.0, y).0)
     }

@@ -242,7 +242,8 @@ impl App {
             return Task::none();
         };
         let (row, part) = (place.row, place.part.clone());
-        if let Some(entry) = rd.entry_of_row(row) {
+        let entry = rd.entry_of_row(row);
+        if let Some(entry) = entry {
             self.unfold_to_reveal(entry);
         }
         self.rich_after_update();
@@ -250,13 +251,25 @@ impl App {
         // The place read last does not come back over this.
         self.body_restore = None;
         self.history.arriving = None;
-        if let Some(rd) = self.rich.doc.as_ref() {
-            let spot = match part {
-                ChangePart::Lines(bytes) => HeldSpot::Byte(bytes.start),
-                ChangePart::AboveLine(byte) => HeldSpot::Byte(byte),
-                _ => HeldSpot::Start,
-            };
-            rd.view.hold(row, spot, HeldAt::Center);
+        let spot = match part {
+            ChangePart::Lines(bytes) => HeldSpot::Byte(bytes.start),
+            ChangePart::AboveLine(byte) => HeldSpot::Byte(byte),
+            _ => HeldSpot::Start,
+        };
+        match entry.and_then(|entry| self.ast.get(entry)) {
+            Some((block, _)) => {
+                let jump = scroll_tasks::Jump {
+                    block: *block,
+                    spot: Spot::Start,
+                    landing: Landing::Center,
+                };
+                self.rich_slide_to(row, spot, HeldAt::Center, jump);
+            }
+            None => {
+                if let Some(rd) = self.rich.doc.as_ref() {
+                    rd.view.hold(row, spot, HeldAt::Center);
+                }
+            }
         }
         self.set_current_change(Some(k));
         Task::batch([self.checkpoint_active_tab(), self.update_outline_spy(true)])
