@@ -128,8 +128,7 @@ This installs `rmdv.app` and the `rmdv` command.
     cargo install rmdv --locked
 
 A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
-library that the app bundles ship). Not on crates.io yet; until it is, use the
-one-line install above.
+library that the app bundles ship). On crates.io from v0.14.1 on.
 
 ### By hand
 

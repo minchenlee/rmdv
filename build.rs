@@ -49,4 +49,28 @@ fn main() {
     }
     src.push_str("];\n");
     fs::write(out, src).expect("write generated");
+
+    windows_resources();
+}
+
+/// Icon, version and manifest of `rmdv.exe`. The target counts, not the
+/// machine that builds.
+fn windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/rmdv.exe.manifest");
+    // Name and version come from Cargo.toml.
+    let mut resource = winresource::WindowsResource::new();
+    resource
+        .set_icon("assets/icon.ico")
+        .set_manifest_file("assets/rmdv.exe.manifest")
+        .set("CompanyName", "minchenlee")
+        .set("OriginalFilename", "rmdv.exe")
+        .set("LegalCopyright", "MIT License");
+    // Without the Windows SDK's resource compiler, rmdv still builds and runs.
+    if let Err(error) = resource.compile() {
+        println!("cargo:warning=rmdv.exe gets no icon and version: {error}");
+    }
 }

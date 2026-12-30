@@ -408,6 +408,28 @@ fn rich_app_every_editable_markdown_file_opens_on_the_surface() {
 }
 
 #[test]
+fn a_pdf_without_text_says_so() {
+    let open = |name: &str, source: &str| {
+        let mut app = App::default();
+        let path = PathBuf::from("/tmp").join(name);
+        let _ = app.update(Message::FileLoaded(Ok((path, source.to_string()))));
+        app
+    };
+    let app = open("scan.pdf", "");
+    assert_eq!(app.pdf_without_text(), Some(Path::new("/tmp/scan.pdf")));
+    let notice = shot_of(&app, "pdf-without-text");
+    let page = shot_of(&open("scan.csv", ""), "empty-table");
+    assert_ne!(notice, page, "the notice is drawn");
+    for (name, source) in [
+        ("paper.pdf", "Extracted text.\n"),
+        ("empty.md", ""),
+        ("empty.csv", ""),
+    ] {
+        assert_eq!(open(name, source).pdf_without_text(), None, "{name}");
+    }
+}
+
+#[test]
 fn rich_app_opens_in_the_reading_state() {
     let mut h = H::new("# Title\n\nSome text.\n\n```\ncode\n```\n");
     assert!(h.app.rich_shown());

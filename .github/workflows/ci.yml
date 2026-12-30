@@ -309,8 +309,9 @@ jobs:
       - name: Read a PDF
         shell: bash
         run: |
-          PDFIUM_LIB_PATH="$(cygpath -w "$PWD/target/packager")" \
-            cargo test --target x86_64-pc-windows-msvc --test pdf -- --ignored
+          export PDFIUM_LIB_PATH="$(cygpath -w "$PWD/target/packager")"
+          cargo test --target x86_64-pc-windows-msvc --test pdf -- --ignored
+          cargo test --target x86_64-pc-windows-msvc --lib pdf::
 
       - name: Paste images and files
         shell: bash
