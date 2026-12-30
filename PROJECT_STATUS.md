@@ -69,8 +69,9 @@ manual evidence before mutation.
 
 ### Verified now (2026-12-30)
 
-- #163, #166, #168 and #169 are in; `Cargo.toml` version is `0.15.0`.
+- #163, #166, #168, #169 and #173 are in; `Cargo.toml` version is `0.15.0`.
 - The full Linux test run passes on the release branch.
+- The owner tried the switches and a large folder in a trial build on macOS.
 
 ### Not verified / follow-up
 
