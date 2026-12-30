@@ -12,10 +12,12 @@ use std::sync::Arc;
 use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::markdown_spell::Place;
+use super::markdown_tokens::{is_note, items, Item};
 use super::Parsed;
+use crate::compat::{callout_head, html_pieces, BlockTag, CalloutHead, HtmlPiece};
 use crate::doc::model::{
-    Alignment, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table, TableSyntax,
-    TaskBox,
+    Alignment, CalloutBox, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table,
+    TableSyntax, TaskBox,
 };
 use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
 use crate::parser::Markers;
@@ -28,6 +30,7 @@ pub(super) fn options() -> Options {
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_MATH);
+    opts.insert(Options::ENABLE_FOOTNOTES);
     opts
 }
 
@@ -90,7 +93,9 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
     // The reader's CJK emphasis rewrite (`parser.rs`, issue #6), so the
     // model reads `**粗體（括號）**後面` as bold as the reader does. Ranges
     // map back to `body`; the marker never reaches the model's text.
-    let (cooked, inserts, marker) = crate::parser::preprocess_cjk_emphasis(body);
+    // Comments hidden and `\[…\]` written as math, each in the bytes it had.
+    let masked = crate::compat::mask_source(body);
+    let (cooked, inserts, marker) = crate::parser::preprocess_cjk_emphasis(&masked);
     let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
     let events: Vec<Ev<'_>> = Parser::new_ext(&cooked, options())
         .into_offset_iter()
@@ -108,6 +113,7 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
         item_cont: HashMap::new(),
         quote_cont: HashMap::new(),
         task: None,
+        unclosed: 0,
     };
     walk.blocks(&events);
     let ids = walk.ids;
@@ -129,6 +135,19 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
         seed.syntax.crlf =
             body[seed.range.clone()].ends_with("\r\n") || (newline == 0 && body.contains("\r\n"));
         seed.syntax.no_eol = newline == 0;
+        // What was hidden or rewritten there must not reach the text of a
+        // leaf, which is written back: the reader draws it.
+        if masked[seed.range.clone()] != body[seed.range.clone()] {
+            seed.kind = Kind::Opaque;
+            seed.syntax = Syntax {
+                levels: std::mem::take(&mut seed.syntax.levels),
+                opener: std::mem::take(&mut seed.syntax.opener),
+                indent: std::mem::take(&mut seed.syntax.indent),
+                crlf: seed.syntax.crlf,
+                no_eol: seed.syntax.no_eol,
+                ..Syntax::default()
+            };
+        }
     }
     // Ranges must tile the source in order; if not, keep the body as one
     // opaque leaf rather than risk losing bytes.
@@ -203,7 +222,10 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
         return None;
     }
     // `[x] ` at the start of a list item is a task box.
-    if place == (Place::Block { item: true }) {
+    if matches!(place, Place::Block { quote: true, .. }) && callout_head(source).is_some() {
+        return None;
+    }
+    if matches!(place, Place::Block { item: true, .. }) {
         // `* **` is a rule.
         let mut line = source.lines().next().unwrap_or("").chars();
         let (mut only, mut other) = (None, false);
@@ -229,6 +251,14 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
         Place::Cell => ("| ", " |\n| --- |\n"),
     };
     let src = [before, source, after].concat();
+    // `\[x=1\]` would be math in a file.
+    if source.contains(r"\[") || source.contains(r"\(") {
+        if let std::borrow::Cow::Owned(masked) = crate::compat::mask_source(&src) {
+            if masked.matches('$').count() != src.matches('$').count() {
+                return None;
+            }
+        }
+    }
     let (cooked, inserts, marker) = if cjk {
         crate::parser::preprocess_cjk_emphasis(&src)
     } else {
@@ -242,7 +272,19 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
             None => (ev, r),
         })
         .collect();
+    let mut pieces = Vec::new();
+    let mut lead = Rich::default();
     let inner = match (place, &events[..]) {
+        (
+            // In an item, where a task box may stand before it, the reader
+            // draws it.
+            Place::Block { item: false, .. },
+            [(Md::Start(Tag::FootnoteDefinition(_)), def), inner @ .., (Md::End(TagEnd::FootnoteDefinition), _)],
+        ) => {
+            let inner = note_text(inner)?;
+            lead = note_head(&src, def.start, inner, &mut pieces)?;
+            inner
+        }
         (
             Place::Block { .. },
             [(Md::Start(Tag::Paragraph), _), inner @ .., (Md::End(TagEnd::Paragraph), _)],
@@ -257,8 +299,12 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
         ) => inner,
         _ => return None,
     };
-    let mut pieces = Vec::new();
-    let rich = inline_mapped(&src, inner, &mut pieces)?;
+    let mut rich = lead;
+    inline_mapped(&src, inner, false, &mut rich, &mut pieces)?;
+    let note = matches!(events[0].0, Md::Start(Tag::FootnoteDefinition(_)));
+    if !note && matches!(place, Place::Block { item: false, .. }) && is_note(&rich) {
+        return None;
+    }
     let lead = before.len();
     for p in &mut pieces {
         p.source.start = p.source.start.checked_sub(lead)?;
@@ -270,14 +316,68 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
     Some((rich, pieces))
 }
 
-/// Inline events to marked text. `None`: something the model cannot hold.
+/// Inline events of a file to marked text. `None`: something the model
+/// cannot hold.
 fn inline(src: &str, events: &[Ev<'_>]) -> Option<Rich> {
-    inline_mapped(src, events, &mut Vec::new())
+    let mut rich = Rich::default();
+    inline_mapped(src, events, true, &mut rich, &mut Vec::new())?;
+    Some(rich)
 }
 
-/// `inline`, with the source of every part of the text.
-fn inline_mapped(src: &str, events: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Option<Rich> {
+/// The inline events of a footnote's text, when that is one paragraph.
+fn note_text<'e, 'a>(inner: &'e [Ev<'a>]) -> Option<&'e [Ev<'a>]> {
+    match inner {
+        [] => Some(inner),
+        [(Md::Start(Tag::Paragraph), _), text @ .., (Md::End(TagEnd::Paragraph), _)] => text
+            .iter()
+            .all(|e| !matches!(e.0, Md::Start(Tag::Paragraph)))
+            .then_some(text),
+        _ => None,
+    }
+}
+
+/// The `[^1]: ` of a footnote's text as it shows: `[1]: `, a link to the
+/// note. `start` is where it stands and `inner` is what follows it.
+fn note_head(src: &str, start: usize, inner: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Option<Rich> {
+    let close = start + src[start..].find("]:")? + 1;
+    let head: Ev<'_> = (Md::Text(CowStr::from(&src[start..close])), start..close);
     let mut rich = Rich::default();
+    inline_mapped(src, &[head], false, &mut rich, pieces)?;
+    // Only a label that a reference would have.
+    rich.runs().next()?.1.link.as_ref()?;
+    let mut push = |text: &str, source: Range<usize>, exact: bool| {
+        let at = rich.len();
+        rich.push(text, &Marks::default());
+        pieces.push(Piece {
+            text: at..rich.len(),
+            source,
+            exact,
+        });
+    };
+    push(":", close..close + 1, true);
+    if let Some((_, first)) = inner.first() {
+        // The backslash of an escaped first character is not the text's.
+        let blank = src.get(close + 1..first.start)?;
+        let blank = blank.strip_suffix('\\').unwrap_or(blank);
+        if !blank.chars().all(|c| c == ' ' || c == '\t') {
+            return None;
+        }
+        if !blank.is_empty() {
+            push(" ", close + 1..close + 1 + blank.len(), blank == " ");
+        }
+    }
+    Some(rich)
+}
+
+/// Adds inline events to `rich`, with the source of every part of the text.
+/// `whole`: they are those of a file, see [`items`].
+fn inline_mapped(
+    src: &str,
+    events: &[Ev<'_>],
+    whole: bool,
+    rich: &mut Rich,
+    pieces: &mut Vec<Piece>,
+) -> Option<()> {
     let mut note = |start: usize, end: usize, source: Range<usize>, exact: bool| {
         pieces.push(Piece {
             text: start..end,
@@ -287,17 +387,43 @@ fn inline_mapped(src: &str, events: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Optio
     };
     let mut marks = Marks::default();
     let (mut bold, mut italic, mut strike) = (0u32, 0u32, 0u32);
-    for (event, range) in events {
-        match event {
-            Md::Text(t) => {
-                if t.contains(['\n', '\r']) {
+    for item in items(src, events, whole)? {
+        let (event, range) = match item {
+            Item::Text {
+                text,
+                source,
+                exact,
+            } => {
+                if text.contains(['\n', '\r', crate::compat::FILLER]) {
                     return None;
                 }
                 let at = rich.len();
-                rich.push(t, &marks);
-                let same = src.get(range.clone()) == Some(&**t);
-                note(at, rich.len(), range.clone(), same);
+                rich.push(&text, &marks);
+                note(at, rich.len(), source, exact);
+                continue;
             }
+            Item::Token {
+                shown,
+                source,
+                label,
+            } => {
+                let mut m = marks.clone();
+                if let Some(url) = shown.link {
+                    m.link = Some(url.into());
+                }
+                let at = rich.len();
+                rich.push(&shown.text, &m);
+                let exact = label.is_some();
+                note(at, rich.len(), label.unwrap_or(source), exact);
+                continue;
+            }
+            Item::Mark(on, _) => {
+                marks.highlight = on == Some(true);
+                continue;
+            }
+            Item::Event(event, range) => (event, range),
+        };
+        match event {
             Md::Code(t) => {
                 let mut m = marks.clone();
                 m.code = true;
@@ -372,7 +498,7 @@ fn inline_mapped(src: &str, events: &[Ev<'_>], pieces: &mut Vec<Piece>) -> Optio
             marks.strike_delim = StrikeDelim::Double;
         }
     }
-    Some(rich)
+    Some(())
 }
 
 /// `ev` without the CJK rewrite's markers `m`.
@@ -496,6 +622,48 @@ struct Open {
     start: usize,
 }
 
+/// The event that ends the HTML element the block at `i` opens and does not
+/// close; `end` is where the block itself ends. Only a sibling ends it.
+fn element_end(src: &str, events: &[Ev<'_>], i: usize, end: usize) -> Option<usize> {
+    let mut open: Vec<BlockTag> = Vec::new();
+    let (mut from, mut to) = (i, end);
+    loop {
+        if matches!(events[from].0, Md::Start(Tag::HtmlBlock)) {
+            for piece in html_pieces(&src[events[from].1.clone()]) {
+                match piece {
+                    HtmlPiece::Open(tag, _) => open.push(tag),
+                    HtmlPiece::Close(tag) => {
+                        if let Some(k) = open.iter().rposition(|t| *t == tag) {
+                            open.truncate(k);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if open.is_empty() {
+                return Some(to);
+            }
+        }
+        from = to + 1;
+        if from >= events.len() {
+            return None;
+        }
+        to = matching_end(&events[from..], 0) + from;
+        if !matches!(events[from].0, Md::Start(_)) {
+            to = from;
+        }
+    }
+}
+
+/// The first line of a callout.
+struct CalloutTitle {
+    range: Range<usize>,
+    kind: Kind,
+    syntax: Syntax,
+    /// The event of the quote after the title and its line end.
+    next: usize,
+}
+
 /// Turns block events into leaves with paths.
 struct Walk<'s, 'i> {
     src: &'s str,
@@ -508,7 +676,13 @@ struct Walk<'s, 'i> {
     quote_cont: HashMap<u64, String>,
     /// A task box that came before its paragraph's start event.
     task: Option<(bool, Range<usize>)>,
+    /// HTML elements that nothing closes.
+    unclosed: usize,
 }
+
+/// Each element that nothing closes costs a walk to the end of the file:
+/// after this many, HTML blocks stand alone.
+const MAX_UNCLOSED: usize = 32;
 
 /// An event that belongs to inline text (a tight item holds them without
 /// a paragraph around them).
@@ -758,6 +932,107 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// The marker of a callout at the start of a quote's content.
+    fn callout_marker(&self, inner: &[Ev<'_>]) -> Option<CalloutHead> {
+        let (Md::Start(Tag::Paragraph), range) = inner.first()? else {
+            return None;
+        };
+        let line = self.src[range.clone()].lines().next()?;
+        let head = callout_head(line)?;
+        // Read as text: `[!note](url)` is a link.
+        let end = range.start + head.len;
+        inner[1..matching_end(inner, 0)]
+            .iter()
+            .take_while(|e| e.1.start < end)
+            .all(|(e, r)| matches!(e, Md::Text(t) if self.src.get(r.clone()) == Some(&**t)))
+            .then_some(head)
+    }
+
+    /// A callout the reader draws: it folds, or its title line is not one
+    /// leaf of text.
+    fn is_drawn_callout(&self, inner: &[Ev<'_>]) -> bool {
+        self.callout_marker(inner)
+            .is_some_and(|head| head.fold.is_some() || self.callout_title(inner, &head).is_none())
+    }
+
+    fn callout(&self, inner: &[Ev<'_>]) -> Option<CalloutTitle> {
+        let head = self.callout_marker(inner)?;
+        self.callout_title(inner, &head)
+    }
+
+    fn callout_title(&self, inner: &[Ev<'_>], head: &CalloutHead) -> Option<CalloutTitle> {
+        let para = inner[0].1.clone();
+        let text = &inner[1..matching_end(inner, 0)];
+        let start = para.start + head.len;
+        let brk = text
+            .iter()
+            .position(|e| matches!(e.0, Md::SoftBreak | Md::HardBreak))
+            .unwrap_or(text.len());
+        let mut depth = 0i32;
+        let mut title: Vec<Ev<'_>> = Vec::new();
+        for (e, r) in &text[..brk] {
+            match e {
+                Md::Start(_) => depth += 1,
+                Md::End(_) => depth -= 1,
+                _ => {}
+            }
+            // What is left of the text after the marker.
+            if r.end <= start && r.start < start {
+                continue;
+            }
+            let from = r.start.max(start);
+            let e = if from > r.start {
+                Md::Text(CowStr::from(&self.src[from..r.end]))
+            } else {
+                e.clone()
+            };
+            title.push((e, from..r.end));
+        }
+        // A style or a link goes on in the next line, or the line ends in a
+        // hard break.
+        if depth != 0 || matches!(text.get(brk), Some((Md::HardBreak, _))) {
+            return None;
+        }
+        let line = self.src[para.clone()].lines().next()?;
+        Some(CalloutTitle {
+            range: para.start..para.start + line.len(),
+            kind: Kind::Text {
+                role: Role::Paragraph,
+                rich: inline(self.src, &title)?,
+            },
+            syntax: Syntax {
+                callout: Some(CalloutBox {
+                    kind: head.kind.clone(),
+                    raw: self.src[para.start..start].to_string(),
+                }),
+                ..Syntax::default()
+            },
+            next: 1 + (brk + 1).min(text.len()),
+        })
+    }
+
+    /// A footnote's text with its label, when it is one paragraph; else the
+    /// whole note as source.
+    fn footnote(&mut self, range: Range<usize>, inner: &[Ev<'_>]) {
+        let in_item = |o: &Open| matches!(o.c, Container::Item { .. });
+        let inner = note_text(inner).filter(|_| !self.stack.iter().any(in_item));
+        let rich = inner.and_then(|inner| {
+            let mut rich = note_head(self.src, range.start, inner, &mut Vec::new())?;
+            inline_mapped(self.src, inner, true, &mut rich, &mut Vec::new())?;
+            Some(rich)
+        });
+        let Some(rich) = rich else {
+            self.opaque(range);
+            return;
+        };
+        let at = range.start;
+        let kind = Kind::Text {
+            role: Role::Paragraph,
+            rich,
+        };
+        self.push(range, at, kind, Syntax::default());
+    }
+
     fn try_special_inline(&self, events: &[Ev<'_>]) -> Option<(Kind, Syntax)> {
         let is_ws = |ev: &Md<'_>| match ev {
             Md::Text(t) => t.trim().is_empty(),
@@ -883,6 +1158,15 @@ impl Walk<'_, '_> {
                 let fence_ws = after_fence[..ws_len].to_string();
                 let code_empty_fence = inner.is_empty();
                 let info_str = info.as_ref();
+                // A formula, drawn by the reader.
+                if info_str
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("math"))
+                {
+                    self.opaque(range);
+                    return;
+                }
                 let (kind, diagram_info) = match info_str {
                     "mermaid" => (
                         Kind::Diagram {
@@ -1141,18 +1425,46 @@ impl Walk<'_, '_> {
                 {
                     self.opaque(range.clone())
                 }
+                Tag::BlockQuote(_) if self.is_drawn_callout(inner) => self.opaque(range.clone()),
                 Tag::BlockQuote(_) if !inner.is_empty() => {
+                    let title = self.callout(inner);
                     let key = self.ids.key();
                     self.stack.push(Open {
                         c: Container::Quote { key },
                         start: range.start,
                     });
-                    self.blocks(inner);
+                    match title {
+                        Some(t) => {
+                            self.push(t.range.clone(), t.range.start, t.kind, t.syntax);
+                            let close = matching_end(inner, 0);
+                            let text = &inner[t.next..close];
+                            if let Some(first) = text.first() {
+                                self.text(first.1.start..inner[0].1.end, text);
+                            }
+                            self.blocks(&inner[close + 1..]);
+                        }
+                        None => self.blocks(inner),
+                    }
                     self.stack.pop();
                 }
                 Tag::List(start) => self.list(range.clone(), start.is_some(), inner),
                 Tag::CodeBlock(kind) => self.code_block(range.clone(), kind, inner),
                 Tag::Table(aligns) => self.table_block(range.clone(), aligns, inner),
+                Tag::FootnoteDefinition(_) => self.footnote(range.clone(), inner),
+                // `<details>` and what it holds, up to `</details>`, are one
+                // leaf: apart from it, the text would show beside it.
+                Tag::HtmlBlock => {
+                    let mut last = end;
+                    if self.unclosed < MAX_UNCLOSED {
+                        match element_end(self.src, events, i, end) {
+                            Some(k) => last = k,
+                            None => self.unclosed += 1,
+                        }
+                    }
+                    self.opaque(range.start..events[last].1.end);
+                    i = last + 1;
+                    continue;
+                }
                 _ => self.opaque(range.clone()),
             }
             i = end + 1;

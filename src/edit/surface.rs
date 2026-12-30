@@ -1052,6 +1052,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         });
         let mut embeds_tinted = Vec::new();
         renderer.with_layer(clip, |renderer| {
+            for (rect, icon) in inner.callout_boxes(first, &view) {
+                let accent = crate::render::callout_accent(icon, &st.pal);
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: rect + origin,
+                        border: crate::render::callout_border(accent),
+                        ..renderer::Quad::default()
+                    },
+                    crate::render::callout_fill(accent),
+                );
+            }
             for i in first..inner.rows.len() {
                 let row = &inner.rows[i];
                 if row.top - row.gap > view.end {
@@ -1063,18 +1074,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 let mut level_x = inner.column_x;
                 for (depth, level) in row.spec.levels.iter().enumerate() {
                     if *level == Level::Quote {
-                        let shared_prev = i > 0
-                            && row.spec.lead != super::rows::Lead::Block
-                            && inner.rows[i - 1].spec.levels.get(..=depth)
-                                == row.spec.levels.get(..=depth);
+                        let shared_prev =
+                            i > 0 && depth < row.spec.shared_levels(&inner.rows[i - 1].spec);
                         // The padding of this quote, of those inside it, and
                         // of a code box.
                         let ends = text_layout::quote_ends(&row.spec, depth);
                         let up = if shared_prev { row.gap } else { ends };
-                        let shared_next = inner.rows.get(i + 1).is_some_and(|n| {
-                            n.spec.lead != super::rows::Lead::Block
-                                && n.spec.levels.get(..=depth) == row.spec.levels.get(..=depth)
-                        });
+                        let shared_next = (inner.rows.get(i + 1))
+                            .is_some_and(|n| depth < n.spec.shared_levels(&row.spec));
                         let down = if shared_next { 0.0 } else { ends };
                         // One pill over all the quote's rows.
                         let round = text_layout::QUOTE_RULE / 2.0;
@@ -1133,21 +1140,42 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 if let Some(grid) = &shaped.grid {
                     draw_table_back(renderer, grid, at, &st);
                 }
-                if let Some(marker) = row.spec.marker() {
-                    let width = inner.level_indent(i, row.spec.levels.len() - 1);
+                if let Some(icon) = row.spec.title_icon() {
+                    let size = st.typ.body_size;
+                    draw_icon(
+                        renderer,
+                        icon,
+                        size,
+                        Point::new(
+                            at.x - size - text_layout::CALLOUT_ICON_GAP,
+                            at.y + shaped.line_height / 2.0,
+                        ),
+                        crate::render::callout_accent(icon, &st.pal),
+                        clip,
+                    );
+                }
+                if let Some((depth, marker)) = row.spec.marker_at() {
+                    let column = inner.marker_column(i, depth);
                     draw_marker(
                         renderer,
                         marker,
                         Rectangle::new(
-                            Point::new(at.x - width, at.y),
-                            Size::new(width, shaped.line_height),
+                            Point::new(at.x + column.start, at.y),
+                            Size::new(column.end - column.start, shaped.line_height),
                         ),
                         &st,
                         clip,
                         state.hover_task == Some(row.spec.key),
                     );
                 }
-                // New words, search highlights, chips, then the selection.
+                // Marked text, new words, search highlights, chips, then the
+                // selection.
+                for d in &shaped.decos {
+                    if let Deco::Mark(r) = d {
+                        let radius = crate::theme::radius::MARK;
+                        quad(renderer, *r + Vector::new(at.x, at.y), radius, st.mark);
+                    }
+                }
                 for range in inner.changes.words(row.spec.key) {
                     for r in run_rects(shaped, range.start, range.end) {
                         quad(
@@ -1170,12 +1198,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 for d in &shaped.decos {
                     if let Deco::Chip(r) = d {
-                        quad(
-                            renderer,
-                            *r + Vector::new(at.x, at.y),
-                            crate::theme::radius::XS,
-                            st.chip,
-                        );
+                        let radius = crate::theme::radius::XS;
+                        quad(renderer, *r + Vector::new(at.x, at.y), radius, st.chip);
                     }
                 }
                 if let Some((a, b)) = selection.filter(|(a, b)| a.row <= i && i <= b.row) {
@@ -1200,13 +1224,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         );
                     }
                 }
-                if self.view.editing()
-                    && state.preedit.is_none()
-                    && inner.caret == Some(Pos { row: i, byte: 0 })
-                    && row.spec.text_str().is_empty()
-                    && row.spec.table_cols().is_none()
+                // An empty title shows the name of the callout's kind.
+                let title = row.spec.title.as_deref().filter(|_| {
+                    let composing = inner.caret.is_some_and(|c| c.row == i);
+                    row.spec.text_str().is_empty() && !(composing && state.preedit.is_some())
+                });
+                if title.is_some()
+                    || self.view.editing()
+                        && state.preedit.is_none()
+                        && inner.caret == Some(Pos { row: i, byte: 0 })
+                        && row.spec.text_str().is_empty()
+                        && row.spec.table_cols().is_none()
                 {
-                    if let Some(hint) = empty_row_placeholder(&row.spec) {
+                    if let Some(hint) = title.or_else(|| empty_row_placeholder(&row.spec)) {
                         use iced::advanced::text::{
                             Alignment, LineHeight, Shaping, Text, Wrapping,
                         };
@@ -1215,11 +1245,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let font = if role == super::rows::TextRole::Code {
                             crate::fonts::MONO
                         } else {
-                            iced::Font::with_name("Inter")
+                            iced::Font {
+                                weight: match title {
+                                    Some(_) => iced::font::Weight::Bold,
+                                    None => iced::font::Weight::Normal,
+                                },
+                                ..iced::Font::with_name("Inter")
+                            }
                         };
-                        let color = Color {
-                            a: 0.45,
-                            ..st.muted
+                        let color = match row.spec.title_icon() {
+                            Some(icon) => crate::render::callout_accent(icon, &st.pal),
+                            None => Color {
+                                a: 0.45,
+                                ..st.muted
+                            },
                         };
                         renderer.fill_text(
                             Text {
@@ -1233,7 +1272,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                                 shaping: Shaping::Auto,
                                 wrapping: Wrapping::None,
                             },
-                            Point::new(at.x + 2.0, at.y),
+                            Point::new(at.x + if title.is_some() { 0.0 } else { 2.0 }, at.y),
                             color,
                             clip,
                         );
@@ -1866,6 +1905,34 @@ fn table_size(grid: &text_layout::TableGrid) -> Size {
     )
 }
 
+/// Draws `icon` with its left edge and its middle at `at`.
+fn draw_icon(
+    renderer: &mut iced::Renderer,
+    icon: char,
+    size: f32,
+    at: Point,
+    color: Color,
+    clip: Rectangle,
+) {
+    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
+    renderer.fill_text(
+        Text {
+            content: icon.to_string(),
+            bounds: Size::new(size * 1.5, size * 1.5),
+            size: iced::Pixels(size),
+            line_height: LineHeight::Absolute(iced::Pixels(size)),
+            font: crate::icon::font(),
+            align_x: Alignment::Default,
+            align_y: iced::alignment::Vertical::Center,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::None,
+        },
+        at,
+        color,
+        clip,
+    );
+}
+
 fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {
     use super::rows::TextRole;
     match spec.role()? {
@@ -1882,7 +1949,10 @@ fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {
                 Some("To-do")
             } else if spec.marker().is_some() {
                 Some("List item")
-            } else if matches!(spec.levels.last(), Some(Level::Quote)) {
+            } else if matches!(
+                spec.levels.last(),
+                Some(Level::Quote | Level::Callout { .. })
+            ) {
                 Some("Quote")
             } else if spec.levels.is_empty() {
                 Some("Type '/' for commands…")

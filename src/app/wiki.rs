@@ -11,11 +11,60 @@ const IMAGE_WALK_MAX_ENTRIES: usize = 20_000;
 /// Deepest folder one image lookup walks into.
 const IMAGE_WALK_MAX_DEPTH: usize = 8;
 
+/// Where wikilinks look for the files they name.
+pub(super) struct WikiFiles<'a> {
+    file: Option<&'a Path>,
+    workspace: Option<&'a Path>,
+    files: &'a [PathBuf],
+    images: &'a mut HashMap<(PathBuf, String), Option<PathBuf>>,
+}
+
+/// The [`WikiFiles`] of an `App`, which borrows only the fields it reads.
+macro_rules! wiki_files {
+    ($app:expr) => {
+        $crate::app::wiki::WikiFiles::new(
+            $app.file.as_deref(),
+            $app.workspace.as_deref(),
+            &$app.workspace_files,
+            &mut $app.wiki_image_cache,
+        )
+    };
+}
+pub(super) use wiki_files;
+
 impl App {
+    /// [`WikiFiles::resolve`].
+    pub(super) fn resolve_wiki_urls(&mut self, blocks: &mut [(BlockId, Block)]) {
+        wiki_files!(self).resolve(blocks);
+    }
+
+    /// Where a link of the editable page goes: its text keeps the `wiki:`
+    /// url the document has.
+    pub(super) fn resolved_link(&mut self, url: &str) -> String {
+        let found = wiki_files!(self).link(url);
+        found.unwrap_or_else(|| url.to_string())
+    }
+}
+
+impl<'a> WikiFiles<'a> {
+    pub(super) fn new(
+        file: Option<&'a Path>,
+        workspace: Option<&'a Path>,
+        files: &'a [PathBuf],
+        images: &'a mut HashMap<(PathBuf, String), Option<PathBuf>>,
+    ) -> Self {
+        Self {
+            file,
+            workspace,
+            files,
+            images,
+        }
+    }
+
     /// Rewrite every `wiki:` url in `blocks` to the file it names, where
     /// one is found. Unfound targets keep their `wiki:` url; a click then
     /// reports the missing note.
-    pub(super) fn resolve_wiki_urls(&mut self, blocks: &mut [(BlockId, Block)]) {
+    pub(super) fn resolve(&mut self, blocks: &mut [(BlockId, Block)]) {
         if !blocks.iter().any(|(_, b)| block_has_wiki(b)) {
             return;
         }
@@ -58,32 +107,34 @@ impl App {
         }
     }
 
+    /// The path and `#part` a `wiki:` url names, when there is such a file.
+    fn link(&self, url: &str) -> Option<String> {
+        let rest = url.strip_prefix(WIKI_SCHEME)?;
+        let (target, fragment) = match rest.split_once('#') {
+            Some((t, f)) => (t, Some(f)),
+            None => (rest, None),
+        };
+        let mut resolved = if target.is_empty() {
+            self.file?;
+            String::new()
+        } else {
+            resolve_wiki_target(target, self.file, self.files)?
+                .to_string_lossy()
+                .into_owned()
+        };
+        if let Some(f) = fragment {
+            resolved.push('#');
+            resolved.push_str(f);
+        }
+        Some(resolved)
+    }
+
     fn resolve_inlines(&mut self, inlines: &mut [Inline]) {
         for i in inlines {
             match i {
                 Inline::Link { url, children } => {
-                    if let Some(rest) = url.strip_prefix(WIKI_SCHEME) {
-                        let (target, fragment) = match rest.split_once('#') {
-                            Some((t, f)) => (t, Some(f)),
-                            None => (rest, None),
-                        };
-                        let found = if target.is_empty() {
-                            self.file.clone()
-                        } else {
-                            resolve_wiki_target(target, self.file.as_deref(), &self.workspace_files)
-                        };
-                        if let Some(p) = found {
-                            let mut resolved = if target.is_empty() {
-                                String::new()
-                            } else {
-                                p.to_string_lossy().into_owned()
-                            };
-                            if let Some(f) = fragment {
-                                resolved.push('#');
-                                resolved.push_str(f);
-                            }
-                            *url = resolved;
-                        }
+                    if let Some(resolved) = self.link(url) {
+                        *url = resolved;
                     }
                     self.resolve_inlines(children);
                 }
@@ -102,13 +153,13 @@ impl App {
     /// or the first file of that name found walking the workspace (bounded,
     /// and remembered per workspace).
     fn find_wiki_image(&mut self, target: &str) -> Option<PathBuf> {
-        if let Some(p) = resolve_wiki_target(target, self.file.as_deref(), &[]) {
+        if let Some(p) = resolve_wiki_target(target, self.file, &[]) {
             return Some(p);
         }
         // The workspace, when it holds the file; else the file's folder.
-        let parent = self.file.as_deref().and_then(Path::parent);
-        let root = match (&self.workspace, self.file.as_deref()) {
-            (Some(ws), Some(file)) if file.starts_with(ws) => ws.clone(),
+        let parent = self.file.and_then(Path::parent);
+        let root = match (self.workspace, self.file) {
+            (Some(ws), Some(file)) if file.starts_with(ws) => ws.to_path_buf(),
             _ => parent?.to_path_buf(),
         };
         let direct = root.join(target);
@@ -116,7 +167,7 @@ impl App {
             return Some(direct);
         }
         let key = (root.clone(), target.to_string());
-        if let Some(hit) = self.wiki_image_cache.get(&key) {
+        if let Some(hit) = self.images.get(&key) {
             return hit.clone();
         }
         let name = Path::new(target)
@@ -124,7 +175,7 @@ impl App {
             .to_string_lossy()
             .to_lowercase();
         let hit = find_file_named(&root, &name);
-        self.wiki_image_cache.insert(key, hit.clone());
+        self.images.insert(key, hit.clone());
         hit
     }
 }

@@ -65,6 +65,23 @@ fn markdown_cases() -> Vec<(&'static str, String)> {
             format!("{}a{}", "![".repeat(n), "](b)".repeat(n)),
         ),
         ("open wikilinks", "[[".repeat(n)),
+        ("open embeds", "![[a ".repeat(n)),
+        ("open highlights", "==a ".repeat(n * 2 + 1)),
+        ("open comments", "%%a%% %%".repeat(n)),
+        ("open inline notes", "^[a ".repeat(n)),
+        ("open emoji", ":a".repeat(n * 2)),
+        ("open subscripts", "~a ".repeat(n)),
+        ("footnotes", "[^1]: ".repeat(n)),
+        ("many footnotes", "[^1]: a[^1]\n\n".repeat(n)),
+        ("many callouts", "> [!note]\n\n".repeat(n)),
+        (
+            "closed details",
+            format!(
+                "{}{}",
+                "<details>\n\n".repeat(n),
+                "</details>\n\n".repeat(n)
+            ),
+        ),
         (
             "open details",
             "<details><summary>a</summary>\n\n".repeat(n),

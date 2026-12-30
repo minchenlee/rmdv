@@ -67,7 +67,8 @@ fn rich_spelling_escapes_only_what_needs_it() {
     ] {
         let mut d = at("", 0, 0);
         type_str(&mut d, typed);
-        assert_eq!(d.nodes()[0].rich().unwrap().text(), typed);
+        let shown = typed.replace("[[", "").replace("]]", "");
+        assert_eq!(d.nodes()[0].rich().unwrap().text(), shown);
         let out = d.markdown();
         assert_eq!(out.trim_end_matches('\n'), want.trim_end_matches('\n'));
     }

@@ -192,7 +192,11 @@ fn every_text_leaf_of_the_corpus_is_traced_to_its_own_characters() {
                 let from = &node.raw()[r.clone()];
                 let ok = from.ends_with(c)
                     || c.is_whitespace()
-                    || (from.starts_with('&') && from.ends_with(';'));
+                    || (from.starts_with('&') && from.ends_with(';'))
+                    // Syntax that shows as other text, as a whole.
+                    || (from.starts_with("[[") && from.contains(c) && from.ends_with("]]"))
+                    || (from.starts_with("[^") && from.contains(c) && from.ends_with(']'))
+                    || (from.starts_with('~') && from.ends_with('~'));
                 assert!(ok, "{c:?} from {from:?} in {:?}", node.raw());
             }
         }

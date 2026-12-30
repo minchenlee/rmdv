@@ -854,7 +854,7 @@ fn subscripts(v: Vec<Inline>) -> Vec<Inline> {
 
 /// Whether the `^[` after `before` opens a footnote rather than a regular
 /// expression (`/^[a-z]/`): it follows a word or the end of a sentence.
-fn opens_footnote(before: &str) -> bool {
+pub(crate) fn opens_footnote(before: &str) -> bool {
     before
         .trim_end_matches(' ')
         .ends_with(|c: char| c.is_alphanumeric() || ".,;:!?)」』）。，；：！？”’".contains(c))

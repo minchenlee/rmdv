@@ -24,6 +24,8 @@ mod fuzz_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
+mod note_syntax_tests;
+#[cfg(test)]
 mod rich_blocks_tests;
 #[cfg(test)]
 mod source_tests;
@@ -36,7 +38,7 @@ mod tests;
 
 pub use block_ops::{is_pasteable_url, BlockKind, DropTarget, Fragment};
 pub use document::{is_math_opener, parse_fence_opener, Dir, Document};
-pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Parsed};
+pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Parsed, Typed};
 pub use history::History;
 pub use model::{
     Alignment, CellPos, Container, DiagramKind, Heads, Ids, ImageTimestamp, ItemMarker, Kind,
