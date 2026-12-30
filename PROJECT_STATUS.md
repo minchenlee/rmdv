@@ -30,7 +30,9 @@ manual evidence before mutation.
 - `MDV-051` WYSIWYG editing: the only view for Markdown that rmdv can save.
   Left: M6, `.tex` files.
 - `MDV-056` distribution: the Homebrew cask is served from
-  `minchenlee/homebrew-tap`; both crates go to crates.io from the v0.14.1 tag.
+  `minchenlee/homebrew-tap`; `rmdv` is on crates.io since
+  v0.14.1 (with `rmdv-iced-selection` 0.5.0). Publish each release there after
+  its tag.
 - `MDV-088` Windows: the owner submits the winget manifest and picks a way of
   signing later. The owner has no Windows computer: the `Windows trial`
   workflow installs rmdv on a runner's desktop and keeps pictures.
@@ -45,7 +47,7 @@ manual evidence before mutation.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
 - `MDV-035` still starts with a design for the owner.
-- crates.io: the owner decided to publish both crates with v0.14.1
+- crates.io: publishing needs the owner's account and go-ahead
   ([`docs/distribution.md`](docs/distribution.md)).
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
@@ -60,7 +62,7 @@ manual evidence before mutation.
 
 1. Publish v0.15.0, check that the Homebrew tap follows, then deploy the
    website.
-2. Publish the crates and submit the winget manifest.
+2. Publish `rmdv` 0.15.0 on crates.io and submit the winget manifest.
 3. Check `MDV-043` (404 page) on the live site.
 
 ## Verification state
