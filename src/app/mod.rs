@@ -184,6 +184,7 @@ mod settings;
 mod sidebar_peek;
 mod smooth_scroll;
 mod source_view;
+mod swipe_hint;
 mod tabs;
 mod toolbar;
 mod tree_menu;
@@ -713,6 +714,8 @@ pub struct App {
     last_file_viewport: Option<iced::widget::scrollable::Viewport>,
     /// Back and Forward navigation history.
     history: NavHistory,
+    /// The pill of the two-finger swipe under way.
+    swipe_hint: Option<swipe_hint::SwipeHint>,
     /// The link under the pointer; its destination shows bottom left.
     hovered_link: Option<HoveredLink>,
     /// The loaded preview of a hovered link, by its URL as written.
@@ -1033,6 +1036,7 @@ impl Default for App {
             search_from: None,
             last_file_viewport: None,
             history: NavHistory::default(),
+            swipe_hint: None,
             hovered_link: None,
             link_preview: None,
             link_preview_at: None,
@@ -4025,11 +4029,25 @@ impl App {
         let ipc = iced::Subscription::run(ipc_subscription_stream);
         let native_pinch = crate::native_pinch::subscription().map(Message::MindmapNativePinch);
         let native_swipe = crate::native_swipe::subscription().map(|swipe| {
-            Message::NativeSwipe(match swipe {
-                crate::native_swipe::Swipe::Back => HistoryDir::Back,
-                crate::native_swipe::Swipe::Forward => HistoryDir::Forward,
-            })
+            use crate::native_swipe::{Swipe, SwipeEvent};
+            let dir = |swipe| match swipe {
+                Swipe::Back => HistoryDir::Back,
+                Swipe::Forward => HistoryDir::Forward,
+            };
+            match swipe {
+                SwipeEvent::Moved {
+                    swipe,
+                    amount,
+                    held,
+                } => Message::NativeSwipeMoved(dir(swipe), amount, held),
+                SwipeEvent::Completed(swipe) => Message::NativeSwipe(dir(swipe)),
+            }
         });
+        let swipe_hint = if self.swipe_hint_runs() {
+            iced::window::frames().map(Message::SwipeHintFrame)
+        } else {
+            iced::Subscription::none()
+        };
         let macos_open = crate::macos_open::subscription().map(Message::OpenExternalPath);
         let macos_quit = crate::macos_quit::subscription().map(|()| Message::QuitRequested);
         let native_menu = crate::native_menu::subscription().map(Message::NativeMenu);
@@ -4073,6 +4091,7 @@ impl App {
             ipc,
             native_pinch,
             native_swipe,
+            swipe_hint,
             macos_open,
             macos_quit,
             native_menu,
@@ -4435,6 +4454,9 @@ impl App {
                 .height(Length::Fill)
                 .into()
         };
+        let reader = stack![reader, self.swipe_hint_layer(pal)]
+            .width(Length::Fill)
+            .height(Length::Fill);
         let reader_with_search: Element<'_, Message> = if find_bar_open {
             column![
                 arrow_cursor(search_bar_view(

@@ -159,8 +159,10 @@ impl App {
             HistoryDir::Forward => crate::native_swipe::FORWARD,
         };
         if self.swipe_directions() & bit == 0 {
+            self.swipe_hint = None;
             return Task::none();
         }
+        self.swipe_counted(dir, std::time::Instant::now());
         self.history_go(dir)
     }
 
