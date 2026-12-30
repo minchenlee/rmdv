@@ -39,22 +39,27 @@ Code blocks are colored for Rust, Python, JavaScript, TypeScript, Go, C, C++, Ja
 
 rmdv reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes. Beyond standard Markdown, these show as they should:
 
-- Notion's `<aside>` boxes
+- Callouts (`> [!note]`), `<details>` toggles, and Notion's `<aside>` boxes
+- `[[wikilinks]]`, `![[image.png]]`, `==highlights==` and footnotes
+- `:emoji:` codes, `H~2~O`, and `%%comments%%`, which stay hidden
+- Math in `\[…\]` or in a code block marked `math`
 - Image widths, such as `![alt|300](a.png)`
 - HTML tables, and tags such as `<kbd>`, `<sub>`, `<mark>`
 
 rmdv hides the long ids that Notion adds to file names. A Notion database exported as `.csv` shows as a table.
 
+### What you edit as source
+
+You edit most of these in place, like any other text. Type `> [!tip]` and a space to make a callout. For these, double-click to edit the source:
+
+- Callouts that fold (`> [!note]-`), `<details>` and `<aside>`
+- Math, and paragraphs with `![[image.png]]`, `^[a note]` or `%%a comment%%`
+
+`![[image.png]]`, `^[a note]` and `%%a comment%%` that you type in the page show what they stand for once you open the file again.
+
 ### Shown as you typed it
 
-Some marks from other apps show as plain text in the page for now. Your file is not changed, and [HTML export](export.md) draws all of them:
-
-- Callouts (`> [!note]`) show as a quote, and the text of a `<details>` block may show below its closed box
-- Footnotes, `[[wikilinks]]`, `![[image.png]]` and `==highlights==`
-- `:emoji:` codes and `%%comments%%`
-- Math in `\[…\]` or in a code block marked `math`
-
-You can still follow a wikilink: press <kbd>f</kbd> and choose it. `![[Other note]]` is a link to that note, not its content. rmdv has no plugins.
+Bare web addresses, `^block-ids`, extra task states such as `[/]`, and Logseq properties show as plain text in the page. `![[Other note]]` is a link to that note, not its content. rmdv has no plugins.
 
 ## PDF
 

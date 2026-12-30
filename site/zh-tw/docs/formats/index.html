@@ -122,17 +122,20 @@ flowchart LR
 <p>程式碼區塊會依語言上色，支援 Rust、Python、JavaScript、TypeScript、Go、C、C++、Java、SQL、Bash、JSON、YAML、TOML、HTML、Markdown 等等。</p>
 <h2 id="notes-from-other-apps">其他 app 的筆記</h2>
 <p>rmdv 能讀從 Notion、Obsidian、Bear、Typora、Logseq 和 Apple 備忘錄匯出的筆記。除了標準 Markdown，這些也能正常顯示：</p>
-<ul><li>Notion 的 <code>&lt;aside&gt;</code> 方塊</li>
+<ul><li>Callout（<code>&gt; [!note]</code>）、<code>&lt;details&gt;</code> 摺疊區塊，以及 Notion 的 <code>&lt;aside&gt;</code> 方塊</li>
+<li><code>[[wikilinks]]</code>、<code>![[image.png]]</code>、<code>==highlights==</code> 和註腳</li>
+<li><code>:emoji:</code> 代碼、<code>H~2~O</code>，以及會隱藏起來的 <code>%%comments%%</code></li>
+<li>寫在 <code>\[…\]</code> 或標了 <code>math</code> 的程式碼區塊裡的數學式</li>
 <li>圖片寬度，例如 <code>![alt|300](a.png)</code></li>
 <li>HTML 表格，以及 <code>&lt;kbd&gt;</code>、<code>&lt;sub&gt;</code>、<code>&lt;mark&gt;</code> 這類標籤</li></ul>
 <p>Notion 會在檔名後面加一長串代碼，rmdv 會把它藏起來。從 Notion 資料庫匯出的 <code>.csv</code> 會顯示成表格。</p>
+<h3 id="what-you-edit-as-source">要改原始碼的寫法</h3>
+<p>大部分都可以像一般文字一樣直接編輯。輸入 <code>&gt; [!tip]</code> 再按空白鍵，就會新增一個 callout。下面這些要按兩下，改它的原始碼：</p>
+<ul><li>可以摺疊的 callout（<code>&gt; [!note]-</code>）、<code>&lt;details&gt;</code> 和 <code>&lt;aside&gt;</code></li>
+<li>數學式，以及含有 <code>![[image.png]]</code>、<code>^[a note]</code> 或 <code>%%a comment%%</code> 的段落</li></ul>
+<p>直接在頁面上輸入的 <code>![[image.png]]</code>、<code>^[a note]</code> 和 <code>%%a comment%%</code>，要重新打開檔案才會顯示成該有的樣子。</p>
 <h3 id="shown-as-you-typed-it">照原樣顯示的寫法</h3>
-<p>其他 app 的有些寫法，目前在頁面上會照你打的文字顯示。檔案內容不會被更動，<a href="/zh-tw/docs/export/">匯出成 HTML</a> 時也都會正常畫出來：</p>
-<ul><li>Callout（<code>&gt; [!note]</code>）會顯示成引用，<code>&lt;details&gt;</code> 裡的文字可能會出現在收合的方塊下面</li>
-<li>註腳、<code>[[wikilinks]]</code>、<code>![[image.png]]</code> 和 <code>==highlights==</code></li>
-<li><code>:emoji:</code> 代碼和 <code>%%comments%%</code></li>
-<li>寫在 <code>\[…\]</code> 或標了 <code>math</code> 的程式碼區塊裡的數學式</li></ul>
-<p>Wikilink 還是可以前往：按 <span class="cap"><kbd>f</kbd></span> 再選它。<code>![[Other note]]</code> 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。</p>
+<p>單獨的網址、<code>^block-ids</code>、<code>[/]</code> 這類額外的待辦狀態，以及 Logseq 的屬性，在頁面上會照你打的文字顯示。<code>![[Other note]]</code> 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。</p>
 <h2 id="pdf">PDF</h2>
 <p>rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，rmdv 會直接說明，並且可以改用預設的 app 打開。</p>
 <h2 id="older-text-encodings">舊式文字編碼</h2>
