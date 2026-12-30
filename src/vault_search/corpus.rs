@@ -62,7 +62,7 @@ impl Corpus {
     }
 
     /// The text of `path` as it is on disk now; `None` if it is missing, not
-    /// text, or over [`MAX_FILE_BYTES`].
+    /// text, over [`MAX_FILE_BYTES`], or a page rmdv exported from a note.
     pub fn load(&self, path: &Path) -> Option<Arc<Doc>> {
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
@@ -100,9 +100,14 @@ fn read(path: &Path, len: u64) -> Option<Arc<Doc>> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return None;
     }
+    let page = crate::formats::Format::of(path) == crate::formats::Format::Html;
+    // Every hit in a page rmdv exported would repeat one in its note.
+    if page && crate::export_html::is_rmdv_page(&bytes) {
+        return None;
+    }
     let decoded = crate::encoding::decode(bytes);
     let mut text = decoded.exact.then_some(decoded.text)?;
-    if crate::formats::Format::of(path) == crate::formats::Format::Html {
+    if page {
         // What the page shows, on the lines of the file.
         text = crate::compat::page_text(&crate::compat::page_lines(text));
     }

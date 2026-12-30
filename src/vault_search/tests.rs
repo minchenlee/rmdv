@@ -285,6 +285,17 @@ fn a_file_changed_on_disk_is_read_again() {
 }
 
 #[test]
+fn a_page_rmdv_exported_is_not_searched() {
+    let vault = Vault::new("exported", &[]);
+    let page = crate::export_html::to_html("needle", &Default::default());
+    vault.write("a.html", page.as_bytes());
+    vault.write("b.html", b"<p>needle</p>");
+    let corpus = Corpus::default();
+    assert!(corpus.load(&vault.0.join("a.html")).is_none());
+    assert!(corpus.load(&vault.0.join("b.html")).is_some());
+}
+
+#[test]
 fn oversized_files_are_skipped() {
     let vault = Vault::new("big", &[("ok.md", "needle")]);
     vault.write("big.md", &vec![b'a'; MAX_FILE_BYTES as usize]);
