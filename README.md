@@ -115,18 +115,17 @@ Run it again to update, or add `-s -- --uninstall` after `sh` to remove it.
 
 ### Homebrew (macOS)
 
-    brew install --cask minchenlee/rmdv/rmdv
+    brew install --cask minchenlee/tap/rmdv
 
 This installs `rmdv.app` and the `rmdv` command.
-
-Not published yet; until it is, use the line above.
 
 ### Cargo
 
     cargo install rmdv --locked
 
 A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
-library that the app bundles ship). Not published yet either.
+library that the app bundles ship). Not on crates.io yet; until it is, use the
+one-line install above.
 
 ### By hand
 
