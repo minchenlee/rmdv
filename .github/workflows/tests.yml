@@ -44,6 +44,20 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+      # The PDF tests load PDFium. The build script of liteparse-pdfium-sys
+      # downloads it outside what rust-cache saves, and does not run again for
+      # a cached build: keep the download, and rerun the script without it.
+      - name: Cache PDFium download
+        id: pdfium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pdfium-rs
+          key: pdfium-tests-x86_64-unknown-linux-gnu-${{ hashFiles('Cargo.lock') }}
+
+      - name: Fetch PDFium again when it is not cached
+        if: steps.pdfium.outputs.cache-hit != 'true'
+        run: cargo clean -p liteparse-pdfium-sys --target x86_64-unknown-linux-gnu
+
       - name: Run tests
         run: cargo test --lib --tests --target x86_64-unknown-linux-gnu
 
@@ -63,6 +77,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: tests-aarch64-apple-darwin
+
+      # The PDF tests load PDFium. The build script of liteparse-pdfium-sys
+      # downloads it outside what rust-cache saves, and does not run again for
+      # a cached build: keep the download, and rerun the script without it.
+      - name: Cache PDFium download
+        id: pdfium
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pdfium-rs
+          key: pdfium-tests-aarch64-apple-darwin-${{ hashFiles('Cargo.lock') }}
+
+      - name: Fetch PDFium again when it is not cached
+        if: steps.pdfium.outputs.cache-hit != 'true'
+        run: cargo clean -p liteparse-pdfium-sys --target aarch64-apple-darwin
 
       - name: Run tests
         run: cargo test --lib --tests --target aarch64-apple-darwin
