@@ -1,0 +1,65 @@
+name: winget manifest
+
+# Installs the latest release on Windows from the manifest rendered here, when
+# the manifest changes. It never submits anything to winget-pkgs.
+
+on:
+  pull_request:
+    paths:
+      - packaging/winget/**
+      - scripts/render-winget-manifest.sh
+      - .github/workflows/winget.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install from the manifest
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          dir="$(scripts/render-winget-manifest.sh "$tag" out)"
+          cat "$dir"/*.yaml
+          echo "MANIFEST=$dir" >> "$GITHUB_ENV"
+
+      - name: Validate
+        shell: pwsh
+        run: |
+          winget --version
+          winget validate --manifest $env:MANIFEST --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget install --manifest $env:MANIFEST --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\rmdv'
+          $entry = Get-ItemProperty $key
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
+          $version = Split-Path $env:MANIFEST -Leaf
+          if ($entry.DisplayName -ne 'rmdv' -or $entry.Publisher -ne 'minchenlee' -or $entry.DisplayVersion -ne $version) {
+            throw 'The installed entry does not match the manifest'
+          }
+
+          $dir = $entry.InstallLocation.Trim('"')
+          & "$dir\rmdv.exe" list-sections README.md | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { throw 'rmdv.exe does not run' }
+
+          winget uninstall --manifest $env:MANIFEST --silent --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Start-Sleep -Seconds 5
+          if (Test-Path "$dir\rmdv.exe") { throw 'rmdv.exe is still there after uninstalling' }
