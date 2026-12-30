@@ -631,6 +631,34 @@ pub(in crate::app) fn welcome_view<'a>(
     .into()
 }
 
+/// What the reader shows for a PDF whose pages hold no text, instead of an
+/// empty page.
+pub(in crate::app) fn pdf_without_text_view<'a>(path: &Path, pal: Palette) -> Element<'a, Message> {
+    centered_card(
+        container(
+            column![
+                text("No text in this PDF").size(20).color(pal.fg),
+                text(
+                    "rmdv shows the text of a PDF, and this one has none. Its pages \
+                     are probably scans or pictures. rmdv does not read text from \
+                     pictures (OCR)."
+                )
+                .color(pal.muted)
+                .size(13)
+                .align_x(iced::Alignment::Center),
+                Space::new().height(8),
+                primary_button("Open in Default App", pal)
+                    .on_press(Message::OpenWithDefaultApp(path.to_path_buf())),
+            ]
+            .spacing(10)
+            .align_x(iced::Alignment::Center),
+        )
+        .max_width(360.0)
+        .into(),
+        pal,
+    )
+}
+
 /// The welcome page's title, tagline, and shortcut rows.
 fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
     // Each row is a button that sends its shortcut's message; the key cap

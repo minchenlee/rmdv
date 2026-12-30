@@ -333,7 +333,11 @@ pub fn rasterize_svg(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     use resvg::tiny_skia;
     use resvg::usvg;
     const TARGET: f32 = 2048.0;
-    let opt = usvg::Options::default();
+    // usvg starts with no fonts and drops text it has no font for.
+    let opt = usvg::Options {
+        fontdb: crate::diagram::drawing_fonts(),
+        ..usvg::Options::default()
+    };
     let tree = usvg::Tree::from_data(bytes, &opt).map_err(|e| e.to_string())?;
     let sz = tree.size();
     let (w, h) = (sz.width(), sz.height());
@@ -357,4 +361,18 @@ pub fn is_svg_bytes(b: &[u8]) -> bool {
     let s = std::str::from_utf8(head).unwrap_or("");
     let s = s.trim_start();
     s.starts_with("<svg") || s.starts_with("<?xml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_in_an_svg_image_is_painted_for_the_zoomed_view() {
+        // A family that rmdv brings along, so no system font is needed.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50">
+            <text x="10" y="30" font-family="Noto Sans TC" font-size="20">Label</text></svg>"#;
+        let (rgba, _, _) = rasterize_svg(svg).unwrap();
+        assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    }
 }

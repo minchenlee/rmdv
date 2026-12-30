@@ -20,6 +20,8 @@ include = [
     "/src/**",
     "/assets/themes/**",
     "/assets/icon.png",
+    "/assets/icon.ico",
+    "/assets/rmdv.exe.manifest",
 ]
 build = "build.rs"
 
@@ -88,6 +90,10 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Notes in Big5, GB18030 and other encodings: one guesses, one converts.
 chardetng = "0.1"
 encoding_rs = "0.8"
+
+[build-dependencies]
+# Icon, version and manifest of rmdv.exe.
+winresource = { version = "0.1.34", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Iced 0.14 currently drops Winit's macOS `PinchGesture`; this is the narrow

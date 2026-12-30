@@ -3082,6 +3082,14 @@ impl App {
         }
     }
 
+    /// The open file when it is a PDF that was read but holds no text: its
+    /// pages are pictures, or empty. A PDF that cannot be read is an error.
+    fn pdf_without_text(&self) -> Option<&Path> {
+        self.file
+            .as_deref()
+            .filter(|path| is_pdf_path(Some(path)) && self.source.trim().is_empty())
+    }
+
     fn reader_shows_document(&self) -> bool {
         self.view_mode == ViewMode::Rendered
             && self.full_mindmap.is_none()
@@ -4197,6 +4205,8 @@ impl App {
             ))
         } else if self.file.is_none() {
             arrow_cursor(welcome_view(&self.recent, pal))
+        } else if let Some(path) = self.pdf_without_text() {
+            arrow_cursor(pdf_without_text_view(path, pal))
         } else {
             // Results still belong to the previous query while a debounced
             // search is pending, so don't mark any hit as current.
