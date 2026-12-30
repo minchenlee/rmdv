@@ -116,7 +116,7 @@
 <p>Download one of these from <a href="https://github.com/minchenlee/rmdv/releases/latest">Releases</a>:</p>
 <ul><li><code>rmdv_*_x64-setup.exe</code> installs rmdv.</li>
 <li><code>rmdv.exe</code> runs without installing.</li></ul>
-<p>They are not code-signed, so SmartScreen may ask you to confirm. PDF files do not open on Windows.</p>
+<p>They are not code-signed, so SmartScreen may ask you to confirm. To read PDF files, use the installer: it also installs <code>pdfium.dll</code>, which the single <code>rmdv.exe</code> comes without.</p>
 <h2 id="linux">Linux</h2>
 <p>rmdv runs on x86-64, on Ubuntu 22.04 and later or a system of about the same age. The script from the macOS section works here too. It adds rmdv to your application menu.</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
@@ -131,7 +131,7 @@
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>git clone https://github.com/minchenlee/rmdv &amp;&amp; cd rmdv
 cargo build --release
 ./target/release/rmdv path/to/file.md</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
-<p>On Windows, add <code>--no-default-features</code>. PDF support is for macOS and Linux only.</p>
+<p>The build downloads the PDFium library to read PDF files. To leave it out, add <code>--no-default-features</code>.</p>
 <h2 id="updates">Updates</h2>
 <p>rmdv looks for a new version when it starts and every six hours after that. To look now, run <strong>Check for Updates</strong> from the command palette (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>).</p>
 <p>On macOS and Linux, rmdv downloads the update, checks it, and asks before it installs. On Windows it tells you about the new version and links to the installer. If you used the script, you can also run it again to update.</p>

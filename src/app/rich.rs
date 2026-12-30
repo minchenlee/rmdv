@@ -28,6 +28,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+pub(super) mod clipboard;
 mod files;
 #[cfg(test)]
 pub(super) use files::drop_opens;
@@ -70,8 +71,8 @@ pub(crate) struct Rich {
     pub(super) lang: Option<LangMenu>,
     /// The source editor of a diagram, math or opaque block, when open.
     pub(super) src: Option<SrcEditor>,
-    /// Reads a PNG from the clipboard (tests swap it).
-    pub(super) clipboard_image: fn() -> Option<Vec<u8>>,
+    /// Reads an image from the clipboard (tests swap it).
+    pub(super) clipboard_image: fn() -> Option<clipboard::ClipImage>,
     /// Reads the files on the clipboard (tests swap it).
     pub(super) clipboard_files: fn() -> Vec<PathBuf>,
     /// Asks for files in the system's dialog (tests swap it); no message
@@ -277,8 +278,8 @@ impl Default for Rich {
             slash: None,
             lang: None,
             src: None,
-            clipboard_image: clipboard_png,
-            clipboard_files: files::clipboard_files,
+            clipboard_image: clipboard::clipboard_image,
+            clipboard_files: clipboard::clipboard_files,
             pick_files: files::pick_files,
             dropped: Vec::new(),
             dropped_on: None,
@@ -3297,29 +3298,6 @@ impl App {
         }
     }
 
-    /// ⌘V with an image on the clipboard: saves it as
-    /// `assets/image-YYYYMMDD-HHMMSS.png` beside the document and inserts
-    /// it as its own paragraph (decision row 115).
-    fn rich_paste_image(&mut self, target: Option<Target>) -> Task<Message> {
-        let Some(png) = (self.rich.clipboard_image)() else {
-            return Task::none();
-        };
-        let Some(rd) = self.rich.doc.as_ref() else {
-            return Task::none();
-        };
-        let (path, now, exists) = (rd.path.clone(), (self.rich.now)(), self.rich.asset_exists);
-        let saved = save_new_asset(
-            |taken| crate::doc::pasted_image_asset(&path, now, taken),
-            exists,
-            |f| std::io::Write::write_all(f, &png),
-        );
-        match saved {
-            Ok(Some((_, url))) => self.rich_insert_image(&url, target),
-            Ok(None) => self.show_toast("Save the document before you paste an image.".into()),
-            Err(e) => self.show_toast(format!("Could not save the image: {e}")),
-        }
-    }
-
     pub(super) fn rich_src_input_id() -> iced::widget::Id {
         iced::widget::Id::new("rich-src-input")
     }
@@ -4697,38 +4675,31 @@ fn is_code(doc: &Document, key: RowKey) -> bool {
         .is_some_and(|n| matches!(n.kind(), Kind::Code { .. }))
 }
 
-/// The PNG on the macOS clipboard (a TIFF one converted), if any.
-#[cfg(target_os = "macos")]
-fn clipboard_png() -> Option<Vec<u8>> {
-    use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
-        NSPasteboardTypeTIFF,
-    };
-    let board = NSPasteboard::generalPasteboard();
-    // SAFETY: AppKit's pasteboard type constants are immutable statics.
-    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
-    if let Some(data) = board.dataForType(png) {
-        return Some(data.to_vec());
+/// The local wall-clock time, for pasted image names.
+#[cfg(windows)]
+fn local_timestamp() -> doc::ImageTimestamp {
+    /// `SYSTEMTIME`: year, month, day of the week, day, hour, minute,
+    /// second, milliseconds.
+    type SystemTime = [u16; 8];
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(time: *mut SystemTime);
     }
-    let data = board.dataForType(tiff)?;
-    let rep = NSBitmapImageRep::imageRepWithData(&data)?;
-    // SAFETY: an empty property dictionary is valid for PNG output.
-    let out = unsafe {
-        rep.representationUsingType_properties(
-            NSBitmapImageFileType::PNG,
-            &objc2_foundation::NSDictionary::new(),
-        )
-    }?;
-    Some(out.to_vec())
-}
-
-/// Reading clipboard images is macOS-only for now.
-#[cfg(not(target_os = "macos"))]
-fn clipboard_png() -> Option<Vec<u8>> {
-    None
+    let mut t: SystemTime = [0; 8];
+    // SAFETY: `GetLocalTime` writes one `SYSTEMTIME`, eight 16-bit fields.
+    unsafe { GetLocalTime(&mut t) };
+    doc::ImageTimestamp {
+        year: i32::from(t[0]),
+        month: t[1] as u8,
+        day: t[3] as u8,
+        hour: t[4] as u8,
+        minute: t[5] as u8,
+        second: t[6] as u8,
+    }
 }
 
 /// The local wall-clock time, for pasted image names (UTC off Unix).
+#[cfg(not(windows))]
 fn local_timestamp() -> doc::ImageTimestamp {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

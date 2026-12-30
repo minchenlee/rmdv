@@ -961,8 +961,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         shell.capture_event();
                     }
                     KeyOutcome::Paste => {
-                        if let Some(text) =
-                            clipboard.read(iced::advanced::clipboard::Kind::Standard)
+                        // X11 answers with an empty text when there is none.
+                        if let Some(text) = clipboard
+                            .read(iced::advanced::clipboard::Kind::Standard)
+                            .filter(|text| !text.is_empty())
                         {
                             publish(shell, Action::Edit(Edit::Paste(text)));
                         } else {

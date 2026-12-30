@@ -43,7 +43,7 @@ PDF 和 CSV 檔只能讀。JSON、YAML、TOML 和 TeX 請用原始碼檢視（<k
 
 ### PDF 是空白的
 
-它很可能是掃描檔，裡面沒有文字。在 Windows 上則完全不能開 PDF。
+它很可能是掃描檔，裡面沒有文字。如果 Windows 上的 rmdv 說需要 `pdfium.dll`，請改用[安裝檔](install.md#windows)，不要用單獨的 `rmdv.exe`。
 
 ### 終端機找不到 rmdv
 
