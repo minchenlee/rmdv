@@ -1,6 +1,6 @@
 # rmdv — project status
 
-Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@@MAIN@`
+Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@90040f1`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
