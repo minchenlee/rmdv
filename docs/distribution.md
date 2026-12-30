@@ -132,7 +132,7 @@ submission and with Microsoft Defender after a test install.
 - `.github/workflows/winget.yml`: when these files change, installs the latest
   release from the rendered manifest on Windows, runs it, and uninstalls it.
 
-An install from winget's catalogue shows no SmartScreen window, because winget
+An install from winget's catalogue should show no SmartScreen window: winget
 marks a file whose checksum matches the catalogue as trusted. An install from a
 local manifest file (`winget install --manifest`) does show it while the setup
 program is unsigned, and waits until someone chooses "More info", "Run anyway".
