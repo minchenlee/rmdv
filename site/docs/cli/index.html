@@ -73,7 +73,7 @@
 <li><a href="/docs/mindmap/">Mindmap</a></li></ul>
 <p>Files and automation</p>
 <ul><li><a href="/docs/formats/">Supported files</a></li>
-<li><a href="/docs/export/">Export to HTML</a></li>
+<li><a href="/docs/export/">Export and print</a></li>
 <li><a href="/docs/cli/" aria-current="page">Command line and agents</a></li></ul>
 <p>Reference</p>
 <ul><li><a href="/docs/shortcuts/">Keyboard shortcuts</a></li>
@@ -92,7 +92,7 @@
 <li><a href="/docs/mindmap/">Mindmap</a></li></ul>
 <p>Files and automation</p>
 <ul><li><a href="/docs/formats/">Supported files</a></li>
-<li><a href="/docs/export/">Export to HTML</a></li>
+<li><a href="/docs/export/">Export and print</a></li>
 <li><a href="/docs/cli/" aria-current="page">Command line and agents</a></li></ul>
 <p>Reference</p>
 <ul><li><a href="/docs/shortcuts/">Keyboard shortcuts</a></li>
@@ -132,7 +132,7 @@ rmdv ~/notes</code></pre><button class="copy" type="button" data-done="Copied">C
 {&quot;id&quot;:1,&quot;ok&quot;:false,&quot;error&quot;:&quot;section \&quot;Setup\&quot; not found&quot;}</code></pre></div>
 <p>The exit code is 0 when it worked, 1 when rmdv refused, and 2 when rmdv could not be reached or the command was wrong.</p>
 <h2 id="commands-that-need-no-window">Commands that need no window</h2>
-<p><code>rmdv export</code> writes a note as <a href="/docs/export/">HTML</a>. <code>rmdv list-sections</code> prints the headings of a file, with the path that <code>--section</code> takes:</p>
+<p><code>rmdv export</code> writes a note as <a href="/docs/export/">HTML or PDF</a>. <code>rmdv list-sections</code> prints the headings of a file, with the path that <code>--section</code> takes:</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv list-sections notes.md | jq -r '.[].path'</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
 <p>Add <code>--pretty</code> before the command for JSON that is easier to read.</p>
 <h2 id="tell-your-agent-about-it">Tell your agent about it</h2>
@@ -146,7 +146,7 @@ Run `rmdv list-sections &lt;file&gt;` to get the section paths.</code></pre><but
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv --offline untrusted.md</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
 <p>To always start that way, set <code>RMDV_OFFLINE=1</code>. If rmdv is already open, it goes offline before it opens the file. <strong>Turn Offline Mode On</strong> and <strong>Turn Offline Mode Off</strong> in the command palette switch it by hand.</p>
 </article>
-<nav class="docs-steps" aria-label="Previous / Next"><a class="prev" href="/docs/export/"><span>Previous</span>Export to HTML</a><a class="next" href="/docs/shortcuts/"><span>Next</span>Keyboard shortcuts</a></nav>
+<nav class="docs-steps" aria-label="Previous / Next"><a class="prev" href="/docs/export/"><span>Previous</span>Export and print</a><a class="next" href="/docs/shortcuts/"><span>Next</span>Keyboard shortcuts</a></nav>
 <p class="fine"><a href="https://github.com/minchenlee/rmdv/edit/main/docs/user/en/cli.md">Edit this page on GitHub</a></p>
 </main>
 <nav class="docs-toc" aria-label="On this page">

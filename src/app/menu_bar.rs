@@ -107,6 +107,8 @@ pub(super) enum MenuCommand {
     Refresh,
     RevealInFinder,
     CopyPath,
+    ExportPdf,
+    Print,
     Undo,
     Redo,
     Cut,
@@ -192,7 +194,7 @@ const CMD_SHIFT: Mods = Mods {
 };
 
 impl MenuCommand {
-    pub(super) const ALL: [MenuCommand; 56] = [
+    pub(super) const ALL: [MenuCommand; 58] = [
         MenuCommand::Settings,
         MenuCommand::OpenFolder,
         MenuCommand::FindFile,
@@ -202,6 +204,8 @@ impl MenuCommand {
         MenuCommand::Refresh,
         MenuCommand::RevealInFinder,
         MenuCommand::CopyPath,
+        MenuCommand::ExportPdf,
+        MenuCommand::Print,
         MenuCommand::Undo,
         MenuCommand::Redo,
         MenuCommand::Cut,
@@ -314,6 +318,9 @@ impl MenuCommand {
                 Shortcut::cmd_option('c'),
                 |m| matches!(m, Message::CopyFilePath),
             ),
+            C::ExportPdf => pointer(p("Export as PDF"), None),
+            // No key: ⌘P finds a file.
+            C::Print => pointer(p("Print…"), None),
             C::Undo => keyed(own("Undo"), Shortcut::cmd('z'), |m| {
                 matches!(m, Message::EditorUndo)
             }),
@@ -595,6 +602,9 @@ impl App {
                 item(C::CopyPath),
                 Entry::Separator,
                 item(C::MarkAllRead),
+                Entry::Separator,
+                item(C::ExportPdf),
+                item(C::Print),
             ],
         );
         let edit = menu(
@@ -800,6 +810,8 @@ impl App {
                 .then_some(Message::SetToolbarMode(self.prefs.toolbar.toggled())),
             // Palette commands: where the palette could open.
             C::ToggleFooter => palette_allowed().then_some(Message::ToggleFooter),
+            C::ExportPdf => (palette_allowed() && has_file).then_some(Message::ExportPdf),
+            C::Print => (palette_allowed() && has_file).then_some(Message::PrintDocument),
             C::PickTheme => palette_allowed().then_some(Message::OpenThemePicker),
             C::NextChange => (palette_allowed() && self.can_step())
                 .then_some(Message::Changes(ChangesMessage::Step(1))),

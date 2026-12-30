@@ -54,7 +54,7 @@ The exit code is 0 when it worked, 1 when rmdv refused, and 2 when rmdv could no
 
 ## Commands that need no window
 
-`rmdv export` writes a note as [HTML](export.md). `rmdv list-sections` prints the headings of a file, with the path that `--section` takes:
+`rmdv export` writes a note as [HTML or PDF](export.md). `rmdv list-sections` prints the headings of a file, with the path that `--section` takes:
 
 ```sh
 rmdv list-sections notes.md | jq -r '.[].path'
