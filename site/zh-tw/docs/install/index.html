@@ -116,7 +116,7 @@
 <p>到 <a href="https://github.com/minchenlee/rmdv/releases/latest">Releases</a> 下載其中一個：</p>
 <ul><li><code>rmdv_*_x64-setup.exe</code>：安裝檔。</li>
 <li><code>rmdv.exe</code>：免安裝，直接執行。</li></ul>
-<p>這兩個檔案沒有程式碼簽章，SmartScreen 可能會請你確認。Windows 版不能開 PDF。</p>
+<p>這兩個檔案沒有程式碼簽章，SmartScreen 可能會請你確認。要讀 PDF 請用安裝檔，它會一起裝好 <code>pdfium.dll</code>；單獨的 <code>rmdv.exe</code> 沒有附這個檔案。</p>
 <h2 id="linux">Linux</h2>
 <p>支援 x86-64，需要 Ubuntu 22.04 以上，或年代差不多的系統。macOS 那一段的腳本在這裡也能用，還會把 rmdv 加進應用程式選單。</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
@@ -131,7 +131,7 @@
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>git clone https://github.com/minchenlee/rmdv &amp;&amp; cd rmdv
 cargo build --release
 ./target/release/rmdv path/to/file.md</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
-<p>在 Windows 上請加上 <code>--no-default-features</code>，因為 PDF 功能只支援 macOS 和 Linux。</p>
+<p>編譯時會下載讀 PDF 用的 PDFium 函式庫。不需要的話，加上 <code>--no-default-features</code>。</p>
 <h2 id="updates">更新</h2>
 <p>rmdv 啟動時會檢查新版本，之後每六小時檢查一次。想馬上檢查，就從指令面板（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>）執行 <strong>Check for Updates</strong>。</p>
 <p>在 macOS 和 Linux 上，rmdv 會下載更新、核對內容，問過你才安裝。在 Windows 上，它會告訴你有新版本，並附上安裝檔的連結。用腳本安裝的人，再跑一次腳本也能更新。</p>
