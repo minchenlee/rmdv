@@ -518,3 +518,47 @@ fn a_swipe_goes_back_like_the_back_button() {
         "the swipe starts the Back load"
     );
 }
+
+#[test]
+fn a_swipe_shows_where_it_goes_while_the_fingers_move() {
+    use std::time::{Duration, Instant};
+    let (mut app, _) = swipe_fixture("hint");
+    let mut ui = PointerUi::new();
+    assert!(ui.id_bounds(&app, "swipe-hint").is_none());
+
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.05, true));
+    let from = ui.id_bounds(&app, "swipe-hint").expect("the pill");
+    let name = ui.text_bounds(&app, "earlier.md").expect("the file");
+    assert!(from.contains(name.center()));
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.4, true));
+    let rests = ui.id_bounds(&app, "swipe-hint").expect("the pill");
+    assert!(rests.x > from.x, "it follows the fingers in");
+    assert!(rests.x < 60.0, "at the side the page comes from: {rests:?}");
+    // It takes no presses.
+    let under = ui.click(&app, rests.center());
+    assert!(!has(&under, |m| matches!(m, Message::HistoryGo(_))));
+
+    // The fingers lift too early: it goes, and later reports do not bring
+    // it back.
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.3, false));
+    assert!(app.swipe_hint_runs() && !app.swipe_hint.as_ref().unwrap().done);
+    let later = Instant::now() + Duration::from_secs(1);
+    let _ = app.update(Message::SwipeHintFrame(later));
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.0, false));
+    assert!(app.swipe_hint.is_none() && !app.swipe_hint_runs());
+    assert!(app.history.pending.is_none(), "no stop was opened");
+
+    // A swipe that counts says so, also under the reports that follow.
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.4, true));
+    let _ = app.update(Message::NativeSwipe(HistoryDir::Back));
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Back, 0.9, false));
+    let hint = app.swipe_hint.clone().expect("the pill");
+    assert!(hint.done && hint.label == "earlier.md", "{hint:?}");
+    assert!(ui.id_bounds(&app, "swipe-hint").is_some());
+    let _ = app.update(Message::SwipeHintFrame(later));
+    assert!(app.swipe_hint.is_none());
+
+    // Nothing ahead: nothing to show.
+    let _ = app.update(Message::NativeSwipeMoved(HistoryDir::Forward, 0.4, true));
+    assert!(app.swipe_hint.is_none());
+}
