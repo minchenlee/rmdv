@@ -68,6 +68,53 @@
     <p>What each version brings, newest first.</p>
   </header>
 
+  <section class="release" id="v0.15.0">
+    <div class="release-meta">
+      <a href="#v0.15.0">v0.15.0</a>
+      <time datetime="2026-12-31">31 December 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Save as PDF, and open what lies beside your notes</h2>
+      <p>Save a note as a PDF with page numbers and bookmarks, or print it, from the app or the command line.</p>
+      <p>Web pages, plain text, code and images now open in rmdv too, so you can follow a link in a note without leaving it.</p>
+      <p>On Windows, PDF files open. On Windows and Linux, you can paste a screenshot straight into a note. And a very large or slow folder no longer freezes the window.</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the screenshot of a web page opened in rmdv at full size">
+          <img class="themed-light" src="/assets/shot-files-light-1x.webp" srcset="/assets/shot-files-light-1x.webp 1x, /assets/shot-files-light.webp 2x" alt="A web page opened in rmdv as text, with headings, a table and an image, beside the notes of the same folder" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-files-dark-1x.webp" srcset="/assets/shot-files-dark-1x.webp 1x, /assets/shot-files-dark.webp 2x" alt="A web page opened in rmdv as text, with headings, a table and an image, beside the notes of the same folder" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>A web page, opened beside the notes.</figcaption>
+      </figure>
+      <details class="release-all" open>
+        <summary>All 17 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li><strong>Export as PDF</strong>, in the command palette and the macOS File menu, writes a PDF beside your note, with page numbers and with the headings as bookmarks.</li>
+          <li><strong>Print…</strong>, in the same places, opens the print dialog of your browser.</li>
+          <li><code>rmdv export notes.md --pdf</code> makes a PDF from the command line. <code>--paper</code> chooses A4 or Letter.</li>
+          <li>PDF files open on Windows, when rmdv was installed with the installer.</li>
+          <li>Paste a screenshot or another image into a note on Linux and Windows. It is saved in <code>assets/</code> beside the note.</li>
+          <li>Paste files you copied in the file manager on Linux and Windows. The note links to them, and shows the images among them.</li>
+          <li>Web pages (<code>.html</code>) open as text with headings, lists, tables, code, links and images.</li>
+          <li><code>.txt</code> and <code>.log</code> files show exactly as written, no longer read as Markdown. Edit them in the source view.</li>
+          <li>Code files open with their colors, for reading.</li>
+          <li>Images open in a tab. Click one to zoom.</li>
+          <li><code>.mdx</code> files open as Markdown that you can edit.</li>
+          <li>The sidebar, the file finder and the folder search include web pages, <code>.txt</code> and <code>.mdx</code> files.</li>
+          <li>Links to images and code in a note open in rmdv.</li>
+          <li><strong>Open in Default App</strong> is in the command palette, and in the right-click menu of files that rmdv only shows.</li>
+        </ul>
+        <h3>Improved</h3>
+        <ul>
+          <li>Opening a large or slow folder no longer freezes the window. The sidebar says “Reading folder…” until the files are there.</li>
+          <li>Colored code uses a limited amount of memory, also when large code blocks keep changing.</li>
+          <li>A printed HTML export wraps long lines of code and breaks pages in better places.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.15.0">Full notes</a></p>
+    </div>
+  </section>
+
   <section class="release" id="v0.14.1">
     <div class="release-meta">
       <a href="#v0.14.1">v0.14.1</a>
@@ -85,7 +132,7 @@
         </button>
         <figcaption>Callouts, wikilinks, highlights and toggles in the page you edit.</figcaption>
       </figure>
-      <details class="release-all" open>
+      <details class="release-all">
         <summary>All 14 changes</summary>
         <h3>New</h3>
         <ul>

@@ -15,6 +15,7 @@ Needs: `Xvfb`, `xdotool`, `ffmpeg` (with libwebp), a software Vulkan driver
 
 - `operator-guide-changed.md` replaces a note of the folder for the change marks picture.
 - `station-visit.md` is the note in the picture of callouts, wikilinks and toggles.
+- `week-report.html` and `week-chart.svg` are the web page in the picture of other files.
 - `vault/` is the sample folder in the pictures. Tidepool is made up.
 - `VAULT_PARENT` is where the folder is copied to. The app shows this path.
   **A `tidepool` folder that is already there is replaced.**

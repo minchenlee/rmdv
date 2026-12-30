@@ -68,6 +68,53 @@
     <p>每個版本帶來什麼，最新的在最上面。</p>
   </header>
 
+  <section class="release" id="v0.15.0">
+    <div class="release-meta">
+      <a href="#v0.15.0">v0.15.0</a>
+      <time datetime="2026-12-31">2026 年 12 月 31 日</time>
+    </div>
+    <div class="release-body">
+      <h2>筆記存成 PDF，旁邊的檔案也打得開</h2>
+      <p>筆記可以存成有頁碼和書籤的 PDF，也可以列印，在 app 或命令列都行。</p>
+      <p>網頁、純文字、程式碼和圖片現在也能在 rmdv 裡打開，點筆記裡的連結時不用再跳到別的 app。</p>
+      <p>Windows 版能打開 PDF 了。在 Windows 和 Linux 上，截圖可以直接貼進筆記。打開很大或很慢的資料夾時，視窗也不會再卡住。</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="放大在 rmdv 裡打開網頁的截圖">
+          <img class="themed-light" src="/assets/shot-files-light-1x.webp" srcset="/assets/shot-files-light-1x.webp 1x, /assets/shot-files-light.webp 2x" alt="在 rmdv 裡以文字打開的網頁，有標題、表格和圖片，旁邊是同一個資料夾的筆記" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-files-dark-1x.webp" srcset="/assets/shot-files-dark-1x.webp 1x, /assets/shot-files-dark.webp 2x" alt="在 rmdv 裡以文字打開的網頁，有標題、表格和圖片，旁邊是同一個資料夾的筆記" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>在筆記旁邊打開一個網頁。</figcaption>
+      </figure>
+      <details class="release-all" open>
+        <summary>全部 17 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li><strong>Export as PDF</strong> 會在筆記旁邊存一份 PDF，有頁碼，標題也會變成書籤。指令面板和 macOS 的 File 選單裡都有。</li>
+          <li><strong>Print…</strong> 會打開瀏覽器的列印視窗，在同樣的地方。</li>
+          <li>在命令列用 <code>rmdv export notes.md --pdf</code> 也能產生 PDF，<code>--paper</code> 可以選 A4 或 Letter。</li>
+          <li>Windows 也能打開 PDF 了，要用安裝檔安裝的版本。</li>
+          <li>在 Linux 和 Windows 上，可以把截圖或其他圖片直接貼進筆記，圖片會存到筆記旁的 <code>assets/</code>。</li>
+          <li>在 Linux 和 Windows 上，可以貼上在檔案管理員裡複製的檔案。筆記會連到這些檔案，其中的圖片會直接顯示。</li>
+          <li>網頁（<code>.html</code>）會以文字打開，保留標題、清單、表格、程式碼、連結和圖片。</li>
+          <li><code>.txt</code> 和 <code>.log</code> 會照原樣顯示，不再當成 Markdown。要編輯請切到原始碼檢視。</li>
+          <li>程式碼檔可以打開來讀，而且有上色。</li>
+          <li>圖片會在分頁裡打開，點一下就能放大。</li>
+          <li><code>.mdx</code> 會當成 Markdown 打開，可以編輯。</li>
+          <li>側邊欄、檔案搜尋和資料夾搜尋都會包含網頁、<code>.txt</code> 和 <code>.mdx</code>。</li>
+          <li>筆記裡連到圖片和程式碼的連結，會直接在 rmdv 裡打開。</li>
+          <li>指令面板裡多了 <strong>Open in Default App</strong>，只能讀的檔案按右鍵也有。</li>
+        </ul>
+        <h3>改進</h3>
+        <ul>
+          <li>打開很大或很慢的資料夾時，視窗不再卡住。檔案讀進來之前，側邊欄會顯示「Reading folder…」。</li>
+          <li>程式碼上色用的記憶體有了上限，大段程式碼一直變動時也一樣。</li>
+          <li>列印匯出的 HTML 時，太長的程式碼會換行，分頁的位置也更好。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.15.0">完整說明</a></p>
+    </div>
+  </section>
+
   <section class="release" id="v0.14.1">
     <div class="release-meta">
       <a href="#v0.14.1">v0.14.1</a>
@@ -85,7 +132,7 @@
         </button>
         <figcaption>Callout、wikilink、螢光標記和摺疊區塊，都在可以編輯的頁面上。</figcaption>
       </figure>
-      <details class="release-all" open>
+      <details class="release-all">
         <summary>全部 14 項更新</summary>
         <h3>新增</h3>
         <ul>

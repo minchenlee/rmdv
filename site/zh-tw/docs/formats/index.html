@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>支援的檔案 · rmdv 使用說明</title>
-<meta name="description" content="其他 app 的 Markdown、圖表、數學式、資料檔、PDF 和舊式文字編碼。">
+<meta name="description" content="其他 app 的 Markdown、圖表、數學式、資料檔、PDF、網頁、程式碼、圖片和舊式文字編碼。">
 <link rel="canonical" href="https://rmdv.mclee.dev/zh-tw/docs/formats/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/formats/">
 <link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/formats/">
@@ -14,7 +14,7 @@
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="支援的檔案 · rmdv 使用說明">
-<meta property="og:description" content="其他 app 的 Markdown、圖表、數學式、資料檔、PDF 和舊式文字編碼。">
+<meta property="og:description" content="其他 app 的 Markdown、圖表、數學式、資料檔、PDF、網頁、程式碼、圖片和舊式文字編碼。">
 <meta property="og:url" content="https://rmdv.mclee.dev/zh-tw/docs/formats/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="rmdv">
@@ -102,12 +102,17 @@
 <main id="top">
 <article>
 <h1>支援的檔案</h1>
-<p class="docs-lead">其他 app 的 Markdown、圖表、數學式、資料檔、PDF 和舊式文字編碼。</p>
-<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">檔案</th><th scope="col">打開的方式</th></tr></thead><tbody><tr><td><code>.md</code>、<code>.markdown</code></td><td>可以編輯的文件</td></tr>
+<p class="docs-lead">其他 app 的 Markdown、圖表、數學式、資料檔、PDF、網頁、程式碼、圖片和舊式文字編碼。</p>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">檔案</th><th scope="col">打開的方式</th></tr></thead><tbody><tr><td><code>.md</code>、<code>.markdown</code>、<code>.mdx</code></td><td>可以編輯的文件</td></tr>
 <tr><td><code>.json</code>、<code>.yaml</code>、<code>.yml</code>、<code>.toml</code></td><td>程式碼，或攤開成<a href="/zh-tw/docs/mindmap/#json-yaml-and-toml">心智圖</a>；在原始碼檢視裡編輯</td></tr>
 <tr><td><code>.tex</code></td><td>文件；在原始碼檢視裡編輯</td></tr>
 <tr><td><code>.csv</code></td><td>表格，只能讀</td></tr>
-<tr><td><code>.pdf</code></td><td>文字，只能讀</td></tr></tbody></table></div>
+<tr><td><code>.pdf</code></td><td>文字，只能讀</td></tr>
+<tr><td><code>.html</code>、<code>.htm</code>、<code>.xhtml</code></td><td>文件，只能讀</td></tr>
+<tr><td><code>.txt</code>、<code>.log</code></td><td>照原樣顯示；在原始碼檢視裡編輯</td></tr>
+<tr><td>程式碼，例如 <code>.py</code>、<code>.rs</code>、<code>.ts</code> 或 <code>Makefile</code></td><td>上色的程式碼，只能讀</td></tr>
+<tr><td><code>.png</code>、<code>.jpg</code>、<code>.gif</code>、<code>.webp</code>、<code>.svg</code></td><td>圖片，點一下放大</td></tr></tbody></table></div>
+<p>檔案清單、<span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> 和資料夾搜尋不會列出程式碼、<code>.log</code>、<code>.xhtml</code> 和圖片，免得筆記被淹沒。這些檔案可以從連結打開，也可以按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>O</kbd></span> 或用<a href="/zh-tw/docs/cli/">命令列</a>打開。</p>
 <h2 id="diagrams">圖表</h2>
 <p>Mermaid 和 Graphviz 圖表由 rmdv 自己畫，不需要瀏覽器。把內容放進標了 <code>mermaid</code> 或 <code>dot</code> 的程式碼區塊：</p>
 <div class="doc-code"><pre class="code" data-lang="md" tabindex="0"><code>```mermaid
@@ -138,6 +143,8 @@ flowchart LR
 <p>單獨的網址、<code>^block-ids</code>、<code>[/]</code> 這類額外的待辦狀態，以及 Logseq 的屬性，在頁面上會照你打的文字顯示。<code>![[Other note]]</code> 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。</p>
 <h2 id="pdf">PDF</h2>
 <p>rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，rmdv 會直接說明，並且可以改用預設的 app 打開。</p>
+<h2 id="web-pages">網頁</h2>
+<p>rmdv 會顯示 HTML 網頁的文字，包括標題、清單、表格、程式碼、連結和圖片，但不套用樣式、不執行腳本，也不顯示直接畫在網頁裡的圖形。想看網頁原本的樣子，按右鍵選 <strong>Open in Default App</strong>。</p>
 <h2 id="older-text-encodings">舊式文字編碼</h2>
 <p>Big5、GB18030（GBK、GB2312）、UTF-16 和其他舊式編碼的檔案，打開來文字都正確，存檔時也會維持原本的編碼。</p>
 <ul><li>如果你輸入了該編碼沒有的字元，例如在 Big5 檔案裡打表情符號，rmdv 會改存成 UTF-8，並且告訴你。</li>
@@ -153,6 +160,7 @@ flowchart LR
 <li><a href="#code">程式碼</a></li>
 <li><a href="#notes-from-other-apps">其他 app 的筆記</a></li>
 <li><a href="#pdf">PDF</a></li>
+<li><a href="#web-pages">網頁</a></li>
 <li><a href="#older-text-encodings">舊式文字編碼</a></li></ul>
 </nav>
 </div>

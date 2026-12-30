@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Supported files · rmdv documentation</title>
-<meta name="description" content="Markdown from other apps, diagrams, math, data files, PDF and older text encodings.">
+<meta name="description" content="Markdown from other apps, diagrams, math, data files, PDF, web pages, code, images and older text encodings.">
 <link rel="canonical" href="https://rmdv.mclee.dev/docs/formats/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/formats/">
 <link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/formats/">
@@ -14,7 +14,7 @@
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="Supported files · rmdv documentation">
-<meta property="og:description" content="Markdown from other apps, diagrams, math, data files, PDF and older text encodings.">
+<meta property="og:description" content="Markdown from other apps, diagrams, math, data files, PDF, web pages, code, images and older text encodings.">
 <meta property="og:url" content="https://rmdv.mclee.dev/docs/formats/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="rmdv">
@@ -102,12 +102,17 @@
 <main id="top">
 <article>
 <h1>Supported files</h1>
-<p class="docs-lead">Markdown from other apps, diagrams, math, data files, PDF and older text encodings.</p>
-<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">File</th><th scope="col">How it opens</th></tr></thead><tbody><tr><td><code>.md</code>, <code>.markdown</code></td><td>As a document you can edit</td></tr>
+<p class="docs-lead">Markdown from other apps, diagrams, math, data files, PDF, web pages, code, images and older text encodings.</p>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">File</th><th scope="col">How it opens</th></tr></thead><tbody><tr><td><code>.md</code>, <code>.markdown</code>, <code>.mdx</code></td><td>As a document you can edit</td></tr>
 <tr><td><code>.json</code>, <code>.yaml</code>, <code>.yml</code>, <code>.toml</code></td><td>As code, or as a <a href="/docs/mindmap/#json-yaml-and-toml">map</a>; edit in the source view</td></tr>
 <tr><td><code>.tex</code></td><td>As a document; edit in the source view</td></tr>
 <tr><td><code>.csv</code></td><td>As a table, read-only</td></tr>
-<tr><td><code>.pdf</code></td><td>As text, read-only</td></tr></tbody></table></div>
+<tr><td><code>.pdf</code></td><td>As text, read-only</td></tr>
+<tr><td><code>.html</code>, <code>.htm</code>, <code>.xhtml</code></td><td>As a document, read-only</td></tr>
+<tr><td><code>.txt</code>, <code>.log</code></td><td>As it is written; edit in the source view</td></tr>
+<tr><td>Code, such as <code>.py</code>, <code>.rs</code>, <code>.ts</code> or <code>Makefile</code></td><td>As colored code, read-only</td></tr>
+<tr><td><code>.png</code>, <code>.jpg</code>, <code>.gif</code>, <code>.webp</code>, <code>.svg</code></td><td>As a picture; click it to zoom</td></tr></tbody></table></div>
+<p>The file list, <span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> and the folder search leave out code, <code>.log</code>, <code>.xhtml</code> and images, so that they do not bury your notes. Open them from a link, with <span class="cap"><kbd data-mod>⌘</kbd><kbd>O</kbd></span>, or from the <a href="/docs/cli/">command line</a>.</p>
 <h2 id="diagrams">Diagrams</h2>
 <p>rmdv draws Mermaid and Graphviz diagrams itself, without a browser. Put them in a code block marked <code>mermaid</code> or <code>dot</code>:</p>
 <div class="doc-code"><pre class="code" data-lang="md" tabindex="0"><code>```mermaid
@@ -138,6 +143,8 @@ flowchart LR
 <p>Bare web addresses, <code>^block-ids</code>, extra task states such as <code>[/]</code>, and Logseq properties show as plain text in the page. <code>![[Other note]]</code> is a link to that note, not its content. rmdv has no plugins.</p>
 <h2 id="pdf">PDF</h2>
 <p>rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it. rmdv then says so and offers to open it in your default app.</p>
+<h2 id="web-pages">Web pages</h2>
+<p>rmdv shows the text of an HTML page with its headings, lists, tables, code, links and images. It leaves out styles, scripts and drawings inside the page. To see the page as it was made, right-click it and choose <strong>Open in Default App</strong>.</p>
 <h2 id="older-text-encodings">Older text encodings</h2>
 <p>Files in Big5, GB18030 (GBK, GB2312), UTF-16 and other older encodings open with the right characters, and rmdv saves them in the encoding they came in.</p>
 <ul><li>If you type a character that the encoding does not have, such as an emoji in a Big5 file, rmdv saves the file as UTF-8 and tells you.</li>
@@ -153,6 +160,7 @@ flowchart LR
 <li><a href="#code">Code</a></li>
 <li><a href="#notes-from-other-apps">Notes from other apps</a></li>
 <li><a href="#pdf">PDF</a></li>
+<li><a href="#web-pages">Web pages</a></li>
 <li><a href="#older-text-encodings">Older text encodings</a></li></ul>
 </nav>
 </div>

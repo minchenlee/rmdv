@@ -33,13 +33,13 @@ rmdv puts nothing in your folders, except the files you add to a note.
 
 ### A file is not in the list
 
-- rmdv lists only [the types it can open](formats.md).
+- rmdv lists documents, not code, logs or images. [Supported files](formats.md) says which it lists and how to open the others.
 - Files and folders that start with a dot are hidden. <kbd>⌘⇧.</kbd> shows them.
 - In very large folders, rmdv stops at 5,000 files, and <kbd>⌘P</kbd> looks 8 folders deep. Open a smaller folder inside it.
 
 ### I cannot type in a file
 
-PDF and CSV files are read-only. For JSON, YAML, TOML and TeX, use the source view (<kbd>⌘⇧E</kbd>).
+PDF, CSV, HTML, code and image files are read-only. For JSON, YAML, TOML, TeX and plain text, use the source view (<kbd>⌘⇧E</kbd>).
 
 ### A PDF is blank
 

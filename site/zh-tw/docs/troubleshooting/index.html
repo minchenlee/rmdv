@@ -118,11 +118,11 @@
 <tr><td>Windows</td><td><code>%APPDATA%\rmdv</code></td><td><code>%LOCALAPPDATA%\rmdv</code></td></tr></tbody></table></div>
 <h2 id="common-problems">常見問題</h2>
 <h3 id="a-file-is-not-in-the-list">清單裡找不到某個檔案</h3>
-<ul><li>rmdv 只列出<a href="/zh-tw/docs/formats/">它能打開的類型</a>。</li>
+<ul><li>rmdv 列出的是文件，不包括程式碼、記錄檔和圖片。<a href="/zh-tw/docs/formats/">支援的檔案</a>說明列出哪些，以及其他檔案怎麼打開。</li>
 <li>名稱以句點開頭的檔案和資料夾會隱藏，按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd></span> 顯示。</li>
 <li>資料夾非常大時，rmdv 最多列 5,000 個檔案，<span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> 則往下找 8 層。請改開裡面比較小的資料夾。</li></ul>
 <h3 id="i-cannot-type-in-a-file">沒辦法在檔案裡打字</h3>
-<p>PDF 和 CSV 檔只能讀。JSON、YAML、TOML 和 TeX 請用原始碼檢視（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>）。</p>
+<p>PDF、CSV、HTML、程式碼和圖片只能讀。JSON、YAML、TOML、TeX 和純文字請用原始碼檢視（<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>）。</p>
 <h3 id="a-pdf-is-blank">PDF 是空白的</h3>
 <p>它很可能是掃描檔，裡面沒有文字。如果 Windows 上的 rmdv 說需要 <code>pdfium.dll</code>，請改用<a href="/zh-tw/docs/install/#windows">安裝檔</a>，不要用單獨的 <code>rmdv.exe</code>。</p>
 <h3 id="the-terminal-does-not-find-rmdv">終端機找不到 rmdv</h3>

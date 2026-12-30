@@ -77,7 +77,7 @@
         "Linux",
         "Windows"
       ],
-      "softwareVersion": "0.14.1",
+      "softwareVersion": "0.15.0",
       "datePublished": "2026-05-10",
       "dateModified": "2026-12-24",
       "releaseNotes": "https://github.com/minchenlee/rmdv/releases",
@@ -88,7 +88,7 @@
         "price": "0",
         "priceCurrency": "USD"
       },
-      "description": "rmdv 是用 Rust 寫的免費開源原生 Markdown 閱讀器。打開資料夾就能讀，Mermaid、Graphviz 圖表、LaTeX 數學式和 JSON、YAML、TOML 心智圖都由程式自己畫，不用瀏覽器，不用 Electron，也沒有 JavaScript 執行環境。macOS 和 Linux 可以把文字型 PDF 當成 Markdown 讀。",
+      "description": "rmdv 是用 Rust 寫的免費開源原生 Markdown 閱讀器。打開資料夾就能讀，Mermaid、Graphviz 圖表、LaTeX 數學式和 JSON、YAML、TOML 心智圖都由程式自己畫，不用瀏覽器，不用 Electron，也沒有 JavaScript 執行環境。文字型 PDF 可以當成 Markdown 讀，網頁、程式碼和圖片也能直接打開看。",
       "featureList": [
         "Folder workspace browser with file tree",
         "Fuzzy file finder (Cmd+P)",
@@ -100,7 +100,9 @@
         "Mindmap of a Markdown, JSON, YAML, or TOML document (Cmd+M)",
         "Mindmap of the folder, with a preview of each file (Cmd+Shift+M)",
         "Native mindmap zoom with keyboard, wheel, touch, and trackpad input",
-        "PDF viewing as rendered Markdown via local PDFium text extraction, no cloud or LLM (macOS and Linux)",
+        "PDF viewing as rendered Markdown via local PDFium text extraction, no cloud or LLM",
+        "Export to PDF and HTML, and print",
+        "Opens web pages, plain text, code and images for reading",
         "Vault-wide search with full-page results (Cmd+Shift+F)",
         "In-document search (Cmd+F)",
         "Live reload on file change",
@@ -188,7 +190,7 @@
           "name": "有什麼做不到？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。"
+            "text": "沒有外掛，也沒有同步。沒有文字層的掃描 PDF 讀不出內容。"
           }
         }
       ],
@@ -236,8 +238,8 @@
              data-mac="下載 macOS 版" data-windows="下載 Windows 版" data-linux="下載 Linux 版">下載 rmdv</a>
           <a class="btn quiet" href="https://github.com/minchenlee/rmdv">看原始碼</a>
         </div>
-        <p class="cta-note"><span id="dl-note" data-mac="Apple 晶片版。" data-mac-intel="Intel Mac 版。" data-windows="64 位元安裝檔。" data-linux="x86_64 AppImage。">支援 macOS、Windows、Linux。</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv_v0.14.1_x86_64.dmg" hidden>Intel Mac 請下載這一版。</a> <a href="#install">其他下載</a></p>
-        <p class="cta-note"><a href="/zh-tw/changelog/"><span data-version>v0.14.1</span> 更新內容</a> · MIT 授權 · <a href="#made-with-ai">100% 由 AI 製作</a></p>
+        <p class="cta-note"><span id="dl-note" data-mac="Apple 晶片版。" data-mac-intel="Intel Mac 版。" data-windows="64 位元安裝檔。" data-linux="x86_64 AppImage。">支援 macOS、Windows、Linux。</span> <a id="dl-intel" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv_v0.15.0_x86_64.dmg" hidden>Intel Mac 請下載這一版。</a> <a href="#install">其他下載</a></p>
+        <p class="cta-note"><a href="/zh-tw/changelog/"><span data-version>v0.15.0</span> 更新內容</a> · MIT 授權 · <a href="#made-with-ai">100% 由 AI 製作</a></p>
       </div>
     </div>
     <figure class="tour" id="tour">
@@ -292,7 +294,8 @@
       <li><strong>圖表</strong> Mermaid、Graphviz DOT</li>
       <li><strong>程式碼</strong> 用 tree-sitter 上色，支援 Rust、Python、TypeScript、Go、SQL 等語言</li>
       <li><strong>資料檔</strong> JSON、YAML、TOML 變成可以收合的心智圖</li>
-      <li><strong>PDF</strong> 文字型 PDF 可以當成 Markdown 讀（macOS、Linux）</li>
+      <li><strong>PDF</strong> 文字型 PDF 可以當成 Markdown 讀，筆記也能匯出成 PDF</li>
+      <li><strong>筆記旁的檔案</strong> 網頁、純文字、程式碼和圖片</li>
     </ul>
   </section>
 
@@ -445,37 +448,37 @@
       <div><dt>檔案會傳出去嗎？</dt><dd>不會，全部在你的電腦上處理。rmdv 只有兩件事會用到網路：檢查更新，以及載入文件裡引用的網路圖片。</dd></div>
       <div><dt>會動到我的資料夾嗎？</dt><dd>只有你編輯的時候才會。檔案在哪裡就在哪裡打開，不用匯入，也沒有專屬格式。為了標出改動、救回存錯的內容，rmdv 會把先前的文字留在你電腦上它自己的資料夾裡。</dd></div>
       <div><dt>別的編輯器改了檔案，會更新嗎？</dt><dd>會。你一存檔，畫面就會自動更新，停在你原本看到的地方，並標出新的內容。</dd></div>
-      <div><dt>有什麼做不到？</dt><dd>沒有外掛，也沒有同步。PDF 只有 macOS 和 Linux 能開，沒有文字層的掃描檔讀不出內容。</dd></div>
+      <div><dt>有什麼做不到？</dt><dd>沒有外掛，也沒有同步。沒有文字層的掃描 PDF 讀不出內容。</dd></div>
     </dl>
   </section>
 
   <section class="chapter" id="install">
     <header class="chapter-heading">
       <h2>安裝 rmdv。</h2>
-      <p>免費開源。目前版本 <span data-version>v0.14.1</span>，<a href="/zh-tw/changelog/">看更新內容</a>。</p>
+      <p>免費開源。目前版本 <span data-version>v0.15.0</span>，<a href="/zh-tw/changelog/">看更新內容</a>。</p>
     </header>
     <div class="install-options">
       <div class="install-row" data-os="mac">
         <div><h3>macOS</h3><p>有簽章並通過 Apple 公證，會自動更新。</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv_v0.14.1_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv_v0.14.1_x86_64.dmg">Intel</a></span>
+          <span class="dl"><a class="btn small" data-asset="aarch64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv_v0.15.0_aarch64.dmg">Apple 晶片</a><a class="btn small" data-asset="x86_64.dmg" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv_v0.15.0_x86_64.dmg">Intel</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
           <div class="cmd" data-brew><code>brew install --cask minchenlee/tap/rmdv</code><button class="copy" type="button" data-done="已複製">複製</button></div>
         </div>
       </div>
       <div class="install-row" data-os="windows">
-        <div><h3>Windows</h3><p>64 位元。安裝檔沒有數位簽章，SmartScreen 可能會請你確認。不支援 PDF。</p></div>
-        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv_0.14.1_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv.exe">免安裝 .exe</a></span></div>
+        <div><h3>Windows</h3><p>64 位元。安裝檔沒有數位簽章，SmartScreen 可能會請你確認。要讀 PDF 請用安裝檔。</p></div>
+        <div class="install-get"><span class="dl"><a class="btn small" data-asset="x64-setup.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv_0.15.0_x64-setup.exe">安裝檔</a><a class="btn small" data-asset="rmdv.exe" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv.exe">免安裝 .exe</a></span></div>
       </div>
       <div class="install-row" data-os="linux">
         <div><h3>Linux</h3><p>x86_64。把檔案設成可執行就能打開，也會自動更新。</p></div>
         <div class="install-get">
-          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.14.1/rmdv-v0.14.1-x86_64.AppImage">AppImage</a></span>
+          <span class="dl"><a class="btn small" data-asset="x86_64.AppImage" href="https://github.com/minchenlee/rmdv/releases/download/v0.15.0/rmdv-v0.15.0-x86_64.AppImage">AppImage</a></span>
           <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/install.sh | sh</code><button class="copy" type="button" data-done="已複製">複製</button></div>
         </div>
       </div>
       <div class="install-row">
-        <div><h3>從原始碼編譯</h3><p>需要 Rust 1.95 以上。Windows 要加上 <code>--no-default-features</code>。</p></div>
+        <div><h3>從原始碼編譯</h3><p>需要 Rust 1.95 以上。</p></div>
         <div class="install-get"><div class="cmd"><code>git clone https://github.com/minchenlee/rmdv &amp;&amp; cd rmdv &amp;&amp; cargo build --release</code><button class="copy" type="button" data-done="已複製">複製</button></div></div>
       </div>
     </div>
