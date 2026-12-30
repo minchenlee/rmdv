@@ -72,7 +72,7 @@ jobs:
 
           # `winget uninstall` opens the uninstaller's own window, because the
           # setup program registers no silent uninstall command.
-          winget uninstall --manifest $env:MANIFEST --silent --disable-interactivity
+          winget uninstall --manifest $env:MANIFEST --silent --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Start-Sleep -Seconds 3
           Get-Process | Where-Object { $_.MainWindowTitle -like '*rmdv*' } | ForEach-Object {
