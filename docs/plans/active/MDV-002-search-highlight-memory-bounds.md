@@ -1,10 +1,10 @@
 # MDV-002 — Bound search and highlight memory
 
-State: ready
+State: submitted
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18
-Updated: 2026-10-05
+Updated: 2026-12-30
 
 ## Outcome
 
@@ -58,16 +58,18 @@ and navigation behavior.
   buffers; 80 ms debounce above 1 MiB. 8 MiB document: 84–123 → 17–33 ms per
   keystroke, ~495k → ≤40 allocations, 24 → 5 MiB extra peak. PR #33
   (`a44552e`).
-- [ ] `HlCache` (`src/highlight.rs`) is still bounded only by entry count
-  (`CACHE_MAX = 200`); add a source/total-byte budget.
-- [ ] Define budgets and the observable truncation/degradation contract.
-- [ ] Implement focused tests and the smallest bounded design.
-- [ ] Measure and run cross-boundary verification.
+- [x] `HlCache` (`src/highlight.rs`) has a total-byte budget beside the entry
+  count: `CACHE_MAX = 200` and `CACHE_MAX_BYTES` = 32 MiB of spans.
+- [x] Contract: the oldest blocks leave first. A block larger than the whole
+  budget is not kept. Neither loses its colors: they are worked out again.
+- [x] Focused tests: `highlight::cache_tests`.
+- [x] Measured: see Final evidence.
 
 ## Decision log
 
 | Date | Decision | Evidence / reason |
 | --- | --- | --- |
+| 2026-12-30 | Budget the spans, not the source. | The cache holds a hash of the source, never the source itself; spans are 24 bytes each and are all it owns. |
 | 2026-10-05 | Compact search results instead of capping them. | Per-block counts keep every match navigable with memory proportional to matching blocks, so no truncation contract or UX change was needed. |
 | 2026-07-18 | Require byte budgets and measured evidence. | `find_all`/`find_in_blocks` retain vectors and `HlCache` does not currently express total source-byte ownership. |
 
@@ -78,5 +80,9 @@ and navigation behavior.
 
 ## Final evidence
 
-- Pending: chosen budgets, diff/commit, fixtures, before/after measurements,
-  commands/results, and acceptance verdict.
+- Budgets: 200 blocks, 32 MiB of spans.
+- 200 versions of one 499 KB Rust block (177,212 spans, 4.3 MB each), peak
+  resident memory of a process that only does this, debug build on cloud Linux:
+  845 MB before, 47 MB after.
+- `cargo test --lib` and `cargo test --tests` pass.
+- Pending: owner acceptance.

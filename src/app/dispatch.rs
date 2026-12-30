@@ -19,7 +19,11 @@ impl App {
         let outline_was_shown = self.outline_shown();
         let tabs_before = (self.tabs.active, self.tabs.len(), self.tab_list_shown());
         let menu_inert = msg.leaves_menu_unchanged();
+        let folder_unread = self.folder_unread();
         let mut task = self.dispatch_message(msg);
+        if folder_unread && !self.folder_unread() {
+            task = Task::batch([task, self.folder_read()]);
+        }
         self.rich_after_update();
         // A menu closes when what is under it changes: an overlay, a view,
         // a modal, the sidebar.
@@ -137,13 +141,19 @@ impl App {
     /// Search the folder for the query as it stands; `debounce` waits for a
     /// pause in typing first. The results on the page stay until the new ones
     /// arrive.
-    fn start_vault_search(&mut self, debounce: bool) -> Task<Message> {
+    pub(super) fn start_vault_search(&mut self, debounce: bool) -> Task<Message> {
         // An `rmdv search` waits for the first run after it; a later run
         // supersedes the one it was waiting for.
         if matches!(self.pending_ipc_search, Some((_, _, Some(_)))) {
             self.cancel_pending_ipc_search();
         }
         self.vault_seq += 1;
+        if self.folder_unread() {
+            // No files to search yet; `folder_read` starts it again.
+            self.vault_waits = true;
+            self.vault_corpus.begin(self.vault_seq);
+            return Task::none();
+        }
         if let Some((_, _, bound @ None)) = &mut self.pending_ipc_search {
             *bound = Some(self.vault_seq);
         }
@@ -1966,6 +1976,9 @@ impl App {
             Message::FullMindmapVerificationLoaded { request, result } => {
                 self.handle_full_mindmap_verification_loaded(request, result)
             }
+            Message::FolderScanned { request, result } => {
+                self.opened_folder_scanned(request, result)
+            }
             Message::RefreshWorkspaceLoaded { request, result } => {
                 self.handle_refresh_workspace_loaded(request, result)
             }
@@ -3541,28 +3554,11 @@ impl App {
                 // Outside Full Mindmap, preserve the existing sidebar behavior.
                 // Full Mindmap refreshes its potentially large workspace only
                 // through the stale-safe background loader below.
-                if !full_active {
-                    if let Some(ws) = workspace.as_ref() {
-                        match tree::build_workspace(&ws, self.show_hidden) {
-                            Ok(snapshot) => {
-                                self.folder_listed(Listing::of(ws, &snapshot, self.show_hidden));
-                                self.workspace_files = snapshot.files;
-                                self.workspace_files_rev = self.workspace_files_rev.wrapping_add(1);
-                                self.workspace_sidebar_files = snapshot.sidebar_files;
-                                self.workspace_tree = Some(snapshot.root);
-                                self.keep_new_folders_in_tree();
-                                self.workspace_snapshot_show_hidden = self.show_hidden;
-                                self.workspace_truncated = snapshot.listing_truncated;
-                                self.begin_workspace_epoch();
-                                self.check_links();
-                            }
-                            Err(error) => {
-                                self.error =
-                                    Some(format!("Couldn't refresh {}: {error}", ws.display()));
-                            }
-                        }
-                    }
-                }
+                let folder = if full_active {
+                    Task::none()
+                } else {
+                    self.rescan_folder()
+                };
                 // If a picker is open, rebuild its view too.
                 if let Some(p) = self.picker.as_mut() {
                     p.show_hidden = self.show_hidden;
@@ -3597,7 +3593,7 @@ impl App {
                 } else {
                     Task::none()
                 };
-                Task::batch([workspace_refresh, self.show_toast(label)])
+                Task::batch([folder, workspace_refresh, self.show_toast(label)])
             }
             Message::TreeToggle(p) => {
                 if !self.expanded.remove(&p) {

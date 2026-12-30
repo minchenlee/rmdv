@@ -9,7 +9,7 @@ description: 其他 app 的 Markdown、圖表、數學式、資料檔、PDF 和�
 | `.json`、`.yaml`、`.yml`、`.toml` | 程式碼，或攤開成[心智圖](mindmap.md#json-yaml-and-toml)；在原始碼檢視裡編輯 |
 | `.tex` | 文件；在原始碼檢視裡編輯 |
 | `.csv` | 表格，只能讀 |
-| `.pdf` | 文字，只能讀（macOS 和 Linux） |
+| `.pdf` | 文字，只能讀 |
 
 ## 圖表
 

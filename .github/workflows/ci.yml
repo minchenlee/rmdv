@@ -297,9 +297,27 @@ jobs:
         with:
           key: x86_64-pc-windows-msvc
 
-      # Releases build Windows without the default `pdf` feature.
       - name: Check without default features
         run: cargo check --no-default-features --target x86_64-pc-windows-msvc
+
+      - name: Get PDFium
+        shell: bash
+        run: scripts/stage-pdfium-windows.sh
+
+      # What only Windows can show: PDFium loads and takes a resolved path
+      # with Chinese in it, and the clipboard gives images and files.
+      - name: Read a PDF
+        shell: bash
+        run: |
+          export PDFIUM_LIB_PATH="$(cygpath -w "$PWD/target/packager")"
+          cargo test --target x86_64-pc-windows-msvc --test pdf -- --ignored
+          cargo test --target x86_64-pc-windows-msvc --lib pdf::
+
+      - name: Paste images and files
+        shell: bash
+        run: |
+          cargo test --target x86_64-pc-windows-msvc --lib system_clipboard -- --ignored
+          cargo test --target x86_64-pc-windows-msvc --lib rich_blocks_app_
 
   audit:
     name: cargo audit (report-only)
