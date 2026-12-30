@@ -110,7 +110,7 @@ fn cells(rich: &Rich) -> Vec<Cell<'_>> {
 }
 
 /// `rich` without what a file cannot hold: blanks at the edges of its
-/// lines and breaks at the edges of the text.
+/// lines, breaks at the edges of the text and blanks a footnote starts with.
 fn tidy(rich: &Rich) -> Rich {
     let all = cells(rich);
     let blank = |c: &Cell<'_>| matches!(c.c, ' ' | '\t') && !c.soft && !c.marks.code;
@@ -168,6 +168,16 @@ fn tidy(rich: &Rich) -> Rich {
         } else if keep[k] {
             out.push(c.c.encode_utf8(&mut [0; 4]), c.marks);
             line_empty = false;
+        }
+    }
+    // One blank stands before the text of a footnote.
+    if super::markdown_tokens::is_note(&out) {
+        let from = out.text().find("]:").map_or(0, |k| k + 2);
+        let blanks = (out.text().bytes().enumerate().skip(from))
+            .take_while(|(k, b)| matches!(b, b' ' | b'\t') && !out.breaks().contains(k))
+            .count();
+        if blanks > 1 {
+            out.remove(from + 1..from + blanks);
         }
     }
     out
@@ -234,6 +244,15 @@ fn spell(rich: &Rich, place: Place, strict: bool) -> String {
         two.apply(0..rich.len(), set);
         let s = write_inline(&two, place.context(), Care::Some);
         if reads_as(&s, &want, place, strict) {
+            return s;
+        }
+    }
+    // A style that goes on where another one ends is closed and opened again
+    // there, which it cannot be next to a blank.
+    let apart = blanks_apart(rich);
+    for care in [Care::None, Care::Some, Care::Full] {
+        let s = parted(write_inline(&apart, place.context(), care));
+        if apart != *rich && reads_as(&s, &want, place, strict) {
             return s;
         }
     }
@@ -314,6 +333,28 @@ fn plainer(rich: &Rich) -> Option<Rich> {
         }
     }
     (out != *rich).then_some(out)
+}
+
+/// `rich` without styles on the blanks where some style starts or ends: they
+/// do not show there.
+fn blanks_apart(rich: &Rich) -> Rich {
+    let mut out = rich.clone();
+    let ends: Vec<usize> = rich.runs().map(|(r, _)| r.end).collect();
+    let text = rich.text();
+    for at in ends {
+        let blanks = |s: &str| s.len() - s.trim_start().len();
+        let after = blanks(&text[at..]);
+        let before = at - text[..at].trim_end().len();
+        out.apply(at - before..at + after, |m| {
+            if !m.code {
+                *m = Marks {
+                    link: m.link.clone(),
+                    ..Marks::default()
+                };
+            }
+        });
+    }
+    out
 }
 
 /// A tidy text and where each of its characters is in its source.

@@ -1399,10 +1399,21 @@ pub(super) fn full_spelling(rich: &Rich, ctx: Context, reads: impl Fn(&str) -> b
     let line_break = (ctx == Context::Block).then_some("\n");
     let mut skipped = false;
     let out = inline(rich, line_break, ctx, Care::Full, false, &mut skipped);
-    if !skipped || reads(&out) {
+    if (!skipped && !out.contains("\\[")) || reads(&out) {
         return out;
     }
-    inline(rich, line_break, ctx, Care::Full, true, &mut skipped)
+    // Escaped brackets around what looks like a formula are one: `\[a = b\]`.
+    let brackets = |s: &str| s.replace("\\[", "&#91;");
+    let referenced = brackets(&out);
+    if reads(&referenced) {
+        return referenced;
+    }
+    let out = inline(rich, line_break, ctx, Care::Full, true, &mut skipped);
+    let referenced = brackets(&out);
+    if !reads(&out) && reads(&referenced) {
+        return referenced;
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -143,3 +143,63 @@ fn note_syntax_literal_marks_stay_literal() {
         assert_eq!(again.nodes()[0].callout(), None, "{src:?}");
     }
 }
+
+#[test]
+fn note_syntax_a_blank_before_a_footnotes_text_keeps_its_styles() {
+    let mut d = doc("See[^1]\n\n[^1]: The *note* and [[Page]]\n");
+    caret(&mut d, 1, "[1]:".len());
+    type_str(&mut d, "  ");
+    assert_eq!(d.markdown(), "See[^1]\n\n[^1]: The *note* and [[Page]]\n");
+    type_str(&mut d, "x");
+    assert!(d.markdown().ends_with("x The *note* and [[Page]]\n"));
+}
+
+#[test]
+fn note_syntax_a_highlight_between_brackets_is_no_formula() {
+    // `\[b ==m== c\]` would read as display math.
+    let mut d = doc("x\n");
+    caret(&mut d, 0, 0);
+    type_str(&mut d, "[ab hot ]");
+    for (range, mark) in [(0..1, MarkKind::Bold), (4..8, MarkKind::Highlight)] {
+        let node = d.nodes()[0].id();
+        d.set_selection(Some(Selection {
+            anchor: Pos {
+                node,
+                byte: range.start,
+            },
+            head: Pos {
+                node,
+                byte: range.end,
+            },
+        }));
+        d.toggle_mark(mark);
+    }
+    let again = doc(&d.markdown());
+    let rich = again.nodes()[0].rich().expect("text, not a formula");
+    assert_eq!(rich.text(), "[ab hot ]x");
+    assert!(rich.all(4..7, |m| m.highlight), "{:?}", d.markdown());
+    assert!(rich.all(0..1, |m| m.bold));
+}
+
+#[test]
+fn note_syntax_styles_that_overlap_before_a_line_end_are_kept() {
+    for (src, from, to) in [
+        ("the *text*\ngoes on\n", 6, 16),
+        ("the ==text==\ngoes on\n", 6, 16),
+        ("the *text* goes on\n", 6, 13),
+    ] {
+        let mut d = doc(src);
+        let node = d.nodes()[0].id();
+        d.set_selection(Some(Selection {
+            anchor: Pos { node, byte: from },
+            head: Pos { node, byte: to },
+        }));
+        d.toggle_mark(MarkKind::Bold);
+        let again = doc(&d.markdown());
+        let rich = again.nodes()[0].rich().unwrap();
+        let old = |m: &Marks| m.italic || m.highlight;
+        assert!(rich.all(4..8, old), "{:?}", d.markdown());
+        assert!(rich.all(from..8, |m| m.bold), "{:?}", d.markdown());
+        assert!(rich.all(9..to, |m| m.bold), "{:?}", d.markdown());
+    }
+}
