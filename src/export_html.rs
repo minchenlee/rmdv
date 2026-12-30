@@ -13,12 +13,19 @@
 
 use crate::ast::{Align, Block, DiagramKind, HlSpan, HlStyle, Inline, InlineTag, ListItem};
 use crate::diagram::render_blocking;
+use crate::print::{Paper, PaperSize};
 use crate::theme::{Palette, ReadingWidth, SyntaxPalette, Typography};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Local images larger than this are linked instead of embedded.
 pub const MAX_EMBED_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Code blocks with more lines may break across printed pages.
+const MAX_WHOLE_CODE_LINES: usize = 30;
+
+/// Longer words in a table on paper may break.
+const MAX_WHOLE_WORD: usize = 28;
 
 const DIAGRAM_FONT: &str =
     "-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif";
@@ -39,6 +46,8 @@ pub struct ExportOptions {
     pub style: Option<ExportStyle>,
     /// Reading settings for a page that follows the system theme.
     pub auto_look: AutoLook,
+    /// Lay the page out for paper (see [`crate::print::paper_html`]).
+    pub paper: Option<Paper>,
 }
 
 /// The reading settings a system-following (`auto`) export keeps.
@@ -193,6 +202,7 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
     let mut w = Writer {
         out: String::with_capacity(src.len() * 2),
         opts,
+        in_table: false,
     };
     for b in &blocks {
         w.block(b);
@@ -211,7 +221,14 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
         env!("CARGO_PKG_VERSION"),
         "\">\n"
     ));
-    if opts.offline {
+    if let Some(paper) = &opts.paper {
+        let remote = if opts.offline { "" } else { " http: https:" };
+        let script = match paper {
+            Paper::Dialog { nonce } => format!("; script-src 'nonce-{nonce}'"),
+            Paper::Pdf(_) => String::new(),
+        };
+        let _ = writeln!(page, "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{remote}; style-src 'unsafe-inline'{script}\">");
+    } else if opts.offline {
         // Belt and braces: even an `<img>` written by hand in the Markdown
         // cannot reach the network.
         page.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n");
@@ -219,9 +236,25 @@ pub fn to_html(src: &str, opts: &ExportOptions) -> String {
     let _ = writeln!(page, "<title>{}</title>", esc(&title));
     page.push_str("<style>\n");
     page.push_str(&stylesheet(opts.style.as_ref(), &opts.auto_look));
+    if let Some(paper) = &opts.paper {
+        page.push_str(PAPER_CSS);
+        page.push_str(match paper {
+            Paper::Pdf(PaperSize::A4) => "@page{size:A4}\n",
+            Paper::Pdf(PaperSize::Letter) => "@page{size:letter}\n",
+            Paper::Dialog { .. } => "",
+        });
+        if matches!(paper, Paper::Pdf(_)) {
+            page.push_str(PAGE_NUMBER_CSS);
+        }
+    }
     page.push_str("</style>\n</head>\n<body>\n<main class=\"rmdv\">\n");
     page.push_str(&w.out);
-    page.push_str("</main>\n</body>\n</html>\n");
+    page.push_str("</main>\n");
+    if let Some(Paper::Dialog { nonce }) = &opts.paper {
+        // Once every picture is there.
+        let _ = writeln!(page, "<script nonce=\"{nonce}\">addEventListener('load',()=>setTimeout(()=>print(),100))</script>");
+    }
+    page.push_str("</body>\n</html>\n");
     page
 }
 
@@ -245,6 +278,7 @@ pub fn export_document(
             offline,
             style: Some(style),
             auto_look: AutoLook::default(),
+            paper: None,
         },
     );
     std::fs::write(&out, html).map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
@@ -256,8 +290,14 @@ pub fn export_document(
 /// `notes (2).html`, `notes (3).html`, … The first free name or earlier rmdv
 /// export wins.
 pub fn app_export_target(input: &Path) -> PathBuf {
-    let first = default_output(input);
-    if !first.exists() || is_rmdv_export(&first) {
+    free_target(input, "html", is_rmdv_export)
+}
+
+/// `input` with the extension `ext`, or its first numbered name that is free
+/// or holds a file for which `ours` says yes.
+pub(crate) fn free_target(input: &Path, ext: &str, ours: fn(&Path) -> bool) -> PathBuf {
+    let first = input.with_extension(ext);
+    if !first.exists() || ours(&first) {
         return first;
     }
     let stem = input
@@ -266,12 +306,12 @@ pub fn app_export_target(input: &Path) -> PathBuf {
         .unwrap_or_else(|| "export".to_string());
     let dir = input.parent().unwrap_or(Path::new("."));
     for n in 2..1000 {
-        let p = dir.join(format!("{stem} ({n}).html"));
-        if !p.exists() || is_rmdv_export(&p) {
+        let p = dir.join(format!("{stem} ({n}).{ext}"));
+        if !p.exists() || ours(&p) {
             return p;
         }
     }
-    dir.join(format!("{stem} (rmdv).html"))
+    dir.join(format!("{stem} (rmdv).{ext}"))
 }
 
 /// Whether `path` is a page rmdv exported (its generator tag says so).
@@ -324,6 +364,7 @@ fn plain(inlines: &[Inline]) -> String {
 struct Writer<'a> {
     out: String,
     opts: &'a ExportOptions,
+    in_table: bool,
 }
 
 impl Writer<'_> {
@@ -364,7 +405,17 @@ impl Writer<'_> {
                     Some(Align::Right) => " style=\"text-align:right\"",
                     _ => "",
                 };
-                self.out.push_str("<div class=\"table\"><table>\n");
+                self.in_table = true;
+                // A sheet does not scroll sideways, so many columns get
+                // smaller type.
+                let columns = rows.iter().map(Vec::len).chain([headers.len()]).max();
+                self.out.push_str(match columns {
+                    Some(9..) if self.opts.paper.is_some() => {
+                        "<div class=\"table widest\"><table>\n"
+                    }
+                    Some(6..) if self.opts.paper.is_some() => "<div class=\"table wide\"><table>\n",
+                    _ => "<div class=\"table\"><table>\n",
+                });
                 if headers.iter().any(|h| !h.is_empty()) {
                     self.out.push_str("<thead><tr>");
                     for (column, h) in headers.iter().enumerate() {
@@ -385,6 +436,7 @@ impl Writer<'_> {
                     self.out.push_str("</tr>\n");
                 }
                 self.out.push_str("</tbody></table></div>\n");
+                self.in_table = false;
             }
             Block::Image {
                 url,
@@ -393,11 +445,11 @@ impl Writer<'_> {
                 width,
             } => {
                 self.out.push_str("<p class=\"image\">");
-                if let Some(link) = link {
+                if let Some(link) = link.as_ref().filter(|l| self.links_to(l)) {
                     let _ = write!(self.out, "<a href=\"{}\">", esc(&self.href(link)));
                 }
                 self.image(url, alt, *width);
-                if link.is_some() {
+                if link.as_ref().is_some_and(|l| self.links_to(l)) {
                     self.out.push_str("</a>");
                 }
                 self.out.push_str("</p>\n");
@@ -473,7 +525,12 @@ impl Writer<'_> {
         // `details` toggles and foldable callouts fold; the rest are boxes.
         let foldable = fold.is_some() || kind == "details";
         if foldable {
-            let open = if fold == Some(true) { "" } else { " open" };
+            // Nothing on paper can be clicked open.
+            let open = if fold == Some(true) && self.opts.paper.is_none() {
+                ""
+            } else {
+                " open"
+            };
             let _ = write!(
                 self.out,
                 "<details class=\"callout callout-{class}\" style=\"--c:{}\"{open}><summary class=\"callout-title\">",
@@ -515,11 +572,19 @@ impl Writer<'_> {
         } else {
             spans
         };
+        // A long block may run over the end of a page; a short one moves to
+        // the next.
+        self.out
+            .push_str(if code.lines().count() > MAX_WHOLE_CODE_LINES {
+                "<pre class=\"long\">"
+            } else {
+                "<pre>"
+            });
         match lang {
             Some(l) if !l.is_empty() => {
-                let _ = write!(self.out, "<pre><code class=\"language-{}\">", esc(l));
+                let _ = write!(self.out, "<code class=\"language-{}\">", esc(l));
             }
-            _ => self.out.push_str("<pre><code>"),
+            _ => self.out.push_str("<code>"),
         }
         let mut at = 0;
         for span in spans {
@@ -596,7 +661,7 @@ impl Writer<'_> {
                         self.out.push_str("<br>\n");
                     }
                     first = false;
-                    self.out.push_str(&esc(line));
+                    self.text(line);
                 }
             }
             // Inline math: its reading set in math italic, in a math font,
@@ -609,7 +674,9 @@ impl Writer<'_> {
                 self.out.push_str("</span>");
             }
             Inline::Code(c) => {
-                let _ = write!(self.out, "<code>{}</code>", esc(c));
+                self.out.push_str("<code>");
+                self.text(c);
+                self.out.push_str("</code>");
             }
             Inline::Emph(c) => self.wrap("em", c),
             Inline::Strong(c) => self.wrap("strong", c),
@@ -630,19 +697,52 @@ impl Writer<'_> {
                 link,
                 width,
             } => {
-                if let Some(link) = link {
+                if let Some(link) = link.as_ref().filter(|l| self.links_to(l)) {
                     let _ = write!(self.out, "<a href=\"{}\">", esc(&self.href(link)));
                 }
                 self.image(url, alt, *width);
-                if link.is_some() {
+                if link.as_ref().is_some_and(|l| self.links_to(l)) {
                     self.out.push_str("</a>");
                 }
             }
+            // A PDF has no folder its links to other files start from.
+            Inline::Link { url, children } if !self.links_to(url) => self.inlines(children),
             Inline::Link { url, children } => {
                 let href = self.href(url);
                 let _ = write!(self.out, "<a href=\"{}\">", esc(&href));
                 self.inlines(children);
                 self.out.push_str("</a>");
+            }
+        }
+    }
+
+    /// Whether a link to `url` is one: on paper, only to the web, to an
+    /// address or within the page.
+    fn links_to(&self, url: &str) -> bool {
+        self.opts.paper.is_none()
+            || is_remote(url)
+            || url.starts_with("mailto:")
+            || self.href(url).starts_with('#')
+    }
+
+    /// Escaped text. A table on paper must fit the sheet, so its very long
+    /// words get places to break.
+    fn text(&mut self, text: &str) {
+        if !self.in_table || self.opts.paper.is_none() {
+            self.out.push_str(&esc(text));
+            return;
+        }
+        for piece in text.split_inclusive(char::is_whitespace) {
+            let letters: Vec<char> = piece.chars().collect();
+            if letters.len() <= MAX_WHOLE_WORD {
+                self.out.push_str(&esc(piece));
+                continue;
+            }
+            for (n, part) in letters.chunks(MAX_WHOLE_WORD / 2).enumerate() {
+                if n > 0 {
+                    self.out.push_str("<wbr>");
+                }
+                self.out.push_str(&esc(&part.iter().collect::<String>()));
             }
         }
     }
@@ -694,9 +794,15 @@ impl Writer<'_> {
             } else {
                 let _ = write!(
                     self.out,
-                    "<img src=\"{}\" alt=\"{}\"{size} loading=\"lazy\">",
+                    "<img src=\"{}\" alt=\"{}\"{size}{}>",
                     esc(url),
-                    esc(alt)
+                    esc(alt),
+                    // Paper needs every picture before it is printed.
+                    if self.opts.paper.is_some() {
+                        ""
+                    } else {
+                        " loading=\"lazy\""
+                    }
                 );
             }
             return;
@@ -714,6 +820,15 @@ impl Writer<'_> {
             Some(data) => {
                 let _ = write!(self.out, "<img src=\"{data}\" alt=\"{}\"{size}>", esc(alt));
             }
+            // Nothing for the browser to find: the page has no folder.
+            None if self.opts.paper.is_some() => {
+                let label = if alt.is_empty() { url } else { alt };
+                let _ = write!(
+                    self.out,
+                    "<span class=\"image-offline\">[image: {}]</span>",
+                    esc(label)
+                );
+            }
             None => {
                 let src = self.href(url);
                 let _ = write!(
@@ -730,7 +845,12 @@ impl Writer<'_> {
         let path = local_image_path(url, self.opts.base_dir.as_deref())?;
         let mime = image_mime(&path)?;
         let meta = std::fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > MAX_EMBED_BYTES {
+        // Paper cannot link to the file instead.
+        let max = match self.opts.paper {
+            Some(_) => MAX_EMBED_BYTES * 4,
+            None => MAX_EMBED_BYTES,
+        };
+        if !meta.is_file() || meta.len() > max {
             return None;
         }
         let bytes = std::fs::read(&path).ok()?;
@@ -1025,8 +1145,21 @@ summary.callout-title{cursor:pointer}summary.callout-title::marker{color:var(--c
 .hl-kw{color:var(--kw)}.hl-ty{color:var(--ty)}.hl-fn{color:var(--fn)}.hl-str{color:var(--str)}.hl-num{color:var(--num)}
 .hl-com{color:var(--com);font-style:italic}.hl-op{color:var(--op)}.hl-const{color:var(--const)}.hl-var{color:var(--var)}.hl-punct{color:var(--punct)}
 ::selection{background:var(--mark)}
-@media print{.rmdv{max-width:none;padding:0}pre,figure,.callout{break-inside:avoid}}
+@media print{.rmdv{max-width:none;padding:0}pre,figure,.callout{break-inside:avoid}
+pre.long{break-inside:auto;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+pre,figure.diagram,.table,.math{overflow:visible}pre code{white-space:pre-wrap;overflow-wrap:anywhere}
+h1,h2,h3,h4,h5,h6,.callout-title{break-after:avoid}tr,img,.math{break-inside:avoid}p,li{orphans:2;widows:2}}
 "#;
+
+/// Added for a page made for paper.
+const PAPER_CSS: &str = r#"@page{margin:18mm 16mm}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+summary.callout-title{list-style:none}summary.callout-title::marker{content:""}
+.wide{font-size:.85em}.widest{font-size:.68em}.wide th,.wide td,.widest th,.widest td{padding:.3em .45em}
+img{max-height:240mm;object-fit:contain}figure.diagram svg{max-height:225mm}
+"#;
+
+const PAGE_NUMBER_CSS: &str = "@page{@bottom-center{content:counter(page) \" / \" counter(pages);font:9pt Inter,-apple-system,\"Segoe UI\",sans-serif;color:#777}}\n";
 
 #[cfg(test)]
 mod tests {
