@@ -499,30 +499,44 @@ pub(super) fn fit_notes(rich: &mut Rich) {
 /// Makes each formula one piece of one style, and what is no longer the
 /// whole of one plain text.
 pub(super) fn fit_formulas(rich: &mut Rich) {
-    let mut spans: Vec<(Range<usize>, Marks, bool)> = Vec::new();
+    // Each stretch of one formula, with the runs in it. Two of the same
+    // side by side (`$x$$x$`) are one stretch.
+    let mut spans: Vec<(Range<usize>, Vec<(Range<usize>, Marks)>)> = Vec::new();
     for (r, m) in rich.runs().filter(|(_, m)| m.math.is_some()) {
         match spans.last_mut() {
-            Some((last, of, one)) if last.end == r.start && of.math == m.math => {
+            Some((last, runs)) if last.end == r.start && runs[0].1.math == m.math => {
                 last.end = r.end;
-                *one = false;
+                runs.push((r, m.clone()));
             }
-            _ => spans.push((r, m.clone(), !m.code)),
+            _ => spans.push((r.clone(), vec![(r, m.clone())])),
         }
     }
-    for (r, mut m, one) in spans {
-        let whole = m.math.as_deref().and_then(formula_text);
-        let parted = |b: usize| r.contains(&b);
-        let broken = rich.breaks().iter().any(|&b| parted(b))
-            || rich.hard_breaks().iter().any(|h| parted(h.0));
-        if broken || whole.as_deref() != Some(&rich.text()[r.clone()]) {
-            rich.apply(r, |m| m.math = None);
+    for (span, runs) in spans {
+        let shown = runs[0].1.math.as_deref().and_then(formula_text);
+        let broken = rich.breaks().iter().any(|b| span.contains(b))
+            || rich.hard_breaks().iter().any(|h| span.contains(&h.0));
+        let text = &rich.text()[span.clone()];
+        let shown = shown.filter(|s| {
+            let times = text.len() / s.len();
+            !broken && s.repeat(times) == *text
+        });
+        let Some(shown) = shown else {
+            rich.apply(span, |m| {
+                m.math = None;
+                m.twin = false;
+            });
             continue;
+        };
+        for (k, at) in span.clone().step_by(shown.len()).enumerate() {
+            let piece = at..at + shown.len();
+            let of = runs.partition_point(|(r, _)| r.end <= at);
+            let mut m = runs[of].1.clone();
+            m.code = false;
+            m.twin = k % 2 == 1;
+            if runs[of] != (piece.clone(), m.clone()) {
+                rich.apply(piece, |x| *x = m.clone());
+            }
         }
-        if one {
-            continue;
-        }
-        m.code = false;
-        rich.apply(r, |x| *x = m.clone());
     }
 }
 

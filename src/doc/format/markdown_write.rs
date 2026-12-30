@@ -2147,6 +2147,7 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
             link: base.link.clone(),
             form: base.form.clone(),
             math: base.math.clone(),
+            twin: base.twin,
             ..Marks::default()
         };
         for (kind, span, delim, tildes) in &spans {

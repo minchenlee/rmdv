@@ -546,8 +546,10 @@ mod tests {
     #[test]
     fn the_page_shows_the_note_and_follows_it() {
         let dir = dir("page", &[("sub/Other.md", "one\n"), ("a.md", "")]);
-        let mut app = App::default();
-        app.workspace = Some(dir.0.clone());
+        let mut app = App {
+            workspace: Some(dir.0.clone()),
+            ..App::default()
+        };
         let open = |app: &mut App| {
             let source = "text\n\n![[Other]]\n".to_string();
             let _ = app.apply_loaded_file_now(dir.0.join("a.md"), source, None, None);

@@ -334,6 +334,7 @@ fn token(
         m.form = form.map(Into::into);
     }
     m.math = math.map(Into::into);
+    m.twin = false;
     let mut rich = rich.clone();
     rich.remove(start..caret);
     rich.insert(start, &text, m);

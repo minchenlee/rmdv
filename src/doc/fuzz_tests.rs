@@ -904,6 +904,7 @@ const SMALL: &[&str] = &[
     "- a [link](u \"t\") b\n- <http://auto.link> and [b][x y]\n\n[x y]: <a b.md>\n\nend\n",
     "Let $x^2$ be **$a_1$** or \\(f(x)\\).\n\n# Of $E=mc^2$\n\n> $5 and $6, $\\alpha$中文\n",
     "See ![[Note]] and ![[N#h|b]] here.\n\n![[Note]]\n\n- ![[a]]\n- ![[b]] c\n\nend\n",
+    "$x$ $x$ and **$x$** $x$ $y$\n",
     "| $x_1$ | [ref] |\n|---|---|\n| a $b$ c | [t][ref] |\n\n[ref]: #r\n",
 ];
 

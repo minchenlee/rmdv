@@ -600,6 +600,8 @@ fn inline_mapped(
                 let mut m = marks.clone();
                 m.math = Some(written.into());
                 let at = rich.len();
+                let last = rich.runs().last();
+                m.twin = last.is_some_and(|(_, l)| l.math == m.math && !l.twin);
                 rich.push(&formula_text(written)?, &m);
                 note(pieces, at, rich.len(), range.clone(), false);
             }

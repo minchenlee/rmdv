@@ -2075,7 +2075,7 @@ fn render_embed<'a>(
             border: iced::Border {
                 color: pal.rule,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::theme::radius::MD.into(),
             },
             text_color: Some(pal.fg),
             ..Default::default()

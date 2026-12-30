@@ -248,3 +248,27 @@ fn enter_after_a_typed_embed_makes_it_a_block() {
     while d.undo().is_some() {}
     assert_eq!(d.markdown(), "a\n");
 }
+
+#[test]
+fn the_same_formula_twice_in_a_row_stays_two() {
+    let two = [("x", "$x$"), ("x", "$x$")].map(|(t, m)| run(t, "", "", m));
+    let math =
+        |d: &Document| -> Vec<_> { runs(d).into_iter().filter(|r| !r.3.is_empty()).collect() };
+    // The space between them goes.
+    let mut d = doc("a $x$ $x$ b\n");
+    let id = text_ids(&d)[0];
+    select(&mut d, (id, 3), (id, 4));
+    d.delete(None);
+    assert_eq!(math(&d), two);
+    assert_eq!(d.markdown(), "a $x$$x$ b\n");
+    // Read from a file, and edited beside them.
+    assert_eq!(math(&doc("a $x$$x$ b\n")), two);
+    assert_eq!(typed("a $x$$x$ b\n", 0, "y"), "ya $x$$x$ b\n");
+    // Between them, and one of them away.
+    assert_eq!(typed("a $x$$x$ b\n", 3, "y"), "a $x$y$x$ b\n");
+    let mut d = doc("a $x$$x$$x$ b\n");
+    let id = text_ids(&d)[0];
+    select(&mut d, (id, 3), (id, 4));
+    d.delete(None);
+    assert_eq!(d.markdown(), "a $x$$x$ b\n");
+}

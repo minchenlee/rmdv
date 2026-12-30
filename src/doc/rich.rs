@@ -81,6 +81,9 @@ pub struct Marks {
     /// text of the run is how it shows. The run is one piece: nothing goes
     /// into it and no part of it goes away alone.
     pub math: Option<Arc<str>>,
+    /// The formula comes right after the same one: `$x$$x$` is two runs. In
+    /// a row of them every second one has this.
+    pub twin: bool,
     /// Delimiter of the italic run (`*x*` or `_x_`).
     pub delim: Delim,
     /// Delimiter of the bold run (`**x**` or `__x__`).
@@ -100,6 +103,7 @@ impl Marks {
             && self.link == other.link
             && self.title() == other.title()
             && self.math == other.math
+            && self.twin == other.twin
     }
 
     /// The title of the link.
@@ -318,6 +322,7 @@ impl Rich {
                     m.set_link(None);
                 }
                 m.math = None;
+                m.twin = false;
                 m.code &= code_after;
                 m
             }
@@ -327,15 +332,17 @@ impl Rich {
 
     /// The formula that byte `at` is inside of (not at one of its ends).
     pub fn formula_at(&self, at: usize) -> Option<Range<usize>> {
-        let mut span: Option<(Range<usize>, &Arc<str>)> = None;
+        let mut span: Option<(Range<usize>, (&Arc<str>, bool))> = None;
         for (r, m) in self.runs() {
             let Some(math) = &m.math else {
                 continue;
             };
             span = match span {
-                Some((s, of)) if s.end == r.start && of == math => Some((s.start..r.end, of)),
+                Some((s, of)) if s.end == r.start && of == (math, m.twin) => {
+                    Some((s.start..r.end, of))
+                }
                 _ if r.start >= at => break,
-                _ => Some((r, math)),
+                _ => Some((r, (math, m.twin))),
             };
             if span.as_ref().is_some_and(|(s, _)| s.end > at) {
                 break;

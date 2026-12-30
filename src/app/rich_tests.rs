@@ -8582,8 +8582,11 @@ fn rich_a_double_click_on_a_formula_edits_its_tex() {
         let mut h = H::new(src);
         let r = h.row_rect(row_with(&h.app, row));
         let p = Point::new(r.x + 42.0, r.y + r.height * y);
-        h.click(p);
-        h.click(p);
+        // Both in one go: a slow machine must not make two clicks of them.
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: p });
+        h.send(p, vec![moved, press(), release(), press(), release()]);
         assert_eq!(h.app.rich_link_field(), Some("abcdefghijkl^2"), "{src}");
         // `$y\$` is no formula: the field stays open.
         let _ = h.app.update(Message::RichLinkInput("y\\".into()));
