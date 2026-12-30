@@ -22,8 +22,6 @@ flowchart LR
 ```
 ````
 
-在沒有 Times 字型的 Linux 系統上，Graphviz 圖表可能不會顯示文字。
-
 ## 數學式
 
 | 位置 | 寫法 |
@@ -41,26 +39,31 @@ flowchart LR
 
 rmdv 能讀從 Notion、Obsidian、Bear、Typora、Logseq 和 Apple 備忘錄匯出的筆記。除了標準 Markdown，這些也能正常顯示：
 
-- Notion 的 `<aside>` 方塊
+- Callout（`> [!note]`）、`<details>` 摺疊區塊，以及 Notion 的 `<aside>` 方塊
+- `[[wikilinks]]`、`![[image.png]]`、`==highlights==` 和註腳
+- `:emoji:` 代碼、`H~2~O`，以及會隱藏起來的 `%%comments%%`
+- 寫在 `\[…\]` 或標了 `math` 的程式碼區塊裡的數學式
 - 圖片寬度，例如 `![alt|300](a.png)`
 - HTML 表格，以及 `<kbd>`、`<sub>`、`<mark>` 這類標籤
 
 Notion 會在檔名後面加一長串代碼，rmdv 會把它藏起來。從 Notion 資料庫匯出的 `.csv` 會顯示成表格。
 
+### 要改原始碼的寫法
+
+大部分都可以像一般文字一樣直接編輯。輸入 `> [!tip]` 再按空白鍵，就會新增一個 callout。下面這些要按兩下，改它的原始碼：
+
+- 可以摺疊的 callout（`> [!note]-`）、`<details>` 和 `<aside>`
+- 數學式，以及含有 `![[image.png]]`、`^[a note]` 或 `%%a comment%%` 的段落
+
+直接在頁面上輸入的 `![[image.png]]`、`^[a note]` 和 `%%a comment%%`，要重新打開檔案才會顯示成該有的樣子。
+
 ### 照原樣顯示的寫法
 
-其他 app 的有些寫法，目前在頁面上會照你打的文字顯示。檔案內容不會被更動，[匯出成 HTML](export.md) 時也都會正常畫出來：
-
-- Callout（`> [!note]`）會顯示成引用，`<details>` 裡的文字可能會出現在收合的方塊下面
-- 註腳、`[[wikilinks]]`、`![[image.png]]` 和 `==highlights==`
-- `:emoji:` 代碼和 `%%comments%%`
-- 寫在 `\[…\]` 或標了 `math` 的程式碼區塊裡的數學式
-
-Wikilink 還是可以前往：按 <kbd>f</kbd> 再選它。`![[Other note]]` 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。
+單獨的網址、`^block-ids`、`[/]` 這類額外的待辦狀態，以及 Logseq 的屬性，在頁面上會照你打的文字顯示。`![[Other note]]` 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。
 
 ## PDF
 
-rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，所以頁面會是空白的。
+rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，rmdv 會直接說明，並且可以改用預設的 app 打開。
 
 ## 舊式文字編碼
 

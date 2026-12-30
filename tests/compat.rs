@@ -6,9 +6,14 @@
 //! Cases listed in [`KNOWN_GAPS`] are read wrong today; the test fails when
 //! one starts to pass, so the list and `docs/compatibility.md` stay true.
 //!
+//! The same cases also run against the page a Markdown file is edited in,
+//! which has its own model: it must show what the reader shows, and write
+//! the file back byte for byte.
+//!
 //! `cargo test --test compat -- --nocapture` prints the score per file.
 
 use rmdv::ast::{Align, Block, DiagramKind, Inline, InlineTag, ListItem};
+use rmdv::doc::{Alignment, Container, Document, Kind, Markdown, Marker, Node, Rich, Role};
 use std::fmt::Write as _;
 
 /// `file: case name`.
@@ -20,6 +25,22 @@ const UNREADABLE_FORMULAS: &[&str] = &[
     r"\cancel{x} \bcancel{y} \xcancel{z}",
     r"\begin{CD} A @>a>> B \end{CD}",
     r"\dv{y}{x} \pdv{f}{x} \abs{x} \norm{x} \qty(x)",
+];
+
+/// Cases the editable page shows in another way than the reader.
+const PAGE_GAPS: &[&str] = &[
+    // Bare addresses are plain text.
+    "github: bare URL",
+    "github: bare URL punctuation",
+    "github: bare URL keeps its dashes and dots",
+    "github: URL with balanced parentheses",
+    "obsidian: external link with a bare URL beside Chinese",
+    // These show as typed.
+    "notion: bold with trailing space",
+    "obsidian: block id",
+    "obsidian: custom task states",
+    "other-apps: image path with spaces",
+    "other-apps: Logseq block properties",
 ];
 
 struct Case {
@@ -222,6 +243,354 @@ fn wrap(out: &mut String, tag: &str, c: &[Inline]) {
 /// Trailing spaces carry no meaning in an outline.
 fn tidy(s: &str) -> String {
     s.lines().map(|l| l.trim_end().to_string() + "\n").collect()
+}
+
+/// Every case, by its id and file.
+fn corpus() -> Vec<(String, String, Case)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compat");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for file in files {
+        let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+        for c in cases(&std::fs::read_to_string(&file).unwrap()) {
+            out.push((format!("{stem}: {}", c.name), stem.clone(), c));
+        }
+    }
+    out
+}
+
+fn read(src: &str) -> Vec<Block> {
+    rmdv::parser::parse(src)
+        .0
+        .into_iter()
+        .map(|b| b.1)
+        .collect()
+}
+
+/// The blocks the page draws for `nodes`, which share `depth` containers.
+fn page_blocks(doc: &Document, nodes: std::ops::Range<usize>, depth: usize) -> Vec<Block> {
+    let all = doc.nodes();
+    let mut out = Vec::new();
+    let mut at = nodes.start;
+    while at < nodes.end {
+        let Some(container) = all[at].path().get(depth) else {
+            out.extend(leaf(&all[at], depth));
+            at += 1;
+            continue;
+        };
+        let runs_to = |from: usize, to: usize, d: usize| {
+            let key = all[from].path()[d].key();
+            let inside = |i: &usize| all[*i].path().get(d).map(Container::key) == Some(key);
+            (from..to).take_while(inside).last().unwrap() + 1
+        };
+        let end = runs_to(at, nodes.end, depth);
+        out.push(match container {
+            Container::List { ordered, .. } => {
+                let mut items = Vec::new();
+                let mut start = 1;
+                let mut from = at;
+                while from < end {
+                    let to = runs_to(from, end, depth + 1);
+                    let level = all[at].path()[..depth].iter();
+                    let level = level
+                        .filter(|c| matches!(c, Container::Item { .. }))
+                        .count();
+                    let marker = doc.item_markers(from)[level].expect("the item's first leaf");
+                    if let (Marker::Number(n), true) = (marker.marker, from == at) {
+                        start = n;
+                    }
+                    items.push(ListItem {
+                        task: marker.task,
+                        blocks: page_blocks(doc, from..to, depth + 2),
+                    });
+                    from = to;
+                }
+                Block::List {
+                    ordered: *ordered,
+                    start,
+                    items,
+                }
+            }
+            _ => match all[at]
+                .callout()
+                .filter(|_| all[at].path().len() == depth + 1)
+            {
+                Some(kind) => Block::Callout {
+                    kind: kind.to_string(),
+                    title: page_inlines(all[at].rich().unwrap()),
+                    blocks: page_blocks(doc, at + 1..end, depth + 1),
+                    fold: None,
+                },
+                None => Block::Blockquote(page_blocks(doc, at..end, depth + 1)),
+            },
+        });
+        at = end;
+    }
+    out
+}
+
+fn leaf(node: &Node, depth: usize) -> Vec<Block> {
+    match node.kind() {
+        Kind::Text { rich, .. } if rich.is_empty() => Vec::new(),
+        Kind::Text { role, rich } => vec![match role {
+            Role::Paragraph => Block::Paragraph(page_inlines(rich)),
+            Role::Heading(level) => Block::Heading {
+                level: *level,
+                id: String::new(),
+                inlines: page_inlines(rich),
+            },
+        }],
+        Kind::Table(t) => vec![Block::Table {
+            aligns: (t.align.iter())
+                .map(|a| match a {
+                    Alignment::None => Align::None,
+                    Alignment::Left => Align::Left,
+                    Alignment::Center => Align::Center,
+                    Alignment::Right => Align::Right,
+                })
+                .collect(),
+            headers: t.head.iter().map(page_inlines).collect(),
+            rows: (t.rows.iter())
+                .map(|r| r.iter().map(page_inlines).collect())
+                .collect(),
+        }],
+        // The rest is drawn by the reader, without what it stands in.
+        _ => {
+            // In an item it is written behind the item's indent.
+            let first = node.raw().lines().next().unwrap_or("");
+            let indent = &first[..first.len() - first.trim_start().len()];
+            let lines = node.raw().split_inclusive('\n');
+            let raw: String = lines.map(|l| l.strip_prefix(indent).unwrap_or(l)).collect();
+            let mut blocks = read(&raw);
+            for _ in 0..depth {
+                blocks = match blocks.as_mut_slice() {
+                    [Block::Blockquote(inner)] => std::mem::take(inner),
+                    [Block::List { items, .. }] if items.len() == 1 => {
+                        std::mem::take(&mut items[0].blocks)
+                    }
+                    _ => break,
+                };
+            }
+            blocks
+        }
+    }
+}
+
+fn page_inlines(rich: &Rich) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (r, m) in rich.runs() {
+        let mut text = rich.text()[r.clone()].to_string();
+        for &b in rich.breaks().iter().filter(|b| r.contains(b)) {
+            text.replace_range(b - r.start..b - r.start + 1, "\n");
+        }
+        out.push(styled(
+            text,
+            &Styles {
+                bold: m.bold,
+                italic: m.italic,
+                strike: m.strike,
+                mark: m.highlight,
+                code: m.code,
+                link: m.link.as_deref().map(str::to_string),
+            },
+        ));
+    }
+    out
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Styles {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    mark: bool,
+    code: bool,
+    link: Option<String>,
+}
+
+fn styled(text: String, s: &Styles) -> Inline {
+    let mut i = if s.code {
+        Inline::Code(text)
+    } else {
+        Inline::Text(text)
+    };
+    if s.bold {
+        i = Inline::Strong(vec![i]);
+    }
+    if s.italic {
+        i = Inline::Emph(vec![i]);
+    }
+    if s.strike {
+        i = Inline::Strike(vec![i]);
+    }
+    if s.mark {
+        i = Inline::Highlight(vec![i]);
+    }
+    if let Some(url) = &s.link {
+        i = Inline::Link {
+            url: url.clone(),
+            children: vec![i],
+        };
+    }
+    i
+}
+
+/// `inlines` as one run per style, so that two ways to nest the same styles
+/// compare equal.
+fn flat(inlines: &[Inline]) -> Vec<Inline> {
+    fn walk(inlines: &[Inline], s: &Styles, out: &mut Vec<(Result<String, Inline>, Styles)>) {
+        for i in inlines {
+            let mut t = s.clone();
+            let c = match i {
+                Inline::Text(x) | Inline::Code(x) => {
+                    t.code |= matches!(i, Inline::Code(_));
+                    match out.last_mut() {
+                        Some((Ok(last), style)) if *style == t => last.push_str(x),
+                        _ => out.push((Ok(x.clone()), t)),
+                    }
+                    continue;
+                }
+                Inline::Emph(c) => {
+                    t.italic = true;
+                    c
+                }
+                Inline::Strong(c) => {
+                    t.bold = true;
+                    c
+                }
+                Inline::Strike(c) => {
+                    t.strike = true;
+                    c
+                }
+                Inline::Highlight(c) => {
+                    t.mark = true;
+                    c
+                }
+                Inline::Link { url, children } => {
+                    t.link = Some(url.clone());
+                    children
+                }
+                _ => {
+                    out.push((Err(i.clone()), t));
+                    continue;
+                }
+            };
+            walk(c, &t, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(inlines, &Styles::default(), &mut out);
+    out.into_iter()
+        .map(|(x, s)| x.map_or_else(|i| i, |text| styled(text, &s)))
+        .collect()
+}
+
+/// Flattens every text of `blocks`, and writes a footnote as the page does:
+/// its label, a colon and its text.
+fn canonical(blocks: Vec<Block>) -> Vec<Block> {
+    blocks
+        .into_iter()
+        .map(|b| match b {
+            Block::Paragraph(i) => Block::Paragraph(flat(&i)),
+            Block::Heading { level, id, inlines } => Block::Heading {
+                level,
+                id,
+                inlines: flat(&inlines),
+            },
+            Block::Table {
+                aligns,
+                headers,
+                rows,
+            } => Block::Table {
+                aligns,
+                headers: headers.iter().map(|c| flat(c)).collect(),
+                rows: (rows.iter())
+                    .map(|r| r.iter().map(|c| flat(c)).collect())
+                    .collect(),
+            },
+            Block::Blockquote(b) => Block::Blockquote(canonical(b)),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => Block::List {
+                ordered,
+                start,
+                items: (items.into_iter())
+                    .map(|i| ListItem {
+                        task: i.task,
+                        blocks: canonical(i.blocks),
+                    })
+                    .collect(),
+            },
+            Block::Callout {
+                kind,
+                title,
+                blocks,
+                ..
+            } if kind == "footnote" && matches!(*blocks, [Block::Paragraph(_)]) => {
+                let label = inline(&title);
+                let mut line = vec![
+                    Inline::Link {
+                        url: format!("#^{label}"),
+                        children: vec![Inline::Text(format!("[{label}]"))],
+                    },
+                    Inline::Text(": ".into()),
+                ];
+                if let [Block::Paragraph(text)] = &*blocks {
+                    line.extend(text.iter().cloned());
+                }
+                Block::Paragraph(flat(&line))
+            }
+            Block::Callout {
+                kind,
+                title,
+                blocks,
+                fold,
+            } => Block::Callout {
+                kind,
+                title: flat(&title),
+                blocks: canonical(blocks),
+                fold,
+            },
+            b => b,
+        })
+        .collect()
+}
+
+#[test]
+fn the_editable_page_shows_what_the_reader_shows() {
+    let (mut good, mut wrong) = (0, Vec::new());
+    let corpus = corpus();
+    for (id, _, c) in &corpus {
+        let doc = Document::parse(&c.src, std::sync::Arc::new(Markdown));
+        assert_eq!(doc.markdown(), c.src, "{id}: the file is not kept");
+        let print = |blocks: Vec<Block>| {
+            let mut out = String::new();
+            outline(&canonical(blocks), 0, &mut out);
+            tidy(&out)
+        };
+        let want = print(read(&c.src));
+        let got = print(page_blocks(&doc, 0..doc.nodes().len(), 0));
+        good += usize::from(want == got);
+        match (want == got, PAGE_GAPS.contains(&id.as_str())) {
+            (true, true) => wrong.push(format!("{id}: the same now, take it off PAGE_GAPS")),
+            (false, false) => wrong.push(format!("{id}\n--- reader\n{want}--- page\n{got}")),
+            _ => {}
+        }
+    }
+    println!("editable page {good:>3} / {}", corpus.len());
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]

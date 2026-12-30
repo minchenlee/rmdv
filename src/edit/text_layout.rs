@@ -25,6 +25,12 @@ pub const QUOTE_INDENT: f32 = render::QUOTE_PADDING.left;
 pub const QUOTE_RIGHT: f32 = render::QUOTE_PADDING.right;
 pub const QUOTE_PAD_Y: f32 = render::QUOTE_PADDING.top;
 pub const QUOTE_GAP: f32 = render::QUOTE_GAP;
+/// `render_callout`: its padding and the gap between its parts, and its
+/// title's icon.
+pub const CALLOUT_PAD_X: f32 = render::CALLOUT_PADDING.left;
+pub const CALLOUT_PAD_Y: f32 = render::CALLOUT_PADDING.top;
+pub const CALLOUT_GAP: f32 = render::CALLOUT_GAP;
+pub const CALLOUT_ICON_GAP: f32 = render::CALLOUT_ICON_GAP;
 pub const QUOTE_RULE: f32 = render::QUOTE_RULE;
 /// `task_checkbox`.
 pub const TASK_BOX: f32 = render::TASK_BOX;
@@ -44,6 +50,8 @@ pub struct SurfaceStyle {
     pub accent: Color,
     pub accent_fg: Color,
     pub chip: Color,
+    /// Behind marked text.
+    pub mark: Color,
     pub selection: Color,
     pub match_bg: Color,
     pub match_current_bg: Color,
@@ -72,6 +80,7 @@ impl SurfaceStyle {
             accent: pal.accent,
             accent_fg: pal.accent_fg,
             chip: pal.chip(),
+            mark: render::mark_color(pal),
             selection: pal.selection,
             match_bg: pal.match_bg,
             match_current_bg: pal.match_current_bg,
@@ -126,11 +135,30 @@ pub fn metrics(role: TextRole, text: &str, typ: &Typography) -> ct::Metrics {
 
 /// Right inset of a row's content (quotes pad their right side).
 pub fn inset_right(levels: &[Level]) -> f32 {
-    levels.iter().filter(|l| **l == Level::Quote).count() as f32 * QUOTE_RIGHT
+    let pad = |l: &Level| match l {
+        Level::Quote => QUOTE_RIGHT,
+        Level::Callout { .. } => CALLOUT_PAD_X,
+        Level::Item { .. } => 0.0,
+    };
+    levels.iter().map(pad).sum()
 }
 
-fn quote_depth(levels: &[Level]) -> usize {
-    levels.iter().filter(|l| **l == Level::Quote).count()
+/// Space the title of a callout leaves for its icon.
+pub fn title_indent(row: &RowSpec, typ: &Typography) -> f32 {
+    match row.title_icon() {
+        Some(_) => typ.body_size + CALLOUT_ICON_GAP,
+        None => 0.0,
+    }
+}
+
+/// Padding above the first row, and below the last, of quotes in `levels`.
+fn quote_pads(levels: &[Level]) -> f32 {
+    let pad = |l: &Level| match l {
+        Level::Quote => QUOTE_PAD_Y,
+        Level::Callout { .. } => CALLOUT_PAD_Y,
+        Level::Item { .. } => 0.0,
+    };
+    levels.iter().map(pad).sum()
 }
 
 /// Space between the bottom of `prev` and the top of `row`.
@@ -148,26 +176,19 @@ pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) 
     let pad_in = code_pad(row);
     let Some(prev) = prev else {
         // Like Notion, the document's first block gets no space above.
-        return (
-            quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + pad_in + block_air(row),
-            0.0,
-        );
+        return (quote_pads(&row.levels) + pad_in + block_air(row), 0.0);
     };
     let pad_in = pad_in + code_pad(prev);
-    // Quote padding: 2 px closes each quote that ends, 2 px opens each new one.
-    let common = prev
-        .levels
-        .iter()
-        .zip(&row.levels)
-        .take_while(|(a, b)| a == b && row.lead != Lead::Block)
-        .count();
-    let closed = quote_depth(&prev.levels[common.min(prev.levels.len())..]);
-    let opened = quote_depth(&row.levels[common.min(row.levels.len())..]);
-    let pad = (closed + opened) as f32 * QUOTE_PAD_Y;
+    // The padding of each quote that ends, and of each new one.
+    let common = row.shared_levels(prev);
+    let pad = quote_pads(&prev.levels[common..]) + quote_pads(&row.levels[common..]);
     let base = match row.lead {
         Lead::Block => BLOCK_GAP + block_air(prev) + block_air(row),
         Lead::Item => ITEM_GAP,
-        Lead::Quote => QUOTE_GAP,
+        Lead::Quote => match common.checked_sub(1).map(|d| &row.levels[d]) {
+            Some(Level::Callout { .. }) => CALLOUT_GAP,
+            _ => QUOTE_GAP,
+        },
         Lead::Inner => match prev.levels.last() {
             // Standalone edit tests represent multi-paragraph blockquotes with
             // `Lead::Inner` between paragraphs at identical quote nesting.
@@ -186,13 +207,13 @@ pub fn gap_above_parts(prev: Option<&RowSpec>, row: &RowSpec, typ: &Typography) 
 
 /// Space the last row's boxes take below its content.
 pub fn gap_below(row: &RowSpec) -> f32 {
-    quote_depth(&row.levels) as f32 * QUOTE_PAD_Y + code_pad(row) + block_air(row)
+    quote_pads(&row.levels) + code_pad(row) + block_air(row)
 }
 
 /// Space between a row's content and the end of its quote at `depth`: the
 /// padding of that quote and those inside it, and of a code box.
 pub fn quote_ends(row: &RowSpec, depth: usize) -> f32 {
-    quote_depth(&row.levels[depth..]) as f32 * QUOTE_PAD_Y + code_pad(row)
+    quote_pads(&row.levels[depth..]) + code_pad(row)
 }
 
 fn code_pad(row: &RowSpec) -> f32 {
@@ -207,7 +228,7 @@ fn code_pad(row: &RowSpec) -> f32 {
 /// row is drawn by the reader's renderer, which adds its own.
 fn block_air(row: &RowSpec) -> f32 {
     let framed = match row.levels.first() {
-        Some(Level::Quote) => true,
+        Some(Level::Quote | Level::Callout { .. }) => true,
         Some(Level::Item { .. }) => false,
         None => matches!(row.role(), Some(TextRole::Code | TextRole::Table { .. })),
     };
@@ -223,6 +244,8 @@ fn block_air(row: &RowSpec) -> f32 {
 pub enum Deco {
     /// Inline code chip, behind the text.
     Chip(Rectangle),
+    /// Marked text, behind it.
+    Mark(Rectangle),
     Underline(Rectangle),
     Strike(Rectangle),
 }
@@ -447,6 +470,7 @@ impl Shaped {
 #[derive(Clone, Copy)]
 struct SpanDeco {
     code: bool,
+    mark: bool,
     underline: bool,
     strike: bool,
 }
@@ -517,6 +541,7 @@ fn shape_table(
                 key: row.key,
                 levels: Vec::new(),
                 lead: Lead::Block,
+                title: None,
                 content: RowContent::Text {
                     role: TextRole::Table { cols: 1 },
                     text: text[a..b].to_string(),
@@ -583,6 +608,7 @@ fn shape_table(
         let start = bounds[k].0;
         decos.extend(s.decos.iter().map(|d| match *d {
             Deco::Chip(b) => Deco::Chip(b + off),
+            Deco::Mark(b) => Deco::Mark(b + off),
             Deco::Underline(b) => Deco::Underline(b + off),
             Deco::Strike(b) => Deco::Strike(b + off),
         }));
@@ -837,6 +863,13 @@ pub fn shape(
     else {
         return None;
     };
+    // A callout's title is bold and in the callout's colour.
+    let titled = row.title_icon().map(|icon| SurfaceStyle {
+        fg: render::callout_accent(icon, &style.pal),
+        ..*style
+    });
+    let bold = titled.is_some();
+    let style = titled.as_ref().unwrap_or(style);
     // A soft break is a one-byte space drawn as a line break, and a hard
     // break is a '\n' in the text (`doc::Rich::hard_breaks`): the shaped
     // text has '\n' at both and each starts a buffer line (see
@@ -932,6 +965,7 @@ pub fn shape(
             spans.push((part, pad_attrs.clone().metadata(span_decos.len())));
             span_decos.push(SpanDeco {
                 code: false,
+                mark: false,
                 underline: false,
                 strike: false,
             });
@@ -945,6 +979,8 @@ pub fn shape(
             row_at += len;
         }
         let heading = matches!(role, TextRole::Heading(_));
+        let own = bold.then(|| InlineStyle { bold, ..st.clone() });
+        let st = own.as_ref().unwrap_or(st);
         push_runs(part, heading, st, &base, style, &mut spans, &mut span_decos);
     }
     if spans.is_empty() {
@@ -993,7 +1029,7 @@ fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
             (*a as u8).hash(&mut h);
         }
         for (len, st) in runs {
-            (len, st.bold, st.italic, st.strike, st.code).hash(&mut h);
+            (len, st.bold, st.italic, st.strike, st.code, st.highlight).hash(&mut h);
             st.link.as_deref().hash(&mut h);
         }
     }
@@ -1033,6 +1069,7 @@ fn push_runs<'a>(
     };
     let deco = SpanDeco {
         code: st.code,
+        mark: st.highlight && !st.code,
         underline: st.link.is_some(),
         strike: st.strike,
     };
@@ -1056,7 +1093,10 @@ fn push_runs<'a>(
 /// Span regions per metadata index, as `iced_graphics` `span_bounds` does.
 fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> Vec<Deco> {
     let mut out = Vec::new();
-    if !span_decos.iter().any(|d| d.code || d.underline || d.strike) {
+    if !span_decos
+        .iter()
+        .any(|d| d.code || d.mark || d.underline || d.strike)
+    {
         return out;
     }
     for run in buffer.layout_runs() {
@@ -1091,11 +1131,21 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
                 )));
             }
         };
+        // One box per marked stretch too, over its style changes.
+        let mut mark: Option<Rectangle> = None;
         for g in run.glyphs {
             let rect = Rectangle::new(
                 Point::new(g.x, run.line_top + g.y),
                 Size::new(g.w, g.line_height_opt.unwrap_or(run.line_height)),
             );
+            if span_decos.get(g.metadata).is_some_and(|d| d.mark) {
+                match &mut mark {
+                    Some(r) => r.width = rect.x + rect.width - r.x,
+                    None => mark = Some(rect),
+                }
+            } else {
+                out.extend(mark.take().map(Deco::Mark));
+            }
             if span_decos.get(g.metadata).is_some_and(|d| d.code) {
                 match &mut chip {
                     Some(r) => r.width = rect.x + rect.width - r.x,
@@ -1114,6 +1164,7 @@ fn decorations(buffer: &ct::Buffer, span_decos: &[SpanDeco], m: ct::Metrics) -> 
         }
         flush(current, &mut out);
         flush_chip(chip, &mut out);
+        out.extend(mark.map(Deco::Mark));
     }
     out
 }

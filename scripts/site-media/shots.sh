@@ -43,6 +43,12 @@ for side in ${SIDES:-dark light}; do
   xdotool mousemove "$((900 * SCALE))" "$((181 * SCALE))" click 1; sleep .4
   key End Return; sleep .4; key slash; sleep 1
   shot "$OUT/edit-$side.png"
+
+  # A note with the marks of other note apps.
+  start_app "one-$side"
+  cp "$here/station-visit.md" "$v/notes/station-visit.md"
+  r open "$v/notes/station-visit.md"; sleep 7 # until the "New file" notice is gone
+  shot "$OUT/notes-$side.png"
 done
 
 for t in ${THEMES:-one-dark one-light github-dark github-light solarized-dark solarized-light gruvbox-dark nord dracula tokyo-night}; do

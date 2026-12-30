@@ -90,7 +90,7 @@ machine-readable IPC control interface.
 - Made for Chinese and Japanese too: a bundled Chinese font, more room between
   lines, no gaps around full-width punctuation, and a word count by the character
 - Drag and drop files or folders
-- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names. Callouts, `<details>` toggles, footnotes, `[[wikilinks]]`, `![[image]]` embeds and `==highlights==` are drawn in HTML export, but still show as typed in the page you edit (MDV-081)
+- Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names. Callouts, `<details>` toggles, footnotes, `[[wikilinks]]`, `![[image]]` embeds and `==highlights==` are drawn in the page you edit and in HTML export
 
 ## Screenshots
 

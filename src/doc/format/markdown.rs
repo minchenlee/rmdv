@@ -61,6 +61,14 @@ impl Format for Markdown {
         super::markdown_write::fit_indent(prev, node)
     }
 
+    fn reads_apart(&self, a: &Node, b: &Node) -> bool {
+        super::markdown_spell::reads_apart(a, b)
+    }
+
+    fn interrupts(&self, node: &Node) -> bool {
+        super::markdown_write::starts_note(node)
+    }
+
     fn fit_text(&self, node: &mut Node) {
         super::markdown_spell::fit_text(node)
     }
