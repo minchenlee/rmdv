@@ -1,21 +1,22 @@
 # rmdv
 
-A native Rust markdown viewer, scriptable over an IPC socket.
+Read and edit folders of Markdown at native speed. Written in Rust, scriptable from your terminal.
 
 **Built with AI (Claude Code and Codex). A human sets direction, tests, and reviews.** [How this was built](#how-this-was-built).
 
 [rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · [What's new](https://rmdv.mclee.dev/changelog/) · MIT
 
-rmdv (Rust Markdown Viewer) is a fast, read-focused desktop app for browsing folders of `.md` files. It renders Markdown, [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, block LaTeX math, and JSON/YAML mind maps without Electron, an embedded browser, or a JavaScript runtime. On macOS and Linux, it can also open text PDFs as locally extracted Markdown via PDFium.
+rmdv (Rust Markdown Viewer) is a fast desktop app for reading folders of `.md` files on macOS, Windows and Linux. Click into the page and type to edit it. It draws [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, LaTeX math, and JSON/YAML/TOML mind maps itself, without Electron, an embedded browser, or a JavaScript runtime. When an AI agent, a colleague or `git pull` changes the folder, it marks what is new since you last read. On macOS and Linux, it can also open text PDFs as locally extracted Markdown via PDFium.
 
 It also exposes a scriptable IPC socket. Any program or agent (Claude Code, Codex, Cursor, a shell script) can drive the running window through the `rmdv` CLI: open files, scroll to a section, switch view mode, dump state.
 
-![rmdv showing a folder file tree beside a rendered document](site/assets/shot-hero.webp)
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/docs/main-dark.webp"><img src="site/assets/docs/main-light.webp" alt="rmdv showing a design note with a rendered flowchart, a formula and Rust code, beside the file tree of the folder"></picture>
 
 ## Why rmdv
 
-rmdv is for reading a folder of Markdown files without starting a vault, an
-editor-first workflow, or a static-site build. It is a pure-Rust GUI built with
+rmdv is for reading a folder of Markdown files, and fixing them as you read,
+without starting a vault, an editor-first workflow, or a static-site build.
+Files open right where they are, with no account and nothing to import. It is a pure-Rust GUI built with
 [Iced](https://iced.rs/), with native Mermaid/DOT/LaTeX rendering and a
 machine-readable IPC control interface.
 
@@ -24,11 +25,11 @@ machine-readable IPC control interface.
 - Workspace browser: open a folder, navigate the file tree sidebar
 - Mermaid diagrams rendered natively, no JS, no browser
 - Graphviz DOT diagrams rendered natively
-- Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
-- Mindmap (`⌘M`) with two levels: any Markdown, JSON, or YAML document as a collapsible tree, and the folder around it. `←` goes out, `→` goes in
+- LaTeX math, in a line (`$…$`, `\(…\)`) and on its own (`$$…$$`), via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
+- Mindmap (`⌘M`) with two levels: any Markdown, JSON, YAML, or TOML document as a collapsible tree, and the folder around it. `←` goes out, `→` goes in
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
 - PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
-- Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
+- Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, YAML, TOML, HTML, Markdown
 - Vault-wide search (`⌘⇧F`): full-page results as you type, best note first. Words match in any order, `"quotes"` keep a phrase together, and a typo finds the closest word
 - In-document search (`⌘F`)
 - Command palette (`⌘⇧P`) and quick file finder (`⌘P`), which lists the files
@@ -46,7 +47,8 @@ machine-readable IPC control interface.
 - Edit in place: click into the text you are reading and type, as in a notes
   app. Typed Markdown (`# `, `- `, `**bold**`, `` `code` ``) turns into
   formatting at once; `/` inserts blocks; code, tables, diagrams, math and
-  images are editable too. The file stays plain Markdown, and blocks you did
+  images are editable too. Drop an image or a file on the page to insert it.
+  The file stays plain Markdown, and blocks you did
   not touch keep their exact bytes. `Esc` leaves the text; until you click in,
   `j`/`k`/`Space`/`/` scroll and search as before
 - Autosave: one second after you stop typing, when the window loses focus,
@@ -83,24 +85,26 @@ machine-readable IPC control interface.
   its installer
 - Opens and saves text files in Big5, GB18030 (GBK), UTF-16 and other older
   encodings, each in its own encoding ([details](docs/reliability.md))
-- CJK-friendly: bundled Inter + JetBrains Mono, system font fallback
+- Export to HTML: one self-contained file in the theme you read in
+  ([details](#cli--agent-control))
+- Made for Chinese and Japanese too: a bundled Chinese font, more room between
+  lines, no gaps around full-width punctuation, and a word count by the character
 - Drag and drop files or folders
 - Reads notes exported from Notion, Obsidian, Bear, Typora, Logseq and Apple Notes ([details](docs/compatibility.md)): aligned tables with images, HTML tables and tags, bare links, image widths, percent-encoded links, and `.csv` files (Notion databases) as tables; Notion's page ids are hidden from file names. Callouts, `<details>` toggles, footnotes, `[[wikilinks]]`, `![[image]]` embeds and `==highlights==` are drawn in HTML export, but still show as typed in the page you edit (MDV-081)
 
 ## Screenshots
 
-| | |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/shot-changes-dark-1x.webp"><img src="site/assets/shot-changes-light-1x.webp" alt="A note with green bars beside changed passages, the new words tinted, and a card with the text from before"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/shot-edit-dark-1x.webp"><img src="site/assets/shot-edit-light-1x.webp" alt="The block menu open in a note, with headings, lists, table, math, Mermaid and image"></picture> |
 |:-:|:-:|
-| ![A Mermaid flowchart rendered natively in rmdv](site/assets/shot-diagrams.webp) | ![The folder level of the rmdv Mindmap: folders and files as a graph, with a preview of the selected Markdown file](site/assets/shot-full-mindmap.webp) |
-| Native Mermaid / DOT / LaTeX | Mindmap of a folder (`⌘⇧M`) |
-| ![A JSON config file shown as a collapsible data mind map](site/assets/shot-mindmap.webp) | ![Syntax-highlighted Rust and Java code blocks](site/assets/shot-treesitter.webp) |
-| Mindmap of a document (`⌘M`) | Tree-sitter highlighting |
-| ![A deeply nested document with outline and breadcrumb navigation](site/assets/shot-search.webp) | ![The demo vault shown in a light theme](site/assets/shot-themes.webp) |
-| Vault-wide search (`⌘⇧F`) | 41 built-in themes |
-| ![A notes document with task lists and tables, updated live](site/assets/shot-livereload.webp) | |
-| Live reload | |
+| See what changed since you last read (`n`, `b`) | Edit in place, `/` inserts a block |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/docs/search-dark.webp"><img src="site/assets/docs/search-light.webp" alt="Search results from every file of the folder, with the matching words highlighted"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/docs/source-dark.webp"><img src="site/assets/docs/source-light.webp" alt="The same note as raw Markdown with syntax colors"></picture> |
+| Search the whole folder (`⌘⇧F`) | Source view (`⌘⇧E`) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/shot-full-mindmap-dark-1x.webp"><img src="site/assets/shot-full-mindmap-light-1x.webp" alt="The folder as a graph of folders and files, with a preview of the selected note"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/shot-mindmap-dark-1x.webp"><img src="site/assets/shot-mindmap-light-1x.webp" alt="A release plan as a mind map, one box for each heading"></picture> |
+| Mindmap of a folder (`⌘⇧M`) | Mindmap of a document (`⌘M`) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minchenlee/rmdv/main/site/assets/shot-chinese-dark-1x.webp"><img src="site/assets/shot-chinese-light-1x.webp" alt="A long Chinese note about tides, with a quote and a table"></picture> | ![A design note with a formula, a table and code in the Tokyo Night theme](site/assets/theme-tokyo-night.webp) |
+| Chinese, set with care | 41 built-in themes (here: Tokyo Night) |
 
-More on [rmdv.mclee.dev](https://rmdv.mclee.dev).
+More on [rmdv.mclee.dev](https://rmdv.mclee.dev), and how to use each feature in the [documentation](https://rmdv.mclee.dev/docs/).
 
 ## Install
 
@@ -133,6 +137,9 @@ Download the latest build from [Releases](https://github.com/minchenlee/rmdv/rel
 
 - macOS Apple Silicon: `rmdv_*_aarch64.dmg`
 - macOS Intel: `rmdv_*_x86_64.dmg`
+- Windows 64-bit: `rmdv_*_x64-setup.exe`, or `rmdv.exe` to run without
+  installing. They are not code-signed, so SmartScreen may ask you to confirm;
+  PDFs do not open on Windows
 - Linux x86-64: `rmdv-*-x86_64.AppImage` (`chmod +x` then run)
 
 After opening the macOS app for the first time, use the CLI installation toast
@@ -231,20 +238,31 @@ On Linux and Windows, `⌘` is `Ctrl` and `⌥` is `Alt`; the app shows them tha
 | `⌘\` | Show / hide tabs and files | | | |
 | `⌘⇧W` | Close window | | `Esc` | Leave Mindmap / close overlay |
 
-## Historical performance benchmark
+## Performance
 
-The following v0.2.0 measurements were taken on an Apple M2 MacBook Pro,
-median of five runs. Current builds may differ.
+A 2.2 MB note opens in 40 ms, and one scroll step in it takes 1.6 ms (a 120 Hz
+display gives you 8.3 ms per frame).
 
-| Metric | Value |
-|---|---|
-| Cold start to first paint | ~150 ms |
-| Parse a 10,000-line (~1 MB) document | 8.1 ms |
+| Document | Open | One scroll frame (95th percentile) |
+|---|--:|--:|
+| Prose, 1.7 MB | 37 ms | 0.68 ms |
+| Chinese prose, 2.2 MB | 40 ms | 1.56 ms |
+| Code block, 337 KB | 85 ms | 0.21 ms |
+| List, 354 KB | 17 ms | 0.15 ms |
+| Table, 58 KB | 10 ms | 0.14 ms |
+| JSON file, 95 KB | 23 ms | 0.16 ms |
+| Short note, 6 KB | 9 ms | 0.09 ms |
 
-The renderer is viewport-aware: only blocks intersecting the visible viewport
-become widgets. Hot reload re-highlights only changed code blocks.
+Measured on a MacBook Air (Apple M2, 16 GB) on 22 December 2026 with a
+development build of v0.13.0. Both are CPU time: opening runs from text in
+memory to the first drawn frame, and scrolling covers one wheel step, without
+GPU time.
 
-See [`docs/benchmarks.md`](docs/benchmarks.md) for the full table and how to reproduce.
+rmdv only lays out what is near the visible part of a document. A reload
+highlights only the code blocks that changed.
+
+See [`docs/performance.md`](docs/performance.md) for the method and all
+optimizations, and [`docs/benchmarks.md`](docs/benchmarks.md) to run it yourself.
 
 ## Demo
 
