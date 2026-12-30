@@ -6,8 +6,7 @@ cask "rmdv" do
   sha256 arm:   "36afeff11b50509f49a2ed741162094cff48c84e9d2465bac85b3fb25e03ed6f",
          intel: "76be1f5cc628ba5fa32689e76ddc2e3a69f25e051a1fa43041c29a4dc94b72f2"
 
-  url "https://github.com/minchenlee/rmdv/releases/download/v#{version}/rmdv_v#{version}_#{arch}.dmg",
-      verified: "github.com/minchenlee/rmdv/"
+  url "https://github.com/minchenlee/rmdv/releases/download/v#{version}/rmdv_v#{version}_#{arch}.dmg"
   name "rmdv"
   desc "Lightweight, beautiful Markdown viewer and editor"
   homepage "https://rmdv.mclee.dev/"
@@ -19,7 +18,7 @@ cask "rmdv" do
 
   # rmdv updates itself in place from its own releases.
   auto_updates true
-  depends_on macos: ">= :high_sierra"
+  depends_on :macos
 
   app "rmdv.app"
   binary "#{appdir}/rmdv.app/Contents/MacOS/rmdv"
