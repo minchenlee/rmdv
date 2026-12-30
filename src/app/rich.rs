@@ -307,7 +307,7 @@ struct Group {
 }
 
 #[derive(Clone)]
-enum EmbedAst {
+pub(super) enum EmbedAst {
     Top(usize, usize),
     /// `(top_ast_idx, prior_leaf_blocks_in_outer, unwrapped_blocks)`
     Inner(usize, usize, Vec<(BlockId, Block)>),
@@ -438,12 +438,24 @@ fn inner_blocks_at(
                             // A callout's title is a leaf before them.
                             let titled = matches!(b, Block::Callout { .. });
                             if contains {
+                                // What follows the title in its paragraph
+                                // is a node of its own, but is located at
+                                // the paragraph.
+                                let mut inner_locs = inner_locs.clone();
+                                if let (true, Some(body)) = (titled, spans[ni..end].get(1)) {
+                                    for l in &mut inner_locs {
+                                        let at = l.offset() as usize;
+                                        if at < spans[ni].end {
+                                            l.shift(body.start as i64 - at as i64);
+                                        }
+                                    }
+                                }
                                 return inner_blocks_at(
                                     &nodes[ni..end],
                                     &spans[ni..end],
                                     target - ni,
                                     inner,
-                                    inner_locs,
+                                    &inner_locs,
                                     top_id,
                                     depth + 1,
                                     prior + usize::from(titled),
@@ -517,10 +529,14 @@ fn inner_blocks_at(
             while end < nodes.len() && nodes[end].path().len() == depth {
                 end += 1;
             }
-            let blk_end = blocks[bi..]
-                .iter()
-                .position(is_container_block)
-                .map_or(blocks.len(), |p| bi + p);
+            // A container the document keeps as one node is a leaf here.
+            let whole = |k: usize| {
+                let at = locs.get(k).map(|l| l.offset() as usize);
+                (ni..end).any(|n| !nodes[n].is_text() && at.is_some_and(|o| spans[n].contains(&o)))
+            };
+            let blk_end = (bi..blocks.len())
+                .find(|&k| is_container_block(&blocks[k]) && !whole(k))
+                .unwrap_or(blocks.len());
             if (ni..end).contains(&target) {
                 let span = &spans[target];
                 let leaf_blocks = &blocks[bi..blk_end];
@@ -533,9 +549,10 @@ fn inner_blocks_at(
                         out.push((top_id, b.clone()));
                     }
                 }
-                return (prior + first.unwrap_or(0), out);
+                let before = &leaf_blocks[..first.unwrap_or(0)];
+                return (prior + before.iter().map(leaf_count).sum::<usize>(), out);
             }
-            prior += blk_end - bi;
+            prior += blocks[bi..blk_end].iter().map(leaf_count).sum::<usize>();
             bi = blk_end;
             ni = end;
         }
@@ -562,7 +579,7 @@ pub(crate) struct RichDoc {
     /// Per `ast` entry: its byte offset from the start of its block.
     rel: Vec<usize>,
     /// Embedded row key → its `ast` entry (or unwrapped inner slice).
-    embeds: HashMap<RowKey, EmbedAst>,
+    pub(super) embeds: HashMap<RowKey, EmbedAst>,
     /// Bumped per edit; a settle of an older edit does nothing.
     generation: u64,
     /// The derived views lag the document.

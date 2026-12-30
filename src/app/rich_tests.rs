@@ -1826,6 +1826,37 @@ fn note_syntax_app_callout_rows_share_a_box() {
     );
 }
 
+/// Every block the page shows whole has something to show.
+#[test]
+fn note_syntax_app_no_block_in_a_callout_is_left_out() {
+    use crate::app::rich::EmbedAst;
+    for (src, want) in [
+        ("> [!note] Title\n> Text $x$\n", vec![1]),
+        ("> [!note]\n> Text $x$\n>\n> More $y$\n", vec![1, 2]),
+        ("> [!note] Title\n>\n> Text $x$\n", vec![1]),
+        ("> > [!note] Title\n> > Text $x$\n", vec![1]),
+        ("> > [!note]- Title\n> > Body\n", vec![0]),
+        (
+            "> a\n>\n> > [!note]- Title\n> > Body\n>\n> b $x$\n>\n> - c\n",
+            vec![1, 3],
+        ),
+        ("- a\n\n  > [!note]- Title\n  > Body\n", vec![1]),
+    ] {
+        let h = H::new(src);
+        let mut priors: Vec<usize> = (rd(&h.app).embeds.values())
+            .map(|e| match e {
+                EmbedAst::Inner(_, prior, blocks) => {
+                    assert_eq!(blocks.len(), 1, "{src:?} {prior}");
+                    *prior
+                }
+                EmbedAst::Top(..) => panic!("{src:?} is one block"),
+            })
+            .collect();
+        priors.sort_unstable();
+        assert_eq!(priors, want, "{src:?}");
+    }
+}
+
 #[test]
 fn note_syntax_app_a_highlight_has_one_box_a_line() {
     use crate::edit::text_layout::Deco;
