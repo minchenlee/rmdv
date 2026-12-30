@@ -1,28 +1,27 @@
 # rmdv — project status
 
-Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@b34c2fd`
+Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@@MAIN@`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Latest release: `v0.14.0` → `de0a6a3` (published 2026-12-24, Release run
-51632608635). It
-holds the change marks (MDV-077, #148), one Mindmap (MDV-078, #149), the source
-view (MDV-076, #147), the removal of the plain reading mode (MDV-079, #150) and
-older encodings and platform names (MDV-080, #151); notes:
-[`docs/releases/v0.14.0-release-notes.md`](docs/releases/v0.14.0-release-notes.md).
-Release before it: `v0.13.0` → `8fd75d9` (2026-12-24, Release run 51500356847).
-`Cargo.toml` on `main` is `0.14.0`.
+Release in progress: `v0.14.1`. It is published once the tag and the GitHub
+release `v0.14.1` exist; check both. It holds smooth jumps and the swipe on the
+editable page (MDV-083, #164), diagram labels and PDFs without text (MDV-082
+and MDV-003, #161), text in zoomed SVG images (MDV-089, #165), and the fixes to
+`rmdv.exe` with the winget manifest (MDV-088, #160); notes:
+[`docs/releases/v0.14.1-release-notes.md`](docs/releases/v0.14.1-release-notes.md).
+Release before it: `v0.14.0` → `de0a6a3` (2026-12-24, Release run 51632608635).
+`Cargo.toml` on `main` is `0.14.1`.
 Authority: This is a routing snapshot. Verify Git, GitHub, runtime identity, and
 manual evidence before mutation.
 
 ## Current outcome
 
-- The previous snapshot (v0.13.0) is archived in
-  [`docs/status-history/2026-12-24-v0.13.0-project-status.md`](docs/status-history/2026-12-24-v0.13.0-project-status.md).
-- The website text on `main` describes v0.14.0 and has a changelog page in
-  English and Traditional Chinese (`site/changelog/`, `site/zh-tw/changelog/`).
-  Deploy it only after the release is published: its download links name
-  v0.14.0. Check the live site for what is deployed.
+- The previous snapshot (v0.14.0) is archived in
+  [`docs/status-history/2026-12-24-v0.14.0-project-status.md`](docs/status-history/2026-12-24-v0.14.0-project-status.md).
+- The website text on `main` describes v0.14.1. Deploy it only after the
+  release is published: its download links name v0.14.1. Check the live site
+  for what is deployed.
 - Each release adds an entry at the top of both changelog pages.
 
 ## Live workstreams
@@ -30,9 +29,10 @@ manual evidence before mutation.
 - `MDV-051` WYSIWYG editing: the only view for Markdown that rmdv can save.
   Left: M6, `.tex` files.
 - `MDV-056` distribution: the Homebrew cask is served from
-  `minchenlee/homebrew-tap`; crates.io is not live.
-- Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
-  `HlCache`) and `MDV-003` (image-only PDF feedback).
+  `minchenlee/homebrew-tap`; both crates go to crates.io from the v0.14.1 tag.
+- `MDV-088` Windows: the owner submits the winget manifest after v0.14.1 is
+  published, and picks a way of signing later.
+- Waiting for the v0.14.1 tag before they merge: #163, #166, #168, #169.
 
 ## Human decisions / blockers
 
@@ -42,7 +42,7 @@ manual evidence before mutation.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
 - `MDV-035` still starts with a design for the owner.
-- crates.io publishing waits for the owner
+- crates.io: the owner decided to publish both crates with v0.14.1
   ([`docs/distribution.md`](docs/distribution.md)).
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
@@ -55,18 +55,22 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Deploy the website with the Homebrew line shown.
-2. Check `MDV-043` (404 page) on the live site.
+1. Publish v0.14.1, check that the Homebrew tap follows, then deploy the
+   website.
+2. Publish the crates and submit the winget manifest.
+3. Check `MDV-043` (404 page) on the live site.
 
 ## Verification state
 
-### Verified now (2026-12-24)
+### Verified now (2026-12-30)
 
-- #147 to #151 are merged; `Cargo.toml` version is `0.14.0`.
-- Open PRs before the v0.14.0 release PR: #126.
+- #160, #161, #162, #164, #165 and #167 are merged; `Cargo.toml` version is
+  `0.14.1`.
 
 ### Not verified / follow-up
 
+- The console window fix was tried on Windows Server 2025 only. Windows 10 and
+  Windows 11 before 24H2 may flash a window at the start.
 - The change marks and the older encodings were not tried by hand on Windows;
   the encodings not on macOS either.
 - The x86_64, Linux, and Windows installers were not opened by hand.
