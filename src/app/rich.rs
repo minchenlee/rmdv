@@ -4109,6 +4109,13 @@ impl App {
         task
     }
 
+    /// Blocks of `ast` that show other notes changed, the document did not.
+    pub(super) fn rich_embeds_changed(&mut self) {
+        if let Some(rd) = self.rich.doc.as_mut() {
+            rd.rebuild_embeds(&self.ast);
+        }
+    }
+
     /// Updates the rows and `ast` entries a change touched, and schedules
     /// the derived views.
     fn rich_apply_change(&mut self, change: Change) -> Task<Message> {

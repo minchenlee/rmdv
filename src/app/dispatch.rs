@@ -114,6 +114,9 @@ impl App {
         if self.pending_tab_switch.is_some() {
             task = Task::batch([task, self.resume_tab_switch()]);
         }
+        if let Some(notes) = self.load_note_embeds() {
+            task = Task::batch([task, notes]);
+        }
         // However a tab became active (⌘⇧[ ⌘⇧], ⌘1–9, a new tab, a
         // close), or the tab list came into view (⌘\, ⌘B, the left-edge
         // peek), the list scrolls to show the active row.
@@ -855,6 +858,7 @@ impl App {
                     Task::none()
                 }
             }
+            Message::NoteEmbedsLoaded(loaded) => self.show_note_embeds(loaded),
             Message::ImageFetched(url, Ok(bytes)) => {
                 // The legacy document fetch message has no request identity.
                 // If a Full Mindmap preview owns this URL's pending load,

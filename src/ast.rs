@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize)]
 pub struct BlockId(pub u64);
@@ -70,6 +71,31 @@ pub enum Block {
         /// `None` not foldable.
         fold: Option<bool>,
     },
+    /// `![[Note]]` on a line of its own: the content of that note is drawn
+    /// there, in a frame. It is no part of the document around it.
+    Embed {
+        /// The link to the note.
+        title: Vec<Inline>,
+        /// `None` until the app has read the note.
+        #[serde(skip)]
+        note: Option<Arc<EmbeddedNote>>,
+    },
+}
+
+/// What a [`Block::Embed`] shows of its note.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmbeddedNote {
+    pub blocks: Vec<Block>,
+    /// Said under the blocks: why there are none, or no more.
+    pub remark: Option<&'static str>,
+}
+
+/// The address a [`Block::Embed`] with this `title` names.
+pub fn embed_url(title: &[Inline]) -> Option<&str> {
+    match title.first()? {
+        Inline::Link { url, .. } => Some(url),
+        _ => None,
+    }
 }
 
 /// Alignment of a table column.

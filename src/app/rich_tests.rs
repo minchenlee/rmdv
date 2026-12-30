@@ -1832,13 +1832,13 @@ fn note_syntax_app_callout_rows_share_a_box() {
 fn note_syntax_app_no_block_in_a_callout_is_left_out() {
     use crate::app::rich::EmbedAst;
     for (src, want) in [
-        ("> [!note] Title\n> Text $x$\n", vec![1]),
-        ("> [!note]\n> Text $x$\n>\n> More $y$\n", vec![1, 2]),
-        ("> [!note] Title\n>\n> Text $x$\n", vec![1]),
-        ("> > [!note] Title\n> > Text $x$\n", vec![1]),
+        ("> [!note] Title\n> Text x~b~\n", vec![1]),
+        ("> [!note]\n> Text x~b~\n>\n> More y~b~\n", vec![1, 2]),
+        ("> [!note] Title\n>\n> Text x~b~\n", vec![1]),
+        ("> > [!note] Title\n> > Text x~b~\n", vec![1]),
         ("> > [!note]- Title\n> > Body\n", vec![0]),
         (
-            "> a\n>\n> > [!note]- Title\n> > Body\n>\n> b $x$\n>\n> - c\n",
+            "> a\n>\n> > [!note]- Title\n> > Body\n>\n> b x~b~\n>\n> - c\n",
             vec![1, 3],
         ),
         ("- a\n\n  > [!note]- Title\n  > Body\n", vec![1]),

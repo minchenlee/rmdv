@@ -49,6 +49,7 @@ fn block(b: &Block) -> Option<String> {
             ..
         } => source.trim().to_string(),
         Block::Diagram { .. } | Block::Rule => return None,
+        Block::Embed { title, .. } => inlines_text(title),
         Block::Callout {
             kind,
             title,

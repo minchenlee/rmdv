@@ -138,6 +138,7 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
+        Block::Embed { title, .. } => title.iter().for_each(|i| fmt_inline(i, h)),
     }
 }
 

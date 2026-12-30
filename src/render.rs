@@ -1064,6 +1064,7 @@ fn render_part<'a>(
             blocks,
             fold,
         } => render_callout(b, kind, title, blocks, *fold, pal, typ, ctx, img),
+        Block::Embed { title, note } => render_embed(title, note.as_deref(), pal, typ, ctx, img),
         Block::Rule => {
             let pal_r = *pal;
             container(Space::new().height(1.0))
@@ -1885,6 +1886,8 @@ pub(crate) const CALLOUT_PADDING: Padding = Padding {
     bottom: 12.0,
     left: 16.0,
 };
+/// Between the blocks of an embedded note, and under its title.
+const EMBED_GAP: f32 = 10.0;
 pub(crate) const CALLOUT_GAP: f32 = 6.0;
 pub(crate) const CALLOUT_ICON_GAP: f32 = 8.0;
 
@@ -2014,6 +2017,67 @@ fn render_callout<'a>(
             background: Some(callout_fill(accent).into()),
             border: callout_border(accent),
             text_color: Some(pal_c.fg),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A note shown in another one: its title, a link to it, over its content.
+fn render_embed<'a>(
+    title: &'a [Inline],
+    note: Option<&'a crate::ast::EmbeddedNote>,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
+) -> Element<'a, Message> {
+    let spans = inline_spans(title, pal, typ.body_size, ctx);
+    let head = row![
+        crate::icon::glyph(crate::icon::ic::FILE_TEXT, typ.body_size, pal.muted),
+        rich_text_spaced(spans, typ.line_height, TextFills::of(pal)),
+    ]
+    .spacing(CALLOUT_ICON_GAP)
+    .align_y(iced::Alignment::Center);
+    let mut col = Column::new().spacing(EMBED_GAP).push(head);
+    if let Some(note) = note {
+        // Search finds the document's own words, and folds are its own too.
+        let mut own = HlCtx {
+            query: "",
+            marks: Vec::new(),
+            at: 0,
+            counter: 0,
+            current_in_block: None,
+            pal: *pal,
+            recently_scrolled: ctx.recently_scrolled,
+            broken_links: None,
+        };
+        let img = &ImgCtx {
+            toggled: None,
+            broken_links: None,
+            long: None,
+            ..*img
+        };
+        for b in &note.blocks {
+            col = col.push(render_part(b, pal, typ, &mut own, img));
+        }
+    }
+    let unknown = crate::ast::embed_url(title)
+        .is_some_and(|url| url.starts_with(crate::compat::WIKI_SCHEME))
+        .then_some("There is no note with this name.");
+    if let Some(remark) = note.and_then(|n| n.remark).or(unknown) {
+        col = col.push(text(remark).size(typ.body_size * 0.85).color(pal.muted));
+    }
+    let pal = *pal;
+    container(col)
+        .padding(CALLOUT_PADDING)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: iced::Border {
+                color: pal.rule,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            text_color: Some(pal.fg),
             ..Default::default()
         })
         .into()

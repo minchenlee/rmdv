@@ -173,6 +173,7 @@ mod loading;
 mod menu_bar;
 mod message;
 mod mindmap_menu;
+mod note_embeds;
 mod paths;
 mod preview_worker;
 mod reader_menu;
@@ -284,6 +285,8 @@ pub struct App {
     pub workspace_truncated: bool,
     /// `![[image]]` embeds found by walking a workspace, by (root, target).
     wiki_image_cache: HashMap<(PathBuf, String), Option<PathBuf>>,
+    /// The notes that `![[Note]]` shows, see [`note_embeds`].
+    note_embeds: note_embeds::NoteEmbeds,
     /// Link urls in the document whose target is missing
     /// ([`App::check_links`]).
     broken_links: HashSet<String>,
@@ -820,6 +823,7 @@ impl Default for App {
             workspace_snapshot_show_hidden: show_hidden,
             workspace_truncated: false,
             wiki_image_cache: HashMap::new(),
+            note_embeds: Default::default(),
             broken_links: HashSet::new(),
             link_complete: None,
             external_conflict: None,
@@ -3110,6 +3114,8 @@ impl App {
             } else {
                 self.carry_block_ids(&mut blocks, keys);
             }
+            // The notes shown in it may have changed since they were read.
+            self.note_embeds.recheck();
             self.resolve_wiki_urls(&mut blocks);
         }
         self.block_lines = block_lines;
@@ -3263,6 +3269,11 @@ impl App {
                 Block::Diagram { hash, kind, source } => out.push((*hash, kind, source)),
                 Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
                     for inner in blocks {
+                        collect_diagrams(inner, out);
+                    }
+                }
+                Block::Embed { note, .. } => {
+                    for inner in note.iter().flat_map(|n| &n.blocks) {
                         collect_diagrams(inner, out);
                     }
                 }
@@ -4852,6 +4863,7 @@ fn block_text_bytes(block: &Block) -> usize {
             .saturating_add(link.as_ref().map_or(0, String::len)),
         Block::Diagram { source, .. } => source.len(),
         Block::Rule => 0,
+        Block::Embed { title, .. } => inline_text_bytes(title),
         Block::Callout { title, blocks, .. } => blocks
             .iter()
             .map(block_text_bytes)
@@ -4868,6 +4880,10 @@ fn collect_image_urls(block: &Block, out: &mut Vec<String>) {
         Block::Blockquote(blocks) | Block::Callout { blocks, .. } => {
             blocks.iter().for_each(|b| collect_image_urls(b, out))
         }
+        Block::Embed { note, .. } => note
+            .iter()
+            .flat_map(|n| &n.blocks)
+            .for_each(|b| collect_image_urls(b, out)),
         Block::List { items, .. } => items
             .iter()
             .flat_map(|i| i.blocks.iter())
@@ -4890,6 +4906,10 @@ fn block_contains_diagram_hash(block: &Block, hash: u64) -> bool {
         Block::Diagram { hash: h, .. } => *h == hash,
         Block::Blockquote(blocks) | Block::Callout { blocks, .. } => blocks
             .iter()
+            .any(|block| block_contains_diagram_hash(block, hash)),
+        Block::Embed { note, .. } => note
+            .iter()
+            .flat_map(|n| &n.blocks)
             .any(|block| block_contains_diagram_hash(block, hash)),
         Block::List { items, .. } => items.iter().any(|item| {
             item.blocks

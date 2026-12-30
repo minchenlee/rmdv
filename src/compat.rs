@@ -682,6 +682,33 @@ pub fn enrich_inlines(v: Vec<Inline>) -> Vec<Inline> {
         .collect()
 }
 
+/// The notes of a paragraph that is nothing but `![[Note]]`, or several of
+/// them: the link to each.
+pub fn embedded_notes(v: &[Inline]) -> Option<Vec<Inline>> {
+    let mut text = String::new();
+    for i in v {
+        match i {
+            Inline::Text(t) => text.push_str(t),
+            _ => return None,
+        }
+    }
+    if !text.trim_start().starts_with("![[") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for piece in split_wikilinks(&text)? {
+        match piece {
+            WikiPiece::Embed { url, label } if !is_image_url(&url) => out.push(Inline::Link {
+                url,
+                children: vec![Inline::Text(label)],
+            }),
+            WikiPiece::Text(t) if t.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn needs_enrich(v: &[Inline]) -> bool {
     // Markers may be split between texts: single characters say enough.
     let pairs = |c| {

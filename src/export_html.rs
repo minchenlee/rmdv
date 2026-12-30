@@ -404,6 +404,12 @@ impl Writer<'_> {
             }
             Block::Diagram { kind, source, .. } => self.diagram(kind, source),
             Block::Rule => self.out.push_str("<hr>\n"),
+            // The page stays one document: a link to the other note.
+            Block::Embed { title, .. } => {
+                self.out.push_str("<p>");
+                self.inlines(title);
+                self.out.push_str("</p>\n");
+            }
             Block::Callout {
                 kind,
                 title,

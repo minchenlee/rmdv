@@ -17,6 +17,11 @@ pub(super) fn collect_preview_assets(
                 collect_preview_assets(block, images, diagrams);
             }
         }
+        Block::Embed { note, .. } => {
+            for block in note.iter().flat_map(|n| &n.blocks) {
+                collect_preview_assets(block, images, diagrams);
+            }
+        }
         Block::List { items, .. } => {
             for item in items {
                 for block in &item.blocks {

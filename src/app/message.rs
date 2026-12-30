@@ -194,6 +194,8 @@ pub enum Message {
         folder: PathBuf,
         result: Result<(PathBuf, tree::WorkspaceSnapshot), String>,
     },
+    /// Notes that `![[Note]]` shows were read; see `app::note_embeds`.
+    NoteEmbedsLoaded(crate::app::note_embeds::Loaded),
     FileChanged(PathBuf),
     /// Identity-bearing completion for a file watcher reload. A watcher read
     /// must not share the generic navigation completion path: an explicit
