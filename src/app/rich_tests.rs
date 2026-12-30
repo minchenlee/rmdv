@@ -8571,3 +8571,29 @@ fn rich_past_image_click_below_the_last_image() {
     h.type_text("x");
     assert_eq!(rd(&h.app).doc.markdown(), "Top\n\n![a](a.png)\n\nx\n");
 }
+
+#[test]
+fn rich_a_double_click_on_a_formula_edits_its_tex() {
+    // In a paragraph, and in a table's first body cell.
+    for (src, row, y) in [
+        ("$abcdefghijkl^2$ is it\n", "is it", 0.5),
+        ("| A |\n|---|\n| $abcdefghijkl^2$ |\n", "A", 0.75),
+    ] {
+        let mut h = H::new(src);
+        let r = h.row_rect(row_with(&h.app, row));
+        let p = Point::new(r.x + 42.0, r.y + r.height * y);
+        h.click(p);
+        h.click(p);
+        assert_eq!(h.app.rich_link_field(), Some("abcdefghijkl^2"), "{src}");
+        // `$y\$` is no formula: the field stays open.
+        let _ = h.app.update(Message::RichLinkInput("y\\".into()));
+        let _ = h.app.update(Message::RichLinkSubmit);
+        assert!(h.app.rich_link_field().is_some(), "{src}");
+        let _ = h.app.update(Message::RichLinkInput("y_1".into()));
+        let _ = h.app.update(Message::RichLinkSubmit);
+        assert_eq!(
+            rd(&h.app).doc.markdown(),
+            src.replace("abcdefghijkl^2", "y_1")
+        );
+    }
+}

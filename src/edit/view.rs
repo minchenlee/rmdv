@@ -2185,6 +2185,10 @@ impl Inner {
     /// its TeX.
     fn formula_under(&self, i: usize, local: Point) -> Option<(Range<usize>, String)> {
         let shaped = self.rows[i].shaped.as_ref()?;
+        let shown = local.x - self.rows[i].hscroll;
+        if self.max_hscroll(i) > 0.0 && !(0.0..self.row_width(i)).contains(&shown) {
+            return None;
+        }
         let (shaped, start, local) = match shaped.cell_under(local) {
             Some(c) => (
                 &c.shaped,
