@@ -5,40 +5,41 @@ on:
 permissions:
   contents: read
 jobs:
-  silent:
+  winget:
+    name: winget, zone check ${{ matrix.zone }}
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        zone: ['on', 'off']
     steps:
-      - name: Silent install, watched
+      - uses: actions/checkout@v4
+      - name: Install with winget, watched
         shell: pwsh
         run: |
-          $setup = "$env:RUNNER_TEMP\setup.exe"
-          Invoke-WebRequest https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv_0.14.0_x64-setup.exe -OutFile $setup
+          if ('${{ matrix.zone }}' -eq 'off') { $env:SEE_MASK_NOZONECHECKS = '1' }
+          $dir = bash scripts/render-winget-manifest.sh 0.14.0 out
+          winget settings --enable LocalManifestFiles
           $before = (Get-Process).Id
-          $p = Start-Process $setup -ArgumentList '/S' -PassThru
-          foreach ($i in 1..9) {
+          $p = Start-Process winget -ArgumentList "install --manifest $dir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" -PassThru
+          foreach ($i in 1..12) {
             Start-Sleep 5
-            "t=$($i*5) exited=$($p.HasExited) cpu=$($p.CPU) exe=$(Test-Path $env:LOCALAPPDATA\rmdv\rmdv.exe) uninst=$(Test-Path $env:LOCALAPPDATA\rmdv\uninstall.exe)"
+            "t=$($i*5) exited=$($p.HasExited) exe=$(Test-Path $env:LOCALAPPDATA\rmdv\rmdv.exe)"
             if ($p.HasExited) { "code $($p.ExitCode)"; break }
           }
-          Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -notin $before } | Format-List Name, ProcessId, ParentProcessId, CommandLine
+          Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -notin $before } | Format-List Name, CommandLine
           Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table Id, ProcessName, MainWindowTitle
-          Get-ChildItem "$env:LOCALAPPDATA\rmdv" -ErrorAction SilentlyContinue | Format-Table Name, Length
-          Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\rmdv -ErrorAction SilentlyContinue | Format-List
-          Get-ChildItem HKCU:\Software\Classes -ErrorAction SilentlyContinue | Select-Object -Last 25 -ExpandProperty Name
-          Test-Path "$env:USERPROFILE\Desktop\rmdv.lnk"
-          if (-not $p.HasExited) {
-            $p.Threads | Format-Table Id, ThreadState, WaitReason
-            $p.Modules | Select-Object -ExpandProperty FileName
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $bmp.Save("$env:RUNNER_TEMP\screen.png")
-          }
+          Get-ChildItem $env:TEMP\WinGet -Recurse -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object {
+            $_.FullName; Get-Content $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue }
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object { Get-Content $_.FullName -Tail 25 }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:RUNNER_TEMP\screen.png")
           exit 0
       - uses: actions/upload-artifact@v4
         with:
-          name: screen
+          name: screen-${{ matrix.zone }}
           path: ${{ runner.temp }}/screen.png
-          if-no-files-found: ignore
