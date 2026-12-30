@@ -140,13 +140,12 @@ program is unsigned, and waits until someone chooses "More info", "Run anyway".
 `winget uninstall` opens the uninstaller's window, because the setup program
 registers no silent uninstall command.
 
-The manifest asks for the Visual C++ runtime, because `rmdv.exe` loads
-`VCRUNTIME140.dll` and the setup program does not bring it. Drop the
-dependency if a release links the runtime statically.
+The first version to submit is v0.14.1. Up to v0.14.0, `rmdv.exe` needs the
+Visual C++ runtime, which neither the setup program nor this manifest brings.
 
 Submitting (owner, per release, after the release is published):
 
-1. Render: `scripts/render-winget-manifest.sh 0.14.0 out`.
+1. Render: `scripts/render-winget-manifest.sh 0.14.1 out`.
 2. In a fork of `microsoft/winget-pkgs`, add the rendered folder at the same
    path (`manifests/m/minchenlee/rmdv/VERSION/`) on a new branch. One pull
    request holds one version and nothing else. GitHub's website can do all of
@@ -178,7 +177,7 @@ SignPath's rules against this repository:
 | Builds come from public CI | Met: `release.yml` on GitHub's runners |
 | Can be uninstalled | Met: the setup program registers an uninstaller |
 | Known well enough ("verifiable reputation") | Open: this is the usual reason for a refusal. Reviewers ask for independent articles, reviews and discussions, not only stars |
-| Product name and version in every signed file | Open: the setup program has them, `rmdv.exe` has no version resource |
+| Product name and version in every signed file | Met from v0.14.1: `build.rs` gives `rmdv.exe` its icon, name and version |
 | "Code signing policy" on the home page and download pages, with roles and privacy | Open: draft below |
 | Two-factor sign-in on GitHub and SignPath | Owner to confirm |
 | Each release approved by hand | Changes the release: publishing waits for the owner's approval in SignPath |

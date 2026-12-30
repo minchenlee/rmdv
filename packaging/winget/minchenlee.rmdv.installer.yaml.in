@@ -19,9 +19,6 @@ FileExtensions:
 - yaml
 - yml
 ProductCode: rmdv
-Dependencies:
-  PackageDependencies:
-  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/minchenlee/rmdv/releases/download/v@VERSION@/rmdv_@VERSION@_x64-setup.exe

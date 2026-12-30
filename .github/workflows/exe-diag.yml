@@ -1,0 +1,73 @@
+name: rmdv.exe trial (temporary)
+on:
+  pull_request:
+    paths: [.github/workflows/exe-diag.yml]
+permissions:
+  contents: read
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc-trial
+      - name: Build
+        run: cargo build --release --no-default-features --target x86_64-pc-windows-msvc
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+        continue-on-error: true
+      - name: Package
+        run: |
+          if (-not (Get-Command cargo-packager -ErrorAction SilentlyContinue)) { cargo install cargo-packager --locked }
+          cargo packager --release --target x86_64-pc-windows-msvc -f nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: target/x86_64-pc-windows-msvc/release/*.exe
+      - name: Try
+        shell: pwsh
+        run: |
+          $new = (Resolve-Path target\x86_64-pc-windows-msvc\release\rmdv.exe).Path
+          $old = "$env:RUNNER_TEMP\old\rmdv.exe"
+          New-Item -ItemType Directory (Split-Path $old) | Out-Null
+          Invoke-WebRequest https://github.com/minchenlee/rmdv/releases/download/v0.14.0/rmdv.exe -OutFile $old
+          (Get-Item $new).VersionInfo | Format-List *
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$env:RUNNER_TEMP\$name.png")
+          }
+          "--- commands in a shell"
+          & $new list-sections README.md | Select-String -Pattern 'Why rmdv' -Quiet
+          "exit $LASTEXITCODE"
+          cmd /c "`"$new`" --version"
+          cmd /c "`"$new`" list-sections nothing.md"
+          "exit $LASTEXITCODE"
+          $shell = New-Object -ComObject Shell.Application
+          foreach ($case in @(@('old', $old), @('new', $new))) {
+            $name, $exe = $case
+            "--- $name from Explorer"
+            $consoles = (Get-Process conhost, OpenConsole, WindowsTerminal -ErrorAction SilentlyContinue).Id
+            $shell.ShellExecute($exe, (Resolve-Path README.md).Path)
+            Start-Sleep 12
+            Get-Process rmdv -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
+            "new console processes:"
+            Get-Process conhost, OpenConsole, WindowsTerminal -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $consoles } | Format-Table Id, ProcessName, MainWindowTitle
+            Shot $name
+            Get-Process rmdv -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+          }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/*.png
