@@ -13,11 +13,11 @@
 //! `cargo test --test compat -- --nocapture` prints the score per file.
 
 use rmdv::ast::{Align, Block, DiagramKind, Inline, InlineTag, ListItem};
-use rmdv::doc::{Alignment, Container, Document, Kind, Markdown, Marker, Node, Rich, Role};
+use rmdv::doc::{Alignment, Container, Document, Format, Kind, Markdown, Marker, Node, Rich, Role};
 use std::fmt::Write as _;
 
 /// `file: case name`.
-const KNOWN_GAPS: &[&str] = &["obsidian: note embed"];
+const KNOWN_GAPS: &[&str] = &[];
 
 /// Formulas in `formulas.txt` that do not render: the reader shows their
 /// source with an error.
@@ -173,6 +173,10 @@ fn block(b: &Block, depth: usize, out: &mut String) {
             let _ = writeln!(out, "{kind} {}", source.trim());
         }
         Block::Rule => out.push_str("hr\n"),
+        Block::Embed { title, .. } => {
+            let text = rmdv::search::inlines_text(title);
+            let _ = writeln!(out, "embed {text}");
+        }
         Block::Callout {
             kind,
             title,
@@ -388,9 +392,14 @@ fn page_inlines(rich: &Rich) -> Vec<Inline> {
         for &b in rich.breaks().iter().filter(|b| r.contains(b)) {
             text.replace_range(b - r.start..b - r.start + 1, "\n");
         }
+        // The reader names a formula by its TeX.
+        if let Some(source) = &m.math {
+            text = Format::formula_tex(&Markdown, source).to_string();
+        }
         out.push(styled(
             text,
             &Styles {
+                math: m.math.is_some(),
                 bold: m.bold,
                 italic: m.italic,
                 strike: m.strike,
@@ -410,11 +419,18 @@ struct Styles {
     strike: bool,
     mark: bool,
     code: bool,
+    math: bool,
     link: Option<String>,
 }
 
 fn styled(text: String, s: &Styles) -> Inline {
-    let mut i = if s.code {
+    let mut i = if s.math {
+        Inline::Math {
+            tex: text,
+            text: String::new(),
+            shown: String::new(),
+        }
+    } else if s.code {
         Inline::Code(text)
     } else {
         Inline::Text(text)

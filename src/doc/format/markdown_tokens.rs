@@ -499,20 +499,26 @@ pub(super) fn fit_notes(rich: &mut Rich) {
 /// Makes each formula one piece of one style, and what is no longer the
 /// whole of one plain text.
 pub(super) fn fit_formulas(rich: &mut Rich) {
-    let mut spans: Vec<(Range<usize>, Marks)> = Vec::new();
+    let mut spans: Vec<(Range<usize>, Marks, bool)> = Vec::new();
     for (r, m) in rich.runs().filter(|(_, m)| m.math.is_some()) {
         match spans.last_mut() {
-            Some((last, of)) if last.end == r.start && of.math == m.math => last.end = r.end,
-            _ => spans.push((r, m.clone())),
+            Some((last, of, one)) if last.end == r.start && of.math == m.math => {
+                last.end = r.end;
+                *one = false;
+            }
+            _ => spans.push((r, m.clone(), !m.code)),
         }
     }
-    for (r, mut m) in spans {
+    for (r, mut m, one) in spans {
         let whole = m.math.as_deref().and_then(formula_text);
         let parted = |b: usize| r.contains(&b);
         let broken = rich.breaks().iter().any(|&b| parted(b))
             || rich.hard_breaks().iter().any(|h| parted(h.0));
         if broken || whole.as_deref() != Some(&rich.text()[r.clone()]) {
             rich.apply(r, |m| m.math = None);
+            continue;
+        }
+        if one {
             continue;
         }
         m.code = false;
@@ -526,16 +532,19 @@ pub(super) fn fit_links(rich: &mut Rich, refs: Option<&Refs>) {
     if rich.runs().all(|(_, m)| m.form.is_none()) {
         return;
     }
-    let mut links: Vec<(Range<usize>, Marks)> = Vec::new();
+    let mut links: Vec<(Range<usize>, Marks, bool)> = Vec::new();
     for (r, m) in rich.runs() {
         match links.last_mut() {
-            Some((last, of)) if last.end == r.start && of.link == m.link && of.form == m.form => {
-                last.end = r.end
+            Some((last, of, one))
+                if last.end == r.start && of.link == m.link && of.form == m.form =>
+            {
+                last.end = r.end;
+                *one = false;
             }
-            _ => links.push((r, m.clone())),
+            _ => links.push((r, m.clone(), true)),
         }
     }
-    for (r, m) in links {
+    for (r, m, one) in links {
         let (Some(url), Some(form)) = (&m.link, &m.form) else {
             continue;
         };
@@ -553,8 +562,8 @@ pub(super) fn fit_links(rich: &mut Rich, refs: Option<&Refs>) {
         if form.by == LinkBy::Embed {
             // `![[Note|text]]` has one style, on one line.
             let text = &rich.text()[r.clone()];
-            let one = !m.code
-                && rich.runs().any(|(x, _)| x == r)
+            let one = one
+                && !m.code
                 && !rich.breaks().iter().any(|b| r.contains(b))
                 && !rich.hard_breaks().iter().any(|h| r.contains(&h.0));
             let written = written_link(url, text, false).filter(|_| one);

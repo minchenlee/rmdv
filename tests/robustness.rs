@@ -96,6 +96,16 @@ fn markdown_cases() -> Vec<(&'static str, String)> {
         ),
         ("mixed HTML", "<ul><li><b>\n\n> - a\n\n".repeat(n)),
         ("dollars", "$a ".repeat(n)),
+        ("many formulas", format!("{}\n", "$x_1$ ".repeat(n))),
+        ("many embeds", format!("{}\n", "![[a]] ".repeat(n))),
+        (
+            "many reference links",
+            format!("{}\n\n[a]: b\n", "[a] [b][a] ".repeat(n)),
+        ),
+        (
+            "many definitions",
+            (0..n).map(|i| format!("[{i}]: a\n\n[{i}]\n\n")).collect(),
+        ),
         ("backticks", (1..300).map(|i| "`".repeat(i) + " ").collect()),
         (
             "table pipes",

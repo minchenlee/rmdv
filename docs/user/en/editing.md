@@ -47,8 +47,9 @@ Drag a block by the handle at its left, or press <kbd>⌥↑</kbd> and <kbd>⌥�
 - **Tables**: click a cell and type. Point at a table to see the handles for its rows and columns and the bars that add new ones.
 - **Code**: type in place. The menu on the block sets the language.
 - **Diagrams and math**: click one to edit its source. The picture follows while you type.
+- **Math in a sentence**: type `$x^2$`. To change a formula, double-click it and edit its TeX.
 
-Some paragraphs, such as those with reference links, cannot be edited in place. Double-click one to edit its Markdown.
+A few kinds of paragraph cannot be edited in place, such as one with an image in it. Double-click one to edit its Markdown.
 
 ## Images and files
 
