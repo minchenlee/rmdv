@@ -23,7 +23,17 @@ impl App {
         }
         // Gathering them reads the whole source, and few documents link to a
         // place within themselves.
-        let anchors = if urls.iter().any(|url| url.starts_with(['#', '?'])) {
+        let page = is_html_path(self.file.as_deref());
+        if page {
+            // Paths from the root of the site, and `#top`, which every page has.
+            urls.retain(|url| !url.starts_with('/') && url != "#top");
+        }
+        let anchors = if page {
+            Anchors::of_page(
+                &self.source,
+                self.outline_sections.iter().map(|s| s.title.as_str()),
+            )
+        } else if urls.iter().any(|url| url.starts_with(['#', '?'])) {
             Anchors::new(
                 &self.source,
                 self.outline_sections.iter().map(|s| s.title.as_str()),
@@ -48,9 +58,21 @@ pub(super) struct Anchors {
     labels: HashSet<String>,
     /// The document has notes written `^[note]`, which the reader numbers.
     inline_notes: bool,
+    /// The `id`s of a web page.
+    ids: HashSet<String>,
 }
 
 impl Anchors {
+    fn of_page<'a>(html: &str, headings: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            slugs: headings.map(slugify).collect(),
+            ids: crate::compat::page_anchors(html)
+                .map(|(_, id)| id.to_string())
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn new<'a>(source: &str, headings: impl Iterator<Item = &'a str>) -> Self {
         let slugs = headings.map(slugify).collect();
         let mut labels = HashSet::new();
@@ -71,11 +93,15 @@ impl Anchors {
             slugs,
             labels,
             inline_notes: source.contains("^["),
+            ids: HashSet::new(),
         }
     }
 
     fn has(&self, fragment: &str) -> bool {
         let fragment = crate::compat::percent_decoded(fragment);
+        if self.ids.contains(&*fragment) {
+            return true;
+        }
         match fragment.strip_prefix('^') {
             Some(label) => {
                 self.labels.contains(label)

@@ -39,6 +39,20 @@ pub enum Kind {
     Tex,
     /// Structured data, shown as one block of code in this language.
     Data(&'static str),
+    /// Code or plain text, shown as one block as it stands, in the colors of
+    /// this language if there is one.
+    Code(Option<&'static str>),
+    /// A web page.
+    Html,
+    /// The document an image file is shown as.
+    Image,
+}
+
+impl Kind {
+    /// The whole document is one block of monospaced text.
+    pub fn is_one_block(self) -> bool {
+        matches!(self, Kind::Data(_) | Kind::Code(_))
+    }
 }
 
 /// Code longer than this can be shown before its colors are worked out.
@@ -62,19 +76,27 @@ pub fn prepare_document(
 ) -> Prepared {
     // Counting reads the whole text once more; next to the parse of a large
     // file it costs nothing.
+    if kind == Kind::Image {
+        return parse(source, kind, hl, defer_long_code, Words::default(), 0);
+    }
     if source.len() < OFF_THREAD_BYTES {
-        let (words, chars) = count(source);
+        let (words, chars) = count(source, kind);
         return parse(source, kind, hl, defer_long_code, words, chars);
     }
     std::thread::scope(|scope| {
-        let counting = scope.spawn(|| count(source));
+        let counting = scope.spawn(|| count(source, kind));
         let mut prepared = parse(source, kind, hl, defer_long_code, Words::default(), 0);
-        (prepared.words, prepared.chars) = counting.join().unwrap_or_else(|_| count(source));
+        (prepared.words, prepared.chars) = counting.join().unwrap_or_else(|_| count(source, kind));
         prepared
     })
 }
 
-fn count(source: &str) -> (Words, usize) {
+fn count(source: &str, kind: Kind) -> (Words, usize) {
+    if kind == Kind::Html {
+        let text = crate::compat::page_text(source);
+        let chars = text.split_whitespace().map(|w| w.chars().count()).sum();
+        return (crate::word_count::count(&text), chars);
+    }
     (crate::word_count::count(source), source.chars().count())
 }
 
@@ -87,8 +109,43 @@ fn parse(
     chars: usize,
 ) -> Prepared {
     let (mut blocks, offsets) = match kind {
-        Kind::Markdown => crate::parser::parse(source),
+        Kind::Markdown | Kind::Image => crate::parser::parse(source),
+        Kind::Html => {
+            let mut page = crate::parser::parse_html(source);
+            if page.0.is_empty() {
+                page = (vec![(BlockId(0), empty_page())], vec![0]);
+            }
+            page
+        }
         Kind::Tex => crate::tex::parse(source),
+        Kind::Code(lang) => {
+            let known = lang.map(|lang| (lang, lock(hl).cached(lang, source)));
+            let mut uncolored = Vec::new();
+            let spans = match known {
+                None => Vec::new(),
+                Some((_, Some(known))) => known,
+                Some(_) if defer_long_code && source.len() > LONG_CODE_BYTES => {
+                    uncolored.push(0);
+                    Vec::new()
+                }
+                Some((lang, None)) => highlight_later(lang, source, hl),
+            };
+            let block = Block::CodeBlock {
+                lang: lang.map(str::to_string),
+                code: source.to_string(),
+                spans,
+            };
+            return Prepared {
+                blocks: vec![(BlockId(0), block)],
+                keys: Vec::new(),
+                block_offsets: Vec::new(),
+                block_lines: vec![1],
+                outline: Vec::new(),
+                words,
+                chars,
+                uncolored,
+            };
+        }
         Kind::Data(lang) => {
             // One block at line 1. The reader colors it by itself, from the
             // text, so it carries no spans.
@@ -149,6 +206,13 @@ fn parse(
         chars,
         uncolored,
     }
+}
+
+/// Shown for a web page without text: scripts draw it, or it is blank.
+fn empty_page() -> Block {
+    let text = "This page has no text rmdv can show. Its content may be drawn by scripts: \
+                right-click here and choose Open in Default App to see it in your browser.";
+    Block::Paragraph(vec![crate::ast::Inline::Text(text.into())])
 }
 
 /// Colors of `code`, worked out without holding the cache, then kept in it.

@@ -68,6 +68,33 @@ pub fn parse(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
     (blocks, offsets)
 }
 
+/// Read a whole web page: its text, headings, lists, tables, code and
+/// images, without its styles and scripts. Unlike HTML inside Markdown, the
+/// text between the tags is only text.
+pub fn parse_html(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>) {
+    let mut state = ParseState {
+        page: true,
+        ..ParseState::default()
+    };
+    // Where the outermost open element starts.
+    let mut open_at = 0;
+    for (at, piece) in crate::compat::page_pieces(src) {
+        let was_open = !state.stack.is_empty();
+        state.html_piece(piece, &mut String::new());
+        let from = if was_open { open_at } else { at as u32 };
+        state.offsets.resize(state.blocks.len(), from);
+        if !was_open || state.stack.is_empty() {
+            open_at = at as u32;
+        }
+    }
+    state.finish();
+    state.offsets.resize(state.blocks.len(), open_at);
+    let blocks = (state.blocks.into_iter().enumerate())
+        .map(|(i, block)| (BlockId(i as u64), block))
+        .collect();
+    (blocks, state.offsets)
+}
+
 /// [`parse`], with where every block inside quotes and lists starts too.
 pub(crate) fn parse_with_locs(src: &str) -> (Vec<(BlockId, Block)>, Vec<u32>, Vec<BlockLoc>) {
     parse_impl(src, true)
@@ -981,6 +1008,8 @@ struct ParseState {
     locs: Vec<BlockLoc>,
     /// Where the event being read starts.
     here: u32,
+    /// A web page is read ([`parse_html`]): text is not Markdown.
+    page: bool,
 }
 
 enum Frame {
@@ -1530,36 +1559,50 @@ impl ParseState {
             if !matches!(piece, HtmlPiece::Text(_) | HtmlPiece::Break) {
                 self.push_markdown(&std::mem::take(&mut text));
             }
-            match piece {
-                HtmlPiece::Text(t) => text.push_str(&markdown_of(&t)),
-                HtmlPiece::Break => text.push_str("\n\n"),
-                HtmlPiece::Open(tag, attrs) => self.open_element(tag, attrs),
-                HtmlPiece::Close(tag) => {
-                    if let Some(open) = self.html_frames(|f| f.is_tag(tag)) {
-                        self.close_elements_to(open);
-                    }
-                }
-                HtmlPiece::Summary(s) => {
-                    if let Some(Frame::Callout { title, .. }) = self.stack.last_mut() {
-                        *title = inline_markdown(&s);
-                    } else {
-                        text.push_str(&markdown_of(&s));
-                        text.push_str("\n\n");
-                    }
-                }
-                HtmlPiece::Pre { lang, code } => self.push_block(Block::CodeBlock {
-                    lang,
-                    code,
-                    spans: Vec::new(),
-                }),
-                HtmlPiece::Rule => self.push_block(Block::Rule),
-                HtmlPiece::Media(url) => self.push_block(Block::Paragraph(vec![Inline::Link {
-                    children: vec![Inline::Text(url.clone())],
-                    url,
-                }])),
-            }
+            self.html_piece(piece, &mut text);
         }
         self.push_markdown(&text);
+    }
+
+    /// `text` collects the Markdown between block tags. A web page has none.
+    fn html_piece(&mut self, piece: crate::compat::HtmlPiece, text: &mut String) {
+        use crate::compat::{literal_markdown, HtmlPiece};
+        match piece {
+            HtmlPiece::Text(t) if self.page => self.push_markdown(&literal_markdown(&t)),
+            HtmlPiece::Text(t) => text.push_str(&markdown_of(&t)),
+            HtmlPiece::Break => text.push_str("\n\n"),
+            HtmlPiece::Open(tag, attrs) => self.open_element(tag, attrs),
+            HtmlPiece::Close(tag) => {
+                if let Some(open) = self.html_frames(|f| f.is_tag(tag)) {
+                    self.close_elements_to(open);
+                }
+            }
+            HtmlPiece::Summary(s) => {
+                let page = self.page;
+                if let Some(Frame::Callout { title, .. }) = self.stack.last_mut() {
+                    *title = if page {
+                        inline_markdown(&literal_markdown(&s))
+                    } else {
+                        inline_markdown(&s)
+                    };
+                } else if page {
+                    self.push_markdown(&literal_markdown(&s));
+                } else {
+                    text.push_str(&markdown_of(&s));
+                    text.push_str("\n\n");
+                }
+            }
+            HtmlPiece::Pre { lang, code } => self.push_block(Block::CodeBlock {
+                lang,
+                code,
+                spans: Vec::new(),
+            }),
+            HtmlPiece::Rule => self.push_block(Block::Rule),
+            HtmlPiece::Media(url) => self.push_block(Block::Paragraph(vec![Inline::Link {
+                children: vec![Inline::Text(url.clone())],
+                url,
+            }])),
+        }
     }
 
     /// The innermost frame that `want` accepts, among the HTML frames at the
@@ -3788,6 +3831,56 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_web_page_reads_as_text_not_as_markdown() {
+        let text = |html: &str| match &parse_html(html).0[..] {
+            [(_, Block::Paragraph(inlines))] => inline_to_string(inlines),
+            other => panic!("{html}: {other:?}"),
+        };
+        for shown in [
+            "2 * 3 * 4 and *stars*",
+            "# not a heading",
+            "- not a list",
+            "1. not a list either",
+            "$5 and $6",
+            "a [b](c) `d` ~e~ {f} x^2^",
+            "--flag, a::b, 100%%, ==x==, [[y]]",
+            "snake_case_name and _this_",
+            "C:\\(path\\)",
+            "=====",
+        ] {
+            assert_eq!(text(&format!("<p>{shown}</p>")), shown);
+        }
+        assert_eq!(
+            text("<p>\n   one\n\n        two <span>three</span>\n</p>"),
+            "one two three"
+        );
+        assert_eq!(text("<p>1 &lt; 2 &amp;&copy;</p>"), "1 < 2 &©");
+    }
+
+    #[test]
+    fn a_web_page_keeps_its_structure_and_drops_what_does_not_show() {
+        let (blocks, offsets) = parse_html(
+            "<html><head><title>no</title><body><header>Top</header>\
+             <svg><text>no</text></svg><script>if (a < b) no()</script>\
+             <table><thead><tr><th>A<tbody><tr><td><a href=x>1</a></table>\
+             <pre><code class=language-py>x = 1\n</code></pre><img src=a.png>",
+        );
+        let kinds: Vec<_> = blocks
+            .iter()
+            .map(|(_, b)| match b {
+                Block::Paragraph(i) => inline_to_string(i),
+                Block::Table { .. } => "table".into(),
+                Block::CodeBlock { lang, .. } => format!("code {lang:?}"),
+                Block::Image { url, .. } => url.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["Top", "table", "code Some(\"py\")", "a.png"]);
+        assert_eq!(offsets.len(), blocks.len());
+        assert!(offsets.windows(2).all(|w| w[0] < w[1]), "{offsets:?}");
     }
 
     #[test]

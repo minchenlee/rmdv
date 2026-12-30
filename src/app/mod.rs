@@ -1367,16 +1367,18 @@ impl App {
                     // cache, so `view()` never touches the filesystem. A
                     // missing file is retried on the next load, because an
                     // agent may write the image after the document.
-                    let cached = matches!(
+                    let shown = matches!(
                         self.image_cache.get(&key),
-                        Some(
-                            ImageState::Loading
-                                | ImageState::Loaded(_)
-                                | ImageState::LoadedSvg { .. }
-                        )
+                        Some(ImageState::Loaded(_) | ImageState::LoadedSvg { .. })
                     );
-                    if !cached {
-                        self.image_cache.insert(key.clone(), ImageState::Loading);
+                    let loading = matches!(self.image_cache.get(&key), Some(ImageState::Loading));
+                    // An opened image may have been written since: it is read
+                    // again, and the last picture stays until then.
+                    let reread = is_image_path(self.file.as_deref());
+                    if !loading && (!shown || reread) {
+                        if !shown {
+                            self.image_cache.insert(key.clone(), ImageState::Loading);
+                        }
                         fetches.push(Task::perform(read_local_image(key), |(key, result)| {
                             Message::ImageFetched(key, result)
                         }));
@@ -1446,11 +1448,24 @@ impl App {
 
     /// The line `nav` names in the open document.
     fn nav_line(&self, nav: &PendingNav) -> Option<u32> {
-        let is_tex = is_tex_path(self.file.as_deref());
         nav.fragment
             .as_deref()
-            .and_then(|fragment| line_for_fragment(&self.source, fragment, is_tex))
+            .and_then(|fragment| self.fragment_line(fragment))
             .or(nav.line)
+    }
+
+    /// The line of the open document that `#fragment` leads to.
+    pub(super) fn fragment_line(&self, fragment: &str) -> Option<u32> {
+        let path = self.file.as_deref();
+        if is_html_path(path) {
+            let name = crate::compat::percent_decoded(fragment);
+            return crate::compat::anchor_line(&self.source, &name).or_else(|| {
+                let slug = slugify(&name);
+                let mut sections = self.outline_sections.iter();
+                sections.find(|s| slugify(&s.title) == slug).map(|s| s.line)
+            });
+        }
+        line_for_fragment(&self.source, fragment, is_tex_path(path))
     }
 
     fn apply_loaded_file_now(
@@ -1554,7 +1569,7 @@ impl App {
         self.outline_cursor = 0;
         self.outline_spy_block = None;
         self.outline_hold = None;
-        self.is_data_doc = data_lang_for(self.file.as_deref()).is_some();
+        self.is_data_doc = document_kind(self.file.as_deref()).is_one_block();
         self.reader_select_all = false;
         if switching_file {
             self.mindmap_collapsed.clear();
@@ -2924,6 +2939,13 @@ impl App {
         self.jump_to(idx, spot, Landing::Top)
     }
 
+    /// The Mindmap shows the keys and values of a data file. Code and plain
+    /// text have neither those nor headings: only the file itself.
+    fn has_data_map(&self) -> bool {
+        let kind = document_kind(self.file.as_deref());
+        self.is_data_doc && !matches!(kind, crate::prepare::Kind::Code(_))
+    }
+
     /// Cached `mindmap::build_layout` result, rebuilt on first read after an
     /// invalidation. Pure function of (ast, file, mindmap_collapsed); see the
     /// field doc on `mindmap_layout` for the invalidation contract.
@@ -2938,7 +2960,7 @@ impl App {
     ) {
         let mut cache = self.mindmap_layout.borrow_mut();
         if cache.is_none() {
-            let (nodes, size, paths) = if self.is_data_doc {
+            let (nodes, size, paths) = if self.has_data_map() {
                 let lang = data_lang_for(self.file.as_deref()).unwrap_or("json");
                 crate::data_mindmap::build_layout(
                     &self.source,
@@ -3030,7 +3052,12 @@ impl App {
                 colors.clone()
             }
             _ => {
-                let colors = crate::render::data_colors(code, pal);
+                let colors = match (document_kind(self.file.as_deref()), self.ast.first()) {
+                    (crate::prepare::Kind::Code(_), Some((_, Block::CodeBlock { spans, .. }))) => {
+                        crate::render::code_colors(code, spans, pal)
+                    }
+                    _ => crate::render::data_colors(code, pal),
+                };
                 *kept = Some((self.prepare_generation, *pal, colors.clone()));
                 colors
             }
@@ -3087,7 +3114,7 @@ impl App {
             && self.view_only.is_none()
             && !is_tex_path(self.file.as_deref())
             && !self.is_data_doc;
-        if matches!(kind, crate::prepare::Kind::Data(_)) {
+        if kind.is_one_block() {
             // One synthesized block: no identity to carry, no links.
             self.ast_identity.clear();
             self.ast_identity_file = None;
@@ -3669,6 +3696,7 @@ impl App {
             ("Reopen Closed Tab  ⌘⇧T", Message::TabReopenClosed),
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
+            ("Open in Default App", Message::OpenFileInDefaultApp),
             (
                 "Check for Updates",
                 Message::CheckForUpdate { manual: true },
@@ -4110,6 +4138,7 @@ impl App {
             && !self.settings_open
             && self.show_footer
             && self.file.is_some()
+            && !is_image_path(self.file.as_deref())
             && self.view_mode != ViewMode::Mindmap;
 
         let toolbar_always = self.prefs.toolbar == crate::prefs::ToolbarMode::Always;
@@ -4908,6 +4937,8 @@ fn reveal_target(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod autosave_tests;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]

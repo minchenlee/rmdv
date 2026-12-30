@@ -196,6 +196,8 @@ fn a_right_press_with_no_selection_disables_copy_and_offers_the_document() {
                 "-",
                 "Copy Path",
                 crate::platform::REVEAL,
+                // The document is view-only.
+                "Open in Default App",
                 "-",
                 "Read",
                 "Source",

@@ -88,7 +88,7 @@ fn links_to_files_the_sidebar_opens_open_inside_rmdv() {
 }
 
 #[test]
-fn the_link_decision_is_the_sidebar_decision() {
+fn links_open_every_file_the_sidebar_lists_and_more() {
     for name in [
         "a.md",
         "a.markdown",
@@ -110,7 +110,10 @@ fn the_link_decision_is_the_sidebar_decision() {
         cfg!(feature = "pdf"),
         "PDFs open in rmdv only with the pdf feature"
     );
-    for name in ["a.png", "a.zip", "Makefile"] {
+    for name in ["a.png", "a.py", "a.log", "Makefile"] {
+        assert!(link_opens_in_app(Path::new(name)), "{name}");
+    }
+    for name in ["a.mp4", "a.zip", "LICENSE"] {
         assert!(!link_opens_in_app(Path::new(name)), "{name}");
     }
 }
@@ -155,12 +158,12 @@ fn an_external_link_opens_in_the_background_with_command_held() {
 #[test]
 fn a_local_file_rmdv_cannot_show_goes_to_the_os_by_its_full_path() {
     let (mut app, dir) = fixture("other");
-    std::fs::write(dir.join("pic.png"), b"not really").expect("pic.png");
+    std::fs::write(dir.join("clip.mp4"), b"not really").expect("clip.mp4");
     send(&mut app, Message::Open(dir.join("a.md")));
-    send(&mut app, Message::OpenLink("pic.png".into()));
+    send(&mut app, Message::OpenLink("clip.mp4".into()));
     assert_eq!(
         app.external_opens,
-        vec![(dir.join("pic.png").to_string_lossy().into_owned(), false)]
+        vec![(dir.join("clip.mp4").to_string_lossy().into_owned(), false)]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

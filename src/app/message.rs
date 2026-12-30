@@ -26,6 +26,8 @@ pub enum Message {
     ExportHtmlDone(Result<PathBuf, String>),
     /// Open a file in its default app (an exported page in the browser).
     OpenWithDefaultApp(PathBuf),
+    /// The open file, in the app the system opens such files with.
+    OpenFileInDefaultApp,
     /// Turn offline mode on or off (no remote images, no update check).
     ToggleOffline,
     /// Reveal this path (or its nearest existing folder) in Finder.

@@ -62,6 +62,12 @@ machine-readable IPC control interface.
   crash or a power cut
 - Files rmdv cannot write back as they are (PDFs, CSV tables, text whose
   encoding cannot be kept) open read-only
+- Reads what lies beside your notes: web pages (`.html`, as text with headings,
+  tables and images, without styles or scripts), plain text (`.txt`, `.log`,
+  exactly as written), code, and images. Pages, code and
+  images are view-only; *Open in Default App* is a right-click away. `.mdx`
+  opens as Markdown. The sidebar lists pages, `.txt` and `.mdx` with your
+  notes; code, logs and images open from a link, `⌘O`, a drop, or the CLI
 - 41 built-in themes: One Light/Dark, macOS Light/Dark, GitHub Light/Dark,
   Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night, and 29 more such as
   Catppuccin, Rosé Pine and Everforest; `rmdv theme import` adds VS Code and

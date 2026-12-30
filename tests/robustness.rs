@@ -370,3 +370,29 @@ fn hostile_code_highlights() {
         }
     }
 }
+
+#[test]
+fn web_pages_never_overflow_or_hang() {
+    let n = 5_000;
+    for (name, html) in [
+        ("deep divs", "<div>".repeat(n) + "a"),
+        ("deep lists", "<ul><li>".repeat(n) + "a"),
+        ("deep tables", "<table><tr><td>".repeat(n) + "a"),
+        ("deep quotes", "<blockquote>a".repeat(n)),
+        ("deep emphasis", format!("<p>{}a", "<b><i>".repeat(n))),
+        ("deep toggles", "<details><summary>a".repeat(n)),
+        ("open tags", "<p <".repeat(n)),
+        ("quotes", "<p a=\"".repeat(n)),
+        ("comments", "<!-- a".repeat(n)),
+        ("scripts", "<script>a".repeat(n)),
+        ("angles", "<".repeat(n)),
+        ("minified", format!("<p>{}</p>", "word ".repeat(100_000))),
+    ] {
+        on_worker_stack(name, move || {
+            let (blocks, offsets) = rmdv::parser::parse_html(&html);
+            assert_eq!(blocks.len(), offsets.len());
+            open_like_the_app(&blocks);
+            rmdv::compat::page_text(&html);
+        });
+    }
+}

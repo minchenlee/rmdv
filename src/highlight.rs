@@ -30,6 +30,11 @@ fn indents_too_deep(lang: &str, code: &str) -> bool {
         })
 }
 
+/// Whether code in `lang` gets colors.
+pub fn knows(lang: &str) -> bool {
+    entry(lang).is_some()
+}
+
 fn entry(lang: &str) -> Option<LangEntry> {
     let key = lang.trim().to_ascii_lowercase();
     let mut guard = lang_cache().lock().unwrap();

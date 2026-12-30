@@ -54,6 +54,18 @@ has its own parser and draws less: see the first known gap.
 
 HTML export keeps the same things.
 
+## Web pages and MDX
+
+- An `.html` file opens as a view-only document: headings, lists, tables,
+  quotes, `<pre>`, links, images and toggles. Unlike HTML inside Markdown, its
+  text is never read as Markdown. Styles, scripts, `<svg>`, `<canvas>` and
+  form fields show nothing, so a page drawn by scripts says that it has no
+  text and points to *Open in Default App*. The folder search looks in the
+  text a page shows, not in its tags.
+- An `.mdx` file opens as Markdown and is edited like it. `import` and
+  `export` lines and `{expressions}` show as typed; the tags of components are
+  not run.
+
 ## Known gaps
 
 - In the page you edit, these show as typed: `[[wikilinks]]` (they can still be

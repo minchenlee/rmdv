@@ -36,7 +36,7 @@ const GONE_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const UNSETTLED: Duration = Duration::from_secs(3);
 /// Raise this with every new file type in [`crate::picker::is_markdown_path`]:
 /// files of a type rmdv did not list before are not new.
-const FILE_TYPES: u32 = 1;
+const FILE_TYPES: u32 = 2;
 const FORMAT: u32 = 1;
 
 /// The store's folder for this user: `<data dir>/rmdv/seen`.

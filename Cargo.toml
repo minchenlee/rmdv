@@ -152,7 +152,7 @@ icons = ["assets/icon.icns", "assets/icon.ico", "assets/icon.png"]
 category = "Utility"
 homepage = "https://github.com/minchenlee/rmdv"
 file-associations = [
-    { extensions = ["md", "markdown", "mdown", "mkdn", "mkd"], name = "Markdown document", role = "editor" },
+    { extensions = ["md", "markdown", "mdown", "mkdn", "mkd", "mdx"], name = "Markdown document", role = "editor" },
     { extensions = ["txt", "text"], name = "Plain text document", role = "editor" },
     { extensions = ["json", "yaml", "yml", "toml"], name = "Structured text document", role = "editor" },
     { extensions = ["tex"], name = "LaTeX document", role = "editor" },

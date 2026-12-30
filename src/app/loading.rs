@@ -16,6 +16,12 @@ pub(super) async fn load_file(p: PathBuf) -> Result<(PathBuf, String), String> {
             .map_err(|e| e.to_string())??;
         return Ok((p, md));
     }
+    if is_image_path(Some(&p)) {
+        // The picture itself is read into the image cache.
+        tokio::fs::metadata(&p).await.map_err(|e| e.to_string())?;
+        let document = crate::formats::image_document(&p);
+        return Ok((p, document));
+    }
     let bytes = read_document_bytes(&p).await?;
     if is_csv_path(Some(&p)) {
         let path = p.clone();
@@ -25,7 +31,10 @@ pub(super) async fn load_file(p: PathBuf) -> Result<(PathBuf, String), String> {
             .map_err(|e| e.to_string())?;
         return Ok((p, md));
     }
-    let text = document_text(&p, bytes);
+    let mut text = document_text(&p, bytes);
+    if is_html_path(Some(&p)) {
+        text = crate::compat::page_lines(text);
+    }
     Ok((p, text))
 }
 
@@ -117,6 +126,12 @@ pub enum ViewOnly {
     Pdf,
     /// A CSV file converted to a Markdown table.
     Csv,
+    /// A web page: its text without its tags.
+    Html,
+    /// An image.
+    Image,
+    /// Source code, shown for reading.
+    Code,
     /// Not text in an encoding rmdv knows (a Word document, an image, a
     /// damaged file): encoding what is shown would not give its bytes.
     NotText,
@@ -133,18 +148,36 @@ impl ViewOnly {
             Some(Self::Pdf)
         } else if is_csv_path(Some(path)) {
             Some(Self::Csv)
+        } else if is_image_path(Some(path)) {
+            Some(Self::Image)
+        } else if is_html_path(Some(path)) {
+            // Its lines may not be the file's (`page_lines`).
+            Some(Self::Html)
         } else {
             let unsure = text.contains(char::REPLACEMENT_CHARACTER);
             (!crate::encoding::is_exact(path, text) || unsure && !file_is(path, text))
                 .then_some(Self::NotText)
+                .or(Self::by_format(path))
+        }
+    }
+
+    /// Formats that are read and never written, whatever the file holds.
+    fn by_format(path: &Path) -> Option<Self> {
+        use crate::formats::Format;
+        match Format::of(path) {
+            Format::Pdf => Some(Self::Pdf),
+            Format::Csv => Some(Self::Csv),
+            Format::Html => Some(Self::Html),
+            Format::Image => Some(Self::Image),
+            Format::Code(_) => Some(Self::Code),
+            Format::Markdown | Format::Tex | Format::Data(_) | Format::Text => None,
         }
     }
 
     /// What can be told without the file: `false` when [`Self::of`] is sure
     /// to find `None`.
     pub(super) fn possible(path: &Path, text: &str) -> bool {
-        is_pdf_path(Some(path))
-            || is_csv_path(Some(path))
+        Self::by_format(path).is_some()
             || text.contains(char::REPLACEMENT_CHARACTER)
             || !crate::encoding::is_exact(path, text)
     }
@@ -153,6 +186,9 @@ impl ViewOnly {
         match self {
             Self::Pdf => "PDFs are view-only",
             Self::Csv => "CSV files are view-only",
+            Self::Html => "HTML pages are view-only",
+            Self::Image => "Images are view-only",
+            Self::Code => "Code files are view-only",
             Self::NotText => "This file isn't plain text rmdv can save, so it's view-only",
         }
     }
