@@ -109,6 +109,8 @@ pub(in crate::app) fn folder_picker_overlay<'a>(
 pub(in crate::app) fn file_finder_overlay<'a>(
     query: &'a str,
     files: Vec<(PathBuf, String, i32)>,
+    // The folder's files are not known yet.
+    unread: bool,
     selected: usize,
     progress: impl Fn(&Path) -> Option<f32>,
     pal: Palette,
@@ -135,7 +137,12 @@ pub(in crate::app) fn file_finder_overlay<'a>(
     let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
     let more = file_finder_more_label(files.len());
     if files.is_empty() {
-        list = list.push(container(text("No matches").color(pal.subtle).size(13)).padding(14));
+        let note = if unread {
+            "Reading folder…"
+        } else {
+            "No matches"
+        };
+        list = list.push(container(text(note).color(pal.subtle).size(13)).padding(14));
     } else {
         for (i, (p, rel, _)) in files.into_iter().enumerate().take(FILE_FINDER_ROW_CAP) {
             let is_sel = i == selected;

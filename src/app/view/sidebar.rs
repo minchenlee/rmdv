@@ -248,6 +248,12 @@ pub(in crate::app) fn sidebar_files_body<'a>(
             )
         });
     }
+    if app.folder_unread() {
+        list = list.push(
+            container(text("Reading folder…").size(12).color(pal.muted))
+                .padding(Padding::from([8, 10])),
+        );
+    }
     let list = list.width(Length::Fixed(content_w));
     // Nested single-axis scrollables: inner handles vertical, outer handles
     // horizontal. Iced 0.14's `Direction::Both` allows diagonal scrolling,
