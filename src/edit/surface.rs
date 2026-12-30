@@ -116,6 +116,9 @@ pub(crate) struct State {
     bar_grab: Option<f32>,
     /// The pointer is over the scroll bar strip.
     bar_hover: bool,
+    /// The wide table whose scroll bar thumb is dragged, and the grab
+    /// offset inside the thumb.
+    table_grab: Option<(RowKey, f32)>,
     pub preedit: Option<iced::advanced::input_method::Preedit>,
     last_click: Option<mouse::Click>,
     pub keys: Vec<RowKey>,
@@ -151,6 +154,7 @@ impl Default for State {
             dragging: false,
             bar_grab: None,
             bar_hover: false,
+            table_grab: None,
             preedit: None,
             last_click: None,
             keys: Vec::new(),
@@ -188,6 +192,22 @@ fn thumb(view: &View, bounds: Rectangle) -> Option<Rectangle> {
         Point::new(bounds.x + bounds.width - SCROLLBAR_W - 3.0, bounds.y + y),
         Size::new(SCROLLBAR_W, len),
     ))
+}
+
+/// The state a wide table reports to widget operations. They look for
+/// tables that scroll sideways; none moves one.
+struct TableScroll;
+
+impl iced::advanced::widget::operation::Scrollable for TableScroll {
+    fn snap_to(&mut self, _: iced::widget::scrollable::RelativeOffset<Option<f32>>) {}
+    fn scroll_to(&mut self, _: iced::widget::scrollable::AbsoluteOffset<Option<f32>>) {}
+    fn scroll_by(
+        &mut self,
+        _: iced::widget::scrollable::AbsoluteOffset,
+        _: Rectangle,
+        _: Rectangle,
+    ) {
+    }
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Message> {
@@ -282,8 +302,25 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.container(None, layout.bounds());
+        let bounds = layout.bounds();
+        operation.container(None, bounds);
         operation.traverse(&mut |operation| {
+            // The wide tables the surface draws, as the scrollables they
+            // are: the swipe probe leaves a sideways gesture to them.
+            for (shown, width, x) in self.view.wide_tables() {
+                let shown = shown + Vector::new(bounds.x, bounds.y);
+                let Some(shown) = shown.intersection(&bounds) else {
+                    continue;
+                };
+                operation.scrollable(
+                    None,
+                    shown,
+                    Rectangle { width, ..shown },
+                    Vector::new(x, 0.0),
+                    &mut TableScroll,
+                );
+                operation.traverse(&mut |_| {});
+            }
             for ((child, state), layout) in self
                 .children
                 .iter_mut()
@@ -483,6 +520,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             let s = tree.state.downcast_ref::<State>();
             s.dragging
                 || s.bar_grab.is_some()
+                || s.table_grab.is_some()
                 || s.handle_drag.is_some()
                 || s.row_drag.is_some()
                 || s.col_drag.is_some()
@@ -578,6 +616,23 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     shell.capture_event();
                     return;
                 }
+                let lp = local(p);
+                let grab = {
+                    let inner = self.view.0.borrow();
+                    inner
+                        .table_bar_at(lp)
+                        .and_then(|i| Some((inner.rows[i].spec.key, inner.table_thumb(i)?)))
+                };
+                if let Some((key, t)) = grab {
+                    let on_thumb = lp.x >= t.x && lp.x < t.x + t.width;
+                    let grab = if on_thumb { lp.x - t.x } else { t.width / 2.0 };
+                    state.table_grab = Some((key, grab));
+                    if let Some(dx) = self.view.table_thumb_to(key, lp.x - grab) {
+                        publish(shell, Action::ScrollTable { key, dx });
+                    }
+                    shell.capture_event();
+                    return;
+                }
                 state.dragging = true;
                 let click = mouse::Click::new(p, mouse::Button::Left, state.last_click);
                 let clicks = match click.kind() {
@@ -642,6 +697,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     if let Some(t) = thumb(self.view, bounds) {
                         let y = self.bar_scroll(bounds, position.y - grab, t.height);
                         publish(shell, Action::ScrollTo(y));
+                    }
+                } else if let Some((key, grab)) = state.table_grab {
+                    if let Some(dx) = self.view.table_thumb_to(key, lp.x - grab) {
+                        publish(shell, Action::ScrollTable { key, dx });
                     }
                 } else if let Some(drag) = state.row_drag.as_mut() {
                     if (lp.y - drag.start.y).abs() >= DRAG_THRESHOLD {
@@ -747,6 +806,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.bar_grab = None;
+                if state.table_grab.take().is_some() {
+                    shell.request_redraw();
+                }
                 if let Some(drag) = state.row_drag.take() {
                     let key = drag.key;
                     match drag.slot.filter(|_| drag.moved) {
@@ -828,6 +890,33 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                // A sideways gesture over a table wider than the page moves
+                // the table. macOS itself turns ⇧ and a mouse wheel into one.
+                let sideways = |x: f32, y: f32| {
+                    let shift = !cfg!(target_os = "macos") && state.modifiers.shift();
+                    if shift {
+                        (x == 0.0 && y != 0.0).then_some(y)
+                    } else {
+                        (x.abs() > y.abs()).then_some(x)
+                    }
+                };
+                let dx = match *delta {
+                    mouse::ScrollDelta::Lines { x, y } => {
+                        sideways(x, y).map(|x| -x * super::view::WHEEL_LINE)
+                    }
+                    mouse::ScrollDelta::Pixels { x, y } => sideways(x, y).map(|x| -x),
+                };
+                let table = dx.zip(cursor.position().and_then(|p| {
+                    let inner = self.view.0.borrow();
+                    inner
+                        .wide_table_at(local(p))
+                        .map(|i| inner.rows[i].spec.key)
+                }));
+                if let Some((dx, key)) = table {
+                    publish(shell, Action::ScrollTable { key, dx });
+                    shell.capture_event();
+                    return;
+                }
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => {
                         if *y == 0.0 {
@@ -916,6 +1005,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 }
                 state.dragging = false;
                 state.bar_grab = None;
+                state.table_grab = None;
                 state.preedit = None;
             }
             Event::Window(iced::window::Event::RedrawRequested(now)) => {
@@ -1139,6 +1229,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 let Some(shaped) = row.shaped.as_ref() else {
                     continue;
                 };
+                // A table wider than the column shows only inside its frame.
+                let wide = inner
+                    .wide_table_rect(i)
+                    .map(|r| r + Vector::new(bounds.x, bounds.y));
+                let clip = match wide {
+                    Some(frame) => match frame.intersection(&clip) {
+                        Some(shown) => shown,
+                        None => continue,
+                    },
+                    None => clip,
+                };
+                if wide.is_some() {
+                    renderer.start_layer(clip);
+                }
                 if let Some(grid) = &shaped.grid {
                     draw_table_back(renderer, grid, at, &st);
                 }
@@ -1349,6 +1453,29 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     };
                     quad(renderer, *r + Vector::new(at.x, at.y), 0.0, color);
                 }
+                if let Some(frame) = wide {
+                    renderer.end_layer();
+                    // Above the cells: a shade where the table goes on, and
+                    // its scroll bar.
+                    renderer.with_layer(clip, |renderer| {
+                        let (x, max) = (row.hscroll, inner.max_hscroll(i));
+                        crate::render::draw_overflow_shade(
+                            renderer,
+                            frame,
+                            (x > 0.5, x < max - 0.5),
+                            crate::theme::shadow::OVERFLOW_EDGE,
+                        );
+                        let key = row.spec.key;
+                        let bar = self.bar_recent.is_none_or(|_| {
+                            state.hover_row == Some(key)
+                                || state.table_grab.is_some_and(|(k, _)| k == key)
+                        });
+                        if let Some(t) = inner.table_thumb(i).filter(|_| bar) {
+                            let t = t + Vector::new(bounds.x, bounds.y);
+                            quad(renderer, t, super::view::TABLE_BAR_W / 2.0, st.scrollbar);
+                        }
+                    });
+                }
                 if inner.is_heading_row(i) {
                     let key = row.spec.key;
                     let is_folded = inner.folded_rows.contains(&key);
@@ -1414,7 +1541,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             // While composing, the input method's preedit layer draws its
             // own caret.
             if self.view.caret().is_some() && state.preedit.is_none() && state.blink_on {
-                if let Some(c) = self.view.caret_rect() {
+                let shown = |c: &Rectangle| {
+                    // Not in a cell scrolled out of a wide table.
+                    let inner = self.view.0.borrow();
+                    inner
+                        .caret
+                        .and_then(|p| inner.wide_table_rect(p.row))
+                        .is_none_or(|r| c.x >= r.x && c.x <= r.x + r.width)
+                };
+                if let Some(c) = self.view.caret_rect().filter(shown) {
                     quad(
                         renderer,
                         Rectangle::new(Point::new(bounds.x + c.x, bounds.y + c.y), c.size()),
@@ -1594,7 +1729,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                             );
                         }
                         if let (Some((_, y)), Some(r)) = (drag.slot, inner.table_add_rect(i)) {
-                            let x = inner.row_x(i);
+                            let x = inner.frame_x(i);
                             let w = (r.x - super::view::TABLE_ADD_GAP - x).max(0.0);
                             quad(
                                 renderer,
@@ -1711,6 +1846,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
             return mouse::Interaction::default();
         };
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
+            return mouse::Interaction::default();
+        }
+        if state.table_grab.is_some()
+            || self
+                .view
+                .0
+                .borrow()
+                .table_bar_at(Point::new(p.x - bounds.x, p.y - bounds.y))
+                .is_some()
+        {
             return mouse::Interaction::default();
         }
         if state.hover_chevron.is_some()
