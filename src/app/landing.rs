@@ -240,9 +240,12 @@ impl App {
         let Some(idx) = self.block_of(&place) else {
             return Task::none();
         };
+        // The surface's top line can be in the space over a heading: a
+        // negative share. The view keeps it within that space.
+        let least = if self.rich_shown() { f32::MIN } else { 0.0 };
         let spot = Spot::Part {
             row: place.row.map(|row| row as usize),
-            within: place.within.clamp(0.0, WITHIN_MAX),
+            within: place.within.clamp(least, WITHIN_MAX),
         };
         self.jump_to(idx, spot, Landing::Top)
     }
@@ -351,7 +354,7 @@ impl App {
     pub(super) fn release_match(&mut self) {
         let on_match = |jump: Jump| matches!(jump.spot, Spot::Match { .. });
         if self.smooth_scroll.jump().is_some_and(on_match) {
-            self.smooth_scroll.stop();
+            self.end_slide();
         }
     }
 

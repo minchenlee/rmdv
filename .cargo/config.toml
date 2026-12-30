@@ -1,0 +1,4 @@
+# rmdv.exe brings the Visual C++ runtime with it, so it starts on a Windows
+# that never had the runtime installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

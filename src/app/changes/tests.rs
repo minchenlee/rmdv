@@ -110,6 +110,7 @@ impl Desk {
     /// Runs the work of this feature that is due, and only that.
     fn settle(&mut self) {
         self.send(Message::Noop);
+        self.app.end_slide();
         loop {
             let changes = &self.app.changes;
             let asked = changes.open.as_ref().and_then(|open| open.asked.as_ref());

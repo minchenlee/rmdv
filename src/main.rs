@@ -6,6 +6,8 @@ use std::time::Instant;
 
 fn main() -> iced::Result {
     let t0 = Instant::now();
+    #[cfg(windows)]
+    close_own_console();
     rmdv::bench::set_process_start(t0);
 
     let (parsed, flags) = match parse_with_flags(std::env::args_os()) {
@@ -108,6 +110,28 @@ fn main() -> iced::Result {
                     std::process::exit(2);
                 }
             }
+        }
+    }
+}
+
+/// Closes the console window that Windows opens for rmdv when it is started
+/// from the Start menu or a file. rmdv stays a console program, so that a
+/// shell waits for its commands and shows their output. Windows 11 24H2 and
+/// later open no window to begin with (`assets/rmdv.exe.manifest`).
+#[cfg(windows)]
+fn close_own_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(ids: *mut u32, len: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0u32; 2];
+    // SAFETY: `ids` has room for the two entries it is said to have, and
+    // nothing has used the console yet.
+    unsafe {
+        // One process: the console was made for rmdv, not shared with a shell.
+        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
+            FreeConsole();
         }
     }
 }

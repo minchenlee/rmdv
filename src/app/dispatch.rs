@@ -3811,8 +3811,11 @@ impl App {
             }
             Message::SmoothScrollFrame(now) => {
                 if !self.reader_shows_document() {
-                    self.smooth_scroll.stop();
+                    self.end_slide();
                     return Task::none();
+                }
+                if let Some(jump) = self.smooth_scroll.jump().filter(|_| self.rich_shown()) {
+                    return self.rich_slide_frame(jump, now);
                 }
                 if let Some((y, max, _)) = self.rich_extent().filter(|_| self.rich_shown()) {
                     self.smooth_scroll.stop_at_edge(y, max);
@@ -3833,11 +3836,14 @@ impl App {
             }
             Message::SmoothScrollStop => {
                 self.smooth_scroll.stop();
+                if let Some(rd) = self.rich.doc.as_ref() {
+                    rd.view.stop_slide();
+                }
                 Task::none()
             }
             Message::ToggleSmoothScroll => {
                 self.prefs.smooth_scroll = !self.prefs.smooth_scroll;
-                self.smooth_scroll.stop();
+                self.end_slide();
                 self.save_prefs();
                 self.show_toast(
                     if self.prefs.smooth_scroll {
