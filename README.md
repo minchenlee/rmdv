@@ -6,7 +6,7 @@ A native Rust markdown viewer, scriptable over an IPC socket.
 
 [rmdv.mclee.dev](https://rmdv.mclee.dev) · [Download](https://github.com/minchenlee/rmdv/releases) · [What's new](https://rmdv.mclee.dev/changelog/) · MIT
 
-rmdv (Rust Markdown Viewer) is a fast, read-focused desktop app for browsing folders of `.md` files. It renders Markdown, [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, block LaTeX math, and JSON/YAML mind maps without Electron, an embedded browser, or a JavaScript runtime. On macOS and Linux, it can also open text PDFs as locally extracted Markdown via PDFium.
+rmdv (Rust Markdown Viewer) is a fast, read-focused desktop app for browsing folders of `.md` files. It renders Markdown, [Mermaid](https://mermaid.js.org/) diagrams, Graphviz DOT graphs, block LaTeX math, and JSON/YAML mind maps without Electron, an embedded browser, or a JavaScript runtime. It can also open text PDFs as locally extracted Markdown via PDFium.
 
 It also exposes a scriptable IPC socket. Any program or agent (Claude Code, Codex, Cursor, a shell script) can drive the running window through the `rmdv` CLI: open files, scroll to a section, switch view mode, dump state.
 
@@ -27,7 +27,7 @@ machine-readable IPC control interface.
 - Block LaTeX math (`$$…$$`, `\[…\]`) via a pure-Rust layout engine ([iced_math](https://crates.io/crates/iced_math)); no MathJax, no KaTeX
 - Mindmap (`⌘M`) with two levels: any Markdown, JSON, or YAML document as a collapsible tree, and the folder around it. `←` goes out, `→` goes in
 - Native mindmap zoom: `=` / `−` / `0`, mouse wheel, touch pinch, and macOS trackpad pinch
-- PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (macOS + Linux; view-only)
+- PDF viewing: open a `.pdf` and read it as rendered Markdown; text extracted locally via [liteparse](https://crates.io/crates/liteparse) (PDFium), no cloud, no LLM (view-only; on Windows, use the installer: the bare `rmdv.exe` comes without PDFium)
 - Tree-sitter syntax highlighting: Rust, Python, JS, TS, Go, C, C++, Java, SQL, Bash, JSON, HTML, Markdown, and more
 - Vault-wide search (`⌘⇧F`): full-page results as you type, best note first. Words match in any order, `"quotes"` keep a phrase together, and a typo finds the closest word
 - In-document search (`⌘F`)
@@ -150,9 +150,8 @@ action. This creates `~/.local/bin/rmdv`, pointing to the AppImage. Keep
     cargo build --release
     ./target/release/rmdv path/to/file.md
 
-Requires Rust 1.95+. On Windows, build with `cargo build --release
---no-default-features`; PDF text extraction is currently available on macOS and
-Linux only.
+Requires Rust 1.95+. The build downloads PDFium for reading PDFs; add
+`--no-default-features` to leave it out.
 
 ## CLI / agent control
 

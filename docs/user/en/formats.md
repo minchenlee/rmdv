@@ -9,7 +9,7 @@ description: Markdown from other apps, diagrams, math, data files, PDF and older
 | `.json`, `.yaml`, `.yml`, `.toml` | As code, or as a [map](mindmap.md#json-yaml-and-toml); edit in the source view |
 | `.tex` | As a document; edit in the source view |
 | `.csv` | As a table, read-only |
-| `.pdf` | As text, read-only (macOS and Linux) |
+| `.pdf` | As text, read-only |
 
 ## Diagrams
 

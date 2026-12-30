@@ -97,6 +97,11 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSApplication", "NSResponder", "block2", "NSView", "NSMenu", "NSMenuItem", "NSScreen", "NSCell", "NSVisualEffectView", "NSWindow", "NSColor", "NSGraphics", "NSAppearance", "NSAccessibility", "NSColorSpace", "NSWorkspace", "NSPasteboard", "NSImageRep", "NSBitmapImageRep", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSFileManager", "NSNotification", "NSString", "NSURL", "NSUserDefaults"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Images and files on the clipboard (src/app/clipboard.rs). iced reads text
+# only; macOS goes through AppKit.
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+
 [features]
 # `pdf` is on by default so `.pdf` files render as markdown out of the box
 # (cargo run / installed app). Build with `--no-default-features` to drop it
@@ -151,6 +156,10 @@ authors = ["minchenlee"]
 icons = ["assets/icon.icns", "assets/icon.ico", "assets/icon.png"]
 category = "Utility"
 homepage = "https://github.com/minchenlee/rmdv"
+# Goes beside the executable. scripts/stage-pdfium-windows.sh puts the library
+# here for the Windows installer; elsewhere the file does not exist and
+# nothing is added.
+resources = ["target/packager/pdfium.dll"]
 file-associations = [
     { extensions = ["md", "markdown", "mdown", "mkdn", "mkd"], name = "Markdown document", role = "editor" },
     { extensions = ["txt", "text"], name = "Plain text document", role = "editor" },

@@ -46,8 +46,8 @@ Everyone else: that repo is private and you don't need it to work here. Skip thi
   `~/Documents/GitHub/mdv-main` is a legacy non-repo path.
 - This is one Cargo package: keep the library/binary split in `src/lib.rs` and
   `src/main.rs` coherent.
-- The `pdf` feature is enabled by default; Windows builds deliberately use
-  `--no-default-features`.
+- The `pdf` feature is enabled by default and in every release. PDFium is
+  loaded at run time from beside the executable, so each package must ship it.
 - Keep durable design and volatile status in their linked documents instead of
   copying them into every module guide.
 - Do not describe an uncommitted change as merged, released, deployed, or
