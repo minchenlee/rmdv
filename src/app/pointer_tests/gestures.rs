@@ -419,10 +419,12 @@ fn a_swipe_may_start_over_the_editable_page() {
     // A reference link in a cell: the page draws this table as the reader does.
     let table = cells("a wide column") + &cells("---") + &cells("some [words][r]").repeat(4);
     let source = format!("First paragraph.\n\n{table}\nLast paragraph.\n\n[r]: b.md\n");
-    let mut app = App::default();
-    app.view_mode = ViewMode::Rendered;
-    app.source = source;
-    app.file = Some(PathBuf::from("/tmp/pointer-page.md"));
+    let mut app = App {
+        view_mode: ViewMode::Rendered,
+        source,
+        file: Some(PathBuf::from("/tmp/pointer-page.md")),
+        ..App::default()
+    };
     app.load_ast_from_source();
     app.history.back.push(HistoryEntry {
         path: PathBuf::from("/tmp/pointer-earlier.md"),
