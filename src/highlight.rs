@@ -333,12 +333,23 @@ fn lang_for(name: &str) -> Option<(Language, &'static str)> {
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Most blocks the cache keeps.
 const CACHE_MAX: usize = 200;
+/// Most memory the kept spans take together: the colors of roughly 5 MB of
+/// code. The oldest make room for new ones. Code that finds no room is
+/// colored all the same, only worked out again the next time.
+pub const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct HlCache {
     map: HashMap<(String, u64), Vec<HlSpan>>,
     order: VecDeque<(String, u64)>,
+    /// What the spans in `map` take.
+    bytes: usize,
+}
+
+fn span_bytes(spans: &Vec<HlSpan>) -> usize {
+    spans.capacity() * std::mem::size_of::<HlSpan>()
 }
 
 impl HlCache {
@@ -362,22 +373,38 @@ impl HlCache {
     }
 
     /// Keep `spans`, what [`highlight`] made of `code`.
-    pub fn keep(&mut self, lang: &str, code: &str, spans: Vec<HlSpan>) {
+    pub fn keep(&mut self, lang: &str, code: &str, mut spans: Vec<HlSpan>) {
+        spans.shrink_to_fit();
+        let bytes = span_bytes(&spans);
+        // More than everything else together: keeping it would empty the
+        // cache for one block.
+        if bytes > CACHE_MAX_BYTES {
+            return;
+        }
         let key = Self::key(lang, code);
         if self.map.contains_key(&key) {
             return;
         }
-        if self.map.len() >= CACHE_MAX {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
+        while self.map.len() >= CACHE_MAX || self.bytes + bytes > CACHE_MAX_BYTES {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(spans) = self.map.remove(&old) {
+                self.bytes -= span_bytes(&spans);
             }
         }
+        self.bytes += bytes;
         self.order.push_back(key.clone());
         self.map.insert(key, spans);
     }
 
     pub fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// Memory the kept spans take, at most [`CACHE_MAX_BYTES`].
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 }
 
@@ -395,6 +422,74 @@ fn capture_to_style(name: &str) -> HlStyle {
         "variable" => HlStyle::Variable,
         "punctuation" => HlStyle::Punctuation,
         _ => HlStyle::Plain,
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn spans(count: usize) -> Vec<HlSpan> {
+        let span = |i| HlSpan {
+            range: i..i + 1,
+            style: HlStyle::Keyword,
+        };
+        (0..count).map(span).collect()
+    }
+
+    const PER_MB: usize = 1024 * 1024 / std::mem::size_of::<HlSpan>();
+
+    fn held(cache: &HlCache) -> usize {
+        cache.map.values().map(span_bytes).sum()
+    }
+
+    /// Every save of a long code block is new code to the cache.
+    #[test]
+    fn versions_of_a_huge_block_stay_within_the_byte_budget() {
+        let mut cache = HlCache::default();
+        for version in 0..100 {
+            cache.keep("rust", &format!("版本 {version}"), spans(5 * PER_MB));
+            assert!(cache.bytes() <= CACHE_MAX_BYTES);
+            assert_eq!(cache.bytes(), held(&cache));
+        }
+        assert_eq!(cache.len(), 6);
+        assert_eq!(cache.order.len(), 6);
+        // The newest are the ones kept.
+        assert!(cache.cached("rust", "版本 93").is_none());
+        for version in 94..100 {
+            assert!(cache.cached("Rust", &format!("版本 {version}")).is_some());
+        }
+    }
+
+    #[test]
+    fn small_blocks_are_bounded_by_their_number() {
+        let mut cache = HlCache::default();
+        for i in 0..CACHE_MAX + 50 {
+            cache.keep("rust", &i.to_string(), spans(3));
+        }
+        assert_eq!(cache.len(), CACHE_MAX);
+        assert_eq!(cache.bytes(), held(&cache));
+        assert!(cache.cached("rust", "49").is_none());
+        assert!(cache.cached("rust", "50").is_some());
+    }
+
+    #[test]
+    fn a_block_over_the_budget_evicts_nothing_and_is_still_colored() {
+        let mut cache = HlCache::default();
+        let small = cache.highlight("rust", "fn main() {}");
+        cache.keep("rust", "huge", spans(33 * PER_MB));
+        assert!(cache.cached("rust", "huge").is_none());
+        assert_eq!(cache.cached("rust", "fn main() {}"), Some(small.clone()));
+        assert_eq!(cache.highlight("rust", "fn main() {}"), small);
+    }
+
+    #[test]
+    fn keeping_the_same_code_twice_counts_once() {
+        let mut cache = HlCache::default();
+        cache.keep("rust", "a", spans(10));
+        let bytes = cache.bytes();
+        cache.keep("rust", "a", spans(10));
+        assert_eq!((cache.len(), cache.bytes()), (1, bytes));
     }
 }
 

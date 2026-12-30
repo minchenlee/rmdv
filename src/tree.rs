@@ -67,6 +67,20 @@ pub struct WorkspaceSnapshot {
 }
 
 impl WorkspaceSnapshot {
+    /// What is known of `root` before it is scanned: nothing.
+    pub fn unread(root: &Path) -> Self {
+        let mut node = empty_root(root);
+        node.recursive_supported_file_count = Some(RecursiveFileCount::LowerBound(0));
+        Self {
+            root: node,
+            files: Vec::new(),
+            sidebar_files: SidebarFileIndex::default(),
+            truncated: false,
+            listing_truncated: false,
+            unlisted: HashSet::from([root.to_path_buf()]),
+        }
+    }
+
     /// Puts a scan of its own in place of `folder`, where this one stopped.
     pub fn graft(&mut self, folder: &Path, scanned: WorkspaceSnapshot) {
         if !graft_folder(&mut self.root, folder, scanned.root) {
@@ -450,7 +464,7 @@ fn fill_bounded(
         }
         let path = e.path();
         entries.push(ScanEntry {
-            is_dir: path.is_dir(),
+            is_dir: is_dir(&e),
             is_hidden: name.starts_with('.'),
             path,
             name,
@@ -540,6 +554,15 @@ fn fill_bounded(
     Ok(())
 }
 
+/// Whether `entry` is a folder, or a link to one. The listing itself tells
+/// for all but links, so a slow disk is not asked again for every file.
+fn is_dir(entry: &std::fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+        _ => entry.path().is_dir(),
+    }
+}
+
 /// Massive build and version control caches, which no scan enters.
 pub fn is_skipped(name: &str) -> bool {
     matches!(name, "node_modules" | "target" | ".git")
@@ -567,9 +590,8 @@ pub fn scanned_folders(root: &Path, show_hidden: bool) -> Vec<PathBuf> {
                 if is_skipped(&name) || (!show_hidden && name.starts_with('.')) {
                     continue;
                 }
-                let path = entry.path();
-                if path.is_dir() {
-                    folders.push(path);
+                if is_dir(&entry) {
+                    folders.push(entry.path());
                 }
             }
             at += 1;

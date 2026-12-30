@@ -183,6 +183,11 @@ pub enum Message {
         request: PendingRefreshFile,
         result: Result<(PathBuf, String), String>,
     },
+    /// The scan of the opened folder took longer than the interface waits.
+    FolderScanned {
+        request: PendingFolderScan,
+        result: Result<tree::WorkspaceSnapshot, String>,
+    },
     RefreshWorkspaceLoaded {
         request: PendingRefreshWorkspace,
         result: Result<(PathBuf, tree::WorkspaceSnapshot), String>,

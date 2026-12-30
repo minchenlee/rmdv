@@ -487,6 +487,13 @@ impl App {
             self.reset_full_mindmap_preview_window();
         }
         self.full_mindmap = Some(Self::new_full_mindmap_state());
+        // A folder still being scanned loads here like a new one.
+        let forced_start = forced_start.or_else(|| {
+            self.pending_folder_scan
+                .is_some()
+                .then(|| self.workspace.clone())
+                .flatten()
+        });
         if forced_start.is_none() && self.workspace_tree.is_some() {
             self.reset_full_mindmap_workspace();
             let verification = self.begin_full_mindmap_verification_wave();
@@ -515,7 +522,7 @@ impl App {
             .workspace
             .as_ref()
             .is_some_and(|root| file.starts_with(root))
-            && self.workspace_files.contains(&file);
+            && (self.folder_unread() || self.workspace_files.contains(&file));
         let forced_start = (!in_workspace)
             .then(|| file.parent().map(PathBuf::from).or_else(Picker::home))
             .flatten();
@@ -756,7 +763,7 @@ impl App {
         self.cancel_refresh_tracking();
         // Full Mindmap workspace changes replace the selected preview/root;
         // preserve the outgoing tab position before any request state moves.
-        // The non-Full-Mindmap path is covered by `set_workspace`'s snapshot
+        // The non-Full-Mindmap path is covered by `show_folder`'s snapshot
         // replacement, which checkpoints before swapping the active root.
         let checkpoint = if self.full_mindmap.is_some() {
             self.checkpoint_active_tab()
@@ -771,8 +778,7 @@ impl App {
             self.invalidate_pending_tab_restore();
         }
         if self.full_mindmap.is_none() {
-            self.set_workspace(path, true);
-            return Task::none();
+            return self.show_folder(path, true, true);
         }
         let already_pending = self.full_mindmap.as_ref().is_some_and(|full| {
             full.pending_workspace_load.as_ref().is_some_and(|pending| {
