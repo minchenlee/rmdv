@@ -142,11 +142,17 @@ impl App {
             Some(text) => MenuEntry::item("Copy Path", Message::CopyPath(text.to_owned())),
             None => MenuEntry::disabled("Copy Path"),
         };
-        vec![
+        // What rmdv shows of these is not all there is, or cannot be edited.
+        let elsewhere = self
+            .view_only
+            .map(|_| MenuEntry::item("Open in Default App", Message::OpenFileInDefaultApp));
+        let mut entries = vec![
             copy.shortcut(same.then_some("⌘⌥C")),
             MenuEntry::item(crate::platform::REVEAL, Message::RevealPath(file))
                 .shortcut(same.then_some("⌘⌥R")),
-        ]
+        ];
+        entries.extend(elsewhere);
+        entries
     }
 
     /// The view switch: the current view is shown, greyed out.

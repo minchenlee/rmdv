@@ -87,10 +87,21 @@ pub(super) fn parse_full_mindmap_preview_blocking(
         };
     }
 
-    let (mut blocks, _) = if is_tex_path(Some(&path)) {
-        crate::tex::parse(&source)
-    } else {
-        parser::parse(&source)
+    let mut truncated = false;
+    let (mut blocks, _) = match document_kind(Some(&path)) {
+        crate::prepare::Kind::Tex => crate::tex::parse(&source),
+        crate::prepare::Kind::Html => crate::parser::parse_html(&source),
+        crate::prepare::Kind::Code(lang) => {
+            let (code, cut) = truncate_preview_source(source);
+            truncated = cut;
+            let block = Block::CodeBlock {
+                lang: lang.map(str::to_string),
+                code: crate::compat::unix_lines(code),
+                spans: Vec::new(),
+            };
+            (vec![(crate::ast::BlockId(0), block)], Vec::new())
+        }
+        _ => parser::parse(&source),
     };
     for (_, block) in &mut blocks {
         if let Block::CodeBlock {
@@ -113,7 +124,7 @@ pub(super) fn parse_full_mindmap_preview_blocking(
     FullMindmapPreview::Document {
         path,
         blocks,
-        truncated: false,
+        truncated,
         shape: Some(shape),
         assets: Some(assets),
     }
@@ -245,8 +256,14 @@ pub(super) async fn load_full_mindmap_preview_guarded(
     {
         return Err("PDF preview unavailable — press Enter to open".to_string());
     }
+    if is_image_path(Some(&path)) {
+        let document = crate::formats::image_document(&path);
+        return Ok((path, document));
+    }
     let _permit = acquire_full_mindmap_preview_work(&cancel, epoch).await?;
-    let max_bytes = data_lang_for(Some(&path)).map(|_| MIND_PANEL_MAX_TEXT_BYTES + 1);
+    let max_bytes = document_kind(Some(&path))
+        .is_one_block()
+        .then_some(MIND_PANEL_MAX_TEXT_BYTES + 1);
     let read_path = path.clone();
     let read_cancel = Arc::clone(&cancel);
     let source = tokio::task::spawn_blocking(move || {

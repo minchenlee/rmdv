@@ -324,7 +324,13 @@ pub fn is_rmdv_export(path: &Path) -> bool {
     if f.take(1024).read_to_end(&mut head).is_err() {
         return false;
     }
-    String::from_utf8_lossy(&head).contains("<meta name=\"generator\" content=\"rmdv ")
+    is_rmdv_page(&head)
+}
+
+/// [`is_rmdv_export`] of a page already read.
+pub fn is_rmdv_page(page: &[u8]) -> bool {
+    let head = &page[..page.len().min(1024)];
+    String::from_utf8_lossy(head).contains("<meta name=\"generator\" content=\"rmdv ")
 }
 
 /// The output path `rmdv export notes.md` picks: `notes.html` beside it.
