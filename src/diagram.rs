@@ -466,6 +466,12 @@ fn rasterize_scaled(
     Ok((pixmap.take(), pw, ph))
 }
 
+/// The fonts that drawings are painted with, for other SVGs that rmdv
+/// rasterizes. The first call scans the system's fonts: not on the UI thread.
+pub(crate) fn drawing_fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    USVG_FONTDB.clone()
+}
+
 /// The renderers recurse into brackets; deeper than this they would run out of
 /// stack, which no `catch_unwind` can stop.
 const MAX_SOURCE_NESTING: usize = 100;
