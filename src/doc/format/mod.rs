@@ -12,8 +12,8 @@ pub use markdown::Markdown;
 
 use std::ops::Range;
 
-use super::model::{CalloutBox, Container, Ids, Node, NodeId};
-use super::rich::MarkKind;
+use super::model::{CalloutBox, Container, Ids, Node, NodeId, Refs};
+use super::rich::{LinkForm, MarkKind};
 
 /// The result of parsing a file.
 #[derive(Clone, Debug, Default)]
@@ -87,7 +87,8 @@ pub enum InputRule {
     Link,
     /// Syntax that shows as other text (`[[Note]]`, `:smile:`), found in a
     /// text by the format with its last character just typed, at the caret.
-    Token(fn(&str, usize) -> Option<Typed>),
+    /// The last argument holds the link definitions of the file.
+    Token(fn(&str, usize, Option<&Refs>) -> Option<Typed>),
 }
 
 /// A piece of typed syntax and what it turns into.
@@ -97,6 +98,9 @@ pub struct Typed {
     pub start: usize,
     pub text: String,
     pub link: Option<String>,
+    pub form: Option<LinkForm>,
+    /// The source of a formula (`Marks::math`).
+    pub math: Option<String>,
 }
 
 /// A file format: parse, write dirty nodes, keep separators, and the input
@@ -111,6 +115,11 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// first leaf (blank lines).
     fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
         self.parse(source, ids)
+    }
+
+    /// The link definitions that `source`, a whole file, holds.
+    fn refs(&self, _source: &str) -> Refs {
+        Refs::default()
     }
 
     /// The source of a node whose `dirty` is true, including its own line

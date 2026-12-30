@@ -2,7 +2,7 @@
 //! are data from the format; this engine knows no syntax of its own.
 
 use super::format::{BlockChange, InputRule, Typed};
-use super::model::{CalloutBox, Container, Kind, Node, Role};
+use super::model::{CalloutBox, Container, Kind, Node, Refs, Role};
 use super::rich::{Delim, MarkKind, Rich};
 
 /// The ASCII character a full-width character stands for, so Markdown
@@ -38,7 +38,13 @@ pub(crate) struct Fired {
 /// typed character). The first rule that matches wins.
 ///
 /// `first`: the leaf starts the container it is in.
-pub(crate) fn run(rules: &[InputRule], node: &Node, first: bool, caret: usize) -> Option<Fired> {
+pub(crate) fn run(
+    rules: &[InputRule],
+    node: &Node,
+    first: bool,
+    caret: usize,
+    refs: Option<&Refs>,
+) -> Option<Fired> {
     let Kind::Text { role, rich } = &node.kind else {
         return None;
     };
@@ -125,7 +131,7 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, first: bool, caret: usize) -
                     })
             }
             InputRule::Link => link(rich, &head, caret),
-            InputRule::Token(find) => token(rich, find, caret),
+            InputRule::Token(find) => token(rich, find, caret, refs),
         };
         if fired.is_some() {
             return fired;
@@ -135,7 +141,12 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, first: bool, caret: usize) -
 }
 
 /// Runs only inline and link input rules (used inside single-line table cells).
-pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Option<Fired> {
+pub(super) fn run_inline(
+    rules: &[InputRule],
+    rich: &Rich,
+    caret: usize,
+    refs: Option<&Refs>,
+) -> Option<Fired> {
     let text = rich.text();
     if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
@@ -151,7 +162,7 @@ pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Opti
                 inline(rich, &head, caret, open, close, mark)
             }
             InputRule::Link => link(rich, &head, caret),
-            InputRule::Token(find) => token(rich, find, caret),
+            InputRule::Token(find) => token(rich, find, caret, refs),
         };
         if fired.is_some() {
             return fired;
@@ -208,7 +219,9 @@ fn inline(
     let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
     let (open_b, body_b, end_b) = (byte(open_at), byte(body_start), byte(body_end));
     let mut rich = rich.clone();
-    if !rich.all(body_b..end_b, |m| !m.code) {
+    // Nor in a formula, whose `^` and `_` are its own.
+    let whole = |b: usize| rich.formula_at(b).is_none();
+    if !rich.all(body_b..end_b, |m| !m.code) || ![open_b, body_b, end_b].into_iter().all(whole) {
         return None;
     }
     rich.remove(end_b..caret);
@@ -254,7 +267,11 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     }
     let byte = |k: usize| head.get(k).map_or(caret, |h| h.0);
     let (open_b, text_b, close_b) = (byte(open), byte(open + 1), byte(close_text));
-    if !rich.all(open_b..caret, |m| !m.code) {
+    let whole = |b: usize| rich.formula_at(b).is_none();
+    if !rich.all(open_b..caret, |m| !m.code)
+        || !rich.all(close_b..caret, |m| m.math.is_none())
+        || ![open_b, text_b, close_b].into_iter().all(whole)
+    {
         return None;
     }
     // `【公告】（重要）` is Chinese punctuation. It is a link only when what is
@@ -275,7 +292,7 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
     rich.remove(open_b..text_b);
     let end = close_b - (text_b - open_b);
     let url: std::sync::Arc<str> = url.into();
-    rich.apply(open_b..end, |m| m.link = Some(url.clone()));
+    rich.apply(open_b..end, |m| m.set_link(Some(url.clone())));
     Some(Fired {
         rich,
         caret: end,
@@ -287,12 +304,24 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
 }
 
 /// Syntax that shows as other text, in plain text with no style changes.
-fn token(rich: &Rich, find: fn(&str, usize) -> Option<Typed>, caret: usize) -> Option<Fired> {
-    let Typed { start, text, link } = find(rich.text(), caret)?;
+fn token(
+    rich: &Rich,
+    find: fn(&str, usize, Option<&Refs>) -> Option<Typed>,
+    caret: usize,
+    refs: Option<&Refs>,
+) -> Option<Fired> {
+    let Typed {
+        start,
+        text,
+        link,
+        form,
+        math,
+    } = find(rich.text(), caret, refs)?;
     let marks = rich.slice(start..caret);
     let mut marks = marks.runs().map(|r| r.1);
     let mut m = marks.next()?.clone();
-    if marks.next().is_some() || m.code || m.link.is_some() {
+    if marks.next().is_some() || m.code || m.math.is_some() || (m.link.is_some() && link.is_some())
+    {
         return None;
     }
     let inside = |b: usize| (start..caret).contains(&b);
@@ -300,7 +329,11 @@ fn token(rich: &Rich, find: fn(&str, usize) -> Option<Typed>, caret: usize) -> O
         return None;
     }
     let link_ended = link.is_some();
-    m.link = link.map(Into::into);
+    if link.is_some() {
+        m.link = link.map(Into::into);
+        m.form = form.map(Into::into);
+    }
+    m.math = math.map(Into::into);
     let mut rich = rich.clone();
     rich.remove(start..caret);
     rich.insert(start, &text, m);

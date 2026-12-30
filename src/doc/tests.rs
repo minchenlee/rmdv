@@ -140,7 +140,12 @@ fn rich_doc_rewrite_keeps_fixture_text() {
                     .path()
                     .iter()
                     .any(|c| matches!(c, Container::Quote { .. }));
-            if nested {
+            // Nor can a link whose definition is elsewhere.
+            let named = node.rich().is_some_and(|r| {
+                r.runs()
+                    .any(|(_, m)| m.form.as_ref().is_some_and(|f| f.label().is_some()))
+            });
+            if nested || named {
                 let mut whole = doc(&src);
                 whole.nodes[i].dirty = true;
                 let out = whole.markdown();

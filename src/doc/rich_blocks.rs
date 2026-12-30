@@ -568,6 +568,7 @@ impl Document {
         {
             return None;
         }
+        let range = cell.off_formulas(range);
         if range.is_empty() && clean.is_empty() {
             return None;
         }
@@ -598,9 +599,12 @@ impl Document {
 
         if single_char {
             let cur_cell = self.nodes[i].table()?.cell(pos)?;
-            if let Some(fired) =
-                input_rules::run_inline(self.format.input_rules(), cur_cell, caret_byte)
-            {
+            if let Some(fired) = input_rules::run_inline(
+                self.format.input_rules(),
+                cur_cell,
+                caret_byte,
+                self.refs.as_deref(),
+            ) {
                 let mut rule_node = self.nodes[i].clone();
                 if let Kind::Table(t) = &mut rule_node.kind {
                     if let Some(c) = t.cell_mut(pos) {
@@ -641,6 +645,7 @@ impl Document {
         {
             return None;
         }
+        let range = cell.off_formulas(range);
         if !range.is_empty() {
             cell.remove(range.clone());
         }
@@ -1847,7 +1852,7 @@ impl Document {
         }
         let next_url = (!url.is_empty()).then(|| Arc::<str>::from(url));
         let before_cell = cell.clone();
-        cell.apply(range, |m| m.link = next_url.clone());
+        cell.apply(range, |m| m.set_link(next_url.clone()));
         if *cell == before_cell {
             return None;
         }
@@ -1885,6 +1890,7 @@ impl Document {
         marks.code = false;
         let after_marks = Marks {
             link: None,
+            form: None,
             ..marks
         };
         let end = push_links(cell, at, &links, &after_marks)?;
@@ -1925,6 +1931,7 @@ pub(super) fn push_links(
         }
         let marks = Marks {
             link: Some(Arc::from(url.as_str())),
+            form: None,
             ..around.clone()
         };
         rich.insert(at, text, marks);

@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use super::markdown_spell::{canonical, heads_of, reads_apart, source_of, writes_setext, Place};
-use super::markdown_tokens::{self, could_be_token, written_link};
-use super::{Around, BlockChange, InputRule, ItemPlace, Typed};
+use super::markdown_tokens::{self, auto_url, could_be_token, written_link};
+use super::{Around, BlockChange, InputRule, ItemPlace};
 use crate::compat::{callout_head, WIKI_SCHEME};
 use crate::doc::document::{is_empty_head, is_later_leaf};
 use crate::doc::model::{
     Alignment, CalloutBox, Container, DiagramKind, Kind, Node, NodeId, Prefix, Role, Syntax, Table,
 };
-use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
+use crate::doc::rich::{Delim, HardBreak, LinkBy, LinkForm, MarkKind, Marks, Rich, StrikeDelim};
 
 pub(super) const INPUT_RULES: &[InputRule] = &[
     InputRule::Block {
@@ -128,14 +128,7 @@ pub(super) const INPUT_RULES: &[InputRule] = &[
         })
     }),
     InputRule::Link,
-    InputRule::Token(|text, caret| {
-        let (start, shown) = markdown_tokens::typed(text, caret)?;
-        Some(Typed {
-            start,
-            text: shown.text,
-            link: shown.link,
-        })
-    }),
+    InputRule::Token(markdown_tokens::typed),
 ];
 
 /// The least gap between `a` and `b`. In a tight list (the deepest list
@@ -1789,10 +1782,10 @@ fn write_rule_block(node: &Node, eol: &str) -> String {
 
 /// A table row. `was`: the row before the edit, whose cells are kept as
 /// they are where they still read as `cells`.
-fn format_table_row(cells: &[Rich], was: Option<&str>) -> String {
+fn format_table_row(cells: &[Rich], was: Option<&str>, place: Place<'_>) -> String {
     let kept = was.map_or_else(
         || vec![None; cells.len()],
-        |line| super::markdown_spell::row_sources(line, cells),
+        |line| super::markdown_spell::row_sources(line, cells, place),
     );
     let mut out = String::from("|");
     for (cell, kept) in cells.iter().zip(kept) {
@@ -1803,7 +1796,7 @@ fn format_table_row(cells: &[Rich], was: Option<&str>) -> String {
             }
             None => {
                 out.push(' ');
-                out.push_str(&canonical(cell, Place::Cell));
+                out.push_str(&canonical(cell, place));
                 out.push_str(" |");
             }
         }
@@ -1846,6 +1839,7 @@ fn write_table_block(node: &Node, table: &Table, eol: &str) -> String {
             lines.push(format_table_row(
                 &table.head,
                 ts.map(|t| unprefixed(&t.head_line, true)).as_deref(),
+                Place::cell(node.syntax.refs.as_deref()),
             ));
             raws.push(None);
         }
@@ -1872,6 +1866,7 @@ fn write_table_block(node: &Node, table: &Table, eol: &str) -> String {
                     ts.and_then(|t| t.body_lines.get(idx))
                         .map(|(raw, _)| unprefixed(raw, false))
                         .as_deref(),
+                    Place::cell(node.syntax.refs.as_deref()),
                 ));
                 raws.push(None);
             }
@@ -1922,7 +1917,7 @@ fn split_eol(line: &str) -> (&str, &str) {
 
 #[derive(PartialEq, Clone)]
 enum Open {
-    Link(Arc<str>),
+    Link(Arc<str>, Option<Arc<LinkForm>>),
     Bold(Delim),
     Italic(Delim),
     Strike(StrikeDelim),
@@ -1933,13 +1928,21 @@ enum Open {
 
 /// What is not a delimiter run of CommonMark.
 fn is_run(tag: &Open) -> bool {
-    !matches!(tag, Open::Link(_) | Open::Highlight | Open::Piece(_))
+    !matches!(tag, Open::Link(..) | Open::Highlight | Open::Piece(_))
 }
 
-fn wanted(m: &Marks) -> Vec<Open> {
+fn wanted(m: &Marks, care: Care) -> Vec<Open> {
     let mut want = Vec::new();
     if let Some(url) = &m.link {
-        want.push(Open::Link(url.clone()));
+        // Where the label of a link does not read well, its address does.
+        let form = m.form.as_ref().map(|f| match f.label() {
+            Some(_) if care == Care::Full => Arc::new(LinkForm {
+                title: f.title.clone(),
+                by: LinkBy::Url,
+            }),
+            _ => f.clone(),
+        });
+        want.push(Open::Link(url.clone(), form));
     }
     if m.bold {
         want.push(Open::Bold(m.strong_delim));
@@ -1980,7 +1983,7 @@ fn delim_str(d: Delim, n: usize) -> &'static str {
 
 fn open_str(tag: &Open) -> &'static str {
     match tag {
-        Open::Link(_) => "[",
+        Open::Link(..) => "[",
         Open::Bold(d) => delim_str(*d, 2),
         Open::Italic(d) => delim_str(*d, 1),
         Open::Strike(StrikeDelim::Double) => "~~",
@@ -1990,14 +1993,37 @@ fn open_str(tag: &Open) -> &'static str {
     }
 }
 
-fn close_into(tag: &Open, ctx: Context, out: &mut String) {
+/// `link`: where the text of the link starts in `out`.
+fn close_into(tag: &Open, (ctx, care): (Context, Care), link: usize, out: &mut String) {
     if *tag == Open::Highlight {
         part_from_equals(out);
     }
     match tag {
-        Open::Link(url) => {
+        Open::Link(url, form) => {
+            let form = form.as_deref();
+            if let Some(label) = form.and_then(LinkForm::label) {
+                // The text is still the label.
+                let same = out.get(link..) == Some(label);
+                match form.map(|f| &f.by) {
+                    // `[a]` right before a `(` or a `:` is something else.
+                    Some(LinkBy::Shortcut(_)) if same && care == Care::None => out.push(']'),
+                    Some(LinkBy::Shortcut(_) | LinkBy::Collapsed(_)) if same => out.push_str("][]"),
+                    _ => out.extend(["][", label, "]"]),
+                }
+                return;
+            }
             out.push_str("](");
             write_url(url, ctx == Context::TableCell, out);
+            if let Some(f) = form.filter(|f| !f.title.is_empty()) {
+                out.push_str(" \"");
+                for c in f.title.chars() {
+                    if matches!(c, '"' | '\\' | '&') || (c == '|' && ctx == Context::TableCell) {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+                out.push('"');
+            }
             out.push(')');
         }
         other => out.push_str(open_str(other)),
@@ -2023,22 +2049,29 @@ fn write_url(url: &str, in_cell: bool, out: &mut String) {
         }
         depth >= 0
     }) && depth == 0;
+    // `&amp;` in an address is no `&`.
+    let entity = |at: usize| {
+        let name = &url[at + 1..];
+        let end = name.find(|c: char| !(c.is_ascii_alphanumeric() || c == '#'));
+        end.is_some_and(|e| e > 0 && name[e..].starts_with(';'))
+    };
     let plain = balanced
         && !url.is_empty()
         && !url
             .chars()
             .any(|c| c.is_whitespace() || c == '<' || c == '>' || c == '\\');
     if plain {
-        for c in url.chars() {
-            if in_cell && c == '|' {
+        for (at, c) in url.char_indices() {
+            if in_cell && c == '|' || c == '&' && entity(at) {
                 out.push('\\');
             }
             out.push(c);
         }
     } else {
         out.push('<');
-        for c in url.chars() {
-            if matches!(c, '<' | '>' | '\\') || (in_cell && c == '|') {
+        for (at, c) in url.char_indices() {
+            let special = matches!(c, '<' | '>' | '\\') || c == '&' && entity(at);
+            if special || (in_cell && c == '|') {
                 out.push('\\');
             }
             out.push(c);
@@ -2112,6 +2145,8 @@ fn segments(rich: &Rich) -> Vec<(std::ops::Range<usize>, Marks)> {
         let mut m = Marks {
             code: base.code,
             link: base.link.clone(),
+            form: base.form.clone(),
+            math: base.math.clone(),
             ..Marks::default()
         };
         for (kind, span, delim, tildes) in &spans {
@@ -2205,6 +2240,10 @@ fn inline(
     let mut stack: Vec<Open> = Vec::new();
     let mut written: Vec<Open> = Vec::new();
     let mut line_start = true;
+    // Where the text of the last link starts.
+    let mut link_at = 0;
+    // Where the last formula or note ends.
+    let mut piece_end = usize::MAX;
     // Emphasis and strike delimiters written: (byte in `out`, length,
     // closing).
     let mut delims: Vec<(usize, usize, bool)> = Vec::new();
@@ -2214,16 +2253,31 @@ fn inline(
     }
     for (s, (range, m)) in segs.iter().enumerate() {
         let (range, m) = (range.clone(), m);
-        let mut want = wanted(m);
+        let mut want = wanted(m, care);
         // A link with syntax of its own is written as a whole, inside every
         // style it has.
-        let alone = |k: usize| segs.get(k).is_none_or(|(_, o)| o.link != m.link);
+        let alone = |k: usize| {
+            segs.get(k)
+                .is_none_or(|(_, o)| (&o.link, &o.form) != (&m.link, &m.form))
+        };
         let piece = m
             .link
             .as_ref()
             .filter(|u| care != Care::Full || !u.starts_with(WIKI_SCHEME))
             .filter(|_| !m.code && alone(s + 1) && (s == 0 || alone(s - 1)))
-            .and_then(|url| written_link(url, &text[range.clone()], ctx == Context::TableCell));
+            .and_then(|url| {
+                let text = &text[range.clone()];
+                match m.form.as_deref().map(|f| &f.by) {
+                    Some(LinkBy::Auto) => {
+                        let own = care != Care::Full
+                            && !text.contains('|')
+                            && auto_url(text).as_deref() == Some(&**url);
+                        own.then(|| format!("<{text}>"))
+                    }
+                    Some(_) => None,
+                    None => written_link(url, text, ctx == Context::TableCell),
+                }
+            });
         if let (Some(_), Some(url)) = (&piece, &m.link) {
             want[0] = Open::Piece(url.clone());
         }
@@ -2232,7 +2286,7 @@ fn inline(
         let extent = |tag: &Open| {
             segs[s..]
                 .iter()
-                .take_while(|(_, m)| wanted(m).contains(tag))
+                .take_while(|(_, m)| wanted(m, care).contains(tag))
                 .count()
         };
         want.sort_by_key(|t| (matches!(t, Open::Piece(_)), std::cmp::Reverse(extent(t))));
@@ -2245,7 +2299,7 @@ fn inline(
             stack.pop();
             let tag = written.pop().unwrap();
             let at = out.len();
-            close_into(&tag, ctx, &mut out);
+            close_into(&tag, (ctx, care), link_at, &mut out);
             if is_run(&tag) {
                 delims.push((at, out.len() - at, true));
             }
@@ -2288,7 +2342,7 @@ fn inline(
                 // `!` right before `[` would make the link an image.
                 // The `!` is escaped already when an odd run of
                 // backslashes comes before it.
-                if matches!(tag, Open::Link(_) | Open::Piece(_)) && out.ends_with('!') {
+                if matches!(tag, Open::Link(..) | Open::Piece(_)) && out.ends_with('!') {
                     let slashes = out[..out.len() - 1]
                         .bytes()
                         .rev()
@@ -2316,6 +2370,9 @@ fn inline(
                     part_from_equals(&mut out);
                 }
                 out.push_str(open_str(&w));
+                if matches!(w, Open::Link(..)) {
+                    link_at = out.len();
+                }
                 stack.push(tag);
                 written.push(w);
                 line_start = false;
@@ -2324,6 +2381,13 @@ fn inline(
         let seg_start = out.len();
         if let Some(piece) = &piece {
             out.push_str(piece);
+            if care != Care::None && piece.starts_with("[^") {
+                piece_end = out.len();
+            }
+            line_start = false;
+        } else if let Some(math) = &m.math {
+            out.push_str(math);
+            piece_end = out.len();
             line_start = false;
         } else if m.code {
             write_code(
@@ -2345,8 +2409,17 @@ fn inline(
                 &mut line_start,
                 &mut out,
             );
+            // `$x$5` is no formula, and `[^1](x)` is another link.
+            let next = out[seg_start..].chars().next();
+            if let Some(c) = next.filter(|c| c.is_ascii_digit() || *c == '(') {
+                let ends = if c == '(' { ']' } else { '$' };
+                if seg_start == piece_end && out[..seg_start].ends_with(ends) {
+                    let end = seg_start + 1;
+                    out.replace_range(seg_start..end, &format!("&#{};", c as u32));
+                }
+            }
         }
-        let encode_first = encode_first && !m.code && piece.is_none();
+        let encode_first = encode_first && !m.code && piece.is_none() && m.math.is_none();
         if encode_first && !refs {
             *skipped = true;
         } else if encode_first {
@@ -2360,7 +2433,7 @@ fn inline(
     }
     while let Some(tag) = written.pop() {
         let at = out.len();
-        close_into(&tag, ctx, &mut out);
+        close_into(&tag, (ctx, care), link_at, &mut out);
         if is_run(&tag) {
             delims.push((at, out.len() - at, true));
         }

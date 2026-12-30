@@ -317,7 +317,7 @@ const DOLLAR_MARKER: char = '\u{1}';
 /// restores the `$`. Replacing one byte with one byte keeps every source
 /// offset (goto, search, edit-mode sync) identical, unlike inserting `\`.
 /// Each pass masks at least one `$`, so the loop ends; it is capped anyway.
-fn mask_currency_dollars<'a>(
+pub(crate) fn mask_currency_dollars<'a>(
     cooked: std::borrow::Cow<'a, str>,
     opts: Options,
 ) -> (std::borrow::Cow<'a, str>, Option<char>) {

@@ -1,7 +1,7 @@
 //! The Markdown format adapter.
 
 use super::{markdown_trace, Around, Format, InputRule, Parsed, Traced};
-use crate::doc::model::{Container, Ids, Node, NodeId};
+use crate::doc::model::{Container, Ids, Node, NodeId, Refs};
 
 /// CommonMark plus the reader's extensions (tables, strikethrough, task
 /// lists, math), without smart punctuation.
@@ -15,6 +15,10 @@ impl Format for Markdown {
 
     fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
         super::markdown_parse::parse_fragment(source, ids)
+    }
+
+    fn refs(&self, source: &str) -> Refs {
+        super::markdown_parse::refs(source)
     }
 
     fn write_node(&self, node: &Node) -> String {
