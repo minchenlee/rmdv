@@ -37,8 +37,12 @@ jobs:
         shell: pwsh
         run: |
           winget --version
-          winget validate --manifest $env:MANIFEST --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The runner's winget is older than the manifest's schema, which it
+          # reports as a warning, with an exit code that is not zero.
+          $result = winget validate --manifest $env:MANIFEST --disable-interactivity | Out-String
+          $result
+          if ($result -notmatch 'Manifest validation succeeded') { exit 1 }
+          exit 0
 
       - name: Install, run, uninstall
         shell: pwsh
