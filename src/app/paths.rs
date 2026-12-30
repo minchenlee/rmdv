@@ -101,12 +101,28 @@ pub(super) fn is_csv_path(path: Option<&std::path::Path>) -> bool {
 
 /// How to read the text of the file at `path`.
 pub(super) fn document_kind(path: Option<&std::path::Path>) -> crate::prepare::Kind {
+    use crate::formats::Format;
     use crate::prepare::Kind;
-    match data_lang_for(path) {
-        Some(lang) => Kind::Data(lang),
-        None if is_tex_path(path) => Kind::Tex,
-        None => Kind::Markdown,
+    match path.map_or(Format::Markdown, Format::of) {
+        Format::Data(lang) => Kind::Data(lang),
+        Format::Tex => Kind::Tex,
+        Format::Html => Kind::Html,
+        Format::Text => Kind::Code(None),
+        Format::Code(lang) => Kind::Code(lang),
+        Format::Image => Kind::Image,
+        // PDF and CSV files are converted to Markdown as they are read.
+        Format::Markdown | Format::Csv | Format::Pdf => Kind::Markdown,
     }
+}
+
+/// A web page.
+pub(super) fn is_html_path(path: Option<&std::path::Path>) -> bool {
+    document_kind(path) == crate::prepare::Kind::Html
+}
+
+/// An image file, shown as a document with that image.
+pub(super) fn is_image_path(path: Option<&std::path::Path>) -> bool {
+    document_kind(path) == crate::prepare::Kind::Image
 }
 
 pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static str> {
@@ -119,14 +135,10 @@ pub(super) fn data_lang_for(path: Option<&std::path::Path>) -> Option<&'static s
     }
 }
 
-/// Whether a link to `path` opens inside rmdv: the sidebar's own test
-/// ([`crate::picker::is_markdown_path`]), so a file the tree lists opens
-/// from a link too. The extension's case does not matter (`README.MD`).
+/// Whether a link to `path` opens inside rmdv rather than in another app.
+/// The extension's case does not matter (`README.MD`).
 pub(super) fn link_opens_in_app(path: &std::path::Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    crate::picker::is_markdown_path(&path.with_extension(ext.to_ascii_lowercase()))
+    crate::formats::opens(path)
 }
 
 /// What the link pill shows for `url`: a web link or a `#fragment` as

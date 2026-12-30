@@ -17,6 +17,7 @@ pub mod encoding;
 pub mod export_html;
 pub mod folder_watch;
 pub mod fonts;
+pub mod formats;
 pub mod fs_atomic;
 pub mod highlight;
 pub mod history;

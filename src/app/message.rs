@@ -33,6 +33,8 @@ pub enum Message {
     PrintDone(Result<Printed, String>),
     /// Open a file in its default app (an exported page in the browser).
     OpenWithDefaultApp(PathBuf),
+    /// The open file, in the app the system opens such files with.
+    OpenFileInDefaultApp,
     /// Turn offline mode on or off (no remote images, no update check).
     ToggleOffline,
     /// Reveal this path (or its nearest existing folder) in Finder.
@@ -428,6 +430,12 @@ pub enum Message {
     /// User dismissed the update banner.
     DismissUpdate,
     ImageFetched(String, Result<Vec<u8>, String>),
+    /// A local image was read. Dropped when a newer read of it has started.
+    LocalImageRead {
+        key: String,
+        generation: u64,
+        result: Result<Vec<u8>, String>,
+    },
     SvgRasterized(String, Result<(Vec<u8>, u32, u32), String>),
     OpenImageZoom(String),
     ToggleViewMode,

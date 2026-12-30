@@ -265,7 +265,10 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return self.show_toast("No file open".into());
                 };
-                if data_lang_for(Some(path.as_path())).is_some() {
+                if !matches!(
+                    document_kind(Some(path.as_path())),
+                    crate::prepare::Kind::Markdown | crate::prepare::Kind::Tex
+                ) {
                     return self.show_toast("Only Markdown documents export to HTML".into());
                 }
                 // The source view holds the newest text in its editor.
@@ -309,6 +312,13 @@ impl App {
                 }
                 Err(error) => self.show_error_toast(format!("Export failed: {error}")),
             },
+            Message::OpenFileInDefaultApp => {
+                let Some(path) = self.file.as_ref() else {
+                    return self.show_toast("No file open".into());
+                };
+                self.open_externally(path.to_string_lossy().into_owned(), false);
+                Task::none()
+            }
             Message::OpenWithDefaultApp(path) => {
                 if let Err(error) = open::that_detached(&path) {
                     return self
@@ -868,6 +878,17 @@ impl App {
                     Task::none()
                 }
             }
+            Message::LocalImageRead {
+                key,
+                generation,
+                result,
+            } => {
+                if self.pending_image_reads.get(&key) != Some(&generation) {
+                    return Task::none();
+                }
+                self.pending_image_reads.remove(&key);
+                self.update(Message::ImageFetched(key, result))
+            }
             Message::ImageFetched(url, Ok(bytes)) => {
                 // The legacy document fetch message has no request identity.
                 // If a Full Mindmap preview owns this URL's pending load,
@@ -989,7 +1010,7 @@ impl App {
                     return Task::none();
                 }
                 if self.view_mode == ViewMode::Mindmap {
-                    let nodes = if self.is_data_doc {
+                    let nodes = if self.has_data_map() {
                         let lang = data_lang_for(self.file.as_deref()).unwrap_or("json");
                         let (nodes, size, paths, collapsed) =
                             crate::data_mindmap::build_layout_for_depth(
@@ -3168,6 +3189,8 @@ impl App {
             }
             Message::CodeColored { generation, spans } => {
                 if generation == self.prepare_generation {
+                    // A code file's colors are kept from its first drawing.
+                    *self.data_colors.borrow_mut() = None;
                     for (index, colors) in spans {
                         if let Some((_, Block::CodeBlock { spans, .. })) = self.ast.get_mut(index) {
                             *spans = colors;
@@ -3210,6 +3233,14 @@ impl App {
                     return Task::none();
                 }
                 self.pending_watcher_reload = None;
+                // An image was written again: its document reads the same. The
+                // old picture stays until the new one is read.
+                if let Ok((path, _)) = &result {
+                    if is_image_path(Some(path)) && self.file.as_ref() == Some(path) {
+                        let key = path.to_string_lossy().into_owned();
+                        return self.read_image(key);
+                    }
+                }
                 // Our own save coming back (M5 autosaves often): the text is
                 // the one shown; reloading would only reset the view.
                 if let Ok((path, source)) = &result {
@@ -3275,10 +3306,7 @@ impl App {
                 };
                 // Bare `#fragment`: navigate within the current document.
                 if target.is_empty() {
-                    let is_tex = is_tex_path(self.file.as_deref());
-                    if let Some(line) =
-                        fragment.and_then(|f| line_for_fragment(&self.source, f, is_tex))
-                    {
+                    if let Some(line) = fragment.and_then(|f| self.fragment_line(f)) {
                         // A jump in the document is a stop, as in a browser.
                         self.record_history();
                         return Task::done(goto_line_message(line));
@@ -3313,10 +3341,7 @@ impl App {
                             == canonicalize_existing_path(path.clone())
                     });
                     if same_file {
-                        let is_tex = is_tex_path(self.file.as_deref());
-                        if let Some(line) =
-                            fragment.and_then(|f| line_for_fragment(&self.source, f, is_tex))
-                        {
+                        if let Some(line) = fragment.and_then(|f| self.fragment_line(f)) {
                             self.record_history();
                             return Task::done(goto_line_message(line));
                         }
@@ -3353,7 +3378,7 @@ impl App {
                     }
                     return Task::done(Message::Open(path));
                 }
-                // A local file rmdv cannot show (an image, a folder): its
+                // A local file rmdv cannot show (a video, a folder): its
                 // default app opens it by the resolved path.
                 self.open_externally(path.to_string_lossy().into_owned(), false);
                 Task::none()

@@ -101,9 +101,13 @@ fn read(path: &Path, len: u64) -> Option<Arc<Doc>> {
         return None;
     }
     let decoded = crate::encoding::decode(bytes);
-    let text = decoded.exact.then_some(decoded.text)?;
+    let mut text = decoded.exact.then_some(decoded.text)?;
+    if crate::formats::Format::of(path) == crate::formats::Format::Html {
+        // What the page shows, on the lines of the file.
+        text = crate::compat::page_text(&crate::compat::page_lines(text));
+    }
     let markdown = path.extension().is_some_and(|ext| {
-        ["md", "markdown", "mdown", "mkdn", "mkd"]
+        ["md", "markdown", "mdown", "mkdn", "mkd", "mdx"]
             .iter()
             .any(|known| ext.eq_ignore_ascii_case(known))
     });

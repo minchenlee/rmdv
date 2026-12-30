@@ -44,13 +44,14 @@ pub(super) fn preview_source(
         is_tex: is_tex_path(current_file),
     };
     if target.is_empty() {
-        return fragment.map(open);
+        // The card reads Markdown; a page's headings are HTML.
+        return fragment.filter(|_| !is_html_path(current_file)).map(open);
     }
     if is_external_link(target) {
         return None;
     }
     let path = resolve_image_path(target, current_file)?;
-    if !link_opens_in_app(&path) || !path.is_file() {
+    if !has_preview(&path) || !path.is_file() {
         return None;
     }
     let same_file = current_file.is_some_and(|current| {
@@ -61,6 +62,16 @@ pub(super) fn preview_source(
         Some(fragment) if same_file => Some(open(fragment)),
         fragment => Some(PreviewSource::File { path, fragment }),
     }
+}
+
+/// Files whose text the preview card can show as Markdown.
+fn has_preview(path: &std::path::Path) -> bool {
+    use crate::prepare::Kind;
+    link_opens_in_app(path)
+        && matches!(
+            document_kind(Some(path)),
+            Kind::Markdown | Kind::Tex | Kind::Data(_)
+        )
 }
 
 /// Builds a preview; `None` when the file cannot be read or the heading is
