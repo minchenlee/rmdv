@@ -1,7 +1,20 @@
-# iced_selection
+# rmdv-iced-selection
 
-[![builds.sr.ht status](https://builds.sr.ht/~pml68/iced_selection.svg)](https://builds.sr.ht/~pml68/iced_selection) &nbsp;
-[![docs](https://img.shields.io/website?url=https%3A%2F%2Ficed-selection.pml68.dev&label=docs)](https://iced-selection.pml68.dev)
+This is [rmdv](https://github.com/minchenlee/rmdv)'s fork of
+[`iced_selection`](https://crates.io/crates/iced_selection) 0.5.0 by pml68.
+It adds hooks to select text across several widgets, hovered links, and
+Chinese and Japanese word selection on macOS.
+[`VENDORED.md`](VENDORED.md) lists every change.
+
+It is on crates.io because rmdv needs it to build, and its API follows what
+rmdv needs. For your own iced app, use the original crate. Report problems
+with this fork to [rmdv](https://github.com/minchenlee/rmdv/issues), not to
+the original author.
+
+The library keeps its original name, so code still imports `iced_selection`.
+The rest of this page is the original README.
+
+---
 
 ## Text selection API for [`iced`](https://iced.rs), with reference widget implementations.
 
@@ -19,7 +32,7 @@ Roughly:
 ## Wrapped text support
 Wrapped text is supported, but by-line selection (`Shift + Up Arrow` / `Shift + Down Arrow` & triple-click mouse selection) will treat all wrapped segments as part of the same line.
 
-## Installation
+## Installation (original crate)
 Simply add it to under your `Cargo.toml`'s `dependencies` section.
 ```toml
 # ...
